@@ -84,6 +84,7 @@ from urllib.parse import urlsplit, urlunsplit
 from novafabric.capture._content_policy import ContentRetention, RunContentPolicy
 from novafabric.capture._jsonable import json_default
 from novafabric.capture._record_names import OTHER_NAME, extension_name, field_name
+from novafabric.capture._request_digests import read_digests
 from novafabric.capture._tool_codec import CONTENT_EXT
 from novafabric.capture.hooks._otel_genai import REQUEST_SETTINGS_EXT
 
@@ -544,14 +545,12 @@ def _minimized(
         for name, value in raw_extensions.items():
             if name in STRUCTURAL_EXTENSIONS and _structural(value):
                 extensions[name] = value
-            elif name == REQUEST_SETTINGS_EXT:
-                # A commitment of its own: in ``withheld_digest`` it would make a
-                # record from before the settings were kept read as different.
-                if commit is not None:
-                    block["request_settings_digest"] = commit(value, WITHHELD_DOMAIN)
-                withhold(
-                    f"extensions.{name}", value, committed=False, listed=extension_name(name)
-                )
+            elif (name == REQUEST_SETTINGS_EXT and commit is not None
+                  and read_digests(value) is not None):
+                # Keyed digests already, no content. Kept rather than committed: in
+                # ``withheld_digest`` they would make an older record read as different.
+                # A run without a usable key stores no commitment, this one included.
+                extensions[name] = value
             else:
                 withhold(
                     f"extensions.{name}", value, committed=name not in DELIVERY_EXTENSIONS,

@@ -2563,24 +2563,31 @@ and `--assert-no-regressions` exits **`2`** when nothing else differs.
   changed (exit **`1`**) even against an identical run: re-capture it.
 - The request includes the tool definitions (`tools`, `toolConfig`, `mcp_servers`), `tool_choice`,
   `functions`, `function_call`, `response_format`, `reasoning_effort`, `thinking`, `output_config`,
-  `additionalModelRequestFields`, the Responses API `reasoning` and `text` objects
-  (`extensions["io.novafabric.request_settings"]`) and `max_completion_tokens` (recorded as
-  `gen_ai.request.max_tokens`). A change is listed in `changed_params`. A capsule written before
-  they were recorded is not read as changed: the report names them in
-  `request_settings_not_compared` (`settings` when the newer run set none), and that note does not
-  change the exit code. Re-capture the baseline to compare them. Other request fields are not
-  compared.
-- Credentials in these structures are replaced with `[REDACTED:request-credential]` before the
-  record is written: `authorization`, `authorization_token`, keys named like a credential, and
-  every value of `headers`, `env` and secrets (the names are kept). URLs lose their userinfo and
-  credential query values. A rotated credential is therefore not a change. A secret in a URL path,
-  or in free text that no scanner rule recognizes, is kept. A raw HTTP call is also compared by a
-  digest of its whole body, so there a rotated token in the body still reads as changed.
+  `additionalModelRequestFields`, the Responses API `reasoning` and `text` objects and
+  `max_completion_tokens` (also recorded as `gen_ai.request.max_tokens`). The capsule holds **no
+  value** of these settings, only a keyed digest of each
+  (`extensions["io.novafabric.request_settings"]`), made with the installation's
+  `$NOVAFABRIC_HOME/content-digest.key`, which capture creates when it first needs it. `nova diff`
+  names a changed setting in `changed_params` and in the text report; it cannot show what changed.
+  Other request fields are not compared.
+- Settings are compared only between runs whose digests were made under **one key**. Runs from two
+  installations, such as CI runners that keep no `NOVAFABRIC_HOME`, have `content_not_comparable:
+  "digest from another installation: request settings tools"`, and with nothing else different
+  `--assert-no-regressions` exits **`2`**. A setting set on one side only is still a change. A value
+  with no JSON form (tools passed as a generator or a `dict_values` view) is recorded without a
+  digest, is left unconsumed, and reads `digest unavailable`.
+- A capsule written before the digests were recorded is not read as changed: the report names the
+  settings in `request_settings_not_compared` (`settings` when the newer run set none), and that
+  note does not change the exit code. Re-capture the baseline to compare them.
+- A rotated value of `authorization`, `authorization_token`, a `Proxy-Authorization`, `Cookie`,
+  `X-API-Key` or `API-Key` field, or a URL's userinfo or credential query value, is not a change.
+  Any other rotated secret reads as a changed setting. A raw HTTP call is also compared by a digest
+  of its whole body, so there a rotated token in the body reads as changed.
 - A Bedrock `Converse` / `ConverseStream` request is compared by its `system`, `toolConfig` and
-  `additionalModelRequestFields` (`extensions["io.novafabric.bedrock.request"]`, recorded by
-  earlier versions too), listed in `changed_params` under those names. When they were too large
-  to record on both sides, the pair has `content_not_comparable: "request too large to record"`,
-  and with nothing else different `--assert-no-regressions` exits **`2`**.
+  `additionalModelRequestFields`, kept as keyed digests in
+  `extensions["io.novafabric.bedrock.request"]`. Captures from earlier versions hold the values
+  there: two of them are compared by value, and one of them against a new capture notes the shared
+  names in `request_settings_not_compared`.
 - A pair in which either record dropped a tool call (`io.novafabric.tool_calls_dropped`), or in
   which one side asked for or dropped a call that only the other side recorded, has
   `content_not_comparable: "tool calls not recorded"`. With nothing else different,

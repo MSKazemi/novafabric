@@ -27,7 +27,7 @@ from novafabric._capsule_fs import (
 from novafabric._capsule_incomplete import capsule_streams_present, capture_incomplete_note
 from novafabric._decode_error import without_document
 from novafabric._record_limit import TooManyRecordsError, check_record_count
-from novafabric.capture._request_credentials import mask_request_credentials
+from novafabric.capture._request_digests import read_digests, without_credentials
 from novafabric.capture.hooks._bedrock import (
     BEDROCK_CONVERSE_STREAM_SURFACE,
     BEDROCK_CONVERSE_SURFACE,
@@ -605,80 +605,108 @@ _LIMIT_SPELLING = "max_completion_tokens"
 _MAX_TOKENS = "gen_ai.request.max_tokens"
 
 
+Digests = tuple[str | None, dict[str, Any]]
+
+
+def _compare_digests(a: Digests, b: Digests) -> tuple[list[str], list[str]]:
+    """``(changed, not_comparable)`` setting names and reasons of two digest records.
+
+    A setting on one side only was changed whatever the keys are. One on both sides is
+    compared only when both digests exist and were made under one key.
+    """
+    (key_a, digests_a), (key_b, digests_b) = a, b
+    changed: list[str] = []
+    unknown: dict[str, list[str]] = {}
+    for name in sorted((digests_a.keys() | digests_b.keys()) - {_LIMIT_SPELLING}):
+        if (name in digests_a) != (name in digests_b):
+            changed.append(name)
+        elif not digests_a[name] or not digests_b[name]:
+            unknown.setdefault(NOT_COMPARABLE_UNAVAILABLE, []).append(name)
+        elif key_a != key_b:
+            unknown.setdefault(NOT_COMPARABLE_OTHER_KEY, []).append(name)
+        elif digests_a[name] != digests_b[name]:
+            changed.append(name)
+    # The reason first: a long list of names is cut in the text report.
+    reasons = [
+        f"{reason}: request settings {', '.join(names)}" for reason, names in unknown.items()
+    ]
+    return [f"gen_ai.request.{name}" for name in changed], reasons
+
+
 def _compare_settings(
     a: dict[str, Any], b: dict[str, Any], changed_params: list[str]
-) -> tuple[list[str], list[str]]:
-    """``(changed_params, not_compared)`` with the request settings of two calls.
+) -> tuple[list[str], list[str], list[str]]:
+    """``(changed_params, not_recorded, not_comparable)`` with the settings of two calls.
 
     A record from before the settings were kept says nothing about them, so they are
     named as not compared rather than as changed, and so is a limit it did not record
     because the request spelt it ``max_completion_tokens``.
     """
-    block_a, block_b = _native_withheld_block(a), _native_withheld_block(b)
-    if block_a is not None or block_b is not None:
-        if block_a is None or block_b is None:
-            return changed_params, []  # content on one side only: said already
-        digests = [block.get("request_settings_digest") for block in (block_a, block_b)]
-        if None in digests:
-            return changed_params, ["settings"] if any(digests) else []
-        if digests[0] != digests[1] and block_a.get("key_id") == block_b.get("key_id"):
-            changed_params = sorted([*changed_params, "gen_ai.request.settings"])
-        return changed_params, []
-
-    settings_a = _extension(a, REQUEST_SETTINGS_EXT)
-    settings_b = _extension(b, REQUEST_SETTINGS_EXT)
-    if isinstance(settings_a, dict) and isinstance(settings_b, dict):
-        differing = [
-            f"gen_ai.request.{key}"
-            for key in (settings_a.keys() | settings_b.keys()) - {_LIMIT_SPELLING}
-            if (key in settings_a) != (key in settings_b)
-            or values_differ(settings_a.get(key), settings_b.get(key))
-        ]
-        return sorted([*changed_params, *differing]), []
+    settings_a = read_digests(_extension(a, REQUEST_SETTINGS_EXT))
+    settings_b = read_digests(_extension(b, REQUEST_SETTINGS_EXT))
+    if settings_a is not None and settings_b is not None:
+        differing, reasons = _compare_digests(settings_a, settings_b)
+        return sorted([*changed_params, *differing]), [], reasons
     for old, new in ((a, settings_b), (b, settings_a)):
-        if isinstance(new, dict):
-            not_compared = set(new)
-            if _LIMIT_SPELLING in new and _MAX_TOKENS not in old:
+        if new is not None:
+            not_compared = set(new[1])
+            if _LIMIT_SPELLING in not_compared and _MAX_TOKENS not in old:
                 changed_params = [p for p in changed_params if p != _MAX_TOKENS]
             else:
                 not_compared.discard(_LIMIT_SPELLING)
-            # ``{}`` names no key, yet the other record may have had any of them set.
-            return changed_params, sorted(not_compared) or ["settings"]
-    return changed_params, []
+            # No digest names no setting, yet the other record may have had any of them.
+            return changed_params, sorted(not_compared) or ["settings"], []
+    return changed_params, [], []
 
 
 _CONVERSE_SURFACES = (BEDROCK_CONVERSE_SURFACE, BEDROCK_CONVERSE_STREAM_SURFACE)
 
 
-def _compare_bedrock_request(a: dict[str, Any], b: dict[str, Any]) -> tuple[list[str], bool]:
-    """``(changed_params, not_recorded)`` for a Converse request beside its messages.
+def _compare_bedrock_request(
+    a: dict[str, Any], b: dict[str, Any]
+) -> tuple[list[str], list[str], list[str]]:
+    """``(changed_params, not_recorded, not_comparable)`` for a Converse request beside
+    its messages.
 
     ``system``, ``toolConfig`` and ``additionalModelRequestFields`` are kept in an
-    extension of their own, in older captures too. Above the size limit only a marker
-    is kept, and two markers establish nothing.
+    extension of their own: as keyed digests, and in older captures as sent.
     """
     if any(_extension(r, API_SURFACE_EXT) not in _CONVERSE_SURFACES for r in (a, b)):
-        return [], False
-    if _native_withheld_block(a) is not None or _native_withheld_block(b) is not None:
-        return [], False  # compared by keyed digest only
+        return [], [], []
     found = [_extension(r, BEDROCK_REQUEST_EXT) for r in (a, b)]
-    # Masked here too: an older capture holds them as sent, and a rotated token is no change.
-    kept_a, kept_b = (
-        mask_request_credentials(value) if isinstance(value, dict) else {} for value in found
-    )
-    omitted_a, omitted_b = "omitted" in kept_a, "omitted" in kept_b
-    if omitted_a and omitted_b:
-        return [], True
-    if omitted_a or omitted_b:  # one request is over the limit and the other is not
-        keys = sorted(kept_b if omitted_a else kept_a) or ["settings"]
-    else:
-        keys = sorted(
-            key
-            for key in kept_a.keys() | kept_b.keys()
-            if (key in kept_a) != (key in kept_b)
-            or values_differ(kept_a.get(key), kept_b.get(key))
+    digests_a, digests_b = (read_digests(value) for value in found)
+    if digests_a is not None and digests_b is not None:
+        changed, reasons = _compare_digests(digests_a, digests_b)
+        return changed, [], reasons
+    if digests_a is None and digests_b is None:
+        if _native_withheld_block(a) is not None or _native_withheld_block(b) is not None:
+            return [], [], []  # compared by keyed digest only
+        # A rotated credential is no change between two older captures either.
+        kept_a, kept_b = (
+            without_credentials(value) if isinstance(value, dict) else {} for value in found
         )
-    return [f"gen_ai.request.{key}" for key in keys], False
+        omitted_a, omitted_b = "omitted" in kept_a, "omitted" in kept_b
+        if omitted_a and omitted_b:
+            return [], [], [REQUEST_NOT_RECORDED]
+        if omitted_a or omitted_b:  # one request is over the limit and the other is not
+            keys = sorted(kept_b if omitted_a else kept_a) or ["settings"]
+        else:
+            keys = sorted(
+                key
+                for key in kept_a.keys() | kept_b.keys()
+                if (key in kept_a) != (key in kept_b)
+                or values_differ(kept_a.get(key), kept_b.get(key))
+            )
+        return [f"gen_ai.request.{key}" for key in keys], [], []
+    # One side holds digests, the other an older capture or no setting at all.
+    new, old = (digests_a, found[1]) if digests_a is not None else (digests_b, found[0])
+    assert new is not None
+    clear = old if isinstance(old, dict) else {}
+    if "omitted" in clear:
+        return [], sorted(new[1]) or ["settings"], []
+    one_side = sorted(new[1].keys() ^ clear.keys())
+    both = sorted(new[1].keys() & clear.keys())
+    return [f"gen_ai.request.{key}" for key in one_side], both, []
 
 
 _RESULT_DIGEST = "io.novafabric.result_digest"
@@ -1043,12 +1071,15 @@ class DiffEngine:
                 provider_changed = a.get("gen_ai.system") != b.get("gen_ai.system")
                 # Sampling parameters are part of the request too: a temperature
                 # or seed change can alter every response (ADR-0303 Am. 2).
-                changed_params, not_compared = _compare_settings(a, b, _changed_params(a, b))
-                report.request_settings_not_compared = sorted(
-                    {*report.request_settings_not_compared, *not_compared}
+                changed_params, not_compared, not_comparable = _compare_settings(
+                    a, b, _changed_params(a, b)
                 )
-                bedrock_params, request_not_recorded = _compare_bedrock_request(a, b)
-                changed_params = sorted([*changed_params, *bedrock_params])
+                bedrock = _compare_bedrock_request(a, b)
+                changed_params = sorted([*changed_params, *bedrock[0]])
+                report.request_settings_not_compared = sorted(
+                    {*report.request_settings_not_compared, *not_compared, *bedrock[1]}
+                )
+                not_comparable = [*not_comparable, *bedrock[2]]
                 req_a = {
                     "model": a.get("gen_ai.request.model"),
                     "messages": a.get("gen_ai.request.messages"),
@@ -1102,8 +1133,8 @@ class DiffEngine:
                 resp_changed = resp_changed or beside_changed
                 if calls_not_recorded:
                     content.setdefault("content_not_comparable", TOOL_CALLS_NOT_RECORDED)
-                if request_not_recorded:
-                    content.setdefault("content_not_comparable", REQUEST_NOT_RECORDED)
+                if not_comparable:
+                    content.setdefault("content_not_comparable", "; ".join(not_comparable))
                 changed = (
                     req_changed
                     or resp_changed

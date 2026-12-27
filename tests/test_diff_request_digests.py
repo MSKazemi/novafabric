@@ -1,0 +1,274 @@
+"""Request settings reach a capsule as keyed digests only.
+
+Tool definitions and the settings beside them can carry credentials under any name, so
+their values are never written. ``nova diff`` says which setting changed. The values
+here are opaque on purpose: no scanner rule and no list of names knows them.
+"""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+from typing import Any
+
+import jsonschema
+import pytest
+from typer.testing import CliRunner
+
+from novafabric.capture._content_policy import ContentRetention, RunContentPolicy
+from novafabric.capture._content_projection import apply_content_policy
+from novafabric.capture._request_digests import digest_settings, without_credentials
+from novafabric.capture.capsule import CapsuleWriter
+from novafabric.capture.hooks._bedrock import BEDROCK_CONVERSE_SURFACE, BEDROCK_REQUEST_EXT
+from novafabric.capture.hooks._otel_genai import (
+    build_record_envelope,
+    extract_request_attributes,
+)
+from novafabric.capture.hooks._urllib3 import Urllib3Hook
+from novafabric.cli.main import app
+from novafabric.diff._engine import DiffEngine
+from novafabric.diff._format import format_text
+
+runner = CliRunner()
+ROOT = Path(__file__).resolve().parents[1]
+CALL_SCHEMA = json.loads((ROOT / "src/novafabric/schemas/model-call.schema.json").read_text())
+SETTINGS = "io.novafabric.request_settings"
+RUN_ID = "01HXAY7M5JZ8R7K4P9DPBYK2WX"
+BEDROCK = "https://bedrock-runtime.us-east-1.amazonaws.com/model"
+
+
+def _settings(value: str) -> dict[str, Any]:
+    """Every recorded setting, holding *value* where a secret could sit."""
+    return {
+        "tools": [{"type": "mcp", "server_label": "crm", "exaApiKey": value,
+                   "server_url": f"//user:{value}@mcp.example.invalid/sse?pat={value}",
+                   "requestheaders": {"X": value},
+                   "parameters": {"properties": {"a": {"properties": {
+                       "password": {"type": "string", "default": value}}}}}}],
+        "tool_choice": {"type": "function", "function": {"name": value}},
+        "functions": [{"name": "f", "connection_string": value}],
+        "function_call": {"name": value},
+        "response_format": {"type": "json_schema", "json_schema": {"name": value}},
+        "reasoning_effort": value,
+        "thinking": {"type": "enabled", "passwords": [value]},
+        "output_config": {"basic_auth": value},
+        "mcp_servers": [{"type": "url", "name": "crm", "environment": {"DSN": value}}],
+        "toolConfig": {"tools": [{"toolSpec": {"name": "t", "cookies": value}}]},
+        "additionalModelRequestFields": {"proxy_auth": value, "tokens": [value]},
+        "reasoning": {"summary": value},
+        "text": {"format": {"dsn": value}},
+    }
+
+
+NAMES = sorted(_settings("x"))
+
+
+def _record(body: dict[str, Any], url: str = "https://api.openai.com/v1/chat/completions",
+            system: str = "openai") -> dict[str, Any]:
+    record = build_record_envelope(
+        model_call_id=RUN_ID, parent_span_id="0" * 16, started_at="2026-01-01T00:00:00Z",
+        finished_at="2026-01-01T00:00:01Z", duration_ms=1, status="success",
+    )
+    record.update(extract_request_attributes(
+        {"model": "m", "messages": [], **body}, gen_ai_system=system, url=url,
+    ))
+    return record
+
+
+def _capsule(root: Path, run_id: str, record: dict[str, Any]) -> Path:
+    d = root / run_id
+    (d / "outputs").mkdir(parents=True)
+    (d / "capsule.yaml").write_text(f"run_id: {run_id}\nstatus: success\n")
+    (d / "model-calls.jsonl").write_text(json.dumps(record) + "\n")
+    (d / "tool-calls.jsonl").write_text("")
+    return d
+
+
+def _pair(root: Path, a: dict[str, Any], b: dict[str, Any]) -> tuple[Path, Path]:
+    return _capsule(root, "run-a", a), _capsule(root, "run-b", b)
+
+
+def _gate(a: Path, b: Path) -> Any:
+    return runner.invoke(app, ["diff", str(a), str(b), "--assert-no-regressions"])
+
+
+def _converse(root: Path, **extras: Any) -> dict[str, Any]:
+    """One Converse call as the urllib3 hook records it."""
+    writer = CapsuleWriter(run_id=RUN_ID, base_dir=root)
+    writer.open()
+    body = {"messages": [{"role": "user", "content": [{"text": "do it"}]}], **extras}
+    Urllib3Hook(writer, "0" * 16)._write_bedrock(
+        BEDROCK_CONVERSE_SURFACE, f"{BEDROCK}/m/converse", body, 200,
+        "2026-01-01T00:00:00Z", 1,
+    )
+    return json.loads((writer.capsule_dir / "model-calls.jsonl").read_text())
+
+
+@pytest.mark.parametrize(
+    ("system", "url"),
+    [
+        pytest.param("openai", "https://api.openai.com/v1/chat/completions", id="chat"),
+        pytest.param("openai", "https://api.openai.com/v1/responses", id="responses"),
+        pytest.param("anthropic", "https://api.anthropic.com/v1/messages", id="anthropic"),
+        pytest.param("aws.bedrock", f"{BEDROCK}/anthropic.m/converse", id="converse, no boto3"),
+        pytest.param("aws.bedrock", f"{BEDROCK}/anthropic.m/invoke", id="invoke_model"),
+    ],
+)
+def test_no_setting_value_reaches_the_capsule(tmp_path: Path, system: str, url: str) -> None:
+    writer = CapsuleWriter(run_id=RUN_ID, base_dir=tmp_path)
+    writer.open()
+
+    writer.append_model_call(_record(_settings("opaqueZq81"), url, system))
+
+    for path in (p for p in writer.capsule_dir.rglob("*") if p.is_file()):
+        assert b"opaqueZq81" not in path.read_bytes(), path.name
+    record = json.loads((writer.capsule_dir / "model-calls.jsonl").read_text())
+    assert sorted(record["extensions"][SETTINGS]["digests"]) == NAMES
+    jsonschema.validate(record, CALL_SCHEMA)
+
+
+def test_no_converse_value_reaches_the_capsule(tmp_path: Path) -> None:
+    values = _settings("opaqueZq81")
+    record = _converse(
+        tmp_path,
+        system=[{"text": "opaqueZq81"}],
+        toolConfig=values["toolConfig"],
+        additionalModelRequestFields=values["additionalModelRequestFields"],
+    )
+
+    for path in (p for p in tmp_path.rglob("*") if p.is_file()):
+        assert b"opaqueZq81" not in path.read_bytes(), path.name
+    assert sorted(record["extensions"][BEDROCK_REQUEST_EXT]["digests"]) == [
+        "additionalModelRequestFields", "system", "toolConfig",
+    ]
+
+
+@pytest.mark.parametrize("name", NAMES)
+def test_a_changed_setting_is_named_and_its_value_is_not(tmp_path: Path, name: str) -> None:
+    a, b = _pair(tmp_path, _record({name: _settings("opaque1")[name]}),
+                 _record({name: _settings("opaque2")[name]}))
+
+    result = _gate(a, b)
+    report = DiffEngine().compare(a, b)
+
+    assert result.exit_code == 1
+    # ``format_text``, not the command's output: that one is wrapped to the terminal.
+    assert f"request settings changed: {name}" in format_text(report)
+    assert "opaque" not in result.output + format_text(report)
+    (pair,) = report.model_call_pairs
+    assert pair["changed_params"] == [f"gen_ai.request.{name}"]
+
+
+@pytest.mark.parametrize("name", NAMES)
+def test_the_same_setting_still_passes(tmp_path: Path, name: str) -> None:
+    body = {name: _settings("opaque1")[name]}
+    a, b = _pair(tmp_path, _record(body), _record(body))
+
+    assert _gate(a, b).exit_code == 0
+
+
+def test_a_rotated_protocol_credential_is_not_a_change(tmp_path: Path) -> None:
+    def mcp(tag: str) -> dict[str, Any]:
+        return _record({"tools": [{
+            "type": "mcp", "server_url": f"https://u:{tag}@mcp.example.invalid/sse?token={tag}",
+            "authorization": tag,
+            "headers": {"Authorization": f"Bearer {tag}", "Cookie": tag, "X-API-Key": tag},
+        }], "mcp_servers": [{"authorization_token": tag}]})
+
+    a, b = _pair(tmp_path, mcp("opaque1"), mcp("opaque2"))
+
+    assert _gate(a, b).exit_code == 0
+
+
+def test_a_header_that_changes_behaviour_is_a_change(tmp_path: Path) -> None:
+    def mcp(readonly: str) -> dict[str, Any]:
+        return _record({"tools": [{"type": "mcp", "headers": {"X-MCP-Readonly": readonly}}]})
+
+    a, b = _pair(tmp_path, mcp("true"), mcp("false"))
+
+    assert _gate(a, b).exit_code == 1
+
+
+def test_a_parameter_named_like_a_credential_keeps_its_declaration() -> None:
+    schema = {"properties": {"authorization": {"type": "string"}, "cookie": {"type": "object"}}}
+
+    assert without_credentials(schema) == schema
+
+
+def test_a_record_from_another_installation_is_not_compared(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def made_at(home: str, effort: str) -> dict[str, Any]:
+        monkeypatch.setenv("NOVAFABRIC_HOME", str(tmp_path / home))
+        return _record({"reasoning_effort": effort})
+
+    for n, (first, second) in enumerate([("low", "low"), ("low", "high")]):
+        a, b = _pair(tmp_path / str(n), made_at("one", first), made_at("two", second))
+
+        report = DiffEngine().compare(a, b)
+        assert report.has_changes is False
+        assert report.is_complete is False
+        assert _gate(a, b).exit_code == 2
+        assert report.model_call_pairs[0]["content_not_comparable"] == (
+            "digest from another installation: request settings reasoning_effort"
+        )
+
+
+@pytest.mark.parametrize(
+    "make",
+    [
+        pytest.param(lambda tools: tools.values(), id="dict_values"),
+        pytest.param(lambda tools: (tool for tool in tools.values()), id="generator"),
+    ],
+)
+def test_tools_with_no_json_form_are_not_compared_and_not_consumed(
+    tmp_path: Path, make: Any
+) -> None:
+    tools = make({"a": {"name": "read_file"}})
+    record = _record({"tools": tools})
+    a, b = _pair(tmp_path, record, _record({"tools": make({"a": {"name": "delete_all"}})}))
+
+    assert record["extensions"][SETTINGS]["digests"] == {"tools": None}
+    assert list(tools) == [{"name": "read_file"}]
+    assert _gate(a, b).exit_code == 2
+    (pair,) = DiffEngine().compare(a, b).model_call_pairs
+    assert pair["content_not_comparable"] == "digest unavailable: request settings tools"
+
+
+def test_no_key_records_the_name_and_no_digest(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    blocked = tmp_path / "not-a-directory"
+    blocked.write_text("")
+    monkeypatch.setenv("NOVAFABRIC_HOME", str(blocked))
+
+    assert digest_settings({"tools": []}) == {
+        "alg": "hmac-sha256", "key_id": None, "digests": {"tools": None},
+    }
+
+
+def test_an_older_converse_capsule_is_noted_and_not_read_as_changed(tmp_path: Path) -> None:
+    old = _converse(tmp_path / "old", system=[{"text": "be careful"}])
+    new = _converse(tmp_path / "new", system=[{"text": "be careful"}])
+    old["extensions"][BEDROCK_REQUEST_EXT] = {"system": [{"text": "be careful"}]}
+    a, b = _pair(tmp_path, old, new)
+
+    report = DiffEngine().compare(a, b)
+    assert report.has_changes is False
+    assert report.request_settings_not_compared == ["system"]
+    assert _gate(a, b).exit_code == 0
+
+
+def test_a_run_that_withholds_content_keeps_the_digests(tmp_path: Path) -> None:
+    policy = RunContentPolicy(
+        retention=ContentRetention.MINIMIZED, key=b"k" * 32, key_id="0123456789ABCDEF"
+    )
+
+    def minimized(effort: str) -> dict[str, Any]:
+        return apply_content_policy(_record({"reasoning_effort": effort}), policy)[0]
+
+    changed = _pair(tmp_path / "changed", minimized("low"), minimized("high"))
+    same = _pair(tmp_path / "same", minimized("low"), minimized("low"))
+
+    assert _gate(*changed).exit_code == 1
+    assert _gate(*same).exit_code == 0

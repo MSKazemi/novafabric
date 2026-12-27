@@ -755,8 +755,9 @@ guardrail and content-filter stops → `content_filter`; the raw value is kept),
 `"aws.bedrock.converse_stream"`. The request side gets `gen_ai.request.model`
 from the URL (`/model/<modelId>/converse`, URL-decoded, e.g.
 `qwen.qwen3-32b-v1:0`), `inferenceConfig` as the sampling attributes, the
-`messages` verbatim (Bedrock content blocks), and `system` / `toolConfig` /
-`additionalModelRequestFields` verbatim under `io.novafabric.bedrock.request`.
+`messages` verbatim (Bedrock content blocks), and a keyed digest of each of
+`system` / `toolConfig` / `additionalModelRequestFields`, never the value, under
+`io.novafabric.bedrock.request` (captures from earlier versions hold the values).
 botocore reads the body itself, so the hook never does: it copies the bytes as
 botocore reads them (at once for `Converse`, as the workload iterates for
 `ConverseStream`) and writes the record when that read ends; a stream closed

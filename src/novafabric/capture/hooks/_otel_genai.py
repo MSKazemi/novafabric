@@ -33,7 +33,7 @@ from typing import Any
 from urllib.parse import urlsplit
 
 from novafabric.capture._jsonable import to_jsonable
-from novafabric.capture._request_credentials import mask_request_credentials
+from novafabric.capture._request_digests import digest_settings
 from novafabric.capture.events import _url_for_record
 
 # OTel-aligned mapping from request-body keys to semconv attribute names.
@@ -54,8 +54,9 @@ _REQUEST_FIELD_MAP: tuple[tuple[str, str, type | tuple[type, ...]], ...] = (
 
 
 #: Reverse-DNS extension key: the request settings beside the semconv ones that change
-#: what the model may do. Written on every record, ``{}`` when none was set, so that
-#: "not set" can be told from a record made before they were recorded.
+#: what the model may do, each as a keyed digest, never the value. Written on every record,
+#: with no digests when none was set, so that "not set" can be told from a record made
+#: before they were recorded.
 REQUEST_SETTINGS_EXT = "io.novafabric.request_settings"
 _SETTING_KEYS = (
     "tools", "tool_choice", "functions", "function_call", "response_format",
@@ -64,6 +65,8 @@ _SETTING_KEYS = (
 )
 #: Responses API objects under names other APIs use for a prompt, so only an object.
 _OBJECT_SETTING_KEYS = ("reasoning", "text")
+#: Every setting name a record can hold (``system``: a Bedrock Converse request).
+REQUEST_SETTING_NAMES = frozenset({*_SETTING_KEYS, *_OBJECT_SETTING_KEYS, "system"})
 #: How the SDKs spell "argument not passed".
 _UNSET_TYPES = frozenset({"NotGiven", "Omit"})
 
@@ -71,14 +74,11 @@ _UNSET_TYPES = frozenset({"NotGiven", "Omit"})
 def _request_settings(body: dict[str, Any]) -> dict[str, Any]:
     keys = [k for k in _SETTING_KEYS if k in body]
     keys += [k for k in _OBJECT_SETTING_KEYS if isinstance(body.get(k), dict)]
-    settings = {
-        k: to_jsonable(body[k])
+    return {
+        k: body[k]
         for k in keys
         if body[k] is not None and type(body[k]).__name__ not in _UNSET_TYPES
     }
-    # A tool entry can carry the credential of its server.
-    masked: dict[str, Any] = mask_request_credentials(settings)
-    return masked
 
 
 def _extract_stop_sequences(body: dict[str, Any]) -> list[str] | None:
@@ -246,7 +246,6 @@ def extract_request_attributes(
 
     identity = identity_extension(gen_ai_system, body.get("model"))
     attrs["extensions"] = {} if identity is None else {IDENTITY_EXT: identity}
-    attrs["extensions"][REQUEST_SETTINGS_EXT] = settings
 
     # Optional/conditional fields per OTel semconv "Required when applicable".
     for body_key, attr_name, expected_type in _REQUEST_FIELD_MAP:
@@ -283,6 +282,8 @@ def extract_request_attributes(
     n = _extract_choice_count(body)
     if n is not None:
         attrs["gen_ai.request.choice.count"] = n
+
+    attrs["extensions"][REQUEST_SETTINGS_EXT] = digest_settings(settings)
 
     return attrs
 

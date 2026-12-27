@@ -72,7 +72,7 @@
       "items": {
         "type": "string"
       },
-      "description": "Request settings that one side of a paired call did not record (a capsule written before they were kept). A note: it changes neither complete nor the exit code. Optional."
+      "description": "Request settings that one side of a paired call did not record in comparable form (a capsule written before their digests were kept). A note: it changes neither complete nor the exit code. Optional."
     },
     "has_changes": {
       "type": "boolean",

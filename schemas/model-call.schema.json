@@ -554,9 +554,37 @@
           },
           "description": "Additive, optional. The calls of a reply that are not Message.tool_calls, as [choice index, {type, name, input | arguments}]: type 'custom' (an OpenAI custom tool call, free-text input) or 'function_call' (the legacy function_call, arguments as an object). Call ids are not kept. Replay does not serve them."
         },
+        "io.novafabric.bedrock.request": {
+          "type": "object",
+          "description": "Additive, optional. The system, toolConfig and additionalModelRequestFields of a Bedrock Converse request. Written as {alg, key_id, digests}, as io.novafabric.request_settings: a keyed digest of each, never the value. Earlier versions wrote the values themselves, or {omitted} when too large."
+        },
         "io.novafabric.request_settings": {
           "type": "object",
-          "description": "Additive, optional. The request settings beside the gen_ai.request.* fields: tools, tool_choice, functions, function_call, response_format, reasoning_effort, thinking, output_config, mcp_servers, toolConfig, additionalModelRequestFields, the Responses API reasoning and text objects, and max_completion_tokens (also recorded as gen_ai.request.max_tokens). Credential values (authorization, header and secret values, credential-named keys) are replaced with [REDACTED:request-credential]. An empty object: none was set. Absent: not recorded, or a Bedrock Converse call, whose system, toolConfig and additionalModelRequestFields are in io.novafabric.bedrock.request."
+          "required": [
+            "alg",
+            "digests"
+          ],
+          "properties": {
+            "alg": {
+              "const": "hmac-sha256"
+            },
+            "key_id": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "digests": {
+              "type": "object",
+              "additionalProperties": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            }
+          },
+          "description": "Additive, optional. A keyed digest (HMAC-SHA-256 under the installation's content-digest key, never the value) of each request setting beside the gen_ai.request.* fields: tools, tool_choice, functions, function_call, response_format, reasoning_effort, thinking, output_config, mcp_servers, toolConfig, additionalModelRequestFields, the Responses API reasoning and text objects, and max_completion_tokens (whose value is gen_ai.request.max_tokens). No digests: none was set. A null digest: set, and not comparable (no usable key, or a value with no JSON form, such as a generator). Absent: not recorded, or a Bedrock Converse call, whose system, toolConfig and additionalModelRequestFields are digested the same way in io.novafabric.bedrock.request."
         },
         "io.novafabric.stream_complete": {
           "type": "boolean",

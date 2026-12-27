@@ -4,6 +4,7 @@ import json
 from typing import Any
 
 from novafabric._oneline import DEFAULT_LIMIT, PATH_LIMIT, one_line
+from novafabric.capture.hooks._otel_genai import REQUEST_SETTING_NAMES
 from novafabric.diff._first_divergence import format_first_divergence
 from novafabric.diff._report import DiffReport
 from novafabric.diff._withheld import NOT_RECORDED
@@ -236,6 +237,16 @@ def _shown(value: Any, limit: int = DEFAULT_LIMIT) -> str:
     return one_line(value, limit)
 
 
+def _settings_note(pair: dict[str, Any]) -> str:
+    """Which request settings changed: the name only, the record holds no value."""
+    names = [
+        name
+        for param in pair.get("changed_params") or []
+        if (name := str(param).removeprefix("gen_ai.request.")) in REQUEST_SETTING_NAMES
+    ]
+    return f" (request settings changed: {_shown(', '.join(names))})" if names else ""
+
+
 def _placeholder_note(pair: dict[str, Any]) -> str:
     """`` (replay placeholder: live, not recorded)`` for a pair holding a replay
     capsule placeholder: the replay never recorded that call's content."""
@@ -275,7 +286,10 @@ def format_text(report: DiffReport) -> str:
     if changed_models or added_models or removed_models:
         lines.append("Model calls:")
         for p in changed_models:
-            lines.append(f"  ~ call at span {_shown(p.get('span_id', '?'))}{_placeholder_note(p)}")
+            lines.append(
+                f"  ~ call at span {_shown(p.get('span_id', '?'))}"
+                f"{_placeholder_note(p)}{_settings_note(p)}"
+            )
         for p in added_models:
             lines.append(
                 f"  + call at span {_shown(p.get('span_id', '?'))} (added){_placeholder_note(p)}"

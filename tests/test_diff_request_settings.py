@@ -26,7 +26,6 @@ from novafabric.capture.hooks._otel_genai import (
     extract_request_attributes,
 )
 from novafabric.capture.hooks._urllib3 import Urllib3Hook
-from novafabric.capture.secrets import SecretScannerV0
 from novafabric.cli.main import app
 from novafabric.diff._engine import DiffEngine
 from novafabric.diff._format import format_github_annotations, format_text
@@ -57,7 +56,7 @@ def _without_settings(record: dict[str, Any]) -> dict[str, Any]:
     """As a capsule written before the settings were recorded holds the call."""
     old = json.loads(json.dumps(record))
     settings = old["extensions"].pop(SETTINGS)
-    if "max_completion_tokens" in settings:
+    if "max_completion_tokens" in settings["digests"]:
         del old["gen_ai.request.max_tokens"]
     return old
 
@@ -167,18 +166,7 @@ def test_unset_sentinels_and_nulls_are_not_settings() -> None:
     sentinel = type("NotGiven", (), {})()
     record = _record({"tools": sentinel, "tool_choice": None, "text": "a prompt"})
 
-    assert record["extensions"][SETTINGS] == {}
-
-
-def test_a_recorded_setting_is_masked_like_the_rest_of_the_capsule(tmp_path: Path) -> None:
-    secret = "sk-" + "A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8S9t0U1v2W3x4"
-    capsule = _capsule(
-        tmp_path, "run-a", _record({"tools": [_tool("f", f"use the key {secret}")]})
-    )
-
-    SecretScannerV0(capsule_dir=capsule, run_id="run-a").scan_and_redact()
-
-    assert secret not in (capsule / "model-calls.jsonl").read_text()
+    assert record["extensions"][SETTINGS]["digests"] == {}
 
 
 def test_a_run_that_withholds_content_still_compares_settings(tmp_path: Path) -> None:
@@ -200,11 +188,12 @@ def test_a_run_that_withholds_content_still_compares_settings(tmp_path: Path) ->
     )
 
     assert "delete_all" not in json.dumps(minimized(delete))
+    assert minimized(delete)["extensions"][SETTINGS] == delete["extensions"][SETTINGS]
     assert _gate(*changed).exit_code == 1
     assert _gate(*same).exit_code == 0
     report = DiffEngine().compare(*older)
     assert report.has_changes is False
-    assert report.request_settings_not_compared == ["settings"]
+    assert report.request_settings_not_compared == ["tools"]
 
 
 def test_a_capture_records_the_settings_through_the_sdk_hook(tmp_path: Path) -> None:
@@ -221,9 +210,8 @@ def test_a_capture_records_the_settings_through_the_sdk_hook(tmp_path: Path) -> 
                     tools=[_tool("read_file")], reasoning_effort="low")
 
     record = json.loads((writer.capsule_dir / "model-calls.jsonl").read_text())
-    assert record["extensions"][SETTINGS] == {
-        "tools": [_tool("read_file")], "reasoning_effort": "low",
-    }
+    assert set(record["extensions"][SETTINGS]["digests"]) == {"tools", "reasoning_effort"}
+    assert "read_file" not in json.dumps(record)
 
 
 def test_a_run_without_any_setting_does_not_pass_an_older_capsule_silently(
@@ -295,10 +283,14 @@ def test_the_same_converse_request_still_passes(
     jsonschema.validate(record, CALL_SCHEMA)
 
 
-def test_converse_requests_too_large_to_record_are_not_a_pass(tmp_path: Path) -> None:
-    system = [{"text": "x" * MAX_VERBATIM_BYTES}]
-    a, b = _pair(tmp_path, _converse(tmp_path / "1", system=system),
-                 _converse(tmp_path / "2", system=system))
+def test_older_converse_captures_that_dropped_a_large_request_are_not_a_pass(
+    tmp_path: Path,
+) -> None:
+    record = _converse(tmp_path / "1", system=[{"text": "be careful"}])
+    record["extensions"]["io.novafabric.bedrock.request"] = {
+        "omitted": f"larger than {MAX_VERBATIM_BYTES} bytes"
+    }
+    a, b = _pair(tmp_path, record, record)
 
     assert _gate(a, b).exit_code == 2
 
@@ -309,6 +301,4 @@ def test_an_invoke_model_request_keeps_its_tool_settings() -> None:
 
     attrs = extract_request_attributes(body, url=url, gen_ai_system="aws.bedrock")
 
-    assert attrs["extensions"][SETTINGS] == {
-        "tools": [{"name": "read_file"}], "tool_choice": {"type": "any"},
-    }
+    assert set(attrs["extensions"][SETTINGS]["digests"]) == {"tools", "tool_choice"}

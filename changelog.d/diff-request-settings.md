@@ -2,17 +2,16 @@
 section: Fixed
 ---
 
-- **Fixed:** capture records `max_completion_tokens` (as `gen_ai.request.max_tokens`), tool
-  definitions (`mcp_servers` and `toolConfig` included), `tool_choice`, `response_format`, the
-  reasoning and `thinking` settings, `output_config` and `additionalModelRequestFields`, and
-  `nova diff` compares them. Before, a change in any of them compared as identical and passed
-  `--assert-no-regressions`. They are stored in `extensions["io.novafabric.request_settings"]`.
-  Credentials in them (`authorization`, header, secret and environment values, keys named like a
-  credential, URL userinfo and credential query values) are replaced before the record is written.
-  That also covers the Bedrock request extension, where earlier versions replaced only what the
-  secret scanner recognized: capsules already captured keep what they hold. A secret in a URL
-  path, or in free text that no scanner rule recognizes, is kept. A capsule from an earlier
-  version does not read as changed: the report notes what was not compared, so re-capture a
-  baseline to compare it. For Bedrock Converse, `nova diff` now compares the recorded `system`,
-  `toolConfig` and `additionalModelRequestFields`, in older capsules too, so a change between two
-  existing captures is now reported.
+- **Fixed:** `nova diff` compares the request settings that change what a model may do: tool
+  definitions (`mcp_servers` and `toolConfig` included), `tool_choice`, `response_format`,
+  `max_completion_tokens`, the reasoning and `thinking` settings, `output_config`,
+  `additionalModelRequestFields` and the Bedrock Converse system prompt. Before, a change in any
+  of them compared as identical and passed `--assert-no-regressions`. Capsules hold a keyed
+  digest of each setting, never its value, so `nova diff` names the changed setting and cannot
+  show the change. Digests made under different content-digest keys are not comparable: between
+  two installations, such as CI runners that keep no `NOVAFABRIC_HOME`, the gate now exits `2`
+  for runs that set any of these. A capsule from an earlier version does not read as changed:
+  the report notes what was not compared, so re-capture a baseline to compare it.
+- **Changed:** a Bedrock Converse capture keeps keyed digests of `system`, `toolConfig` and
+  `additionalModelRequestFields` in `extensions["io.novafabric.bedrock.request"]`, no longer
+  their values. Capsules already captured keep what they hold.

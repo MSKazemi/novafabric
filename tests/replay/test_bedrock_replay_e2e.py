@@ -133,9 +133,10 @@ def test_converse_and_converse_stream_round_trip(
         assert record["gen_ai.request.messages"] == [
             {"role": "user", "content": [{"text": "hi"}]}
         ]
-        assert record["extensions"]["io.novafabric.bedrock.request"]["system"] == [
-            {"text": "be brief"}
-        ]
+        # The system prompt is kept as a keyed digest, never as sent.
+        request = record["extensions"]["io.novafabric.bedrock.request"]
+        assert len(request["digests"]["system"]) == 64
+        assert "be brief" not in json.dumps(record)
         assert record["extensions"]["io.novafabric.record_role"] == "logical"
         assert record["gen_ai.usage.input_tokens"] == 7
         assert "authorization" not in json.dumps(record).lower()
@@ -173,8 +174,8 @@ def test_a_tool_use_turn_and_its_tool_result_round_trip(
         (call,) = choice["message"]["tool_calls"]
         assert call["name"] == "get_weather" and call["arguments"] == {"city": "capture-answer"}
         assert call["id"].startswith("tooluse_capture-answer_")
-        assert record["extensions"]["io.novafabric.bedrock.request"]["toolConfig"]["tools"][0][
-            "toolSpec"]["name"] == "get_weather"
+        request = record["extensions"]["io.novafabric.bedrock.request"]
+        assert len(request["digests"]["toolConfig"]) == 64
 
     result, replay, replayed = _replay(env, monkeypatch, capsule)
     _assert_faithful(env, result, replay, captured, replayed, model_calls=4)
