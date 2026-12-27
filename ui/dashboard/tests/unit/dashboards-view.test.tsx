@@ -362,6 +362,25 @@ describe('DashboardsView', () => {
       expect(await screen.findByRole('region', { name: 'No dashboard or widget file passed validation.' })).toBeInTheDocument();
       expect(screen.getByTestId('invalid-files')).toHaveTextContent('DSL rejects');
     });
+
+    it.each([
+      ['no file refused', []],
+      ['every file read was refused', LIST.invalid_files],
+    ])('a cut list with nothing to show says it is partial, not that nothing is there: %s', async (_, invalid_files) => {
+      mocks.listDashboards.mockResolvedValue({
+        ...EMPTY,
+        invalid_files,
+        truncated: true,
+        truncated_reasons: ['only the first 1,000 of 1,200 widget files are listed'],
+      });
+      renderView();
+      expect(await screen.findByTestId('dashboards-list-part')).toHaveTextContent(
+        'Partial: only the first 1,000 of 1,200 widget files are listed.',
+      );
+      expect(screen.queryByText(/No dashboards or widgets installed yet|passed validation/)).toBeNull();
+      expect(screen.getByRole('button', { name: /Add or import/ })).toBeInTheDocument();
+      expect(screen.queryAllByTestId('invalid-files')).toHaveLength(invalid_files.length ? 1 : 0);
+    });
   });
 
   it('the tab renders inside the shared shell', async () => {
