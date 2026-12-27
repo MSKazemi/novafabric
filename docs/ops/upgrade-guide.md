@@ -85,7 +85,7 @@ No database migration has to be undone. Install v0.125.0 again. These difference
 |---|---|
 | It sends the requests of a run comparison, the model registry calls, the feedback import, score receipts and run lookup to a Databricks address again, where a redirect may be followed (experimental). | give it addresses that are not Databricks ones |
 | It accepts names over 1,024 characters again on the SCIM routes and on `POST /api/admin/roles`, and parses asset specs where they hold up other requests. | your identity provider |
-| It can leave a capsule with a secret that only its key names unsealed, and writes no audit entry for a hold whose ledger flush fails or whose line is only partly written. | `nova hold list` after a failed `nova hold place` |
+| It can leave a capsule with a secret that only its key names unsealed, and writes no audit entry for a hold whose ledger flush fails or whose line is only partly written. | `nova hold list` after a failed `nova hold create` |
 | It seals the other shapes of a password in `capsule.yaml` as written, and masks with ruleset `v27` again. | manifests that hold passwords; support bundles before you share them |
 
 ---
