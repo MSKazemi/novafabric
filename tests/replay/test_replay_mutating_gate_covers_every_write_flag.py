@@ -255,8 +255,9 @@ def test_cli_refuses_each_write_flag_under_a_deny_policy(
     result = runner.invoke(
         app, ["replay", str(_capsule(tmp_path)), "--dry-run", cli_flag, "-o", str(out)]
     )
-    assert result.exit_code != 0
-    assert isinstance(result.exception, PolicyDeniedError), result.output
+    assert result.exit_code == 1, result.output
+    assert isinstance(result.exception, SystemExit), result.exception  # no traceback
+    assert "replay refused" in result.output and "deny-all" in result.output
     deny_all.evaluate.assert_called_once()
     assert not out.exists()
 

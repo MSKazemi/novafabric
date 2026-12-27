@@ -14,6 +14,7 @@ from novafabric._oneline import printable, visible
 from novafabric._paths import default_replays_dir
 from novafabric.cli._capsule_ref import CapsuleRefError, resolve_capsule_ref
 from novafabric.cli._markup import safe as escape
+from novafabric.policy import PolicyDeniedError
 from novafabric.replay._engine import MASKING_ERROR_TYPE, ReplayEngine
 from novafabric.replay._errors import ReplayOverrideUnenforceableError, ReplayUndeclaredToolError
 from novafabric.replay._fidelity import REQUIRED_CHECKS, REQUIRED_WHEN_PRESENT
@@ -520,6 +521,9 @@ def replay_cmd(
         raise typer.Exit(code=2) from exc
     except InterventionError as exc:
         console.print(f"[red]✗ Intervention error:[/red] {escape(visible(exc))}")
+        raise typer.Exit(code=1) from exc
+    except PolicyDeniedError as exc:
+        typer.echo(_policy_refusal(exc), err=True)
         raise typer.Exit(code=1) from exc
 
     if result.status == "dry_run":
@@ -1084,6 +1088,23 @@ def _print_fidelity(fidelity: dict[str, Any]) -> None:
 #: A replay that stopped for one of these exits with a code the replayed command could
 #: also return itself (124 on a timeout, 1 on a launch error), so the reason is printed.
 _STOP_REASONS_THE_EXIT_CODE_CANNOT_SHOW = frozenset({"ReplayTimeout", "ReplayLaunchError"})
+
+
+def _policy_refusal(denied: PolicyDeniedError) -> str:
+    """What the ``replay_mutating`` gate refused, and what a permit takes.
+
+    No option of this command supplies a role, so the message must not suggest one.
+    """
+    reason = visible(denied.reason) or "the policy gave no reason"
+    return (
+        f"error: replay refused: the replay_mutating policy denied it: {reason} "
+        f"(decision_id={denied.decision_id})\n"
+        'nova replay asks the policy about subject.user "cli" with no roles, and no option '
+        "supplies one. Replay without --allow-mutating, --allow-external-side-effects and "
+        "--allow-unknown-mutation, or set NOVAFABRIC_POLICY_BUNDLE_PATH to a copy of the "
+        "built-in bundle whose novafabric.defaults.replay_mutating policy allows this "
+        "(needs opa)."
+    )
 
 
 def _refusal_exit_code(error: dict[str, Any]) -> int:

@@ -100,7 +100,8 @@ Before it branches, `ReplayEngine.run`:
   `--allow-external-side-effects`, `--allow-unknown-mutation`;
   `replay/_flags.py:ReplayFlags.permits_writes`), evaluates the
   `replay_mutating` policy, writes the decision to the audit log, and refuses
-  the replay on a deny or a policy-engine error. *Changed in v0.106.0:*
+  the replay on a deny or a policy-engine error. The gate sends no roles, so the
+  built-in policy (`admin` only) denies whenever `opa` evaluates it. *Changed in v0.106.0:*
   up to v0.105.0 only `--allow-mutating` triggered it.
 
 Every mode writes `replay_result.yaml` (`replay/_result.py:write_replay_result`,

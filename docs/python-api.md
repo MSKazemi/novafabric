@@ -609,7 +609,7 @@ sandbox or against test credentials.
 | `capsule_dir` | `Path` |
 | `flags` | `ReplayFlags` |
 | `base_dir` | `Path \| None` — defaults to `$NOVAFABRIC_HOME/replays/` (`_paths.default_replays_dir()`; `./.novafabric/replays/` under the current directory up to v0.106.0) |
-| `actor` | `str` — the identity the `replay_mutating` policy gate evaluates (`subject.user`, consulted when a write-permitting flag is set) and the audit log records; default `"cli"` |
+| `actor` | `str` — the identity the `replay_mutating` policy gate evaluates (`subject.user`, consulted when a write-permitting flag is set) and the audit log records; default `"cli"`. No roles are sent, so the built-in policy, which allows only `admin`, denies |
 
 ### `ReplayEngine.run() → ReplayResult`
 
