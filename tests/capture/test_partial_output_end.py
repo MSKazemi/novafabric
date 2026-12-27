@@ -180,9 +180,9 @@ def test_many_taken_lines_do_not_stall_the_search_for_the_cut() -> None:
     # Each of the taken lines ends every line of a long output.
     filler = b"x a\n" * (1 << 20)
     begin = b"-----BEGIN " + b"PRIVATE KEY-----\n"
-    last = b"api_key " + _TOKEN[:30].encode()
+    last = b"api... " + _TOKEN[:30].encode()  # the rule takes "api", cut short
     stored = filler + begin + _KEY_LINE.encode() + b"a\n" * 64 + last
-    kept = filler + begin + b"[REDACTED:private-key]_key [REDACTED:x]"
+    kept = filler + begin + b"[REDACTED:private-key]... [REDACTED:x]"
 
     cut, removed = _cut_point(kept, len(kept), stored, len(stored), len(last))
 

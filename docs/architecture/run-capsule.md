@@ -453,7 +453,7 @@ that carries a key-shaped match is dropped
 ([which files count as binary](#text-with-bytes-that-are-not-utf-8)). A final residual pass rescans every
 file in the finished capsule before `evidence_digests` is computed, and the final
 manifest is checked again before it is sealed. The rule pack is `gitleaks-core-v0`
-0.15.8, which matches known key formats, URL passwords and values after a name such as `password=`. Its proof file records:
+0.15.9, which matches known key formats, URL passwords and values after a name such as `password=`. Its proof file records:
 
 - the SHA-256 of each scanned file before redaction and as finally written. Where a
   value a person chose was found (such as a URL password), the value recorded for
@@ -484,7 +484,7 @@ a capsule contains no secret: detection is by pattern, so a secret in a format o
 rule knows passes through unchanged and the proof shows zero findings for it. The known
 limits are listed below.
 
-**Detected** by `gitleaks-core-v0` 0.15.8 (40 rules, `capture/secrets.py:_RULES`):
+**Detected** by `gitleaks-core-v0` 0.15.9 (40 rules, `capture/secrets.py:_RULES`):
 API keys with a known prefix for OpenAI, Anthropic, Hugging Face, Replicate,
 LangFuse, LangSmith, Weaviate, Qdrant and Pinecone (`pckey_`/`pcsk_`); from pack 0.11.0
 Groq (`gsk_`) and Perplexity (`pplx-`) keys with 40 or more letters or digits; from pack 0.13.0
@@ -511,7 +511,10 @@ digits, `_` or `-`, with a letter and a digit, so `git@` and `ssh://` user names
 pack 0.9.0 the body of a PEM private key (also when each line carries a short prefix: a line
 number as `cat -n` or `grep -n` print it, a file name as `grep -H` prints it, the `-` or `+`
 of a diff, `>` quoting, a `#`, `//`, `*` or `;` comment mark, a `|`, or a numeric date or time
-such as `2026-01-31T10:11:12Z`), JSON Web Tokens, `Bearer` tokens (any run of
+such as `2026-01-31T10:11:12Z`; from pack 0.15.9, in a key that is cut off, a line after the first is
+read as part of the key only where no value can follow on it or where it starts with 40 base64
+characters or more, so that a password, a JSON Web Token or a prefixed token printed after the key is
+masked too), JSON Web Tokens, `Bearer` tokens (any run of
 8 or more after an `Authorization` name; elsewhere 16 or more with a digit), Slack
 tokens, Google API keys (`AIza…`), GitLab tokens (`glpat-` and the other `gl…-`
 prefixes), Stripe live keys (`sk_live_`, `rk_live_`), the value of an
@@ -649,6 +652,10 @@ as the name of a Kubernetes object in `secret.secretName` or a time in `token.ex
   holds a space, a quote or a backslash, and a number;
 - a value in a `name` / `value` pair (`{"name": "DB_PASSWORD", "value": "…"}`), unless the name is that of an
   AWS secret access key and comes first, or the pair is in `capsule.yaml` (see the password shapes above);
+- from pack 0.15.9, a line of a private key, after the first, that is shorter than 40 characters and has other text behind it
+  on the same line, such as a note; and one of 40 or more that runs straight into `.`, `_` or `-` and a
+  letter or digit. The other way round, a name of 40 or more unbroken letters and digits directly after a
+  cut-off key is still read as part of it, and the value behind it is left;
 - a legacy Pinecone key that is a bare UUID (indistinguishable from a run ID);
 - a 32-character Mistral-shaped token that reads as an exception class name: letters
   only, in CamelCase words, ending in `Error`, `Exception` or `Warning`;

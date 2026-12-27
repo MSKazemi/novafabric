@@ -133,7 +133,10 @@ PACK_NAME = "gitleaks-core-v0"
 # 0.15.8: one new rule, `api-key-field`, the value under a quoted key such as `api_key` or
 #        `apiKey`. A log or a text document with a few bytes that are not text, and no key in
 #        it, is also read by the rules that go by a name (see :func:`_holds_named_text`).
-PACK_VERSION = "0.15.8"
+# 0.15.9: no new rule; `private-key` reads a further line of a key only where no value can
+#        follow on it, or where it starts with 40 base64 characters or more. A name, a JWT or
+#        a prefixed token after a key that was cut off is left to its own rule.
+PACK_VERSION = "0.15.9"
 #                        0.4.0: + novafabric-webhook-secret (nvwh_, ADR-0205)
 
 # A rule that must not start inside a longer token is bounded on the left. In a
@@ -303,15 +306,55 @@ _PEM_PREFIX = (
     r"|-(?!-)|[>|#*;])"
 )
 _PEM_GAP = r"(?:" + _PEM_BREAK + r"|" + _PEM_PREFIX + r")*+"
+# A key that was cut off has no END line to stop at, and a name (`password`, `api_key`) or
+# the start of a token (`glpat`, `xoxb`, the header of a JWT) is a run of base64 characters
+# too. Taken for a line of the key, it is lost to the rule that reads the value behind it.
+# So a further line counts only where no value can follow on it, or where its run is long.
+_PEM_BLANK = r"(?:[ \t]|\\++t)"
+_PEM_LINE_END = (
+    # Blanks and colour codes. Not the backslash of a continued line: the next line is there.
+    r"(?:(?!\\++[\r\n])(?:" + _PEM_BLANK + r"|" + SEQUENCE_PATTERN
+    + r"|\\++33\[[0-9;]{0,32}+m))*+"
+    # Punctuation that holds nothing: a bracket, a comma, the `$` of `cat -A`, a gutter.
+    r"(?:\^M|[,;)\]}$|\u2502\u2503])*+" + _PEM_BLANK + r"*+"
+    # The end of the line, raw or written; a quote that closes a string (not one that opens
+    # a value or ends the name of a key); the END line; a truncation mark or closing tag.
+    r"(?:\Z|[\r\n\f\v\x00\x85\u2028\u2029]"
+    r"|\\++(?:[rnfv\r\n]|u000[aAdD]|u202[89]|x0[aAdD]|01[25]|\Z)|&#(?:1[03]|x[aAdD]);"
+    r"|(?:\\*+[\"'`]|\\++u00(?:22|27|60))"
+    r"(?=" + _PEM_BLANK + r"*+(?:[,;)\]}+>|<.#\"'`](?![A-Za-z0-9])|[\r\n]|\\++[rn\"'`]|\Z))"
+    r"|-----|\.\.\.|\u2026|(?:<|\\++u003[cC])(?:/|br))"
+)
+# A run this long is a line of a key whatever follows it, unless a separator joins it to
+# more, as in a JWT or another token written in parts.
+_PEM_LONG_RUN = (
+    r"(?:[A-Za-z0-9+/]|\\++/){40,}+={0,2}+(?![A-Za-z0-9+/=]|[._\-][A-Za-z0-9])"
+)
+#: Where the run that follows is a JWT, which is no key material: its own rule reads it.
+_PEM_NOT_JWT = r"(?!eyJ[A-Za-z0-9_\-]++\.eyJ)"
+# The next of the blank-separated parts of a key that was joined onto one line and wrapped.
+_PEM_NEXT_PART = (
+    r"(?:" + _PEM_LONG_RUN
+    + r"|(?:[A-Za-z0-9+/]|\\++/){16,}+={0,2}+(?=" + _PEM_LINE_END
+    + r"|" + _PEM_BLANK + r"++[A-Za-z0-9+/])"
+    + r"|" + _PEM_CHAR + r"++(?=" + _PEM_BLANK + r"*+-----END ))"
+)
+_PEM_FURTHER_LINE = (
+    r"(?:" + _PEM_CHAR + r"++(?=" + _PEM_LINE_END
+    + r"|" + _PEM_BLANK + r"++" + _PEM_NEXT_PART + r")"
+    + r"|" + _PEM_LONG_RUN + r")"
+)
 _PRIVATE_KEY = (
     r"-----BEGIN [A-Z0-9 ]{0,40}PRIVATE KEY(?: BLOCK)?-----" + _PEM_GAP +
     r"((?:[A-Za-z][A-Za-z\-]{0,30}:[^\\\r\n\"]{0,200}+" + _PEM_BREAK + _PEM_GAP + r"){0,8}+"
-    r"(?:[A-Za-z0-9+/]|\\++/){16}+" + _PEM_CHAR + r"*+"  # some JSON writers escape a `/`
+    + _PEM_NOT_JWT
+    + r"(?:[A-Za-z0-9+/]|\\++/){16}+" + _PEM_CHAR + r"*+"  # some JSON writers escape a `/`
     # A further line of the body; or, for a key joined onto one line, a long run or the
     # last one before the END line -- so words after a cut-off key are not taken.
-    r"(?:(?:[ \t]|\\++t)*+(?:\r?\n|\\++[rn])" + _PEM_GAP + _PEM_CHAR + r"++"
+    r"(?:(?:[ \t]|\\++t)*+(?:\r?\n|\\++[rn])" + _PEM_GAP + _PEM_FURTHER_LINE +
     r"|(?:[ \t]|\\++t)++"
-    r"(?:" + _PEM_CHAR + r"{16,}+|" + _PEM_CHAR + r"++(?=(?:[ \t]|\\++t)*+-----END ))"
+    r"(?:" + _PEM_NOT_JWT + _PEM_CHAR + r"{16,}+|"
+    + _PEM_CHAR + r"++(?=(?:[ \t]|\\++t)*+-----END ))"
     r")*+)"
 )
 # Programs that read keys (libcrypto, ssh-keygen) hold the BEGIN and END lines as plain
@@ -1025,7 +1068,7 @@ _RULE_SINCE: dict[str, tuple[int, ...]] = {
 }
 #: The last pack that changed what an existing rule reads. Leaving out newer rules gives
 #: exactly the rules of this pack and of later ones, and not those of an earlier one.
-_LAST_CHANGED_RULE = (0, 15, 5)
+_LAST_CHANGED_RULE = (0, 15, 9)
 
 
 def _pack_number(version: object) -> tuple[int, ...] | None:
