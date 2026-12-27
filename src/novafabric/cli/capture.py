@@ -621,6 +621,9 @@ def capture_cmd(
         # cannot carry this. Only runner_status can, so key the message on it.
         detail = result.runner_error or "the runner did not report a reason"
         console.print(f"[red]✗[/red] Workload never started: {escape(detail)}")
+    if not result.capsule_written:
+        _exit_without_capsule(result.capsule_dir, result.exit_code, require_replayable)
+        return
     console.print(
         f"{status_icon} Capsule written: {escape(str(result.capsule_dir))}  "
         f"(run_id={result.run_id})",
@@ -683,6 +686,19 @@ def capture_cmd(
             "was written",
             soft_wrap=True,
         )
+        raise typer.Exit(code=REQUIRE_REPLAYABLE_EXIT)
+
+
+def _exit_without_capsule(capsule_dir: Path, exit_code: int, require_replayable: bool) -> None:
+    """Say that no capsule was written; end with the status the run would have had."""
+    console.print(
+        f"[red]✗[/red] Capsule not written: {escape(str(capsule_dir))} was replaced or "
+        "removed while the workload ran",
+        soft_wrap=True,
+    )
+    if exit_code != 0:
+        raise typer.Exit(code=process_exit_status(exit_code))
+    if require_replayable:
         raise typer.Exit(code=REQUIRE_REPLAYABLE_EXIT)
 
 

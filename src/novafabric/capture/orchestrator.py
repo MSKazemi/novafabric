@@ -200,6 +200,9 @@ class CaptureResult:
     otel_genai_span_count: int | None = None
     #: Lines of the record streams that could not be read and so have no span there.
     otel_genai_skipped_lines: int = 0
+    #: ``False`` when the capsule directory was replaced or removed while the workload
+    #: ran: no manifest was written into it.
+    capsule_written: bool = True
 
 
 class AssetStatusCheckError(Exception):
@@ -654,10 +657,13 @@ class CaptureOrchestrator:
         # path used (NOVAFABRIC_CAPSULE_DIR + NOVAFABRIC_SPAN_ID); the runner
         # is responsible for adding PYTHONPATH for the sitecustomize loader.
         runner_env = dict(os.environ)
+        runner_env.pop("NOVAFABRIC_CAPSULE_DIR_AS_NAMED", None)  # an outer capture's
         # A container's paths are its own; everywhere else the workload and its
         # children must find the same files from any directory.
         if getattr(self._runner, "name", None) not in ("docker", "kubernetes"):
             absolute_path_env(runner_env)
+            if not self._named_base_dir.is_absolute():
+                runner_env["NOVAFABRIC_CAPSULE_DIR_AS_NAMED"] = str(self._named_base_dir / run_id)
         runner_env["NOVAFABRIC_CAPSULE_DIR"] = str(capsule_dir)
         runner_env["NOVAFABRIC_SPAN_ID"] = root_span_id
         if self._fast_emit:
@@ -727,6 +733,9 @@ class CaptureOrchestrator:
         # or write, remove and record whatever it planted at a capsule-managed
         # path -- a link, FIFO, device, a stray .seal/ -- never following it
         # (capture/tamper.py). Every later read and write is no-follow as well.
+        # A workload that renamed its own directory also renamed a relative store.
+        capsule_dir = writer.follow_renamed_store(self._named_base_dir)
+        _event_recorder.move_to(capsule_dir)
         tamper = inspect_capsule_after_workload(capsule_dir, expected_root=writer.root_identity)
         if tamper.tampered:
             print(tamper_message(tamper), file=sys.stderr)
@@ -746,6 +755,7 @@ class CaptureOrchestrator:
                 exit_code=exit_code,
                 runner_status=runner_result.runner_status,
                 runner_error=runner_result.runner_error,
+                capsule_written=False,
             )
         # A process the workload left running could still swap the capsule
         # directory for a link after the sweep: pin it, so every later read or

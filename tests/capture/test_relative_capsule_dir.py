@@ -15,11 +15,13 @@ import sys
 from pathlib import Path
 
 import pytest
+from typer.testing import CliRunner
 
-from novafabric._paths import absolute_path_env
+from novafabric._paths import absolute_path, absolute_path_env
 from novafabric.capture import record
 from novafabric.capture.capsule import CapsuleWriter
 from novafabric.capture.orchestrator import CaptureOrchestrator
+from novafabric.cli.main import app
 from novafabric.runners._local import write_capture_site
 from novafabric.sdk.agent import agent
 
@@ -202,3 +204,108 @@ def test_only_relative_local_paths_are_rewritten(
         "NOVAFABRIC_URL_REGISTRY": "https://example.org/registry.yaml",
         "OTHER_DIR": "other",
     }
+
+
+#: The program renames the directory it runs in, which holds the relative store.
+_RENAME = _TOOL + """
+import subprocess, sys
+if os.environ.get("IS_CHILD"):
+    ping()
+else:
+    here = os.getcwd()
+    os.rename(here, here + "-moved")
+    if sys.argv[1] == "same-process":
+        ping()
+    else:
+        subprocess.run(
+            [sys.executable, os.path.abspath(__file__), "-"],
+            env={**os.environ, "IS_CHILD": "1"}, check=True,
+        )
+    print("done")
+"""
+
+
+@pytest.mark.parametrize("caller", ["same-process", "child"])
+def test_a_program_that_renames_its_own_directory_keeps_its_capsule(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caller: str
+) -> None:
+    project = tmp_path / "project"
+    project.mkdir()
+    monkeypatch.chdir(project)
+    script = _script(tmp_path, _RENAME)
+
+    result = CaptureOrchestrator(base_dir=Path("runs")).run(
+        [sys.executable, str(script), caller]
+    )
+
+    assert result.exit_code == 0
+    assert result.capsule_written
+    assert not project.exists()
+    capsule = tmp_path / "project-moved" / result.capsule_dir
+    assert (capsule / "capsule.yaml").is_file()
+    assert _lines(capsule / "outputs" / "stdout.txt") == ["done"]
+    assert len(_lines(capsule / "tool-calls.jsonl")) == 1
+    assert not (capsule / "capture-health.json").exists()
+
+
+def test_a_replaced_capsule_directory_is_not_reported_as_written(tmp_path: Path) -> None:
+    (tmp_path / "outside").mkdir()
+    script = _script(
+        tmp_path,
+        "import os, sys\n"
+        "cap = os.environ['NOVAFABRIC_CAPSULE_DIR']\n"
+        "os.rename(cap, cap + '-moved')\n"
+        "os.symlink(sys.argv[1], cap)\n",
+    )
+
+    done = subprocess.run(
+        [
+            sys.executable, "-m", "novafabric.cli.main", "capture", "--no-daemon",
+            "-o", "runs", "--", sys.executable, str(script), str(tmp_path / "outside"),
+        ],
+        cwd=tmp_path, capture_output=True, text=True, timeout=300,
+    )
+
+    assert done.returncode == 0, done.stderr
+    assert "Capsule not written" in done.stdout
+    assert "Capsule written" not in done.stdout
+
+
+@pytest.mark.skipif(
+    not hasattr(os, "geteuid") or os.geteuid() == 0, reason="needs a mode that is enforced"
+)
+def test_a_path_stays_relative_when_its_absolute_form_cannot_be_reached(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    work = tmp_path / "parent" / "work"
+    work.mkdir(parents=True)
+    monkeypatch.chdir(work)
+    work.parent.chmod(0o600)
+    try:
+        writer = CapsuleWriter(run_id="run", base_dir=Path("caps"))
+        writer.open()
+        writer.append_tool_call({"tool_name": "ping"})
+        writer.release_lock()
+
+        assert absolute_path(Path("caps")) == Path("caps")
+        assert len(_lines(Path("caps") / "run" / "tool-calls.jsonl")) == 1
+    finally:
+        work.parent.chmod(0o700)
+
+
+def test_an_import_names_the_capsule_directory_as_given(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fixture = Path(__file__).parents[1] / "fixtures" / "temporal"
+    monkeypatch.chdir(tmp_path)
+
+    done = CliRunner().invoke(
+        app,
+        [
+            "capsule", "import-temporal",
+            str(fixture / "history-retry-continue-as-new.json"), "--capsule-dir", "caps",
+        ],
+    )
+
+    assert done.exit_code == 0, done.output
+    assert "Capsule: caps/" in done.output

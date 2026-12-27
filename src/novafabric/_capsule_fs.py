@@ -100,6 +100,7 @@ from typing import IO, BinaryIO, Final, Literal, ParamSpec, TypeVar
 
 from novafabric._decode_error import decode_utf8
 from novafabric._lines import split_lines
+from novafabric._paths import absolute_path
 from novafabric._safe_path import fsync_dir
 
 __all__ = [
@@ -111,11 +112,13 @@ __all__ = [
     "CapsuleRequiredFileError",
     "CapsuleRootChangedError",
     "CapsuleSpecialFileError",
+    "alias_capsule_root",
     "capsule_root_is_pinned",
     "capsule_root_pin_scope",
     "capsule_roots_held",
     "check_capsule_root_pins",
     "copy_capsule_tree",
+    "current_capsule_dir",
     "entry_kind",
     "find_capsule_links",
     "find_capsule_special_entries",
@@ -248,6 +251,27 @@ _ROOT_REFUSALS: ContextVar[list[str] | None] = ContextVar(
 )
 
 
+#: A capsule directory's absolute name -> the relative name the capture was given.
+_ROOT_ALIASES: dict[str, str] = {}
+
+
+def alias_capsule_root(root: Path, relative: str) -> None:
+    """Also know capsule directory *root* by *relative*, its name from the working directory.
+
+    Renaming that directory (or a parent of it) ends *root*, while *relative* still
+    reaches the capsule from a process that has not changed directory.
+    """
+    _ROOT_ALIASES[os.fspath(root)] = relative
+
+
+def current_capsule_dir(root: Path) -> Path:
+    """*root*; when nothing is there any more, what its relative name reaches now."""
+    relative = _ROOT_ALIASES.get(os.fspath(root))
+    if relative is None or os.path.lexists(root) or not os.path.isdir(relative):
+        return root
+    return absolute_path(Path(relative))
+
+
 @contextmanager
 def capsule_root_pin_scope() -> Iterator[list[str]]:
     """A scope for :func:`pin_capsule_root`; every pin made inside ends with it.
@@ -362,7 +386,7 @@ def _open_root_fd(root: Path, operation: str, error: type[CapsuleLinkError]) -> 
     """An fd on capsule directory *root*, checked against its pin when it has one."""
     pinned = _pinned_root_for(root)
     if pinned is None:
-        return os.open(root, _DIR_FLAGS)
+        return os.open(current_capsule_dir(root), _DIR_FLAGS)
     base, identity, rest = pinned
     try:
         fd = os.open(base, _DIR_FLAGS | _NOFOLLOW)

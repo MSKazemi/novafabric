@@ -305,6 +305,24 @@ class CapsuleWriter:
         except OSError:
             _log.warning("capture: could not close the run lock of an unfinished capsule")
 
+    def follow_renamed_store(self, named_base_dir: Path) -> Path:
+        """The capsule directory, found again when the workload renamed its way there.
+
+        A relative *named_base_dir* still reaches the store from this process after
+        the working directory, or a parent of it, was renamed; the absolute path made
+        from it does not. Only the directory :meth:`open` created is accepted.
+        """
+        if named_base_dir.is_absolute():
+            return self.capsule_dir
+        try:
+            st = os.lstat(named_base_dir / self._run_id)
+        except OSError:
+            return self.capsule_dir
+        if (st.st_dev, st.st_ino) == self._root_identity:
+            self._base_dir = absolute_path(named_base_dir)
+            self._dir = self._base_dir / self._run_id
+        return self.capsule_dir
+
     @property
     def root_identity(self) -> tuple[int, int] | None:
         """``(st_dev, st_ino)`` of the capsule directory as :meth:`open` created it.

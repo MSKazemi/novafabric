@@ -1061,6 +1061,10 @@ class EventRecorder:
         """The lock an append holds (see capture.hooks: finalisers)."""
         return self._lock
 
+    def move_to(self, capsule_dir: Path) -> None:
+        """Write to *capsule_dir* from now on: the capsule's directory was renamed."""
+        self._capsule_dir = capsule_dir
+
     @property
     def capsule_dir(self) -> Path:
         """The capsule this recorder writes to."""

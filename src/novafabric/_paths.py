@@ -97,13 +97,19 @@ def current_dir() -> Path | None:
 def absolute_path(path: Path) -> Path:
     """*path* against the current working directory, so a later ``chdir`` does not move it.
 
-    ``..`` and links are left as they are. Unchanged when the working directory no
-    longer exists: there is nothing to resolve it against.
+    ``..`` and links are left as they are. A relative *path* stays relative when the
+    working directory has no absolute name that reaches it: it was removed, or a
+    parent of it cannot be searched.
     """
+    if path.is_absolute():
+        return path
     try:
-        return path.absolute()
+        cwd = Path.cwd()
+        if not os.path.samestat(os.stat(cwd), os.stat(os.curdir)):
+            return path
     except OSError:
         return path
+    return cwd / path
 
 
 #: Variables naming a local path that a process inside a captured workload may read.
