@@ -306,14 +306,19 @@ def replay_chain_cmd(
     if not results and not store.has_node(run_id, "run"):
         # "No chain" about a run the graph never saw is not an answer about it.
         typer.echo(f"Warning: {visible(run_id)} is not a run in the lineage graph.", err=True)
-    if len(rows) > MAX_CHAIN_ROWS:
+    over_rows = len(rows) > MAX_CHAIN_ROWS
+    over_steps = not over_rows and store.replay_chain_cut(run_id, limit=MAX_CHAIN_ROWS + 1)
+    if over_rows:
         typer.echo(
             f"Warning: partial result, only the nearest {MAX_CHAIN_ROWS} rows are shown.",
             err=True,
         )
-    elif store.replay_chain_cut(run_id, limit=MAX_CHAIN_ROWS + 1):
+    elif over_steps:
         typer.echo("Warning: partial result, the chain goes on beyond 100 steps.", err=True)
     if output == "json":
+        if over_rows or over_steps:
+            # The array stays an array, so each row says that the chain was cut.
+            results = [{**row, "chain_truncated": True} for row in results]
         typer.echo(json.dumps(results, indent=2))
     else:
         if not results:

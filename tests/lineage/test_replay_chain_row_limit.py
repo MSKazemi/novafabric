@@ -62,6 +62,7 @@ def test_cli_limit_boundary(
     rows, warnings = _cli(tmp_path / "registry.db", monkeypatch)
     assert len(rows) == limit
     assert ("partial result" in warnings) is cut
+    assert [row.get("chain_truncated") for row in rows] == [True if cut else None] * limit
 
 
 @pytest.mark.parametrize(("limit", "cut"), [(5, True), (6, False)])
@@ -99,3 +100,24 @@ class _ListStore(AbstractLineageStore):
 def test_default_bounded_chain_slices(limit: int, rows: int, cut: bool) -> None:
     found, partial = _ListStore().replay_chain_bounded("x", limit)
     assert (len(found), partial) == (rows, cut)
+
+
+@pytest.mark.parametrize(("steps", "cut"), [(100, False), (101, True)])
+def test_cli_json_marks_a_chain_cut_by_steps(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, steps: int, cut: bool
+) -> None:
+    store = LineageStore(db_path=tmp_path / "registry.db")
+    for step in range(steps):
+        store.insert_edge(
+            LineageEdge(
+                edge_type="replayed_from",
+                source={"kind": "run", "run_id": "L0a" if step == 0 else f"r{step}"},
+                target={"kind": "run", "run_id": f"r{step + 1}"},
+                confidence="declared",
+                capsule_run_id="cap",
+            )
+        )
+    store.close()
+    rows, _ = _cli(tmp_path / "registry.db", monkeypatch)
+    assert len(rows) == 100
+    assert all(("chain_truncated" in row) is cut for row in rows)
