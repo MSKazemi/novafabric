@@ -25,3 +25,6 @@ section: Fixed
   reason no longer names model and tool calls. An OTLP import of agent spans alone, which keeps
   only their count, has `traceability` `partial` instead of `complete`. Agent, step and tool
   spans of the SDK and the adapters are read as before.
+  An event file added after sealing now also turns `tamper_evidence` to `missing`. An OTLP import
+  whose spans leave no record in the capsule (a passed rail, retrieval or plain HTTP only) reads
+  `missing`.
