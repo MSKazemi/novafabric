@@ -1228,7 +1228,7 @@ def _mask_named_lines(
 
 
 #: A key, or the name beside a ``value``, under which a manifest holds passwords.
-_PASSWORD_HOLDER_RE = re.compile(_PASSWORD_WORD + r"s?\Z")
+_PASSWORD_HOLDER_RE = re.compile(_PASSWORD_WORD + r"(?i:s)?\Z")
 #: What a password may be wrapped in, or start with, that keeps the rules from reading it.
 _PASSWORD_WRAPPING = " \t\r\n\"'`{"
 _MASKED_ALREADY_RE = re.compile(_MARKERS + r"""[\s"'`}]*+""")

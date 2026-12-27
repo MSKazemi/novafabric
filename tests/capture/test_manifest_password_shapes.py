@@ -24,6 +24,8 @@ _HELD: dict[str, dict[str, Any]] = {
     "a list": {"password": [_SHAPED]},
     "a list in a list": {"password": [[_SHAPED]]},
     "a list under a plural key": {"passwords": [_SHAPED]},
+    "a list under an upper-case plural key": {"PASSWORDS": [_SHAPED]},
+    "a list under an upper-case plural variable": {"DB_PASSWORDS": [_SHAPED]},
     "a list under a longer name": {"DB_PASSWORD": ["first", _SHAPED]},
     "double quotes around": {"password": f'"{_SHAPED}"'},
     "single quotes around": {"password": f"'{_SHAPED}'"},
