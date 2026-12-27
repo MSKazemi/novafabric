@@ -64,7 +64,7 @@ function RunsView({
   onInvestigate,
 }: {
   onShowSessions: () => void;
-  onFlash: (tone: 'success' | 'error', text: string) => void;
+  onFlash: (tone: 'success' | 'error' | 'info', text: string) => void;
   refreshTick: number;
   onCountChange?: (n: number | undefined) => void;
   onNavigate?: (tab: Tab) => void;

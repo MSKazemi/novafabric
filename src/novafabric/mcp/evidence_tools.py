@@ -927,15 +927,16 @@ def _replay_records(directory: Path, name: str) -> tuple[list[dict[str, Any]], i
     return records, skipped
 
 
-def _response_texts(model_calls: list[dict[str, Any]]) -> int:
-    """How many recorded model calls hold a response ``--mode semantic`` would score."""
-    count = 0
+def _response_texts(model_calls: list[dict[str, Any]]) -> list[bool]:
+    """One entry per response ``--mode semantic`` would compare: whether it has text."""
+    has_text = []
     for record in model_calls:
         choices = record.get("gen_ai.response.choices")
         if isinstance(choices, list) and choices and isinstance(choices[0], dict):
             message = choices[0].get("message")
-            count += isinstance(message, dict)
-    return count
+            if isinstance(message, dict):
+                has_text.append(bool(message.get("content")))
+    return has_text
 
 
 def _replay_modes(directory: Path, seal_invalid: bool) -> tuple[dict[str, Any], dict[str, int]]:
@@ -1004,8 +1005,11 @@ def _replay_modes(directory: Path, seal_invalid: bool) -> tuple[dict[str, Any], 
     if seal_invalid:
         block("mocked", "capsule_seal_invalid")
         block("intervention", "capsule_seal_invalid")
-    if _response_texts(model_calls) < 2:
+    responses = _response_texts(model_calls)
+    if len(responses) < 2:
         modes["semantic"]["notes"].append("no_score_fewer_than_two_responses")
+    elif not any(responses):  # tool-call-only turns: nothing to compare
+        modes["semantic"]["notes"].append("no_score_no_response_text")
 
     # A schema the capsule supplies is never evaluated here: a "pattern" in it can
     # backtrack for hours holding the GIL, which no call timeout can interrupt.

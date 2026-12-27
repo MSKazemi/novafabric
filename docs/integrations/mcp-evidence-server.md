@@ -180,7 +180,9 @@ something else blocks it; `nova replay --mode exact` does the check. A line of a
 valid JSON is left out, as `nova replay` leaves it out: the answer then counts such lines per file
 in `skipped_lines`, and every mode carries the note `call_lines_not_read`, because a blocker that
 the lost call would have caused cannot be seen. `exact` also carries it as a blocker, because
-`nova replay --mode exact` finds such a capsule not eligible. Its seal check is `nova replay`'s own,
+`nova replay --mode exact` finds such a capsule not eligible. `semantic` carries the note
+`no_score_fewer_than_two_responses`, or `no_score_no_response_text` when no recorded response has
+text (tool-call-only turns), when a replay could give no similarity score. Its seal check is `nova replay`'s own,
 so it reads this host's NovaSeal configuration and log. When a file it needs cannot be read,
 `modes` holds only `status` and `blockers`.
 

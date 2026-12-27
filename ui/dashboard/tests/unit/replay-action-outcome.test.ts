@@ -99,13 +99,31 @@ describe('replayActionFlash: semantic', () => {
     expect(f.text).not.toMatch(/complete/i);
   });
 
-  it('no score is incomplete, not a success, and gives the server reason', () => {
+  it.each([
+    'fewer than 2 model responses (1); there is nothing to compare, so no similarity score',
+    'none of the 2 model responses has text, so no text was compared and there is no similarity score',
+  ])('nothing to compare is neither a success nor an error, and says why: %s', reason => {
+    const f = replayActionFlash('semantic', result({
+      mode: 'semantic', status: 'success', similarity_score: null, divergence_reason: reason,
+    }));
+    expect(f.tone).toBe('info');
+    expect(f.text).toContain(reason);
+  });
+
+  it('no score with call lines left unread stays an error', () => {
     const f = replayActionFlash('semantic', result({
       mode: 'semantic', status: 'success', similarity_score: null,
-      divergence_reason: 'fewer than 2 model responses with text (1)',
+      env_warnings: [{ field: 'model-calls.jsonl', severity: 'major' }],
     }));
     expect(f.tone).toBe('error');
-    expect(f.text).toContain('fewer than 2 model responses');
+  });
+
+  it('a comparison cut by a limit is an error', () => {
+    const f = replayActionFlash('semantic', result({
+      mode: 'semantic', status: 'failure', exit_code: 1, similarity_score: null,
+      divergence_reason: 'incomplete comparison',
+    }));
+    expect(f.tone).toBe('error');
   });
 });
 
