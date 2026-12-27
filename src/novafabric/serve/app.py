@@ -3363,7 +3363,8 @@ def create_app(
         bounds = read_bounds(diff_configured, shared=diff_shared, headers=request.headers)
         paged = limit is not None or offset > 0
         if bounds is None and not paged:
-            detail = load_full_capsule(cdir)
+            async with off_loop.manifest_turn(cdir):
+                detail = await off_loop.in_thread(load_full_capsule, cdir)
         else:
             from novafabric.diff._engine import (  # noqa: PLC0415
                 ComparisonTooLargeError,
@@ -3567,7 +3568,9 @@ def create_app(
 
         await _hold_files_to_limits(cdir, request, _case_files)
         try:
-            case = SafetyCaseCompiler().build(cdir, template)
+            async with off_loop.manifest_turn(cdir):
+                case = await off_loop.in_thread(SafetyCaseCompiler().build, cdir, template)
+                seal = await off_loop.in_thread(broken_seal, cdir)
         except TemplateError as exc:
             detail = client_error_text(
                 exc, where="safety case", message="unknown or unusable safety-case template"
@@ -3582,7 +3585,6 @@ def create_app(
                 run_id=run_id,
             )
             raise HTTPException(status_code=422, detail=detail) from exc
-        seal = await asyncio.to_thread(broken_seal, cdir)
         return {**case.model_dump(mode="json"), **seal.fields()}
 
     @app.post("/api/runs/{run_id}/verify", dependencies=[Depends(verify_token)])
@@ -4907,25 +4909,30 @@ def create_app(
         await _hold_lineage_to_limits(cdir, request, manifest=True)
         from novafabric.compliance.export._seal_guard import broken_seal  # noqa: PLC0415
 
-        # A read answer that sends nothing, so what the command refuses is said beside the events.
-        seal = await asyncio.to_thread(broken_seal, cdir, exported=True)
-        skipped: dict[str, int] = {}
-        try:
-            from novafabric.lineage._openlineage import (  # noqa: PLC0415
-                build_events_from_capsule,
-                unexportable_reason,
-            )
-            events = build_events_from_capsule(cdir, skipped=skipped)
-            reason = None if events else unexportable_reason(cdir)
-        except Exception as exc:  # noqa: BLE001
-            return {
-                "ok": False,
-                "run_id": run_id,
-                "event_count": 0,
-                "events": [],
-                "error": client_error_text(exc, where="building OpenLineage events"),
-                **seal.fields(),
-            }
+        async with off_loop.manifest_turn(cdir):
+            # A read answer that sends nothing: what the command refuses is said beside the events.
+            seal = await off_loop.in_thread(broken_seal, cdir, exported=True)
+            skipped: dict[str, int] = {}
+            try:
+                from novafabric.lineage._openlineage import (  # noqa: PLC0415
+                    build_events_from_capsule,
+                    unexportable_reason,
+                )
+
+                def _events() -> tuple[list[dict[str, Any]], str | None]:
+                    built = build_events_from_capsule(cdir, skipped=skipped)
+                    return built, None if built else unexportable_reason(cdir)
+
+                events, reason = await off_loop.in_thread(_events)
+            except Exception as exc:  # noqa: BLE001
+                return {
+                    "ok": False,
+                    "run_id": run_id,
+                    "event_count": 0,
+                    "events": [],
+                    "error": client_error_text(exc, where="building OpenLineage events"),
+                    **seal.fields(),
+                }
         if reason is not None:
             return {
                 "ok": False,
@@ -11227,69 +11234,77 @@ def create_app(
             read_capsule_manifest,
         )
 
-        # A sealed capsule's status is its signed payload's (ADR-0251), never an
-        # unsealed capsule.yaml / capsule.json placed beside the seal.
-        try:
-            parent_manifest = read_capsule_manifest(parent_dir, operation="nova serve")
-        except CapsuleManifestError as exc:
-            detail = client_error_text(
-                exc, where="run children", message="Cannot parse manifest", run_id=run_id
-            )
-            raise HTTPException(status_code=422, detail=detail) from exc
-        if parent_manifest is None:
-            raise HTTPException(
-                status_code=422, detail=f"Cannot parse manifest: no manifest in {run_id}"
-            )
-        manifest = parent_manifest.data
-        children: list[dict[str, Any]] = []
-        listed_dirs: list[Path] = []
-        # A sibling is listed only as a real directory, and each file is read
-        # without following a link (iter_capsule_dirs / read_capsule_text_or_none).
         scan = _lineage_scan(request)
-        for child_dir in iter_capsule_dirs(capsule_dir, markers=("lineage.jsonl",)):
-            if child_dir.name == parent_dir.name:
-                continue
-            for rec, size in scan.records(child_dir):
-                if rec.get("parent_run_id") != run_id and rec.get("parent_id") != run_id:
+
+        def _read_family() -> tuple[Any, Any, list[dict[str, Any]], list[Path]]:
+            # A sealed capsule's status is its signed payload's (ADR-0251), never an
+            # unsealed capsule.yaml / capsule.json placed beside the seal.
+            try:
+                parent_manifest = read_capsule_manifest(parent_dir, operation="nova serve")
+            except CapsuleManifestError as exc:
+                detail = client_error_text(
+                    exc, where="run children", message="Cannot parse manifest", run_id=run_id
+                )
+                raise HTTPException(status_code=422, detail=detail) from exc
+            if parent_manifest is None:
+                raise HTTPException(
+                    status_code=422, detail=f"Cannot parse manifest: no manifest in {run_id}"
+                )
+            # Only these two are kept: a parsed manifest takes much memory.
+            status = parent_manifest.data.get("status")
+            exit_code = parent_manifest.data.get("exit_code")
+            del parent_manifest
+            children: list[dict[str, Any]] = []
+            listed_dirs: list[Path] = []
+            # A sibling is listed only as a real directory, and each file is read
+            # without following a link (iter_capsule_dirs / read_capsule_text_or_none).
+            for child_dir in iter_capsule_dirs(capsule_dir, markers=("lineage.jsonl",)):
+                if child_dir.name == parent_dir.name:
                     continue
-                try:
-                    scan.keep(size)
-                except LineageAnswerTooLargeError as exc:
-                    raise _lineage_too_large(exc, run_id) from exc
-                try:
-                    child = read_capsule_manifest(child_dir, operation="nova serve")
-                    if child is not None:
+                for rec, size in scan.records(child_dir):
+                    if rec.get("parent_run_id") != run_id and rec.get("parent_id") != run_id:
+                        continue
+                    try:
+                        scan.keep(size)
+                    except LineageAnswerTooLargeError as exc:
+                        raise _lineage_too_large(exc, run_id) from exc
+                    try:
+                        child = read_capsule_manifest(child_dir, operation="nova serve")
+                        if child is not None:
+                            children.append({
+                                "run_id": child_dir.name,
+                                "status": child.data.get("status"),
+                                "edge_type": rec.get("edge_type"),
+                                "exit_code": child.data.get("exit_code"),
+                            })
+                            listed_dirs.append(child_dir)
+                    except CapsuleManifestError:
                         children.append({
                             "run_id": child_dir.name,
-                            "status": child.data.get("status"),
+                            "status": "unknown",
                             "edge_type": rec.get("edge_type"),
-                            "exit_code": child.data.get("exit_code"),
+                            "exit_code": None,
                         })
                         listed_dirs.append(child_dir)
-                except CapsuleManifestError:
-                    children.append({
-                        "run_id": child_dir.name,
-                        "status": "unknown",
-                        "edge_type": rec.get("edge_type"),
-                        "exit_code": None,
-                    })
-                    listed_dirs.append(child_dir)
-                except Exception:  # noqa: BLE001 - one unreadable run is not listed
-                    continue
-                break
+                    except Exception:  # noqa: BLE001 - one unreadable run is not listed
+                        continue
+                    break
+            return status, exit_code, children, listed_dirs
 
         from novafabric.compliance.export._seal_guard import broken_seal  # noqa: PLC0415
 
-        invalid = await _seal_invalid_dirs(listed_dirs)
+        async with off_loop.manifest_turn(parent_dir):
+            status, exit_code, children, listed_dirs = await off_loop.in_thread(_read_family)
+            invalid = await _seal_invalid_dirs(listed_dirs)
+            parent_seal = await off_loop.in_thread(broken_seal, parent_dir)
         for row, child_dir in zip(children, listed_dirs, strict=True):
             if str(child_dir) in invalid:
                 row[SEAL_INVALID_FIELD] = True
-        parent_seal = await asyncio.to_thread(broken_seal, parent_dir)
 
         return {
             "run_id": run_id,
-            "status": encodable(manifest.get("status")),
-            "exit_code": encodable(manifest.get("exit_code")),
+            "status": encodable(status),
+            "exit_code": encodable(exit_code),
             "child_count": len(children),
             "children": encodable(children),
             "skipped_lines": scan.skipped_lines,
@@ -14968,23 +14983,26 @@ def create_app(
         await _hold_to_run_limits(cap, request)
         from novafabric.compliance.export._seal_guard import broken_seal  # noqa: PLC0415
 
-        seal = await asyncio.to_thread(broken_seal, cap)
-        try:
-            from novafabric.diagnose import attribute_failure
+        async with off_loop.manifest_turn(cap):
+            seal = await off_loop.in_thread(broken_seal, cap)
+            try:
+                from novafabric.diagnose import attribute_failure
 
-            attribution = encodable(_dump(attribute_failure(cap)))
-            if seal.broken:
-                attribution["note"] = (
-                    "The capsule's seal does not verify, so what this diagnosis read "
-                    f"cannot be trusted. {attribution.get('note') or ''}"
+                attribution = await off_loop.in_thread(
+                    lambda: encodable(_dump(attribute_failure(cap)))
                 )
-            return {"ok": True, "run_id": run_id, "attribution": attribution, **seal.fields()}
-        except Exception as exc:  # noqa: BLE001
-            return {
-                "ok": False, "run_id": run_id,
-                "error": client_error_text(exc, where="failure attribution"),
-                **seal.fields(),
-            }
+                if seal.broken:
+                    attribution["note"] = (
+                        "The capsule's seal does not verify, so what this diagnosis read "
+                        f"cannot be trusted. {attribution.get('note') or ''}"
+                    )
+                return {"ok": True, "run_id": run_id, "attribution": attribution, **seal.fields()}
+            except Exception as exc:  # noqa: BLE001
+                return {
+                    "ok": False, "run_id": run_id,
+                    "error": client_error_text(exc, where="failure attribution"),
+                    **seal.fields(),
+                }
 
     # ---------- Evidence assertions (nova evidence, ADR-0087) ----------
 
