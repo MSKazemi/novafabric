@@ -12,9 +12,9 @@ Nothing returned here holds a message value.
 A heuristic, not a proof: a request whose messages differ only in text written
 like a date or a time of day is told apart (:func:`differs_only_in_time`), since
 replay does not substitute the clock. The heuristic yields to the exact content
-(:class:`RecordedRequests`): a request that equals *another* record with a
-different answer is a changed one, and among records that differ only in their
-times it is not known which one a call made in parallel belongs to. The same holds
+(:class:`RecordedRequests`): among calls made in parallel, a request that equals
+*another* record with a different answer is a changed one, and among records that
+differ only in their times it is not known which one a call belongs to. The same holds
 for records that asked the same and were in flight together, and, where changed
 requests are allowed, for any request that does not say which record is its own.
 
@@ -56,7 +56,7 @@ from novafabric.capture.hooks._otel_genai import (
 )
 from novafabric.capture.hooks._tool_call_refs import parse_tool_arguments
 from novafabric.pii.envelope import TOKEN_RE
-from novafabric.replay._order import overlapping_different, span_of
+from novafabric.replay._order import overlapping_different, runs_of, span_of
 from novafabric.replay._recorded_pack import pack_of
 from novafabric.replay._served_answer import served_answer
 
@@ -403,7 +403,9 @@ class RecordedRequests:
         self._by_params: dict[Group, dict[str, list[int]]] = {}
         #: ``(group, parameters or None)`` -> positions in flight with another answer.
         self._mixed: dict[tuple[Group, str | None], set[int]] = {}
-        self._distinct: dict[Group, set[str]] = {}
+        self._run = runs_of([span_of(r) for r in records])
+        #: Group -> run of overlapping calls -> the answers its records hold there.
+        self._run_answers: dict[Group, dict[int, set[str]]] = {}
         self._answers: dict[int, str] = {}
         self._params: dict[int, str] = {}
         for index, record in enumerate(records):
@@ -458,11 +460,16 @@ class RecordedRequests:
             self._params[index] = _params_key(_recorded_params(self._records[index]))
         return self._params[index]
 
-    def answered_differently(self, index: int, group: Group) -> bool:
-        """Whether a record of *group* holds another answer than *index* does."""
-        if group not in self._distinct:
-            self._distinct[group] = {self._answer(i) for i in self.members(group)}
-        answers = self._distinct[group]
+    def answered_differently_alongside(self, index: int, group: Group) -> bool:
+        """Whether a record of *group* that the call at *index* could have been handed
+        instead holds another answer: one in the same run of overlapping calls. Calls
+        made one after another kept their order."""
+        if group not in self._run_answers:
+            found: dict[int, set[str]] = {}
+            for i in self.members(group):
+                found.setdefault(self._run[i], set()).add(self._answer(i))
+            self._run_answers[group] = found
+        answers = self._run_answers[group].get(self._run[index], set())
         return len(answers) > 1 or bool(answers) and self._answer(index) not in answers
 
     def indistinct(self, index: int, group: Group, request: Mapping[str, Any]) -> bool:

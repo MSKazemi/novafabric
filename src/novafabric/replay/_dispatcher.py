@@ -2322,9 +2322,9 @@ class MockModelDispatcher:
                     ambiguous = recorded.indistinct(idx, recorded.matched(idx), request)
                 elif fields:
                     equal, alike = recorded.lookup(request)
-                    # The exact content of a record answered differently outranks
-                    # "only the clock moved".
-                    another = recorded.answered_differently(idx, equal)
+                    # The exact content of a record this call could have been handed
+                    # outranks "only the clock moved".
+                    another = recorded.answered_differently_alongside(idx, equal)
                     ambiguous = another
                     if not another and differs_only_in_time(record, request, queue, fields):
                         outcome = TIME_ONLY_OUTCOME
@@ -2356,8 +2356,8 @@ class MockModelDispatcher:
             detail = f"{', '.join(fields)} differ"
         if another:
             detail += (
-                "; the request equals another recorded one, which was answered "
-                "differently"
+                "; the request equals another recorded one, made alongside this one "
+                "and answered differently"
             )
         error = ReplayModelRequestMismatchError(
             f"call #{idx + 1} to {surface} differs from the recorded request: {detail}; "

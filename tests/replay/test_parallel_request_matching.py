@@ -255,6 +255,37 @@ def test_a_long_fan_out_of_one_request_is_flagged_throughout(tmp_path: Path) -> 
     assert _outcomes(events) == [("time_only", True)] * 500
 
 
+@pytest.mark.parametrize("allow_changes", [False, True])
+def test_calls_made_one_after_another_may_read_like_an_earlier_record(
+    tmp_path: Path, allow_changes: bool
+) -> None:
+    records = [
+        _record(f"tickets of 2026-12-{day}", f"of the {day}th", ident=str(day),
+                start=2 * n, end=2 * n + 1)
+        for n, day in enumerate((26, 25, 24))
+    ]
+    events = _events(
+        tmp_path, records, [f"tickets of 2026-12-{day}" for day in (27, 26, 25)],
+        allow_changes=allow_changes,
+    )
+    assert _outcomes(events) == [("time_only", False)] * 3
+    assert [e for e in events if e["event"] == "divergence"] == []
+    assert _served_identity_check(events) is None
+
+
+def test_two_calls_bridged_by_a_third_can_trade_places(tmp_path: Path) -> None:
+    records = [  # the first call started first and finished last
+        _record("report for 2026-12-02", "two", ident="b", start=1, end=2),
+        _record("report for 2026-12-01", "one", ident="c", start=3, end=4),
+        _record("summarise", "all", ident="a", start=0, end=9),
+    ]
+    events = _events(
+        tmp_path, records,
+        ["summarise", "report for 2026-12-02", "report for 2026-12-01"],
+    )
+    assert [outcome for outcome, _ in _outcomes(events)] == ["mismatched"] * 3
+
+
 def test_the_lookup_reads_the_model_and_the_system_argument() -> None:
     record = _record("hi on 2026-12-01", "r", ident="a")
     record["gen_ai.request.messages"].insert(0, {"role": "system", "content": "be brief"})

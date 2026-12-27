@@ -22,6 +22,23 @@ def span_of(record: Mapping[str, Any]) -> tuple[str, str]:
     return _ALWAYS
 
 
+def runs_of(spans: Sequence[tuple[str, str]]) -> list[int]:
+    """For each span, which run of overlapping calls it belongs to.
+
+    A run ends where every call started in it has finished. Order of finishing and
+    order of starting cover the same positions within a run, so only there can a call
+    be handed another one's record.
+    """
+    found = [0] * len(spans)
+    run, end = 0, ""
+    for i in sorted(range(len(spans)), key=lambda i: spans[i]):
+        start, finish = spans[i]
+        if start >= end:
+            run += 1
+        found[i], end = run, max(end, finish)
+    return found
+
+
 def overlapping_different(
     spans: Sequence[tuple[str, str]], answers: Sequence[str]
 ) -> set[int]:

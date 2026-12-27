@@ -1392,11 +1392,18 @@ month on its own, a date inside a hyphenated or underscored name
 chooses between records:
 
 - A sent request that equals **another** record of the same queue exactly, where
-  that record was answered differently, is not "time values only": it is the
-  divergence `model_request_mismatch`, and the `served_call_identity` check is
-  `null`. The response at its position is still the one served. Parallel calls
-  keyed by date that finished out of call order end this way. Where the two
-  answers are the same, the request is noted as time values only.
+  that record was made alongside the one at this position and answered
+  differently, is not "time values only": it is the divergence
+  `model_request_mismatch`, and the `served_call_identity` check is `null`. The
+  response at its position is still the one served. Parallel calls keyed by date
+  that finished out of call order end this way. Where the two answers are the
+  same, the request is noted as time values only.
+- Calls made **one after another** kept their order, so a run that asks for
+  "today, yesterday, the day before" and is replayed a day later is noted as time
+  values only, although some requests now read like an earlier record. "Alongside"
+  means in the same run of calls that overlapped, directly or through a third one.
+  (A workload changed to make such sequential calls in another order is noted the
+  same way.)
 - A sent request that equals no record is noted as time values only. If the
   record at its position was in flight at capture with another one that differs
   from the request only in times (their recorded requests may be identical, such
@@ -1404,8 +1411,7 @@ chooses between records:
   `served_call_identity` check is `null`: the verdict is not `faithful`, because
   it is not known which answer belongs to this call. Calls made one after another
   are not affected.
-- Under `--allow-request-changes`, a request that equals another record with a
-  different answer is not a failure, and `served_call_identity` is still `null`.
+- Under `--allow-request-changes`, such a request is not a failure, and `served_call_identity` is still `null`.
   It is `null` too for any other changed request, or one that cannot be compared,
   whose record was in flight with one answered differently: the change is allowed,
   but nothing says which answer is this call's.
