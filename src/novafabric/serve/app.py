@@ -5456,6 +5456,9 @@ def create_app(
             # Streams too long to align exactly; absent when the alignment is exact.
             if "approximate_alignment" in canonical:
                 response["approximate_alignment"] = canonical["approximate_alignment"]
+            # Calls capture did not record, per side; absent when none is known lost.
+            if "records_not_captured" in canonical:
+                response["records_not_captured"] = canonical["records_not_captured"]
             if limit is not None or offset:
                 # Slices what is sent; every count above is of the whole comparison.
                 sliced = replace(

@@ -56,6 +56,17 @@
       },
       "description": "One line per problem in trust, naming the capsule. Present only together with trust. Optional."
     },
+    "records_not_captured": {
+      "type": "object",
+      "description": "Per side (a, b): model and tool calls that capture-health.json says were not recorded (model_calls, tool_calls; *_uncertain for the part not known to be lost), or report_unreadable when that file cannot be read. Absent when none is known lost. Optional.",
+      "additionalProperties": {
+        "type": "object",
+        "additionalProperties": {
+          "type": "integer",
+          "minimum": 0
+        }
+      }
+    },
     "has_changes": {
       "type": "boolean",
       "description": "True on any changed, added or removed entry: the property nova diff --assert-no-regressions gates on (ADR-0303). Optional."

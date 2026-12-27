@@ -18,6 +18,7 @@ from novafabric._capsule_fs import (
     CAPSULE_MANIFEST_NAMES,
     MAX_CAPSULE_MANIFEST_BYTES,
     CapsuleEntryError,
+    CapsuleFileTooLargeError,
     open_capsule_file,
     read_at_most,
     read_capsule_file,
@@ -53,6 +54,7 @@ from novafabric.diff._withheld import (
     stream_note,
 )
 from novafabric.registry.runs_cache import run_id_of
+from novafabric.replay._replayability_summary import health_counts
 
 
 class CapsuleFileError(ValueError):
@@ -97,6 +99,10 @@ def _placeholders(a: dict[str, Any] | None, b: dict[str, Any] | None) -> dict[st
 #: The record files a comparison parses, and so what its read limits count.
 _CALL_FILES = ("model-calls.jsonl", "tool-calls.jsonl")
 _READ_CHUNK = 1 << 20
+
+_HEALTH_FILE = "capture-health.json"
+#: Capture writes a report of a few counters; a far larger one is not read.
+_MAX_HEALTH_BYTES = 1 << 20
 
 
 @dataclass(frozen=True)
@@ -382,6 +388,32 @@ def _read_jsonl(
         else:
             skipped += 1
     return records, skipped
+
+
+def _calls_not_captured(capsule: Path) -> dict[str, int]:
+    """What ``capture-health.json`` says was not recorded; empty when nothing was lost.
+
+    A report that cannot be read (a link, too large, not the shape capture writes)
+    does not say that nothing was lost.
+    """
+    unreadable = {"report_unreadable": 1}
+    try:
+        text = read_capsule_file(
+            capsule, _HEALTH_FILE, max_bytes=_MAX_HEALTH_BYTES, operation="nova diff"
+        ).decode("utf-8")
+    except FileNotFoundError:
+        return {}
+    except (CapsuleEntryError, CapsuleFileTooLargeError, OSError, UnicodeDecodeError):
+        return unreadable
+    dropped, uncertain, readable = health_counts(text)
+    found = {} if readable else dict(unreadable)
+    for stream, count in dropped.items():
+        if count:
+            name = stream.removesuffix(".jsonl").replace("-", "_")
+            found[name] = count
+            if uncertain[stream]:
+                found[f"{name}_uncertain"] = uncertain[stream]
+    return found
 
 
 def _unreadable(path: Path, exc: OSError) -> CapsuleFileError:
@@ -766,6 +798,8 @@ class DiffEngine:
                 not manifest and capsule_streams_present(capsule)
             ):
                 report.incomplete_captures.append(side)
+            if lost := _calls_not_captured(capsule):
+                report.records_not_captured[side] = lost
 
         self._diff_run_outcome(manifest_a, manifest_b, report)
         self._diff_env(capsule_a, capsule_b, report, budget)

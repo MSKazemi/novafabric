@@ -58,10 +58,36 @@ def not_recorded_messages(report: DiffReport) -> list[str]:
     ]
 
 
+def not_captured_messages(report: DiffReport) -> list[str]:
+    """One sentence per side and kind of call that capture did not record."""
+    run_ids = {"a": report.run_a_id, "b": report.run_b_id}
+    messages: list[str] = []
+    for side, counts in sorted(report.records_not_captured.items()):
+        run = f"run {side.upper()} ({_shown(run_ids[side], PATH_LIMIT)})"
+        if counts.get("report_unreadable"):
+            messages.append(
+                f"capture-health.json of {run} cannot be read, so it is not known "
+                "whether calls were lost"
+            )
+        for key, kind in (("model_calls", "model"), ("tool_calls", "tool")):
+            if count := counts.get(key):
+                up_to = "up to " if counts.get(f"{key}_uncertain") else ""
+                messages.append(
+                    f"capture of {run} did not record {up_to}{count} {kind} call(s) "
+                    "(capture-health.json), so they were not compared"
+                )
+    return messages
+
+
 def _no_diff_verdict(report: DiffReport) -> str:
     """The verdict line when nothing differs among what was compared."""
     if report.malformed_line_count or report.approximate_without_changes:
         return NO_DIFF_INCOMPLETE
+    if report.records_not_captured:
+        return (
+            "No differences found in what was captured; capture lost records or cannot "
+            "say, so the comparison is incomplete."
+        )
     if report.incomplete_captures:
         return (
             "No differences found in what was captured; a capture did not finish, "
@@ -288,6 +314,11 @@ def format_text(report: DiffReport) -> str:
         for message in malformed:
             lines.append(f"  ! {message}")
 
+    not_captured = not_captured_messages(report)
+    if not_captured:
+        lines.append("Not captured (not compared):")
+        lines.extend(f"  ! {message}" for message in not_captured)
+
     not_comparable = content_not_comparable_messages(report)
     if not_comparable:
         lines.append("Content not compared (keyed digests):")
@@ -380,7 +411,7 @@ def format_github_annotations(report: DiffReport) -> str:
     )
     lines.extend(
         f"::warning title=NovaFabric Diff::{_annotation_data(m[:1].upper() + m[1:])}"
-        for m in content_not_comparable_messages(report)
+        for m in (*not_captured_messages(report), *content_not_comparable_messages(report))
     )
     lines.extend(
         f"::warning title=NovaFabric Diff::{_annotation_data(m)}"

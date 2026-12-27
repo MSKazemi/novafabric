@@ -38,6 +38,10 @@ class DiffReport:
     #: Sides (``a``/``b``) whose capture stopped before it finished
     #: (``novafabric._capsule_incomplete``): records may be missing from them.
     incomplete_captures: list[str] = field(default_factory=list)
+    #: Sides (``a``/``b``) whose ``capture-health.json`` counts model or tool calls that
+    #: were not recorded: ``model_calls`` / ``tool_calls`` (with ``*_uncertain`` for the
+    #: part not known to be lost), or ``report_unreadable`` when the report cannot say.
+    records_not_captured: dict[str, dict[str, int]] = field(default_factory=dict)
     #: What a content policy withheld outside the model and tool calls and is not shown
     #: to be equal -> why (``diff._withheld``). Internal and experimental, as the policy.
     withheld_not_compared: dict[str, str] = field(default_factory=dict)
@@ -146,9 +150,9 @@ class DiffReport:
           skipped line can be the very record that pairs with an "added" or
           "removed" entry on the other side (Amendment 1);
         * nothing is listed, and either the alignment is approximate
-          (:attr:`approximate_without_changes`), a capture did not finish, or
-          some paired content could not be compared, so "no change found" does
-          not mean "no change".
+          (:attr:`approximate_without_changes`), a capture did not finish or
+          lost a call, or some paired content could not be compared, so "no
+          change found" does not mean "no change".
 
         With a change listed and no line skipped, the verdict "the runs differ"
         stands.
@@ -159,6 +163,7 @@ class DiffReport:
             self.content_not_comparable_count
             or self.assets_not_comparable
             or self.incomplete_captures
+            or self.records_not_captured
         )
 
     def as_dict(self) -> dict[str, Any]:
@@ -221,6 +226,10 @@ class DiffReport:
             document["assets_not_comparable"] = list(self.assets_not_comparable)
         if self.incomplete_captures:
             document["incomplete_captures"] = list(self.incomplete_captures)
+        if self.records_not_captured:
+            document["records_not_captured"] = {
+                side: dict(counts) for side, counts in self.records_not_captured.items()
+            }
         if self.withheld_not_compared:
             document["withheld_not_compared"] = dict(self.withheld_not_compared)
         if self.tool_definitions:
