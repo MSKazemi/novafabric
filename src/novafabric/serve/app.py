@@ -12186,8 +12186,10 @@ def create_app(
             evidence, note = shown_bundle(evidence, hidden)
         buf = io.BytesIO()
         with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
-            report_json = _json.dumps(report.model_dump(by_alias=True, mode="json"), indent=2)
-            zf.writestr("audit-report.json", report_json)
+            shown = shown_fields(
+                report.model_dump(by_alias=True, mode="json"), "data_dir", full=hidden is None
+            )
+            zf.writestr("audit-report.json", _json.dumps(shown, indent=2))
             if note:
                 zf.writestr("LEFT-OUT.txt", note)
             for arc_name, data in evidence:

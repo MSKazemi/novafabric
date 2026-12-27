@@ -57,7 +57,7 @@ path. It applies to `capsule_dir` (`GET /api/runs`), `db_path` (`/api/health`, `
 It also applies to `capsule_path` (the run listings, search, the live run stream,
 `GET /api/runs/{run_id}` and `/api/assure/{run_id}`), the `reasons` of
 `/api/runs/{run_id}/ledger`, `replay_dir` (`/api/runs/{run_id}/replayability`), `data_dir`
-(`POST /api/compliance/audit/report`), `path` (`POST /api/aibom/generate`), `kg_path` and
+(`POST /api/compliance/audit/report` and the `audit-report.json` of `POST /api/compliance/audit/bundle`), `path` (`POST /api/aibom/generate`), `kg_path` and
 `capsule_base` (`POST /api/kg/ingest`, `/api/kg/ingest-all`), `db_path` (`/v1/kg/audit`) and
 every path in the text of audit records (`/api/audit`, `/api/policy/explain`, the
 `dashboard-audit` report and its export). The stored records are not changed. What a run

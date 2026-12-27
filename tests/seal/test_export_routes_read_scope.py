@@ -19,7 +19,7 @@ from fastapi.testclient import TestClient
 
 from novafabric.serve import token_store
 from novafabric.serve.app import create_app
-from novafabric.serve.shown_paths import WITHHELD_REASON
+from novafabric.serve.shown_paths import WITHHELD_REASON, shown_path
 
 from .test_uncovered_evidence import _captured, _isolated, _seal, app, runner  # noqa: F401
 
@@ -167,6 +167,19 @@ def test_sealed_with_the_reason_the_signed_copy_of_it_is_left_out(
     assert ".seal/manifest.dsse" in _capsule_members(
         _archive(capsule, url, "admin"), capsule, url
     )
+
+
+@pytest.mark.parametrize("scope", ["read", "audit", "admin"])
+def test_the_report_in_the_bundle_shows_the_data_folder_as_the_report_route_does(
+    tmp_path: Path, scope: str
+) -> None:
+    capsule = _run(tmp_path)
+
+    members = _archive(capsule, AUDIT, scope)
+
+    data_dir = capsule.parent.parent.resolve()
+    expected = str(data_dir) if scope == "admin" else shown_path(data_dir, full=False)
+    assert json.loads(members["audit-report.json"])["data_dir"] == expected
 
 
 def test_the_crate_names_no_hidden_file_added_after_sealing(tmp_path: Path) -> None:
