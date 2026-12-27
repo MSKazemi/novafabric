@@ -6,6 +6,7 @@ import functools
 import hashlib
 import heapq
 import hmac
+import io
 import itertools
 import json
 import logging
@@ -130,8 +131,8 @@ PACK_NAME = "gitleaks-core-v0"
 #        `split-bearer-token`, a `Bearer` token with an apostrophe inside it.
 # 0.15.7: one new rule, `split-api-key`, an `sk-` key with an apostrophe inside it.
 # 0.15.8: one new rule, `api-key-field`, the value under a quoted key such as `api_key` or
-#        `apiKey`. A file with very few bytes that are not text, and no key in it, is also read
-#        by the rules that go by a name (see :func:`_few_bad_bytes`).
+#        `apiKey`. A log or a text document with a few bytes that are not text, and no key in
+#        it, is also read by the rules that go by a name (see :func:`_holds_named_text`).
 PACK_VERSION = "0.15.8"
 #                        0.4.0: + novafabric-webhook-secret (nvwh_, ADR-0205)
 
@@ -1124,7 +1125,7 @@ _BINARY_EXCLUDED_RULES = frozenset(
 _DROP_RULES: list[dict[str, Any]] = [
     r for r in _RULES if r["id"] not in _BINARY_EXCLUDED_RULES
 ]
-# The rules that go by a name: what a file that is nearly all text is read by as well. Not
+# The rules that go by a name: what a text file with a few bad bytes is read by as well. Not
 # the shape-only ones, which match a digest or a run of pixels in a binary.
 _NAME_RULES: list[dict[str, Any]] = [
     r for r in _RULES if r["id"] in _BINARY_EXCLUDED_RULES and not r.get("shape_only")
@@ -3003,39 +3004,78 @@ def _is_binary(data: bytes) -> bool:
 
 # A file that is not clean UTF-8 is read as a binary: only the key rules, and a match drops
 # it. A program that prints one Latin-1 word, or one NUL, makes its whole output such a file,
-# and a password beside its name would be kept. So a file with no key in it and very few bad
-# bytes is read by the name rules as well, and masked in place.
-#
-# "Very few" is at most 8, plus 1 byte in 25, that are NUL, a control byte or not UTF-8. That
-# takes text with an odd accented word, and NUL-separated lines such as an environment dump
-# (2 to 3 %). Random and compressed data are near 45 % and stay as they are. No share tells
-# every binary from text (a protocol buffer of long strings is nearly all text), so a binary
-# is protected by what is applied to it: a change needs a name with a value beside it.
-_BAD_BYTES_ALLOWED = 8
-_BAD_BYTES_ONE_IN = 25
-#: NUL and the control bytes that text does not hold: not tabs, line breaks, BEL, backspace,
-#: the shift bytes or ESC.
-_NOT_TEXT_BYTES = bytes([*range(7), *range(0x10, 0x1B), *range(0x1C, 0x20), 0x7F])
+# and a password beside its name would be kept. But to change bytes in a file that only looks
+# like text destroys it (a length, an offset or a checksum no longer fits), and no share of
+# bad bytes tells the two apart. So such a file is masked only where all of these show text:
+# it is named as a log or a text document, it starts with no binary signature, and it holds
+# neither two NUL bytes in a row nor a control byte that text does not hold.
+_TEXT_SUFFIXES = (
+    # `.txt` takes the captured stdout and stderr.
+    ".txt", ".log", ".env", ".json", ".jsonl", ".yaml", ".yml", ".ini", ".cfg", ".conf",
+    ".toml", ".csv", ".md",
+)
+_BINARY_SIGNATURES = (
+    # Images, audio and video.
+    b"\x89PNG", b"\xff\xd8\xff", b"GIF8", b"II*\x00", b"MM\x00*", b"RIFF", b"OggS", b"fLaC",
+    b"ID3", b"P4\n", b"P5\n", b"P6\n",
+    # Archives and compressed streams.
+    b"PK\x03\x04", b"PK\x05\x06", b"PK\x07\x08", b"\x1f\x8b", b"BZh", b"\xfd7zXZ",
+    b"\x28\xb5\x2f\xfd", b"\x04\x22\x4d\x18", b"7z\xbc\xaf", b"Rar!", b"!<arch>",
+    # Programs.
+    b"\x7fELF", b"\xfe\xed\xfa", b"\xce\xfa\xed\xfe", b"\xcf\xfa\xed\xfe", b"\xca\xfe\xba\xbe",
+    b"\x00asm",
+    # Data: databases, tables, arrays, models, pickles (protocols 2 to 5), Java streams, PDF.
+    b"SQLite format 3\x00", b"PAR1", b"ORC", b"ARROW1", b"\x89HDF", b"\x93NUMPY", b"GGUF",
+    b"Obj\x01", b"\x80\x02", b"\x80\x03", b"\x80\x04", b"\x80\x05", b"\xac\xed", b"%PDF-",
+)
+#: Control bytes that text does not hold. Not NUL (`env -0` separates lines by it), tab, a
+#: line or page break, BEL, backspace or ESC.
+_CONTROL_BYTES = bytes([*range(1, 7), *range(0x0E, 0x1B), *range(0x1C, 0x20), 0x7F])
+#: The words a name rule starts from, where a value can follow: not `max_tokens`. One
+#: pattern each, so that each search is for a literal. Looked for in lower-cased bytes.
+_NAME_WORD_RES = tuple(
+    re.compile(word + rb"""(?=[\\"'\]\s:=_\-\x07\x08\x1b])""")
+    for word in (
+        rb"pass(?:word|wd|phrase)", rb"secret(?:[_\-]?key)?", rb"token",
+        rb"api[_ \-]?key", rb"access[_ \-]?key",
+    )
+)
+#: Terminal codes and line continuations, which can stand inside a name.
+_SPLITTING_BYTES_RE = re.compile(rb"\x1b\[[0-?]{0,64}[ -/]{0,8}[@-~]|[\x07\x08\x1b]|\\\r?\n[ \t]*")
+#: Bytes that are not UTF-8 and no Latin-1 letter, as ``surrogateescape`` reads them: no
+#: value goes over one. 0xC0-0xFF are letters there, and can be part of a value.
+_STRAY_BYTES_RE = re.compile(r"([\udc80-\udcbf]+)")
+#: No shorter piece of text holds a name and a value.
+_SHORTEST_NAMED = 12
 
 
-def _few_bad_bytes(chunks: Iterable[bytes], size: int) -> bool:
-    """Whether the *size* bytes in *chunks* have very few that are not text.
+def _holds_name_word(data: bytes) -> bool:
+    lowered = data.lower()
+    if any(word.search(lowered) for word in _NAME_WORD_RES):
+        return True
+    joined = _SPLITTING_BYTES_RE.sub(b"", lowered)
+    return len(joined) != len(lowered) and any(word.search(joined) for word in _NAME_WORD_RES)
 
-    It stops as soon as there are too many, so a large binary costs little.
+
+def _holds_named_text(fh: BinaryIO, ref: str) -> bool:
+    """Whether *fh* is text in which a name rule may find a value to mask (see above).
+
+    It stops at the first byte that shows a binary, so a large binary costs little.
     """
-    allowed = _BAD_BYTES_ALLOWED + size // _BAD_BYTES_ONE_IN
-    decoder = codecs.getincrementaldecoder("utf-8")(errors="ignore")
-    controls = fed = kept = 0
-    for chunk in chunks:
+    if not ref.lower().endswith(_TEXT_SUFFIXES):
+        return False
+    named = False
+    tail = b""
+    for chunk in iter(lambda: fh.read(1 << 20), b""):
         checkpoint()
-        controls += len(chunk) - len(chunk.translate(None, _NOT_TEXT_BYTES))
-        fed += len(chunk)
-        kept += len(decoder.decode(chunk).encode("utf-8"))
-        # Up to 3 bytes of a character cut off by the chunk are still to come.
-        if controls + max(0, fed - kept - 3) > allowed:
+        if not tail and (chunk.startswith(_BINARY_SIGNATURES) or chunk[257:262] == b"ustar"):
             return False
-    kept += len(decoder.decode(b"", final=True).encode("utf-8"))
-    return controls + fed - kept <= allowed
+        window = tail + chunk
+        if b"\0\0" in window or len(chunk.translate(None, _CONTROL_BYTES)) != len(chunk):
+            return False
+        named = named or _holds_name_word(window)
+        tail = window[-256:]
+    return named
 
 
 #: Window and overlap for streaming an artifact over MAX_ARTIFACT_SCAN_BYTES.
@@ -3661,11 +3701,10 @@ class SecretScannerV0:
         findings = self._binary_findings(original, len(original), kind, ref, 0)
         hash_before = _sha256(original)
         if not findings:
-            # In slices, so that the count of a large binary stops early and copies little.
-            slices = (original[at : at + (1 << 20)] for at in range(0, len(original), 1 << 20))
-            if _few_bad_bytes(slices, len(original)):
-                masked = self._mask_named_in_bytes(
-                    ref, kind, original, stat.S_IMODE(st.st_mode)
+            data = io.BytesIO(original)
+            if _holds_named_text(data, ref):
+                masked = self._mask_named_in_text(
+                    data, ref, kind, len(original), stat.S_IMODE(st.st_mode), hash_before
                 )
                 if masked is not None:
                     return masked
@@ -3721,9 +3760,9 @@ class SecretScannerV0:
             if dropped_or_kept[1]:  # it has a key, so it is gone
                 return dropped_or_kept
             fh.seek(0)
-            if _few_bad_bytes(iter(lambda: fh.read(1 << 20), b""), size):
-                fh.seek(0)
-                masked = self._mask_named_in_large_file(fh, ref, kind, size, file_mode)
+            if _holds_named_text(fh, ref):
+                hash_before = dropped_or_kept[0]["hash_before_redaction"]
+                masked = self._mask_named_in_text(fh, ref, kind, size, file_mode, hash_before)
                 if masked is not None:
                     return masked
             return dropped_or_kept
@@ -3765,58 +3804,53 @@ class SecretScannerV0:
             max(0, size - written),
         )
 
-    def _mask_named_in_bytes(
-        self, ref: str, kind: str, original: bytes, file_mode: int
+    def _mask_named_in_text(
+        self, fh: BinaryIO, ref: str, kind: str, size: int, file_mode: int, hash_before: str
     ) -> tuple[dict[str, Any], list[dict[str, Any]], int] | None:
-        """Mask what a name marks in a file that is nearly all text; every other byte is kept.
+        """Mask what a name marks in text that has some bad bytes; only the values change.
 
-        None when there is nothing to mask, or when the text cannot be read whole within
-        the scan's limits: the file then stays as it is.
+        None when there is nothing to mask, or when the text cannot be read within the
+        scan's limits: the file then stays as it is.
         """
-        # A byte that is not UTF-8 becomes a lone surrogate, and is written back as it was.
-        content = original.decode("utf-8", errors="surrogateescape")
-        matches = _matches(content, _NAME_RULES)
-        if not matches or any(m[2] is _SCAN_LIMIT_RULE for m in matches):
-            return None
-        findings = self._match_findings(content, matches, kind, ref, 0, None)
-        redacted = keep_structure(
-            ref, content, _redact(content, _NAME_RULES, self._strategy_for)
-        ).encode("utf-8", errors="surrogateescape")
-        self._replace(ref, redacted, file_mode)
-        return (
-            self._target(
-                kind, ref, bytes_scanned=len(original), findings=findings,
-                hash_before=_sha256(original), hash_after=_sha256(redacted),
-            ),
-            findings,
-            max(0, len(original) - len(redacted)),
-        )
+        whole = size <= _STREAM_WINDOW_BYTES
 
-    def _mask_named_in_large_file(
-        self, fh: BinaryIO, ref: str, kind: str, size: int, file_mode: int
-    ) -> tuple[dict[str, Any], list[dict[str, Any]], int] | None:
-        """:meth:`_mask_named_in_bytes` for a file too large to hold in memory."""
-        before = hashlib.sha256()
+        def segments() -> Iterator[str]:
+            # A byte that is not UTF-8 becomes a lone surrogate, written back as it was.
+            fh.seek(0)
+            if whole:
+                yield fh.read().decode("utf-8", errors="surrogateescape")
+            else:
+                yield from _text_segments(fh, None, "surrogateescape")
+
         findings: list[dict[str, Any]] = []
         offset = 0
-        for segment in _text_segments(fh, before, "surrogateescape"):
-            matches = _matches(segment, _NAME_RULES)
-            if any(m[2] is _SCAN_LIMIT_RULE for m in matches):
-                return None
-            findings += self._match_findings(segment, matches, kind, ref, offset, None)
-            offset += len(segment)
+        for segment in segments():
+            # The stray bytes are the odd pieces: each rule sees only what lies between.
+            for index, piece in enumerate(_STRAY_BYTES_RE.split(segment)):
+                checkpoint()
+                if not index % 2 and len(piece) >= _SHORTEST_NAMED:
+                    matches = _matches(piece, _NAME_RULES)
+                    if any(m[2] is _SCAN_LIMIT_RULE for m in matches):
+                        return None
+                    findings += self._match_findings(piece, matches, kind, ref, offset, None)
+                offset += len(piece)
         if not findings:
             return None
-        fh.seek(0)
         after = hashlib.sha256()
         written = 0
 
         def redacted() -> Iterator[bytes]:
             nonlocal written
-            for segment in _text_segments(fh, None, "surrogateescape"):
-                chunk = _redact(segment, _NAME_RULES, self._strategy_for).encode(
-                    "utf-8", errors="surrogateescape"
-                )
+            for segment in segments():
+                pieces = _STRAY_BYTES_RE.split(segment)
+                for index in range(0, len(pieces), 2):
+                    checkpoint()
+                    if len(pieces[index]) >= _SHORTEST_NAMED:
+                        pieces[index] = _redact(pieces[index], _NAME_RULES, self._strategy_for)
+                text = "".join(pieces)
+                if whole:  # quotes a JSON or YAML value that the marker would retype
+                    text = keep_structure(ref, segment, text)
+                chunk = text.encode("utf-8", errors="surrogateescape")
                 after.update(chunk)
                 written += len(chunk)
                 yield chunk
@@ -3825,8 +3859,7 @@ class SecretScannerV0:
         return (
             self._target(
                 kind, ref, bytes_scanned=size, findings=findings,
-                hash_before="sha256:" + before.hexdigest(),
-                hash_after="sha256:" + after.hexdigest(),
+                hash_before=hash_before, hash_after="sha256:" + after.hexdigest(),
             ),
             findings,
             max(0, size - written),

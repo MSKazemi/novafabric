@@ -1,13 +1,20 @@
-"""A file with very few bytes that are not text is also read by the name rules, and a quoted
-API key is masked.
+"""A log or text document with a few bytes that are not text is also read by the name rules,
+and a quoted API key is masked.
 
-Any other file that is not clean UTF-8 is handled as a binary, and a key still drops one.
+Any other file that is not clean UTF-8 is handled as a binary: it stays byte for byte, and a
+key still drops it.
 """
 
 from __future__ import annotations
 
 import hashlib
+import io
 import json
+import pickle
+import sqlite3
+import struct
+import tarfile
+import zipfile
 from pathlib import Path
 
 import pytest
@@ -52,7 +59,7 @@ def test_a_bad_byte_does_not_hide_a_named_value(
     assert [f["rule_id"] for f in proof["findings"]] == ["named-secret-value"]  # type: ignore[attr-defined]
 
 
-@pytest.mark.parametrize("name", ["outputs/a.json", "outputs/a.yaml", "env.lock"])
+@pytest.mark.parametrize("name", ["outputs/a.json", "outputs/a.yaml"])
 def test_a_document_with_a_bad_byte_is_masked(tmp_path: Path, name: str) -> None:
     data = b'{"note": "caf\xe9", "password": "' + _VALUE.encode() + b'"}\n'
     after, _ = _scan(tmp_path, name, data)
@@ -66,6 +73,80 @@ def test_a_value_with_a_bad_byte_is_masked_whole(tmp_path: Path) -> None:
     assert after == _MASKED
     (finding,) = proof["findings"]  # type: ignore[misc]
     assert finding["byte_length"] == len(b"p\xe4ss") + len(_VALUE)
+
+
+def test_a_byte_that_is_no_letter_ends_a_value(tmp_path: Path) -> None:
+    rest = b"\xb7\xb7IMPORTANT build 7 failed\x85\n"
+    after, proof = _scan(tmp_path, "outputs/stdout.txt", _LINE[:-1] + rest)
+    assert after == _MASKED[:-1] + rest
+    (finding,) = proof["findings"]  # type: ignore[misc]
+    assert finding["byte_length"] == len(_VALUE)
+
+
+def test_a_name_split_by_a_colour_code_is_masked(tmp_path: Path) -> None:
+    data = b"caf\xe9\nDB_PASS\x1b[0mWORD=" + _VALUE.encode() + b"\n"
+    after, _ = _scan(tmp_path, "outputs/stdout.txt", data)
+    assert after is not None
+    assert _VALUE.encode() not in after
+
+
+@pytest.mark.parametrize("ref", ["outputs/blob", "env.lock", "outputs/a.bin"])
+def test_a_file_not_named_as_text_is_left(tmp_path: Path, ref: str) -> None:
+    after, _ = _scan(tmp_path, ref, b"caf\xe9\n" + _LINE)
+    assert after == b"caf\xe9\n" + _LINE
+
+
+def _tar() -> bytes:
+    out = io.BytesIO()
+    with tarfile.open(fileobj=out, mode="w", format=tarfile.USTAR_FORMAT) as tar:
+        info = tarfile.TarInfo("a.env")
+        info.size = len(_LINE)
+        tar.addfile(info, io.BytesIO(_LINE))
+    return out.getvalue()
+
+
+def _stored_zip() -> bytes:
+    out = io.BytesIO()
+    with zipfile.ZipFile(out, "w", zipfile.ZIP_STORED) as archive:
+        archive.writestr("a.env", _LINE)
+    return out.getvalue()
+
+
+def _sqlite() -> bytes:
+    database = sqlite3.connect(":memory:")
+    database.execute("create table t (v text)")
+    database.execute("insert into t values (?)", (_LINE.decode() * 500,))
+    database.commit()
+    data = database.serialize()
+    database.close()
+    return data
+
+
+_HOLDERS = {
+    "tar": _tar(),
+    "stored zip": _stored_zip(),
+    "pickle": pickle.dumps({"env": _LINE.decode() * 3}, protocol=4),
+    "sqlite": _sqlite(),
+    "parquet": b"PAR1\x15\xc0" + _LINE + b"PAR1",
+    "pdf": b"%PDF-1.7\n%\xe2\xe3\xcf\xd3\nstream\n" + _LINE + b"endstream\n",
+    "npy": b"\x93NUMPY\x01\x00" + _LINE,
+    "length-prefixed": struct.pack("<I", len(_LINE)) + _LINE + b"\xff",
+    "tar after a log line": b"packing\n" + _tar(),
+    "pickle after a log line": b"dumping\n" + pickle.dumps(_LINE.decode() * 3, protocol=4),
+}
+
+
+@pytest.mark.parametrize("large", [False, True])
+@pytest.mark.parametrize("ref", ["outputs/blob", "outputs/stdout.txt"])
+@pytest.mark.parametrize("kind", sorted(_HOLDERS))
+def test_a_binary_that_holds_a_named_line_stays_byte_for_byte(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, kind: str, ref: str, large: bool
+) -> None:
+    if large:
+        monkeypatch.setattr(secrets, "MAX_ARTIFACT_SCAN_BYTES", 8)
+    after, proof = _scan(tmp_path, ref, _HOLDERS[kind])
+    assert after == _HOLDERS[kind]
+    assert proof["findings"] == []
 
 
 _DIGEST = hashlib.sha256(b"x").hexdigest().encode()
@@ -153,3 +234,13 @@ def test_what_is_no_api_key_is_left(record: dict[str, object]) -> None:
     line = json.dumps(record)
     assert redact_secrets_in_text(line) == line
     assert redact_json_strings(record) == record
+
+
+def test_a_file_longer_than_a_window_is_masked_in_segments(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(secrets, "_STREAM_WINDOW_BYTES", 1 << 17)
+    before = b"caf\xe9 \xb7 line\n" * 20_000
+    after, proof = _scan(tmp_path, "outputs/stdout.txt", before + _LINE)
+    assert after == before + _MASKED
+    assert [f["rule_id"] for f in proof["findings"]] == ["named-secret-value"]  # type: ignore[attr-defined]

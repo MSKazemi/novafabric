@@ -806,16 +806,32 @@ and the capsule then cannot be re-run.
 ### Text with bytes that are not UTF-8
 
 (Works today.) A file under `inputs/` or `outputs/`, or another scanned file, that holds a NUL or a byte that is not
-UTF-8 is read as a binary: only the rules for key formats read it, and a match drops it. When none of them matches
-and the file is nearly all text, the rules that go by a name (`named-secret-value`, `password-field`,
-`credential-field`, `api-key-field`) read it too, and mask in place with all other bytes unchanged. The rules that
-know a key only by its length (Cohere, Together, Mistral) do not.
+UTF-8 is read as a binary: only the rules for key formats read it, and a match drops it. When none of them matches,
+the rules that go by a name (`named-secret-value`, `password-field`, `credential-field`, `api-key-field`) also read
+it and mask in place, but only when all of these show that it is text:
 
-Nearly all text means at most 8 bytes, plus 1 byte in 25, that are NUL, a control byte or not UTF-8. So an output
-with an odd accented word in Latin-1, or NUL-separated lines such as an environment dump, is covered. A file over
-that stays as it is, and keeps a value that only its name marks as a secret. That includes most Latin-1 text in
-French or German, UTF-16 text, and output where a binary dump follows the text. A binary that is itself nearly all
-text can be rewritten where it holds a name with such a value.
+- its name ends in `.txt` (the captured stdout and stderr), `.log`, `.env`, `.json`, `.jsonl`, `.yaml`, `.yml`,
+  `.ini`, `.cfg`, `.conf`, `.toml`, `.csv` or `.md`;
+- it does not start with a known binary signature (archives such as tar and zip, images, SQLite, Parquet, PDF,
+  NumPy, pickle, programs);
+- it holds no two NUL bytes in a row (single NULs, as `env -0` writes, are fine);
+- it holds no control byte other than tab, line and page breaks, BEL, backspace and ESC.
+
+Only the value is replaced (in a JSON or YAML file of up to 8 MiB, quotes can be added around the marker). A byte
+that is not UTF-8 and lies in `0xC0`-`0xFF`, the letters of Latin-1, can be part of a value; any other such byte ends
+it, and what follows stays. The rules that know a key only by its length (Cohere, Together, Mistral) do not read
+such a file.
+
+Limits. A value that only its name marks as a secret stays as written in:
+
+- a file with any other name, or one that fails a condition above, such as UTF-16 text, output in which a binary
+  dump follows the text, or output with other control bytes;
+- a value that such an ending byte cuts to fewer than 8 characters (the rest of a longer one stays after the
+  marker), and a quoted `password`, `accessToken` or `api_key` field with such a byte inside its quotes.
+
+Data with no header, no two NULs in a row and no such control byte, written to stdout or to a file with one of the
+names above, counts as text: if it holds a name with a value, the value is replaced, and a length or checksum in
+that data no longer fits.
 
 ### Size limits
 
