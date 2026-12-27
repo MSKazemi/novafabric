@@ -210,3 +210,19 @@ describe('Evidence list verify', () => {
     expect(screen.queryByText(/FAILED|invalid/)).toBeNull();
   });
 });
+
+describe('EvidenceDetail hidden files', () => {
+  it('says how many files the server left out for this token', async () => {
+    vi.spyOn(api, 'getEvidenceDetail').mockResolvedValue({ ...DETAIL, withheld_files: 2 });
+    render(<EvidenceDetailPanel bundleId="b1" onBack={() => {}} />);
+    expect(await screen.findByText(/2 hidden files are not shown to this token/)).toBeTruthy();
+    expect(screen.getByText('0 files listed')).toBeTruthy();
+  });
+
+  it('says nothing of the kind when nothing was left out', async () => {
+    vi.spyOn(api, 'getEvidenceDetail').mockResolvedValue(DETAIL);
+    render(<EvidenceDetailPanel bundleId="b1" onBack={() => {}} />);
+    expect(await screen.findByText('0 files in bundle')).toBeTruthy();
+    expect(screen.queryByText(/not shown to this token/)).toBeNull();
+  });
+});

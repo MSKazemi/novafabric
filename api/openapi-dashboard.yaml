@@ -6177,7 +6177,16 @@ paths:
 
         member is read with a size bound; a ``manifest.json`` over the limit, or an
 
-        archive over the snapshot bound, is a 413.'
+        archive over the snapshot bound, is a 413.
+
+
+        Below ``admin``, files hidden by their name (``.seal/`` aside) are left out of
+
+        ``files``, ``manifest.artifacts``, the statement''s ``not_covered_by_seal``
+
+        records and ``unsigned_members``, ``withheld_files`` counts them, and
+
+        ``dsse_envelope`` is empty when its signed payload names one.'
       parameters:
       - in: path
         name: bundle_id

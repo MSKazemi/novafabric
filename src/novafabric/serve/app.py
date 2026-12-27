@@ -200,7 +200,7 @@ from novafabric.serve.download_tickets import (
     TicketInvalidError,
 )
 from novafabric.serve.event_ids import next_event_index
-from novafabric.serve.evidence_download import refusal_below_admin
+from novafabric.serve.evidence_download import detail_below_admin, refusal_below_admin
 from novafabric.serve.http_cache import conditional_json
 from novafabric.serve.inflight_bodies import install_body_budget
 from novafabric.serve.inflight_bodies import (
@@ -4351,7 +4351,9 @@ def create_app(
             ) from exc
 
     @app.get("/api/evidence/{bundle_id}", dependencies=[Depends(verify_token)])
-    async def get_evidence_detail_endpoint(bundle_id: str) -> dict[str, Any]:
+    async def get_evidence_detail_endpoint(
+        bundle_id: str, request: Request
+    ) -> dict[str, Any]:
         """Show one bundle: its manifest and run attestation as data, plus the verdict.
 
         ``manifest``, ``dsse_statement`` and ``dsse_envelope`` are the bundle's own
@@ -4367,6 +4369,11 @@ def create_app(
         ``unsigned_members`` report member coverage (ADR-0011 Amendment 7). Every
         member is read with a size bound; a ``manifest.json`` over the limit, or an
         archive over the snapshot bound, is a 413.
+
+        Below ``admin``, files hidden by their name (``.seal/`` aside) are left out of
+        ``files``, ``manifest.artifacts``, the statement's ``not_covered_by_seal``
+        records and ``unsigned_members``, ``withheld_files`` counts them, and
+        ``dsse_envelope`` is empty when its signed payload names one.
         """
         from novafabric.evidence.bundle_verify import TrustedKeysError  # noqa: PLC0415
         from novafabric.serve.evidence_verify import evidence_trust_anchors  # noqa: PLC0415
@@ -4382,7 +4389,8 @@ def create_app(
             ) from exc
         handle = _open_evidence_bundle(bundle_id)
         # Off the event loop: reads, hashes and verifies ZIP members.
-        return await asyncio.to_thread(_evidence_detail, bundle_id, handle, anchors)
+        detail = await asyncio.to_thread(_evidence_detail, bundle_id, handle, anchors)
+        return detail if full_paths(request) else detail_below_admin(detail)
 
     def _bounded_member(zf: Any, name: str, limit: int) -> bytes:
         """Read archive member *name*, refusing more than *limit* bytes (413)."""

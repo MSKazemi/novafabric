@@ -895,6 +895,8 @@ export interface EvidenceDetail {
   dsse_envelope: Record<string, unknown>;
   signing_key_fingerprint: string | null;
   files: Array<{ path: string; size_bytes: number }>;
+  /** Below `admin`: how many hidden files the server left out. Absent when none. */
+  withheld_files?: number;
 }
 
 /** `POST /api/evidence/{bundle_id}/download-ticket`. `download_url` is server-relative. */

@@ -2,11 +2,14 @@
 
 A bundle that holds a file hidden by its name (``.seal/`` aside) or the recorded
 reason why its capsule was left unsealed is not handed to a caller who may not read
-those in the capsule. It is never altered: its digests cover every member.
+those in the capsule. It is never altered: its digests cover every member. Its detail
+is only shown, so there such a caller gets it without the hidden files, counted.
 """
 
 from __future__ import annotations
 
+import base64
+import hashlib
 import io
 import json
 import zipfile
@@ -22,6 +25,7 @@ from novafabric.evidence.bundle import CapsuleSetBundleBuilder
 from novafabric.evidence.signing import LocalSigner, ensure_signing_key
 from novafabric.serve import token_store
 from novafabric.serve.app import create_app
+from novafabric.serve.evidence_download import detail_below_admin
 
 from .test_uncovered_evidence import _captured, _isolated, _seal  # noqa: F401
 
@@ -269,3 +273,132 @@ def test_below_admin_what_cannot_be_looked_into_is_refused(tmp_path: Path) -> No
     assert refused.status_code == 403
     assert "admin" in refused.json()["detail"]
     _assert_whole(_download(client, "broken", "server"), "broken")
+
+
+# -- GET /api/evidence/{bundle_id}: the listing of the same bundle ------------
+
+HIDDEN = (".planted-secret", "outputs/.cache/planted.txt")
+_DIGEST = hashlib.sha256(PLANTED.encode()).hexdigest()
+
+
+def _detail(client: TestClient, bundle_id: str, scope: str) -> dict[str, Any]:
+    response = client.get(f"/api/evidence/{bundle_id}", headers=_headers(scope))
+    assert response.status_code == 200, response.text[:300]
+    return response.json()
+
+
+def _everything_shown(body: dict[str, Any]) -> str:
+    """The body as text, with the signed payload decoded as a caller could."""
+    payload = body["dsse_envelope"].get("payload", "")
+    return json.dumps(body) + base64.b64decode(payload + "==").decode()
+
+
+def _assert_names_none_of_the_hidden(body: dict[str, Any]) -> None:
+    shown = _everything_shown(body)
+    for withheld in (".planted-secret", "planted.txt", _DIGEST):
+        assert withheld not in shown
+
+
+@pytest.mark.parametrize("sealed", [False, True], ids=["unsealed", "sealed"])
+def test_below_admin_the_detail_leaves_hidden_members_out_and_counts_them(
+    tmp_path: Path, sealed: bool
+) -> None:
+    capsule = _capsule(tmp_path, hidden=HIDDEN)
+    if sealed:
+        _seal(capsule, tmp_path)
+    client = _client(tmp_path)
+    bundle_id = _build(client, capsule)
+
+    whole = _detail(client, bundle_id, "admin")
+    assert "withheld_files" not in whole
+    assert _detail(client, bundle_id, "server") == whole
+    for shown in (".planted-secret", "planted.txt", _DIGEST):
+        assert shown in _everything_shown(whole)
+
+    for scope in BELOW_ADMIN:
+        body = _detail(client, bundle_id, scope)
+        _assert_names_none_of_the_hidden(body)
+        assert body["withheld_files"] == len(HIDDEN)
+        kept = [f["path"] for f in body["files"]]
+        assert len(kept) == len(whole["files"]) - len(HIDDEN)
+        assert "run-capsule/capsule.yaml" in kept
+        assert len(body["manifest"]["artifacts"]) == len(whole["manifest"]["artifacts"]) - len(
+            HIDDEN
+        )
+        for unchanged in ("verified", "run_id", "members_signed", "signer_trust"):
+            assert body[unchanged] == whole[unchanged]
+        if sealed:
+            assert "run-capsule/.seal/manifest.dsse" in kept
+
+
+def test_below_admin_the_detail_drops_the_record_of_a_hidden_file_it_does_not_carry(
+    tmp_path: Path,
+) -> None:
+    """The run statement signs its path and digest, so its envelope is shown empty."""
+    capsule = _capsule(tmp_path)
+    _seal(capsule, tmp_path)
+    _plant(capsule, (".planted-secret",))
+    client = _client(tmp_path)
+    bundle_id = _build(client, capsule)
+    assert _DIGEST in _everything_shown(_detail(client, bundle_id, "admin"))
+
+    body = _detail(client, bundle_id, "read")
+
+    _assert_names_none_of_the_hidden(body)
+    assert body["withheld_files"] == 1
+    assert body["dsse_envelope"] == {}
+    assert body["dsse_statement"]["predicate"]["run_id"] == capsule.name
+
+
+@pytest.mark.parametrize("sealed", [False, True], ids=["unsealed", "sealed"])
+def test_an_ordinary_bundle_is_listed_alike_below_admin(tmp_path: Path, sealed: bool) -> None:
+    capsule = _capsule(tmp_path)
+    if sealed:
+        _seal(capsule, tmp_path)
+    client = _client(tmp_path)
+    bundle_id = _build(client, capsule)
+
+    whole = _detail(client, bundle_id, "admin")
+    for scope in BELOW_ADMIN:
+        assert _detail(client, bundle_id, scope) == whole
+
+
+def test_a_set_bundle_is_listed_capsule_by_capsule(tmp_path: Path) -> None:
+    first, second = _capsule(tmp_path), _capsule(tmp_path, hidden=(".planted-secret",))
+    for number, capsule in enumerate((first, second)):
+        keys = tmp_path / f"pki{number}"
+        keys.mkdir()
+        _seal(capsule, keys)
+    _nf_paths.evidence_dir().mkdir(parents=True, exist_ok=True)
+    ensure_signing_key(tmp_path / "set-key.pem")
+    CapsuleSetBundleBuilder(
+        [first, second], LocalSigner(tmp_path / "set-key.pem"), _stored("set")
+    ).build()
+
+    body = _detail(_client(tmp_path), "set", "read")
+
+    _assert_names_none_of_the_hidden(body)
+    assert body["withheld_files"] == 1
+    kept = [f["path"] for f in body["files"]]
+    for capsule in (first, second):
+        assert f"run-capsule/{capsule.name}/.seal/manifest.dsse" in kept
+
+
+def test_a_hidden_name_is_left_out_of_every_field_that_carries_it() -> None:
+    plain, hidden = "run-capsule/capsule.yaml", "derived/.planted-secret"
+    detail: dict[str, Any] = {
+        "files": [{"path": plain, "size_bytes": 1}, {"path": hidden, "size_bytes": 1}],
+        "manifest": {"artifacts": [{"path": plain}, {"path": hidden, "sha256": _DIGEST}]},
+        "dsse_statement": {},
+        "dsse_envelope": {"payload": "not-read"},
+        "unsigned_members": [plain, hidden],
+    }
+
+    shown = detail_below_admin(detail)
+
+    assert shown["files"] == [{"path": plain, "size_bytes": 1}]
+    assert shown["manifest"] == {"artifacts": [{"path": plain}]}
+    assert shown["unsigned_members"] == [plain]
+    assert shown["dsse_envelope"] == {}
+    assert shown["withheld_files"] == 1
+    assert len(detail["files"]) == 2

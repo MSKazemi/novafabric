@@ -11,18 +11,22 @@
 # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 # See the License for the specific language governing permissions and
 # limitations under the License.
-"""Whether ``nova serve`` may hand a whole Evidence Bundle to a caller below ``admin``.
+"""What of an Evidence Bundle ``nova serve`` gives a caller below ``admin``.
 
 A bundle is a signed, byte-level copy of one or more capsules. What the other routes
 withhold below ``admin`` cannot be cut out of it without breaking its digests, so a
 bundle that holds any of it is refused instead. A bundle that cannot be looked into is
 refused too: nothing shows that it holds nothing of the kind.
+
+The bundle's detail is only shown, not verified by the reader, so there the hidden
+files are left out and counted.
 """
 
 from __future__ import annotations
 
 import zipfile
-from typing import BinaryIO, Final
+from collections.abc import Callable, Collection
+from typing import Any, BinaryIO, Final
 
 from novafabric.compliance.export._left_out import is_hidden
 from novafabric.evidence.bundle_verify import (
@@ -35,7 +39,7 @@ from novafabric.evidence.bundle_verify import (
 )
 from novafabric.serve.shown_paths import shown_manifest_text
 
-__all__ = ["NOT_CHECKED", "WITHHELD", "refusal_below_admin"]
+__all__ = ["NOT_CHECKED", "WITHHELD", "detail_below_admin", "refusal_below_admin"]
 
 WITHHELD: Final = (
     "This Evidence Bundle holds content shown to admin only (hidden files, or the reason "
@@ -73,10 +77,58 @@ def refusal_below_admin(handle: BinaryIO) -> str | None:
         handle.seek(0)
 
 
-def _refusal(zf: zipfile.ZipFile) -> str | None:
-    check_declared_size(zf, None, DEFAULT_MAX_MEMBERS)
-    members = zf.infolist()
-    names = {info.filename for info in members}
+def detail_below_admin(detail: dict[str, Any]) -> dict[str, Any]:
+    """The ``GET /api/evidence/{bundle_id}`` body *detail* without its hidden files.
+
+    Their names, sizes and digests are dropped wherever the body carries them, and
+    ``withheld_files`` says how many there were; a body that names none is returned
+    as it is. The signed payload cannot be cut, so an envelope that names one of
+    them, or cannot be read to tell, is shown empty.
+    """
+    hidden = _hidden_member([entry["path"] for entry in detail["files"]])
+    files = [entry for entry in detail["files"] if not hidden(entry["path"])]
+    withheld = len(detail["files"]) - len(files)
+
+    # Files the seal did not cover are recorded by path and digest, carried or not.
+    statement = detail["dsse_statement"]
+    predicate = statement.get("predicate")
+    records = predicate.get("not_covered_by_seal") if isinstance(predicate, dict) else None
+    records = records if isinstance(records, list) else []
+    kept = [record for record in records if not _names_hidden(record, is_hidden)]
+    cut = len(records) - len(kept)
+    # One that is carried is a member, so it is in the count already.
+    withheld += sum(
+        _names_hidden(record, is_hidden) and "bundle_path" not in record
+        for record in records
+    )
+    if not withheld and not cut:
+        return detail
+
+    shown = {**detail, "files": files, "withheld_files": withheld}
+    if cut:
+        shown["dsse_statement"] = {
+            **statement,
+            "predicate": {**predicate, "not_covered_by_seal": kept},
+        }
+    if cut or not statement:
+        shown["dsse_envelope"] = {}
+    artifacts = detail["manifest"].get("artifacts")
+    if isinstance(artifacts, list):
+        shown["manifest"] = {
+            **detail["manifest"],
+            "artifacts": [a for a in artifacts if not _names_hidden(a, hidden)],
+        }
+    shown["unsigned_members"] = [n for n in detail["unsigned_members"] if not hidden(n)]
+    return shown
+
+
+def _names_hidden(record: object, hidden: Callable[[str], bool]) -> bool:
+    path = record.get("path") if isinstance(record, dict) else None
+    return isinstance(path, str) and hidden(path)
+
+
+def _capsule_layout(names: Collection[str]) -> tuple[int, set[tuple[str, ...]]]:
+    """How deep a bundle's capsule folders sit, and which folders are capsules."""
     # One capsule sits in run-capsule/, each capsule of a set in run-capsule/<run_id>/.
     depth = 1 if f"{_CAPSULES}/{_MANIFEST}" in names else 2
     roots = {
@@ -84,19 +136,38 @@ def _refusal(zf: zipfile.ZipFile) -> str | None:
         for parts in (name.split("/") for name in names)
         if len(parts) == depth + 1 and parts[0] == _CAPSULES and parts[-1] == _MANIFEST
     }
-    manifests = []
-    for info in members:
-        parts = info.filename.split("/")
+    return depth, roots
+
+
+def _hidden_member(names: Collection[str]) -> Callable[[str], bool]:
+    """Tell whether a member of the bundle holding *names* is hidden."""
+    depth, roots = _capsule_layout(frozenset(names))
+
+    def hidden(name: str) -> bool:
+        parts = name.split("/")
         root = tuple(parts[:depth])
         if root not in roots:
-            root = ()
+            return any(p.startswith(".") for p in parts)
         # Inside a capsule its own ``.seal/`` is not hidden; anywhere else a dot is.
-        inside = "/".join(parts[len(root) :])
-        hidden = is_hidden(inside) if root else any(p.startswith(".") for p in parts)
-        if hidden or any(p.startswith(".") for p in root):
-            return WITHHELD
-        if root and inside == _MANIFEST:
-            manifests.append(info)
+        return is_hidden("/".join(parts[depth:])) or any(p.startswith(".") for p in root)
+
+    return hidden
+
+
+def _refusal(zf: zipfile.ZipFile) -> str | None:
+    check_declared_size(zf, None, DEFAULT_MAX_MEMBERS)
+    members = zf.infolist()
+    names = [info.filename for info in members]
+    hidden = _hidden_member(names)
+    if any(hidden(name) for name in names):
+        return WITHHELD
+    _, roots = _capsule_layout(frozenset(names))
+    manifests = [
+        info
+        for info in members
+        if (parts := info.filename.split("/"))[-1] == _MANIFEST
+        and tuple(parts[:-1]) in roots
+    ]
     left = MAX_TOTAL_RECORD_BYTES
     for info in manifests:
         with open_member(zf, info) as member:
