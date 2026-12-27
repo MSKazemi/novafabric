@@ -90,7 +90,7 @@ COMMANDS: dict[str, tuple[str, int]] = {
     "export-evidence": ("{cap} --output {out}/evidence.zip --key {key}", 0),
     "export-examiner bagit": ("{run} --output-dir {out}/bag --data-dir {cap}", 0),
     "export-examiner iso42001": (
-        "--output {out}/iso.zip --data-dir {data} --period 2026-01-01/2026-12-31",
+        "--output {out}/iso.zip --data-dir {base} --period 2026-01-01/2026-12-31",
         0,
     ),
     "export-examiner pccp": (
@@ -234,6 +234,8 @@ def stack(
         calls=[call("mc-001")],
         inputs={"application.json": b'{"applicant_ref": "sha256:abc"}'},
         facet=valid_facet(),
+        # inside the period of ``export-examiner iso42001``, which refuses an empty one
+        extra_manifest={"created_at": "2026-06-01T00:00:00+00:00"},
         seal=False,
         bind=False,
     )
