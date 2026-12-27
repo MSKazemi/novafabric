@@ -368,6 +368,7 @@ def build_runs_index(
     incremental: bool = True,
     trust_stamps: bool = False,
     index_content: bool = True,
+    commit_each: bool = False,
 ) -> int:
     """Populate runs_cache from the capsule filesystem; return rows inserted.
 
@@ -379,6 +380,7 @@ def build_runs_index(
         incremental=incremental,
         trust_stamps=trust_stamps,
         index_content=index_content,
+        commit_each=commit_each,
     ).inserted
 
 

@@ -46,6 +46,10 @@ SLOW = frozenset(
         "folders_without_manifest",
         "import_capsule_dir",
         "index_capsule_lineage",
+        "ingest_all",
+        "ingest_confined",
+        "ingest_one",
+        "locate",
         # trees
         "rglob",
         "iterdir",

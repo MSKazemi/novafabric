@@ -14311,10 +14311,15 @@ def create_app(
             interval=_watcher_settings.interval,
         )
         try:
+            # In a thread: a manifest may take seconds to parse. The route holds the
+            # turn of the capsule jobs (writes_registry), so no other such write runs.
             if all_capsules:
-                return {"ok": True, "indexed": watcher.ingest_all()}
+                indexed = await off_loop.in_thread(watcher.ingest_all, commit_each=True)
+                return {"ok": True, "indexed": indexed}
             try:
-                found, is_new = watcher.ingest_confined(target, hold=hold_capsule)
+                found, is_new = await off_loop.in_thread(
+                    watcher.ingest_confined, target, hold=hold_capsule
+                )
             except RunIdConflictError as exc:
                 raise HTTPException(status_code=409, detail=str(exc)) from None
         finally:

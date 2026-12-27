@@ -604,17 +604,22 @@ class CapsuleWatcher:
             conn.close()
         return True, is_new
 
-    def ingest_all(self, *, trust_stamps: bool = False) -> int:
+    def ingest_all(self, *, trust_stamps: bool = False, commit_each: bool = False) -> int:
         """Full non-incremental re-index; returns the number of indexed capsules.
 
         Reads every manifest, unless ``trust_stamps`` lets it keep the rows of those that
-        did not change (:mod:`novafabric.registry._index_stamp`).
+        did not change (:mod:`novafabric.registry._index_stamp`). ``commit_each`` commits
+        capsule by capsule, so that another writer does not wait for the whole scan.
         """
         from novafabric.registry.runs_cache import build_runs_index  # noqa: PLC0415
         conn = self._open_conn()
         try:
             return build_runs_index(
-                self._capsule_dir, conn, incremental=False, trust_stamps=trust_stamps
+                self._capsule_dir,
+                conn,
+                incremental=False,
+                trust_stamps=trust_stamps,
+                commit_each=commit_each,
             )
         finally:
             conn.close()

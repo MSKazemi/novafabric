@@ -1488,7 +1488,8 @@ async def submit_score(
         )
 
     with _refusing(run_id):
-        cdir = FilesystemCapsuleStore(capsule_dir).locate(run_id)
+        # Off the loop: a run asked for by its manifest run_id is found by parsing manifests.
+        cdir = await run_in_threadpool(FilesystemCapsuleStore(capsule_dir).locate, run_id)
     try:
         request = ScoreSubmissionRequest.model_validate(body)
     except _PydanticValidationError as exc:

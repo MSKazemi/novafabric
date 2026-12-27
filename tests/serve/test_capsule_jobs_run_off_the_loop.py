@@ -64,6 +64,8 @@ ROUTES: list[tuple[str, str, dict[str, Any] | None, int]] = [
     ("POST", f"/api/runs/{RUN_ID}/export-system-card", {}, 200),
     ("POST", f"/api/runs/{RUN_ID}/redact", {"confirmed": True}, 200),
     ("POST", "/api/topology/seed", None, 200),
+    ("POST", "/api/ingest-capsule", {"all": True}, 200),
+    ("POST", "/api/ingest-capsule", RUN, 200),
 ]
 
 CONFIRMED = {"confirmed": True}

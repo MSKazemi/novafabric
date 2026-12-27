@@ -9,9 +9,9 @@ registry database run on the loop, and one that met a long transaction of a thre
 hold the loop while it waits for SQLite's lock, then fail as "database is locked". On the
 loop they take turns. A request cancelled meanwhile cannot commit after it was recorded.
 
-A job here may write the registry too (a lineage import), so it holds :data:`CAPSULE_JOBS`
-and a route that writes on the loop takes the same turn (:func:`writes_registry`). Waiting
-for the turn does not hold the loop.
+A job here may write the registry too (a lineage import, a capsule ingest), so it holds
+:data:`CAPSULE_JOBS` and a route that writes on the loop takes the same turn
+(:func:`writes_registry`). Waiting for the turn does not hold the loop.
 """
 
 from __future__ import annotations
