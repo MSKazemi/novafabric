@@ -33,7 +33,7 @@ from __future__ import annotations
 import json
 import os
 from collections.abc import Collection, Iterable, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 from functools import cached_property
 from pathlib import Path
@@ -275,8 +275,12 @@ def look(required: Sequence[Path], searched: Sequence[Path]) -> Looked:
     return Looked(tuple(required), inventories, marks, declared, tuple(denied), tuple(links))
 
 
-def look_again(looked: Looked) -> Looked:
-    """*looked* with the capsules that have arrived or changed since."""
+def arrivals(looked: Looked) -> Looked:
+    """*looked* with the capsules that have arrived in a store since, or changed.
+
+    Each store is listed and only what is new is read. Nothing is walked, so a capsule that
+    arrived below a folder of a store is not seen: :func:`look_again` sees it.
+    """
     from novafabric.retention.sweep import (  # noqa: PLC0415
         CapsuleInventory,
         arrived_since,
@@ -292,14 +296,18 @@ def look_again(looked: Looked) -> Looked:
         inventories[store] = CapsuleInventory(
             [*before.items, *new.items], [*before.unreadable, *new.unreadable]
         )
+    return replace(looked, inventories=inventories)
+
+
+def look_again(looked: Looked) -> Looked:
+    """*looked* with the capsules that have arrived or changed since, at any depth."""
+    seen = arrivals(looked)
     declared = dict(looked.declared)  # what has gone meanwhile still counts
     denied: list[Path] = []
     links: list[Path] = []
     for store in looked.inventories:
         declared.update(_declarations(store, denied, links, looked.declared))
-    return Looked(
-        looked.required, inventories, looked.marks, declared, tuple(denied), tuple(links)
-    )
+    return replace(seen, declared=declared, denied=tuple(denied), links=tuple(links))
 
 
 def judge(

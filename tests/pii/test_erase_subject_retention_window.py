@@ -8,7 +8,6 @@ from pathlib import Path
 
 import pytest
 
-from novafabric.pii.dek import store as store_module
 from novafabric.pii.dek.store import (
     DEKStore,
     ErasureDeferredReceipt,
@@ -111,25 +110,20 @@ def test_what_is_to_be_recorded_is_kept_with_the_receipt(store: DEKStore) -> Non
 
 @pytest.mark.parametrize("captured_again", [True, False])
 def test_a_key_erased_during_the_checks_is_not_claimed(
-    store: DEKStore, monkeypatch: pytest.MonkeyPatch, captured_again: bool
+    store: DEKStore, captured_again: bool
 ) -> None:
     """The checks take a while. What is there after them may not be what they were about."""
-    clear = store_module.drop_old_key_copies
 
-    def clear_then_lose_the_key(conn: sqlite3.Connection) -> None:
-        clear(conn)
-        monkeypatch.setattr(store_module, "drop_old_key_copies", clear)
+    def meanwhile(_: ErasureReceipt) -> tuple[str, str]:
         other = DEKStore(store._db_path)
         other.erase_subject(SUBJECT, [], retention_months=0)
         if captured_again:
             other.get_or_create_dek(SUBJECT)
         other.close()
+        return "r1", "{}"
 
-    monkeypatch.setattr(store_module, "drop_old_key_copies", clear_then_lose_the_key)
     with pytest.raises(KeyError):
-        store.erase_subject(
-            SUBJECT, [], retention_months=0, before_destroy=lambda _: ("r1", "{}")
-        )
+        store.erase_subject(SUBJECT, [], retention_months=0, before_destroy=meanwhile)
     assert store.unrecorded_erasures() == []
     assert (store.get_dek(SUBJECT) is not None) is captured_again
 

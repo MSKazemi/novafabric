@@ -787,7 +787,8 @@ class DEKStore:
         one, or the last time a capture was given the DEK. It is judged again before the DEK
         is destroyed, and a capture that takes the DEK after that is seen under the write
         lock that it needs for the DEK. The holds are read after that second judgement, which
-        can take long, and the legal-hold ledgers once more under the write lock.
+        can take long, and the legal-hold ledgers once more under the write lock. What arrives
+        in a store during *before_destroy* is listed and judged too.
 
         Otherwise: rewrites the store without its free space, where an older copy of the
         DEK can be (:func:`drop_old_key_copies`), overwrites the DEK bytes with
@@ -816,12 +817,13 @@ class DEKStore:
             look: how the stores are read for the window, default :func:`window.look`. A sweep
                   passes one that reads them once for all its keys; the check before the
                   DEK is destroyed reads what changed since.
-            before_destroy: Called right before the DEK is destroyed, under the write lock of
-                            the store: it must not write to ``dek.db``, and a capture waits
-                            while it runs. It gets the receipt that is returned after it
-                            (which can have ``other_dek_fingerprints`` and
-                            ``key_text_may_remain`` too), and is called only then: not for a
-                            DEK that is held or deferred. What it raises keeps the DEK. The
+            before_destroy: Called right before the DEK is destroyed, with the receipt
+                            that is returned after it (which can have
+                            ``other_dek_fingerprints`` and ``key_text_may_remain`` too).
+                            Not called for a DEK that the holds or the window keep by then.
+                            The DEK can still be kept after it, for a hold, a capture or a
+                            capsule that arrives meanwhile, so it must record nothing
+                            itself. What it raises keeps the DEK. The
                             ``(record_id, record_json)`` it returns is kept with the
                             receipt, in the transaction that deletes the DEK, until
                             :meth:`forget_erasure`; see :meth:`unrecorded_erasures`.
@@ -982,13 +984,33 @@ class DEKStore:
                 unreadable_keys=nameless or None,
             )
 
-            # A capture records its use of a key under the write lock, before it writes text.
-            # So under it, a record that is the one just judged shows that none began since.
-            self._conn.execute("BEGIN IMMEDIATE")
-            if seen_stores is not None and _last_use(self._conn, used_keys) != judged_use:
+            # Not under the write lock: a sweep asks its holds and locks again here, which
+            # can take longer than a capture waits for the lock. The key may still be kept
+            # after this, so nothing is recorded by it: the note is inserted below.
+            note = before_destroy(receipt) if before_destroy is not None else None
+
+            # What was copied into a store meanwhile is judged too. A listing, not a walk:
+            # the walk would leave what was just asked about the holds and locks behind.
+            if seen_stores is not None:
+                seen_stores = window.arrivals(seen_stores)
                 deferral = window_of(seen_stores)
                 if deferral is not None:
-                    self._conn.rollback()
+                    return _deferred_receipt(subject_id, deferral, retention_months, now)
+
+            # Only what is quick runs under the write lock: the last use, the hold ledgers
+            # and the destruction. A capture records its use of a key under that lock,
+            # before it writes text, so a record that is the one judged shows that none
+            # began since. No record: another erasure removed it, which the row shows below.
+            self._conn.execute("BEGIN IMMEDIATE")
+            if seen_stores is not None:
+                use = _last_use(self._conn, used_keys)
+                if use != judged_use and use != (None, False):
+                    self._conn.rollback()  # judged without the lock: it takes longer
+                    deferral = window_of(seen_stores)
+                    if deferral is None:
+                        raise RuntimeError(
+                            "the key was used while it was erased; repeat the erasure"
+                        )
                     return _deferred_receipt(subject_id, deferral, retention_months, now)
             # The lock can be waited for, so the hold ledgers are read once more. That reads
             # no capsule; the holds of a retention binding do, and were read above.
@@ -996,9 +1018,6 @@ class DEKStore:
             if holds:
                 self._conn.rollback()
                 return _held_receipt(subject_id, capsule_ids, holds, now)
-            # Under the lock, so that it is called only for a key that goes: after it, nothing
-            # holds or defers the erasure.
-            note = before_destroy(receipt) if before_destroy is not None else None
 
             # Overwrite the DEK bytes before deleting (belt-and-suspenders). Only the DEK
             # that was read and checked: the receipt is about that one, and the checks take

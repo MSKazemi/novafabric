@@ -434,12 +434,13 @@ def test_what_arrives_after_the_last_reading_of_the_holds_keeps_the_key(
 
     monkeypatch.setattr(window, "look_again", walk_and_note)
     monkeypatch.setattr(store_module, "active_erasure_holds", read_then_arrive)
-    receipt = store.erase_subject(SUBJECT, [], 6, before_destroy=_never)
+    receipt = store.erase_subject(SUBJECT, [], 6, before_destroy=lambda _: ("r1", "{}"))
     assert isinstance(receipt, kept_as)
     assert store.get_dek(SUBJECT) is not None
+    assert store.unrecorded_erasures() == []
 
 
-def test_the_last_checks_of_a_caller_come_after_the_walk_and_under_the_write_lock(
+def test_the_last_checks_of_a_caller_come_after_the_walk_and_hold_up_no_capture(
     home: Path, store: DEKStore, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     _capsule(home, "run-old", OLD)
@@ -454,8 +455,8 @@ def test_the_last_checks_of_a_caller_come_after_the_walk_and_under_the_write_loc
         done.append("check")
         other = sqlite3.connect(home / "dek.db", timeout=0)
         try:
-            with pytest.raises(sqlite3.OperationalError, match="locked"):
-                other.execute("BEGIN IMMEDIATE")
+            other.execute("BEGIN IMMEDIATE")  # raises while the write lock is held
+            other.rollback()
         finally:
             other.close()
 
@@ -463,6 +464,54 @@ def test_the_last_checks_of_a_caller_come_after_the_walk_and_under_the_write_loc
     receipt = store.erase_subject(SUBJECT, [], 6, before_destroy=check)
     assert isinstance(receipt, ErasureReceipt)
     assert done == ["walk", "check"]
+
+
+@pytest.mark.parametrize("arrives", ["capsule", "capture", "hold"])
+def test_what_arrives_during_the_last_checks_of_a_caller_keeps_the_key(
+    home: Path, store: DEKStore, arrives: str
+) -> None:
+    _capsule(home, "run-old", OLD)
+
+    def meanwhile(_: ErasureReceipt) -> tuple[str, str]:
+        if arrives == "capsule":  # copied or imported: no capture asked for the key
+            _capsule(home, "run-imported", datetime.now(timezone.utc))
+        elif arrives == "hold":
+            _place_hold()
+        else:
+            other = DEKStore(home / "dek.db")
+            other.get_or_create_dek(SUBJECT)
+            other.close()
+        return "r1", "{}"
+
+    receipt = store.erase_subject(SUBJECT, [], 6, before_destroy=meanwhile)
+    kept_as = ErasureHeldReceipt if arrives == "hold" else ErasureDeferredReceipt
+    assert isinstance(receipt, kept_as)
+    assert store.get_dek(SUBJECT) is not None
+    assert store.unrecorded_erasures() == []
+
+
+def test_a_capture_after_the_last_judgement_is_seen_under_the_write_lock(
+    home: Path, store: DEKStore, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _capsule(home, "run-old", OLD)
+    judge = window.judge
+
+    def judge_then_capture(*args: object, **kwargs: object) -> object:
+        found = judge(*args, **kwargs)  # type: ignore[arg-type]
+        monkeypatch.setattr(window, "judge", judge)
+        other = DEKStore(home / "dek.db")
+        other.get_or_create_dek(SUBJECT)
+        other.close()
+        return found
+
+    def check(_: ErasureReceipt) -> tuple[str, str]:
+        monkeypatch.setattr(window, "judge", judge_then_capture)
+        return "r1", "{}"
+
+    receipt = store.erase_subject(SUBJECT, [], 6, before_destroy=check)
+    assert isinstance(receipt, ErasureDeferredReceipt)
+    assert store.get_dek(SUBJECT) is not None
+    assert store.unrecorded_erasures() == []
 
 
 @pytest.mark.parametrize(
