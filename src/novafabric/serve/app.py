@@ -93,6 +93,7 @@ from novafabric.capsule._manifest_write import (
     sealed_capsule_containing,
 )
 from novafabric.capture._redaction_limit import resolve_time_limit
+from novafabric.proxy._url import redacted_url
 from novafabric.query.cache import RunDateStore
 from novafabric.registry.runs_cache import (
     count_cached_runs,
@@ -10020,17 +10021,19 @@ def create_app(
                 "error_class": "EndpointNotAllowed",
             }
         endpoint_url = configured
+        # The configured endpoint may hold credentials; the client gets it as it is.
+        shown = redacted_url(endpoint_url) if endpoint_url else None
 
         def _validate() -> dict[str, Any]:
             return NovaObjectStore(endpoint_url=endpoint_url, bucket=bucket).validate()
 
         try:
             info = await asyncio.to_thread(_validate)  # boto3 is blocking IO
-            return {"ok": True, "endpoint": endpoint_url, "bucket": bucket, "result": info}
+            return {"ok": True, "endpoint": shown, "bucket": bucket, "result": info}
         except ObjectLockNotSupportedError as exc:
             return {
                 "ok": False,
-                "endpoint": endpoint_url,
+                "endpoint": shown,
                 "bucket": bucket,
                 "error": str(exc),
                 "error_class": "ObjectLockNotSupportedError",
@@ -10038,7 +10041,7 @@ def create_app(
         except Exception as exc:
             return {
                 "ok": False,
-                "endpoint": endpoint_url,
+                "endpoint": shown,
                 "bucket": bucket,
                 "error": client_error_text(exc, where="storage validation"),
                 "error_class": type(exc).__name__,

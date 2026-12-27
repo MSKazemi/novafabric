@@ -100,8 +100,15 @@ def _config_tsa_url() -> str | None:
         return None
     try:
         config = _bounded_yaml.safe_load(read_regular_text(_CONFIG_FILE, encoding="utf-8"))
-    except (OSError, UnicodeDecodeError, yaml.YAMLError) as exc:
+    except (OSError, UnicodeDecodeError) as exc:
         raise TsaConfigError(f"cannot read {_CONFIG_FILE}: {exc}") from exc
+    except yaml.YAMLError as exc:
+        # The parser's own words quote the line, which may be the TSA URL and its password.
+        mark = getattr(exc, "problem_mark", None)
+        where = f" at line {mark.line + 1}" if mark is not None else ""
+        raise TsaConfigError(
+            f"cannot read {_CONFIG_FILE}: not valid YAML{where} ({type(exc).__name__})"
+        ) from None
     if config is None:
         return None
     if not isinstance(config, dict):
@@ -299,7 +306,8 @@ def _add_timestamp_to_bundle(
     _record_artifact(manifest, "manifest.dsse.tsr", tsr_der, TSR_MEDIA_TYPE)
     manifest["manifest_dsse_tsr_sha256"] = tsr_sha256
     manifest["timestamp_status"] = "ok"
-    manifest["timestamp_tsa_url"] = tsa_url
+    # The bundle is handed to third parties; the request above used the URL as given.
+    manifest["timestamp_tsa_url"] = redacted_url(tsa_url)
     work = {k: v for k, v in manifest.items() if k != "manifest_hash"}
     canonical = json.dumps(work, sort_keys=True, separators=(",", ":"))
     manifest["manifest_hash"] = _sha256_hex(canonical.encode())

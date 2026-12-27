@@ -12,6 +12,7 @@ import pytest
 
 from novafabric.judge import LLMJudge, LLMJudgeAPIError
 from novafabric.lineage.federation import coordinator
+from novafabric.promote.rekor_client import maybe_publish
 from novafabric.trust._rfc3161 import TimestampError, add_rfc3161_timestamp_with_fallback
 
 _SECRET = "s3cr" + "et-pw"
@@ -81,3 +82,15 @@ def test_refused_federation_site_is_quoted_without_the_password() -> None:
         coordinator.create_coordinator_app("c", sites=[f"ftp://user:{_SECRET}@host"])
 
     assert _SECRET not in str(raised.value)
+
+
+def test_rekor_failure_names_the_host_not_the_password(
+    url: str, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    monkeypatch.setenv("NOVA_REKOR_URL", url)
+
+    with caplog.at_level(logging.DEBUG):
+        assert maybe_publish(b'{"payload": "", "signatures": []}') is None
+
+    assert "401" in caplog.text
+    assert _SECRET not in caplog.text

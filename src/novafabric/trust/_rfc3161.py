@@ -66,7 +66,7 @@ import urllib.request
 from dataclasses import dataclass, field
 from typing import Final, Sequence
 
-from novafabric.proxy._url import redacted_url
+from novafabric.proxy._url import error_without_url, redacted_url, request_not_logged
 
 logger = logging.getLogger(__name__)
 
@@ -385,28 +385,30 @@ def add_rfc3161_timestamp(dsse_bytes: bytes, tsa_url: str) -> bytes:
     digest = hashlib.sha256(dsse_bytes).digest()
     ts_request, request_nonce = _build_timestamp_request(digest)
 
-    # A TSA URL may hold a password; these messages are logged by the sealer.
+    # A TSA URL may hold a password or a key; these messages are logged and recorded.
     shown = redacted_url(tsa_url)
     response: httpx.Response | None = None
+    failure = f"the TSA URL is not valid ({shown})"
+    # Raised below, not in a handler: the client's own error can quote the URL, and
+    # ``from None`` only hides it, our error would still hold theirs.
     try:
-        response = httpx.post(
-            tsa_url,
-            content=ts_request,
-            headers={"Content-Type": _TSQ_CONTENT_TYPE},
-            timeout=_HTTP_TIMEOUT,
-            # A redirect could lead to the host refused above.
-            follow_redirects=not air_gapped(),
-        )
+        with request_not_logged():
+            response = httpx.post(
+                tsa_url,
+                content=ts_request,
+                headers={"Content-Type": _TSQ_CONTENT_TYPE},
+                timeout=_HTTP_TIMEOUT,
+                # A redirect could lead to the host refused above.
+                follow_redirects=not air_gapped(),
+            )
     except (httpx.InvalidURL, UnicodeError):
-        # Neither is an httpx.HTTPError. Their text can quote a part of the password, and
-        # ``from None`` only hides it: raised below, our error does not hold theirs.
-        pass
+        pass  # neither is an httpx.HTTPError
     except httpx.TransportError as exc:
-        raise TimestampError(f"TSA unreachable at {shown!r}: {exc}") from exc
+        failure = f"TSA unreachable at {shown!r}: {error_without_url(exc, tsa_url)}"
     except httpx.HTTPError as exc:
-        raise TimestampError(f"TSA HTTP error from {shown!r}: {exc}") from exc
+        failure = f"TSA HTTP error from {shown!r}: {error_without_url(exc, tsa_url)}"
     if response is None:
-        raise TimestampError(f"the TSA URL is not valid ({shown})")
+        raise TimestampError(failure)
 
     if response.status_code != 200:
         raise TimestampError(

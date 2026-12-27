@@ -18,6 +18,7 @@ import re
 from typing import Any
 
 from novafabric.policies.capture_level import unrecognised_level_error
+from novafabric.proxy._url import error_without_url, request_not_logged
 
 # Third private copy of the base64 decoder, now consolidated: the payload hash
 # published to Rekor is computed from it, so a decoder that drifts from the
@@ -146,11 +147,12 @@ def maybe_publish(envelope_bytes: bytes, *, timeout_s: float = 10.0) -> str | No
             },
         }
 
-        resp = httpx.post(
-            f"{rekor_url.rstrip('/')}/api/v1/log/entries",
-            json=entry_body,
-            timeout=timeout_s,
-        )
+        with request_not_logged():
+            resp = httpx.post(
+                f"{rekor_url.rstrip('/')}/api/v1/log/entries",
+                json=entry_body,
+                timeout=timeout_s,
+            )
         if resp.status_code in (200, 201):
             data: dict[str, Any] = resp.json()
             if data:
@@ -163,5 +165,5 @@ def maybe_publish(envelope_bytes: bytes, *, timeout_s: float = 10.0) -> str | No
             resp.text[:200],
         )
     except Exception as exc:  # noqa: BLE001
-        logger.warning("Rekor push error: %s", exc)
+        logger.warning("Rekor push error: %s", error_without_url(exc, rekor_url))
     return None
