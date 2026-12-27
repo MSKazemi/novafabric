@@ -24,7 +24,7 @@ function HoldRow({
   hold: HoldRecord;
   /** False when the server says this credential may not release a hold. */
   canRelease: boolean;
-  onRelease: (hold_id: string) => void;
+  onRelease: (hold_id: string, recorded: boolean) => void;
 }) {
   const [releasing, setReleasing] = useState(false);
   const [confirming, setConfirming] = useState(false);
@@ -35,8 +35,8 @@ function HoldRow({
     setReleasing(true);
     setError(null);
     try {
-      await api.releaseHold(hold.hold_id);
-      onRelease(hold.hold_id);
+      const answer = await api.releaseHold(hold.hold_id);
+      onRelease(hold.hold_id, answer?.audit_recorded !== false);
     } catch (e) {
       setError(readFailureText(e));
     } finally {
@@ -95,7 +95,18 @@ function HoldRow({
   );
 }
 
-function PlaceHoldForm({ onCreated, registryNames }: { onCreated: () => void; registryNames: string[] }) {
+/** What to say when the server changed a hold and could not write its audit record. */
+function unrecordedNotice(hold_id: string, change: 'placed' | 'released'): string {
+  return `Hold ${hold_id} was ${change}, but the audit record was not written. Do not repeat it; note it by hand.`;
+}
+
+function PlaceHoldForm({
+  onCreated,
+  registryNames,
+}: {
+  onCreated: (hold_id: string, recorded: boolean) => void;
+  registryNames: string[];
+}) {
   const [registry, setRegistry] = useState('');
   const [reason, setReason] = useState('');
   const [days, setDays] = useState('');
@@ -110,11 +121,11 @@ function PlaceHoldForm({ onCreated, registryNames }: { onCreated: () => void; re
     setError(null);
     try {
       const duration = days.trim() ? parseInt(days, 10) : null;
-      await api.createHold(registry.trim(), reason.trim(), duration);
+      const answer = await api.createHold(registry.trim(), reason.trim(), duration);
       setRegistry('');
       setReason('');
       setDays('');
-      onCreated();
+      onCreated(answer?.hold_id, answer?.audit_recorded !== false);
     } catch (e) {
       setError(readFailureText(e));
     } finally {
@@ -203,6 +214,8 @@ export default function HoldsTab({
 }) {
   const [data, setData] = useState<HoldsListResult | null>(null);
   const [error, setError] = useState<string | null>(null);
+  // Kept until dismissed: a reload must not turn a change without a record into plain success.
+  const [unrecorded, setUnrecorded] = useState<string[]>([]);
   const releaseGate = useActionAvailability(FEATURE_CAPABILITY.holdRelease);
   // Unique registry-like prefixes of the registered asset names, as suggestions.
   const assetRegistries = useSuggestions(async () => {
@@ -240,7 +253,15 @@ export default function HoldsTab({
 
   useEffect(() => { refresh(); }, [refresh, refreshTick]);
 
-  const handleRelease = useCallback((_hold_id: string) => { refresh(); }, [refresh]);
+  const handleCreated = useCallback((hold_id: string, recorded: boolean) => {
+    if (!recorded) setUnrecorded(n => [...n, unrecordedNotice(hold_id, 'placed')]);
+    refresh();
+  }, [refresh]);
+
+  const handleRelease = useCallback((hold_id: string, recorded: boolean) => {
+    if (!recorded) setUnrecorded(n => [...n, unrecordedNotice(hold_id, 'released')]);
+    refresh();
+  }, [refresh]);
 
   if (error && !data) return <LoadError variant="bordered" what="legal holds" error={error} onRetry={refresh} />;
   if (!data) return <Loading />;
@@ -285,8 +306,22 @@ export default function HoldsTab({
         />
       )}
 
+      {unrecorded.length > 0 && (
+        <div
+          role="alert"
+          className="flex items-start justify-between gap-3 rounded-lg border border-[var(--color-status-failure)] bg-[var(--color-bg-raised)] px-4 py-3 text-xs text-[var(--color-text)]"
+        >
+          <ul className="space-y-1">
+            {unrecorded.map(notice => <li key={notice}>{notice}</li>)}
+          </ul>
+          <button onClick={() => setUnrecorded([])} className="shrink-0 text-[var(--color-text-muted)] hover:text-[var(--color-text)]">
+            dismiss
+          </button>
+        </div>
+      )}
+
       <PlaceHoldForm
-        onCreated={refresh}
+        onCreated={handleCreated}
         registryNames={[
           ...new Set([...data.registries.map(r => r.name), ...assetRegistries.values]),
         ].sort()}
