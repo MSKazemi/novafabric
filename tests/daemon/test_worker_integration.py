@@ -20,6 +20,9 @@ def test_worker_runs_command_and_writes_capsule(tmp_path, monkeypatch):
             "argv": ["python", "-c", "print('hi')"],
             "cwd": str(tmp_path),
             "env": dict(os.environ),
+            "umask": 0o022,
+            "gid": os.getegid(),
+            "groups": sorted(os.getgroups()),
         },
     )
     devnull = os.open(os.devnull, os.O_RDWR)
@@ -48,10 +51,7 @@ def test_worker_runs_command_and_writes_capsule(tmp_path, monkeypatch):
     assert read_frame(parent_sock) == {"event": "ready"}
     msg = read_frame(parent_sock)
     parent_sock.close()
-    assert msg is not None
-    assert msg["event"] == "exit"
-    assert msg["code"] == 0
-    assert "capsule_dir" in msg
+    assert msg == {"event": "exit", "code": 0}
 
     capsules = list((tmp_path / "capsules").glob("*"))
     assert len(capsules) == 1

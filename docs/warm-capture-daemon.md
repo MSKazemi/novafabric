@@ -39,8 +39,8 @@ per workload.
  (thin client)  │  3. parent os.fork()  ──►  worker (copy-on-write WARM, ~0 import)
                 │◄─────────────────────────── ready
                 │  4. start ─────────────────► (nothing runs before this)
-                │                              • dup2 your stdio onto the workload
-                │                              • run CaptureOrchestrator  (UNCHANGED)
+                │                              • take your stdio and umask
+                │                              • run nova capture --no-daemon
                 │                              • write capsule + seal + lineage
                 │◄─────────────────────────── exit code
    exit(code) ◄─┘
@@ -50,9 +50,10 @@ Each run is served by a **fork** of the already-warm parent. The fork inherits
 all imported modules via copy-on-write, so the worker pays essentially **zero**
 import cost — and it is a full separate process, so it keeps NovaFabric's
 invariant **"one run = one process, one capsule = one writer."** The worker runs
-the *existing* `CaptureOrchestrator` unchanged, which is why a capsule produced
-through the daemon is **structurally identical** to one from a plain
-`nova capture` (verified by an automated fidelity test).
+`nova capture --no-daemon` itself, with your working directory, environment, umask
+and signal settings. The capsule, its file permissions, the printed result and
+warnings, and the exit status are therefore those of a plain `nova capture`
+(covered by automated fidelity tests).
 
 One difference: the worker does not run [operator maskers](cli-reference.md#nova-capture-cmd),
 so `novacap` ignores `.novafabric/masking.yaml`. Start a run that needs them with
@@ -165,6 +166,10 @@ forces an in-process run, and the daemon worker does not enable fast-emit. See [
 
 ## 5. Safety and security
 
+- **Permissions.** A run uses your umask, so its files are no more open than without
+  the daemon. If your group or supplementary groups differ from the daemon's (after
+  `newgrp` or `sg`, or because you joined a group after the daemon started), the
+  daemon refuses the run (`different-groups`) and it goes direct.
 - **Maskers.** The daemon runs no [custom maskers](developer-guide.md#writing-a-custom-pii-masker-adr-0135--experimental).
   In a directory with `.novafabric/masking.yaml`, `novacap` does not contact the daemon
   and runs `nova capture --no-daemon` instead, so such a run pays the cold start. A worker
@@ -252,6 +257,8 @@ path.
   socket at that path belongs to another user's daemon, so `novacap` sent it
   nothing and ran the workload directly. Point `NOVAFABRIC_CAPTURE_SOCKET` (or
   `NOVAFABRIC_HOME`) at a path only you can write and start your own daemon there.
+- **`refused the run (different-groups)`.** The daemon runs with other groups than
+  your shell. Restart it from a session with the same groups.
 - **`refused the run (busy)`.** The daemon is at `--max-concurrency`; the run
   went direct. Raise the cap if this is routine.
 

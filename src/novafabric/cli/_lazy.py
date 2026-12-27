@@ -178,6 +178,18 @@ class LazyTyper(typer.Typer):
             finish(one)
         return one
 
+    def only(self, name: str) -> typer.Typer:
+        """An app with just the command *name*, for a process that has the whole table.
+
+        Calling the whole app builds the options of every command first.
+        """
+        one = typer.Typer(**self._settings)
+        one.registered_callback = self.registered_callback
+        one.registered_commands = [c for c in self.registered_commands if c.name == name]
+        for finish in self._finish:
+            finish(one)
+        return one
+
     def __call__(self, *args: Any, **kwargs: Any) -> Any:
         if not args and not kwargs and (one := self._for_command_line(sys.argv[1:])):
             return one()

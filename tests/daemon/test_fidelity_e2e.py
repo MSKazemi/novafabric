@@ -10,6 +10,7 @@ from __future__ import annotations
 import os
 import shutil
 import signal
+import stat
 import subprocess
 import tempfile
 import time
@@ -190,3 +191,44 @@ def test_a_stopped_daemon_neither_holds_nor_repeats_the_workload(tmp_path: Path)
         finally:
             _stop_daemon(daemon)
         assert (tmp_path / "ran").read_text() == "x\n"
+
+
+def _modes(capsule: Path) -> dict[str, int]:
+    return {
+        str(path.relative_to(capsule)): stat.S_IMODE(path.lstat().st_mode)
+        for path in (capsule, *capsule.rglob("*"))
+    }
+
+
+@pytest.mark.skipif(not _HAVE_CLI, reason="nova/novacap console scripts not installed")
+def test_the_callers_umask_and_messages_are_those_of_a_direct_capture(tmp_path: Path) -> None:
+    with _short_home() as home:
+        env = {**os.environ, "NOVAFABRIC_HOME": home}
+        env.pop("NOVAFABRIC_CAPTURE_SOCKET", None)
+        # The daemon is the more permissive of the two.
+        daemon, _ = _start_daemon(env, tmp_path, preexec_fn=lambda: os.umask(0o002))
+        said: dict[str, str] = {}
+        modes: dict[str, dict[str, int]] = {}
+        made: dict[str, int] = {}
+        try:
+            for label, argv in (
+                ("direct", ["nova", "capture", "--no-daemon"]),
+                ("daemon", ["novacap"]),
+            ):
+                before = set(Path(home).glob("capsules/*"))
+                done = subprocess.run(
+                    [*argv, "sh", "-c", f"touch {label}; exit 7"], env=env, cwd=str(tmp_path),
+                    capture_output=True, text=True, timeout=90,
+                    preexec_fn=lambda: os.umask(0o077),
+                )
+                assert done.returncode == 7, done.stderr
+                (capsule,) = set(Path(home).glob("capsules/*")) - before
+                said[label] = (done.stdout + done.stderr).replace(capsule.name, "<id>")
+                modes[label] = _modes(capsule)
+                made[label] = stat.S_IMODE((tmp_path / label).stat().st_mode)
+        finally:
+            _stop_daemon(daemon)
+        assert "Capsule written" in said["daemon"]
+        assert said["daemon"] == said["direct"]
+        assert modes["daemon"] == modes["direct"]
+        assert made["daemon"] == made["direct"] == 0o600

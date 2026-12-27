@@ -245,6 +245,12 @@ def _refusal_message(reason: str) -> str:
     return message
 
 
+def _umask() -> int:
+    mask = os.umask(0o077)  # setting it is the only way to read it
+    os.umask(mask)
+    return mask
+
+
 def _ignored_signals() -> list[int]:
     return [int(sig) for sig in _CALLER_SIGNALS if signal.getsignal(sig) == signal.SIG_IGN]
 
@@ -256,6 +262,9 @@ def _send_request(sock: socket.socket, command: list[str]) -> None:
         "argv": command,
         "cwd": os.getcwd(),
         "env": dict(os.environ),
+        "umask": _umask(),
+        "gid": os.getegid(),
+        "groups": sorted(os.getgroups()),
         "ignored_signals": _ignored_signals(),
     }
     _write_frame(sock, request)

@@ -17,6 +17,7 @@ import signal
 import socket
 import stat
 import struct
+import sys
 from pathlib import Path
 from types import FrameType
 
@@ -242,6 +243,12 @@ class CaptureDaemon:
                 pass
             return
 
+        for stream in (sys.stdout, sys.stderr):
+            # Text still buffered here would be written again by the worker, to its caller.
+            try:
+                stream.flush()
+            except (OSError, ValueError):
+                pass
         pid = os.fork()
         if pid == 0:  # pragma: no cover  ---- worker child (separate process) ----
             code = 1

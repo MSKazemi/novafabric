@@ -92,7 +92,7 @@ def test_a_worker_without_the_clients_streams_does_not_run_the_command(
     def never(*_args: Any, **_kwargs: Any) -> Any:
         raise AssertionError("the workload must not start")
 
-    monkeypatch.setattr(worker, "CaptureOrchestrator", never)
+    monkeypatch.setattr(worker, "_run_capture", never)
     monkeypatch.setattr(worker, "_apply_env", never)
     ours, theirs = socket.socketpair()
     with theirs:

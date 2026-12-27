@@ -2125,7 +2125,7 @@ Module layout:
 | `protocol.py` | length-prefixed JSON frames + SCM_RIGHTS fd passing (server/worker side) |
 | `client.py` | **stdlib-only** thin client (`novacap`); must not import the `novafabric` package |
 | `server.py` | forking server: peercred check, request dispatch, fork, SIGCHLD reaper |
-| `worker.py` | post-fork: dup2 stdio, `setpgrp`, run `CaptureOrchestrator`, cancel watcher |
+| `worker.py` | post-fork: take the caller's stdio, environment, umask and signals, run `nova capture --no-daemon`, cancel watcher |
 
 Hard rules when editing here:
 
@@ -2145,9 +2145,12 @@ Hard rules when editing here:
   `tests/daemon/test_worker_integration.py` and end-to-end in
   `tests/daemon/test_fidelity_e2e.py`; fork/loop-only branches are marked
   `# pragma: no cover` with a pointer to those tests.
-- **Fidelity is the contract.** The worker must run the existing
-  `CaptureOrchestrator` unchanged so a daemon capsule stays structurally identical
-  to a direct one. `tests/daemon/test_fidelity_e2e.py` enforces this — keep it green.
+- **Fidelity is the contract.** The worker must run the `capture` command itself
+  (`app.only("capture")`, which does not build the other commands), so that the
+  capsule, the messages and the exit status stay those of a direct capture. Anything
+  of the caller's process that changes them (umask, groups, signals) is taken from the
+  request or the run is refused. `tests/daemon/test_fidelity_e2e.py` enforces this —
+  keep it green.
 
 The frames of one run, in order: the client's request (`op` is `CAPTURE_OP`) and the
 three stdio descriptors; the worker's `ready` (or `error`, and it exits); the

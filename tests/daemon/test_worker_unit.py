@@ -3,7 +3,6 @@ import signal
 import socket
 import threading
 import time
-from types import SimpleNamespace
 
 import pytest
 
@@ -96,20 +95,17 @@ def _run_worker_in_process(monkeypatch, request):
     """`run_worker` with its process-wide effects stubbed; returns the env it applied."""
     applied = {}
 
-    class _Orchestrator:
-        def __init__(self, **kwargs):
-            pass
-
-        def run(self, command):
-            return SimpleNamespace(exit_code=0, run_id="r", capsule_dir="c")
-
+    request = {
+        "umask": 0o022, "gid": os.getegid(), "groups": sorted(os.getgroups()), **request
+    }
     monkeypatch.setattr(worker_mod, "recv_fds", lambda *a: [0, 1, 2])
-    monkeypatch.setattr(worker_mod.os, "dup2", lambda src, target: None)
+    monkeypatch.setattr(worker_mod, "_adopt_stdio", lambda fds: None)
+    monkeypatch.setattr(worker_mod.os, "umask", lambda mask: 0)
     monkeypatch.setattr(worker_mod, "_apply_env", lambda env: applied.update(env=env))
     monkeypatch.setattr(worker_mod, "_adopt_signals", lambda ignored: None)
     monkeypatch.setattr(worker_mod, "_await_start", lambda conn: True)
     monkeypatch.setattr(worker_mod, "_start_cancel_watcher", lambda *a: None)
-    monkeypatch.setattr(worker_mod, "CaptureOrchestrator", _Orchestrator)
+    monkeypatch.setattr(worker_mod, "_run_capture", lambda command: 0)
     monkeypatch.setattr(worker_mod, "write_frame", lambda *a: None)
     monkeypatch.setattr(worker_mod.os, "chdir", lambda path: None)
     monkeypatch.setattr(worker_mod.os, "setpgrp", lambda: None)
@@ -216,3 +212,41 @@ def test_a_cancel_uses_a_signal_the_run_does_not_ignore(_restored_signals):
     signal.signal(signal.SIGHUP, signal.SIG_DFL)
     assert worker_mod._deliverable(int(signal.SIGTERM)) == int(signal.SIGHUP)
     assert worker_mod._deliverable(int(signal.SIGINT)) == int(signal.SIGINT)
+
+
+@pytest.mark.parametrize(
+    ("change", "reason"),
+    [
+        ({}, None),
+        ({"umask": None}, "bad-request"),
+        ({"umask": True}, "bad-request"),
+        ({"umask": 0o1000}, "bad-request"),
+        ({"gid": -1}, "different-groups"),
+        ({"groups": [-1]}, "different-groups"),
+    ],
+    ids=["same", "no-umask", "not-a-number", "out-of-range", "other-gid", "other-groups"],
+)
+def test_a_run_that_would_not_match_a_direct_capture_is_refused(
+    tmp_path, monkeypatch, change, reason
+):
+    monkeypatch.chdir(tmp_path)
+    request = {
+        "umask": 0o077, "gid": os.getegid(), "groups": sorted(os.getgroups()), **change
+    }
+    assert worker_mod._refusal(request) == reason
+
+
+@pytest.mark.parametrize(
+    ("exc", "status"),
+    [
+        (SystemExit(None), 0),
+        (SystemExit(0), 0),
+        (SystemExit(7), 7),
+        (SystemExit("no"), 1),
+        (KeyboardInterrupt(), 130),
+        (RuntimeError("quoted content"), 1),
+    ],
+)
+def test_the_exit_status_is_that_of_a_direct_capture(capsys, exc, status):
+    assert worker_mod._exit_status(exc) == status
+    assert "quoted content" not in capsys.readouterr().err

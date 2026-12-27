@@ -659,7 +659,7 @@ A capsule that would not replay fully says why, for example
 start, but not every recorded call is served -- 2 tool calls whose payload was not
 recorded (add) (see nova replay --dry-run)`. It is a report and changes no exit code
 unless `--require-replayable` is passed. A capture delegated to the warm daemon
-(`novacap`) writes the same file but does not print the line.
+(`novacap`) writes the same file and prints the same line.
 
 **Omitted tool payloads** (experimental). When calls of a `record.tool` function or a
 hooked framework tool were stored without their arguments and result because of the capture
@@ -1395,6 +1395,11 @@ passed through to the terminal; they never did.
 novacap python agent.py
 ```
 
+What `novacap` prints (the capsule path and run id, the `replay:` line, warnings and
+errors), its exit status and the permissions of the files it writes are those of
+`nova capture --no-daemon`: the run uses your umask, and a run under other groups than
+the daemon's goes direct.
+
 If no daemon is reachable, the daemon refuses the run (`busy`, `bad-op`,
 `uid-denied`), or it does not say within 10 seconds that it is ready, `novacap` falls
 back to `nova capture --no-daemon` with a one-line stderr warning. The workload starts
@@ -1418,7 +1423,7 @@ capture delegates to the daemon when one is reachable, but any invocation using
 nova-instrumented *Python* agent still pays a one-time `sitecustomize` import
 inside its own process to install the wire hooks; reducing that is a later slice.
 A capsule produced via the daemon is structurally identical to one from a direct
-`nova capture`.
+`nova capture`, with the same file permissions.
 
 ---
 
