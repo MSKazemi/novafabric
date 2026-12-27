@@ -4667,6 +4667,11 @@ warnings.  The output SQLite file is ready for use as a replacement metadata DB 
 command exits 0. If a chain cannot be replayed or a commit cannot be written, it prints
 `Incomplete` and exits 1: the file is missing capsules, and the API route answers `ok: false`
 with a `failures` count.
+The `capsules` table holds one row for each `put` commit, so two runs that stored the same bytes
+share a `capsule_uri` and each has its own row. A database made by an earlier version keeps one row
+per `capsule_uri`; a rebuild into it reports the rows it cannot write, so use a new `--target-db`.
+A `put` that the newest checkpoint of a chain lists and no commit file holds counts as a failure too.
+A commit lost from the end of a chain can only be noticed where a checkpoint lists it.
 A commit is rebuilt only when its own record names the tenant and run of the key path it
 is stored under. A chain written before tenant and run ids had to be single key segments
 (a `/` in either, e.g. tenant `acme/x`) is listed under another tenant's run and is skipped,

@@ -20,6 +20,7 @@ import hashlib
 import pytest
 
 from novafabric.object_capsule_store.backend_router import InMemoryWormAdapter
+from novafabric.object_capsule_store.checkpoint import CheckpointCompactor
 from novafabric.object_capsule_store.manifest_chain import ManifestChainWriter
 from novafabric.object_capsule_store.models import ManifestCommit
 from novafabric.object_capsule_store.rebuild import rebuild_metadata_db
@@ -392,3 +393,60 @@ def test_a_login_that_the_store_no_longer_accepts_stops_the_rebuild(
     monkeypatch.setattr(adapter, "get_object", get_object)
     report = rebuild_metadata_db(adapter, prefix="acme")
     assert len(asked) == 2 and report.store_lost and report.failures == 5
+
+
+def test_rebuild_keeps_a_row_for_each_run_that_stored_the_same_bytes(tmp_path):
+    adapter = InMemoryWormAdapter()
+    writer = ManifestChainWriter(adapter)
+    uri = f"capsules/acme/aaaa/{'a' * 64}/data.zst"
+    for run_id in ("run-1", "run-2"):
+        writer.append(tenant="acme", run_id=run_id, capsule_uri=uri, capsule_sha256="a" * 64)
+    target = str(tmp_path / "out.db")
+
+    first = rebuild_metadata_db(adapter, prefix="", target_db=target)
+    again = rebuild_metadata_db(adapter, prefix="", target_db=target)
+
+    assert (first.capsules_found, first.failures) == (2, 0)
+    assert (again.capsules_found, again.failures) == (2, 0)
+    assert _rows(target) == {("acme", "run-1"), ("acme", "run-2")}
+
+
+def test_rebuild_reports_a_row_an_older_database_cannot_hold(tmp_path):
+    import sqlite3
+
+    target = str(tmp_path / "old.db")
+    conn = sqlite3.connect(target)
+    conn.execute(
+        "CREATE TABLE capsules (id INTEGER PRIMARY KEY AUTOINCREMENT, tenant TEXT NOT NULL, "
+        "run_id TEXT NOT NULL, capsule_uri TEXT NOT NULL UNIQUE, capsule_sha256 TEXT NOT NULL, "
+        "version INTEGER NOT NULL, timestamp_ms INTEGER NOT NULL, novaseal_leaf TEXT, "
+        "signed_at TEXT, operation TEXT NOT NULL DEFAULT 'put')"
+    )
+    conn.commit()
+    conn.close()
+    adapter = InMemoryWormAdapter()
+    writer = ManifestChainWriter(adapter)
+    for run_id in ("run-1", "run-2"):
+        writer.append(
+            tenant="acme", run_id=run_id, capsule_uri="capsules/acme/x", capsule_sha256="a" * 64
+        )
+
+    report = rebuild_metadata_db(adapter, prefix="", target_db=target)
+
+    assert (report.capsules_found, report.failures) == (1, 1)
+    assert any("rebuild into a new file" in w for w in report.integrity_warnings)
+
+
+def test_rebuild_fails_when_a_checkpoint_lists_a_commit_the_store_lost(monkeypatch):
+    adapter = InMemoryWormAdapter()
+    _populate_chain(adapter, "acme", n_runs=1, capsules_per_run=3)
+    CheckpointCompactor(adapter).force_checkpoint("acme", "run-0000")
+    last = max(k for k in adapter.all_keys() if k.endswith(".json"))
+    listed, iterated = adapter.list_objects, adapter.iter_objects
+    monkeypatch.setattr(adapter, "list_objects", lambda p: [k for k in listed(p) if k != last])
+    monkeypatch.setattr(adapter, "iter_objects", lambda p: (k for k in iterated(p) if k != last))
+
+    report = rebuild_metadata_db(adapter, prefix="")
+
+    assert (report.capsules_found, report.failures) == (2, 1)
+    assert any("no verified commit file" in w for w in report.integrity_warnings)

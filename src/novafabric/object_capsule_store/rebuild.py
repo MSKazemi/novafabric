@@ -32,7 +32,7 @@ from novafabric.object_capsule_store._failure import (
     store_is_failing,
 )
 from novafabric.object_capsule_store.cas import compute_sha256
-from novafabric.object_capsule_store.checkpoint import CheckpointCompactor
+from novafabric.object_capsule_store.checkpoint import CheckpointCompactor, MissingCommit
 from novafabric.object_capsule_store.exceptions import ChainIntegrityError
 from novafabric.object_capsule_store.manifest_chain import ManifestChainWriter
 from novafabric.object_capsule_store.models import (
@@ -175,13 +175,14 @@ def rebuild_metadata_db(
             id              INTEGER PRIMARY KEY AUTOINCREMENT,
             tenant          TEXT NOT NULL,
             run_id          TEXT NOT NULL,
-            capsule_uri     TEXT NOT NULL UNIQUE,
+            capsule_uri     TEXT NOT NULL,
             capsule_sha256  TEXT NOT NULL,
             version         INTEGER NOT NULL,
             timestamp_ms    INTEGER NOT NULL,
             novaseal_leaf   TEXT,
             signed_at       TEXT,
-            operation       TEXT NOT NULL DEFAULT 'put'
+            operation       TEXT NOT NULL DEFAULT 'put',
+            UNIQUE (tenant, run_id, version)
         )
     """)
     conn.execute("""
@@ -219,6 +220,7 @@ def rebuild_metadata_db(
             continue
         unanswered = 0
         warnings.extend(f"{tenant}/{run_id}: {p}" for p in problems)
+        failures += sum(isinstance(p, MissingCommit) for p in problems)
 
         # (tenant, run_id) above is a guess from the key path, and the chain
         # listing is recursive. A chain written before tenant and run_id were
@@ -244,9 +246,16 @@ def rebuild_metadata_db(
             if (commit.tenant, commit.run_id) != (tenant, run_id):
                 continue
             try:
+                # One row per commit: identical bytes give several runs one capsule_uri.
+                # Not INSERT OR REPLACE, which would drop another run's row without a word
+                # from a database made while capsule_uri was unique.
+                conn.execute(
+                    "DELETE FROM capsules WHERE tenant = ? AND run_id = ? AND version = ?",
+                    (commit.tenant, commit.run_id, commit.version),
+                )
                 conn.execute(
                     """
-                    INSERT OR REPLACE INTO capsules
+                    INSERT INTO capsules
                     (tenant, run_id, capsule_uri, capsule_sha256, version,
                      timestamp_ms, novaseal_leaf, signed_at, operation)
                     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
@@ -259,7 +268,15 @@ def rebuild_metadata_db(
                 )
                 capsules_found += 1
             except Exception as exc:
-                warnings.append(f"DB insert error for {commit.capsule_uri}: {exc}")
+                hint = ""
+                if "capsules.capsule_uri" in str(exc):
+                    hint = (
+                        " (an earlier version made this database and keeps one row per "
+                        "capsule_uri: rebuild into a new file)"
+                    )
+                warnings.append(
+                    f"DB insert error for {tenant}/{run_id} {commit.capsule_uri}: {exc}{hint}"
+                )
                 failures += 1
 
     conn.commit()
