@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import difflib
 import json
 import logging
 import os
@@ -128,6 +127,7 @@ from novafabric.replay._request_compare import (
 )
 from novafabric.replay._result import ReplayResult, masked_by_maskers, write_replay_result
 from novafabric.replay._result_content import ResultContent, resolve_result_content
+from novafabric.replay._semantic import compare_responses
 from novafabric.replay._servability import (
     count_content_withheld,
     count_withheld_calls,
@@ -1410,7 +1410,6 @@ class ReplayEngine:
         replay_id = new_ulid()
         result_dir = self._base_dir / replay_id
 
-        # Extract response text from each model call and compute pairwise similarity.
         texts = []
         for mc in model_calls:
             # Records use flat OTel-GenAI keys (gen_ai.response.choices), the
@@ -1419,37 +1418,24 @@ class ReplayEngine:
             if choices:
                 content = choices[0].get("message", {}).get("content") or ""
                 texts.append(str(content))
-        if len(texts) >= 2:
-            pairs = [
-                difflib.SequenceMatcher(None, texts[i], texts[j]).ratio()
-                for i in range(len(texts))
-                for j in range(i + 1, len(texts))
-            ]
-            similarity_score: float | None = round(sum(pairs) / len(pairs), 4)
-            no_score_reason = None
-        else:
-            # A score needs two responses to compare. 1.0 here was a perfect
-            # score built from no data (review replay-lineage-registry-09).
-            similarity_score = None
-            no_score_reason = (
-                f"fewer than 2 model responses with text ({len(texts)}); "
-                "there is nothing to compare, so no similarity score"
-            )
+        similarity = compare_responses(texts)
 
         result = ReplayResult(
             replay_id=replay_id,
             replay_of_run_id=run_id,
             mode="semantic",
-            status="success",
+            # A cut comparison is not a success: exit 0 would read as a result.
+            status="failure" if similarity.incomplete else "success",
+            exit_code=1 if similarity.incomplete else None,
             start_time=start,
             end_time=_now(),
             duration_ms=int((time.monotonic() - t0) * 1000),
             policy_flags_used=["--mode=semantic"],
             env_warnings=[w.as_dict() for w in env_warnings],
             model_calls_mocked=len(model_calls),
-            similarity_score=similarity_score,
-            matched_run_id=run_id if similarity_score is not None else None,
-            divergence_reason=no_score_reason,
+            similarity_score=similarity.score,
+            matched_run_id=run_id if similarity.score is not None else None,
+            divergence_reason=similarity.reason,
             schema_drift=schema_drift or None,
         )
         write_replay_result(result, result_dir)

@@ -284,7 +284,10 @@ def replay_cmd(
                      fidelity verdict is then not `faithful`
       forensic     — read-only: inspects the capsule, runs nothing
       semantic     — does not re-run: scores how similar the recorded LLM
-                     responses are to each other (0.0-1.0)
+                     responses are to each other (0.0-1.0). Bounded: at most
+                     50000 pairs (316 responses with text), 180 s, and no
+                     response over 10000 characters; past a limit there is no
+                     score and it exits 1
       exact        — does not re-run: reports whether a byte-exact re-run is
                      possible (deterministic env.lock, seeds, no schema drift)
       intervention — experimental: substitute one captured event per an

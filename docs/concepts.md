@@ -921,7 +921,10 @@ older `action: replay | refuse` form is still read as `allow: true | false`.
 **Does not re-execute and calls no model.** It reads the capsule's recorded
 model responses and returns `similarity_score` — the mean pairwise text
 similarity (`difflib`, 0.0–1.0) between those responses, i.e. how consistent the
-recorded run was with itself (1.0 when there are fewer than two responses). The
+recorded run was with itself (no score when there are fewer than two responses).
+The comparison is bounded (50000 pairs, 180 s, 10000 characters per response); a
+run past a limit, including one with any longer response, gets no score and the result
+says what was compared. The
 intended mode — re-run against live models and judge the new outputs against
 the recording on *meaning* — is **future design**, not implemented.
 

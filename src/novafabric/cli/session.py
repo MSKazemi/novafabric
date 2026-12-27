@@ -761,6 +761,8 @@ def replay_cmd(
                 escape(str((turn.divergence or {}).get("detail", "-"))),
             )
         console.print(table)
+        if result.notes:
+            console.print(escape(result.notes), style="yellow", highlight=False)
         replayed = len(result.turns)
         total = None
         if result.range is not None:

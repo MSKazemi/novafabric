@@ -166,7 +166,8 @@ def verdict_for(result: ReplayResult, *, binding: dict[str, Any] | None = None) 
     ``mocked`` replay makes one (its ``fidelity`` block, ADR-0321, compares the
     replayed process with the recorded run), so:
 
-    - a replay that did not succeed is ``mismatch`` (unchanged);
+    - a replay that did not succeed is ``mismatch``, except ``semantic``: it executes
+      nothing, and fails only when a limit cut its comparison, so it found no difference;
     - ``mocked`` with a ``faithful`` fidelity verdict whose required checks all compared and
       agreed, and whose comparison is bound (*binding*, from :func:`derive_binding`) to the
       original and replay capsules, is ``semantic-match``, unless the result says its network
@@ -176,7 +177,7 @@ def verdict_for(result: ReplayResult, *, binding: dict[str, Any] | None = None) 
       and execute nothing; ``intervention`` changes the inputs; ``mocked`` with no
       completed or no bound comparison) is ``not-compared``.
     """
-    if result.status != "success":
+    if result.status != "success" and result.mode != "semantic":
         return "mismatch"
     if result.mode == "mocked":
         fidelity = _bound_fidelity(result, binding)
@@ -256,6 +257,8 @@ def build_reperformance_attestation(
                 f"; the fidelity comparison was dropped because it lists more than "
                 f"{MAX_CHECKS} checks"
             )
+        if result.mode == "semantic" and result.status != "success":
+            notes += "; a limit cut the similarity comparison, so there is no similarity score"
         if _coverage_incomplete(result):
             notes += "; the replay's network observation coverage is not complete"
         if unbound:

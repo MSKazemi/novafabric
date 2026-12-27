@@ -140,6 +140,8 @@ class SessionReplayResult(BaseModel):
     range: tuple[int, int] | None = None
     #: Per-turn mode pins (D6) that were in force, keyed by sequence.
     turn_mode_policy: dict[int, SessionReplayMode] | None = None
+    #: Why turns were not compared (optional in the schema).
+    notes: str | None = None
 
     def to_json_dict(self) -> dict[str, Any]:
         data: dict[str, Any] = {
@@ -162,6 +164,8 @@ class SessionReplayResult(BaseModel):
             data["turn_mode_policy"] = {
                 str(seq): mode for seq, mode in sorted(self.turn_mode_policy.items())
             }
+        if self.notes:
+            data["notes"] = self.notes
         return data
 
 
@@ -242,7 +246,10 @@ def _for_session(message: str, capsule_dir: str) -> str:
 
 
 def _replay_turn(
-    resolved: ResolvedMember, mode: SessionReplayMode, base_dir: Path
+    resolved: ResolvedMember,
+    mode: SessionReplayMode,
+    base_dir: Path,
+    not_compared: list[str],
 ) -> TurnReplayResult:
     """Replay one resolved member through the existing per-capsule engine."""
     member = resolved.member
@@ -285,6 +292,18 @@ def _replay_turn(
     if result.status == "aborted":
         message = (result.error or {}).get("message", "replay aborted")
         return _refused_turn(resolved, mode, _for_session(str(message), resolved.capsule_dir))
+    if mode == "semantic" and result.status != "success":
+        # A limit cut the comparison: the turn neither reproduced nor diverged.
+        not_compared.append(
+            f"turn {member.sequence} not compared: {result.divergence_reason}"
+        )
+        return TurnReplayResult(
+            sequence=member.sequence,
+            source_capsule_id=member.run_id,
+            effective_mode=mode,
+            status="skipped",
+            replay_capsule_id=result.replay_id,
+        )
     if result.status == "success":
         return TurnReplayResult(
             sequence=member.sequence,
@@ -312,8 +331,10 @@ def _replay_turn(
 def _whole_session_verdict(turns: list[TurnReplayResult]) -> SessionVerdict:
     if any(t.status == "refused" for t in turns):
         return "refused"
-    if any(t.status != "reproduced" for t in turns):
+    if any(t.status == "diverged" for t in turns):
         return "diverged"
+    if any(t.status == "skipped" for t in turns):
+        return "partial"
     return "reproduced"
 
 
@@ -422,11 +443,12 @@ def replay_session(
 
     started_at = _now()
     turns: list[TurnReplayResult] = []
+    not_compared: list[str] = []
     for member in resolved:
         if not _in_range(member, selected):
             continue
         effective = pins.get(member.member.sequence, mode)
-        turn = _replay_turn(member, effective, replays_dir)
+        turn = _replay_turn(member, effective, replays_dir, not_compared)
         turns.append(turn)
         if turn.status == "refused" and not continue_past_refusal:
             break  # hard refusal: never silently proceed (ADR-0123 D5)
@@ -445,6 +467,7 @@ def replay_session(
         continue_past_refusal=continue_past_refusal,
         range=selected,
         turn_mode_policy=pins or None,
+        notes="; ".join(not_compared) or None,
     )
 
 

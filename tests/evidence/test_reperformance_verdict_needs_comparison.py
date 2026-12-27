@@ -158,6 +158,11 @@ def test_a_replay_that_did_not_succeed_is_still_a_mismatch() -> None:
     assert verdict_for(_result(status="failure", fidelity=_AGREEING)) == "mismatch"
 
 
+def test_a_semantic_comparison_cut_by_a_limit_is_not_a_mismatch() -> None:
+    """Nothing was compared in full, so there is no difference to sign."""
+    assert verdict_for(_result(mode="semantic", status="failure")) == "not-compared"
+
+
 def test_the_outcome_digest_binds_the_comparison() -> None:
     same = _fidelity("faithful", stdout_normalized_sha256=(True, "sha256:aa", "sha256:aa"))
     other = _fidelity("faithful", stdout_normalized_sha256=(True, "sha256:aa", "sha256:bb"))

@@ -400,3 +400,27 @@ def test_write_session_replay_result_round_trips(tmp_path: Path) -> None:
     loaded = json.loads(path.read_text())
     assert loaded == result.to_json_dict()
     assert SessionReplayResult.model_validate(loaded).session_id == sid
+
+
+# ---------------------------------------------------------------------------
+# A semantic turn past a limit is not compared, which is not a divergence
+# ---------------------------------------------------------------------------
+
+
+def test_a_semantic_turn_past_a_limit_is_skipped_and_does_not_halt(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("novafabric.replay._semantic.MAX_PAIRS", 1)
+    sid, session_root, caps, replays = build_session(tmp_path, {RUN_1: None, RUN_2: None})
+    call = {"gen_ai.response.choices": [{"message": {"content": "same"}}]}
+    (caps / RUN_1 / "model-calls.jsonl").write_text((json.dumps(call) + "\n") * 3)
+
+    result = replay_session(
+        sid, mode="semantic", root=session_root, capsule_base=caps, base_dir=replays
+    )
+
+    assert [t.status for t in result.turns] == ["skipped", "reproduced"]
+    assert result.turns[0].divergence is None
+    assert result.whole_session_verdict == "partial"
+    assert (result.notes or "").startswith("turn 0 not compared: incomplete comparison:")
+    _validator().validate(result.to_json_dict())
