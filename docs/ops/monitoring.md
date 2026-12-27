@@ -477,7 +477,8 @@ oldest-pending age, not as a dead-lettered row. This includes errors that will n
 go away by themselves, such as access denied to one object, or a damaged wrapped
 key under Azure Key Vault or GCP KMS. `put_capsule()` raises
 `CapsuleIntegrityError` when what is already at the key is not the capsule or its
-seal.
+seal, and `WormPolicyViolation` when the retention lock of either cannot be
+confirmed. A drain leaves a row with an unconfirmed lock pending, uncounted.
 
 The NovaSeal leaf of a row is saved in the WAL before anything is committed, and
 used again, so a failing upload or commit does not sign the row again. With a

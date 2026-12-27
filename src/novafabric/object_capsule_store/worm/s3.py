@@ -34,6 +34,7 @@ from novafabric.object_capsule_store.worm.base import (
     ConditionalPutConflict,
     WormAdapter,
     WormPutResult,
+    lock_covers,
 )
 
 log = logging.getLogger(__name__)
@@ -199,6 +200,7 @@ class S3WormAdapter(WormAdapter):
           removed and the object stays unverified.
 
         A retry is a new put with its own read-back. Nothing here accepts an earlier answer.
+        A caller that finds the object already stored asks :meth:`confirm_lock` instead.
         """
         if version_id is None:
             raise WormPolicyViolation(
@@ -234,6 +236,37 @@ class S3WormAdapter(WormAdapter):
                 f"(mode={mode!r}, until={until!r}); {outcome}"
             )
         return until
+
+    def confirm_lock(self, key: str, retention_days: int) -> bool:
+        """Read the COMPLIANCE retention of the current version of *key*.
+
+        Unlike the read-back of a put, nothing is ever removed: this object was not
+        written by the caller and may already be committed. A read that fails for any
+        reason but "no Object Lock" raises the client's own error.
+        """
+        head = self._client.head_object(Bucket=self._bucket, Key=key)
+        version_id = str(head.get("VersionId") or "")
+        stored_at = head.get("LastModified")
+        if not version_id or not isinstance(stored_at, datetime):
+            return False
+        try:
+            resp = (
+                self._client.get_object_retention(
+                    Bucket=self._bucket, Key=key, VersionId=version_id
+                )
+                or {}
+            )
+        except Exception as exc:
+            if _api_error_code(exc) in _NO_LOCK_CODES:
+                return False
+            raise
+        retention = resp.get("Retention") or {}
+        until = retention.get("RetainUntilDate")
+        return (
+            str(retention.get("Mode")).upper() == "COMPLIANCE"
+            and isinstance(until, datetime)
+            and lock_covers(until, stored_at, retention_days)
+        )
 
     def _discard_version(self, target: dict[str, Any]) -> str:
         """Best-effort removal of one unlocked version, named by its VersionId.

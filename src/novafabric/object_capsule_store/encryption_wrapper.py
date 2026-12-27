@@ -392,3 +392,6 @@ class EncryptingAdapter(WormAdapter):
 
     def object_exists(self, key: str) -> bool:
         return self._inner.object_exists(key)
+
+    def confirm_lock(self, key: str, retention_days: int) -> bool | None:
+        return self._inner.confirm_lock(key, retention_days)

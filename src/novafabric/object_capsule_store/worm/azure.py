@@ -36,6 +36,9 @@ OPERATOR REQUIREMENT (gap-audit.md Domain 2 / BQ-013):
     ``put_object`` reports a lock only when it reads one back on the blob (a
     ``Locked`` blob immutability policy expiring no earlier than requested);
     otherwise ``locked_until_ms`` is ``None`` and ``lock_verified`` is False.
+    ``ObjectCapsuleStore`` commits nothing on such an answer, so a container-level
+    policy alone, which a blob's properties do not show, is refused by
+    ``put_capsule``.
 
 Requires: ``pip install novafabric[worm-azure]``
 """
@@ -53,6 +56,7 @@ from novafabric.object_capsule_store.worm.base import (
     ConditionalPutConflict,
     WormAdapter,
     WormPutResult,
+    lock_covers,
 )
 
 log = logging.getLogger(__name__)
@@ -165,6 +169,14 @@ class AzureWormAdapter(WormAdapter):
                 "could not read back the immutability policy of %s: %s", key, type(exc).__name__
             )
             return None
+        expiry = AzureWormAdapter._locked_expiry(props)
+        if expiry is None or expiry < wanted - timedelta(seconds=5):
+            return None
+        return expiry
+
+    @staticmethod
+    def _locked_expiry(props: Any) -> datetime | None:
+        """When the blob's ``Locked`` immutability policy ends, if it has one."""
         policy = getattr(props, "immutability_policy", None)
         mode = getattr(policy, "policy_mode", None)
         expiry = getattr(policy, "expiry_time", None)
@@ -174,9 +186,18 @@ class AzureWormAdapter(WormAdapter):
             return None
         if expiry.tzinfo is None:
             expiry = expiry.replace(tzinfo=timezone.utc)  # the service reports UTC
-        if expiry < wanted - timedelta(seconds=5):
-            return None
         return expiry
+
+    def confirm_lock(self, key: str, retention_days: int) -> bool:
+        """Read the blob's own ``Locked`` policy. A failed read raises."""
+        props = self._container_client.get_blob_client(key).get_blob_properties()
+        stored_at = getattr(props, "creation_time", None)
+        expiry = self._locked_expiry(props)
+        return (
+            expiry is not None
+            and isinstance(stored_at, datetime)
+            and lock_covers(expiry, stored_at, retention_days)
+        )
 
     def apply_identical(
         self,

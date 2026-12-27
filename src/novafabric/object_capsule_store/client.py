@@ -37,6 +37,13 @@ Idempotency (FR-08):
     SHA-256 and match; otherwise ``CapsuleIntegrityError`` is raised, no chain
     commit is written and no receipt is returned.
 
+Retention lock:
+    Nothing is committed for an object whose lock the adapter looked for and
+    could not confirm: a new upload reporting ``lock_verified=False``, or an
+    existing data object or sibling for which ``WormAdapter.confirm_lock``
+    answers ``False``.  Both raise ``WormPolicyViolation``.  An adapter that
+    does not report locks (``None``) is not affected.
+
 OTel trace propagation:
     Propagates OpenTelemetry trace context from the upstream Event Envelope v1
     (FR: NFR-O02).  Uses stdlib ``opentelemetry.trace`` if available; no-ops
@@ -74,6 +81,7 @@ from novafabric.object_capsule_store.exceptions import (
     CompressionDictNotFound,
     NovaSealUnavailable,
     WalDrainerAlreadyRunning,
+    WormPolicyViolation,
 )
 from novafabric.object_capsule_store.local_wal import DEFAULT_MAX_WAL_ATTEMPTS, LocalWal
 from novafabric.object_capsule_store.manifest_chain import ManifestChainWriter
@@ -92,7 +100,7 @@ from novafabric.object_capsule_store.wal_drainer import (
     WalDrainer,
     age_seconds,
 )
-from novafabric.object_capsule_store.worm.base import WormAdapter
+from novafabric.object_capsule_store.worm.base import WormAdapter, WormPutResult
 from novafabric.object_capsule_store.zstd_dict import ZstdDictRegistry
 
 log = logging.getLogger(__name__)
@@ -200,6 +208,10 @@ class ObjectCapsuleStore:
             ValueError: if *tenant* or *run_id* is empty, ``.``/``..``, or
                         contains ``/``, ``\\`` or a control character (each is
                         one object-key segment), raised before any upload.
+            WormPolicyViolation: if the retention lock of the capsule or of its
+                                 seal could not be confirmed, whether it was
+                                 uploaded by this call or already stored.
+                                 Nothing is committed and no receipt is returned.
         """
         span = _otel_start_span("put_capsule", otel_context)
         try:
@@ -259,12 +271,12 @@ class ObjectCapsuleStore:
         # Idempotent: skip if already uploaded (FR-08).
         # ----
         if not self._adapter.object_exists(data_key):
-            self._adapter.put_object(
+            _require_verified_put(self._adapter.put_object(
                 key=data_key,
                 data=content_bytes,
                 sha256_hex=sha256,
                 retention_days=self._retention_days,
-            )
+            ))
             log.debug("Step 2 complete: data uploaded key=%s", data_key)
         else:
             # Reuse an existing object only if it holds these exact bytes. The
@@ -272,6 +284,9 @@ class ObjectCapsuleStore:
             # at it; skipping unchecked committed a pin no read could satisfy
             # and returned an OK receipt for a capsule that was never stored.
             self._check_existing_object(data_key, sha256, len(content_bytes))
+            # Nor does existing mean locked: a put whose lock could not be
+            # confirmed may have left it behind.
+            self._require_confirmed_lock(data_key)
             log.debug("Step 2 skipped (idempotent, digest verified): key=%s", data_key)
 
         # Checked before signing: a sibling that will not be replaced must be a
@@ -279,6 +294,7 @@ class ObjectCapsuleStore:
         sibling_exists = self._adapter.object_exists(novaseal_key)
         if sibling_exists:
             self._check_existing_sibling(novaseal_key, sha256)
+            self._require_confirmed_lock(novaseal_key)
 
         # ----
         # Step 3: NovaSeal.sign(sha256) — synchronous.
@@ -325,7 +341,7 @@ class ObjectCapsuleStore:
             # digest-checked in step 2 of this call (or uploaded by it), so it
             # is not hashed a second time here.
             if not self._adapter.object_exists(data_key):
-                self._adapter.apply_identical(
+                _require_verified_put(*self._adapter.apply_identical(
                     key_a=data_key,
                     data_a=content_bytes,
                     sha256_a=sha256,
@@ -333,15 +349,15 @@ class ObjectCapsuleStore:
                     data_b=novaseal_payload,
                     sha256_b=novaseal_sha256,
                     retention_days=self._retention_days,
-                )
+                ))
             else:
-                self._adapter.put_object(
+                _require_verified_put(self._adapter.put_object(
                     key=novaseal_key,
                     data=novaseal_payload,
                     sha256_hex=novaseal_sha256,
                     retention_days=self._retention_days,
                     content_type="application/json",
-                )
+                ))
             log.debug("Step 4 complete: NovaSeal sibling uploaded key=%s", novaseal_key)
         else:
             log.debug("Step 4 skipped (idempotent): key=%s", novaseal_key)
@@ -375,6 +391,18 @@ class ObjectCapsuleStore:
             novaseal_leaf_hash=novaseal_leaf_hash,
             wal_row_id=None,
         )
+
+    def _require_confirmed_lock(self, key: str) -> None:
+        """Raise ``WormPolicyViolation`` if the lock on the stored *key* is not confirmed.
+
+        ``None`` from the adapter, which does not report locks, passes.
+        """
+        if self._adapter.confirm_lock(key, self._retention_days) is False:
+            raise WormPolicyViolation(
+                f"{key} is already stored, but a retention lock lasting "
+                f"{self._retention_days} days from when it was stored could not be "
+                "confirmed; nothing was committed"
+            )
 
     def _check_existing_sibling(self, key: str, capsule_sha256: str) -> None:
         """Raise ``CapsuleIntegrityError`` unless *key* holds a seal of this capsule.
@@ -668,6 +696,10 @@ class ObjectCapsuleStore:
             ):
                 self._wal.mark_drained(row_id)
                 return "drained"
+            # The object was uploaded by an earlier call. Asked before signing.
+            self._require_confirmed_lock(entry.capsule_uri)
+            if sibling_exists:
+                self._require_confirmed_lock(novaseal_key)
             leaf = self._leaf_for(row_id, entry)
             novaseal_payload = json.dumps({
                 "capsule_sha256": entry.capsule_sha256,
@@ -677,13 +709,13 @@ class ObjectCapsuleStore:
             }, separators=(",", ":")).encode("utf-8")
             novaseal_sha256 = compute_sha256(novaseal_payload)
             if not sibling_exists:
-                self._adapter.put_object(
+                _require_verified_put(self._adapter.put_object(
                     key=novaseal_key,
                     data=novaseal_payload,
                     sha256_hex=novaseal_sha256,
                     retention_days=self._retention_days,
                     content_type="application/json",
-                )
+                ))
             self._chain.append(
                 tenant=entry.tenant,
                 run_id=entry.run_id,
@@ -871,6 +903,20 @@ class ObjectCapsuleStore:
         """Age in seconds of the oldest capsule waiting for a signature, or None."""
         uploaded_at = self._wal.oldest_pending_uploaded_at()
         return None if uploaded_at is None else age_seconds(uploaded_at)
+
+
+def _require_verified_put(*results: WormPutResult) -> None:
+    """Raise ``WormPolicyViolation`` for an upload whose lock the adapter could not confirm.
+
+    Some adapters raise for this themselves; one that reports ``lock_verified=False``
+    instead must not be committed either.
+    """
+    for result in results:
+        if result.lock_verified is False:
+            raise WormPolicyViolation(
+                f"{result.key} was uploaded, but its retention lock could not be "
+                "confirmed; nothing was committed"
+            )
 
 
 def _leaf_from_record(record: dict[str, str]) -> NovaSealLeaf:

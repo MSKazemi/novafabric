@@ -2264,6 +2264,15 @@ the same bytes; anything else raises `CapsuleIntegrityError` naming the key, wit
 and no receipt. A custom adapter that can stream from its backend should override
 `iter_object_chunks`; the default reads the whole object through `get_object`.
 
+Nothing is committed when a retention lock cannot be confirmed: an upload that reports
+`lock_verified=False`, or an object already stored for which `WormAdapter.confirm_lock` answers
+`False`, raises `WormPolicyViolation`. The S3 family, GCS and Azure adapters confirm a lock that is
+in force and lasts for `retention_days` from when the object was stored (within an hour), so bytes
+whose lock has expired, or is shorter than the retention now configured, are refused. An Azure
+container-level immutability policy does not show on a blob and is refused too. The default
+`confirm_lock` returns `None` (the adapter reports no locks) and the object is reused without one; a
+custom adapter that locks objects must override it, and one that wraps another must pass it on.
+
 Install with `pip install novafabric[ocs-compress]`.
 
 ### JanusGraph lineage backend

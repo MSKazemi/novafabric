@@ -47,6 +47,7 @@ from novafabric.object_capsule_store.worm.base import (
     ConditionalPutConflict,
     WormAdapter,
     WormPutResult,
+    lock_covers,
 )
 
 log = logging.getLogger(__name__)
@@ -175,6 +176,20 @@ class GcsWormAdapter(WormAdapter):
             key=key,
             confirmation_token=generation,
             locked_until_ms=int(locked_until.timestamp() * 1000),
+        )
+
+    def confirm_lock(self, key: str, retention_days: int) -> bool:
+        """Read the object's ``Locked`` retention. A failed read raises; nothing is deleted."""
+        blob = self._blob(key)
+        blob.reload()
+        mode = blob.retention.mode
+        until = blob.retention.retain_until_time
+        stored_at = blob.time_created
+        return (
+            _is_locked(mode)
+            and isinstance(until, datetime)
+            and isinstance(stored_at, datetime)
+            and lock_covers(until, stored_at, retention_days)
         )
 
     @staticmethod
