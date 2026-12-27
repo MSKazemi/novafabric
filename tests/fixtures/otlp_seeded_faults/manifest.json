@@ -289,8 +289,7 @@
     ]
    },
    "expected": {"status": "partial", "status_reasons": ["tool_outcome_missing"], "records": {"model": 2, "tool": 1}},
-   "reason": "Two turns ask for a call under the same id and only one ran.",
-   "limit": "Two model spans that list one id and name are also what two instrumentations of one model call send, so the second request is not counted."
+   "reason": "Two turns ask for a call under the same id and only one ran."
   },
   {
    "id": "two-tenants-send-the-same-span",

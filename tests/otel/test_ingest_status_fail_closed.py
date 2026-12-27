@@ -216,6 +216,67 @@ def test_requested_tool_calls_are_read_in_other_shapes(
     assert reasons(manifest) == ["tool_outcome_missing"]
 
 
+def at(start: int, end: int) -> dict[str, str]:
+    """Span times, in seconds."""
+    return {
+        "startTimeUnixNano": str(start * 1_000_000_000),
+        "endTimeUnixNano": str(end * 1_000_000_000),
+    }
+
+
+ASK = {"id": "c1", "name": "lookup"}
+
+
+def test_a_tool_span_that_ended_before_a_request_began_does_not_answer_it(tmp_path: Path) -> None:
+    again = {**chat(ASK, **at(5, 6)), "spanId": OTHER}
+    spans = [agent(**at(1, 7)), chat(ASK, **at(1, 2)), tool(**at(3, 4)), again]
+    manifest = manifest_of(export(*spans), tmp_path)
+    assert manifest["status"] == "partial"
+    assert reasons(manifest) == ["tool_outcome_missing"]
+
+
+@pytest.mark.parametrize(
+    "spans",
+    [
+        pytest.param(
+            [
+                chat(ASK, **at(1, 2)),
+                tool(**at(3, 4)),
+                {**chat(ASK, **at(5, 6)), "spanId": OTHER},
+                tool("5" * 16, **at(7, 8)),
+            ],
+            id="each-turn-has-its-tool-span",
+        ),
+        pytest.param(
+            [chat(ASK, **at(1, 4)), {**chat(ASK, **at(2, 3)), "spanId": OTHER}, tool(**at(5, 6))],
+            id="two-instrumentations-of-one-model-call",
+        ),
+        pytest.param(
+            [chat(ASK, **at(4, 5)), tool(**at(3, 4))], id="ends-as-the-request-begins"
+        ),
+    ],
+)
+def test_a_tool_span_that_can_be_the_outcome_answers(
+    spans: list[dict[str, Any]], tmp_path: Path
+) -> None:
+    manifest = manifest_of(export(agent(**at(1, 9)), *spans), tmp_path)
+    assert manifest["status"] == "success"
+
+
+@pytest.mark.parametrize(
+    "asked, ran",
+    [
+        pytest.param({"startTimeUnixNano": "0"}, at(1, 2), id="request-has-no-start"),
+        pytest.param(at(5, 6), {"endTimeUnixNano": "0"}, id="tool-has-no-end"),
+    ],
+)
+def test_a_missing_time_does_not_claim_the_outcome_is_missing(
+    asked: dict[str, str], ran: dict[str, str], tmp_path: Path
+) -> None:
+    spans = [agent(), chat(ASK, **asked), tool(**ran)]
+    assert "tool_outcome_missing" not in reasons(manifest_of(export(*spans), tmp_path))
+
+
 def test_an_exact_repeat_of_a_span_does_not_change_the_outcome(tmp_path: Path) -> None:
     manifest = manifest_of(export(*clean(), tool()), tmp_path)
     assert manifest["status"] == "success"
