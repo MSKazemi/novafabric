@@ -458,6 +458,8 @@ _CAPSULE_WRITERS: dict[str, tuple[str, ...]] = {
         "replay/_result.py:write_replay_result",
     ),
     "part of recording a run, before the capsule is sealed": (
+        # finalize_capsule runs it after the residual scan and before the seal.
+        "capture/_output_tail.py:_remove_tail",
         "capture/capsule.py:_write_line",
         "capture/capsule.py:write_bytes",
         "capture/event_recorder.py:_append",
