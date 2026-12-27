@@ -957,8 +957,9 @@ Subcommands:
   each member's `capsule.yaml` matched to its `capsule_ref` and its Merkle
   root recomputed, and the seal of a sealed member verified (works today: a
   member edited under its seal fails even if the unsigned index was rewritten
-  to match; removing `.seal` entirely is not detected). Unsafe archive member names (`..`, absolute, backslash,
-  drive letter), symlink entries, duplicates, entries expanding more than
+  to match; removing `.seal` entirely is not detected). Unsafe archive member names (`..`, absolute, and on
+  Windows a `\` or `:`, read there as a folder, drive or stream; on Linux and macOS they are ordinary
+  characters of a file name), symlink entries, duplicates, entries expanding more than
   100x (when over 1 MiB — a zip-bomb guard), and entry-count / byte
   ceilings are refused before extraction completes; extraction counts the
   bytes actually inflated. A non-ULID `session_id`, a malformed
@@ -5772,7 +5773,7 @@ Options:
 
 - `--public-key PATH` — PEM-encoded Ed25519 public key. For an Evidence Bundle ZIP, every attestation must be signed with this key; for an `export-manifest.json` (batch export) it is required.
 - `--pq-public-key PATH` — **experimental.** Evidence Bundle ZIP only. Requires `<bundle>.mldsa.json` beside the ZIP to be an ML-DSA-65 signature by this key over exactly this ZIP. A missing file, a wrong key, a changed ZIP, or an installed `cryptography` without ML-DSA all fail (exit 1). Without the option, a `.mldsa.json` that is present is reported as `NOT CHECKED` and does not change the verdict. `--json` adds `pq_signature` (`checked`, `ok`, `error`) when the option is given or the file is present. See [post-quantum signature](#post-quantum-signature-experimental).
-- `--dest TEXT` — export-manifest verification only: read the exported member blobs from this destination instead of the manifest's recorded one.
+- `--dest TEXT` — export-manifest verification only: read the exported member blobs from this directory or `s3://` URI. Without it they are read from the folder the manifest is in, and from nowhere else (works today).
 - `--check-redaction FILE` — verify the NovaSeal seal of a `nova subject-proof` report instead of a capsule: `nova verify --check-redaction proof.seal.json proof.json`. The positional argument is the report JSON the seal must cover. Three checks: the DSSE signature verifies; the signed payload is exactly that report, sealed with intent `authored`, or `verified` as earlier releases wrote it (an edited report, or a seal over another document, fails); and the signer is reported as `SELF-ASSERTED` (any self-made key signs a valid envelope) unless `--ca-bundle` is given, which validates the signer chain (`--crl-dir`/`--crl-strict` apply) and fails when it does not reach the bundle. Any other option of `nova verify` is refused (exit 2), as are `--crl-dir`/`--crl-strict` without `--ca-bundle`. Exit `0` valid, `1` a missing seal or a failed check, `2` when the positional is a directory or does not exist. Cannot be combined with `--json`/`--strict` (exit 2). Releases up to v0.107.0 checked only the signature, under the envelope's own key, and ignored the positional.
 
 **Evidence Bundle ZIP, `--json`.** `nova verify --json bundle.zip` prints one object with
@@ -6002,7 +6003,12 @@ unsigned capsules are valid; sealing is opt-in).
 **Batch export manifests:** when the argument is an `export-manifest.json` file
 (instead of a capsule directory), `nova verify` runs the offline batch-export
 verification instead — DSSE ed25519 signature, batch digest, and every member's
-bytes at the destination (`--public-key <pem>` required; optional `--dest` override).
+bytes (`--public-key <pem>` required).
+The bytes are read from the folder that holds the manifest, so a copy of an export is checked as that
+copy; `--dest` names another place to read. The destination recorded in the manifest is never read on its
+own: when blobs are missing, the output says where it looked and which `--dest` would check the recorded
+one. The line `blobs read from:` says what was read, and a `!` line says when a blob there is a symbolic
+link to bytes held elsewhere (works today).
 A member holding files its seal does not cover is still `VALID` (its bytes are the ones exported),
 and every such file is listed; `--strict` exits 1 on them.
 Each member's `capture_incomplete` and `capture_tampered` flags are printed, with the number of
@@ -8871,18 +8877,22 @@ Options:
   `extensions["dev.novafabric.worm_unlocked"]`. If instead S3 accepts a lock and the
   read back does not confirm it, the export stops with exit 1, this run writes no
   further objects, and it can be run again.
-- `--out PATH` — also save a local copy of the manifest.
+- `--out PATH` — also save a local copy of the manifest. That copy has no blobs beside it: verify it
+  with `--dest <the export destination>`.
 - `--public-key-out PATH` — save the signer's public key PEM for recipients.
 
 Verify offline (no NovaFabric service; extends `nova verify`):
 
 ```bash
-nova verify export-manifest.json --public-key export.pub.pem
+# A local export, or a copy of one: the blobs beside the manifest are checked
+nova verify ./exports/audit-q3/export-manifest.json --public-key export.pub.pem
+
+# A manifest kept apart from its blobs (an --out copy, an export in S3): name where they are
 nova verify manifest.json --public-key pub.pem --dest s3://audit-bucket/exports/2026-07/
 ```
 
-Verdicts: `VALID` (signature + batch digest + every member's bytes at the
-destination check out), `INCOMPLETE` (a member missing, or size/hash mismatch —
+Verdicts: `VALID` (signature + batch digest + every member's bytes where they
+were read check out), `INCOMPLETE` (a member missing, or size/hash mismatch —
 e.g. a deleted or tampered blob), `INVALID` (bad signature, count, or batch
 digest — e.g. a member quietly dropped from the manifest). Exit 0 only on `VALID`.
 
@@ -8922,7 +8932,10 @@ character, or names a symbolic link already in the store makes the whole manifes
 `INVALID` (exit 3) before any byte is written, in signed and `--allow-unsigned`
 mode alike. Before v0.107.0 such an id unpacked a capsule outside the store
 (review storage-backup-01). Unpacking is hardened
-against hostile archives (absolute paths, `..`, links, devices — refused; a
+against hostile archives (absolute paths, `..`, links, devices — refused, and on
+Windows also a `\` or `:` in a name, which mean a folder, drive or stream there; on
+Linux and macOS both are ordinary characters, so a file such as
+`report-12:30:00.txt` imports; a
 member that cannot be written, such as a file where an earlier member put a
 directory, fails that capsule with exit 6 and a receipt) and
 staged: members extract to a scratch directory and are atomically renamed into

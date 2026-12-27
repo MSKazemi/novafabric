@@ -120,9 +120,19 @@ class TestS3Destination:
         local_manifest = tmp_path / MANIFEST_FILENAME
         local_manifest.write_bytes(client.objects[manifest_key])
         report = verify_export_manifest(
-            local_manifest, public_pem, s3_client=client
+            local_manifest,
+            public_pem,
+            dest_override="s3://audit-bucket/exports/",
+            s3_client=client,
         )
         assert report.status is VerifyStatus.VALID
+        assert report.read_from == "s3://audit-bucket/exports/"
+
+        # without --dest the bucket is not read: the manifest alone is not a copy
+        alone = verify_export_manifest(local_manifest, public_pem, s3_client=client)
+        assert alone.status is VerifyStatus.INCOMPLETE
+        assert alone.read_from == str(tmp_path)
+        assert "--dest s3://audit-bucket/exports/" in alone.problems[-1]
 
     def test_idempotent_skip_uses_head(self, capsule_root: Path, signer) -> None:
         client = FakeS3Client()

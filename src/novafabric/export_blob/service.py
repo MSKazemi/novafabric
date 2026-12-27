@@ -17,7 +17,8 @@
 ``export_batch`` writes members content-addressed (idempotent → resumable) and
 emits the signed manifest **last** as the atomic completion marker.
 ``verify_export_manifest`` is offline and total: DSSE signature, batch digest,
-and every member's bytes at the destination.
+and every member's bytes in the folder that holds the manifest, or at the
+destination the caller names.
 """
 
 from __future__ import annotations
@@ -42,6 +43,7 @@ from cryptography.hazmat.primitives import serialization
 from novafabric import _bounded_yaml, _capsule_fs
 from novafabric._capsule_fs import CapsuleRequiredFileError, read_required_capsule_member
 from novafabric._capsule_incomplete import left_out_reason, shown_folder_name
+from novafabric._command_line import quote
 from novafabric._oneline import one_line
 from novafabric._safe_path import capsule_ref_path
 from novafabric.capture._ulid import new_ulid
@@ -61,6 +63,7 @@ from novafabric.export_blob.destinations import (
     DestinationError,
     ExportDestination,
     LocalDirDestination,
+    blob_key,
     read_bounded,
     resolve_destination,
 )
@@ -756,6 +759,10 @@ class VerifyReport:
     #: Folders the export says it left out of the batch. From the unsigned extensions,
     #: so it is said and changes no verdict.
     left_out: list[str] = field(default_factory=list)
+    #: The folder or URI the member blobs were looked for in; "" if none was opened.
+    read_from: str = ""
+    #: Set when blobs in that folder are symbolic links to bytes held elsewhere.
+    linked: str | None = None
 
 
 def _left_out(extensions: dict[str, Any] | None) -> list[str]:
@@ -779,8 +786,12 @@ def verify_export_manifest(
 ) -> VerifyReport:
     """Offline, total verification of an export manifest (spec §Verify).
 
+    Member blobs are read from the folder *manifest_path* is in, or from
+    *dest_override*. The destination the manifest records is never opened on its
+    own: a copy that lost its blobs must not pass because the original has them.
+
     ``INVALID`` — bad structure, DSSE signature, count, or batch digest.
-    ``INCOMPLETE`` — a member missing at the destination, or size/hash mismatch.
+    ``INCOMPLETE`` — a member missing where it was looked for, or size/hash mismatch.
     ``VALID`` — signature + digest + every member check pass.
 
     The ``max_*`` limits bound what is read from a local directory; None is no limit.
@@ -848,11 +859,9 @@ def verify_export_manifest(
             VerifyStatus.INVALID, problems, members_total=len(manifest.members)
         )
 
-    # 3. Every member's bytes at the destination.
+    # 3. Every member's bytes, in this folder or at the named destination.
     try:
-        dest = _resolve_verify_destination(
-            manifest, manifest_path, dest_override, s3_client=s3_client
-        )
+        dest = _resolve_verify_destination(manifest_path, dest_override, s3_client=s3_client)
         if isinstance(dest, LocalDirDestination):
             dest.max_blob_bytes = max_blob_bytes
     except DestinationError as exc:
@@ -863,6 +872,7 @@ def verify_export_manifest(
         )
 
     members_ok = 0
+    missing = 0
     notes: list[str] = []
     flags: list[str] = []
     unsealed = 0
@@ -873,6 +883,7 @@ def verify_export_manifest(
             problems.append(f"member unreadable: {member.capsule_id} ({type(exc).__name__})")
             continue
         if data is None:
+            missing += 1
             problems.append(
                 f"member missing at dest: {member.capsule_id} ({member.content_hash}), "
                 f"looked in {dest.uri}"
@@ -898,6 +909,12 @@ def verify_export_manifest(
         flags.extend(found.flags)
         unsealed += found.unsealed
 
+    if missing and dest_override is None and not _is_same_folder(manifest.dest, dest.uri):
+        problems.append(
+            f"only the folder of the manifest was checked ({dest.uri}). The export was "
+            "written to the destination the manifest records; to check that one instead "
+            f"of this folder, add --dest {quote(manifest.dest)}"
+        )
     status = VerifyStatus.VALID if not problems else VerifyStatus.INCOMPLETE
     return VerifyReport(
         status,
@@ -908,29 +925,44 @@ def verify_export_manifest(
         flags=flags,
         unsealed=unsealed,
         left_out=_left_out(manifest.extensions),
+        read_from=dest.uri,
+        linked=_linked_blobs(dest, manifest.members),
+    )
+
+
+def _is_same_folder(recorded: str, folder: str) -> bool:
+    return "://" not in recorded and os.path.realpath(recorded) == os.path.realpath(folder)
+
+
+def _linked_blobs(dest: ExportDestination, members: Sequence[ExportMember]) -> str | None:
+    """What to say when a local folder's blobs are links to bytes it does not hold."""
+    if not isinstance(dest, LocalDirDestination):
+        return None
+    blobs = [dest.root / blob_key(h) for h in sorted({m.content_hash for m in members})]
+    links = [path for path in (dest.root / "objects", *blobs) if path.is_symlink()]
+    if not links:
+        return None
+    return (
+        f"read through a symbolic link: {links[0]} points to {os.path.realpath(links[0])}. "
+        "This folder does not hold those bytes itself"
     )
 
 
 def _resolve_verify_destination(
-    manifest: ExportManifest,
     manifest_path: Path,
     dest_override: str | None,
     *,
     s3_client: object | None,
 ) -> ExportDestination:
-    """Destination to read member bytes from during verification.
+    """Where to read member bytes from during verification.
 
-    Priority: explicit override → the manifest's recorded ``dest`` → (for local
-    paths that don't resolve, e.g. a manifest moved off-box) the directory the
-    manifest file itself sits in, since the manifest is written at the
-    destination root.
+    The named override, else the folder the manifest file is in (the manifest is
+    written at the destination root). The folder is not resolved: a linked
+    manifest file does not move the check to where it points.
     """
-    if dest_override:
-        return resolve_destination(dest_override, s3_client=s3_client)
-    if manifest.dest.startswith(("s3://", "azure://", "gcs://")):
-        return resolve_destination(manifest.dest, s3_client=s3_client)
-    recorded = Path(manifest.dest)
-    # A recorded ``..`` is not followed: the manifest's own directory is read instead.
-    if ".." not in recorded.parts and (recorded / "objects").is_dir():
-        return LocalDirDestination(recorded, uri=manifest.dest)
-    return LocalDirDestination(manifest_path.parent, uri=str(manifest_path.parent))
+    if dest_override is None:
+        folder = manifest_path.parent.absolute()
+        return LocalDirDestination(folder, uri=str(folder))
+    if not dest_override:
+        raise DestinationError("--dest is empty")
+    return resolve_destination(dest_override, s3_client=s3_client)

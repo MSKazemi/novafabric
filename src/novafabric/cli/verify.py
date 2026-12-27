@@ -122,9 +122,9 @@ def verify_cmd(
         typer.Option(
             "--dest",
             help=(
-                "Override the destination to read exported member blobs from "
-                "(export-manifest verification only; default: the manifest's "
-                "recorded dest, falling back to the manifest's own directory)."
+                "Read exported member blobs from this directory or s3:// URI "
+                "(export-manifest verification only; default: the folder the manifest "
+                "is in. The destination the manifest records is never read on its own)."
             ),
         ),
     ] = None,
@@ -598,7 +598,7 @@ _PATH_NOTE: dict[str, tuple[str, str]] = {
     "manifest": (
         "an export manifest",
         "it is checked against --public-key and each member's own seal, and reads its "
-        "members from --dest.",
+        "members from the manifest's folder or --dest.",
     ),
     "sigstore": (
         "the Sigstore backend",
@@ -1417,8 +1417,12 @@ def _verify_export_manifest_cli(
         f"Members at destination ({report.members_ok}/{report.members_total})",
         report.status is VerifyStatus.VALID,
     )
+    if report.read_from:
+        console.print(f"  blobs read from: {escape(visible(report.read_from))}", soft_wrap=True)
     for problem in report.problems:
-        console.print(f"  [red]✗[/red] {escape(problem)}")
+        console.print(f"  [red]✗[/red] {escape(problem)}", soft_wrap=True)
+    if report.linked:
+        console.print(f"  [yellow]![/yellow] {escape(visible(report.linked))}", soft_wrap=True)
     for note in [*report.notes, *report.flags]:
         console.print(f"  [yellow]![/yellow] {escape(note)}", soft_wrap=True)
     for folder in report.left_out:

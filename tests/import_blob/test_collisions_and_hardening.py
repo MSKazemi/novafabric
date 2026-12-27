@@ -208,7 +208,10 @@ class TestSafeExtractUnit:
         with pytest.raises(UnpackError, match="absolute"):
             safe_extract_tar(crafted_tar([("/etc/x", b"d")]), tmp_path / "out")
 
-    def test_rejects_windows_style_components(self, tmp_path: Path) -> None:
+    def test_rejects_windows_style_components(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr("novafabric._safe_path._windows_host", lambda: True)
         with pytest.raises(UnpackError, match="suspicious"):
             safe_extract_tar(crafted_tar([("c:\\evil", b"d")]), tmp_path / "out")
 

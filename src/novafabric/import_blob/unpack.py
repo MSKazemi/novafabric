@@ -17,8 +17,8 @@
 An import consumes archives produced elsewhere — untrusted input by definition
 (ADR-0009). The deterministic packer only ever emits relative, sorted, regular
 file/dir entries, but the importer MUST NOT trust the packer: every member name
-is sanitized (no absolute paths, no ``..`` components, no drive/UNC prefixes)
-and only regular files and directories are extracted — links, devices, and
+is sanitized (no absolute paths, no ``..`` components; on Windows no drive,
+stream or ``\\`` syntax) and only regular files and directories are extracted — links, devices, and
 FIFOs are rejected outright.
 
 Expansion is bounded too (review storage-backup-15): the entry count, the total
@@ -42,6 +42,7 @@ from pathlib import Path, PurePosixPath
 from typing import IO
 
 from novafabric._bounded_tar import MAX_EXTENDED_HEADER_BYTES, bounded_tarinfo
+from novafabric._safe_path import is_windows_path_syntax
 
 #: Ratios are not judged below this many uncompressed bytes (small archives of
 #: tiny, compressible files legitimately exceed any ratio). As server ingest.
@@ -77,17 +78,18 @@ class UnpackError(Exception):
 def _validate_member_name(name: str) -> PurePosixPath:
     """Return the sanitized relative path for *name*, or raise :class:`UnpackError`."""
     pure = PurePosixPath(name)
-    if pure.is_absolute() or name.startswith(("/", "\\")):
+    if pure.is_absolute() or (name[:1] == "\\" and is_windows_path_syntax(name[:1])):
         raise UnpackError(f"unsafe member name (absolute path): {name!r}")
     parts = pure.parts
     if not parts:
         raise UnpackError("unsafe member name (empty)")
     if any(part == ".." for part in parts):
         raise UnpackError(f"unsafe member name ('..' component): {name!r}")
-    if any(("\\" in part or ":" in part) for part in parts):
-        # Windows-style separators / drive prefixes never appear in honest
-        # exports; refuse rather than guess.
-        raise UnpackError(f"unsafe member name (suspicious component): {name!r}")
+    if any(is_windows_path_syntax(part) for part in parts):
+        raise UnpackError(
+            f"unsafe member name (suspicious component): {name!r}: Windows reads ':' "
+            "and '\\' as a drive, a stream or a folder; unpack it on Linux or macOS"
+        )
     return pure
 
 

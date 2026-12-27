@@ -80,6 +80,7 @@ __all__ = [
     "fsync_file",
     "fsync_tree",
     "is_safe_path_segment",
+    "is_windows_path_syntax",
     "replacing_file",
     "require_path_segment",
     "resolve_inside",
@@ -145,6 +146,20 @@ def _segment_problem(value: object) -> str | None:
 def is_safe_path_segment(value: object) -> bool:
     """True when *value* passes :func:`require_path_segment`."""
     return _segment_problem(value) is None
+
+
+def _windows_host() -> bool:
+    return os.name == "nt"
+
+
+def is_windows_path_syntax(part: str) -> bool:
+    """True when this host would read the file name *part* as more than a name.
+
+    On Windows ``\\`` separates folders and ``:`` marks a drive or a stream. On
+    Linux and macOS both are ordinary characters: a capsule can hold such a file,
+    so an archive of it must unpack again.
+    """
+    return _windows_host() and ("\\" in part or ":" in part)
 
 
 def capsule_ref_path(ref: str, store: Path) -> Path:

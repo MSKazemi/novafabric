@@ -63,7 +63,12 @@ from typing import Any, BinaryIO
 
 from pydantic import BaseModel, Field
 
-from novafabric._safe_path import fsync_dir, fsync_file, fsync_tree
+from novafabric._safe_path import (
+    fsync_dir,
+    fsync_file,
+    fsync_tree,
+    is_windows_path_syntax,
+)
 from novafabric.compliance.export._seal_guard import files_outside_seal, sealed_view
 from novafabric.evidence.bundle_verify import MEMBER_READ_ERRORS, open_member
 from novafabric.session.manifest import (
@@ -525,11 +530,11 @@ def safe_member_path(name: str) -> PurePosixPath:
     """Validate one archive member name; return it as a relative posix path.
 
     Raises:
-        UnsafeBundleMemberError: Absolute, ``..``, empty, backslash, or
-            drive-letter names — anything that could land outside the
-            extraction root on any platform.
+        UnsafeBundleMemberError: Absolute, ``..`` or empty names, and on Windows
+            names holding ``\\`` or ``:`` (folder, drive or stream syntax there):
+            anything that could land outside the extraction root on this host.
     """
-    if not name or name.startswith(("/", "~")) or "\\" in name:
+    if not name or name.startswith(("/", "~")):
         raise UnsafeBundleMemberError(f"unsafe archive member name {name!r}")
     raw_parts = name.split("/")
     if any(p in ("..", ".", "") for p in raw_parts):
@@ -537,8 +542,11 @@ def safe_member_path(name: str) -> PurePosixPath:
     pure = PurePosixPath(name)
     if pure.is_absolute():  # pragma: no cover - leading '/' already refused
         raise UnsafeBundleMemberError(f"unsafe archive member name {name!r}")
-    if any(":" in p for p in pure.parts):
-        raise UnsafeBundleMemberError(f"unsafe archive member name {name!r}")
+    if any(is_windows_path_syntax(p) for p in pure.parts):
+        raise UnsafeBundleMemberError(
+            f"unsafe archive member name {name!r}: Windows reads ':' and '\\' as a drive, "
+            "a stream or a folder; read this bundle on Linux or macOS"
+        )
     return pure
 
 

@@ -151,7 +151,10 @@ def export_blob_cmd(
         Optional[Path],
         typer.Option(
             "--out",
-            help="Also write a local copy of export-manifest.json to this path.",
+            help=(
+                "Also write a local copy of export-manifest.json to this path. That copy "
+                "holds no member blobs: verify it with --dest <the export destination>."
+            ),
         ),
     ] = None,
     public_key_out: Annotated[
@@ -346,7 +349,15 @@ def export_blob_cmd(
     console.print(f"  manifest:     {escape(dest.rstrip('/'))}/{escape(MANIFEST_FILENAME)}")
     if manifest.worm is not None:
         console.print(f"  worm:         compliance until {escape(manifest.worm.retain_until)}")
-    console.print(f"  verify with:  {escape(_VERIFY_EXPORT)}", soft_wrap=True)
+    # A store's manifest is verified from a local file, which has no blobs beside it.
+    verify_with = _VERIFY_EXPORT
+    if dest.startswith("s3://"):
+        verify_with = nova_command(
+            "nova verify",
+            gap("export-manifest.json"),
+            options=[("--public-key", gap("pem")), ("--dest", dest)],
+        )
+    console.print(f"  verify with:  {escape(verify_with)}", soft_wrap=True)
     for note in [
         *seal_coverage_notes(manifest.extensions),
         *trust_flag_notes(manifest.extensions),

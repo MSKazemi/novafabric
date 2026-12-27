@@ -285,6 +285,9 @@ verified interchange path that is stronger than tarring directories:
 nova export-blob --dest ./exports/dr-2026-07 --since 2026-07-01 \
     --public-key-out export.pub.pem
 
+# After copying the folder: check the copy itself (its own blobs are read)
+nova verify ./copy/dr-2026-07/export-manifest.json --public-key export.pub.pem
+
 # On the target instance: verify + classify first, with zero writes
 nova import ./exports/dr-2026-07 --public-key export.pub.pem --dry-run
 
