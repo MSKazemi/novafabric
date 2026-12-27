@@ -177,8 +177,11 @@ def test_an_ordinary_bundle_downloads_below_admin(tmp_path: Path, sealed: bool) 
         _assert_whole(client.get(minted.json()["download_url"], headers=LOCAL), bundle_id)
 
 
-def test_a_hidden_file_the_bundle_does_not_carry_refuses_nothing(tmp_path: Path) -> None:
-    """Added after sealing: listed by name and digest, its content is not in the bundle."""
+@pytest.mark.parametrize("scope", BELOW_ADMIN)
+def test_a_hidden_file_the_run_statement_only_records_refuses_too(
+    tmp_path: Path, scope: str
+) -> None:
+    """Added after sealing: its content is not in the bundle, its path and digest are."""
     capsule = _capsule(tmp_path)
     _seal(capsule, tmp_path)
     _plant(capsule, (".env",))
@@ -186,7 +189,52 @@ def test_a_hidden_file_the_bundle_does_not_carry_refuses_nothing(tmp_path: Path)
     bundle_id = _build(client, capsule)
     assert not _zip_holds(bundle_id, PLANTED)
 
+    _assert_refused(_download(client, bundle_id, scope))
+    _assert_refused(_mint(client, bundle_id, scope))
+    _assert_whole(_download(client, bundle_id, "server"), bundle_id)
+
+
+def test_a_recorded_file_that_is_not_hidden_refuses_nothing(tmp_path: Path) -> None:
+    capsule = _capsule(tmp_path)
+    _seal(capsule, tmp_path)
+    _plant(capsule, ("added-later.txt",))
+    client = _client(tmp_path)
+    bundle_id = _build(client, capsule)
+
     _assert_whole(_download(client, bundle_id, "read"), bundle_id)
+
+
+def _envelope(statement: object) -> str:
+    payload = base64.b64encode(json.dumps(statement).encode()).decode()
+    return json.dumps({"payload": payload, "payloadType": "application/vnd.in-toto+json"})
+
+
+@pytest.mark.parametrize(
+    "envelope",
+    [
+        pytest.param("not json", id="not-json"),
+        pytest.param(json.dumps({"payload": "!!!"}), id="payload-not-base64"),
+        pytest.param(_envelope([1]), id="statement-not-an-object"),
+        pytest.param(_envelope({"predicate": "x"}), id="predicate-not-an-object"),
+        pytest.param(
+            _envelope({"predicate": {"not_covered_by_seal": "x"}}), id="records-not-a-list"
+        ),
+        pytest.param(
+            _envelope({"predicate": {"not_covered_by_seal": [{"sha256": "x"}]}}),
+            id="record-without-path",
+        ),
+    ],
+)
+@pytest.mark.parametrize("folder", ["", "run-a/"], ids=["one", "set"])
+def test_a_run_statement_that_cannot_be_read_is_not_checked(
+    tmp_path: Path, folder: str, envelope: str
+) -> None:
+    _write_zip("made", {**_PLAIN, f"attestations/{folder}run.intoto.json": envelope})
+    client = _client(tmp_path)
+
+    _assert_refused(_download(client, "made", "read"))
+    _assert_refused(_mint(client, "made", "read"))
+    _assert_whole(_download(client, "made", "server"), "made")
 
 
 def test_a_ticket_does_not_open_a_bundle_replaced_after_it_was_minted(tmp_path: Path) -> None:
@@ -402,3 +450,24 @@ def test_a_hidden_name_is_left_out_of_every_field_that_carries_it() -> None:
     assert shown["dsse_envelope"] == {}
     assert shown["withheld_files"] == 1
     assert len(detail["files"]) == 2
+
+
+@pytest.mark.parametrize(
+    "statement",
+    [{}, {"predicate": "x"}, {"predicate": {"not_covered_by_seal": [".planted-secret"]}}],
+    ids=["no-statement", "predicate-not-an-object", "records-not-objects"],
+)
+def test_a_statement_that_cannot_be_read_is_shown_empty(statement: dict[str, Any]) -> None:
+    detail: dict[str, Any] = {
+        "files": [{"path": "README.md", "size_bytes": 1}],
+        "manifest": {},
+        "dsse_statement": statement,
+        "dsse_envelope": {"payload": "LnBsYW50ZWQtc2VjcmV0"},
+        "unsigned_members": [],
+    }
+
+    shown = detail_below_admin(detail)
+
+    assert shown["dsse_statement"] == {}
+    assert shown["dsse_envelope"] == {}
+    assert "withheld_files" not in shown

@@ -18,12 +18,17 @@ withhold below ``admin`` cannot be cut out of it without breaking its digests, s
 bundle that holds any of it is refused instead. A bundle that cannot be looked into is
 refused too: nothing shows that it holds nothing of the kind.
 
+A run statement records by path and digest the files its capsule's seal did not cover,
+also those the bundle does not carry, so one that names a hidden file refuses too.
+
 The bundle's detail is only shown, not verified by the reader, so there the hidden
 files are left out and counted.
 """
 
 from __future__ import annotations
 
+import base64
+import json
 import zipfile
 from collections.abc import Callable, Collection
 from typing import Any, BinaryIO, Final
@@ -35,8 +40,10 @@ from novafabric.evidence.bundle_verify import (
     MAX_TOTAL_RECORD_BYTES,
     MEMBER_READ_ERRORS,
     check_declared_size,
+    check_json_size,
     open_member,
 )
+from novafabric.evidence.selection import _unique_keys
 from novafabric.serve.shown_paths import shown_manifest_text
 
 __all__ = ["NOT_CHECKED", "WITHHELD", "detail_below_admin", "refusal_below_admin"]
@@ -53,6 +60,9 @@ NOT_CHECKED: Final = (
 
 _CAPSULES: Final = "run-capsule"
 _MANIFEST: Final = "capsule.yaml"
+_ATTESTATIONS: Final = "attestations"
+#: One per capsule: ``attestations/run.intoto.json``, or one folder down in a set.
+_RUN_STATEMENT: Final = "run.intoto.json"
 #: ``ValueError`` covers a bundle over the member limit (``BundleTooLargeError``).
 _UNREADABLE: Final[tuple[type[BaseException], ...]] = (
     *ARCHIVE_OPEN_ERRORS,
@@ -83,34 +93,36 @@ def detail_below_admin(detail: dict[str, Any]) -> dict[str, Any]:
     Their names, sizes and digests are dropped wherever the body carries them, and
     ``withheld_files`` says how many there were; a body that names none is returned
     as it is. The signed payload cannot be cut, so an envelope that names one of
-    them, or cannot be read to tell, is shown empty.
+    them is shown empty; so are statement and envelope when the statement cannot be
+    read to tell.
     """
     hidden = _hidden_member([entry["path"] for entry in detail["files"]])
     files = [entry for entry in detail["files"] if not hidden(entry["path"])]
     withheld = len(detail["files"]) - len(files)
 
-    # Files the seal did not cover are recorded by path and digest, carried or not.
     statement = detail["dsse_statement"]
-    predicate = statement.get("predicate")
-    records = predicate.get("not_covered_by_seal") if isinstance(predicate, dict) else None
-    records = records if isinstance(records, list) else []
-    kept = [record for record in records if not _names_hidden(record, is_hidden)]
+    records = _records(statement)
+    unread = records is None and bool(statement or detail["dsse_envelope"])
+    records = records or []
+    kept = [record for record in records if not is_hidden(record["path"])]
     cut = len(records) - len(kept)
     # One that is carried is a member, so it is in the count already.
     withheld += sum(
-        _names_hidden(record, is_hidden) and "bundle_path" not in record
-        for record in records
+        is_hidden(record["path"]) and "bundle_path" not in record for record in records
     )
-    if not withheld and not cut:
+    if not withheld and not cut and not unread:
         return detail
 
-    shown = {**detail, "files": files, "withheld_files": withheld}
-    if cut:
+    shown = {**detail, "files": files}
+    if withheld:
+        shown["withheld_files"] = withheld
+    if unread:
+        shown["dsse_statement"], shown["dsse_envelope"] = {}, {}
+    elif cut:
         shown["dsse_statement"] = {
             **statement,
-            "predicate": {**predicate, "not_covered_by_seal": kept},
+            "predicate": {**statement["predicate"], "not_covered_by_seal": kept},
         }
-    if cut or not statement:
         shown["dsse_envelope"] = {}
     artifacts = detail["manifest"].get("artifacts")
     if isinstance(artifacts, list):
@@ -125,6 +137,36 @@ def detail_below_admin(detail: dict[str, Any]) -> dict[str, Any]:
 def _names_hidden(record: object, hidden: Callable[[str], bool]) -> bool:
     path = record.get("path") if isinstance(record, dict) else None
     return isinstance(path, str) and hidden(path)
+
+
+def _records(statement: object) -> list[dict[str, Any]] | None:
+    """What a run statement records its seal not to cover; None when it cannot be read."""
+    predicate = statement.get("predicate") if isinstance(statement, dict) else None
+    if not isinstance(predicate, dict):
+        return None
+    records = predicate.get("not_covered_by_seal", [])
+    if not isinstance(records, list) or not all(
+        isinstance(record, dict) and isinstance(record.get("path"), str) for record in records
+    ):
+        return None
+    return records
+
+
+def _statement(envelope: bytes) -> object:
+    """The statement a DSSE *envelope* carries, unverified; None when it carries none.
+
+    Raises:
+        ValueError: it is not the JSON it has to be, or over a parse limit.
+    """
+    check_json_size(envelope)
+    document = json.loads(envelope, object_pairs_hook=_unique_keys)
+    payload = document.get("payload") if isinstance(document, dict) else None
+    if not isinstance(payload, str):
+        return None
+    decoded = base64.b64decode(payload + "==")
+    check_json_size(decoded)
+    statement: object = json.loads(decoded, object_pairs_hook=_unique_keys)
+    return statement
 
 
 def _capsule_layout(names: Collection[str]) -> tuple[int, set[tuple[str, ...]]]:
@@ -168,13 +210,26 @@ def _refusal(zf: zipfile.ZipFile) -> str | None:
         if (parts := info.filename.split("/"))[-1] == _MANIFEST
         and tuple(parts[:-1]) in roots
     ]
+    statements = [
+        info
+        for info in members
+        if (parts := info.filename.split("/"))[0] == _ATTESTATIONS
+        and parts[-1] == _RUN_STATEMENT
+    ]
     left = MAX_TOTAL_RECORD_BYTES
-    for info in manifests:
+    for info in statements + manifests:
         with open_member(zf, info) as member:
             data = member.read(left + 1)
         left -= len(data)
         if left < 0:
             return NOT_CHECKED
+        if info in statements:
+            records = _records(_statement(data))
+            if records is None:
+                return NOT_CHECKED
+            if any(is_hidden(record["path"]) for record in records):
+                return WITHHELD
+            continue
         text = data.decode("utf-8", errors="surrogateescape")
         if shown_manifest_text(text, full=False) != text:
             return WITHHELD
