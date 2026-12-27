@@ -24,9 +24,11 @@ import hashlib
 import hmac
 import json
 from pathlib import Path
+from typing import Any
 
 import pytest
 
+from novafabric.pii import status
 from novafabric.pii.dek import DEKStore
 from novafabric.pii.status import (
     CapsuleNotFoundError,
@@ -399,3 +401,45 @@ def test_with_no_live_dek_at_all_an_unmatched_subject_is_erased(home: Path) -> N
     capsule_dir = home / "capsules" / "01HXNONE"
     _write_manifest(capsule_dir, "01HXNONE", ["gone@example.com"])
     assert [s.dek_state for s in build_pii_status(str(capsule_dir)).subjects] == ["erased"]
+
+
+def test_many_subjects_are_grouped_in_one_pass(
+    home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Each field's subject is read once or twice, however many subjects there are."""
+    reads: list[None] = []
+
+    class Counted(status.PIIFieldStatus):
+        def __getattribute__(self, name: str) -> Any:
+            if name == "subject_id_hmac":
+                reads.append(None)
+            return super().__getattribute__(name)
+
+    monkeypatch.setattr(status, "PIIFieldStatus", Counted)
+    subjects = [f"subject-{number}" for number in range(200)]
+    entries = [
+        {
+            "field_path": f"model_calls[{number}].messages[{turn}].content",
+            "detection_rule_id": rule,
+            "legal_basis": "GDPR Art.17",
+            "subject_id_hmac": _hmac(subject),
+            "redacted_at_utc": f"2026-01-0{turn + 1}T00:00:00+00:00",
+        }
+        for turn, rule in enumerate(("PHONE", "EMAIL"))
+        for number, subject in enumerate(subjects)
+    ]
+    directory = home / "capsule"
+    directory.mkdir()
+    (directory / "redaction_manifest.json").write_text(
+        json.dumps({"capsule_id": "capsule", "entries": entries}), encoding="utf-8"
+    )
+
+    report = build_pii_status(str(directory))
+
+    seen = len(reads)
+    assert seen <= 2 * len(entries)
+    assert [s.subject_id_hmac for s in report.subjects] == sorted(map(_hmac, subjects))
+    for subject in report.subjects:
+        assert subject.field_count == 2
+        assert subject.detection_rule_ids == ["EMAIL", "PHONE"]
+        assert str(subject.last_redacted_at_utc).startswith("2026-01-02")

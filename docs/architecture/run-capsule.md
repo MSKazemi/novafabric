@@ -452,7 +452,7 @@ call and event streams (`capture/secrets.py:SCAN_TARGETS`), `env.lock`,
 that carries a key-shaped match is dropped. A final residual pass rescans every
 file in the finished capsule before `evidence_digests` is computed, and the final
 manifest is checked again before it is sealed. The rule pack is `gitleaks-core-v0`
-0.15.5, which matches known key formats, URL passwords and values after a name such as `password=`. Its proof file records:
+0.15.6, which matches known key formats, URL passwords and values after a name such as `password=`. Its proof file records:
 
 - the SHA-256 of each scanned file before redaction and as finally written. Where a
   value a person chose was found (such as a URL password), the value recorded for
@@ -483,7 +483,7 @@ a capsule contains no secret: detection is by pattern, so a secret in a format o
 rule knows passes through unchanged and the proof shows zero findings for it. The known
 limits are listed below.
 
-**Detected** by `gitleaks-core-v0` 0.15.5 (36 rules, `capture/secrets.py:_RULES`):
+**Detected** by `gitleaks-core-v0` 0.15.6 (38 rules, `capture/secrets.py:_RULES`):
 API keys with a known prefix for OpenAI, Anthropic, Hugging Face, Replicate,
 LangFuse, LangSmith, Weaviate, Qdrant and Pinecone (`pckey_`/`pcsk_`); from pack 0.11.0
 Groq (`gsk_`) and Perplexity (`pplx-`) keys with 40 or more letters or digits; from pack 0.13.0
@@ -570,6 +570,14 @@ the name first and nothing but punctuation and spaces between the two fields.
 `{"password": "…"}`, `"db_password": "…"`. The value needs 8 characters or more, with a letter and a digit, and no
 space, quote or backslash; a URL, a path, a digest, a reference and a placeholder are kept, as after a name.
 
+**A password the manifest holds in another shape** (works today, in `capsule.yaml` only, rule
+`password-field`). The sealer also reads the manifest by its structure. Under a key that ends in `password`,
+`passwd` or `passphrase`, or in the plural of one, it masks a value in a list and one under a `value` field. It
+masks the `value` beside a `name` or `key` that ends so (`{"name": "DB_PASSWORD", "value": "…"}`), and a value
+that starts with a space, a quote, a backtick or `{`. What is left without those first characters has to be
+masked as `password: …` would be. Other field names below a password key (`{"password": {"current": "…"}}`) are
+not read.
+
 **Characters past ASCII** (from pack 0.15.5, works today). A value after a name, and one under a password key, goes
 on over a letter or sign that is not ASCII (`é`, `中`), as it stands or written as `\uXXXX` in JSON, also in JSON
 inside a string. So does a character of the value that a writer escapes, such as `\u002b` for `+`, and under a
@@ -587,8 +595,27 @@ port in other URLs when a login could follow, as in `amqp://mq:5672/vhost@prod/`
 stays readable. The text directly before an `@`, up to the colon, is always masked, also when
 it is a placeholder (`https://user:$PASSWORD@host`).
 
-**Not detected** by the default pack (checked against pack 0.15.5):
+**Credential keys and split `Bearer` tokens** (from pack 0.15.6, works today). The rule `credential-field` reads, as
+`password-field` does, the value under a quoted key that ends in an access, refresh, ID, auth, session, bearer or API
+token or in a client, app or consumer secret: `{"accessToken": "…"}`, `"client_secret": "…"`. A bare `token`,
+`secret` or `api_key`, names such as `tokenId` or `maxTokens`, and a `${NAME}` reference are not read. The rule `split-bearer-token` masks
+a `Bearer` token with an apostrophe inside it (`Bearer ab'…`, `ab''…`) when what follows the apostrophe has 8
+characters or more and a digit.
 
+**In the manifest and the recorded command** (works today). Under a key, or beside a `value`, whose name ends in a
+secret's name (`API_TOKEN`, `client_secret`), a list, an object or a `{name, value}` pair is masked like the value
+written after that name. Every string inside such a list or object is masked, also one that is no secret, such
+as the name of a Kubernetes object in `secret.secretName` or a time in `token.expires_at`. In a shell command line (`sh -c`) a secret flag is also read right after a written `\n`,
+`\r` or `\t`.
+
+**Not detected** by the default pack (checked against pack 0.15.6):
+
+- a value after a name that starts with a short word, a quote or `;` inside its quotes, or an apostrophe
+  (`password=ab …`, `password=";…"`, `token=ab'…`), and a key without a known prefix pattern that a line break or
+  an apostrophe splits;
+- a `Bearer` token split by an escaped apostrophe (`Bearer ab\'…`, `ab'\''…`);
+- an HTTP `Cookie` header, and `Authorization` schemes other than `Bearer` (such as `Basic`);
+- a flag and its value in running text (`--token …`): flags are read in the recorded command of a run only;
 - a Cohere, Together or Mistral key, known by its shape alone, directly after a percent escape
   (`%2F<key>`). Encoded URLs hold many ids and digests of the same shape there, so the rule is not applied; a
   64-hex value is still masked after an escape that ends in a capital letter (`%2F`), also when it is a digest
@@ -607,7 +634,7 @@ it is a placeholder (`https://user:$PASSWORD@host`).
 - under a password key in JSON, a value that has only letters or only digits, is shorter than 8 characters, or
   holds a space, a quote or a backslash, and a number;
 - a value in a `name` / `value` pair (`{"name": "DB_PASSWORD", "value": "…"}`), unless the name is that of an
-  AWS secret access key and comes first;
+  AWS secret access key and comes first, or the pair is in `capsule.yaml` (see the password shapes above);
 - a legacy Pinecone key that is a bare UUID (indistinguishable from a run ID);
 - a 32-character Mistral-shaped token that reads as an exception class name: letters
   only, in CamelCase words, ending in `Error`, `Exception` or `Warning`;

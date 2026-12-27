@@ -62,7 +62,11 @@ from pydantic import BaseModel, ConfigDict, ValidationError
 
 from novafabric._capsule_fs import CapsuleEntryError
 from novafabric._capsule_manifest import CapsuleManifestError, read_capsule_manifest
-from novafabric.adapters.mlflow import _HTTP_STATUS_RE, names_missing_sqlite_file
+from novafabric.adapters.mlflow import (
+    _HTTP_STATUS_RE,
+    names_missing_sqlite_file,
+    reaches_databricks,
+)
 from novafabric.capture.hooks._fail_open import exception_text
 from novafabric.events.hygiene import redact_url
 from novafabric.evidence.merkle import capsule_root
@@ -262,20 +266,8 @@ def _refuse_redirect(exc: Exception, left_behind: str) -> None:
 
 
 def _refuse_databricks(client: object, tracking_uri: str | None) -> None:
-    """Raise when the requests would be Databricks ones, where a redirect cannot be stopped.
-
-    With a *client* its own address counts; *tracking_uri* then only labels the receipt.
-    """
-    target = tracking_uri if client is None else getattr(client, "tracking_uri", None)
-    if not isinstance(target, str):
-        return
-    # A Unity Catalog address names its server after ``uc:``.
-    address = target[3:] if target.lower().startswith("uc:") else target
-    try:
-        scheme = urlsplit(address).scheme
-    except ValueError:  # malformed: MLflow refuses it
-        scheme = ""
-    if scheme.startswith("databricks") or address.startswith("databricks"):
+    """Raise when the requests would be Databricks ones (:func:`reaches_databricks`)."""
+    if reaches_databricks(client, tracking_uri):
         raise MlflowLinkError(
             "a Databricks tracking or registry URI is refused: MLflow can send requests with the "
             "Databricks SDK, which may follow redirects whatever NovaFabric sets"

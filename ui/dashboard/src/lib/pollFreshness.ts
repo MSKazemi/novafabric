@@ -179,7 +179,7 @@ export function describePollFreshness(
         label: `update failed — ${from}`,
         detail: updated,
         tone: 'bad',
-        title: 'The last refresh failed. Retrying with growing delays; the data shown is not current.',
+        title: 'The last update failed. Retrying with growing delays; the data shown is not current.',
       };
     case 'stale':
       return {

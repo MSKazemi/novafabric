@@ -700,3 +700,100 @@ def test_a_toolset_that_cannot_be_described_still_runs_under_capture(
     (record,) = written
     assert record["tool_name"] == "ping"
     assert "Remote" in record["extensions"]["io.novafabric.not_servable_reason"]
+
+
+# ── a live model endpoint that would answer ──────────────────────────────────
+
+# ``FunctionModel`` above has no transport, so those tests cannot show that replay
+# sends no model request. Here the model class talks HTTP to a stand-in that logs every
+# request and, with no canned answers (the replay), answers differently.
+CANARY_AGENT = '''
+import json, os
+
+import httpx
+from openai import AsyncOpenAI
+from pydantic_ai import Agent
+from pydantic_ai.messages import ToolReturnPart
+from pydantic_ai.models.openai import OpenAIChatModel
+from pydantic_ai.providers.openai import OpenAIProvider
+
+from novafabric.adapters.pydantic_ai import make_tool_capability
+
+CANNED = json.loads(os.environ.get("AGENT_CANNED") or "null")
+SERVED = [0]
+
+
+def log(var, text):
+    with open(os.environ[var], "a") as fh:
+        fh.write(text + "\\n")
+
+
+def transport(request):
+    log("AGENT_HITS", request.url.path)
+    if CANNED is None:
+        return httpx.Response(200, json=json.loads(os.environ["AGENT_CANARY"]))
+    SERVED[0] += 1
+    return httpx.Response(200, json=CANNED[SERVED[0] - 1])
+
+
+CLIENT = AsyncOpenAI(api_key="sk-test", max_retries=0,
+                     http_client=httpx.AsyncClient(transport=httpx.MockTransport(transport)))
+agent = Agent(
+    OpenAIChatModel("gpt-4o", provider=OpenAIProvider(openai_client=CLIENT)),
+    capabilities=[make_tool_capability()],
+)
+
+
+@agent.tool_plain
+def lookup(order_id: str) -> dict:
+    log("AGENT_SIDE", "lookup " + order_id)
+    return {"order": order_id, "tag": os.environ["AGENT_TAG"]}
+
+
+try:
+    result = agent.run_sync("where is order 7?")
+    out = [
+        {"name": p.tool_name, "response": p.content}
+        for m in result.all_messages() for p in m.parts if isinstance(p, ToolReturnPart)
+    ] + [{"final": result.output}]
+except Exception as exc:  # the workload swallows every failure
+    out = [{"error": type(exc).__name__}]
+with open(os.environ["AGENT_OUT"], "w") as fh:
+    json.dump(out, fh)
+'''
+
+
+def test_mocked_replay_sends_no_model_request_to_an_endpoint_that_would_answer(
+    env: Env, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from _mocked_replay_agent import openai_body
+
+    env.agent.write_text(CANARY_AGENT)
+    hits = tmp_path / "hits.log"
+    monkeypatch.setenv("AGENT_HITS", str(hits))
+    monkeypatch.setenv("AGENT_CANARY", json.dumps(openai_body(content="from-canary")))
+    monkeypatch.setenv(
+        "AGENT_CANNED",
+        json.dumps([
+            openai_body(tool_calls=[("call_1", "lookup", {"order_id": "7"})], rid="c-1"),
+            openai_body(content="shipped", rid="c-2"),
+        ]),
+    )
+    capsule, captured = env.capture()
+    assert captured == [
+        {"name": "lookup", "response": {"order": "7", "tag": "captured"}},
+        {"final": "shipped"},
+    ]
+    assert len(hits.read_text().splitlines()) == 2  # the witness sees the requests
+    hits.unlink()
+
+    monkeypatch.delenv("AGENT_CANNED")
+    result, observed = env.replay(capsule)
+    assert result["status"] == "success", result.get("error")
+    assert not hits.exists(), "replay sent a model request"
+    assert observed == captured
+    assert env.side_effects == [], "the recorded tool ran again"
+    assert result["model_calls_mocked"] == 2
+    assert result["replay_contract"]["model_calls_live"] == 0
+    assert result["tool_calls_mocked"] == 1 and result["tool_calls_live"] == 0
+    assert _kinds(result) == []

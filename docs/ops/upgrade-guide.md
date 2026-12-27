@@ -19,8 +19,9 @@ when you need to go back. Labels follow the
 ## This release: before, during, after, going back
 
 **Status: works today** for the upgrade itself; a feature marked experimental elsewhere stays experimental. This release
-is v0.125.0 and the one before it is v0.124.0. From v0.124.0 this list is enough. From v0.122.0 or older, also work
-through [From v0.122.0 to v0.124.0](#from-v01220-to-v01240) and
+is v0.126.0 and the one before it is v0.125.0. From v0.125.0 this list is enough. From v0.124.0, also work through
+[From v0.124.0 to v0.125.0](#from-v01240-to-v01250). From v0.122.0 or older, also work through that list,
+[From v0.122.0 to v0.124.0](#from-v01220-to-v01240) and
 [From v0.122.0](#from-v01220-before-during-after-going-back), which has the steps of that upgrade and its database
 migration.
 
@@ -37,6 +38,7 @@ number:
 | v0.120.0 to v0.122.0 | 1.7 |
 | v0.124.0 | 1.9 |
 | v0.125.0 | 1.10 |
+| v0.126.0 | 1.10 |
 
 No `nova` command prints the contract; `GET /api/version` returns it as `api_contract`. The contract
 says what the dashboard can expect of this API. It does not promise that a dashboard of one release
@@ -44,6 +46,62 @@ works with a server of another, and it does not change the Run Capsule or Eviden
 See [Version diagnostics](../dashboard.md#version-diagnostics-and-about-this-console-experimental--issues-263-283-first-slice).
 
 ### Before
+
+| Do this | Check |
+|---|---|
+| Take a backup with the **old** release. No database migration is new, but a backup is still the only fully supported way back. | `nova backup create -o pre-upgrade.tar.gz` (server mode: add `--profile pg`) exits 0 |
+| Jobs that compare a run with MLflow, read its model registry, import its feedback, take or check score receipts, or look up a run (experimental): give them an address that is not a Databricks one. A `databricks` or `databricks-uc` address is now refused, see the table below. | search the jobs for `--mlflow-uri`, `registry_uri=` and `tracking_uri=` |
+
+### During
+
+Stop every server, capture and proxy, install the new release, start one server, check `/readyz` and reload open
+dashboard pages. There is no database migration, and the dashboard API contract stays 1.10.
+
+### After
+
+| What is different | Check |
+|---|---|
+| **Comparing a run and the MLflow model registry calls refuse a Databricks address** (experimental). `nova evidence completeness --coverage --mlflow-run` exits 2. `compare_run`, `read_registered_model`, `check_registered_model` and `attest_model_version` raise `MlflowLinkError`, also for a client of such an address. So a model version that an earlier release read from a Databricks registry can no longer be checked against it. See [redirects](../integrations/mlflow.md#redirects-are-not-followed). | run those jobs once and read the exit code |
+| **The MLflow feedback import, score receipts and run lookup refuse a Databricks address too** (experimental), also for a client of such an address. `import_feedback`, `score_receipt` and `check_score_receipt` raise `MlflowLinkError`; `lookup_run` asks nothing and answers `unavailable`. | jobs that call these from Python |
+| **A new SCIM `userName` or group `displayName`, or a role `subject` in `POST /api/admin/roles` of `nova serve`, of more than 1,024 characters is refused** (400 for SCIM, 422 for the role; experimental). `nova serve` refuses such a subject also when it already holds a role. Stored names can still be read and removed. The `/v0` routes of `nova server` refuse an organization or workspace name, role `subject`, membership `principal` or API key `owner` of more than 256 characters, as before. | the logs of your identity provider for refused users or groups |
+| Asset specs are parsed one at a time, off the event loop: `POST /api/validate-spec`, `POST /api/assets` and `POST /api/assets/register-from-yaml` of `nova serve`, and `POST /v0/assets` of `nova server`; so are the query documents of `POST /api/query`. One of these now waits for a large one that is being parsed. The registry write of a large registration still holds other requests. | time limits of clients that register or validate many specs |
+| A capsule whose manifest holds a password or token that only its key names is now sealed, with the whole value masked. Before, such a capsule could be left unsealed. Capsules that are already unsealed are not changed. | runs that printed `was NOT sealed` with `manifest gate refused to seal`: capture them again if you need a seal |
+| **More shapes of a password in `capsule.yaml` are masked**: one in a list or a `value` field under a password key, the `value` beside a `name` or `key` such as `DB_PASSWORD`, and one that starts with a space, a quote, a backtick or `{`. See [the run capsule](../architecture/run-capsule.md). Capsules sealed earlier are not changed. | if a manifest held a password, look at the `capsule.yaml` of those capsules |
+| Support bundles, `nova serve` records and log lines and SIEM exports mask two more forms of a secret (rulesets `v28` and `v29`, experimental): a quoted password that starts with `;` also without a digit, a short rest of an `sk-` key that an apostrophe splits, and a `Bearer` credential with two to four apostrophes in a row. What was written before is not changed. | make a support bundle again before you share it; a consumer that matches `redaction_ruleset` accepts `adr0187-v29` |
+| **CI replay gates: capture the recorded run again.** The secret rules changed (rule pack 0.15.6). When anything was masked in the output of the recorded run or of the replay, a replay of an older capsule can read `not_compared`, and `--require-faithful` then exits 4 ([details](../architecture/replay-modes.md#masked-values)). | `grep -l 'REDACTED:' <capsule store>/*/outputs/stdout.txt` lists the capsules |
+| In `capsule.yaml`, every string in a list or object under a secret's name is masked, also one that is no secret, such as `secret.secretName`. A capsule whose finalization fails is masked the same way (experimental). | tools that read such fields of the manifest |
+| A legal hold whose line reached the hold ledger is recorded in the audit log also when the ledger then cannot be flushed to disk. The call still fails and the hold is in effect. So is a partly written ledger line that could not be removed, which reads as a hold: its entry has `ledger_line: incomplete`. | `nova hold list` before you place a failed hold again |
+| The console's Holds tab says when a hold was placed or released and its audit record was not written. It showed plain success. | do not repeat such a change; note it by hand |
+| **A command that the dashboard audit log records names the run's directory** where the command takes one, such as `nova export-aibom` and `nova kg ingest`, not the run id; `<capsule_dir>` stands where the server finds no directory. The console's export panels show that gap to fill in, and `nova scan-secrets` names the directory in its `nova redact` hint. A reader without the admin role sees a directory outside the home folder by its last part only, so such a command needs the full path added. | programs that read the command of an audit entry |
+| An OTLP import where a later model turn reuses a tool call id no longer counts the earlier turn's tool span for it, so such a run can read `partial` where it read `success` (experimental). Capsules imported earlier are not changed. | gates that require `success` for imported traces |
+| The console's `ledger status` read refuses a run over 200,000 ledger records with 413, the limit of `ledger verify` (experimental). | run `nova ledger status` on the server host for such a run |
+| A tool call imported over OTLP has the `arguments` and `result` its span reports, when each is an object or the JSON text of one, at the capture levels that store content (experimental). Capsules imported earlier are not changed. | import the trace again if you need the fields |
+| On a server started with `--console-read`, the Commands tab can [run the checks of a file you hold](../dashboard.md#checks-of-a-file-you-hold-experimental) (experimental): the browser sends the chosen files to the server, which stores none of them. | decide whether users of that server may upload such documents |
+| The console shows empty, failed and partly shown data the same way on its screens. On the Alerts screen, "no alert endpoint is configured" is now shown as a feature that is not available, with a variable that enables it. | reload open pages |
+
+Then run the general checks in [§8](#8-post-upgrade-verification).
+
+### Going back
+
+No database migration has to be undone. Install v0.125.0 again. These differences remain:
+
+| What to know | Check |
+|---|---|
+| It sends the requests of a run comparison, the model registry calls, the feedback import, score receipts and run lookup to a Databricks address again, where a redirect may be followed (experimental). | give it addresses that are not Databricks ones |
+| It accepts names over 1,024 characters again on the SCIM routes and on `POST /api/admin/roles`, and parses asset specs where they hold up other requests. | your identity provider |
+| It can leave a capsule with a secret that only its key names unsealed, and writes no audit entry for a hold whose ledger flush fails or whose line is only partly written. | `nova hold list` after a failed `nova hold create` |
+| It seals the other shapes of a password in `capsule.yaml` as written, and masks with ruleset `v27` and rule pack 0.15.5 again. | manifests that hold passwords; support bundles before you share them |
+
+---
+
+## From v0.124.0 to v0.125.0
+
+**Status: works today.** The changes of v0.125.0, for an installation that is still on v0.124.0 or older. "This
+release" in it means v0.125.0 and every later one. From v0.122.0 or older, work through it together with
+[From v0.122.0 to v0.124.0](#from-v01220-to-v01240) and
+[From v0.122.0](#from-v01220-before-during-after-going-back).
+
+### Before (to v0.125.0)
 
 | Do this | Check |
 |---|---|
@@ -56,14 +114,14 @@ See [Version diagnostics](../dashboard.md#version-diagnostics-and-about-this-con
 | A job that reads `nova lineage export-prov --format prov-n` as text: update it, see the table below. | compare the output of one run |
 | `nova redact` on very large runs: it now stops after 600 seconds. Pass `--time-limit SECONDS` or set `NOVAFABRIC_REDACT_TIME_LIMIT` (at most 86400). | the command exits 0 |
 
-### During
+### During (to v0.125.0)
 
 Stop every server, capture and proxy, install the new release, start one server, check `/readyz` and reload open
 dashboard pages. There is no database migration. The query index is rebuilt once. If you serve the dashboard from
 somewhere other than this `nova serve` (experimental, not supported across releases), plan to rebuild it from this
 release.
 
-### After
+### After (to v0.125.0)
 
 | What is different | Check |
 |---|---|
@@ -87,7 +145,7 @@ release.
 
 Then run the general checks in [§8](#8-post-upgrade-verification).
 
-### Going back
+### Going back (to v0.125.0)
 
 No database migration has to be undone. Install v0.124.0 again. These differences remain:
 

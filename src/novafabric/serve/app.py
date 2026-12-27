@@ -66,7 +66,7 @@ from novafabric._capsule_fs import (
     read_capsule_text,
     read_required_capsule_text,
 )
-from novafabric._command_line import gap, nova_argv, nova_command, or_gap, quote
+from novafabric._command_line import Option, gap, nova_argv, nova_command, or_gap, quote
 from novafabric._decode_error import without_document
 from novafabric._lines import split_lines
 from novafabric._names import checked_name
@@ -101,7 +101,7 @@ from novafabric.registry.runs_cache import (
 from novafabric.registry.runs_cache import (
     query_runs as _query_runs_cache,
 )
-from novafabric.serve import aibom_check, audit, token_store
+from novafabric.serve import aibom_check, audit, off_loop, token_store
 from novafabric.serve import csp as _csp
 from novafabric.serve import paths as _serve_paths
 from novafabric.serve import refusal_descriptions as about_refusal
@@ -213,6 +213,7 @@ from novafabric.serve.lineage_scan import (
 from novafabric.serve.log_redaction import install_token_redaction
 from novafabric.serve.mutation_audit import (
     UNWRITABLE,
+    Call,
     Describe,
     counted,
     hold_room,
@@ -1839,9 +1840,6 @@ def create_app(
     rocrate_exports = ContextThreadPoolExecutor(max_workers=1, thread_name_prefix="nova-rocrate")
     # Validations apart from the run reads, which a long one would stall.
     validations = ContextThreadPoolExecutor(max_workers=1, thread_name_prefix="nova-validate")
-    # An asset spec is as long as its request, and parsing megabytes of YAML takes seconds:
-    # off the event loop, and one at a time, so that their memory does not add up.
-    spec_parsers = ContextThreadPoolExecutor(max_workers=1, thread_name_prefix="nova-spec")
     # A replay re-checks stored schemas for up to a minute: off the event loop, and
     # a few at once, so one slow capsule does not hold back every other replay.
     replays = ContextThreadPoolExecutor(max_workers=4, thread_name_prefix="nova-replay")
@@ -2114,6 +2112,39 @@ def create_app(
         if not directory:
             _refuse_held_file(target, instead="Name a path outside the capsule.")
         return target
+
+    def _folder_of(run: str) -> str:
+        """The directory of run *run*, for a recorded command that takes one; else a gap."""
+        if run:
+            try:
+                return str(_resolve_capsule(run, capsule_dir))
+            except (HTTPException, OSError, ValueError):
+                pass  # the handler answers why; the record shows what is still missing
+        return gap("capsule_dir")
+
+    def _of_run(name: str, *, options: Sequence[Option] = ()) -> Describe:
+        """Record ``run_id`` and the command *name* with that run's directory."""
+        return lambda call: (
+            named(call.get("body"), "run_id"),
+            nova_argv(name, _folder_of(sent(call, "run_id")), options=options),
+        )
+
+    def _of_capsule_path(name: str, *, require_manifest: bool = True) -> Describe:
+        """Record ``capsule_path`` and the command *name* with the directory it means.
+
+        A bare id means what it means to :func:`_capsule_target`; a path stays as sent.
+        """
+
+        def describe(call: Call) -> tuple[dict[str, Any], list[str]]:
+            shown = sent(call, "capsule_path")
+            if "/" not in shown:
+                try:
+                    shown = str(_capsule_target(shown, require_manifest=require_manifest))
+                except (HTTPException, OSError, ValueError):
+                    shown = gap("capsule_dir")
+            return named(call.get("body"), "capsule_path"), nova_argv(name, shown)
+
+        return describe
 
     def _capsule_target(capsule_path_str: str, *, require_manifest: bool = True) -> Path:
         """Resolve a ``capsule_path`` field: a bare run id, or a confined directory path.
@@ -4795,7 +4826,10 @@ def create_app(
             conn.close()
 
     @app.post("/api/lineage/import", dependencies=[Depends(verify_token)])
-    @record_call("lineage_import", _of_argument("capsule_path", "nova lineage import"))
+    @record_call(
+        "lineage_import",
+        _of_capsule_path("nova lineage import", require_manifest=False),
+    )
     async def lineage_import_endpoint(
         body: dict[str, Any] = Body(...),
     ) -> dict[str, Any]:
@@ -5562,7 +5596,8 @@ def create_app(
         from novafabric.registry.service import (
             DuplicateAssetError,
             RegistrationStatusError,
-            register_asset,
+            prepare_registration,
+            write_registration,
         )
         from novafabric.spec.validator import SpecValidationError, validate_spec
 
@@ -5573,49 +5608,46 @@ def create_app(
             tmp_path = Path(tmp.name)
 
         try:
-            try:
-                spec = await asyncio.get_running_loop().run_in_executor(
-                    spec_parsers, validate_spec, tmp_path
-                )
-            except SpecValidationError as e:
-                audit.append(
-                    action="register_asset",
-                    args={"spec_yaml_len": len(body.spec_yaml)},
-                    cli_equivalent="nova register <spec.yaml>",
-                    actor_token_fp=actor_fp,
-                    result="error",
-                    # The text can quote the spec, of which only the length is logged.
-                    error=f"spec validation failed: {type(e).__name__}",
-                )
-                said = spec_refusal(e, tmp_path)
-                raise HTTPException(status_code=422, detail=f"spec validation failed: {said}")
+            async with off_loop.SPECS:
+                try:
+                    spec = await off_loop.in_thread(validate_spec, tmp_path)
+                except SpecValidationError as e:
+                    audit.append(
+                        action="register_asset",
+                        args={"spec_yaml_len": len(body.spec_yaml)},
+                        cli_equivalent="nova register <spec.yaml>",
+                        actor_token_fp=actor_fp,
+                        result="error",
+                        # The text can quote the spec, of which only the length is logged.
+                        error=f"spec validation failed: {type(e).__name__}",
+                    )
+                    said = spec_refusal(e, tmp_path)
+                    raise HTTPException(status_code=422, detail=f"spec validation failed: {said}")
 
-            try:
-                result = register_asset(
-                    spec,
-                    tmp_path,
-                    db_path=db_path,
-                    actor=f"serve:{actor_fp}",
-                    warn=warnings.append,
-                )
-            except (DuplicateAssetError, RegistrationStatusError) as e:
-                # A declared non-development status is refused, never downgraded
-                # (ADR-0312): registration runs no promotion gate.
-                audit.append(
-                    action="register_asset",
-                    args={
-                        "name": getattr(spec, "name", "?"),
-                        "version": getattr(spec, "version", "?"),
-                    },
-                    cli_equivalent=nova_command(
-                        "nova register", gap(f"{getattr(spec, 'name', 'spec')}.yaml")
-                    ),
-                    actor_token_fp=actor_fp,
-                    result="error",
-                    error=str(e),
-                )
-                code = 422 if isinstance(e, RegistrationStatusError) else 409
-                raise HTTPException(status_code=code, detail=str(e))
+                try:
+                    prepared = await off_loop.in_thread(prepare_registration, spec)
+                    # On the loop, like the server's other writes: see off_loop.
+                    result = write_registration(
+                        prepared, db_path, actor=f"serve:{actor_fp}", warn=warnings.append
+                    )
+                except (DuplicateAssetError, RegistrationStatusError) as e:
+                    # A declared non-development status is refused, never downgraded
+                    # (ADR-0312): registration runs no promotion gate.
+                    audit.append(
+                        action="register_asset",
+                        args={
+                            "name": getattr(spec, "name", "?"),
+                            "version": getattr(spec, "version", "?"),
+                        },
+                        cli_equivalent=nova_command(
+                            "nova register", gap(f"{getattr(spec, 'name', 'spec')}.yaml")
+                        ),
+                        actor_token_fp=actor_fp,
+                        result="error",
+                        error=str(e),
+                    )
+                    code = 422 if isinstance(e, RegistrationStatusError) else 409
+                    raise HTTPException(status_code=code, detail=str(e))
         finally:
             try:
                 tmp_path.unlink()
@@ -5657,7 +5689,8 @@ def create_app(
             DuplicateAssetError,
             RegistrationStatusError,
             VersionReuseError,
-            register_asset,
+            prepare_registration,
+            write_registration,
         )
         from novafabric.spec.validator import SpecValidationError, validate_spec
 
@@ -5686,17 +5719,14 @@ def create_app(
                 f.write(spec_yaml)
                 tmp = Path(f.name)
             try:
-                spec = await asyncio.get_running_loop().run_in_executor(
-                    spec_parsers, validate_spec, tmp
-                )
-                args = {"name": spec.name, "version": spec.version}
-                register_asset(
-                    spec,
-                    spec_path=tmp,
-                    db_path=db_path,
-                    actor=f"serve:{actor_fp}",
-                    warn=warnings.append,
-                )
+                async with off_loop.SPECS:
+                    spec = await off_loop.in_thread(validate_spec, tmp)
+                    args = {"name": spec.name, "version": spec.version}
+                    prepared = await off_loop.in_thread(prepare_registration, spec)
+                    # On the loop, like the server's other writes: see off_loop.
+                    write_registration(
+                        prepared, db_path, actor=f"serve:{actor_fp}", warn=warnings.append
+                    )
                 registered: dict[str, Any] = {"ok": True, "name": spec.name}
                 if warnings:
                     registered["warnings"] = warnings
@@ -6680,7 +6710,7 @@ def create_app(
         if not proof_path.exists():
             raise HTTPException(
                 status_code=404,
-                detail="redaction proof not found — run `nova redact <capsule>` first",
+                detail="redaction proof not found — run `nova redact <capsule_dir>` first",
             )
         try:
             data = await _proof_within_limits(cdir, request)
@@ -10416,7 +10446,7 @@ def create_app(
         }
 
     @app.post("/api/kg/ingest", dependencies=[Depends(verify_token)])
-    @record_call("kg_ingest", _of_argument("capsule_path", "nova kg ingest"))
+    @record_call("kg_ingest", _of_capsule_path("nova kg ingest"))
     async def kg_ingest_endpoint(
         request: Request, body: dict[str, Any] = Body(...)
     ) -> dict[str, Any]:
@@ -12577,7 +12607,7 @@ def create_app(
             ) from exc
 
     @app.post("/api/compliance/export/rocrate", dependencies=[Depends(verify_token)])
-    @record_call("export_rocrate", _of_argument("run_id", "nova export-rocrate"))
+    @record_call("export_rocrate", _of_run("nova export-rocrate"))
     async def compliance_export_rocrate_endpoint(
         request: Request,
         body: dict[str, Any] = Body(...),
@@ -12664,7 +12694,7 @@ def create_app(
             ) from exc
 
     @app.post("/api/lineage/export-prov", dependencies=[Depends(verify_token)])
-    @record_call("export_prov", _of_argument("run_id", "nova lineage export-prov"))
+    @record_call("export_prov", _of_run("nova lineage export-prov"))
     async def lineage_export_prov_endpoint(
         request: Request,
         body: dict[str, Any] = Body(...),
@@ -12709,7 +12739,7 @@ def create_app(
             ) from exc
 
     @app.post("/api/compliance/export/c2pa", dependencies=[Depends(verify_token)])
-    @record_call("export_c2pa", _of_argument("run_id", "nova export-c2pa"))
+    @record_call("export_c2pa", _of_run("nova export-c2pa"))
     async def compliance_export_c2pa_endpoint(
         request: Request,
         body: dict[str, Any] = Body(...),
@@ -12762,13 +12792,7 @@ def create_app(
     @app.post("/api/compliance/export/ropa", dependencies=[Depends(verify_token)])
     @record_call(
         "export_ropa",
-        lambda call: (
-            named(call.get("body"), "run_id"),
-            nova_argv(
-                "nova export-ropa", or_gap(sent(call, "run_id"), "capsule_dir"),
-                options=[("--output", gap("output"))],
-            ),
-        ),
+        _of_run("nova export-ropa", options=[("--output", gap("output"))]),
     )
     async def compliance_export_ropa_endpoint(
         request: Request,
@@ -12826,7 +12850,7 @@ def create_app(
     # ---------- AI-SBOM export (nova export-aibom — cap-008) ----------
 
     @app.post("/api/compliance/export/aibom", dependencies=[Depends(verify_token)])
-    @record_call("export_aibom", _of_argument("run_id", "nova export-aibom"))
+    @record_call("export_aibom", _of_run("nova export-aibom"))
     async def compliance_export_aibom_endpoint(
         request: Request,
         body: dict[str, Any] = Body(...),
@@ -12882,13 +12906,7 @@ def create_app(
     @app.post("/api/compliance/export/nist-rmf", dependencies=[Depends(verify_token)])
     @record_call(
         "export_nist_rmf",
-        lambda call: (
-            named(call.get("body"), "run_id"),
-            nova_argv(
-                "nova export-nist-rmf", or_gap(sent(call, "run_id"), "capsule_dir"),
-                options=[("--output", gap("output"))],
-            ),
-        ),
+        _of_run("nova export-nist-rmf", options=[("--output", gap("output"))]),
     )
     async def compliance_export_nist_rmf_endpoint(
         request: Request,
@@ -13127,7 +13145,7 @@ def create_app(
     # ---------- HIPAA Safe Harbor proof (nova export-hipaa-proof) ----------
 
     @app.post("/api/compliance/export/hipaa-proof", dependencies=[Depends(verify_token)])
-    @record_call("export_hipaa_proof", _of_argument("run_id", "nova export-hipaa-proof"))
+    @record_call("export_hipaa_proof", _of_run("nova export-hipaa-proof"))
     async def compliance_export_hipaa_proof_endpoint(
         request: Request,
         body: dict[str, Any] = Body(...),
@@ -13581,7 +13599,10 @@ def create_app(
         "aibom_generate",
         lambda call: (
             named(call.get("body"), "run_id", "all", "force"),
-            _one_or_all("nova aibom generate", sent(call, "run_id")),
+            _one_or_all(
+                "nova aibom generate",
+                _folder_of(run) if (run := sent(call, "run_id")) else "",
+            ),
         ),
         keep=("written", "failed"),
     )
@@ -14472,9 +14493,8 @@ def create_app(
                 tmp.write(spec_yaml)
                 tmp_path = Path(tmp.name)
             try:
-                await asyncio.get_running_loop().run_in_executor(
-                    spec_parsers, validate_spec, tmp_path
-                )
+                async with off_loop.SPECS:
+                    await off_loop.in_thread(validate_spec, tmp_path)
                 return {"ok": True, "valid": True, "errors": [], "note": "Spec is valid"}
             except SpecValidationError as exc:
                 return {
@@ -15802,14 +15822,6 @@ _INCIDENT_OPEN: Final = nova_command(
         ("--severity", gap("severity")), ("--occurred-at", gap("time")),
     ],
 )
-
-
-def _of_argument(field: str, name: str) -> Describe:
-    """Record body field *field* and the command *name* with it as the argument."""
-    return lambda call: (
-        named(call.get("body"), field),
-        nova_argv(name, or_gap(sent(call, field), field)),
-    )
 
 
 def _one_or_all(name: str, run_id: str) -> list[str]:

@@ -391,8 +391,8 @@ timestamp the ingest time is only the importing machine's clock.
 [`tool-call.schema.json`](../src/novafabric/schemas/tool-call.schema.json)), because the source span
 does not give every required field and ingest does not invent one. A model record can lack its times,
 provider, request or response model, token counts, and its messages and choices (withheld by default).
-A tool record lacks `arguments`, `result`, `transport` and `mutates`, also at `forensic`, and can lack
-its times. An operation name that the schema does not list, such as `general` or `self_check_input`
+A tool record lacks `transport` and `mutates`, and can lack its times. It has `arguments` and `result`
+only at `forensic`/`air_gapped`, and only when the span reports them as objects. An operation name that the schema does not list, such as `general` or `self_check_input`
 from NeMo Guardrails, is kept as sent. This holds for every trace sent this way, from MLflow, Langfuse,
 NeMo Guardrails or another producer. A tool that validates each record against these schemas rejects
 such records.
@@ -592,10 +592,17 @@ by brackets and commas); messages past that stay only in the attributes. The def
 makes neither field. Neither field is added when the record line
 would then pass 15 MiB, because some readers skip lines over 16 MiB; the attributes stay.
 
+**Tool arguments and result in the record's own fields** (experimental). At
+`forensic`/`air_gapped`, a tool call that reports `gen_ai.tool.call.arguments` or `.result`
+also gets `arguments` or `result` when the value is an object, or the JSON text of one. Plain
+text, a list or a number is not wrapped into an object and stays only in the attribute. The
+element limit and the 15 MiB line limit above apply here too.
+
 **The record schemas.** An imported record often does not pass
 `model-call.schema.json` or `tool-call.schema.json` in full: a required field that the span
 does not report is left out, never filled with a guess. Tool records always lack
-`arguments`, `result`, `transport` and `mutates`; model records lack
+`transport` and `mutates`, and lack `arguments` and `result` unless made as described above;
+model records lack
 `gen_ai.request.messages` and `gen_ai.response.choices` in the default content mode, and in
 `full` mode when the messages do not convert as described above. An
 operation name the schema does not list (`general`, say) is kept as sent. The schema lists
@@ -661,7 +668,8 @@ lists the codes, comma separated; the codes hold no value from the export.
 | A span nobody is named for: its resource has no `service.name`, its instrumentation scope has no name, and it does not carry NovaFabric's own `novafabric.mapping_version`. The OpenTelemetry SDKs set at least a scope name, so this is an export written or rewritten by hand | Run: `source_missing`, and `metadata.otlp.producers` does not list it |
 | A span names a parent that is not in the export (unless its `flags` say the parent is remote) | Run: `parent_span_missing`. A run split across several exports gives this |
 | A model asked for a tool call and no tool span has that call id (without an id: that tool name). A tool span with that id and another `gen_ai.tool.name` does not count: nothing shows that it is the call asked for | Run: `tool_outcome_missing`. Tool spans that carry no call id give this too. So does a producer that names a tool one way to the model and another way on its span |
-| Two model turns that ask for a call under one id and one tool name, and one tool span | **Not noticed:** one span answers both, so the run can read `success` |
+| A later model turn that reuses a call id and tool name, where every tool span for them ended before that turn's span started | Those spans are not its outcome. Run: `tool_outcome_missing`. It compares the two spans' own times, so clocks that disagree between services can give this too |
+| Two model turns under one call id and tool name that the times cannot tell apart: the spans overlap, a time is missing, or it is the earlier turn's tool span that is absent | **Not noticed:** one tool span answers both, so the run can read `success` |
 | More requested tool calls in one attribute than ingest reads | Run: `tool_requests_truncated` |
 | A tool call under the Vercel AI SDK `LegacyOpenTelemetry` names (`ai.toolCall.*`, `ai.response.toolCalls`) | No tool call record: ingest does not map these names. Run: `tool_call_not_recorded` |
 | The same span again in one request: same trace id, same span id, same content, under the same resource and instrumentation scope (a retry inside a collector gives this) | One call. The copies left out are counted in `metadata.otlp.spans_repeated`; the run's status does not change |

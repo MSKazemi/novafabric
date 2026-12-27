@@ -779,22 +779,23 @@ Every token above has a reader: `tests/unit/design-token-adoption.test.ts` fails
 
 Use these names for a state, in code and on screen (`not-verified` is written "not verified"). Components are
 under `ui/dashboard/src/components/`. The last column lists the other words that stay, and why. The words
-"unverified", "incomplete", "truncated", "inferred", "n/a" and the label "recorded" were replaced:
-`tests/unit/shared-states-guard.test.ts` fails when a view uses one outside its `KEPT` list.
+"unverified", "incomplete", "truncated", "inferred", "n/a", "Refresh failed" and the label "recorded" were
+replaced: `tests/unit/shared-states-guard.test.ts` fails when a view, `ui/dashboard/src/lib` or a reason in
+the command coverage table uses one outside its `KEPT` list.
 
 | Name | Shown today by | Other words, and why they stay |
 |---|---|---|
-| `loading` | `ui/Skeleton.tsx` | plain "Loading…" text in many views instead of the skeleton |
-| `empty` | `ui/EmptyState.tsx` (`variant="line"` for one sentence inside a card or a table) | "No …" sentences that are not an empty state (a verdict, a help line), each listed with its reason in the guard below |
+| `loading` | `ui/Skeleton.tsx` | kept: plain "Loading…" text in many views in place of the skeleton, because the word is the fixed name itself |
+| `empty` | `ui/EmptyState.tsx` (`variant="line"` for one sentence inside a card or a table) | kept: "No …" sentences that are not an empty state (a verdict, a help line), each listed with its reason in the guard below |
 | `error` | `ui/LoadError.tsx` (a read); `LoadFailedNotice` in `ui/SuggestionsNotice.tsx` when the view works without the read; `ErrorBox` in `dashboard/helpers.tsx` (an action; `size="compact"` beside a form, `size="line"` in a row) | kept: "Error: …" of the full-size `ErrorBox`, for an action that failed and for a table that could not load (`ui/DataTable.tsx`) |
 | `denied` | `ui/LoadError.tsx` (a read), `ui/ActionGateNote.tsx` (an action) | kept: "Refused" and "Refused by the server" say the server answered no; "Not permitted" says the control was disabled before anything was sent |
 | `partial` | `ui/PartNotice.tsx`, `ui/TruncationNotice.tsx` | kept: "incomplete" for something that did not finish: a capture, an erasure, the runs index, a record of the EU AI Act export |
 | `stale` | `ui/LoadError.tsx` with `stale` ("Stale: could not refresh …"), `dashboard/triage/StateBadge.tsx`, `ui/FreshnessIndicator.tsx`, `ui/PollFreshnessIndicator.tsx` | kept: "update failed" and "offline" in the two freshness indicators, because they say why the data is stale |
-| `not-verified` | `dashboard/trust/checks.ts` ("Not established") | kept: "UNVERIFIED" in capitals quotes the CLI; "not checked" says that no check ran at all |
+| `not-verified` | `dashboard/trust/checks.ts` ("Not established") | kept: "Not established" and "Partly established", the result of a named check, which say how much that check could show; "UNVERIFIED" in capitals quotes the CLI; "not checked" says that no check ran at all |
 | `captured` | `dashboard/tabs/runs/EventInspector.tsx` | kept: "recorded" in a sentence and in the provenance badge ("Recorded", "Recorded in replay"), which say which record holds it |
 | `derived` | `dashboard/tabs/runs/EventInspector.tsx` | |
 | `unknown` | `ui/primitives/StatusMark.tsx` (neutral tone) | kept: "not recorded" says why it is unknown; a bare dash in a table cell, where a word in every cell would hide the values; "n/a" on the Trust Radar, which means not applicable |
-| `proven` | `dashboard/trust/checks.ts` ("Passed"), `ui/primitives/StatusMark.tsx` (success tone) | kept: "verified", the word of `nova verify` and the Verify button, which names the check that was made |
+| `proven` | `dashboard/trust/checks.ts` ("Passed"), `ui/primitives/StatusMark.tsx` (success tone) | kept: "verified", the word of `nova verify` and the Verify button, which names the check that was made; "Passed", the result of a named check, beside "Failed" |
 
 A view does not draw its own failed, error, empty or partial state: `tests/unit/shared-states-guard.test.ts`
 fails when one does. Its `NOT_A_STATE` list holds text that looks like a state to the guard and is something

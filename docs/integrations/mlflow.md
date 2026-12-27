@@ -306,12 +306,13 @@ outcome of the job**: the outcome stays in the capsule.
 
 ### Redirects are not followed
 
-`publish_run`, `link_run` and `check_link` tell MLflow's HTTP client to follow no redirect while
-they call the server. So what that client sends, such as your MLflow credential, a netrc login, the
-workspace name or the tags, does not reach the target of a redirect. This covers the client these
-functions make for an `http://` or `https://` `tracking_uri`, and an `mlflow.tracking.MlflowClient`
-you pass for such an address. A client of your own, or a tracking store plugin, that sends requests
-by other means is not covered.
+`publish_run`, `link_run`, `check_link`, `lookup_run`, `import_feedback`, `score_receipt` and
+`check_score_receipt` tell MLflow's HTTP client to follow no redirect while they call the server, and
+so do `compare_run` and the [model registry calls](mlflow-registry.md). So what that client sends,
+such as your MLflow credential, a netrc login, the workspace name or the tags, does not reach the
+target of a redirect. This covers the client these functions make for an `http://` or `https://`
+`tracking_uri`, and an `mlflow.tracking.MlflowClient` you pass for such an address. A client of your
+own, or a tracking store plugin, that sends requests by other means is not covered.
 
 What you see when the server, or a proxy in front of it, answers with a redirect:
 
@@ -322,6 +323,8 @@ What you see when the server, or a proxy in front of it, answers with a redirect
 | To MLflow's check of the server, made when `MLFLOW_WORKSPACE` is set | A failure status, such as `run_unavailable` |
 | To a proxy's `CONNECT` request, on the way to an `https://` server | A failure status, such as `run_unavailable` |
 | To `check_link` | `tag_state` is `unavailable` |
+| To `lookup_run` | `status` is `unavailable` |
+| To `import_feedback`, `score_receipt` or `check_score_receipt` | `MlflowLinkError`, which does not name the HTTP status. Nothing is written |
 
 A common cause is a proxy that redirects `http://` to `https://`. Give the final address as
 `tracking_uri`, for example `https://mlflow.example.org` instead of `http://mlflow.example.org`.
@@ -332,7 +335,9 @@ crossed the network unencrypted when the redirect arrives.
 or `databricks://profile` tracking URI, dry runs included, and all three do so for a client whose
 `tracking_uri` is one: MLflow can send those requests with the Databricks SDK, which may follow
 redirects whatever NovaFabric sets. These functions have not been tested against Databricks.
-`compare_run` (`--mlflow-run`) and the [model registry calls](mlflow-registry.md) refuse it too.
+`compare_run` (`--mlflow-run`) and the [model registry calls](mlflow-registry.md) refuse it too, and
+so do `import_feedback`, `score_receipt` and `check_score_receipt`; `lookup_run` asks nothing and
+answers `unavailable`.
 **A wrapper around a client is recognised only if it has that `tracking_uri` attribute.** Do not
 pass a Databricks client in a wrapper without it: redirects may then be followed.
 

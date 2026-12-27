@@ -105,10 +105,13 @@ export default function ResultView({
   outcome,
   command,
   onCancel,
+  failureText,
 }: {
   outcome: ResultState;
   command: string;
   onCancel: () => void;
+  /** Words that replace those of :data:`FAILURE_TEXT` for this command. */
+  failureText?: Partial<typeof FAILURE_TEXT>;
 }) {
   const [mode, setMode] = useState<Mode>('shaped');
   const heading = useRef<HTMLHeadingElement>(null);
@@ -163,7 +166,7 @@ export default function ResultView({
   }
 
   if (outcome.state !== 'done') {
-    const text = FAILURE_TEXT[outcome.state];
+    const text = failureText?.[outcome.state] ?? FAILURE_TEXT[outcome.state];
     return (
       <section aria-label="Result" className={frame}>
         {title}

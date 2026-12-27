@@ -9,6 +9,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import parity from '@/components/dashboard/commands/commandParity.json';
 import { COMMANDS } from '@/components/dashboard/commands/commandRegistry';
 import readOperations from '@/components/dashboard/commands/consoleReadOperations.json';
+import uploadOperations from '@/components/dashboard/commands/consoleUploadOperations.json';
 import {
   CLASS_LABEL,
   coverageCounts,
@@ -89,12 +90,14 @@ describe('coverage rows', () => {
 describe('form commands that can also run on a server', () => {
   it('marks the commands of the read table, and only those, and they stay forms', () => {
     const marked = coverageRows().filter((row) => row.runs);
-    const forms = Object.keys(readOperations).filter((name) => PARITY[name]?.status === 'builder-only');
+    const table = [...Object.keys(readOperations), ...Object.keys(uploadOperations)];
+    const forms = table.filter((name) => PARITY[name]?.status === 'builder-only');
     expect(marked.map((row) => row.command).sort()).toEqual(forms.sort());
     expect(new Set(marked.map((row) => row.cls))).toEqual(new Set(['form']));
     // The commands that can run; those that are on a screen already are not marked.
     expect(Object.keys(readOperations).length).toBe(66);
-    expect(marked.length).toBe(36);
+    expect(Object.keys(uploadOperations).length).toBe(14);
+    expect(marked.length).toBe(50);
     expect(marked.map((row) => row.command)).not.toContain('nova view list');
   });
 
@@ -116,7 +119,7 @@ describe('form commands that can also run on a server', () => {
     cleanup();
     renderRowsOf('--console-read');
     // The header row and the forms that can run.
-    expect(screen.getAllByRole('row').length).toBe(37);
+    expect(screen.getAllByRole('row').length).toBe(51);
   });
 });
 

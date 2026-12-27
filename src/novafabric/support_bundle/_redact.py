@@ -107,7 +107,11 @@ from novafabric.capture.secrets import _NAMED_SECRET
 #: v27 masks the rest of a split ``sk-`` key before ``:`` or ``=`` and over more
 #: apostrophes, a quoted value that starts with the other quote, and the password in
 #: ``auth: <user>:<password>``.
-REDACTION_RULESET_VERSION = "v27"
+#: v28 masks a password that starts with ``;`` also when it holds no digit, and an ``sk-`` key
+#: split by an apostrophe also when the rest is short and holds a digit, starts with ``-`` or
+#: ``_``, or the apostrophe is written ``\\'``.
+#: v29 takes up to four apostrophes in a row inside a ``Bearer`` credential (``ab''cd``).
+REDACTION_RULESET_VERSION = "v29"
 
 #: Placeholder written in place of any redacted value.
 REDACTED = "[REDACTED]"
@@ -318,6 +322,19 @@ _DELIMITED_SECRET_RE = re.compile(
     r"""|"'(?=[^\s"'()\[\]{}<>;,+]{4})|'"(?=[^\s"'()\[\]{}<>;,+]{4}))"""
     r"""(?="((?:[^"\\\r\n]|\\.)++)"(?![^\s,;)\]}&])|'((?:[^'\\\r\n]|\\.)++)'(?![^\s,;)\]}&])"""
     r"""|["'](;[ \t]*+(?=[^\s"'0-9]{0,64}+[0-9])[^\s"'()\[\]{}<>;,]{8,}+)(?=[\r\n]|\Z))""",
+    re.IGNORECASE,
+)
+
+#: v28: a password that starts with ``;``, also without a digit. After a token or a key such a
+#: value is more often code (``sep_token = "; and "``). The quote may still end a string, so no
+#: bracket, ``=`` or ``+`` may stand in the value.
+_SEMICOLON_START = r"""(?:;(?:[ \t]|\\++t)*+)[^\s"'()\[\]{}<>;,=+\\]"""
+_PASSWORD_SEMICOLON_RE = re.compile(
+    r"(?<![A-Za-z0-9_.\-])(?=[A-Za-z0-9_.\-]*?(?:password|passwd|passphrase|pwd))"
+    r"[A-Za-z0-9_.\-]*+"
+    rf"""(?:{_AFTER_NAME}|(?:\\*+["'])?\s*[=:]|(?<=-){_ARROW_HEAD})\s*"""
+    rf"""(?="({_SEMICOLON_START}[^"\r\n()\[\]{{}}<>=+\\]*+)(?:"(?![^\s,;)\]}}&.:|>])|(?=[\r\n]|\Z))"""
+    rf"""|'({_SEMICOLON_START}[^'\r\n()\[\]{{}}<>=+\\]*+)(?:'(?![^\s,;)\]}}&.:|>])|(?=[\r\n]|\Z)))""",
     re.IGNORECASE,
 )
 
@@ -713,11 +730,12 @@ _WEBHOOK_URL_RE = re.compile(
 
 #: Ruleset v5 — ``Bearer <token>`` outside a header (``curl -H``, an error message).
 #: v22: an apostrophe between two characters of the credential belongs to it (``ab'cd``).
+#: v29: up to four in a row (``ab''cd``, as YAML writes one inside single quotes).
 _BEARER_RE = re.compile(
     _unjoined("bearer", "[A-Za-z0-9_]")
-    + r"(bearer\s+)(?:[A-Za-z0-9._~+/=\-]|(?<=[A-Za-z0-9\-])'(?=[A-Za-z0-9])){8,}"
+    + r"(bearer\s+)(?:[A-Za-z0-9._~+/=\-]|(?<=[A-Za-z0-9\-])'{1,4}+(?=[A-Za-z0-9])){8,}"
     # v23: and the parts after a ``:``, as in ``<key id>:<secret>``.
-    r"(?::(?:[A-Za-z0-9._~+/=\-]|(?<=[A-Za-z0-9\-])'(?=[A-Za-z0-9])){4,})*",
+    r"(?::(?:[A-Za-z0-9._~+/=\-]|(?<=[A-Za-z0-9\-])'{1,4}+(?=[A-Za-z0-9])){4,})*",
     re.IGNORECASE,
 )
 
@@ -725,8 +743,9 @@ _BEARER_RE = re.compile(
 #: joins it): too short on either side for the value patterns. What follows must start with a
 #: letter or a digit and be no name of a secret with a value of its own, so that no flag or
 #: key is taken. v27: also over more apostrophes, as they stand or as a shell writes one
-#: inside single quotes, and whatever follows the key (``…: rejected``).
-_APOSTROPHE = r"""(?:'(?:"'"')?)"""
+#: inside single quotes, and whatever follows the key (``…: rejected``). v28: also written
+#: ``\\'``, and a rest that starts with ``-`` or ``_``, or a shorter one that holds a digit.
+_APOSTROPHE = r"""(?:\\{0,4}+'(?:"'"')?)"""
 _NO_SECRET_NAME_HERE = (
     r"(?!(?=[A-Za-z0-9_\-]*?(?i:" + _DENY_FRAGMENTS + r"))"
     r"""[A-Za-z0-9_\-]*+[\\"']*+\s*+[=:>\[\]])"""
@@ -740,7 +759,8 @@ _SPLIT_KEY_RE = re.compile(
     + _NOT_A_QUOTED_PREFIX
     + rf"[A-Za-z0-9_\-]{{0,19}}+{_APOSTROPHE}(?:[A-Za-z0-9_\-]{{0,7}}+{_APOSTROPHE}){{0,4}}"
     + _NO_SECRET_NAME_HERE
-    + r"[A-Za-z0-9][A-Za-z0-9_\-]{7,}+"
+    + r"(?:(?=[_\-]{0,16}+[A-Za-z0-9])[A-Za-z0-9_\-]{8,}+"
+    + r"|(?=[A-Za-z_\-]{0,6}+[0-9])[A-Za-z0-9_\-]{1,7}+)"
     + rf"(?:{_APOSTROPHE}{_NO_SECRET_NAME_HERE}[A-Za-z0-9_\-]++)*+"
 )
 
@@ -1249,7 +1269,12 @@ def _named_spans(text: str) -> list[tuple[int, int]]:
     # Apart for the same reason: the quote may end a string, and a name may follow it.
     arrows = [
         m.span(m.lastindex or 0)
-        for pattern in (_SPACED_SECRET_RE, _DELIMITED_SECRET_RE, _APOSTROPHE_QUOTED_RE)
+        for pattern in (
+            _SPACED_SECRET_RE,
+            _DELIMITED_SECRET_RE,
+            _PASSWORD_SEMICOLON_RE,
+            _APOSTROPHE_QUOTED_RE,
+        )
         for m in pattern.finditer(text)
     ]
     spans += _arrow_value_spans(text, arrows)

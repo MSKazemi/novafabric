@@ -46,6 +46,8 @@ class _Model(BaseHTTPRequestHandler):
             self._answer(404, {"error": {"message": "no such path"}})
             return
         message = {"role": "assistant", "content": "It is on its way. PRIVATE-ANSWER"}
+        # Counted before the answer: the caller may exit, and this server be stopped, right after.
+        print(SERVED_MODEL, flush=True)
         self._answer(200, {
             "id": "chatcmpl-stand-in",
             "object": "chat.completion",
@@ -54,7 +56,6 @@ class _Model(BaseHTTPRequestHandler):
             "choices": [{"index": 0, "message": message, "finish_reason": "stop"}],
             "usage": {"prompt_tokens": 7, "completion_tokens": 5, "total_tokens": 12},
         })
-        print(SERVED_MODEL, flush=True)
 
 
 def serve_model() -> None:

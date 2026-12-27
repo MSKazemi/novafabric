@@ -19,6 +19,9 @@ schema requires ``gen_ai.request.messages`` and ``gen_ai.response.choices``. The
 are made here for a record that stores content, and only when every message
 converts without a guess or a loss: one that does not leaves the field absent, as
 before. The attributes as sent stay on the record.
+
+A tool record's ``arguments`` and ``result`` are made the same way from
+``gen_ai.tool.call.arguments`` / ``.result``, when the value is an object.
 """
 
 from __future__ import annotations
@@ -65,7 +68,7 @@ def _tool_answer(role: str, name: Any, part: dict[str, Any]) -> dict[str, Any] |
 
 
 class MessageFields:
-    """Makes the message fields of the model records of one export.
+    """Makes the content fields of the call records of one export.
 
     *items* bounds what the JSON strings of the whole export may parse into: the
     result is kept on the records, and a small string can hold very many values.
@@ -86,6 +89,19 @@ class MessageFields:
             if choices is not None:
                 made["gen_ai.response.choices"] = choices
         clean: dict[str, Any] = encodable(made)  # a parsed string can hold a lone surrogate
+        return clean
+
+    def of_tool(self, sent: dict[str, Any]) -> dict[str, Any]:
+        """A tool record's ``arguments`` and ``result`` from the attributes *sent*.
+
+        The record schema takes an object. Another value is left as sent, never wrapped.
+        """
+        made: dict[str, Any] = {}
+        for name in ("arguments", "result"):
+            value = self._parsed(sent.get(f"gen_ai.tool.call.{name}"))
+            if isinstance(value, dict):
+                made[name] = value
+        clean: dict[str, Any] = encodable(made)
         return clean
 
     def _parsed(self, value: Any) -> Any:

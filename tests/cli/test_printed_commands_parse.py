@@ -6,6 +6,7 @@ the command has to take it where it is put, with everything the command requires
 
 from __future__ import annotations
 
+import json
 import shlex
 import sqlite3
 import time
@@ -242,3 +243,82 @@ def test_an_unfinished_delete_names_a_command_that_finishes_it(
     assert params["registry"] == "my registry"
     assert str(params["capsule_dir"]) == str(folder)
     assert params["age_days"] == 7
+
+
+#: A console route, the body that names a run by its id, and the argument that the
+#: recorded command has to fill with that run's directory.
+_RECORDED = [
+    ("export_aibom", "/api/compliance/export/aibom", "run_id", "capsule_dir"),
+    ("export_c2pa", "/api/compliance/export/c2pa", "run_id", "capsule_dir"),
+    ("export_hipaa_proof", "/api/compliance/export/hipaa-proof", "run_id", "capsule_dir"),
+    ("export_nist_rmf", "/api/compliance/export/nist-rmf", "run_id", "capsule_dir"),
+    ("export_rocrate", "/api/compliance/export/rocrate", "run_id", "capsule_dir"),
+    ("export_ropa", "/api/compliance/export/ropa", "run_id", "capsule_dir"),
+    ("export_prov", "/api/lineage/export-prov", "run_id", "capsule_dir"),
+    ("aibom_generate", "/api/aibom/generate", "run_id", "capsule_dir"),
+    ("lineage_import", "/api/lineage/import", "capsule_path", "path"),
+    ("kg_ingest", "/api/kg/ingest", "capsule_path", "capsule_dir"),
+]
+
+
+def _recorded(folder: Path, monkeypatch: pytest.MonkeyPatch, path: str,
+              body: dict[str, str], action: str) -> str:
+    """The command line that the console records for one call of *path*."""
+    pytest.importorskip("fastapi")
+    from fastapi.testclient import TestClient
+
+    from novafabric.serve.app import create_app
+
+    audit = folder / "audit.jsonl"
+    monkeypatch.setenv("NOVAFABRIC_HOME", str(folder / "home"))
+    monkeypatch.setenv("NOVAFABRIC_DASHBOARD_AUDIT_FILE", str(audit))
+    token = "printed-commands-0123456789abcdef"
+    client = TestClient(
+        create_app(token=token, capsule_dir=folder / "runs", db_path=folder / "r.db",
+                   static_dir=None),
+        raise_server_exceptions=False,
+    )
+    client.post(path, json=body,
+                headers={"host": "127.0.0.1:4321", "Authorization": f"Bearer {token}"})
+    records = [json.loads(line) for line in audit.read_text().splitlines()]
+    (record,) = [r for r in records if r["action"] == action]
+    return str(record["cli_equivalent"])
+
+
+@pytest.mark.parametrize(("action", "path", "field", "argument"), _RECORDED,
+                         ids=[r[0] for r in _RECORDED])
+def test_a_recorded_console_command_names_the_directory_not_the_run_id(
+    folder: Path, monkeypatch: pytest.MonkeyPatch,
+    action: str, path: str, field: str, argument: str,
+) -> None:
+    run = folder / "runs" / "run-1"
+    run.mkdir(parents=True)
+    (run / "capsule.yaml").write_text("run_id: run-1\nstatus: success\n")
+
+    line = _recorded(folder, monkeypatch, path, {field: "run-1"}, action)
+
+    assert str(_parsed(shlex.split(line))[argument]) == str(run)
+
+
+@pytest.mark.parametrize(("action", "path", "field", "argument"), _RECORDED,
+                         ids=[r[0] for r in _RECORDED])
+def test_a_recorded_console_command_for_an_unknown_run_leaves_a_gap(
+    folder: Path, monkeypatch: pytest.MonkeyPatch,
+    action: str, path: str, field: str, argument: str,
+) -> None:
+    (folder / "runs").mkdir()
+
+    line = _recorded(folder, monkeypatch, path, {field: "no-such-run"}, action)
+
+    # Not parsed: the parser asks that a directory exists, and the reader has yet to fill it.
+    assert "<capsule_dir>" in shlex.split(line)
+    assert "no-such-run" not in line
+
+
+def test_scan_secrets_names_the_capsule_to_redact(folder: Path) -> None:
+    (folder / "capsule.yaml").write_text("run_id: run-1\nstatus: success\n")
+
+    result = runner.invoke(app, ["scan-secrets", str(folder)])
+
+    words = _printed(result.output, "nova redact")
+    assert str(_parsed(words)["capsule_dir"]) == str(folder)

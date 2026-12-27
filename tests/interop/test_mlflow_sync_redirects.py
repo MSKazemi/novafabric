@@ -32,6 +32,7 @@ ASYNC = "MLFLOW_ENABLE_ASYNC_LOGGING"
 SLOW_S = 1.0
 RUN_ID = "a" * 32
 TOKEN = "stub-" + "token-value"
+TRACE_ID = "tr-" + "b" * 32
 CALLS = ("search_runs", "create_run", "set_terminated", "get_run")
 ENDPOINTS = {
     "search_runs": "/api/2.0/mlflow/runs/search",
@@ -41,6 +42,9 @@ ENDPOINTS = {
     "set_tag": "/api/2.0/mlflow/runs/set-tag",
     "server_info": "/api/3.0/mlflow/server-info",
     "log_batch": "/api/2.0/mlflow/runs/log-batch",
+    # ``get_trace`` asks for the trace info first, then for the trace with its spans.
+    "trace_info": f"/api/3.0/mlflow/traces/{TRACE_ID}",
+    "trace": "/api/3.0/mlflow/traces/get",
 }
 #: The three calls of a ``link_run`` that writes: call, and earlier hits of it to let pass.
 LINK_CALLS = {"read": ("get_run", 0), "write": ("set_tag", 0), "readback": ("get_run", 1)}
@@ -312,6 +316,19 @@ class _Server(ThreadingHTTPServer):
         }
         return {"info": info, "data": {"tags": self.tags}}
 
+    def trace(self) -> dict[str, Any]:
+        info = {
+            "trace_id": TRACE_ID,
+            "trace_location": {
+                "type": "MLFLOW_EXPERIMENT",
+                "mlflow_experiment": {"experiment_id": EXPERIMENT},
+            },
+            "request_time": "1970-01-01T00:00:00Z",
+            "state": "OK",
+            "tags": {"mlflow.trace.spansLocation": "TRACKING_STORE"},
+        }
+        return {"trace_info": info, "spans": []}
+
 
 class _Handler(BaseHTTPRequestHandler):
     server: _Server
@@ -367,6 +384,8 @@ class _Handler(BaseHTTPRequestHandler):
             tag = json.loads(body)
             server.tags.append({"key": tag["key"], "value": tag["value"]})
             self._answer(200, b"{}")
+        elif path in (ENDPOINTS["trace_info"], ENDPOINTS["trace"]):
+            self._answer(200, json.dumps({"trace": server.trace()}).encode())
         elif path == ENDPOINTS["server_info"]:
             self._answer(200, b'{"workspaces_enabled": true}')
         else:

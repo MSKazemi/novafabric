@@ -125,7 +125,10 @@ PACK_NAME = "gitleaks-core-v0"
 #        that is not ASCII as it stands. `\\u0026` is `&`: the value under a password key goes
 #        over it, and a value after a name ends there, as at a plain `&`. The URL rules and
 #        `bearer-token` also read `\\/` as `/`.
-PACK_VERSION = "0.15.5"
+# 0.15.6: two new rules, which leave the older ones as they were: `credential-field`, the value
+#        under a quoted key such as `accessToken` or `client_secret`, and
+#        `split-bearer-token`, a `Bearer` token with an apostrophe inside it.
+PACK_VERSION = "0.15.6"
 #                        0.4.0: + novafabric-webhook-secret (nvwh_, ADR-0205)
 
 # A rule that must not start inside a longer token is bounded on the left. In a
@@ -715,6 +718,26 @@ _PASSWORD_FIELD = (
     + r"(?=\1\2(?:\s|\\++[rnt]){0,64}+[,}\]])"
 )
 
+# `credential-field`: the same for a key that says which token or secret it holds. A bare
+# `token` or `secret` is not one, for the reason above; nor is `tokenId` or `maxTokens`, which
+# do not end in the word.
+_CREDENTIAL_WORD = (
+    r"(?:(?i:access|refresh|auth|session|bearer|api)[_\-]?(?i:token)"
+    r"|(?i:client|app|consumer)[_\-]?(?i:secret)"
+    # ``id_token`` and ``userIdToken``, not ``paidToken``.
+    r"|(?:(?<![A-Za-z])(?i:id)|(?<=[a-z])Id)[_\-]?(?i:token))"
+)
+_CREDENTIAL_KEY_RE = re.compile(_CREDENTIAL_WORD + r"\Z")
+#: ``${NAME}`` says where the secret is, not what it is.
+_BRACED_NAME = r"\$\{[A-Za-z_][A-Za-z0-9_]{0,64}+\}"
+_BRACED_NAME_RE = re.compile(_BRACED_NAME)
+_CREDENTIAL_FIELD = (
+    r"(?=[aArRsSbBcCiI])" + _CREDENTIAL_WORD
+    + r"""\\*+["'][ \t]{0,4}+:[ \t]{0,4}+(\\*+)(["'])"""
+    + rf"(?!{_BRACED_NAME}\\*+[\"'])({_FIELD_VALUE})"
+    + r"(?=\1\2(?:\s|\\++[rnt]){0,64}+[,}\]])"
+)
+
 # An opaque bearer token has no shape of its own. After an `Authorization` name any run
 # of 8 is one; anywhere else it needs 16 characters and a digit, which prose such as
 # "bearer authentication" has not. A word that names a value (`Bearer x2_password="…"`) is
@@ -730,6 +753,18 @@ _BEARER = (
     # Also the parts after a `:`, as in `<key id>:<secret>`.
     r"(" + _TOKEN68 + r"{8,}+={0,2}"
     r"(?::(?![A-Za-z0-9_.\-]{0,64}?" + _NEXT_NAME + r")" + _TOKEN68 + r"{4,}+={0,2})*+)"
+)
+
+# `split-bearer-token`: a token that `bearer-token` reads only up to an apostrophe inside it,
+# or not at all when the part before it is short. What follows has 8 characters or more and a
+# digit, which the word after ``token's`` has not. The first part may be masked already; it
+# holds no `=`, so that ``Bearer x_password='…'`` stays a name and its value.
+_SPLIT_BEARER = (
+    r"(?=(?i:authorization|bearer))(?:(?i:authorization)\\{0,8}[\"']?\s{0,8}[:=,]?\s{0,8}"
+    r"(?:\\{0,8}[\"'])?(?i:bearer)[ \t]{1,8}"
+    r"|(?:" + _not_inside("[A-Za-z0-9_]") + f"|{_AFTER_ANY_ESCAPE})" + r"(?i:bearer)[ \t]{1,8})"
+    r"((?:\[REDACTED:bearer-token(?::sha256:[0-9a-f]{8})?\]|" + _TOKEN68 + r"{1,64}+)"
+    r"'{1,4}+(?=[A-Za-z0-9])(?=" + _TOKEN68 + r"{0,64}?[0-9])" + _TOKEN68 + r"{8,}+={0,2}+)"
 )
 
 _RULES: list[dict[str, Any]] = [
@@ -813,6 +848,8 @@ _RULES: list[dict[str, Any]] = [
      "pattern": _prefixed("[sr]k_live_", "[A-Za-z0-9_]", _STRIPE)},
     {"id": "bearer-token", "severity": "high", "secret_group": 1,
      "pattern": re.compile(_BEARER)},
+    {"id": "split-bearer-token", "severity": "high", "secret_group": 1,
+     "pattern": re.compile(_SPLIT_BEARER)},
     {"id": "url-access-token", "severity": "high", "secret_group": 1,
      "pattern": re.compile(_URL_ACCESS_TOKEN)},
     {"id": "url-credential", "severity": "high", "secret_group": 1,
@@ -902,6 +939,8 @@ _RULES: list[dict[str, Any]] = [
     # After the rules that know a value, so that a known key keeps its own name.
     {"id": "password-field", "severity": "medium", "secret_group": 3,
      "pattern": re.compile(_PASSWORD_FIELD)},
+    {"id": "credential-field", "severity": "medium", "secret_group": 3,
+     "pattern": re.compile(_CREDENTIAL_FIELD)},
     # Last: it reads a name only, so any rule that knows the value names it better.
     {"id": "named-secret-value", "severity": "medium",
      "secret_group": 1, "yields": True,
@@ -932,6 +971,7 @@ _RULE_SINCE: dict[str, tuple[int, ...]] = {
     "named-secret-value": (0, 14, 0),
     **dict.fromkeys(("encoded-url-credential", "encoded-url-password"), (0, 15, 0)),
     "password-field": (0, 15, 4),
+    **dict.fromkeys(("credential-field", "split-bearer-token"), (0, 15, 6)),
 }
 #: The last pack that changed what an existing rule reads. Leaving out newer rules gives
 #: exactly the rules of this pack and of later ones, and not those of an earlier one.
@@ -1028,7 +1068,7 @@ _EMPTY_HASH = "sha256:" + hashlib.sha256(b"").hexdigest()
 # a false positive only masks a string. The fourth knows a name, not a key.
 _BINARY_EXCLUDED_RULES = frozenset(
     {"cohere-api-key", "together-api-key", "mistral-api-key", "named-secret-value",
-     "password-field"}
+     "password-field", "credential-field"}
 )
 # The rules allowed to DROP a file: on binary content, and on a file *name*. A path
 # like `outputs/media/<64-hex>` must never be dropped by the bare-hex Together rule.
@@ -1070,7 +1110,8 @@ def _sha256(data: bytes) -> str:
 #: kept in the proof or in a ``hash`` replacement, would let a reader try candidates.
 _GUESSABLE_RULES = frozenset(
     {"url-password", "url-token-userinfo", "url-credential", "secret-flag-value",
-     "named-secret-value", "password-field", "encoded-url-credential", "encoded-url-password"}
+     "named-secret-value", "password-field", "credential-field", "encoded-url-credential",
+     "encoded-url-password"}
 )
 
 
@@ -1161,6 +1202,8 @@ def _fold_target(
 #: legitimate hex/alnum file name here while the same name stays a key of
 #: ``evidence_digests``, and the proof would stop naming the file it scanned.
 _PATH_FIELDS: frozenset[str] = frozenset({"ref", "target_ref"})
+#: The rule id a marker names.
+_MARKED_RULE_RE = re.compile(r"\[REDACTED:([a-z0-9\-]{1,64}+)")
 
 
 _AWS_NAME_AT_END = re.compile(_AWS_NAME + r"\Z")
@@ -1184,13 +1227,18 @@ def _mask_password_field(
     key: Any, value: Any, strategy_for: Callable[[str], str],
     without: frozenset[str] = frozenset(),
 ) -> Any:
-    """*value*, already redacted on its own, as ``password-field`` leaves it under *key*."""
-    rule_id = "password-field"
-    if (
-        rule_id in without
-        or not (isinstance(key, str) and isinstance(value, str) and _PASSWORD_KEY_RE.search(key))
-        or not _PASSWORD_VALUE_RE.fullmatch(value)
-    ):
+    """*value*, already redacted on its own, as ``password-field`` or ``credential-field``
+    leaves it under *key*.
+    """
+    if not (isinstance(key, str) and isinstance(value, str)):
+        return value
+    if _PASSWORD_KEY_RE.search(key):
+        rule_id = "password-field"
+    elif _CREDENTIAL_KEY_RE.search(key) and not _BRACED_NAME_RE.fullmatch(value):
+        rule_id = "credential-field"
+    else:
+        return value
+    if rule_id in without or not _PASSWORD_VALUE_RE.fullmatch(value):
         return value
     return _replacement(rule_id, strategy_for(rule_id), value)
 
@@ -1224,6 +1272,80 @@ def _mask_named_lines(
         rule_id = next((r for r in rules if r in _GUESSABLE_RULES), "named-secret-value")
         masked.append((rule_id, item))
         out[key] = _replacement(rule_id, strategy_for(rule_id), item)
+    return out
+
+
+#: A key, or the name beside a ``value``, under which a manifest holds passwords.
+_PASSWORD_HOLDER_RE = re.compile(_PASSWORD_WORD + r"(?i:s)?\Z")
+#: What a password may be wrapped in, or start with, that keeps the rules from reading it.
+_PASSWORD_WRAPPING = " \t\r\n\"'`{"
+_MASKED_ALREADY_RE = re.compile(_MARKERS + r"""[\s"'`}]*+""")
+
+
+def _is_held_password(text: str) -> bool:
+    """Whether *text*, without its wrapping, is masked when it stands under a password key."""
+    from novafabric import _fast_yaml  # noqa: PLC0415
+
+    core = text.lstrip(_PASSWORD_WRAPPING)
+    if _MASKED_ALREADY_RE.fullmatch(core):
+        return False
+    return bool(_PASSWORD_VALUE_RE.match(core)) or bool(
+        scan_text_rule_ids(_fast_yaml.dump({"password": core}))
+    )
+
+
+#: A key, or the name beside a ``value``, that ends in a secret's name.
+_SECRET_HOLDER_RE = re.compile(_SECRET_NAME + r"\Z")
+
+
+def _is_held_secret(name: str, text: str) -> bool:
+    """Whether *text*, without its wrapping, is masked in the line ``name: text``."""
+    from novafabric import _fast_yaml  # noqa: PLC0415
+
+    core = text.lstrip(_PASSWORD_WRAPPING)
+    if _MASKED_ALREADY_RE.fullmatch(core):
+        return False
+    return bool(scan_text_rule_ids(_fast_yaml.dump({name: core})))
+
+
+def _mask_held_secrets(
+    value: Any, replace: Callable[[str, str], str], held: bool = False, under: str | None = None
+) -> Any:
+    """*value* with the secrets masked that a manifest holds in a shape no rule reads.
+
+    A rule reads one string, or the line ``key: value``. It meets none of: a list or an
+    object under a secret's name, ``{name: API_TOKEN, value: …}``, and a password that starts
+    with a space, a quote or ``{``. *held* says that *value* stands where a password does,
+    *under* names the secret that holds it. *replace* takes the rule id and the secret.
+    """
+    if isinstance(value, str):
+        if held and _is_held_password(value):
+            return replace("password-field", value)
+        if under is not None and _is_held_secret(under, value):
+            return replace("named-secret-value", value)
+        return value
+    if isinstance(value, list):
+        return [_mask_held_secrets(v, replace, held, under) for v in value]
+    if not isinstance(value, dict):
+        return value
+    names = [
+        item for key, item in value.items()
+        if str(key).lower() in ("name", "key") and isinstance(item, str)
+    ]
+    password_pair = any(_PASSWORD_HOLDER_RE.search(item) for item in names)
+    pair = next((item for item in names if _SECRET_HOLDER_RE.search(item)), None)
+    out: dict[Any, Any] = {}
+    for key, item in value.items():
+        is_value = str(key).lower() == "value"
+        password = isinstance(key, str) and bool(
+            _PASSWORD_HOLDER_RE.search(key) or (is_value and (held or password_pair))
+        )
+        name = under
+        if isinstance(key, str) and _SECRET_HOLDER_RE.search(key):
+            name = key
+        elif is_value and pair is not None:
+            name = pair
+        out[key] = _mask_held_secrets(item, replace, password, name)
     return out
 
 
@@ -1287,6 +1409,34 @@ def _redact_strings(
             changed += cv
         return items, changed
     return value, 0
+
+
+def _mask_argv_lists(value: Any, strategy: str, found: list[tuple[str, str]],
+                     key: Any = None) -> Any:
+    """*value* with the secret flag values masked in every argument vector in it, at any
+    depth. Appends ``(secret, marker)`` to *found*.
+    """
+    if isinstance(value, dict):
+        return {k: _mask_argv_lists(v, strategy, found, k) for k, v in value.items()}
+    if not isinstance(value, list):
+        return value
+    if key in _ARGV_KEYS and all(isinstance(v, str) for v in value):
+        masked, more, _ = _mask_flag_values(value, strategy)
+        found.extend(more)
+        return masked
+    return [_mask_argv_lists(v, strategy, found) for v in value]
+
+
+def mask_named_values(value: Any) -> Any:
+    """*value*, a manifest no scanner has read, with what only a flag or a name beside it
+    marks as a secret masked, as :meth:`SecretScannerV0.redact_manifest` masks it.
+
+    It is for the finalization-failure path, so it records no findings.
+    """
+    value = _mask_argv_lists(value, "mask", [])
+    value, _ = _redact_strings(value)
+    value = _mask_named_lines(value, lambda _id: "mask", [])
+    return _mask_held_secrets(value, lambda rule_id, _secret: f"[REDACTED:{rule_id}]")
 
 
 def _is_regular_file(path: Path) -> bool:
@@ -1988,6 +2138,8 @@ _SHELL_FLAG_RE = re.compile(
     r"(=|(?:[ \t]|\\\r?\n)++)"
 )
 _FLAG_QUOTING_RE = re.compile(r"\$(?=[\"'])|[\\\"']")
+#: A line break or tab written out before a flag, as in ``printf 'x\n--token y'``.
+_WRITTEN_BREAK_RE = re.compile(r"\\[nrt](?=-)")
 _FLAG_QUOTE_MARK_RE = re.compile(r"\\?[\"']")
 # One shell word: quoted, escaped, substituted and bare parts with nothing between them.
 # An open quote or bracket takes the rest. Every repeat is possessive, so a long line
@@ -2077,11 +2229,19 @@ def _secret_shell_flags(line: str) -> Iterator[_Secret]:
         written, gap = m.groups()
         flag = _FLAG_QUOTING_RE.sub("", written)
         takes = _is_secret_flag if gap == "=" else _takes_the_next_word
-        if m.start() < done or not takes(flag):
+        at_flag = m.start()
+        if not takes(flag):
+            # To the shell ``x\n--token`` is one word; whatever expands ``\n`` reads a flag.
+            breaks = list(_WRITTEN_BREAK_RE.finditer(written))
+            if breaks:
+                at_flag += breaks[-1].end()
+                written = written[breaks[-1].end():]
+                flag = _FLAG_QUOTING_RE.sub("", written)
+        if at_flag < done or not takes(flag):
             continue
         # ``"--flag=value"`` is one word that starts at the flag; its quote is kept.
         opened = _open_quote(written) if gap == "=" else ""
-        start = m.start() if opened else m.end()
+        start = at_flag if opened else m.end()
         # Inside a quoted command the word ends where that string does.
         at = bisect.bisect_right(quoted, (start - 1, len(line))) - 1
         stop = quoted[at][1] if at >= 0 and start <= quoted[at][1] else len(line)
@@ -3593,20 +3753,9 @@ class SecretScannerV0:
         flagged: list[tuple[str, str]] = []
         strategy = self._strategy_for(str(_FLAG_RULE["id"]))
 
-        def _mask_argv(value: Any, key: Any = None) -> Any:
-            if isinstance(value, dict):
-                return {k: _mask_argv(v, k) for k, v in value.items()}
-            if not isinstance(value, list):
-                return value
-            if key in _ARGV_KEYS and all(isinstance(v, str) for v in value):
-                masked, found, _ = _mask_flag_values(value, strategy)
-                flagged.extend(found)
-                return masked
-            return [_mask_argv(v) for v in value]
-
         # Before anything is hashed: a password is guessable, so a digest of the
         # manifest that still held it would let a reader test candidates.
-        manifest = _mask_argv(manifest)
+        manifest = _mask_argv_lists(manifest, strategy, flagged)
         before = _fast_yaml.dump(manifest)
         findings = self._text_findings(before, "capsule-yaml", "capsule.yaml")
         at = 0
@@ -3617,17 +3766,31 @@ class SecretScannerV0:
             ))
             at += len(marker)
 
+        #: Values a key, or the item before them, marks: a text rule may not read them.
+        unread: list[tuple[str, str]] = []
+
+        def _field(key: Any, value: Any) -> Any:
+            masked = _mask_password_field(key, value, self._strategy_for)
+            if masked is not value:
+                rule = "password-field" if _PASSWORD_KEY_RE.search(key) else "credential-field"
+                unread.append((rule, value))
+            return masked
+
         def _walk(value: Any, name: Any = None) -> Any:
             if isinstance(value, str):
                 if isinstance(name, str):
-                    value = _redact_named(name, value, self._strategy_for)
+                    named = _redact_named(name, value, self._strategy_for)
+                    if named != value:
+                        marked = _MARKED_RULE_RE.findall(named)
+                        # A shape, such as an AWS secret key, is no value a person chose.
+                        if not marked or any(r in _GUESSABLE_RULES for r in marked):
+                            unread.append(("named-secret-value", value))
+                        value = named
                 return self._redact_text(value)
             if isinstance(value, dict):
                 pairs = list(value.items())
                 return {
-                    _walk(k): _mask_password_field(
-                        k, _walk(v, _naming(k, pairs[i - 1] if i else None)), self._strategy_for
-                    )
+                    _walk(k): _field(k, _walk(v, _naming(k, pairs[i - 1] if i else None)))
                     for i, (k, v) in enumerate(pairs)
                 }
             if isinstance(value, list):
@@ -3635,11 +3798,9 @@ class SecretScannerV0:
             return value
 
         redacted = _walk(manifest)
-        after = _fast_yaml.dump(redacted)
-        if scan_text_rule_ids(after):  # the last gate would refuse this and leave it unsealed
+        if scan_text_rule_ids(_fast_yaml.dump(redacted)):  # the last gate would refuse this
             masked: list[tuple[str, str]] = []
             redacted = _mask_named_lines(redacted, self._strategy_for, masked)
-            after = _fast_yaml.dump(redacted)
             # The text findings above normally name these; without one the digest would stay.
             if not _holds_chosen_value(findings):
                 for rule_id, secret in masked:
@@ -3648,6 +3809,26 @@ class SecretScannerV0:
                         "capsule-yaml", "capsule.yaml", max(before.find(secret), 0), secret,
                         self._strategy_for(rule_id),
                     ))
+
+        def _note(rule_id: str, secret: str) -> None:
+            findings.append(self._finding(
+                {"id": rule_id, "severity": rule_severity(rule_id)},
+                "capsule-yaml", "capsule.yaml", max(before.find(secret), 0), secret,
+                self._strategy_for(rule_id),
+            ))
+
+        def _replace_held(rule_id: str, secret: str) -> str:
+            _note(rule_id, secret)
+            return _replacement(rule_id, self._strategy_for(rule_id), secret)
+
+        # The line a text rule reads may not name what a key or the item before masked: as above.
+        if unread and not _holds_chosen_value(findings):
+            for rule_id, secret in unread:
+                _note(rule_id, secret)
+
+        # After the rules, so that what they mask keeps their name and their marker.
+        redacted = _mask_held_secrets(redacted, _replace_held)
+        after = _fast_yaml.dump(redacted)
         target = self._target(
             "capsule-yaml", "capsule.yaml",
             bytes_scanned=len(before.encode()),

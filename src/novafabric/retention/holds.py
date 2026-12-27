@@ -58,7 +58,7 @@ from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any
+from typing import Any, BinaryIO
 
 from novafabric import _paths
 from novafabric._lines import cut_text, split_lines
@@ -916,6 +916,15 @@ def _audit(
         )
 
 
+def _left_bytes(f: BinaryIO, size: int) -> bool:
+    """Whether the ledger kept anything but line ends past *size*; unknown counts as kept."""
+    try:
+        f.seek(size)
+        return bool(f.read().strip())
+    except OSError:
+        return True
+
+
 def place_hold(
     registry: str,
     reason: str,
@@ -956,18 +965,24 @@ def place_hold(
         source=canonical_holds_root() / registry / HOLDS_FILENAME,
     )
     reg_dir = record.source.parent
-    written = False
+    written = torn = False
     try:
         with _audit_room("no hold was placed"), _ledger_lock(reg_dir):
             # A torn last line is ended first: glued to it, this hold would be lost.
             with record.source.open("a+b") as f:
                 line = (json.dumps(record.as_dict()) + "\n").encode("utf-8")
-                append_line(f, line, name=record.source.name)
+                size = os.fstat(f.fileno()).st_size
+                try:
+                    append_line(f, line, name=record.source.name)
+                except BaseException:
+                    # What could not be cut off again takes effect like a written line.
+                    torn = _left_bytes(f, size)
+                    raise
                 written = True
                 os.fsync(f.fileno())
     finally:
         # A line in the ledger is in effect even when a later step fails, so it is recorded.
-        if written:
+        if written or torn:
             _audit(
                 "hold.create",
                 actor=actor,
@@ -976,6 +991,7 @@ def place_hold(
                 not_recorded=not_recorded,
                 reason=reason,
                 duration_days=duration_days,
+                **({"ledger_line": "incomplete"} if torn else {}),
             )
             if notice:
                 warn(notice)

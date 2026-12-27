@@ -58,7 +58,7 @@ from novafabric.capture.event_recorder import suppressed_capture
 from novafabric.capture.secrets import (
     ResidualSecretError,
     SecretScannerV0,
-    mask_secret_flag_values,
+    mask_named_values,
     merge_scan_results,
     recompute_chain_hash,
     redact_secrets_in_text,
@@ -606,10 +606,8 @@ def _with_finalization_error(manifest: dict[str, Any], reason: str) -> dict[str,
     metadata = dict(out.get("metadata") or {})
     metadata[FINALIZATION_ERROR_KEY] = reason
     out["metadata"] = metadata
-    command = out.get("command")
-    if isinstance(command, list) and all(isinstance(a, str) for a in command):
-        out["command"] = mask_secret_flag_values(command)  # a flag and its value
-    redacted: dict[str, Any] = _withhold_refused(_redact_mapping(out))
+    # The names and flags first: redacted string by string, a value loses both.
+    redacted: dict[str, Any] = _withhold_refused(_redact_mapping(mask_named_values(out)))
     return redacted
 
 

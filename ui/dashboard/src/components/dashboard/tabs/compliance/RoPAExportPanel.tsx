@@ -4,7 +4,7 @@ import { api } from '../../../../lib/api';
 import { SuggestInput } from '../../../ui/SuggestInput';
 import CopyButton from '../../../ui/CopyButton';
 import { FIELD_EDGE } from '../../../../lib/fieldClass';
-import { novaCommand, pathWord } from '../../../../lib/shell';
+import { novaCommand, placeholder } from '../../../../lib/shell';
 import { ErrorBox } from '../../helpers';
 
 // ---------- GDPR RoPA export panel (nova export-ropa — cap-007) ----------
@@ -117,7 +117,7 @@ export default function RoPAExportPanel({ runIds }: { runIds: string[] }) {
           </pre>
           <p className="text-[10px] font-mono text-[var(--color-text-faint)]">
             $ {novaCommand('nova export-ropa', {
-              args: [pathWord(resultFor)],
+              args: [placeholder('capsule_dir')],
               options: [['--output', 'ropa.json'], controllerName ? ['--controller-name', controllerName] : null],
             })}
           </p>

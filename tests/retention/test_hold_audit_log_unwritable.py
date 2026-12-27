@@ -195,3 +195,72 @@ def test_a_hold_in_the_ledger_is_reported_when_fsync_and_the_record_both_fail(
         hs.place_hold("r", "second", actor="tester", not_recorded=said.append)
     [message] = said
     assert "hold.create" in message and "not recorded" in message
+
+
+def _tear(monkeypatch: pytest.MonkeyPatch, ledger: Path, kept: int) -> None:
+    """Let the next append to *ledger* store *kept* bytes (from the end if negative), then fail."""
+    real = os.write
+    calls: list[int] = []
+
+    def torn(fd: int, data: Any) -> int:
+        try:
+            same = os.path.samestat(os.fstat(fd), os.stat(ledger))
+        except OSError:
+            same = False
+        if not same:
+            return real(fd, data)
+        if calls:
+            raise OSError(errno.ENOSPC, "No space left on device")
+        calls.append(1)
+        return real(fd, bytes(data)[:kept])
+
+    monkeypatch.setattr(os, "write", torn)
+
+
+@pytest.mark.parametrize("kept", [20, -1], ids=["part of a line", "all but the line end"])
+def test_a_torn_line_that_cannot_be_removed_is_audited(
+    log: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, kept: int
+) -> None:
+    first = hs.place_hold("r", "exam", actor="tester").hold_id
+    ledger = tmp_path / "home" / "registries" / "r" / hs.HOLDS_FILENAME
+    _tear(monkeypatch, ledger, kept)
+    _fail_on(monkeypatch, "ftruncate", ledger)
+    with pytest.raises(OSError, match="No space"):
+        hs.place_hold("r", "second", actor="tester")
+
+    active = _active()
+    assert len(active) == 2 and first in active  # the torn line takes effect
+    recorded = _recorded(log, "hold.create")
+    assert len(recorded) == 2 and recorded[0] == first
+    if kept < 0:  # the whole record is there, so the hold has its own id
+        assert sorted(recorded) == sorted(active)
+    [entry] = [
+        e for e in AuditLog(log).query() if e.details.get("hold_id") == recorded[1]
+    ]
+    assert entry.details["ledger_line"] == "incomplete"
+
+
+def test_a_torn_line_that_cannot_be_removed_or_recorded_is_reported(
+    log: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    hs.place_hold("r", "exam", actor="tester")
+    ledger = tmp_path / "home" / "registries" / "r" / hs.HOLDS_FILENAME
+    _lose_appends(monkeypatch)
+    _tear(monkeypatch, ledger, 20)
+    _fail_on(monkeypatch, "ftruncate", ledger)
+    said: list[str] = []
+    with pytest.raises(OSError, match="No space"):
+        hs.place_hold("r", "second", actor="tester", not_recorded=said.append)
+    [message] = said
+    assert "hold.create" in message and "not recorded" in message
+
+
+def test_a_torn_line_that_is_removed_is_not_audited(
+    log: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    first = hs.place_hold("r", "exam", actor="tester").hold_id
+    _tear(monkeypatch, tmp_path / "home" / "registries" / "r" / hs.HOLDS_FILENAME, 20)
+    with pytest.raises(OSError, match="No space"):
+        hs.place_hold("r", "second", actor="tester")
+    assert _active() == [first]
+    assert _recorded(log, "hold.create") == [first]

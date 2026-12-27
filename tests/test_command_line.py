@@ -165,7 +165,10 @@ def test_a_shown_line_keeps_an_argument_that_is_the_root(value: str) -> None:
 
 FILES = sorted(SRC.rglob("*.py"))
 #: What builds a line, and where the name of the command stands in its arguments.
-HELPERS = {"nova_command": 0, "nova_argv": 0, "_of_argument": 1, "_one_or_all": 0}
+HELPERS = {
+    "nova_command": 0, "nova_argv": 0, "_one_or_all": 0,
+    "_of_run": 0, "_of_capsule_path": 0,
+}
 
 
 def _name(node: ast.Call) -> str:
@@ -193,9 +196,9 @@ def _lines(tree: ast.AST) -> Iterator[tuple[str, int | None, list[tuple[str, boo
     """``(command, number of arguments, options)`` of each line the source writes out."""
     for node in ast.walk(tree):
         kind = _name(node) if isinstance(node, ast.Call) else ""
-        if kind in ("_of_argument", "_one_or_all"):
+        if kind in ("_of_run", "_of_capsule_path", "_one_or_all"):
             name = ast.literal_eval(node.args[HELPERS[kind]])
-            yield name, 1, []
+            yield name, 1, [o for k in node.keywords if k.arg == "options" for o in _options(k.value)]
             if kind == "_one_or_all":
                 yield name, 0, [("--all", False)]
         elif kind in HELPERS and isinstance(node.args[0], ast.Constant):

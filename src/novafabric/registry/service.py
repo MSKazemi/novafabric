@@ -7,6 +7,7 @@ import sqlite3
 import uuid
 from collections.abc import Iterator
 from contextlib import contextmanager, nullcontext
+from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -275,6 +276,35 @@ def _protected_labels_on(conn: sqlite3.Connection, name: str, version: str) -> s
     )
 
 
+@dataclass(frozen=True)
+class PreparedRegistration:
+    """A spec that may be registered, with what takes long to work out from it."""
+
+    spec: BaseAssetSpec
+    spec_json: str
+    notice: str | None
+    git_sha: str | None
+
+
+def prepare_registration(spec: BaseAssetSpec) -> PreparedRegistration:
+    """The part of :func:`register_asset` before the registry is opened.
+
+    It takes no database lock, so an HTTP server can run it in a worker thread.
+
+    Raises:
+        RegistrationStatusError: the spec declares a status other than development.
+    """
+    _require_registration_status(spec)
+    return PreparedRegistration(
+        spec=spec,
+        spec_json=spec.model_dump_json(),
+        notice=credential_warning(
+            spec.model_dump(mode="json"), kept_in="the registry and every export of the asset"
+        ),
+        git_sha=get_head_sha(),
+    )
+
+
 def register_asset(
     spec: BaseAssetSpec,
     spec_path: Path,
@@ -299,19 +329,30 @@ def register_asset(
             label still points at it although it is no longer registered.
         DuplicateAssetError: name@version is already registered.
     """
+    return write_registration(prepare_registration(spec), db_path, actor=actor, warn=warn)
+
+
+def write_registration(
+    prepared: PreparedRegistration,
+    db_path: Path | None = None,
+    *,
+    actor: str = "",
+    warn: Warn = log_warning,
+) -> dict[str, Any]:
+    """The transaction of :func:`register_asset`.
+
+    Raises:
+        VersionReuseError, DuplicateAssetError: as :func:`register_asset`.
+    """
     from novafabric.lineage._store import LineageStore
 
-    _require_registration_status(spec)
-    notice = credential_warning(
-        spec.model_dump(mode="json"), kept_in="the registry and every export of the asset"
-    )
+    spec = prepared.spec
     conn = get_connection(db_path)
     init_schema(conn)
     try:
         if spec.dependencies:
             LineageStore.ensure_schema(conn)  # DDL commits, so it runs before the writes
         _ensure_label_protection_schema(conn)
-        git_sha = get_head_sha()  # a subprocess: run it before taking the lock
         # Lock before the checks, or another writer can take (or ship and remove)
         # this name@version between them and the insert.
         conn.execute("BEGIN IMMEDIATE")
@@ -334,7 +375,7 @@ def register_asset(
             )
 
         asset_id = str(uuid.uuid4())
-        spec_json = spec.model_dump_json()
+        spec_json = prepared.spec_json
         created_at = _now()
 
         conn.execute(
@@ -351,7 +392,7 @@ def register_asset(
                 spec.version,
                 REGISTRATION_STATUS.value,
                 spec_json,
-                git_sha,
+                prepared.git_sha,
                 created_at,
             ),
         )
@@ -370,8 +411,8 @@ def register_asset(
         # C-1.3 — record declared dependency lineage edges
         _record_declared_deps(conn, spec.name, spec.version, spec.dependencies)
         conn.commit()
-        if notice:
-            warn(notice)
+        if prepared.notice:
+            warn(prepared.notice)
         row = conn.execute(
             "SELECT * FROM assets WHERE id = ?", (asset_id,)
         ).fetchone()

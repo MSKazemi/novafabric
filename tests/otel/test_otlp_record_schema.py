@@ -15,6 +15,7 @@ import jsonschema
 import pytest
 
 import novafabric
+from novafabric._lines import MAX_JSONL_LINE_BYTES
 from novafabric.otel.genai_ingest import (
     ingest_otlp_json,
     ingest_otlp_protobuf,
@@ -154,6 +155,79 @@ def test_a_tool_call_leaves_out_only_what_a_span_does_not_say(
         "missing transport",
     ]
     assert (record["tool_version"], record["mutation_class"]) == ("unknown", "unknown")
+
+
+ARGUMENTS, RESULT = "gen_ai.tool.call.arguments", "gen_ai.tool.call.result"
+
+
+def _tool_record(tmp_path: Path, sent: dict[str, Any], content: str = "full") -> dict[str, Any]:
+    """The written record of a tool span that also sends the attributes *sent*."""
+    span = _tool_span()
+    span["attributes"].update(sent)
+    result = ingest_otlp_json(_export(span), content=content)
+    (record,) = _written(write_ingest_capsule(result, tmp_path), "tool-calls.jsonl")
+    return record
+
+
+@pytest.mark.parametrize("as_text", [True, False], ids=["json-text", "mapping"])
+def test_a_tool_call_has_the_arguments_and_result_its_span_reports(
+    tmp_path: Path, as_text: bool
+) -> None:
+    arguments, answer = {"query": "q", "limit": 2}, {"hits": ["a"]}
+    sent = {
+        ARGUMENTS: json.dumps(arguments) if as_text else arguments,
+        RESULT: json.dumps(answer) if as_text else answer,
+    }
+    record = _tool_record(tmp_path, sent)
+    assert (record.get("arguments"), record.get("result")) == (arguments, answer)
+    assert _errors(record, "tool") == ["missing mutates", "missing transport"]
+    # The attributes as sent stay on the record.
+    assert {key: record["otlp.unmapped"][key] for key in sent} == sent
+
+
+@pytest.mark.parametrize("value", ["plain words", "[1, 2]", "3", '{"a": NaN}', ["a"], 7])
+def test_a_tool_value_that_is_not_an_object_is_not_made_into_one(
+    tmp_path: Path, value: Any
+) -> None:
+    record = _tool_record(tmp_path, {ARGUMENTS: value, RESULT: value})
+    assert "arguments" not in record and "result" not in record
+
+
+def test_the_default_level_stores_no_tool_argument_or_result(tmp_path: Path) -> None:
+    sent = {ARGUMENTS: '{"q": "kept-nowhere"}', RESULT: '{"r": "kept-nowhere"}'}
+    record = _tool_record(tmp_path, sent, content="digest")
+    assert "arguments" not in record and "result" not in record
+    assert "kept-nowhere" not in json.dumps(record)
+
+
+def test_a_secret_in_a_tool_argument_is_redacted_in_the_record(tmp_path: Path) -> None:
+    secret = "AKIA" + "IOSFODNN7EXAMPLE"
+    record = _tool_record(tmp_path, {ARGUMENTS: json.dumps({"key": secret})})
+    assert "key" in record["arguments"]
+    assert secret not in json.dumps(record)
+
+
+def test_large_arguments_are_not_repeated_into_a_line_readers_would_skip(
+    tmp_path: Path,
+) -> None:
+    large = {"text": "q " * (4 * 1024 * 1024)}
+    record = _tool_record(tmp_path, {ARGUMENTS: large})
+    assert "arguments" not in record
+    assert record["otlp.unmapped"][ARGUMENTS] == large
+    assert len(json.dumps(record)) < MAX_JSONL_LINE_BYTES
+
+
+@pytest.mark.parametrize(
+    "name",
+    ["vercel-ai-sdk-7.1.18/tool-turn.json", "nemo-relay-1.0.1/otlp-gen_ai.json"],
+)
+def test_a_real_producers_tool_arguments_reach_the_record(tmp_path: Path, name: str) -> None:
+    result = ingest_otlp_json(json.loads((FIXTURES / name).read_text()), content="full")
+    records = _written(write_ingest_capsule(result, tmp_path), "tool-calls.jsonl")
+    reported = [r for r in records if ARGUMENTS in r.get("otlp.unmapped", {})]
+    assert reported
+    for record in reported:
+        assert record.get("arguments") == json.loads(record["otlp.unmapped"][ARGUMENTS])
 
 
 def test_the_parent_is_the_capsules_own_ingest_span(tmp_path: Path) -> None:

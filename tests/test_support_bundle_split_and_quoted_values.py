@@ -84,6 +84,41 @@ def test_a_key_split_by_an_apostrophe_is_masked(line: str) -> None:
 @pytest.mark.parametrize(
     "line",
     [
+        f"sk-ab'{_X[:7]}",
+        f"sk-ab'{_X[:4]} was rejected",
+        "sk-a'9",
+        f"sk-'{_X[:4]}",
+        f"sk-proj-ab'{_X[:5]}",
+        f"sk-ab'-{_X}",
+        f"sk-ab'_{_X[:6]}",
+        f"sk-'__{_X}",
+        f"sk-ab\\'{_X}",
+        f"key 'sk-ab\\'{_X[:5]}' was rejected",
+    ],
+)
+def test_a_split_key_with_a_short_or_signed_rest_is_masked(line: str) -> None:
+    for masked in (redact_line(line), mask_record_text(line)):
+        assert REDACTED in masked
+        assert "sk-" not in masked
+        assert _X[:4] not in masked
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "see the sk-learn's guide",
+        "sk-learn's `fit` and sk-image's",
+        "the sk-'word' prefix",
+        "--prefix 'sk-'prod",
+    ],
+)
+def test_a_word_after_an_apostrophe_without_a_digit_is_no_short_rest(line: str) -> None:
+    _assert_unchanged(line)
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
         "a key starts with 'sk-' and is long",
         "if value.startswith('sk-'):",
         "prefix = 'sk-' + generated",
@@ -294,13 +329,45 @@ _WORD = "Zqplace" + "holder"
     "line",
     [
         f'password="; {_WORD}"',
+        f"db_password='; {_WORD}'",
+        f'passwd => "; {_WORD}"',
+        f'PWD: ";\t{_WORD}", "n": 1',
+        f'passphrase="; {_WORD} {_WORD}" next',
+        f'password="; it\'s {_WORD}"',
+        f'password="; {_WORD}',
+        f"password='; my {_WORD}",
+        f'password=";{_WORD}".',
+    ],
+)
+def test_a_password_that_starts_with_a_semicolon_is_masked_without_a_digit(line: str) -> None:
+    assert _WORD not in redact_line(line)
+    assert _WORD not in mask_record_text(line)
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        'query = "password="; print("done")',
+        'query = "password="; run(q, " ok")',
+        'x = "password=";print("done")',
+        'parts = ["password=";", "]',
+        'password_sep = "; "',
+        "if line.endswith('password=;'):",
+    ],
+)
+def test_a_string_that_ends_after_a_password_name_is_unchanged(line: str) -> None:
+    _assert_unchanged(line)
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
         f"token=';\t{_WORD}'",
         f'secret_sep = "; {_WORD}"',
         f'--token="; {_WORD}"',
-        f'password="; it\'s {_X}"',
-        f'password="; {_WORD} {_X}',
+        f'api_key="; {_WORD}',
         f'password=", {_X}"',
-        f'password=";{_X}".',
+        f'token=";{_X}".',
     ],
 )
 def test_the_delimiter_first_forms_the_rules_do_not_cover(line: str) -> None:
@@ -336,13 +403,13 @@ def test_the_manifest_and_the_reference_state_the_delimiter_limit() -> None:
     assert "unless it holds a digit" in text
     for phrase in (
         "replaced only when a digit stands in it before the next quote character",
-        '`password="; hunter"` stays readable',
+        '`token="; hunter"` stays readable',
     ):
         assert phrase in reference
 
 
 def test_the_ruleset_version_says_so() -> None:
-    assert REDACTION_RULESET_VERSION == "v27"
+    assert REDACTION_RULESET_VERSION == "v29"
 
 
 @pytest.mark.parametrize(
@@ -364,6 +431,11 @@ def test_the_ruleset_version_says_so() -> None:
         "secret= ab\t\t",
         'token="; 1 ',
         'token=";1abcdefgh',
+        'password=";a ',
+        'password="; a',
+        "sk-ab'",
+        "sk-ab'1 ",
+        "sk-\\'",
         "token='a'b",
         "token='a'b ",
     ],

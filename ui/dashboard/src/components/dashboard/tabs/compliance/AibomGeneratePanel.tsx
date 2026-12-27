@@ -4,7 +4,7 @@ import { SuggestInput } from '../../../ui/SuggestInput';
 import { FIELD_EDGE } from '../../../../lib/fieldClass';
 import ActionGateNote, { useActionAvailability } from '../../../ui/ActionGateNote';
 import { FEATURE_CAPABILITY } from '../../../../lib/featureGate';
-import { novaCommand } from '../../../../lib/shell';
+import { novaCommand, placeholder } from '../../../../lib/shell';
 import { ErrorBox } from '../../helpers';
 
 // ---------- AIBOM generate panel (nova aibom generate — cap-008) ----------
@@ -137,7 +137,7 @@ export default function AibomGeneratePanel({ runIds }: { runIds: string[] }) {
 
           <p className="text-[10px] font-mono text-[var(--color-text-faint)]">
             $ {novaCommand('nova aibom generate', {
-              args: !all && runId.trim() ? [runId.trim()] : [],
+              args: !all && runId.trim() ? [placeholder('capsule_dir')] : [],
               options: [all && '--all', force && '--force'],
             })}
           </p>

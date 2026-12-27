@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import shlex
 from pathlib import Path
 from typing import Any
 
@@ -117,7 +118,7 @@ def test_an_export_that_succeeds_names_its_run(tmp_path: Path, audit_file: Path)
     assert answer.status_code == 200, answer.text
     (record,) = _records(audit_file, "export_aibom")
     assert (record["result"], record["args"]) == ("ok", {"run_id": "run-1"})
-    assert record["cli_equivalent"] == "nova export-aibom run-1"
+    assert record["cli_equivalent"] == shlex.join(["nova", "export-aibom", str(run)])
 
 
 def test_an_unexpected_error_is_recorded_by_its_type_only(

@@ -12807,7 +12807,7 @@ computer only; nothing is uploaded. It contains ONLY allowlisted members:
 | `logs/*.log` | Redacted tails of `*.log` files modified within `--log-window-hours`, only if you keep logs in `NOVAFABRIC_LOG_DIR` or `$NOVAFABRIC_HOME/logs` (`logs/README.txt` says when none were found, and names any recent log left out because it could not be read or the 5 MiB log limit was used up) |
 | `manifest.json` | SHA-256 and size of every other member, the redaction ruleset version and the local scrub version |
 
-Two passes run on every member. **Redaction** (ruleset `v27`) replaces values
+Two passes run on every member. **Redaction** (ruleset `v29`) replaces values
 under secret-like keys (from `v8` a quoted value up to its closing quote), known credential shapes (from `v7` also Google API keys, GitLab
 tokens and Stripe live keys) and the password of a URL's
 userinfo (`postgresql://nova:[REDACTED]@db/nova`) whatever key holds them, plus
@@ -12898,6 +12898,14 @@ password without quotes after a space, the rest after a quote inside a password 
 a password after a space that follows the second colon, and a user name written with a space or with a bracket that
 is not a short index such as `[1]`. Where the pair stands in text that another rule reads too, such as JSON inside a
 JSON string, more than the password can be replaced.
+From `v28` (experimental) a quoted value of a password (`password`, `passwd`, `passphrase`, `pwd`) that starts with
+`;` is replaced also without a digit (`password="; hunter"`), and so when the line was cut off before the closing
+quote; a value that holds a bracket, `=` or `+` is left, since the quote there usually ends a string. Also from
+`v28`, the rest of an `sk-` key split by an apostrophe is replaced when it is shorter than eight characters and holds
+a digit, when it starts with `-` or `_`, and when the apostrophe is written `\'`. A short rest without a digit stays
+(`sk-ab'abcd`, as in `sk-learn's`).
+From `v29` (experimental) a `Bearer` credential is also read over up to four apostrophes in a row (`ab''cd`, as
+YAML writes one inside single quotes).
 In audit records a value is also replaced under a camel-case key such as `accessToken`, `clientSecret` or `dbPass`.
 A line with `\/`, as JSON and PHP write a slash, is also read with `/`; when that reading finds a secret, the line
 is shown that way.
@@ -12905,14 +12913,15 @@ Three forms are not covered: a value that holds a space and is written without q
 (`password=abcd efgh` keeps `efgh`, and so does `password=ab efgh`), and a value written right after its name with
 nothing between them (`passwordX`, `-pX`) is not recognised. After a flag, a first word shorter than four characters
 is not replaced either (`--password ab cd` stays as written).
-The third form is a value in plain quotes that starts with `;` or `,`, after a name in a line of text. When a space or
-a tab follows the `;`, it is replaced only when a digit stands in it before the next quote character of either kind,
-so `password="; hunter"` stays readable, as do `password="; it's9"` and every such value that starts with `,` and a
-space. The same shape is ordinary text and code (`sep_token = "; and "`), which is why no digit-free value is taken. A
-value that starts with `;` or `,` also needs a closing quote followed by a space, one of `,;)]}&` or the end of the
-line (`password=";x9y8".` stays readable), and stays readable when a quote follows that first character. A line cut
-off before the closing quote is covered only for a value that starts with `;` and goes on, after any spaces, as one
-run of 8 or more characters with a digit and with no space, quote or one of `()[]{}<>;,`. These are replaced with or
+The third form is a value in plain quotes that starts with `;` or `,`, after a token or key name in a line of text.
+When a space or a tab follows the `;`, it is replaced only when a digit stands in it before the next quote character
+of either kind, so `token="; hunter"` stays readable, as do `token="; it's9"` and, also after a password name, every
+such value that starts with `,` and a space. The same shape is ordinary text and code (`sep_token = "; and "`), which
+is why no digit-free value of a token or a key is taken. A value that starts with `;` or `,` also needs a closing quote
+followed by a space, one of `,;)]}&` or the end of the line (`token=";x9y8".` stays readable), and stays readable when
+a quote follows that first character. A line cut off before the closing quote is covered only for a value that starts
+with `;` and goes on, after any spaces, as one run of 8 or more characters with a digit and with no space, quote or one
+of `()[]{}<>;,`. A password that starts with `;` is covered as said for `v28` above. These are replaced with or
 without a digit: a value after a quoted name and `:` or an arrow (`"password": "; hunter"`), one in escaped quotes,
 one after an `Authorization` or cookie name, one after a secret flag and a space, a single-quoted one that goes on
 after an apostrophe (`token='; ab'cd'`), and one under a secret-like key of a structured record.
@@ -13463,7 +13472,8 @@ Options:
 changes and the command exits 1. When the entry is lost after the change, the command says that the
 change was done and not recorded, and exits 1: do not repeat it. A `place` that fails after the
 hold reached the ledger (the ledger could not be flushed to disk) leaves the hold in effect, and it
-is still recorded in the audit log: run `nova hold list` before you place it again.
+is still recorded in the audit log: run `nova hold list` before you place it again. So is a partly written
+ledger line that could not be removed, which reads as a hold: its entry carries `ledger_line: incomplete`.
 
 Holds are stored in **one store shared with the `/api/holds` routes**:
 `$NOVAFABRIC_HOME/registries/<registry>/holds.jsonl` (append-only; release stamps
@@ -14586,7 +14596,7 @@ make serve-topology-only
 | Flag | Default | Purpose |
 |---|---|---|
 | `--topology` | off | Enable topology endpoints + SPA. Automatically implies `--tv5`. Requires `--experimental`. |
-| `--console-read` | off | Mount the console's read operations, `POST /api/console/read/*` (**experimental**): sixty-six commands that only read, such as `nova label list` and `nova prompt history`, and [ten checks of a file you upload](api-reference.md#checks-on-uploaded-files-experimental). See [the API reference](api-reference.md#console-read-operations-experimental). |
+| `--console-read` | off | Mount the console's read operations, `POST /api/console/read/*` (**experimental**): sixty-six commands that only read, such as `nova label list` and `nova prompt history`, and [fourteen checks of a file you upload](api-reference.md#checks-on-uploaded-files-experimental). See [the API reference](api-reference.md#console-read-operations-experimental). |
 | `--topology-louvain-resolution FLOAT` | `1.0` (env `NOVA_TOPOLOGY_LOUVAIN_RESOLUTION`) | Louvain clustering resolution for the topology view: lower merges into fewer, larger clusters; higher splits further. |
 | `--tls-cert PATH` / `--tls-key PATH` | off | Serve HTTPS natively (ADR-0241, **experimental**). Both required together; the key must be `chmod 600` — material that is missing, unreadable, not PEM, encrypted or not a pair refuses to start. Env: `NOVA_TLS_CERT_PATH` / `NOVA_TLS_KEY_PATH`. |
 

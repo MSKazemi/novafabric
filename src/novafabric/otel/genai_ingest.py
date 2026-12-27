@@ -1213,10 +1213,12 @@ class _TraceCheck:
     parents: list[tuple[str, str]] = field(default_factory=list)
     traces: set[str] = field(default_factory=set)
     sessions: dict[str, set[str]] = field(default_factory=dict)
-    requested: list[tuple[str | None, str | None]] = field(default_factory=list)
+    #: ``(id, name, start of the requesting span in nanoseconds, 0 if unknown)``
+    requested: list[tuple[str | None, str | None, int]] = field(default_factory=list)
     executed: list[tuple[str | None, str]] = field(default_factory=list)
-    #: by call id, the tool names its spans state; ``None`` for a span that states none.
-    answered: dict[str, set[str | None]] = field(default_factory=dict)
+    #: by call id and the tool name its spans state (``None`` for a span that states
+    #: none), the latest end of those spans; infinity when one has no end.
+    answered: dict[str, dict[str | None, float]] = field(default_factory=dict)
 
     def span(self, span: dict[str, Any], attrs: dict[str, Any]) -> None:
         if span["error"]:
@@ -1253,7 +1255,9 @@ class _TraceCheck:
             if isinstance(value, str) and value:
                 self.sessions.setdefault(key, set()).add(value)
 
-    def call(self, kind: str, attrs: dict[str, Any], tool_name: str) -> None:
+    def call(
+        self, span: dict[str, Any], kind: str, attrs: dict[str, Any], tool_name: str
+    ) -> None:
         if kind == "tool":
             call_id = attrs.get("gen_ai.tool.call.id")
             call_id = call_id if isinstance(call_id, str) else None
@@ -1261,28 +1265,34 @@ class _TraceCheck:
             if call_id:
                 name = attrs.get("gen_ai.tool.name")
                 stated = name if isinstance(name, str) and name else None
-                self.answered.setdefault(call_id, set()).add(stated)
+                end = span["end_unix_nano"] or math.inf
+                ends = self.answered.setdefault(call_id, {})
+                ends[stated] = max(end, ends.get(stated, end))
             return
         calls, truncated = _requested_tool_calls(attrs)
-        self.requested += calls
+        start = span["start_unix_nano"]
+        self.requested += [(call_id, name, start) for call_id, name in calls]
         if truncated:
             self.reasons.add("tool_requests_truncated")
 
     def _tool_outcome_missing(self) -> bool:
         """A request is matched by call id, or without one by tool name.
 
-        A call id on a span that states another tool's name answers nothing.
+        A call id on a span that states another tool's name answers nothing, and
+        neither does a span that ended before the requesting span began: a later
+        turn may reuse an id.
         """
         ids = set()
-        for call_id, name in self.requested:
+        for call_id, name, asked_at in self.requested:
             if not call_id:
                 continue
-            found = self.answered.get(call_id)
-            if found is None or (name and not found & {name, None}):
+            found = self.answered.get(call_id, {})
+            ends = [end for stated, end in found.items() if not name or stated in (name, None)]
+            if not ends or max(ends) < asked_at:
                 return True
             ids.add(call_id)
         by_name = Counter(name for call_id, name in self.executed if call_id not in ids)
-        wanted = Counter(name for call_id, name in self.requested if not call_id)
+        wanted = Counter(name for call_id, name, _ in self.requested if not call_id)
         return any(name is None or count > by_name[name] for name, count in wanted.items())
 
     def finish(self) -> list[str]:
@@ -1933,14 +1943,13 @@ def _listed(spans: list[dict[str, Any]], key: str) -> int:
 _LINE_ROOM_BYTES = 1024 * 1024
 
 
-def _messages_that_fit(
-    event: dict[str, Any], unmapped: dict[str, Any], messages: MessageFields
+def _fields_that_fit(
+    fields: dict[str, Any], event: dict[str, Any], unmapped: dict[str, Any]
 ) -> dict[str, Any]:
-    """The record's message fields, or none when the line would pass what readers take.
+    """*fields* made for the record, or none when the line would pass what readers take.
 
-    The fields repeat what the attributes already hold, so a large record is left as sent.
+    They repeat what the attributes already hold, so a large record is left as sent.
     """
-    fields = messages.of(event)
     if not fields:
         return fields
     line = json.dumps({**event, **fields, "otlp.unmapped": unmapped})
@@ -2042,7 +2051,7 @@ def _map_spans(
         attrs = {k: v for k, v in attrs.items() if k not in kept}
         tool_name = attrs.get("gen_ai.tool.name")
         tool_name = str(tool_name) if tool_name else span["name"]
-        check.call(kind, attrs, tool_name)
+        check.call(span, kind, attrs, tool_name)
         event = _base_event(span, severity, incomplete="error" if kind == "tool" else "partial")
         # The default content mode withholds content and keeps its shape and
         # digest; FULL stores it and lists its digests.
@@ -2085,8 +2094,9 @@ def _map_spans(
             if not _FIELD_TYPES[key](event[key]):
                 _carry(key, event.pop(key), unmapped, gate, result)
         _keep_finish_reasons(event, unmapped, gate, result)
-        if kind == "model" and not gate.withhold:
-            event.update(_messages_that_fit(event, unmapped, messages))
+        if not gate.withhold:
+            made = messages.of(event) if kind == "model" else messages.of_tool(unmapped)
+            event.update(_fields_that_fit(made, event, unmapped))
         if airflow:
             fields = _AIRFLOW_NAMES | {k: name for k, (name, _) in _AIRFLOW_NUMBERS.items()}
             event.setdefault("extensions", {})[AIRFLOW_EXTENSION_KEY] = {

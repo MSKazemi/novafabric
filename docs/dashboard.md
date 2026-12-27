@@ -141,7 +141,8 @@ cannot serve sample data: sample mode exists only in the dashboard.
 The Commands tab has one form for each `nova` command. It writes a command line that you copy and run in
 your own terminal. It runs nothing, with one exception: on a server started with `--console-read`, the forms
 of sixty-six read commands can also [run on the server](#parity-classification-adr-0200-shipped-v0640)
-*(experimental)*.
+*(experimental)*, and so can the forms of fourteen
+[checks of a file you hold](#checks-of-a-file-you-hold-experimental) *(experimental)*.
 
 - **A missing value blocks Copy.** While a required argument, a required option or the command to capture
   is empty, the preview shows it in its place as `‹name›` (`‹value›` after an option), **Copy** is off and
@@ -1114,8 +1115,9 @@ server's list was cut.
 The other `nova evidence` commands are under **Commands that run in a terminal**, each **Copy only**
 with its reason: `sample-index`, `export-selection`, `bind-custody`, `attest-replay` and `runai import`
 sign with a private key on the host, and `verify-sample`, `check-admissibility` and `runai verify` need
-a file you hold, which no screen of the console uploads (`nova serve` has an experimental
-[upload route](api-reference.md#checks-on-uploaded-files-experimental) for `runai verify`).
+a file you hold, which this screen does not upload. On a server started with `--console-read`, the form of
+`evidence runai verify` in the Commands tab takes the files and
+[runs the check](#checks-of-a-file-you-hold-experimental) *(experimental)*.
 
 ### Shared investigation context: the same run in Runs, Evidence and Lineage *(experimental — issue #255)*
 
@@ -1812,7 +1814,7 @@ The dashboard exposes the **majority** of the read-side and many of the write-si
 | Compare two asset spec versions | `nova diff <name@v1> <name@v2>` | ✅ Registry tab → "Compare…" (v0.11) | `GET /api/assets/{name}/diff?from_version=&to_version=` — flattened field diff; green `+`, red `−`, yellow `~` table rows. Available on assets with ≥ 2 registered versions. |
 | Export signed evidence | `nova export-evidence <capsule> --output <zip> --key <pem>` | ✅ Runs tab → row "EXPORT ↗" button | Signs with the default evidence key, `$NOVAFABRIC_HOME/keys/signing_key.pem` — the key `nova init` writes (a pre-existing `keys/local-key.pem` from an earlier version is used when `signing_key.pem` is absent); auto-generated there if missing (audit-logged). The confirmation states this before anything is signed, and that a bundle of the same name is replaced. Output defaults to `~/.novafabric/evidence/<run_id>.zip`. **Limitation:** custom output paths and `--allow-unsafe-skips` are wired in the API but not surfaced as form controls in the UI yet. |
 | Place / release a legal hold | `nova hold create <registry> --reason … [--duration-days N]` / `nova hold release <hold-id>` | ✅ Holds tab (v0.11) | `POST /api/holds` + `POST /api/holds/{id}/release`. Active holds grouped by registry; inline release button; place-hold form with optional duration. **v0.12.7:** registry name input autocompletes from the list of registries shown on-screen. |
-| List active legal holds | `nova hold list <registry>` | ✅ Holds tab (v0.11) | `GET /api/holds` — lists every registry in the hold store shared with `nova hold` (`$NOVAFABRIC_HOME/registries/`, plus holds still at the pre-unification `<capsule-dir>/../registries/` and `./.novafabric/registries/`); A location that cannot be read or has gone away is listed as an active `__corrupt__:<registry>` hold; sidebar badge shows the number of active registry holds. A hold placed here blocks `nova retention` and `nova capsule delete` too. A [retention binding with `legal_hold: true`](cli-reference.md#binding-legal-hold) also keeps what it matches: the tab lists those bindings apart, with no release control, and says when a retention policy could not be read (experimental). It says "No active holds" only when neither kind exists and every policy was read, and the sidebar shows no zero otherwise. When a reload fails, the last list stays on screen under a "Refresh failed … may not be current" warning. |
+| List active legal holds | `nova hold list <registry>` | ✅ Holds tab (v0.11) | `GET /api/holds` — lists every registry in the hold store shared with `nova hold` (`$NOVAFABRIC_HOME/registries/`, plus holds still at the pre-unification `<capsule-dir>/../registries/` and `./.novafabric/registries/`); A location that cannot be read or has gone away is listed as an active `__corrupt__:<registry>` hold; sidebar badge shows the number of active registry holds. A hold placed here blocks `nova retention` and `nova capsule delete` too. A [retention binding with `legal_hold: true`](cli-reference.md#binding-legal-hold) also keeps what it matches: the tab lists those bindings apart, with no release control, and says when a retention policy could not be read (experimental). It says "No active holds" only when neither kind exists and every policy was read, and the sidebar shows no zero otherwise. When a reload fails, the last list stays on screen under a "Stale: could not refresh legal holds" warning that says it may not be current. |
 | Interactive policy check | *(no direct CLI equivalent — there is no `nova policy check`; the CLI surface is `nova policy test` for the Rego suite and `nova policy explain <decision-id>` for a past decision. Corrected 2026-08-01.)* | ✅ Policy tab (v0.11) | `POST /api/policy/check` — evaluates a `PolicyInput` (action, subject, resource) via the OPA engine and returns a `PolicyDecision`; large ALLOW/DENY badge + reason + metadata; yellow warning when OPA is not installed. **v0.12.7:** resource ref autocompletes `name@version` when kind = asset, or `run_id` when kind = capsule/replay; loads at mount from `GET /api/assets` and `GET /api/runs`. **v0.12.9 (DU-9):** Rego source textarea with 300 ms debounced client-side syntax check (missing `package`, unbalanced braces); advisory warning banner, does not block submission. **v0.13.2 (DC-5 Explain):** "explain" checkbox triggers `POST /api/policy/check` with `explain: true`; backend runs a second OPA subprocess with `--explain full --format pretty`; `trace_text` returned in `PolicyDecision`; decision result shows "show trace ↓" toggle that reveals a `max-h-64` scrollable monospace trace panel. **Scope:** checking the packaged policies needs `read`; submitting your own Rego source needs `admin` (403 otherwise), and every evaluation runs in a sandboxed `opa` (no server environment, no `opa.runtime`/`http.send`/`net.lookup_ip_addr`). |
 | Export GDPR Art.30 RoPA entry | `nova export-ropa <capsule> --output ropa.json` | ✅ Compliance tab → **GDPR Art.30 RoPA Export** (v0.37.0) | `POST /api/compliance/export/ropa` — optional `controller_name` / `controller_contact`; completeness badge + missing-fields list + JSON document display. |
 | Export AI-SBOM (CycloneDX 1.7) | `nova export-aibom <capsule> [--output aibom.json]` | ✅ Compliance tab → **AI-SBOM Export** (v0.37.0) | `POST /api/compliance/export/aibom` — component list (type/name/version/description), `serial_number`, `bom_format`. CycloneDX ML-BOM 1.7 (ECMA-424 2nd Edition) since v0.39.0. The result (or error) names its run and shows only while the Run ID field names that run; the HIPAA proof and RO-Crate panels behave the same way. |
@@ -2329,7 +2331,7 @@ A seal bypass is recorded in the seal's own chained log before it takes effect; 
 
 Not written to this log:
 
-- **Legal holds and PII erasure** are recorded in the hash-chained audit log; `nova audit-log export --source audit` writes it out and checks the chain. A hold is placed or released only when that log takes an entry (otherwise `503`), and an entry lost afterwards is answered with `audit_recorded: false`.
+- **Legal holds and PII erasure** are recorded in the hash-chained audit log; `nova audit-log export --source audit` writes it out and checks the chain. A hold is placed or released only when that log takes an entry (otherwise `503`), and an entry lost afterwards is answered with `audit_recorded: false`, which the Holds tab says on screen.
 - **Reading and checking** (queries, verify, validate, compare, cost, knowledge graph searches, the audit report) stores nothing. A refused policy check is recorded as `authz.denied`.
 - **The short-lived stream and download tickets**, a sign-out that was refused, and a session that ends by a time limit, a restart or `nova serve --end-sessions`.
 - **OTLP ingest** is a collector's traffic, not a dashboard action. Trace ingest is recorded only when the server is set to store content.
@@ -3130,7 +3132,7 @@ field's edge. Warnings use `--color-status-warning` everywhere; the
 Cost tab's *unpriced calls* notice used an undeclared `--color-warning` with a hard-coded
 fallback colour and now uses it too.
 
-### State names and the indigo accent *(works today; most views do not use the state names yet)*
+### State names and the indigo accent *(works today)*
 
 Each state that a screen can say about its data has one name and one token, `--color-state-<name>`.
 The token follows the theme. Several states share a colour, so the word is always written as well.
@@ -3153,8 +3155,9 @@ The two numbers are the lowest contrast on the three backgrounds, and on a 12 % 
 colour over them. The contrast test also fails when a state other than `proven` takes the colour of a
 passed check.
 
-The *partial UI* badges of the Infra tab and the *derived* tags of the event inspector take their
-colour from these names. The other views write the same colours through the tokens in the third column.
+The shared empty, loading and failed-read states, the *partial UI* badges of the Infra tab and the
+*derived* tags of the event inspector take their colour from these names. Elsewhere a view writes the
+same colour through the token in the third column.
 
 Indigo is `#818cf8` in the dark theme and `#4f46e5` in the light one. Lowest contrast, dark / light:
 accent text 6.32 / 5.67, button label 6.63 / 6.29, accent text on a 20 % accent mix 4.72 / 5.30. The
@@ -3485,6 +3488,26 @@ cannot be read, the form says so.
   a value the server refused (with the server's reason), a result that is too large, a busy server, a
   timeout, and a server that cannot run the command. None of them is shown as an empty result.
   **Cancel** stops a run; the answer of a cancelled run is not shown, even when it arrives later.
+
+#### Checks of a file you hold *(experimental)*
+
+Fourteen commands read a document you hold: `a2a-card verify`, `assure-alarm check`, `assure-impact report`,
+`assure-run check`, `passport verify`, `mcp card validate`, `eval dataset-version verify`,
+`replay-equivalence check`, `insurance sla verify`, `insurance coverage check`, `assure-baseline verify`,
+`eval suite-chain verify`, `safety-case verify` and `evidence runai verify`. On a server started with
+`--console-read`, their forms have a file chooser beside each file field and **Run on the server**.
+
+- **What is sent.** The bytes of the chosen files (a public key as its text) and the values the check takes,
+  to the [upload routes](api-reference.md#checks-on-uploaded-files-experimental). No path is sent: a browser
+  gives a file's name, never where it is. The command line names the chosen file, so **Copy** gives the command
+  to run from that file's folder.
+- **What is not sent.** A file over its size cap, or files over their cap together, keep **Run** off. A file
+  that holds the text `PRIVATE KEY` is not sent at all: the form says so when **Run** is pressed. The server
+  holds the same two rules.
+- **A run is named by id.** `assure-baseline verify`, `eval suite-chain verify`, `safety-case verify` and
+  `evidence runai verify` can check the file against a run the server holds; pick it in the field the form
+  names (`--run` or `--capsule`).
+- **Nothing of a file is stored** by the server. Its audit log keeps the size and SHA-256 of each file.
 
 ## Live data, freshness and limits (experimental)
 

@@ -2404,9 +2404,9 @@ export const api = {
   listHolds: () =>
     request<HoldsListResult>('/api/holds'),
   createHold: (registry: string, reason: string, duration_days?: number | null) =>
-    postJson<HoldRecord>('/api/holds', { registry, reason, duration_days: duration_days ?? null }),
+    postJson<HoldRecord & { audit_recorded?: false }>('/api/holds', { registry, reason, duration_days: duration_days ?? null }),
   releaseHold: (hold_id: string) =>
-    postJson<{ released: boolean; hold_id: string; registry: string }>(
+    postJson<{ released: boolean; hold_id: string; registry: string; audit_recorded?: false }>(
       `/api/holds/${encodeURIComponent(hold_id)}/release`,
       {},
     ),

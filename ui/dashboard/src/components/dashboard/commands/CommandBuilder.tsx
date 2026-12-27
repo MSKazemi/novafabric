@@ -1,10 +1,12 @@
-import { useState, useCallback, useId, Fragment } from 'react';
+import { useState, useCallback, useId, useMemo, useRef, Fragment } from 'react';
 import { clsx } from 'clsx';
 import { commandParts, commandLineError, JOURNEY_LABELS, type CommandDef, type CommandField, type Journey } from './commandRegistry';
 import { publicSiteUrl } from '../../../lib/links';
 import { FIELD_EDGE } from '../../../lib/fieldClass';
 import { READ_OPERATIONS, readOperationOf, type ReadOperationEntry } from './consoleRead';
 import RunOnServer from './RunOnServer';
+import { UPLOAD_OPERATIONS, fileFields, type ChosenFile, type ChosenFiles, type UploadOperationEntry } from './consoleUpload';
+import FileChooser from './FileChooser';
 import RunIdInput from './RunIdInput';
 import { useCapabilityState, type CapabilityState } from '../../../lib/featureGate';
 import { ErrorBox } from '../helpers';
@@ -33,7 +35,7 @@ const NOTHING_SET: Readonly<Record<string, string>> = {};
 // change — no manual reset logic needed.
 export default function CommandBuilder({ cmd }: { cmd: CommandDef }) {
   // Undefined for a command no server can run: most of them.
-  const operation: ReadOperationEntry | undefined = READ_OPERATIONS[cmd.name];
+  const operation: ReadOperationEntry | undefined = READ_OPERATIONS[cmd.name] ?? UPLOAD_OPERATIONS[cmd.name];
   return operation ? <ReadCommandForm cmd={cmd} operation={operation} /> : <CommandForm cmd={cmd} />;
 }
 
@@ -57,7 +59,30 @@ function CommandForm({
   // Where the server can run the command, its line must print what Run shows: the
   // switches that make the terminal print that JSON are set, and shown as set.
   const set = operation && served === 'available' ? operation.sameAsCli : NOTHING_SET;
-  const values: Record<string, string> = { ...typed, ...set };
+  // A check of files you hold: each file is chosen here, and the command line names it.
+  const uploadOperation: UploadOperationEntry | undefined =
+    served === 'available' ? UPLOAD_OPERATIONS[cmd.name] : undefined;
+  const takesFile = uploadOperation ? fileFields(uploadOperation) : NOTHING_SET;
+  const [picked, setPicked] = useState<ChosenFiles>({});
+  const picks = useRef(0);
+  const chosen: ChosenFiles = uploadOperation ? picked : {};
+  const named = Object.fromEntries(Object.entries(chosen).map(([key, { file }]) => [key, file.name]));
+  const values: Record<string, string> = { ...typed, ...named, ...set };
+  const upload = useMemo(
+    () => (uploadOperation ? { operation: uploadOperation, chosen: picked } : undefined),
+    [uploadOperation, picked],
+  );
+
+  const choose = useCallback((key: string, file: File | null) => {
+    picks.current += 1;
+    const next: ChosenFile | null = file ? { file, pick: picks.current } : null;
+    setPicked((prev) => {
+      const rest = Object.fromEntries(Object.entries(prev).filter(([name]) => name !== key));
+      return next ? { ...rest, [key]: next } : rest;
+    });
+    // The name of the file replaced whatever was typed: removing it leaves the field empty.
+    setValues((prev) => ({ ...prev, [key]: '' }));
+  }, []);
 
   const parts = commandParts(cmd, values);
   const preview = parts.map((p) => p.text).join(' ');
@@ -207,6 +232,8 @@ function CommandForm({
                       id={`cmd-field-${field.key}`}
                       value={values[field.key] ?? ''}
                       onChange={(value) => setField(field.key, value)}
+                      // A check that reads a run only when one is named.
+                      optional={uploadOperation !== undefined && !uploadOperation.required?.includes('run_id')}
                     />
                   );
                 }
@@ -219,7 +246,7 @@ function CommandForm({
                       id={`cmd-field-${field.key}`}
                       type={field.type}
                       list={listId}
-                      disabled={field.key in set}
+                      disabled={field.key in set || field.key in named}
                       value={values[field.key] ?? ''}
                       onChange={(e) => setField(field.key, e.target.value)}
                       placeholder={field.required ? '(required)' : '(optional)'}
@@ -235,6 +262,15 @@ function CommandForm({
                   </>
                 );
               })()}
+
+              {field.key in takesFile && (
+                <FileChooser
+                  id={`cmd-file-${field.key}`}
+                  label={field.label}
+                  chosen={field.key in chosen}
+                  onChoose={(file) => choose(field.key, file)}
+                />
+              )}
 
               <p className="mt-1 text-[11px] text-[var(--color-text-faint)]">
                 {field.hint}
@@ -258,9 +294,12 @@ function CommandForm({
           operation={operation}
           served={served}
           command={preview}
-          blocked={error !== null || missing.length > 0}
-          blockedId={missing.length > 0 ? blockedId : undefined}
+          // A check of files says itself what it needs: the command line also wants
+          // values, such as a directory, that Run never sends.
+          blocked={error !== null || (!upload && missing.length > 0)}
+          blockedId={!upload && missing.length > 0 ? blockedId : undefined}
           copyOnly={copyOnly}
+          upload={upload}
         />
       ) : copyOnly}
 

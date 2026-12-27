@@ -105,7 +105,7 @@ export const TERMINAL_GROUPS: readonly TerminalGroup[] = [
       {
         name: 'nova evidence runai verify',
         what: 'Check a Run:ai statement under a key you trust.',
-        reason: 'It needs the signed statement file you hold, and the console cannot upload it.',
+        reason: 'It needs the signed statement file you hold. This screen uploads none; its form in the Commands tab can (experimental).',
         line: () => novaCommand('nova evidence runai verify', {
           args: [placeholder('runai.intoto.json')],
           options: [

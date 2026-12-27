@@ -373,8 +373,8 @@ server never gains an organization it would refuse to restart with.
   [ADR-0182](../decisions.md)): `GET /health` and `GET /livez` (unauthenticated
   liveness), `GET /readyz` (database and migration-head checks, which give 503, and disk-space and
   writable-storage checks, which only report `degraded`; its
-  `object_store` check always reports `skipped`, because the server has no
-  object-store configuration surface yet), `GET /v0/version` (`reader` role) and
+  `object_store` check always reports `skipped`, because no object-store check is
+  wired into the probe, also with the S3 capsule store configured), `GET /v0/version` (`reader` role) and
   Prometheus `GET /metrics` (`reader` role unless `observability.metrics_exempt:
   true`; needs `prometheus-client` from the `[server]` extra). `/health`,
   `/livez`, `/readyz` and `/metrics` are exempt from rate limiting;

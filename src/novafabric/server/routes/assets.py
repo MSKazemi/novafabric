@@ -16,6 +16,7 @@ from typing import Annotated, Any
 from fastapi import APIRouter, Depends, Query, Response
 
 from novafabric._stored_record import reading_stored_text
+from novafabric.serve import off_loop
 from novafabric.serve.refusal_text import spec_refusal
 from novafabric.server.auth import AuthContext
 from novafabric.server.config import ServerConfig
@@ -183,7 +184,8 @@ async def create_asset(
     from novafabric.registry.service import (
         DuplicateAssetError,
         RegistrationStatusError,
-        register_asset,
+        prepare_registration,
+        write_registration,
     )
     from novafabric.spec.validator import SpecValidationError, validate_spec
 
@@ -192,20 +194,21 @@ async def create_asset(
         tmp_path = Path(tmp.name)
 
     try:
-        try:
-            spec = validate_spec(tmp_path)
-        except SpecValidationError as exc:
-            raise ValidationError(f"spec validation failed: {spec_refusal(exc, tmp_path)}")
+        async with off_loop.SPECS:
+            try:
+                spec = await off_loop.in_thread(validate_spec, tmp_path)
+            except SpecValidationError as exc:
+                raise ValidationError(f"spec validation failed: {spec_refusal(exc, tmp_path)}")
 
-        note(name=spec.name, version=spec.version)
-        try:
-            result = register_asset(
-                spec, tmp_path, db_path=db_path, actor=f"server:{_auth.subject}"
-            )
-        except RegistrationStatusError as exc:
-            raise ValidationError(str(exc), code="registration_status_not_allowed")
-        except DuplicateAssetError as exc:
-            raise ConflictError(str(exc))
+            note(name=spec.name, version=spec.version)
+            try:
+                prepared = await off_loop.in_thread(prepare_registration, spec)
+                # On the loop, like the server's other writes: see off_loop.
+                result = write_registration(prepared, db_path, actor=f"server:{_auth.subject}")
+            except RegistrationStatusError as exc:
+                raise ValidationError(str(exc), code="registration_status_not_allowed")
+            except DuplicateAssetError as exc:
+                raise ConflictError(str(exc))
     finally:
         try:
             tmp_path.unlink()

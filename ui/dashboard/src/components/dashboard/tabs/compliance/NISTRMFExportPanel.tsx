@@ -3,7 +3,7 @@ import { api } from '../../../../lib/api';
 import { SuggestInput } from '../../../ui/SuggestInput';
 import CopyButton from '../../../ui/CopyButton';
 import { FIELD_EDGE } from '../../../../lib/fieldClass';
-import { novaCommand, pathWord } from '../../../../lib/shell';
+import { novaCommand, placeholder } from '../../../../lib/shell';
 import { ErrorBox } from '../../helpers';
 
 // ---------- NIST AI RMF report panel (nova export-nist-rmf — cap-009) ----------
@@ -128,7 +128,7 @@ export default function NISTRMFExportPanel({ runIds }: { runIds: string[] }) {
             </div>
           )}
           <p className="text-[10px] font-mono text-[var(--color-text-faint)]">
-            $ {novaCommand('nova export-nist-rmf', { args: [pathWord(resultFor)], options: [['--output', 'nist-rmf.json']] })}
+            $ {novaCommand('nova export-nist-rmf', { args: [placeholder('capsule_dir')], options: [['--output', 'nist-rmf.json']] })}
           </p>
         </div>
       )}

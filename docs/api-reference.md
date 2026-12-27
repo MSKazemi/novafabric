@@ -805,7 +805,9 @@ The body is a JSON object with the parameters, `{}` when there are none, of at m
 - **What three of them answer for a run.** `preservation reseal verify` and `preservation ltv verify` check the
   run's `facets.preservation`: a run without one is **404**, and a stored record that cannot be parsed is **422**
   (the command says what is wrong with it). `ledger status` lists the streams that have a sidecar chain, `[]` when
-  there is none; it checks no signature, and a run whose streams and chains are together over 64 MiB is **413**.
+  there is none; it checks no signature. A run whose streams and chains are together over 64 MiB or 200,000 records
+  is **413**, the limits of `ledger verify`, and the read stops at its time limit between streams. Below `admin`,
+  stream file names are cleaned as in other console reads.
 - **`pii status` needs `admin`.** It tells which subject HMACs of a run have a key, since when and in which tenant.
   It reads the server's `dek.db` and `NOVA_PII_PEPPER`. It makes no copy of the key store: when only a copy could
   read it (a write-ahead log left without its index) the answer is **503**.
@@ -947,8 +949,8 @@ The body is a JSON object with the parameters, `{}` when there are none, of at m
 
 *Status: **experimental**, under the same flag, `--console-read`.* Fourteen commands that read a document you hold
 answer for an uploaded copy of it. Ten name no run and read no store of the server. Four check the document against
-one run of the server's capsule directory, which `run_id` names. The dashboard has no form for them yet: call the
-route.
+one run of the server's capsule directory, which `run_id` names. The form of each of these commands in the dashboard's
+[Commands tab](dashboard.md#checks-of-a-file-you-hold-experimental) takes the files, or call the route.
 
 | Method | Path | Scope | Files (most bytes) and other parameters | The same as |
 |---|---|---|---|---|
@@ -1210,7 +1212,7 @@ and counts the records as rejected (`partialSuccess`).
 | `GET` | `/api/openapi.json` | openapi |
 | `POST` | `/api/stream-ticket` | Mint a single-use ticket for one live stream (`read` scope). See [Live streams](#live-streams-tickets-and-token-re-checks). |
 | `GET` | `/api/stats` | Aggregate counts for the HomeTab. `incomplete_run_count` (additive, experimental, #273): runs whose capsule still carries `metadata.capture_incomplete` (the run list's `capture_incomplete`), also counted by recorded status. It is `null` when the run counts are refused (the runs index is behind the disk, or there is no index and the store is over the [no-index limit](#reads-with-no-runs-index)), and while a large store is being checked: each refresh reads at most 2,000 manifests or 64 MiB, so a store of N capsules reaches a number after about N / 2,000 refreshes (the stats refresh every few seconds). Absent on older servers. |
-| `POST` | `/api/validate-spec` | Validate an asset YAML spec without registering — mirrors `nova validate <spec>`. Specs are parsed one at a time, off the event loop, here and in the two registration routes. |
+| `POST` | `/api/validate-spec` | Validate an asset YAML spec without registering — mirrors `nova validate <spec>`. Specs are handled one at a time and parsed off the event loop, here and in the two registration routes, as in `nova server`'s `POST /v0/assets`; the registry write runs on the loop. |
 | `GET` | `/api/version` | Server `version`, `build_sha` and `build_sha_source` (`stamp`: the commit a release build was stamped with, or `NOVA_BUILD_SHA`; `git`: a source checkout's commit, not a release build; `unknown`: an installed wheel without a stamp), dashboard API contract (`api_contract`, `MAJOR.MINOR`) and the `capabilities` it serves, read off the mounted routes (flag-dependent ones listed in `flag_dependent`), and an optional `identity` block ([what it carries](#the-identity-block-of-get-apiversion)) and an optional `access` block ([what the credential may not call](#the-access-block-of-get-apiversion)). `read` scope. Experimental (#263); see "Version diagnostics" in [dashboard.md](dashboard.md). |
 
 ## Runs & capsules  (34)
@@ -1950,7 +1952,7 @@ The route indexes without opening a file watcher. Before 2026-10-23 each request
 
 | Method | Path | Summary |
 |---|---|---|
-| `POST` | `/api/query` | Execute a Capsule Query DSL document (`{q, engine?}`) — the same JSON/YAML query object `nova query --query-file` accepts, not a free-text/SQL string (ADR-0129, no new grammar). Read-only, capped at 5000 rows regardless of the plan's own `limit`; a 422 on any parse/allow-list failure or, on a shared server, a query over more runs than one request reads; a 503 with `Retry-After` and `indexing: {done, total}` while a shared server is still indexing new runs; a 500 only when the capsule store itself cannot be indexed, whose `detail` is `indexing the capsule store failed (details in the server log, error ref …)`. A single capsule that cannot be indexed is left out and named in the optional `unusable_capsules: {total, capsule_ids}`. |
+| `POST` | `/api/query` | Execute a Capsule Query DSL document (`{q, engine?}`) — the same JSON/YAML query object `nova query --query-file` accepts, not a free-text/SQL string (ADR-0129, no new grammar). Query documents are read one at a time, off the event loop. Read-only, capped at 5000 rows regardless of the plan's own `limit`; a 422 on any parse/allow-list failure or, on a shared server, a query over more runs than one request reads; a 503 with `Retry-After` and `indexing: {done, total}` while a shared server is still indexing new runs; a 500 only when the capsule store itself cannot be indexed, whose `detail` is `indexing the capsule store failed (details in the server log, error ref …)`. A single capsule that cannot be indexed is left out and named in the optional `unusable_capsules: {total, capsule_ids}`. |
 
 ## readyz  (1)
 

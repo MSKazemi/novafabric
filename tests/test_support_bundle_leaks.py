@@ -443,7 +443,7 @@ def test_a_flag_glued_to_an_auth_pair_stays_hidden_in_a_record() -> None:
 
 
 def test_the_ruleset_version_moved() -> None:
-    assert REDACTION_RULESET_VERSION == "v27"
+    assert REDACTION_RULESET_VERSION == "v29"
 
 
 def test_the_forms_are_masked_in_a_log_member(tmp_path: Path) -> None:

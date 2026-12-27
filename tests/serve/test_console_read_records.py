@@ -212,6 +212,107 @@ def test_streams_over_the_size_limit_are_refused_before_they_are_read(
     assert read == []
 
 
+TOO_LARGE = (
+    "ledger.status: the evidence streams of this run are over the read limit; "
+    "`nova ledger status` prints it"
+)
+
+
+def _ledger_of(directory: Path, *streams: str) -> None:
+    from novafabric.trust.ledger._chain import write_chain
+
+    for stream in streams:
+        (directory / f"{stream}.jsonl").write_text("{}\n" * 3, encoding="utf-8")
+        write_chain(directory, stream)
+
+
+def _chains_built(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """The streams a chain is built of from here on."""
+    from novafabric.trust.ledger import _chain
+
+    built: list[str] = []
+    real = _chain.build_chain
+
+    def spy(capsule_dir: Path, stream: str) -> Any:
+        built.append(stream)
+        return real(capsule_dir, stream)
+
+    monkeypatch.setattr(_chain, "build_chain", spy)
+    return built
+
+
+@pytest.mark.parametrize("held", ["records of the streams", "commas of a chain"])
+def test_a_ledger_over_the_record_limit_is_refused_before_a_chain_is_built(
+    home: Path, monkeypatch: pytest.MonkeyPatch, held: str
+) -> None:
+    directory = _run(home)
+    _ledger_of(directory, "model-calls", "tool-calls")  # six records together
+    client = _client(home)
+    if held == "commas of a chain":
+        chain = directory / ".ledger" / "tool-calls.chain.json"
+        chain.write_text(json.dumps([0] * 100), encoding="utf-8")  # no entry at all
+        monkeypatch.setattr(console_read, "_MAX_CHAIN_COMMAS", 50)
+    else:
+        monkeypatch.setattr(console_read, "_MAX_LEDGER_RECORDS", 5)
+    built = _chains_built(monkeypatch)
+
+    response = _post(client, LEDGER)
+
+    assert response.status_code == 413, response.text
+    assert response.json()["detail"] == TOO_LARGE
+    assert built == []
+
+
+def test_a_ledger_at_the_record_limit_is_read(
+    home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _ledger_of(_run(home), "model-calls", "tool-calls")
+    monkeypatch.setattr(console_read, "_MAX_LEDGER_RECORDS", 6)
+
+    response = _post(_client(home), LEDGER)
+
+    assert response.status_code == 200, response.text
+    assert [row["record_count"] for row in response.json()["result"]["streams"]] == [3, 3]
+
+
+def test_the_deadline_stops_a_ledger_read_between_streams(
+    home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _ledger_of(_run(home), "model-calls", "tool-calls")
+    client = _client(home)
+    built = _chains_built(monkeypatch)
+
+    def check(stores: object) -> None:
+        if built:  # the time is up once the first stream is read
+            raise TimeoutError
+
+    monkeypatch.setattr(console_read, "_check_time", check)
+
+    response = _post(client, LEDGER)
+
+    assert response.status_code == 504, response.text
+    assert built == ["model-calls"]
+
+
+def test_a_reader_gets_a_stream_file_name_cleaned(home: Path) -> None:
+    name = "password=hunter2-of-the-run"
+    _ledger_of(_run(home), name)
+    client = _client(home)
+    secret = "issued-read-" + "k" * 24
+    token_store.issue("test-read", secret, "read")
+
+    whole = _post(client, LEDGER).json()["result"]["streams"]
+    client.headers["Authorization"] = f"Bearer {secret}"
+    response = _post(client, LEDGER)
+
+    assert response.status_code == 200, response.text
+    assert "hunter2" not in response.text
+    assert [row["stream"] for row in whole] == [name]
+    shown = response.json()["result"]["streams"]
+    # Only the name is changed: the head and the state are what the command prints.
+    assert [{**row, "stream": name} for row in shown] == whole
+
+
 def test_pii_status_is_for_admin_only(home: Path) -> None:
     _run(home)
     secret = "issued-operate-" + "k" * 20

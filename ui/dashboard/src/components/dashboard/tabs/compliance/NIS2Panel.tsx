@@ -5,7 +5,7 @@ import ToggleButton from '../../../ui/primitives/ToggleButton';
 import { useLocalMru } from './useLocalMru';
 import { FIELD_EDGE } from '../../../../lib/fieldClass';
 import SealStatusNotice from '../../../ui/SealStatusNotice';
-import { novaCommand, orPlaceholder, pathWord } from '../../../../lib/shell';
+import { novaCommand, orPlaceholder, placeholder } from '../../../../lib/shell';
 import { ErrorBox } from '../../helpers';
 
 // ---------- NIS2 export panel ----------
@@ -114,7 +114,7 @@ export default function NIS2Panel({ runIds }: { runIds: string[] }) {
 
       <div className="font-mono text-[10px] text-[var(--color-text-faint)] px-2 py-1 bg-[var(--color-bg-sunken)] rounded border border-[var(--color-border)]">
         $ {novaCommand('nova export-nis2', {
-          args: [pathWord(runId)],
+          args: [placeholder('capsule_dir')],
           options: [['--output', './out/nis2.json'], ['--incident-id', orPlaceholder(incidentId, 'id')], ['--phase', String(phase)]],
         })}
       </div>

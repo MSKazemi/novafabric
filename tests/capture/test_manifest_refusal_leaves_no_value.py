@@ -66,6 +66,7 @@ def redaction_misses_names(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(secrets, "_redact_named", lambda name, value, *a, **k: value)
     monkeypatch.setattr(secrets, "_mask_password_field", lambda key, value, *a, **k: value)
     monkeypatch.setattr(secrets, "_mask_named_lines", lambda value, *a, **k: value)
+    monkeypatch.setattr(secrets, "_mask_held_secrets", lambda value, *a, **k: value)
 
 
 @pytest.mark.parametrize("place", sorted(_PLACES))
@@ -206,3 +207,43 @@ def test_the_line_check_changes_nothing_the_gate_accepts(tmp_path: Path, value: 
     redacted, _, _ = scanner.redact_manifest({"note": value, "next_token": "abc12345x"})
 
     assert redacted == {"note": value, "next_token": "abc12345x"}
+
+
+# ── the failure path masks what only a flag or a name marks, at any depth ──
+
+_HELD_VALUE = "x9abc" + "12345"
+
+#: Entries in which nothing but a flag or a name beside the value says that it is a secret.
+_NAMED_ELSEWHERE: dict[str, dict[str, Any]] = {
+    "a flag in a nested command": {
+        "extensions": {"x.example": {"command": ["p", "--token", _HELD_VALUE]}}
+    },
+    "a flag in a nested argv": {
+        "extensions": {"x.example": {"argv": ["p", f"--api-key={_HELD_VALUE}"]}}
+    },
+    "a nested shell line": {
+        "extensions": {"x.example": {"command": ["sh", "-c", f"p --token {_HELD_VALUE}"]}}
+    },
+    "a name before a value in a command": {"command": ["p", "client_secret:", _HELD_VALUE]},
+    "a password name and value": {
+        "metadata": {"env": [{"name": "DB_PASSWORD", "value": _HELD_VALUE}]}
+    },
+    "a password list": {"extensions": {"x.example": {"password": [_HELD_VALUE]}}},
+}
+
+
+@pytest.mark.parametrize("case", sorted(_NAMED_ELSEWHERE))
+def test_failure_path_masks_what_a_flag_or_a_name_marks(
+    tmp_path: Path, case: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def fail(*args: Any, **kwargs: Any) -> Any:
+        raise OSError("disk full")
+
+    monkeypatch.setattr(finalize, "write_redacted_manifest", fail)
+
+    result, capsule_dir = _finalize(tmp_path, _manifest(_NAMED_ELSEWHERE[case]))
+
+    assert result.sealed is False
+    assert (capsule_dir / "capsule.yaml").is_file()
+    assert _holding(tmp_path, _HELD_VALUE) == []
+    assert _HELD_VALUE not in str(result.manifest)
