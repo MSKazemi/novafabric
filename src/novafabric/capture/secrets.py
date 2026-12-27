@@ -19,7 +19,12 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, BinaryIO, NamedTuple
 
-from novafabric._capsule_fs import CapsuleEntryError, open_capsule_file, replace_capsule_file
+from novafabric._capsule_fs import (
+    CapsuleEntryError,
+    open_capsule_file,
+    replace_capsule_file,
+    writable_folder,
+)
 from novafabric._json_depth import check_nesting
 from novafabric.capture._control_sequences import (
     SEQUENCE_PATTERN,
@@ -1625,11 +1630,42 @@ def _regular_files(
     return sorted(found)
 
 
+def _is_pii_manifest(path: Path) -> bool:
+    """Whether *path* is in the form of the ``--pii-subject`` stage's redaction manifest.
+
+    The stage writes it after the maskers, so a file of the name that they meet is the
+    workload's unless it reads exactly as one (a recovered capture that got that far).
+    """
+    from novafabric.compliance.pii.manifest import (  # noqa: PLC0415
+        RedactionManifest,
+        RedactionManifestEntry,
+    )
+
+    try:
+        if path.stat().st_size > MAX_ARTIFACT_SCAN_BYTES:
+            return False
+        data = json.loads(path.read_bytes())
+        manifest = RedactionManifest.model_validate(data)
+    except (OSError, ValueError, RecursionError):
+        return False
+    fields = set(RedactionManifestEntry.model_fields)
+    return (
+        set(data) == set(RedactionManifest.model_fields)
+        and bool(manifest.entries)
+        and all(set(entry) <= fields for entry in data["entries"])
+        and all(
+            re.fullmatch(r"sha256:[0-9a-f]{64}", entry.subject_id_hmac)
+            for entry in manifest.entries
+        )
+    )
+
+
 def _is_own_record(path: Path, ref: str) -> bool:
     """Whether *ref* is NovaFabric's own file, which the maskers do not read.
 
     The manifest is masked as a mapping before it is written; the proof, the redaction
-    manifest and the replay policy are composed here; a workload's hook and capture-health
+    manifest (:func:`_is_pii_manifest`) and the replay policy are composed here; a
+    workload's hook and capture-health
     reports are read and removed before the seal; and the hook loader is known by its
     bytes, so a file the workload put in its place is read like any other.
     """
@@ -1637,8 +1673,10 @@ def _is_own_record(path: Path, ref: str) -> bool:
     from novafabric.capture.workload_hooks import HOOKS_PREFIX  # noqa: PLC0415
     from novafabric.runners._sitecustomize import HOOK_LOADER  # noqa: PLC0415
 
-    if ref in _RESIDUAL_EXCLUDED or ref in ("redaction_manifest.json", "replay.yaml"):
+    if ref in _RESIDUAL_EXCLUDED or ref == "replay.yaml":
         return True
+    if ref == "redaction_manifest.json":
+        return _is_pii_manifest(path)
     if ref.startswith((WORKLOAD_HEALTH_PREFIX, HOOKS_PREFIX)) and ref.endswith(".json"):
         return "/" not in ref
     if ref != "sitecustomize.py":
@@ -3824,15 +3862,17 @@ class SecretScannerV0:
 
     def _replace(self, ref: str, data: bytes | Iterable[bytes], file_mode: int) -> None:
         if self._staged is None:
-            replace_capsule_file(
-                self._dir, ref, data, operation=_SCAN_OPERATION, file_mode=file_mode
-            )
+            with writable_folder(self._dir, ref):
+                replace_capsule_file(
+                    self._dir, ref, data, operation=_SCAN_OPERATION, file_mode=file_mode
+                )
         else:
             self._staged.replace(ref, data, file_mode=file_mode)
 
     def _remove(self, path: Path) -> None:
         if self._staged is None:
-            path.unlink()
+            with writable_folder(self._dir, path.relative_to(self._dir).as_posix()):
+                path.unlink()
         else:
             self._staged.remove(path.relative_to(self._dir).as_posix())
 

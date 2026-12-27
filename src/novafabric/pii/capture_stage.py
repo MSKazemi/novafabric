@@ -67,6 +67,7 @@ from novafabric._capsule_fs import (
     is_capsule_regular_file,
     open_capsule_file,
     replace_capsule_file,
+    writable_folder,
 )
 from novafabric._lines import split_lines
 from novafabric.capture import secrets as _secrets
@@ -74,8 +75,12 @@ from novafabric.capture.file_effects import FILE_EFFECTS_REF
 from novafabric.compliance.pii.detector import PIIDetector, PIISpan, RegexDetector
 from novafabric.compliance.pii.manifest import RedactionManifest, RedactionManifestEntry
 from novafabric.masking._pipeline import (
+    RECEIPTS_FILE,
+    UnmaskedFileError,
+    _removed,
     _walk,
     _walk_mode,
+    _walk_receipt,
     _withheld,
     bounded_lines,
     default_targets,
@@ -316,28 +321,36 @@ class SubjectEnvelopeStage:
         survive the erasure it is meant to support (EDPB 01/2025).
         """
         errors: list[dict[str, Any]] = []
+        stuck: list[str] = []
         walk = default_targets(capsule_dir) if targets is None else targets
         for filename, _kind in walk:
             if not is_capsule_regular_file(capsule_dir, filename):
                 continue
-            try:
-                self._file(capsule_dir, filename, run_id, errors, mask_only=False)
-            except Exception:  # noqa: BLE001 — must not crash capture
-                logger.warning(
-                    "pii_envelope_file_failed",
-                    extra={"event": "pii_envelope_file_failed", "target_ref": filename},
-                )
+            with writable_folder(capsule_dir, filename):
                 try:
-                    self._file(capsule_dir, filename, run_id, errors, mask_only=True)
-                    errors.append(self._error(filename, "redact"))
-                except Exception:  # noqa: BLE001 — last resort: drop, never plaintext
+                    self._file(capsule_dir, filename, run_id, errors, mask_only=False)
+                except Exception:  # noqa: BLE001 — must not crash capture
+                    logger.warning(
+                        "pii_envelope_file_failed",
+                        extra={"event": "pii_envelope_file_failed", "target_ref": filename},
+                    )
                     try:
-                        replace_capsule_file(
-                            capsule_dir, filename, b"", operation=_FILE_OPERATION
-                        )
-                    finally:
+                        self._file(capsule_dir, filename, run_id, errors, mask_only=True)
+                        errors.append(self._error(filename, "redact"))
+                    except Exception:  # noqa: BLE001 — last resort: drop, never plaintext
+                        try:
+                            replace_capsule_file(
+                                capsule_dir, filename, b"", operation=_FILE_OPERATION
+                            )
+                        except Exception:  # noqa: BLE001 — the other files go on
+                            if not _removed(capsule_dir, filename):
+                                stuck.append(filename)
+                                continue
                         errors.append(self._error(filename, "drop"))
-        self._write_manifest(capsule_dir, run_id)
+        with writable_folder(capsule_dir, MANIFEST_FILENAME):
+            self._write_manifest(capsule_dir, run_id)
+        if stuck:
+            raise UnmaskedFileError(stuck)
         return [], errors
 
     def mask_mapping(
@@ -484,7 +497,9 @@ class SubjectEnvelopeStage:
                 locator = f"{filename}#L{_n}" + (f" {p}" if p else "")
                 return self._protect(v, locator, run_id, errors, mask_only=mask_only)
 
-            new_obj, changed = self._walk_event(obj, "", apply)
+            # A receipt's numbers are measurements and its hash covers the line.
+            receipt = _walk_receipt(obj, apply) if filename == RECEIPTS_FILE else None
+            new_obj, changed = receipt or self._walk_event(obj, "", apply)
             if changed:
                 out.append(json.dumps(new_obj) + ("\n" if line.endswith("\n") else ""))
                 changed_any = True
@@ -649,10 +664,17 @@ class ChainedCaptureStages:
     ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
         findings: list[dict[str, Any]] = []
         errors: list[dict[str, Any]] = []
+        stuck: list[str] = []
         for stage in self._stages:
-            f, e = stage.run(capsule_dir, run_id, targets=targets)
+            try:
+                f, e = stage.run(capsule_dir, run_id, targets=targets)
+            except UnmaskedFileError as exc:  # the later stages still have their files
+                stuck += [ref for ref in exc.refs if ref not in stuck]
+                continue
             findings.extend(f)
             errors.extend(e)
+        if stuck:
+            raise UnmaskedFileError(stuck)
         return findings, errors
 
     def mask_mapping(

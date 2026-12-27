@@ -1259,6 +1259,40 @@ def _parent_dir_fd(
     return dir_fd
 
 
+@contextmanager
+def writable_folder(root: Path, rel: str | PurePosixPath) -> Iterator[None]:
+    """Let the owner write to the folder of capsule file *rel* while it is rewritten.
+
+    A workload can leave a folder read-only, and a rewrite renames a new file into
+    it. The folder is opened following no link and its mode is put back. One that
+    cannot be changed (another owner, a read-only filesystem) is left as it is,
+    and the rewrite itself then fails.
+    """
+    parts = _split_rel(rel)
+    fd: int | None = None
+    restore: int | None = None
+    if os.open in os.supports_dir_fd:
+        try:
+            fd = _parent_dir_fd(
+                root, parts, "/".join(parts), "rewriting a file", CapsuleLinkError
+            )
+            mode = stat.S_IMODE(os.fstat(fd).st_mode)
+            if not mode & stat.S_IWUSR:
+                os.fchmod(fd, mode | stat.S_IWUSR)
+                restore = mode
+        except (OSError, CapsuleEntryError):
+            pass  # the rewrite reports what is wrong with the folder
+    try:
+        yield
+    finally:
+        if fd is not None:
+            try:
+                if restore is not None:
+                    os.fchmod(fd, restore)
+            finally:
+                os.close(fd)
+
+
 def _write_all(out: BinaryIO, data: bytes | Iterable[bytes]) -> None:
     if isinstance(data, (bytes, bytearray, memoryview)):
         out.write(data)

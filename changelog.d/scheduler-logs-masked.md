@@ -9,5 +9,7 @@ section: Security
   workload wrote into the capsule directory, and after a failed masking step or
   `nova doctor --recover`, which now withhold these files too. A text file over 64 MiB is now
   masked a line at a time instead of being skipped by maskers or withheld by `--pii-subject`.
+  Masked energy receipts still pass `nova energy verify`. A read-only folder in a capsule no
+  longer stops the masking.
   Check capsules from scheduled runs made with `--masker`, `--masking-config`,
   `.novafabric/masking.yaml` or `--pii-subject` before you share them.

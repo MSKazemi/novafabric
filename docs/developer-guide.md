@@ -2635,9 +2635,13 @@ Failure semantics (the contract your masker lives under):
   file the capsule keeps (`target_ref` `outputs/stdout.txt#L3`): the files under
   `inputs/` and `outputs/`, the job log files a `slurm`, `pbs` or `lsf` capture leaves
   in the capsule, the kept `.pbs` job script, and files the workload wrote into the
-  capsule directory. It is not offered `redaction-proof.json`,
-  `redaction_manifest.json`, `replay.yaml` or NovaFabric's own hook loader, or a file
-  NovaFabric composes after the masking step from already masked data. A file over the
+  capsule directory. It is not offered `redaction-proof.json`, the
+  `redaction_manifest.json` that `--pii-subject` writes, `replay.yaml` or NovaFabric's
+  own hook loader, or a file NovaFabric composes after the masking step from already
+  masked data. In `energy-receipts.jsonl` it is offered the text of each receipt but not
+  the values NovaFabric defines (enums, ids, timestamps, hashes); the `payload_hash` of
+  a receipt that verified before the change is computed again, so
+  `nova energy verify` still passes, and one that did not verify still does not. A file over the
   64 MiB scan limit is read a line at a time, so all of it is kept; only a line that is
   itself over the limit is replaced by a marker and recorded in `masker_errors[]`
   (`reason: oversize`, `action_taken: drop`). Binary files are not offered to maskers:
@@ -2657,7 +2661,11 @@ Failure semantics (the contract your masker lives under):
   `masker_errors[]`. The raw value is never written.
 - **Fail-safe for the workload.** A masker failure never crashes or blocks the captured
   command; capture continues. If the masking step itself fails, the files it was to mask
-  are withheld, never stored unmasked. A capture whose writing fails before the masking step, and `nova doctor --recover`, run no
+  are withheld, never stored unmasked. An energy receipt keeps its figures; only its text is
+  withheld. A read-only folder in the capsule is made writable for the rewrite and then set
+  back. If a file can be neither masked, withheld nor removed (one that another user owns,
+  say), the other files are still masked, the file is named in the log, and the capture
+  fails with the capsule left unfinished. A capture whose writing fails before the masking step, and `nova doctor --recover`, run no
   masker: where maskers apply they withhold every file the maskers read. This includes the job log
   files in the capsule, which may be the only copy of output past the capture cap; to keep the
   raw logs whatever happens, set the runner's `output_dir` outside the capsule (files there are
