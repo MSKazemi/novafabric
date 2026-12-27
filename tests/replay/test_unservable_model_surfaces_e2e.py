@@ -74,13 +74,15 @@ class Ollama(BaseHTTPRequestHandler):
         body = json.dumps({"model": "probe-model", "created_at": "2026-01-01T00:00:00Z",
                            "message": {"role": "assistant", "content": ANSWER},
                            "done": True, "done_reason": "stop"}).encode()
+        # Logged before the reply: this is a daemon thread, and once the reply is read
+        # the workload may exit before anything written after it.
+        with open(os.environ["AGENT_SIDE"], "a") as f:
+            f.write("ollama-server-hit\n")
         self.send_response(200)
         self.send_header("content-type", "application/json")
         self.send_header("content-length", str(len(body)))
         self.end_headers()
         self.wfile.write(body)
-        with open(os.environ["AGENT_SIDE"], "a") as f:
-            f.write("ollama-server-hit\n")
 
     def log_message(self, *a):
         pass
