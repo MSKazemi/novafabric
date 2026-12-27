@@ -118,6 +118,41 @@ def test_validate_schemas_unresolved_ref_is_visible_not_fatal(
     assert "unresolvable schema_ref" in result.output
 
 
+@pytest.mark.parametrize("target", ["arguments", "result"])
+def test_validate_schemas_recorded_violation_that_cannot_be_rechecked_fails_the_gate(
+    tmp_path: Path, target: str
+) -> None:
+    """When the re-check reaches no verdict, the one recorded at capture still counts
+    toward the gate."""
+    record = _tool_call(**{f"{target}_schema_ref": "/srv/app/schema.json"})
+    record["schema_validation"] = {f"{target}_valid": False, "errors": []}
+    capsule_dir = _make_capsule(tmp_path, [record])
+
+    report_only = runner.invoke(app, ["validate", "--schemas", str(capsule_dir)])
+    gate = runner.invoke(
+        app,
+        ["validate", "--schemas", "--fail-on-schema-violation", str(capsule_dir)],
+    )
+
+    assert report_only.exit_code == 0
+    assert "violation recorded at capture" in report_only.output
+    assert gate.exit_code == 1
+
+
+def test_validate_schemas_recheck_overrides_a_recorded_violation(tmp_path: Path) -> None:
+    record = _tool_call()
+    record["schema_validation"] = {"arguments_valid": False, "errors": []}
+    capsule_dir = _make_capsule(tmp_path, [record])
+
+    result = runner.invoke(
+        app,
+        ["validate", "--schemas", "--fail-on-schema-violation", str(capsule_dir)],
+    )
+
+    assert result.exit_code == 0
+    assert "violation recorded at capture" not in result.output
+
+
 def test_validate_schemas_write_backfills_verdicts(tmp_path: Path) -> None:
     capsule_dir = _make_capsule(tmp_path, [_tool_call()])
     result = runner.invoke(

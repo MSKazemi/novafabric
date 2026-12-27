@@ -491,6 +491,11 @@ def _validate_tool_schemas(
             f"  [yellow]![/yellow] {safe(report.not_checked)} record(s) not checked: "
             "schema validation did not finish"
         )
+    if report.recorded_violations:
+        console.print(
+            f"  [red]✗[/red] {safe(report.recorded_violations)} record(s) hold a "
+            "violation recorded at capture that could not be checked again"
+        )
     for violation in report.violations:
         console.print(
             f"  [red]✗[/red] {safe(violation['tool_name'])} "
@@ -511,7 +516,10 @@ def _validate_tool_schemas(
     # A74: under the gate an unparseable line is a violation. A record the
     # gate could not read must not pass it (A23: never True for the unchecked).
     if fail_on_violation and (
-        report.violations or report.not_checked or report.unparseable
+        report.violations
+        or report.recorded_violations
+        or report.not_checked
+        or report.unparseable
     ):
         raise typer.Exit(code=1)
 
