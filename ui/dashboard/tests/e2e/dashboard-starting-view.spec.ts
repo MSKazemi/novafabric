@@ -87,6 +87,18 @@ for (const view of VIEWS) {
   });
 }
 
+// A starting view applies to a bare address. A link that names a run is not one.
+for (const param of ['run', 'run_a', 'run_b']) {
+  test(`a link with ?${param}= and no tab opens Home, as with no starting view`, async ({ page }) => {
+    await choose(page, 'operations');
+    await mockApi(page);
+    await gotoDashboard(page, `${param}=run-001`);
+    await expect(heading(page)).toHaveText('Home');
+    expect(urlParam(page, 'tab')).toBeNull();
+    expect(urlParam(page, param)).toBe('run-001');
+  });
+}
+
 test('choosing a view reorders the sidebar at once, keeps the current screen and stores one word', async ({ page }) => {
   await mockApi(page);
   await gotoDashboard(page, 'tab=policy');
