@@ -689,7 +689,7 @@ def _index_and_meter(
     summary="Get a run capsule by run_id",
     responses={
         200: {"model": CapsuleDetail, "description": "The run capsule."},
-        **error_responses(400, 401, 403, 404, 409, 413, 422),
+        **error_responses(400, 401, 403, 404, 409, 413, 422, 503),
     },
 )
 async def get_capsule(

@@ -204,7 +204,11 @@ from novafabric.serve.inflight_bodies import install_body_budget
 from novafabric.serve.inflight_bodies import (
     max_inflight_body_bytes as resolve_max_inflight_body_bytes,
 )
-from novafabric.serve.json_stream import encoded_json_response, streamed_json_response
+from novafabric.serve.json_stream import (
+    chunked_json_response,
+    json_chunks,
+    streamed_json_response,
+)
 from novafabric.serve.lineage_scan import (
     MAX_VALIDATE_LINEAGE_BYTES,
     LineageAnswerTooLargeError,
@@ -3362,55 +3366,67 @@ def create_app(
         # line at a time (ADR-0339).
         bounds = read_bounds(diff_configured, shared=diff_shared, headers=request.headers)
         paged = limit is not None or offset > 0
-        async with off_loop.manifest_turn(request, cdir) as large:
-            if bounds is None and not paged:
-                detail = await off_loop.in_thread(load_full_capsule, cdir)
-            else:
-                from novafabric.diff._engine import (  # noqa: PLC0415
-                    ComparisonTooLargeError,
-                    ReadLimits,
-                )
-                from novafabric.serve.run_detail_read import (  # noqa: PLC0415
-                    RunChangedError,
-                    RunRead,
-                )
+        from novafabric.eval.score_store import seal_findings  # noqa: PLC0415
 
-                limits = ReadLimits() if bounds is None else ReadLimits(*bounds)
-                read = RunRead(limits, offset, limit)
+        full = full_paths(request)
 
-                def bounded_read() -> dict[str, Any]:
-                    read.check_size(cdir)
-                    body = load_full_capsule(cdir, read.manifest, read.records, read.model_calls)
-                    if paged:
-                        body["page"] = read.page()
-                    return body
-
-                try:
-                    detail = await asyncio.get_running_loop().run_in_executor(
-                        run_reads, bounded_read
-                    )
-                except ComparisonTooLargeError as exc:
-                    message = too_large_detail(
-                        exc.measure, exc.limit, exc.found, run_id, file=exc.file, paged=paged
-                    )
-                    raise HTTPException(status_code=413, detail=message) from exc
-                except RunChangedError as exc:
-                    detail_text = "Not shown: run changed while reading, retry."
-                    raise HTTPException(status_code=409, detail=detail_text) from exc
-            from novafabric.eval.score_store import seal_findings  # noqa: PLC0415
-
-            findings = await off_loop.in_thread(seal_findings, cdir)
+        def shown(body: dict[str, Any]) -> dict[str, Any]:
+            findings = seal_findings(cdir)
             if findings:  # the records are still returned, never without saying this
-                detail["findings"] = findings
-            full = full_paths(request)
-            detail = shown_fields(detail, "capsule_path", full=full)
-            detail["manifest"] = shown_manifest(detail["manifest"], full=full)
-            if large:
-                # Serialized inside the turn, so that the parsed detail is not kept for
-                # as long as the client takes to read it.
-                return await encoded_json_response(detail)
-        # Sent in chunks: a long run's records are tens of megabytes (#270).
-        return await streamed_json_response(detail)
+                body["findings"] = findings
+            body = shown_fields(body, "capsule_path", full=full)
+            body["manifest"] = shown_manifest(body["manifest"], full=full)
+            return body
+
+        # A large manifest's detail is serialized before the next large one is read,
+        # so that only the bytes are kept while a slow client reads them. The others
+        # are sent in chunks: a long run's records are tens of megabytes (#270).
+        if bounds is None and not paged:
+            async with off_loop.manifest_turn(request, cdir) as large:
+                detail = await off_loop.in_thread(lambda: shown(load_full_capsule(cdir)))
+                if large:
+                    return chunked_json_response(
+                        await off_loop.in_thread(json_chunks, detail)
+                    )
+            return await streamed_json_response(detail)
+
+        from novafabric.diff._engine import (  # noqa: PLC0415
+            ComparisonTooLargeError,
+            ReadLimits,
+        )
+        from novafabric.serve.run_detail_read import (  # noqa: PLC0415
+            RunChangedError,
+            RunRead,
+        )
+
+        limits = ReadLimits() if bounds is None else ReadLimits(*bounds)
+        read = RunRead(limits, offset, limit)
+
+        # No manifest turn here: the reader thread takes these one at a time, and a
+        # turn held in its queue would stop the other reads while it is busy.
+        def bounded_read() -> dict[str, Any] | list[bytes]:
+            read.check_size(cdir)
+            body = load_full_capsule(cdir, read.manifest, read.records, read.model_calls)
+            if paged:
+                body["page"] = read.page()
+            body = shown(body)
+            return json_chunks(body) if off_loop.any_large((cdir,)) else body
+
+        try:
+            answer = await asyncio.get_running_loop().run_in_executor(
+                run_reads, bounded_read
+            )
+        except ComparisonTooLargeError as exc:
+            message = too_large_detail(
+                exc.measure, exc.limit, exc.found, run_id, file=exc.file, paged=paged
+            )
+            raise HTTPException(status_code=413, detail=message) from exc
+        except RunChangedError as exc:
+            detail_text = "Not shown: run changed while reading, retry."
+            raise HTTPException(status_code=409, detail=detail_text) from exc
+        if isinstance(answer, list):
+            return chunked_json_response(answer)
+        return await streamed_json_response(answer)
 
     @app.get(
         "/api/runs/{run_id}/file/{filepath:path}",

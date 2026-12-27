@@ -5215,7 +5215,19 @@ export interface operations {
             };
             429: components["responses"]["TooManyRequests"];
             500: components["responses"]["CapsuleIntegrity"];
-            503: components["responses"]["Unavailable"];
+            /** @description The server is busy or cannot reach what it reads; retry after `Retry-After`. */
+            503: {
+                headers: {
+                    /** @description Seconds to wait before a retry. */
+                    "Retry-After"?: number;
+                    /** @description `busy` when the request was refused before any of it was handled, so sending it again is safe. */
+                    "X-Nova-Admission"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
         };
     };
     delete_capsule_v0_capsules__run_id__delete: {

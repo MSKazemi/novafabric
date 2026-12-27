@@ -456,9 +456,11 @@ resets a connection whose response makes no progress (**experimental**). See
 
 Only a few requests read a capsule's manifest at once, one when it is over 256 KiB, and the others
 wait their turn (`GET /v0/capsules/{run_id}`; on `nova serve` the run detail, run children, failure
-diagnosis, forensics timeline, safety case, trust radar and OpenLineage events). When 8 requests
-already wait for large manifests, or 64 for the others, the next is answered **503** with
-`Retry-After: 5`; on `nova server` its code is `server_busy`.
+diagnosis, forensics timeline, safety case, trust radar and OpenLineage events). A run detail that is
+paged or held to read limits takes its turn at its own reader instead, one at a time. When 8
+requests already wait, the next is answered **503** with `Retry-After: 5`; on `nova server` its code
+is `server_busy`. The places in the queue are not shared out between callers: one caller who keeps
+asking for a large run can fill them, and the others are then answered 503.
 
 `nova serve` and `nova server` check the credential first: with a body within the size limit, a
 missing or invalid credential is answered **401** whatever the body holds, and a body with a declared

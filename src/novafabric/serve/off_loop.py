@@ -37,10 +37,10 @@ LARGE_MANIFEST_BYTES = 256 * 1024
 LARGE_MANIFESTS = anyio.CapacityLimiter(1)
 #: The other runs, a few at a time, so that a small one does not wait for a large one.
 MANIFESTS = anyio.CapacityLimiter(4)
-#: How many requests may wait for each; one more is refused. A large read takes seconds
-#: for each MiB, and ``nova server`` keeps a download slot for as long as one waits.
-MAX_WAITING_LARGE = 8
-MAX_WAITING = 64
+#: How many requests may wait for a turn, of either kind together; one more is refused.
+#: ``nova server`` holds a download slot (16 by default) for each request that waits or
+#: has a turn, so this and the 5 turns leave some of them free.
+MAX_WAITING = 8
 
 
 class ManifestReadsBusy(HTTPException):
@@ -59,7 +59,8 @@ async def in_thread(fn: Callable[..., _T], /, *args: Any, **kwargs: Any) -> _T:
     return await anyio.to_thread.run_sync(partial(fn, *args, **kwargs))
 
 
-def _any_large(capsule_dirs: tuple[Path, ...]) -> bool:
+def any_large(capsule_dirs: tuple[Path, ...]) -> bool:
+    """Whether one of *capsule_dirs* has a manifest too large to read beside another."""
     for capsule_dir in capsule_dirs:
         for name in (*MANIFEST_NAMES, SEALED_ENVELOPE):
             try:
@@ -122,14 +123,16 @@ async def manifest_turn(request: Request, *capsule_dirs: Path) -> AsyncIterator[
         ManifestReadsBusy: too many requests wait already.
         HTTPException: 499, the client went while the request waited.
     """
-    large = await in_thread(_any_large, capsule_dirs)
+    large = await in_thread(any_large, capsule_dirs)
     limiter = LARGE_MANIFESTS if large else MANIFESTS
     borrower = object()
     try:
         limiter.acquire_on_behalf_of_nowait(borrower)
     except anyio.WouldBlock:
-        most = MAX_WAITING_LARGE if large else MAX_WAITING
-        if limiter.statistics().tasks_waiting >= most:
+        waiting = sum(
+            queue.statistics().tasks_waiting for queue in (LARGE_MANIFESTS, MANIFESTS)
+        )
+        if waiting >= MAX_WAITING:
             raise ManifestReadsBusy from None
         await _wait_for_turn(limiter, borrower, request)
     try:
