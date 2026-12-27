@@ -12,6 +12,7 @@ from __future__ import annotations
 from typing import Any
 
 from novafabric._command_line import nova_command
+from novafabric._oneline import visible
 
 
 class ReplayDivergenceError(Exception):
@@ -487,7 +488,7 @@ class ReplayOverrideUnenforceableError(Exception):
     @staticmethod
     def describe(unenforceable: list[dict[str, Any]]) -> str:
         detail = "; ".join(
-            f"{u['tool_name']!r} (transport {', '.join(u['transports'])})"
+            f"{u['tool_name']!r} (transport {visible(', '.join(u['transports']))})"
             for u in unenforceable
         )
         return (

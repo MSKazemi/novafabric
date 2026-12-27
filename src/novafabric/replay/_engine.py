@@ -20,6 +20,7 @@ import yaml
 from novafabric import _bounded_yaml
 from novafabric._capsule_fs import read_required_capsule_member
 from novafabric._capsule_manifest import CapsuleManifestError
+from novafabric._oneline import printable, visible
 from novafabric._paths import default_replays_dir
 from novafabric._record_limit import check_record_count
 from novafabric.audit import AuditEventType, AuditLog, resolve_audit_log_path
@@ -344,8 +345,8 @@ def _invocation_report(plan: ReexecutionPlan) -> str:
         return ""
     return (
         "Command (the recorded process invocation of an adapter capsule, ADR-0306 Q7):\n"
-        f"  {shlex.join(plan.command)}\n"
-        f"  cwd: {plan.cwd}\n"
+        f"  {visible(shlex.join(plan.command))}\n"
+        f"  cwd: {visible(plan.cwd)}\n"
         "  stdin: closed (/dev/null)\n\n"
     )
 
@@ -355,8 +356,9 @@ def _write_dry_run_report(result_dir: Path, text: str) -> None:
 
     A recorded tool name can hold a lone surrogate, which UTF-8 cannot; it is escaped.
     """
+    # Each line escapes its own capsule values; this is for one that does not.
     (result_dir / "dry_run_report.txt").write_text(
-        text, encoding="utf-8", errors="backslashreplace"
+        printable(text), encoding="utf-8", errors="backslashreplace"
     )
 
 
@@ -723,7 +725,7 @@ class ReplayEngine:
         )
         result_dir.mkdir(parents=True, exist_ok=True)
         if dry_run:
-            _write_dry_run_report(result_dir, f"REFUSED: {refusal}\n")
+            _write_dry_run_report(result_dir, f"REFUSED: {visible(refusal)}\n")
         write_replay_result(result, result_dir)
         return result
 
@@ -1227,7 +1229,7 @@ class ReplayEngine:
         refusal: dict[str, Any] | None = None
         if self._flags.mode == "intervention" and withheld is not None:
             refusal = withheld.as_error()
-            report = f"REFUSED: {withheld}\n\n{report}"
+            report = f"REFUSED: {visible(withheld)}\n\n{report}"
         if self._flags.mode == "mocked":
             # ADR-0319: each recorded model call replay cannot serve would run live.
             coverage = evaluator.coverage(tool_calls)
@@ -1236,8 +1238,9 @@ class ReplayEngine:
             if unserved:
                 report += "Model calls mocked replay cannot serve (ADR-0319):\n" + "".join(
                     f"  [{_unserved_label(r, recorded_model_records or [])}] "
-                    f"model call ({system_of(r)}, "
-                    f"{endpoint_host(r) or 'host not recorded'}){_why_unserved(r)}\n"
+                    f"model call ({visible(system_of(r))}, "
+                    f"{visible(endpoint_host(r) or 'host not recorded')})"
+                    f"{visible(_why_unserved(r))}\n"
                     for r in unserved
                 )
             # ADR-0306 r3c: unservable model calls made inside a served tool call.
@@ -1246,8 +1249,9 @@ class ReplayEngine:
                 report += (
                     "Model calls inside a served tool call (never made, ADR-0306 r3c):\n"
                     + "".join(
-                        f"  [COVERED by {outer.get('tool_name')}] model call "
-                        f"({system_of(r)}, {endpoint_host(r) or 'host not recorded'})\n"
+                        f"  [COVERED by {visible(outer.get('tool_name'))}] model call "
+                        f"({visible(system_of(r))}, "
+                        f"{visible(endpoint_host(r) or 'host not recorded')})\n"
                         for r, outer in covered
                     )
                 )
@@ -1263,8 +1267,9 @@ class ReplayEngine:
             overrides = evaluator.override_report(tool_calls)
             if overrides:
                 report += "Tool overrides (replay.yaml):\n" + "".join(
-                    f"  {o['tool_name']}  allow={'true' if o['decision'] == 'allow' else 'false'}"
-                    f"  honoured={'yes' if o['honoured'] else 'no'}  ({o['reason']})\n"
+                    f"  {visible(o['tool_name'])}  "
+                    f"allow={'true' if o['decision'] == 'allow' else 'false'}"
+                    f"  honoured={'yes' if o['honoured'] else 'no'}  ({visible(o['reason'])})\n"
                     for o in overrides
                 )
             message = refusal_message(manifest, "mocked")
@@ -1284,34 +1289,39 @@ class ReplayEngine:
             )
             if message is not None:
                 refusal = {"type": CapsuleNotReplayableError.error_type, "message": message}
-                report = f"REFUSED: {message}\n\n{report}"
+                report = f"REFUSED: {visible(message)}\n\n{report}"
             elif surface_error is not None and not self._flags.permissive:
                 refusal = surface_error.as_error()
-                report = f"REFUSED: {surface_error}\n\n{report}"
+                report = f"REFUSED: {visible(surface_error)}\n\n{report}"
             elif withheld is not None:
                 refusal = withheld.as_error()
-                report = f"REFUSED: {withheld}\n\n{report}"
+                report = f"REFUSED: {visible(withheld)}\n\n{report}"
             elif tool_error is not None and not self._flags.permissive:
                 refusal = tool_error.as_error()
-                report = f"REFUSED: {tool_error}\n\n{report}"
+                report = f"REFUSED: {visible(tool_error)}\n\n{report}"
             elif unenforceable:
                 not_enforced = ReplayOverrideUnenforceableError(unenforceable)
                 if self._flags.permissive:
                     report = (
-                        f"WARNING ({not_enforced.kind}, --permissive): {not_enforced}\n\n{report}"
+                        f"WARNING ({not_enforced.kind}, --permissive): "
+                        f"{visible(not_enforced)}\n\n{report}"
                     )
                 else:
                     refusal = not_enforced.as_error()
-                    report = f"REFUSED: {not_enforced}\n\n{report}"
+                    report = f"REFUSED: {visible(not_enforced)}\n\n{report}"
             # Under --permissive these warn that a call runs; with content
             # withheld nothing runs, so they are not added.
             warns = message is None and withheld is None
             if surface_error is not None and self._flags.permissive and warns:
                 report = (
-                    f"WARNING ({surface_error.kind}, --permissive): {surface_error}\n\n{report}"
+                    f"WARNING ({surface_error.kind}, --permissive): "
+                    f"{visible(surface_error)}\n\n{report}"
                 )
             if tool_error is not None and self._flags.permissive and warns:
-                report = f"WARNING ({tool_error.kind}, --permissive): {tool_error}\n\n{report}"
+                report = (
+                    f"WARNING ({tool_error.kind}, --permissive): "
+                    f"{visible(tool_error)}\n\n{report}"
+                )
             if self._flags.hermetic:
                 # ADR-0322 D7: the dry run runs the same preflight as the real run.
                 try:
@@ -1326,7 +1336,7 @@ class ReplayEngine:
                 except HermeticUnavailableError as exc:
                     if refusal is None:
                         refusal = exc.as_error()
-                        report = f"REFUSED: {exc}\n\n{report}"
+                        report = f"REFUSED: {visible(exc)}\n\n{report}"
                 else:
                     report += (
                         f"Hermetic (ADR-0322): {sandbox.label()} preflight passed; the "
@@ -1343,7 +1353,7 @@ class ReplayEngine:
         elif self._flags.mode == "intervention" and refusal is None:
             if reason is not None:
                 report = (
-                    f"NOT RE-EXECUTED: {reason}; --mode intervention would emit "
+                    f"NOT RE-EXECUTED: {visible(reason)}; --mode intervention would emit "
                     f"the counterfactual streams only.\n\n{report}"
                 )
             elif evaluator.has_deny_override():
@@ -1352,10 +1362,10 @@ class ReplayEngine:
                 )
                 if evaluator.intervention_refuses():
                     refusal = not_enforced.as_error()
-                    report = f"REFUSED: {not_enforced}\n\n{report}"
+                    report = f"REFUSED: {visible(not_enforced)}\n\n{report}"
                 else:
                     report = (
-                        f"WARNING ({not_enforced.kind}, --permissive): {not_enforced}"
+                        f"WARNING ({not_enforced.kind}, --permissive): {visible(not_enforced)}"
                         f"\n\n{report}"
                     )
 

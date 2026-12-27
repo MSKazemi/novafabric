@@ -23,6 +23,7 @@ from dataclasses import dataclass
 from typing import Any, Literal
 
 from novafabric._capsule_fs import CapsuleRequiredFileError
+from novafabric._oneline import visible
 from novafabric.replay._contract import (
     NO_COVERAGE,
     TOOL_SURFACE_MCP,
@@ -603,7 +604,7 @@ class PolicyEvaluator:
         model calls because they could not be read."""
         decisions = self.check_all(tool_calls, not_run=not_run)
         not_loaded = (
-            f"replay.yaml tool_overrides not loaded: {self.overrides_error}; "
+            f"replay.yaml tool_overrides not loaded: {visible(self.overrides_error)}; "
             "--mode mocked refuses this capsule until it is fixed\n"
             if self.overrides_error else ""
         )
@@ -635,7 +636,9 @@ class PolicyEvaluator:
                 icon = f"COVERED by {d.label_note}"
             elif d.label_note:
                 icon = f"{icon} ({d.label_note})"
+            # Names, classes and reasons quote the capsule: each stays on its line.
             lines.append(
-                f"  [{icon}] {d.tool_name}  mutation_class={d.mutation_class}  ({d.reason})\n"
+                f"  [{visible(icon)}] {visible(d.tool_name)}  "
+                f"mutation_class={visible(d.mutation_class)}  ({visible(d.reason)})\n"
             )
         return "".join(lines)

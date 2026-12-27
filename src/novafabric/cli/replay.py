@@ -10,7 +10,7 @@ from rich.console import Console
 
 from novafabric._capsule_manifest import CapsuleManifestError
 from novafabric._command_line import nova_command
-from novafabric._oneline import printable
+from novafabric._oneline import printable, visible
 from novafabric._paths import default_replays_dir
 from novafabric.cli._capsule_ref import CapsuleRefError, resolve_capsule_ref
 from novafabric.cli._markup import safe as escape
@@ -454,7 +454,7 @@ def replay_cmd(
 
     incomplete = incomplete_capsule_warning(capsule_dir, "nova replay")
     if incomplete is not None:
-        typer.echo(incomplete, err=True)  # stderr: never mixed into a --json result
+        typer.echo(visible(incomplete), err=True)  # stderr: never mixed into a --json result
     if mode is ReplayMode.intervention and intervention_file is None:
         console.print(
             "[red]--mode intervention requires --intervention-file[/red]"
@@ -506,20 +506,23 @@ def replay_cmd(
     try:
         result = masked_for_display(engine.run())
     except ReplayEnvironmentMismatchError as exc:
-        typer.echo(printable(exc), err=True)
+        typer.echo(visible(exc), err=True)
         raise typer.Exit(code=EXIT_ENVIRONMENT_MISMATCH) from exc
     except CapsuleManifestError as exc:
-        typer.echo(f"cannot replay: {exc}. Repair or re-capture the capsule (exit 2).", err=True)
+        typer.echo(
+            f"cannot replay: {visible(exc)}. Repair or re-capture the capsule (exit 2).",
+            err=True,
+        )
         raise typer.Exit(code=2) from exc
     except InterventionError as exc:
-        console.print(f"[red]✗ Intervention error:[/red] {escape(str(exc))}")
+        console.print(f"[red]✗ Intervention error:[/red] {escape(visible(exc))}")
         raise typer.Exit(code=1) from exc
 
     if result.status == "dry_run":
         dry_report_path = base / result.replay_id / "dry_run_report.txt"
         if dry_report_path.exists():
             console.print(
-                dry_report_path.read_text(encoding="utf-8"),
+                printable(dry_report_path.read_text(encoding="utf-8")),
                 end="",
                 markup=False,
                 highlight=False,
@@ -550,7 +553,7 @@ def replay_cmd(
         else:
             console.print("  [red]not eligible for exact replay:[/red]")
             for reason in result.exact_reasons or []:
-                console.print(f"    - {escape(reason)}")
+                console.print(f"    - {escape(visible(reason))}")
     if result.mode == "semantic":
         if result.similarity_score is not None:
             console.print(f"  similarity: {result.similarity_score:.4f}")
@@ -584,7 +587,8 @@ def replay_cmd(
                 f"capsule; {live_calls} model call{'s' if live_calls != 1 else ''} "
                 "counted live"
             )
-            console.print(served_line, style="yellow", markup=False, highlight=False)
+            # The system names and hosts are the capsule's.
+            console.print(visible(served_line), style="yellow", markup=False, highlight=False)
         else:
             console.print(served_line)
         not_intercepted = (result.tool_calls_recorded or 0) - (
@@ -613,7 +617,8 @@ def replay_cmd(
                 continue
             count = int(entry.get("count") or 0)
             console.print(
-                f"  [LIVE] tool call ({entry.get('surface')}: {entry.get('tool_name')})"
+                f"  [LIVE] tool call ({visible(entry.get('surface'))}: "
+                f"{visible(entry.get('tool_name'))})"
                 + (f" x{count}" if count > 1 else "")
                 + " — not served from the capsule",
                 style="yellow",
@@ -625,7 +630,7 @@ def replay_cmd(
                 continue
             count = int(entry.get("count") or 0)
             console.print(
-                printable(
+                visible(
                     ("  [LIVE]" if entry["outcome"] == RAN_LIVE else "  [LIVE?]")
                     + f" tool call (undeclared: {entry.get('tool_name')})"
                     + (f" x{count}" if count > 1 else "")
@@ -636,7 +641,7 @@ def replay_cmd(
         rerun = contract.get("tool_calls_not_interceptable_tools") or []
         if rerun:
             console.print(
-                printable(
+                visible(
                     f"  [LIVE] recorded tool(s) replay does not intercept: {', '.join(rerun)} "
                     "— each ran live if the workload called it again"
                 ),
@@ -670,14 +675,18 @@ def replay_cmd(
         or masking_failed
         or result.error.get("type") in _STOP_REASONS_THE_EXIT_CODE_CANNOT_SHOW
     ):
+        # A masker error quotes the operator's own config and may span lines; every
+        # other message may quote the capsule and stays on one.
+        shown = printable if masking_failed else visible
         console.print(
-            f"  {result.error.get('type', 'error')}: {result.error.get('message', '')}",
+            shown(f"  {result.error.get('type', 'error')}: {result.error.get('message', '')}"),
             style="red",
             markup=False,
         )
     if result.divergence_reason:
         colour = "red" if result.status == "failure" else "yellow"
-        console.print(f"  [{colour}]divergence: {escape(result.divergence_reason)}[/{colour}]")
+        said = escape(visible(result.divergence_reason))
+        console.print(f"  [{colour}]divergence: {said}[/{colour}]")
     if permissive and result.mode == "mocked":
         contract = result.replay_contract or {}
         _print_model_calls(
@@ -695,7 +704,7 @@ def replay_cmd(
 
     if result.env_warnings:
         for w in result.env_warnings:
-            console.print(f"  [yellow]⚠ {escape(str(w.get('message', '')))}[/yellow]")
+            console.print(f"  [yellow]⚠ {escape(visible(w.get('message', '')))}[/yellow]")
 
     if result.fidelity is not None:
         _print_fidelity(result.fidelity)
@@ -703,7 +712,7 @@ def replay_cmd(
     if result.intervention is not None and result.intervention.get("output_capsule_removed"):
         console.print(
             "  [yellow]⚠ no output capsule: "
-            f"{escape(str(result.intervention['output_capsule_removed']))}[/yellow]",
+            f"{escape(visible(result.intervention['output_capsule_removed']))}[/yellow]",
             highlight=False,
         )
 
@@ -712,7 +721,7 @@ def replay_cmd(
     ):
         console.print(
             "  [yellow]⚠ substitution not delivered to the re-executed workload: "
-            f"{escape(str(result.intervention.get('substitution_note', '')))}[/yellow]",
+            f"{escape(visible(result.intervention.get('substitution_note', '')))}[/yellow]",
             highlight=False,
         )
 
@@ -801,7 +810,7 @@ def _print_model_calls(
             style="red", markup=False, highlight=False,
         )
     for message in list(dict.fromkeys(messages))[:5]:
-        console.print(f"    {printable(message)}", markup=False, highlight=False)
+        console.print(f"    {visible(message)}", markup=False, highlight=False)
 
 
 def _print_network(contract: dict[str, Any], *, blocked: bool = False) -> None:
@@ -846,7 +855,7 @@ def _print_network(contract: dict[str, Any], *, blocked: bool = False) -> None:
             or contract.get("launched_process_observed") is False  # a wrapper ran unseen
         ):
             line += "; a lower bound (network_observation_coverage: partial)"
-        console.print(printable(line), markup=False, highlight=False)
+        console.print(visible(line), markup=False, highlight=False)
         _print_unserved_network(contract)
         lookups = int(contract.get("network_name_lookups") or 0)
         if lookups:
@@ -857,7 +866,7 @@ def _print_network(contract: dict[str, Any], *, blocked: bool = False) -> None:
             )
     if not children:
         return
-    names = printable(", ".join(contract.get("child_processes_argv0") or []) or "unnamed")
+    names = visible(", ".join(contract.get("child_processes_argv0") or []) or "unnamed")
     started = (
         f"{children}{'+' if contract.get('child_processes_capped') else ''} child "
         f"process{'es' if children != 1 else ''} started during the replay ({names})"
@@ -886,7 +895,7 @@ def _print_unserved_network(contract: dict[str, Any]) -> None:
     unserved = int(contract.get("network_connections_unserved") or 0)
     if not unserved:
         return
-    where = printable(", ".join(contract.get("network_destinations_unserved") or []))
+    where = visible(", ".join(contract.get("network_destinations_unserved") or []))
     line = (
         f"  ✗ unserved network: {_plural(unserved, 'non-loopback connection attempt')}"
         f" no served surface answered ({where})"
@@ -942,7 +951,7 @@ def _print_capsule_seal(seal: dict[str, str] | None) -> None:
         line, colour = "verified", "green"
     else:
         line, colour = f"invalid ({reason})", "red"
-    console.print(f"  capsule seal: {printable(line)}", style=colour, markup=False, highlight=False,
+    console.print(f"  capsule seal: {visible(line)}", style=colour, markup=False, highlight=False,
                   soft_wrap=True)
 
 
@@ -991,7 +1000,7 @@ def _print_fidelity(fidelity: dict[str, Any]) -> None:
     if verdict == FIDELITY_FAILED and fidelity.get("reason"):
         line += f" — {fidelity['reason']}"
     colour = "green" if verdict == FIDELITY_FAITHFUL else "yellow"
-    console.print(printable(line), style=colour, markup=False, highlight=False)
+    console.print(visible(line), style=colour, markup=False, highlight=False)
     if verdict == FIDELITY_FAITHFUL:  # a verdict never without its scope
         console.print(f"    scope: {FIDELITY_SCOPE}", markup=False, highlight=False)
     if fidelity.get("recorded_call_substitution_exercised") is False:  # absent: unknown
@@ -1003,19 +1012,19 @@ def _print_fidelity(fidelity: dict[str, Any]) -> None:
     for check in checks:  # a tool call that ran no function replay knows of
         if check.get("name") == "undeclared_tool_calls" and check.get("advisory"):
             console.print(
-                f"    note: {printable(check.get('note'))}",
+                f"    note: {visible(check.get('note'))}",
                 style="yellow", markup=False, highlight=False,
             )
     for check in checks:  # why a required check could not be computed
         if check.get("name") in uncompared and check.get("note"):
             console.print(
-                f"    {printable(check.get('name'))}: {printable(check.get('note'))}",
+                f"    {visible(check.get('name'))}: {visible(check.get('note'))}",
                 style="yellow", markup=False, highlight=False,
             )
     for check in checks:  # told apart from a change, and said
         note = str(check.get("note") or "")
         if check.get("equal") is True and TIME_ONLY_NOTE in note:
-            console.print(f"    note: {printable(note)}", markup=False, highlight=False)
+            console.print(f"    note: {visible(note)}", markup=False, highlight=False)
     for check in checks:  # which calls sent something else
         if check.get("name") == "model_request_content" and check.get("equal") is False:
             how = (
@@ -1025,7 +1034,7 @@ def _print_fidelity(fidelity: dict[str, Any]) -> None:
             )
             console.print(
                 "    warning: model requests differ from the recording "
-                f"({how}): {printable(check.get('note'))}",
+                f"({how}): {visible(check.get('note'))}",
                 style="yellow", markup=False, highlight=False,
             )
     files = next((c for c in checks if c.get("name") == "file_effects"), {})
@@ -1043,7 +1052,7 @@ def _print_fidelity(fidelity: dict[str, Any]) -> None:
             named = ", ".join(str(e.get("rule")) for e in excluded[:5])
             named = f"{len(excluded)} path(s), names withheld: {named}"
         console.print(
-            f"    excluded from the file comparison: {printable(named)}{more}",
+            f"    excluded from the file comparison: {visible(named)}{more}",
             markup=False, highlight=False,
         )
     for check in checks:  # a file the replay changed: name it (first 5)
@@ -1064,7 +1073,7 @@ def _print_fidelity(fidelity: dict[str, Any]) -> None:
                 else f"{check.get('name')}: {', '.join(paths)}"
                 + " differ from the recording"
             )
-            line = printable(text) + more
+            line = visible(text) + more
             console.print(f"    {line}", style=colour, markup=False, highlight=False)
 
 

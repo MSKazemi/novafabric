@@ -23,6 +23,7 @@ from pathlib import Path
 from typing import Any, Literal
 
 from novafabric._lines import split_lines
+from novafabric._oneline import visible
 from novafabric.capture import _tool_codec
 from novafabric.capture._tool_codec import normalized_arg_hash as normalized_arg_hash
 from novafabric.capture.hooks._bedrock import (
@@ -833,8 +834,8 @@ def not_served_dry_run_lines(
         if reason is not None:
             label = OBSERVED_SURFACE_LABELS.get(str(tool_surface(record)), "tool")
             lines.append(
-                f"  [NOT SERVED] {label} tool call ({record.get('tool_name')}) -- "
-                f"observed (not passed through wrap_tools): {reason}\n"
+                f"  [NOT SERVED] {label} tool call ({visible(record.get('tool_name'))}) -- "
+                f"observed (not passed through wrap_tools): {visible(reason)}\n"
             )
     return lines
 
