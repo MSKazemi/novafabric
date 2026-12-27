@@ -2561,14 +2561,21 @@ and `--assert-no-regressions` exits **`2`** when nothing else differs.
   reply: a difference, or one side only, is `response_changed`. A baseline from an earlier version
   that called a Responses API custom tool recorded neither the call nor a mark, so it reads as
   changed (exit **`1`**) even against an identical run: re-capture it.
-- The request includes the tool definitions, `tool_choice`, `functions`, `function_call`,
-  `response_format`, `reasoning_effort`, the Responses API `reasoning` and `text` objects
+- The request includes the tool definitions (`tools`, `toolConfig`, `mcp_servers`), `tool_choice`,
+  `functions`, `function_call`, `response_format`, `reasoning_effort`, `thinking`, `output_config`,
+  `additionalModelRequestFields`, the Responses API `reasoning` and `text` objects
   (`extensions["io.novafabric.request_settings"]`) and `max_completion_tokens` (recorded as
   `gen_ai.request.max_tokens`). A change is listed in `changed_params`. A capsule written before
   they were recorded is not read as changed: the report names them in
   `request_settings_not_compared` (`settings` when the newer run set none), and that note does not
   change the exit code. Re-capture the baseline to compare them. Other request fields are not
   compared.
+- Credentials in these structures are replaced with `[REDACTED:request-credential]` before the
+  record is written: `authorization`, `authorization_token`, keys named like a credential, and
+  every value of `headers`, `env` and secrets (the names are kept). URLs lose their userinfo and
+  credential query values. A rotated credential is therefore not a change. A secret in a URL path,
+  or in free text that no scanner rule recognizes, is kept. A raw HTTP call is also compared by a
+  digest of its whole body, so there a rotated token in the body still reads as changed.
 - A Bedrock `Converse` / `ConverseStream` request is compared by its `system`, `toolConfig` and
   `additionalModelRequestFields` (`extensions["io.novafabric.bedrock.request"]`, recorded by
   earlier versions too), listed in `changed_params` under those names. When they were too large

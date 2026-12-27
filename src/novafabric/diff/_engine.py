@@ -27,6 +27,7 @@ from novafabric._capsule_fs import (
 from novafabric._capsule_incomplete import capsule_streams_present, capture_incomplete_note
 from novafabric._decode_error import without_document
 from novafabric._record_limit import TooManyRecordsError, check_record_count
+from novafabric.capture._request_credentials import mask_request_credentials
 from novafabric.capture.hooks._bedrock import (
     BEDROCK_CONVERSE_STREAM_SURFACE,
     BEDROCK_CONVERSE_SURFACE,
@@ -661,7 +662,10 @@ def _compare_bedrock_request(a: dict[str, Any], b: dict[str, Any]) -> tuple[list
     if _native_withheld_block(a) is not None or _native_withheld_block(b) is not None:
         return [], False  # compared by keyed digest only
     found = [_extension(r, BEDROCK_REQUEST_EXT) for r in (a, b)]
-    kept_a, kept_b = (value if isinstance(value, dict) else {} for value in found)
+    # Masked here too: an older capture holds them as sent, and a rotated token is no change.
+    kept_a, kept_b = (
+        mask_request_credentials(value) if isinstance(value, dict) else {} for value in found
+    )
     omitted_a, omitted_b = "omitted" in kept_a, "omitted" in kept_b
     if omitted_a and omitted_b:
         return [], True

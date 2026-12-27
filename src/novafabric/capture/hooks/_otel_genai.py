@@ -33,6 +33,7 @@ from typing import Any
 from urllib.parse import urlsplit
 
 from novafabric.capture._jsonable import to_jsonable
+from novafabric.capture._request_credentials import mask_request_credentials
 from novafabric.capture.events import _url_for_record
 
 # OTel-aligned mapping from request-body keys to semconv attribute names.
@@ -58,7 +59,8 @@ _REQUEST_FIELD_MAP: tuple[tuple[str, str, type | tuple[type, ...]], ...] = (
 REQUEST_SETTINGS_EXT = "io.novafabric.request_settings"
 _SETTING_KEYS = (
     "tools", "tool_choice", "functions", "function_call", "response_format",
-    "reasoning_effort", "toolConfig",
+    "reasoning_effort", "thinking", "output_config", "mcp_servers", "toolConfig",
+    "additionalModelRequestFields",
 )
 #: Responses API objects under names other APIs use for a prompt, so only an object.
 _OBJECT_SETTING_KEYS = ("reasoning", "text")
@@ -69,11 +71,14 @@ _UNSET_TYPES = frozenset({"NotGiven", "Omit"})
 def _request_settings(body: dict[str, Any]) -> dict[str, Any]:
     keys = [k for k in _SETTING_KEYS if k in body]
     keys += [k for k in _OBJECT_SETTING_KEYS if isinstance(body.get(k), dict)]
-    return {
+    settings = {
         k: to_jsonable(body[k])
         for k in keys
         if body[k] is not None and type(body[k]).__name__ not in _UNSET_TYPES
     }
+    # A tool entry can carry the credential of its server.
+    masked: dict[str, Any] = mask_request_credentials(settings)
+    return masked
 
 
 def _extract_stop_sequences(body: dict[str, Any]) -> list[str] | None:

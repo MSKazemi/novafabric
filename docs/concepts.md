@@ -1030,8 +1030,8 @@ accountability claim checkable.
   exactly; the remaining calls pair by sequence position, anchored on
   identical requests so an inserted or deleted call does not shift the rest.
   Aligned pairs are compared for the request (provider, model, messages,
-  sampling parameters, tool definitions, `tool_choice`, `response_format` and
-  reasoning settings; for Bedrock Converse the system prompt, `toolConfig` and
+  sampling parameters, tool definitions, `tool_choice`, `response_format`,
+  reasoning and thinking settings; for Bedrock Converse the system prompt, `toolConfig` and
   additional model fields) and the response (choices, refusals and tool calls). See
   [`nova diff`](cli-reference.md) for the fields.
 - **Tool call alignment** — calls are matched by `tool_name` + argument hash,
