@@ -1686,6 +1686,11 @@ quoted or unquoted; one with no timezone offset is a gap (works today). Each sou
 
 ## Assets & registry  (19)
 
+An asset name may hold `/`. In a path, percent-encode the whole name (`org/search` is
+`/api/assets/org%2Fsearch/1.0.0`), as `encodeURIComponent` does (works today). Behind a proxy,
+`%2F` must reach the server unchanged or decoded, not rejected. A trailing `/` on a
+`{name}/{version}` path is served directly, without a redirect.
+
 | Method | Path | Summary |
 |---|---|---|
 | `GET` | `/api/assets` | One page of assets without specs; each carries `eval_results_total`, its number of recorded eval results. |

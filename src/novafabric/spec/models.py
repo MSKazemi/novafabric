@@ -5,7 +5,14 @@ import re
 from enum import Enum
 from typing import Annotated, Any, Literal, Union
 
-from pydantic import BaseModel, ConfigDict, Field, ValidationInfo, field_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    ValidationInfo,
+    field_validator,
+    model_validator,
+)
 
 
 class AssetType(str, Enum):
@@ -106,6 +113,19 @@ class BaseAssetSpec(_StrictSpecModel):
         # "Kept verbatim" (above) does not hold for a NaN, which is stored as null.
         _reject_nonfinite(v, "extensions")
         return v
+
+    @model_validator(mode="after")
+    def _storable(self) -> BaseAssetSpec:
+        # A spec is stored as JSON. YAML can say what JSON cannot (!!binary bytes that are
+        # not UTF-8), which failed only at registration, with a traceback.
+        try:
+            self.model_dump_json()
+        except ValueError as exc:  # PydanticSerializationError is one
+            raise ValueError(
+                "a value cannot be stored as JSON (for example !!binary data that is not "
+                "UTF-8 text)"
+            ) from exc
+        return self
 
     @field_validator("version")
     @classmethod

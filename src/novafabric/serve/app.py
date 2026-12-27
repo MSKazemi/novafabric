@@ -3983,7 +3983,7 @@ def create_app(
     # registered before the catch-all {name}/{version} to prevent FastAPI from
     # matching e.g. /api/assets/foo/diff as name=foo, version=diff.
     @app.get(
-        "/api/assets/{name}/diff",
+        "/api/assets/{name:asset}/diff",
         dependencies=[Depends(verify_token)],
         responses=documented_refusals(422),
     )
@@ -3992,9 +3992,10 @@ def create_app(
         from_version: str = Query(..., alias="from_version"),
         to_version: str = Query(..., alias="to_version"),
     ) -> dict[str, Any]:
-        # Each value must be one safe path segment (no '/', '\\', '..', '.', NUL).
+        # Each value must be one safe path segment (no '\\', '..', '.', NUL). A registered
+        # name may also hold '/'; it only reaches the registry, never the filesystem.
         for param, val in (
-            ("name", name),
+            ("name", name.replace("/", "_")),
             ("from_version", from_version),
             ("to_version", to_version),
         ):
@@ -4139,7 +4140,7 @@ def create_app(
         }
 
     @app.get(
-        "/api/assets/{name}/{version}",
+        "/api/assets/{name:asset}/{version:asset_version}",
         dependencies=[Depends(verify_token)],
         responses=documented_refusals(422),
     )
@@ -5952,7 +5953,7 @@ def create_app(
         answer: dict[str, Any] = await handler(row["name"], row["version"], body, actor_fp)
         return answer
 
-    @app.post("/api/assets/{name}/{version}/eval", responses=documented_refusals(422))
+    @app.post("/api/assets/{name:asset}/{version}/eval", responses=documented_refusals(422))
     @record_refusal(
         "eval_asset",
         about_refusal.evaluate,
@@ -6316,7 +6317,7 @@ def create_app(
         answer: dict[str, Any] = await handler(row["name"], row["version"], body, actor_fp)
         return answer
 
-    @app.post("/api/assets/{name}/{version}/promote", responses=documented_refusals(422))
+    @app.post("/api/assets/{name:asset}/{version}/promote", responses=documented_refusals(422))
     @record_refusal("promote_asset", about_refusal.promote, confirmed=True)
     @off_loop.writes_registry
     async def promote_asset_endpoint(
@@ -6413,7 +6414,7 @@ def create_app(
     # ---------- Layer B: Rollback ----------
 
     @app.post(
-        "/api/assets/{name}/rollback",
+        "/api/assets/{name:asset}/rollback",
         response_model=dict[str, Any],
         responses=documented_refusals(422),
     )
@@ -11835,7 +11836,7 @@ def create_app(
     # ---------- v0.20.0: unregister, doctor, policy test/explain, audit extensions ----------
 
     @app.delete(
-        "/api/assets/{name}/{version}",
+        "/api/assets/{name:asset}/{version:asset_version}",
         dependencies=[Depends(verify_token)],
         responses=documented_refusals(422),
     )

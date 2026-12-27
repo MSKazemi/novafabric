@@ -1,11 +1,17 @@
-"""The path parameters of the routes that remove a role or a membership.
+"""Path parameters that can hold a ``/``: role subjects, members and asset names.
 
-A role subject or membership principal can hold a ``/``. The server decodes ``%2F`` before it
-matches a route, and ``{subject}`` stops at a ``/``, so such a role could not be taken away.
+The server decodes ``%2F`` before it matches a route, and ``{subject}`` or ``{name}`` stops at a
+``/``, so such a role could not be taken away, nor such an asset viewed or promoted.
 
-A route declares ``{subject:name}`` and ``{role:last}``, and every reader of route templates
-writes them ``{subject}`` and ``{role}``, as the documentation does. Import this module before
+A route declares ``{subject:name}``, ``{role:last}``, ``{name:asset}`` or
+``{version:asset_version}``, and every reader of route templates writes them ``{subject}``,
+``{role}``, ``{name}`` and ``{version}``, as the documentation does. Import this module before
 such a route is declared.
+
+When a path ends in ``/`` and matches nothing, the router redirects to it without the ``/``.
+In that ``Location`` a decoded ``#`` or ``?`` ends the path early, so a name holding a ``/``
+could send a client that follows to another route. ``last``, ``asset`` and ``asset_version``
+are written to prevent that.
 """
 
 from __future__ import annotations
@@ -36,10 +42,27 @@ class _Last(_Text):
     regex = r"[^/]+/*"
 
 
+class _Asset(_Text):
+    # An asset name, slashes and all; it is only ever looked up in the registry. One whose text
+    # up to a "#" or "?" reads as the path of a POST route is not matched: see the module text.
+    regex = r"(?![\s\S]*/(?:approve|eval|promote|rollback)/*[?#])[\s\S]+"
+
+
+class _AssetVersion(_Text):
+    # A version followed by slashes is served as it is, not redirected. Only what reads as a
+    # version, so "/{id}/approvals/" still redirects.
+    regex = r"(?:(?:v?[0-9][^/]*|latest)/+|[^/]+)"
+
+    def convert(self, value: str) -> str:
+        return value.rstrip("/")
+
+
 register_url_convertor("name", _Name())
 register_url_convertor("last", _Last())
+register_url_convertor("asset", _Asset())
+register_url_convertor("asset_version", _AssetVersion())
 
 
 def plain_template(template: str) -> str:
     """*template* as the route tables, metrics and documentation write it."""
-    return re.sub(r":(?:name|last)\}", "}", template)
+    return re.sub(r":(?:name|last|asset|asset_version)\}", "}", template)

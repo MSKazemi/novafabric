@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from enum import Enum
 from typing import Optional
 
 import typer
@@ -8,8 +9,18 @@ from rich.table import Table
 
 from novafabric.cli._markup import safe
 from novafabric.registry.service import list_assets, list_stale_assets
+from novafabric.spec.models import AssetStatus, AssetType
 
 console = Console(emoji=False)
+
+
+def _require_known(value: str | None, known: type[Enum], option: str) -> None:
+    """Refuse a filter value no asset can have: it would answer "No assets found"."""
+    choices = [str(member.value) for member in known]
+    if value and value not in choices:
+        raise typer.BadParameter(
+            f"{value!r} is not one of: {', '.join(choices)}.", param_hint=f"'{option}'"
+        )
 
 
 def list_cmd(
@@ -45,7 +56,7 @@ def list_cmd(
       nova list
 
       # Filter by asset type
-      nova list --type llm-agent
+      nova list --type agent
 
       # Show only production assets
       nova list --status production
@@ -53,6 +64,8 @@ def list_cmd(
       # Show assets inactive for 60+ days
       nova list --stale --stale-days 60
     """
+    _require_known(type_, AssetType, "--type")
+    _require_known(status, AssetStatus, "--status")
     if stale:
         assets = list_stale_assets(
             stale_days=stale_days,

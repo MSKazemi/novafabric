@@ -4968,13 +4968,18 @@ capsule log), but are the same records with the same append-only semantics — t
 tombstones and the secret gate behave identically:
 
 ```bash
-nova comment add --subject asset://model/summarizer@1.2.0 --kind asset \
+nova comment add --subject asset://model/summarizer@1.2.0 \
   --body "eval regression on the finance set — do not promote"
 nova comment list --subject asset://model/summarizer@1.2.0
 ```
 
-`--subject` and `--kind` must agree: an `asset://` ref requires `--kind asset`, and
-`--kind asset` requires an `asset://` ref (exit 2 otherwise).
+`--subject` and `--kind` must agree: `--kind asset` goes with an `asset://` ref and with
+nothing else (exit 2 otherwise). `--kind` can be left out: it is `asset` for an `asset://`
+ref and `capsule` for any other subject.
+
+`comment add` requires the asset to be registered with that type (works today); otherwise it
+exits `2` and records nothing. After an asset is unregistered, its comments can still be
+listed, answered and retracted (`--reply-to`), but no new thread can be started.
 
 `nova comment thread <comment-id> --subject <capsule-dir>` resolves the reply chain
 containing a comment, root first, indenting each level (or `--json` for the raw array):
@@ -4998,7 +5003,7 @@ emptied by redaction is refused.
 Options (`add`):
 - `--body TEXT` (required) — free text, secret-scanned
 - `--author ID` — defaults to the local username (self-asserted in local mode)
-- `--kind {capsule,span,run,score,asset}` — what the subject addresses (default `capsule`; use `asset` with an `asset://` subject)
+- `--kind {capsule,span,run,score,asset}` — what the subject addresses (default `asset` for an `asset://` subject, else `capsule`)
 - `--reply-to COMMENT_ID` — thread a reply / supersede a prior comment
 - `--tag LABEL` — repeatable free labels
 - `--tombstone` — retract the comment named by `--reply-to`
@@ -9051,6 +9056,9 @@ a run that recorded no events the rows read from them are `missing`.
 
 Register an asset from a YAML spec file. Exits 0 on success, 1 on validation or duplicate error.
 
+A spec is stored as JSON, so a value JSON cannot hold, such as `!!binary` data that is not
+UTF-8 text, fails validation here and in `nova validate` (422 on the server; works today).
+
 **A new asset always enters the registry as `development` (works today).** A spec that
 declares any other `status:` (`validated`, `pending_approval`, `staging`, `production`,
 `archived`) is refused with exit 1 and nothing is written: registration runs no promotion
@@ -9153,6 +9161,9 @@ file holds the real value. `nova unregister`, `nova jobs cancel`, `nova support-
 List registered assets. Optional filters by asset type (`model`, `agent`, `prompt`, etc.) or
 lifecycle status (`development`, `staging`, `production`, `archived`).
 
+- `--type` takes `model`, `agent`, `prompt`, `tool`, `dataset`, `evaluation` or `deployment`;
+  `--status` takes `development`, `validated`, `pending_approval`, `staging`, `production` or
+  `archived`. Any other value exits `2` (works today).
 - `--stale` — only show assets with no promotion, consumption, or eval activity in the last N days.
 - `--stale-days N` — inactivity threshold (default: 30; `0` to `36500`). Filters can be combined with `--status`/`--type`.
 
