@@ -6008,7 +6008,8 @@ The bytes are read from the folder that holds the manifest, so a copy of an expo
 copy; `--dest` names another place to read. The destination recorded in the manifest is never read on its
 own: when blobs are missing, the output says where it looked and which `--dest` would check the recorded
 one. The line `blobs read from:` says what was read, and a `!` line says when a blob there is a symbolic
-link to bytes held elsewhere (works today).
+link to bytes held elsewhere; such a folder is not a copy of the bytes, and `--strict` exits 1 on it
+(works today).
 A member holding files its seal does not cover is still `VALID` (its bytes are the ones exported),
 and every such file is listed; `--strict` exits 1 on them.
 Each member's `capture_incomplete` and `capture_tampered` flags are printed, with the number of

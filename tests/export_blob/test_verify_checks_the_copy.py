@@ -146,3 +146,20 @@ def test_cli_fails_the_emptied_copy_and_passes_the_named_original(
     assert "INCOMPLETE" in failed.output
     assert named.exit_code == 0, named.output
     assert f"blobs read from: {original}" in named.output
+
+
+def test_strict_refuses_a_copy_that_only_links_to_the_original(
+    original: Path, tmp_path: Path, public_pem: bytes
+) -> None:
+    copy = _copy(original)
+    shutil.rmtree(copy / "objects")
+    (copy / "objects").symlink_to(original / "objects")
+    key = tmp_path / "public.pem"
+    key.write_bytes(public_pem)
+    args = ["verify", str(copy / MANIFEST_FILENAME), "--public-key", str(key)]
+
+    assert CliRunner().invoke(app, args).exit_code == 0
+    strict = CliRunner().invoke(app, [*args, "--strict"])
+
+    assert strict.exit_code == 1, strict.output
+    assert "link to bytes" in strict.output

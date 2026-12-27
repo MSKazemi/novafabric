@@ -211,7 +211,7 @@ def verify_cmd(
                 "holds a file the seal does not cover. Listed as unanchored_claims. "
                 "On an export-manifest.json: exit 1 when a member holds anything "
                 "its seal does not cover, or carries capture_incomplete or "
-                "capture_tampered."
+                "capture_tampered, or when a blob is a symbolic link."
             ),
         ),
     ] = False,
@@ -1452,7 +1452,12 @@ def _verify_export_manifest_cli(
             "(capture_incomplete or capture_tampered)",
             soft_wrap=True,
         )
-    if strict and (report.notes or report.flags):
+    if strict and report.linked:
+        console.print(
+            "[red]✗[/red] --strict: a blob here is a link to bytes this folder does not hold",
+            soft_wrap=True,
+        )
+    if strict and (report.notes or report.flags or report.linked):
         raise typer.Exit(code=1)
 
 
