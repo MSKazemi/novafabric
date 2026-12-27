@@ -14,7 +14,7 @@ import pytest
 import yaml
 
 from novafabric.capture import secrets
-from novafabric.capture._output_tail import OutputWatch
+from novafabric.capture._output_tail import OutputWatch, _cut_point
 from novafabric.capture.orchestrator import CaptureOrchestrator, CaptureResult
 from novafabric.masking import load_project_pipeline
 from novafabric.runners import _local
@@ -150,6 +150,43 @@ def test_a_key_collapsed_to_one_marker_takes_no_earlier_line_with_it(
     assert len([line for line in lines[: len(written)] if line in written]) == len(written) - 1
     note = _cap_line(len(data) - len(before), cap) if stop == "cap" else b""
     assert text.endswith(b"PRIVATE KEY-----" + newline.encode() + note)
+
+
+@pytest.mark.parametrize("stop", ["kill -9 $$", "cap"], ids=["killed", "cap"])
+@pytest.mark.parametrize(
+    "last", ["api_key ", "(api_key="], ids=["key-reaches-the-end", "key-stops-before-it"]
+)
+def test_a_line_the_key_rule_took_is_not_found_earlier_in_the_output(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, stop: str, last: str
+) -> None:
+    # "Done" after an unclosed key is read as more of its body, so the redacted file
+    # holds only the earlier "Done", far from the end.
+    work = "Done\n" + "".join(f"work line {i} ok\n" for i in range(500))
+    begin = "-----BEGIN " + "PRIVATE KEY-----\n"
+    data = (work + begin + _KEY_LINE * 3 + "Done\n" + last + _TOKEN[:30]).encode()
+    if stop == "cap":
+        _lower_the_cap(monkeypatch, len(data))
+        result = _capture(tmp_path, data + b"rest of it\n")
+    else:
+        result = _capture(tmp_path, data, end=stop)
+
+    text = _stored(result)
+    assert text.startswith(work.encode())
+    assert _TOKEN[:12].encode() not in text and b"MIIE" not in text
+
+
+@pytest.mark.timeout(10)
+def test_many_taken_lines_do_not_stall_the_search_for_the_cut() -> None:
+    # Each of the taken lines ends every line of a long output.
+    filler = b"x a\n" * (1 << 20)
+    begin = b"-----BEGIN " + b"PRIVATE KEY-----\n"
+    last = b"api_key " + _TOKEN[:30].encode()
+    stored = filler + begin + _KEY_LINE.encode() + b"a\n" * 64 + last
+    kept = filler + begin + b"[REDACTED:private-key]_key [REDACTED:x]"
+
+    cut, removed = _cut_point(kept, len(kept), stored, len(stored), len(last))
+
+    assert (cut, removed) == (len(filler + begin), len(stored) - len(filler + begin))
 
 
 @pytest.mark.parametrize(
