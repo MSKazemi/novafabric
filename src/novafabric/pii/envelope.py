@@ -52,7 +52,7 @@ import io
 import json
 import os
 import re
-from collections.abc import Iterator, Sequence
+from collections.abc import Collection, Iterator, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -515,8 +515,9 @@ class CapsuleTextUnreadableError(PIIEnvelopeError):
 #: YAML document. A longer one counts as unreadable.
 PROBE_MAX_BYTES = MAX_JSONL_LINE_BYTES
 
-#: Tokens of one reference in one file that no key opens, after which no more are tried.
-#: It bounds the cost of an erased subject: every key on every one of its tokens.
+#: Tokens of one reference in one file that no key opens, after which only the keys of the
+#: subjects due for a shred are tried on the rest. It bounds the cost of an erased subject:
+#: every key on every one of its tokens.
 _TRIES = 16
 
 #: Enough of a file to tell a binary one.
@@ -530,9 +531,12 @@ class _Probe(EnvelopeKeyring):
     ``subject_ref`` was made with another pepper. It renders nothing.
     """
 
-    def __init__(self, keys: Sequence[DataSubjectDEK]) -> None:
+    def __init__(self, keys: Sequence[DataSubjectDEK], due: Collection[str]) -> None:
         super().__init__(dek_store=None, pepper=None)
         self.keys = keys
+        #: The keys of the due subjects not found yet: tried however many tokens failed,
+        #: since tokens that open for nobody can stand ahead of theirs.
+        self.sought = [dek for dek in keys if dek.subject_id in due]
         self.opened: set[str] = set()
         #: References whose key is known: one reference names one subject.
         self.known: set[str] = set()
@@ -543,9 +547,9 @@ class _Probe(EnvelopeKeyring):
         self, env: PIIEnvelope, *, run_id: str, field_path: str, span_index: int
     ) -> str:
         ref = env.subject_ref
-        if ref in self.known or self.failed.get(ref, 0) >= _TRIES:
+        if ref in self.known:
             return ""
-        for dek in self.keys:
+        for dek in self.sought if self.failed.get(ref, 0) >= _TRIES else self.keys:
             try:
                 open_value(
                     env, dek=dek, run_id=run_id, field_path=field_path, span_index=span_index
@@ -554,6 +558,7 @@ class _Probe(EnvelopeKeyring):
                 continue
             self.opened.add(dek.subject_id)
             self.known.add(ref)
+            self.sought = [d for d in self.sought if d.subject_id != dek.subject_id]
             return ""
         self.failed[ref] = self.failed.get(ref, 0) + 1
         return ""
@@ -667,16 +672,20 @@ def _probe_lines(capsule_dir: Path, rel: str, *, jsonl: bool) -> Iterator[str]:
             yield from split_lines(chunk)
 
 
-def subjects_opened(capsule_dir: Path, keys: Sequence[DataSubjectDEK]) -> set[str]:
+def subjects_opened(
+    capsule_dir: Path, keys: Sequence[DataSubjectDEK], *, due: Collection[str]
+) -> set[str]:
     """The subjects of *keys* whose key opens a token in a file of *capsule_dir*.
 
-    Walks the files and locators of the capture stage, a line at a time.
+    Walks the files and locators of the capture stage, a line at a time. Every subject of
+    *due* that has such a token is found; another one can be missed when more than
+    ``_TRIES`` tokens of its reference that no key opens stand ahead of it.
 
     Raises:
         CapsuleTextUnreadableError: a file cannot be read, or is too large to, so it is
             not known whose text it holds.
     """
-    probe = _Probe(keys)
+    probe = _Probe(keys, due)
     run_id = _manifest_run_id(capsule_dir)
     for rel in _protected_files(capsule_dir):
         probe.failed.clear()

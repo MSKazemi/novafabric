@@ -249,6 +249,8 @@ class SweepExecutor:
         #: Read once in a pass.
         self._keys: list[DataSubjectDEK] | None = None
         self._keys_read = False
+        #: :meth:`_due_subjects`, found once in a pass.
+        self._due_ids: set[str] | None = None
         #: capsule of the inventory -> :meth:`_opened_by`, read once in a pass.
         self._opened: dict[str, set[str] | None] = {}
         #: Capsules with a file too large to read, which the reason says.
@@ -365,6 +367,7 @@ class SweepExecutor:
         self._shred_not_done = set()
         self._retained_by_subject = None
         self._keys, self._keys_read, self._opened = None, False, {}
+        self._due_ids = None
         self._over_limit, self.keys_unreadable = set(), False
         records: list[RetentionActionRecord] = []
         applied_count = 0
@@ -1089,6 +1092,23 @@ class SweepExecutor:
             if subject_ref(pepper, key.subject_id) in item.pii_subject_refs
         ]
 
+    def _due_subjects(self) -> set[str]:
+        """The subjects that a due shred of this pass names: whose keys it may destroy."""
+        from novafabric.pii.envelope import subject_ref  # noqa: PLC0415
+
+        if self._due_ids is None:
+            due = [d.item for d in self._due_shreds().values()]
+            found = {i.pii_subject_id for i in due if i.pii_subject_id is not None}
+            refs = {ref for item in due for ref in item.pii_subject_refs}
+            if self._pepper is not None:
+                found |= {
+                    key.subject_id
+                    for key in self._subject_keys()
+                    if subject_ref(self._pepper, key.subject_id) in refs
+                }
+            self._due_ids = found
+        return self._due_ids
+
     def _opened_by(self, item: SweepItem) -> set[str] | None:
         """The subjects whose key opens text of *item*; ``None`` when that cannot be told.
 
@@ -1111,7 +1131,7 @@ class SweepExecutor:
         if named.issuperset(item.pii_subject_refs):
             return set()
         try:
-            return subjects_opened(item.path, keys)
+            return subjects_opened(item.path, keys, due=self._due_subjects())
         except CapsuleTextUnreadableError as exc:
             if exc.over_limit:
                 self._over_limit.add(item.item_id)
