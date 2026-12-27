@@ -57,6 +57,7 @@ from novafabric.capture import _tool_codec
 from novafabric.capture.file_effects import install_replay_write_observer
 from novafabric.capture.hooks._aiohttp_wire import full_url, is_websocket, request_body
 from novafabric.capture.hooks._bedrock import model_path as bedrock_model_path
+from novafabric.capture.hooks._finish_reason import OPENAI_COMPATIBLE_FINISH_REASONS
 from novafabric.capture.hooks._mcp import (
     MCP_INPUT_REQUIRED,
     MCP_INPUT_REQUIRED_RESULT_TYPE,
@@ -407,6 +408,19 @@ def _delivered_finish(choice: dict[str, Any]) -> str | None:
     return finish if isinstance(finish, str) and finish else None
 
 
+def _openai_finish(stored: dict[str, Any], position: int, choice: dict[str, Any]) -> str | None:
+    """:func:`_delivered_finish`, spelled as the provider sent it where capture mapped an
+    OpenAI-compatible provider's own value onto the schema enum."""
+    finish = _delivered_finish(choice)
+    ext = stored.get("extensions")
+    raw = ext.get(_PROVIDER_FINISH_REASONS_EXT) if isinstance(ext, dict) else None
+    if finish is not None and isinstance(raw, list) and position < len(raw):
+        own = raw[position]
+        if isinstance(own, str) and OPENAI_COMPATIBLE_FINISH_REASONS.get(own) == finish:
+            return own
+    return finish
+
+
 def _unfinished(stored: dict[str, Any]) -> bool:
     """A record of a stream that never delivered a finish reason for some choice:
     its closing events were never delivered either, so none is served."""
@@ -454,7 +468,7 @@ def _openai_chat_payload(stored: dict[str, Any]) -> dict[str, Any]:
     """
     choices = []
     refusals = _recorded_refusals(stored)
-    for c in stored.get("gen_ai.response.choices", []):
+    for position, c in enumerate(stored.get("gen_ai.response.choices", [])):
         message = c.get("message", {})
         choices.append({
             "index": c.get("index", 0),
@@ -463,7 +477,7 @@ def _openai_chat_payload(stored: dict[str, Any]) -> dict[str, Any]:
                 "content": message.get("content", ""),
                 "tool_calls": _openai_tool_calls(message),
             },
-            "finish_reason": _delivered_finish(c),
+            "finish_reason": _openai_finish(stored, position, c),
         })
         refusal = refusals.get(c.get("index", 0))
         if refusal is not None:
@@ -523,7 +537,7 @@ def _openai_chat_chunks(
         ]})
 
     refusals = _recorded_refusals(stored)
-    for c in _choices(stored):
+    for choice_position, c in enumerate(_choices(stored)):
         index = int(c.get("index", 0) or 0)
         message = c.get("message") if isinstance(c.get("message"), dict) else {}
         assert isinstance(message, dict)
@@ -559,7 +573,7 @@ def _openai_chat_chunks(
                 emit(index, {"tool_calls": [
                     {"index": position, "function": {"arguments": piece}}
                 ]})
-        finish = _delivered_finish(c)
+        finish = _openai_finish(stored, choice_position, c)
         if not partial and finish is not None:
             chunks.append({**base, "choices": [{
                 "index": index, "delta": {}, "finish_reason": finish,

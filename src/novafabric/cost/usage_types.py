@@ -56,9 +56,12 @@ _OPENAI_TOP: dict[str, str] = {
     "prompt_tokens": "input_tokens",
     "completion_tokens": "output_tokens",
     "total_tokens": "total_tokens",
+    # Perplexity: beside the completion count, not inside it.
+    "reasoning_tokens": "reasoning_tokens",
 }
 _OPENAI_PROMPT_DETAILS: dict[str, str] = {
     "cached_tokens": "cached_tokens",
+    "cache_write_tokens": "cache_write_tokens",  # OpenRouter
     "audio_tokens": "audio_input_tokens",
     "image_tokens": "image_input_tokens",
 }
