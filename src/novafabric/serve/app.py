@@ -101,7 +101,7 @@ from novafabric.registry.runs_cache import (
 from novafabric.registry.runs_cache import (
     query_runs as _query_runs_cache,
 )
-from novafabric.serve import aibom_check, audit, token_store
+from novafabric.serve import aibom_check, audit, off_loop, token_store
 from novafabric.serve import csp as _csp
 from novafabric.serve import paths as _serve_paths
 from novafabric.serve import refusal_descriptions as about_refusal
@@ -1840,9 +1840,6 @@ def create_app(
     rocrate_exports = ContextThreadPoolExecutor(max_workers=1, thread_name_prefix="nova-rocrate")
     # Validations apart from the run reads, which a long one would stall.
     validations = ContextThreadPoolExecutor(max_workers=1, thread_name_prefix="nova-validate")
-    # An asset spec is as long as its request, and parsing megabytes of YAML takes seconds:
-    # off the event loop, and one at a time, so that their memory does not add up.
-    spec_parsers = ContextThreadPoolExecutor(max_workers=1, thread_name_prefix="nova-spec")
     # A replay re-checks stored schemas for up to a minute: off the event loop, and
     # a few at once, so one slow capsule does not hold back every other replay.
     replays = ContextThreadPoolExecutor(max_workers=4, thread_name_prefix="nova-replay")
@@ -5610,49 +5607,49 @@ def create_app(
             tmp_path = Path(tmp.name)
 
         try:
-            try:
-                spec = await asyncio.get_running_loop().run_in_executor(
-                    spec_parsers, validate_spec, tmp_path
-                )
-            except SpecValidationError as e:
-                audit.append(
-                    action="register_asset",
-                    args={"spec_yaml_len": len(body.spec_yaml)},
-                    cli_equivalent="nova register <spec.yaml>",
-                    actor_token_fp=actor_fp,
-                    result="error",
-                    # The text can quote the spec, of which only the length is logged.
-                    error=f"spec validation failed: {type(e).__name__}",
-                )
-                said = spec_refusal(e, tmp_path)
-                raise HTTPException(status_code=422, detail=f"spec validation failed: {said}")
+            async with off_loop.SPECS:
+                try:
+                    spec = await off_loop.in_thread(validate_spec, tmp_path)
+                except SpecValidationError as e:
+                    audit.append(
+                        action="register_asset",
+                        args={"spec_yaml_len": len(body.spec_yaml)},
+                        cli_equivalent="nova register <spec.yaml>",
+                        actor_token_fp=actor_fp,
+                        result="error",
+                        # The text can quote the spec, of which only the length is logged.
+                        error=f"spec validation failed: {type(e).__name__}",
+                    )
+                    said = spec_refusal(e, tmp_path)
+                    raise HTTPException(status_code=422, detail=f"spec validation failed: {said}")
 
-            try:
-                result = register_asset(
-                    spec,
-                    tmp_path,
-                    db_path=db_path,
-                    actor=f"serve:{actor_fp}",
-                    warn=warnings.append,
-                )
-            except (DuplicateAssetError, RegistrationStatusError) as e:
-                # A declared non-development status is refused, never downgraded
-                # (ADR-0312): registration runs no promotion gate.
-                audit.append(
-                    action="register_asset",
-                    args={
-                        "name": getattr(spec, "name", "?"),
-                        "version": getattr(spec, "version", "?"),
-                    },
-                    cli_equivalent=nova_command(
-                        "nova register", gap(f"{getattr(spec, 'name', 'spec')}.yaml")
-                    ),
-                    actor_token_fp=actor_fp,
-                    result="error",
-                    error=str(e),
-                )
-                code = 422 if isinstance(e, RegistrationStatusError) else 409
-                raise HTTPException(status_code=code, detail=str(e))
+                try:
+                    result = await off_loop.in_thread(
+                        register_asset,
+                        spec,
+                        tmp_path,
+                        db_path=db_path,
+                        actor=f"serve:{actor_fp}",
+                        warn=warnings.append,
+                    )
+                except (DuplicateAssetError, RegistrationStatusError) as e:
+                    # A declared non-development status is refused, never downgraded
+                    # (ADR-0312): registration runs no promotion gate.
+                    audit.append(
+                        action="register_asset",
+                        args={
+                            "name": getattr(spec, "name", "?"),
+                            "version": getattr(spec, "version", "?"),
+                        },
+                        cli_equivalent=nova_command(
+                            "nova register", gap(f"{getattr(spec, 'name', 'spec')}.yaml")
+                        ),
+                        actor_token_fp=actor_fp,
+                        result="error",
+                        error=str(e),
+                    )
+                    code = 422 if isinstance(e, RegistrationStatusError) else 409
+                    raise HTTPException(status_code=code, detail=str(e))
         finally:
             try:
                 tmp_path.unlink()
@@ -5723,17 +5720,17 @@ def create_app(
                 f.write(spec_yaml)
                 tmp = Path(f.name)
             try:
-                spec = await asyncio.get_running_loop().run_in_executor(
-                    spec_parsers, validate_spec, tmp
-                )
-                args = {"name": spec.name, "version": spec.version}
-                register_asset(
-                    spec,
-                    spec_path=tmp,
-                    db_path=db_path,
-                    actor=f"serve:{actor_fp}",
-                    warn=warnings.append,
-                )
+                async with off_loop.SPECS:
+                    spec = await off_loop.in_thread(validate_spec, tmp)
+                    args = {"name": spec.name, "version": spec.version}
+                    await off_loop.in_thread(
+                        register_asset,
+                        spec,
+                        spec_path=tmp,
+                        db_path=db_path,
+                        actor=f"serve:{actor_fp}",
+                        warn=warnings.append,
+                    )
                 registered: dict[str, Any] = {"ok": True, "name": spec.name}
                 if warnings:
                     registered["warnings"] = warnings
@@ -14500,9 +14497,8 @@ def create_app(
                 tmp.write(spec_yaml)
                 tmp_path = Path(tmp.name)
             try:
-                await asyncio.get_running_loop().run_in_executor(
-                    spec_parsers, validate_spec, tmp_path
-                )
+                async with off_loop.SPECS:
+                    await off_loop.in_thread(validate_spec, tmp_path)
                 return {"ok": True, "valid": True, "errors": [], "note": "Spec is valid"}
             except SpecValidationError as exc:
                 return {

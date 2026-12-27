@@ -50,6 +50,7 @@ from novafabric.query import (
     validate_query_object,
 )
 from novafabric.query.model import Scope
+from novafabric.serve import off_loop
 from novafabric.serve.query_reads import QueryReads
 from novafabric.serve.safe_errors import client_error_text
 
@@ -85,6 +86,15 @@ def _parse_query_document(text: str) -> dict[str, Any]:
     if not isinstance(obj, dict):
         raise QueryParseError("'q' must decode to a single JSON/YAML object")
     return obj
+
+
+def _planned(text: str) -> tuple[QueryPlan, str]:
+    """The plan of the query document ``text``, and its `nova query` command.
+
+    Everything here grows with the document, so the route runs it off the event loop.
+    """
+    plan = validate_query_object(_parse_query_document(text))
+    return plan, _cli_equivalent(plan)
 
 
 def _cli_equivalent(plan: QueryPlan) -> str:
@@ -156,8 +166,8 @@ def build_query_panel_router(
         request: Request, body: QueryPanelRequest = Body(...)
     ) -> dict[str, Any]:
         try:
-            query_object = _parse_query_document(body.q)
-            plan = validate_query_object(query_object)
+            async with off_loop.QUERY_DOCUMENTS:
+                plan, cli_equivalent = await off_loop.in_thread(_planned, body.q)
         except QueryParseError as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
 
@@ -187,6 +197,6 @@ def build_query_panel_router(
                 detail=client_error_text(exc, where="indexing the capsule store"),
             ) from exc
 
-        return {**capped_answer(result, plan.limit), "cli_equivalent": _cli_equivalent(plan)}
+        return {**capped_answer(result, plan.limit), "cli_equivalent": cli_equivalent}
 
     return router
