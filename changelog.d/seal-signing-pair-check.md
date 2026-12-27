@@ -9,3 +9,5 @@ section: Fixed
   certificate may start up to five minutes in the future, to allow for clocks that disagree;
   `nova policy sign` and `POST /api/policy/sign` allow the same. With a pinned CA bundle,
   verification still refuses such a certificate until its start time.
+  Signing now refuses these certificates also where verification with `--insecure-self-signed`
+  accepts them, so a development flow that signs with an expired certificate has to renew it.

@@ -9485,6 +9485,8 @@ timestamp, rotate before the leaf expires. No network access at any point.
 and one that is not yet valid exit `1`, and nothing is signed or stored. To allow for clocks that
 disagree, a certificate may start up to five minutes in the future; there is no such allowance on
 expiry. With a pinned CA bundle, verification refuses such a certificate until its start time.
+Signing refuses an expired certificate also where verification with `--insecure-self-signed` would
+accept it.
 
 The check is on signing only. It does not look at who issued the certificate: that is the
 [promote trust root](#promote-trust-root), checked when a signature is verified.
