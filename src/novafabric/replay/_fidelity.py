@@ -417,6 +417,13 @@ def _stored(capsule_dir: Path, rel: str) -> tuple[bytes | None, str | None, bool
     return data, None, True
 
 
+def _incomplete_names(recorded: object) -> set[str]:
+    """The streams ``metadata.incomplete_streams`` names; both when it names neither."""
+    both = {"stdout", "stderr"}
+    named = both & set(recorded.split(",")) if isinstance(recorded, str) else set()
+    return named or both
+
+
 def recorded_stream(
     capsule_dir: Path, manifest: dict[str, Any], rel: str, proof: dict[str, Any] | None
 ) -> StreamDigest:
@@ -432,13 +439,17 @@ def recorded_stream(
     if mode != _OUTPUT_CAPTURE_MODE:
         return StreamDigest(None, f"capture_mode {mode!r} does not record the process output")
     metadata = manifest.get("metadata")
-    if isinstance(metadata, dict) and metadata.get("workload_output") == "incomplete":
+    if (
+        isinstance(metadata, dict)
+        and metadata.get("workload_output") == "incomplete"
+        and Path(rel).stem in _incomplete_names(metadata.get("incomplete_streams"))
+    ):
         # A partial stream equals nothing the replay prints, or equals it only up to
         # where it was cut.
         return StreamDigest(
             None,
             "capture recorded this run's output as incomplete "
-            "(metadata.workload_output), so the streams are not compared",
+            "(metadata.workload_output), so this stream is not compared",
         )
     data, problem, present = _stored(capsule_dir, rel)
     digest = _sha(data) if data is not None else None
