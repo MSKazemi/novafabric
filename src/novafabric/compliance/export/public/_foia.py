@@ -22,7 +22,7 @@ from __future__ import annotations
 
 import hashlib
 import json
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 
 from pydantic import BaseModel
 
@@ -82,6 +82,8 @@ def build_foia_export(
     contents to ``decision_ref`` deterministically.
     """
     index = require_str_list("record_index", record_index)
+    if isinstance(redactions, (str, bytes, Mapping)) or not isinstance(redactions, Iterable):
+        raise ValueError(f"redactions must be a list, got {type(redactions).__name__}")
     red = [
         r if isinstance(r, FOIARedaction) else FOIARedaction.model_validate(r)
         for r in redactions

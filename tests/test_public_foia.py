@@ -73,3 +73,9 @@ def test_custody_digest_binds_the_decision_ref():
 def test_record_index_that_is_not_a_list_of_strings_is_refused(value):
     with pytest.raises(ValueError, match="record_index must"):
         build_foia_export(decision_ref="d", record_index=value)
+
+
+@pytest.mark.parametrize("value", ["", "abc", {}, {"digest": "d"}, 3, None])
+def test_redactions_that_are_not_a_list_are_refused(value):
+    with pytest.raises(ValueError, match="redactions must be a list"):
+        build_foia_export(decision_ref="d1", redactions=value)
