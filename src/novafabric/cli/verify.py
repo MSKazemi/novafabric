@@ -16,6 +16,7 @@ import typer
 from rich.console import Console
 
 from novafabric import _paths as _nf_paths
+from novafabric._bounded_read import read_regular_bytes
 from novafabric._oneline import PATH_LIMIT, one_line, visible
 from novafabric.cli._capsule_ref import (
     CapsuleRefError,
@@ -657,7 +658,7 @@ def _read_ledger_pubkey(path: Path, *, strict: bool, capsule_directory: bool) ->
         problem = "is supported for capsule directories with the local backend only"
     else:
         try:
-            pem = path.read_bytes()
+            pem = read_regular_bytes(path)
             verify_with_pem(pem, b"", b"")  # raises for a key that cannot verify anything
         except OSError as exc:
             problem = f"cannot be read: {exc}"
@@ -1398,7 +1399,7 @@ def _verify_export_manifest_cli(
         )
         raise typer.Exit(code=1)
     try:
-        pem = public_key.read_bytes()
+        pem = read_regular_bytes(public_key)
     except OSError as exc:
         err_console.print(
             f"[red]Error:[/red] cannot read --public-key: {escape(str(exc))}", soft_wrap=True

@@ -34,6 +34,7 @@ from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 from rich.console import Console
 
+from novafabric._bounded_read import read_regular_bytes
 from novafabric._oneline import visible
 from novafabric.cli._markup import safe
 from novafabric.compliance.incident.handover import HandoverError
@@ -64,7 +65,7 @@ _KEY_ID = re.compile(r"sha256:[0-9a-fA-F]{64}")
 def _load_public_key(key_path: Path) -> Ed25519PublicKey:
     """Load an Ed25519 public key from a PEM file (accepts a private-key PEM too)."""
     try:
-        data = key_path.read_bytes()
+        data = read_regular_bytes(key_path)
     except OSError as exc:
         raise typer.BadParameter(f"cannot read {key_path}: {exc.strerror}") from None
     try:

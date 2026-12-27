@@ -60,6 +60,7 @@ from cryptography.hazmat.primitives import serialization
 from pydantic import BaseModel
 
 from novafabric import _bounded_yaml
+from novafabric._bounded_read import read_regular_bytes
 from novafabric._capsule_fs import (
     CapsuleEntryError,
     CapsuleRequiredFileError,
@@ -363,11 +364,11 @@ def _load_pin(ca_bundle: Path | None, public_key: Path | None) -> _Pin | None:
     if ca_bundle is None and public_key is None:
         return None
     if ca_bundle is not None:
-        load_ca_bundle(Path(ca_bundle).read_bytes())
+        load_ca_bundle(read_regular_bytes(ca_bundle))
         ca_bundle = Path(ca_bundle)
     pem = None
     if public_key is not None:
-        pem = Path(public_key).read_bytes()
+        pem = read_regular_bytes(public_key)
         serialization.load_pem_public_key(pem)
     return _Pin(ca_bundle, pem)
 

@@ -17,6 +17,7 @@ from rich.console import Console
 
 from novafabric import _bounded_yaml
 from novafabric import _paths as _nf_paths
+from novafabric._bounded_read import read_regular_text
 from novafabric._safe_path import replacing_file
 from novafabric.cli._capsule_check import require_readable_capsule, warn_skipped_lines
 from novafabric.cli._markup import safe
@@ -98,7 +99,7 @@ def _config_tsa_url() -> str | None:
     if not _CONFIG_FILE.exists():
         return None
     try:
-        config = _bounded_yaml.safe_load(_CONFIG_FILE.read_text(encoding="utf-8"))
+        config = _bounded_yaml.safe_load(read_regular_text(_CONFIG_FILE, encoding="utf-8"))
     except (OSError, UnicodeDecodeError, yaml.YAMLError) as exc:
         raise TsaConfigError(f"cannot read {_CONFIG_FILE}: {exc}") from exc
     if config is None:

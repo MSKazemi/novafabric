@@ -37,6 +37,7 @@ from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec, ed25519
 from cryptography.x509 import load_der_x509_certificate, load_pem_x509_certificate
 
+from novafabric._bounded_read import read_regular_bytes
 from novafabric._decode_error import without_document
 from novafabric.trust.novaseal._quoted import MEDIA_TYPE, quoted
 
@@ -199,7 +200,7 @@ def _load_private_key(
     key_path: Path,
 ) -> ec.EllipticCurvePrivateKey | ed25519.Ed25519PrivateKey:
     """Load an EC P-256 or Ed25519 private key from a PEM file."""
-    pem = key_path.read_bytes()
+    pem = read_regular_bytes(key_path)
     key = serialization.load_pem_private_key(pem, password=None)
     if isinstance(key, ec.EllipticCurvePrivateKey):
         if not isinstance(key.curve, ec.SECP256R1):
@@ -217,7 +218,7 @@ def _load_private_key(
 
 
 def _load_cert_der(cert_path: Path) -> bytes:
-    pem = cert_path.read_bytes()
+    pem = read_regular_bytes(cert_path)
     cert = load_pem_x509_certificate(pem)
     return cert.public_bytes(serialization.Encoding.DER)
 

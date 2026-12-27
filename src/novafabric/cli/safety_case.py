@@ -18,6 +18,7 @@ from typing import Annotated, Optional
 import typer
 from rich.console import Console
 
+from novafabric._bounded_read import read_regular_bytes
 from novafabric.cli._markup import safe
 from novafabric.cli._markup import safe as escape
 from novafabric.cli._output import emit_json
@@ -147,7 +148,11 @@ def build_cmd(
       nova safety-case build 01HX... --replay-pubkey ed25519.pub.pem
     """
     capsule_dir = _resolve_capsule(capsule)
-    keys = [path.read_bytes() for path in replay_pubkey or []]
+    try:
+        keys = [read_regular_bytes(path) for path in replay_pubkey or []]
+    except OSError as exc:
+        console.print(f"[red]Failed to read --replay-pubkey:[/red] {safe(exc)}", soft_wrap=True)
+        raise typer.Exit(code=1) from exc
     try:
         case = SafetyCaseCompiler(replay_public_keys=keys).build(capsule_dir, template)
     except TemplateError as exc:

@@ -38,6 +38,7 @@ import typer
 import yaml
 from rich.console import Console
 
+from novafabric._bounded_read import read_regular_bytes
 from novafabric._safe_path import is_safe_path_segment
 from novafabric.capsule._manifest_write import (
     FORCE_UNSEAL_FLAG,
@@ -479,7 +480,7 @@ def consent_verify_attestation(
     manifest = _load(capsule)
     try:
         envelope = json.loads(attestation.read_text(encoding="utf-8"))
-        public_pem = public_key.read_bytes()
+        public_pem = read_regular_bytes(public_key)
     except (OSError, ValueError) as exc:
         raise _fail(f"cannot read attestation or key: {exc}") from exc
     if not isinstance(envelope, dict):

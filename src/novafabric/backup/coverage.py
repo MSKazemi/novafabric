@@ -23,6 +23,7 @@ from pathlib import Path, PurePosixPath
 from typing import Callable, Optional
 
 from novafabric import _capsule_fs
+from novafabric._bounded_read import read_regular_text
 from novafabric._capsule_fs import CapsuleLinkError, open_capsule_file
 from novafabric._paths import (
     capsule_dir_for_home,
@@ -933,7 +934,7 @@ def _merkle_uri_from_config(config_path: Path) -> tuple[Optional[str], Optional[
 
         from novafabric import _bounded_yaml  # noqa: PLC0415
 
-        raw = _bounded_yaml.safe_load(config_path.read_text(encoding="utf-8"))
+        raw = _bounded_yaml.safe_load(read_regular_text(config_path, encoding="utf-8"))
     except Exception as exc:  # noqa: BLE001 — malformed config never breaks a backup
         return None, f"{config_path.name} cannot be read ({type(exc).__name__})"
     if raw is not None and not isinstance(raw, dict):
@@ -957,7 +958,7 @@ def _seal_config_files(config_path: Path) -> tuple[dict[str, Path], list[str]]:
 
         from novafabric import _bounded_yaml  # noqa: PLC0415
 
-        raw = _bounded_yaml.safe_load(config_path.read_text())
+        raw = _bounded_yaml.safe_load(read_regular_text(config_path))
     except Exception:  # noqa: BLE001 — a malformed yaml still gets backed up itself
         return files, [
             f"{config_path.name} cannot be read, so the key and certificate it names are unknown"

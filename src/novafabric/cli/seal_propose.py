@@ -22,6 +22,7 @@ from rich.console import Console
 from rich.text import Text
 
 from novafabric import _paths as _nf_paths
+from novafabric._bounded_read import read_regular_bytes
 from novafabric._capsule_fs import CapsuleManifestTooLargeError, read_manifest_bytes
 from novafabric._command_line import gap, nova_command
 from novafabric._oneline import visible_text
@@ -495,7 +496,7 @@ def seal_propose_cmd(
     # Extract proposer subject from cert
     from cryptography.x509 import NameOID, load_pem_x509_certificate
     try:
-        cert_obj = load_pem_x509_certificate(cert.read_bytes())
+        cert_obj = load_pem_x509_certificate(read_regular_bytes(cert))
         attrs = cert_obj.subject.get_attributes_for_oid(NameOID.COMMON_NAME)
         proposer_subject = str(attrs[0].value) if attrs else cert_obj.subject.rfc4514_string()
     except Exception as exc:  # pragma: no cover
@@ -654,7 +655,7 @@ def seal_approve_cmd(
     # Extract approver subject from cert
     from cryptography.x509 import NameOID, load_pem_x509_certificate
     try:
-        cert_obj = load_pem_x509_certificate(cert.read_bytes())
+        cert_obj = load_pem_x509_certificate(read_regular_bytes(cert))
         attrs = cert_obj.subject.get_attributes_for_oid(NameOID.COMMON_NAME)
         approver_subject = str(attrs[0].value) if attrs else cert_obj.subject.rfc4514_string()
     except Exception as exc:  # pragma: no cover
@@ -999,7 +1000,7 @@ def seal_bypass_cmd(
 
     # Extract signer subject from cert
     try:
-        cert_obj = load_pem_x509_certificate(cert.read_bytes())
+        cert_obj = load_pem_x509_certificate(read_regular_bytes(cert))
         attrs = cert_obj.subject.get_attributes_for_oid(NameOID.COMMON_NAME)
         authorized_by = str(attrs[0].value) if attrs else cert_obj.subject.rfc4514_string()
     except Exception as exc:

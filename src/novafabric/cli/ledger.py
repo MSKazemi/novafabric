@@ -26,6 +26,7 @@ from typing import Annotated, Optional
 import typer
 from rich.console import Console
 
+from novafabric._bounded_read import read_regular_bytes
 from novafabric._capsule_fs import CapsuleEntryError
 from novafabric._oneline import visible_verdict
 from novafabric._paths import EVIDENCE_KEY_NAME, nova_home
@@ -98,7 +99,7 @@ def _load_signer(path: Path, what: str) -> LocalSigner:
 
 def _read_public_key(path: Path, what: str) -> bytes:
     try:
-        pem = path.read_bytes()
+        pem = read_regular_bytes(path)
         require_public_key(pem, what)
     except (OSError, ValueError) as exc:
         console.print(f"[red]Failed to read {safe(what)}:[/red] {safe(exc)}", soft_wrap=True)
@@ -215,7 +216,7 @@ def ledger_anchor_cmd(
         outgoing = _load_signer(rotate_from, "--rotate-from key")
 
     try:
-        root_pem = root_pubkey.read_bytes() if root_pubkey is not None else None
+        root_pem = read_regular_bytes(root_pubkey) if root_pubkey is not None else None
     except OSError as exc:
         console.print(f"[red]Failed to read --root-pubkey:[/red] {safe(exc)}")
         raise typer.Exit(code=1) from exc
@@ -392,7 +393,7 @@ def ledger_verify_cmd(
             pinned_pem = _read_public_key(pubkey, "--pubkey")
     elif pubkey is not None:
         try:
-            pub_pem = pubkey.read_bytes()
+            pub_pem = read_regular_bytes(pubkey)
         except OSError as exc:
             console.print(f"[red]Failed to read public key:[/red] {safe(exc)}")
             raise typer.Exit(code=1) from exc

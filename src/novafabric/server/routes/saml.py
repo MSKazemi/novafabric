@@ -25,6 +25,7 @@ from typing import TYPE_CHECKING
 from fastapi import APIRouter, Request, Response
 from fastapi.responses import JSONResponse
 
+from novafabric._bounded_read import read_regular_text
 from novafabric.serve.mutation_audit import unrecorded
 from novafabric.server import route_audit
 from novafabric.server.challenge import bearer_challenge
@@ -219,7 +220,6 @@ async def assertion_consumer_service(request: Request) -> Response:
 
     import base64
     import binascii
-    from pathlib import Path
 
     from novafabric.server.saml import (
         SamlValidationError,
@@ -239,7 +239,7 @@ async def assertion_consumer_service(request: Request) -> Response:
         return error_response(400, "saml_bad_encoding", "SAMLResponse is not valid base64")
 
     try:
-        idp_cert_pem = Path(saml.idp.x509_cert_path).read_text()
+        idp_cert_pem = read_regular_text(saml.idp.x509_cert_path)
     except OSError:
         return error_response(500, "saml_idp_cert_unreadable", "IdP certificate could not be read")
 

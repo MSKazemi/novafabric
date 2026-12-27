@@ -28,6 +28,7 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
+from novafabric._bounded_read import read_regular_bytes
 from novafabric._bounded_tar import bounded_tarinfo
 
 MANIFEST_NAME = "airgap-manifest.json"
@@ -101,7 +102,7 @@ def _signing_key_material(signing_key: Path) -> tuple[tuple[bytes, bytes], bytes
     from cryptography.hazmat.primitives import serialization
     from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
-    key = serialization.load_pem_private_key(signing_key.read_bytes(), password=None)
+    key = serialization.load_pem_private_key(read_regular_bytes(signing_key), password=None)
     if not isinstance(key, Ed25519PrivateKey):  # LocalSigner already refused this
         raise AirgapBundleError(f"{signing_key} is not an ed25519 private key")
     der = key.private_bytes(

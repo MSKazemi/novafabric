@@ -33,6 +33,8 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Protocol, runtime_checkable  # noqa: UP035
 
+from novafabric._bounded_read import read_regular_bytes
+
 # ---------------------------------------------------------------------------
 # Protocol
 # ---------------------------------------------------------------------------
@@ -148,7 +150,7 @@ class LocalSigningBackend:
         from cryptography.hazmat.primitives.asymmetric.utils import Prehashed
         from cryptography.hazmat.primitives.hashes import SHA256
 
-        pem = self._key_path.read_bytes()
+        pem = read_regular_bytes(self._key_path)
         key = serialization.load_pem_private_key(pem, password=None)
         if not isinstance(key, EllipticCurvePrivateKey):
             raise TypeError(
@@ -162,7 +164,7 @@ class LocalSigningBackend:
         from cryptography.hazmat.primitives import serialization
         from cryptography.x509 import load_pem_x509_certificate
 
-        pem = self._cert_path.read_bytes()
+        pem = read_regular_bytes(self._cert_path)
         cert = load_pem_x509_certificate(pem)
         return cert.public_bytes(serialization.Encoding.DER)
 
@@ -175,7 +177,7 @@ class LocalSigningBackend:
                 "KMS key-wrapping capability (wrap_key/unwrap_key). Pass kek_path= a "
                 "local 256-bit KEK file to enable envelope encryption (ADR-0185)."
             )
-        raw = self._kek_path.read_bytes()
+        raw = read_regular_bytes(self._kek_path)
         if len(raw) == 32:
             return raw
         text = raw.decode("ascii", errors="strict").strip() if len(raw) <= 66 else ""
@@ -318,7 +320,7 @@ class AwsKmsSigningBackend:
         from cryptography.hazmat.primitives import serialization
         from cryptography.x509 import load_pem_x509_certificate
 
-        pem = self._cert_path.read_bytes()
+        pem = read_regular_bytes(self._cert_path)
         cert = load_pem_x509_certificate(pem)
         return cert.public_bytes(serialization.Encoding.DER)
 
@@ -385,7 +387,7 @@ class AzureKvSigningBackend:
         from cryptography.hazmat.primitives import serialization
         from cryptography.x509 import load_pem_x509_certificate
 
-        pem = self._cert_path.read_bytes()
+        pem = read_regular_bytes(self._cert_path)
         cert = load_pem_x509_certificate(pem)
         return cert.public_bytes(serialization.Encoding.DER)
 
@@ -431,7 +433,7 @@ class GcpKmsSigningBackend:
         from cryptography.hazmat.primitives import serialization
         from cryptography.x509 import load_pem_x509_certificate
 
-        pem = self._cert_path.read_bytes()
+        pem = read_regular_bytes(self._cert_path)
         cert = load_pem_x509_certificate(pem)
         return cert.public_bytes(serialization.Encoding.DER)
 

@@ -25,6 +25,9 @@ MAX_CONFIG_BYTES: Final[int] = 4 * 1024 * 1024
 MAX_DATASET_BYTES: Final[int] = 256 * 1024 * 1024
 
 _CHUNK: Final[int] = 1024 * 1024
+_NOT_A_FILE_ERRNOS: Final[frozenset[int]] = frozenset(
+    {errno.ENXIO, errno.ENODEV, errno.EOPNOTSUPP}
+)
 
 
 class NotRegularFileError(OSError):
@@ -51,7 +54,12 @@ def read_regular_bytes(path: str | os.PathLike[str], max_bytes: int | None = Non
     flags = os.O_RDONLY
     for optional in ("O_NONBLOCK", "O_CLOEXEC", "O_NOCTTY", "O_BINARY"):
         flags |= getattr(os, optional, 0)
-    fd = os.open(name, flags)
+    try:
+        fd = os.open(name, flags)
+    except OSError as exc:
+        if exc.errno in _NOT_A_FILE_ERRNOS:  # a socket (EOPNOTSUPP on BSD), a device
+            raise NotRegularFileError(errno.EINVAL, "not a regular file", name) from exc
+        raise
     try:
         mode = os.fstat(fd).st_mode
         if stat.S_ISDIR(mode):

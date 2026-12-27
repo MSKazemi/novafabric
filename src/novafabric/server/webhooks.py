@@ -41,6 +41,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse, urlsplit, urlunsplit
 
+from novafabric._bounded_read import read_regular_bytes
 from novafabric._decode_error import without_document
 from novafabric._stored_record import StoredRecordError, reading_stored_record, stored_json
 from novafabric.capture._ulid import new_ulid
@@ -257,7 +258,7 @@ class _FileKekBackend:
         self._kek_path = kek_path
 
     def _load_kek(self) -> bytes:
-        raw = self._kek_path.read_bytes()
+        raw = read_regular_bytes(self._kek_path)
         if len(raw) == 32:
             return raw
         text = raw.decode("ascii", errors="strict").strip() if len(raw) <= 66 else ""

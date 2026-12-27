@@ -36,6 +36,8 @@ from xml.etree import ElementTree as ET
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
+from novafabric._bounded_read import read_regular_text
+
 # ---------------------------------------------------------------------------
 # Constants
 # ---------------------------------------------------------------------------
@@ -539,7 +541,7 @@ _BINDING_POST = "urn:oasis:names:tc:SAML:2.0:bindings:HTTP-POST"
 def _pem_cert_body(cert_path: Path) -> str | None:
     """Extract the base64 body of a PEM certificate, if readable and well-formed."""
     try:
-        text = cert_path.read_text()
+        text = read_regular_text(cert_path)
     except OSError:
         return None
     lines = [ln.strip() for ln in text.splitlines()]

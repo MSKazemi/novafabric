@@ -24,6 +24,7 @@ from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.x509 import Certificate, NameOID, load_pem_x509_certificate
 
+from novafabric._bounded_read import read_regular_bytes
 from novafabric._decode_error import without_document
 from novafabric.promote.exceptions import PredicateValidationError
 
@@ -128,7 +129,7 @@ class PromoteTrust:
         if path is None:
             return cls((), insecure)
         try:
-            anchors = load_ca_bundle(path.read_bytes())
+            anchors = load_ca_bundle(read_regular_bytes(path))
         except (OSError, X509ChainError) as exc:
             raise TrustBundleError(f"promote CA bundle {path}: {exc}") from exc
         if not anchors:
@@ -169,7 +170,7 @@ class PromoteTrust:
 # ---------------------------------------------------------------------------
 
 def _load_private_key(key_path: Path) -> ec.EllipticCurvePrivateKey:
-    pem = key_path.read_bytes()
+    pem = read_regular_bytes(key_path)
     key = serialization.load_pem_private_key(pem, password=None)
     if not isinstance(key, ec.EllipticCurvePrivateKey):
         raise EnvelopeError(
@@ -183,7 +184,7 @@ def _load_private_key(key_path: Path) -> ec.EllipticCurvePrivateKey:
 
 
 def _load_cert(cert_path: Path) -> Any:
-    pem = cert_path.read_bytes()
+    pem = read_regular_bytes(cert_path)
     return load_pem_x509_certificate(pem)
 
 

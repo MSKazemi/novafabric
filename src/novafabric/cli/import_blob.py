@@ -17,6 +17,7 @@ from typing import TYPE_CHECKING, Annotated, Optional
 import typer
 from rich.console import Console
 
+from novafabric._bounded_read import read_regular_bytes
 from novafabric.cli._markup import safe as escape
 from novafabric.cli._path_arg import require_local_path
 
@@ -135,7 +136,7 @@ def import_cmd(
     pem: bytes | None = None
     if public_key is not None:
         try:
-            pem = public_key.read_bytes()
+            pem = read_regular_bytes(public_key)
         except OSError as exc:
             err_console.print(f"[red]Cannot read --public-key:[/red] {escape(str(exc))}")
             raise typer.Exit(code=EXIT_USAGE)

@@ -50,6 +50,7 @@ from pydantic import BaseModel, ConfigDict, FailFast, Field, field_validator
 
 from novafabric import _paths as _nf_paths
 from novafabric import _route_params  # noqa: F401 — registers {…:name}
+from novafabric._bounded_read import read_regular_bytes
 from novafabric._bounded_yaml import YamlLimitError
 from novafabric._capsule_fs import (
     CapsuleEntryError,
@@ -533,7 +534,7 @@ def _bundle_tsa_chain_ok(tsr_bytes: bytes, timestamped: bytes) -> bool | None:
     if not anchors:
         return None
     try:
-        anchors_pem = b"\n".join(Path(p).read_bytes() for p in anchors)
+        anchors_pem = b"\n".join(read_regular_bytes(p) for p in anchors)
     except OSError:
         return False
     outcome = verify_tsa_trust_chain(

@@ -14,6 +14,7 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import (
     Ed25519PublicKey,
 )
 
+from novafabric._bounded_read import FileTooLargeError, NotRegularFileError, read_regular_bytes
 from novafabric._command_line import nova_command
 from novafabric._safe_path import write_private_file
 
@@ -125,7 +126,12 @@ def ensure_keypair(
 
 def _load_key(path: Path) -> Ed25519PrivateKey:
     try:
-        private_key = serialization.load_pem_private_key(path.read_bytes(), password=None)
+        private_key = serialization.load_pem_private_key(read_regular_bytes(path), password=None)
+    except (NotRegularFileError, FileTooLargeError) as exc:
+        raise KeyUnusableError(
+            f"the signing key {path} cannot be read ({exc.strerror}); restore it from a "
+            "backup, or move it away and create a new one with `nova promote keygen`"
+        ) from exc
     except (ValueError, TypeError, UnsupportedAlgorithm) as exc:  # TypeError: it has a password
         raise KeyUnusableError(
             f"the signing key {path} cannot be read: it is damaged, or not an unencrypted "

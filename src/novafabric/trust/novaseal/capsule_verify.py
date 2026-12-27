@@ -31,6 +31,7 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING, Any, Literal
 
+from novafabric._bounded_read import read_regular_bytes
 from novafabric._capsule_fs import (
     CapsuleEntryError,
     CapsuleRootChangedError,
@@ -890,7 +891,7 @@ def signer_chain_check(
     )
 
     try:
-        anchors = load_ca_bundle(bundle_path.read_bytes())
+        anchors = load_ca_bundle(read_regular_bytes(bundle_path))
         store = load_crl_directory(crl_dir) if crl_dir is not None else None
         if store is not None and validation_time is not None:
             # Revocation as of genTime, CRL currency judged now (as the TSA chain does,
@@ -961,7 +962,7 @@ def tsa_chain_check(
     from novafabric.trust.novaseal.tsa_trust import verify_tsa_trust_chain  # noqa: PLC0415
 
     try:
-        anchors_pem = b"\n".join(p.read_bytes() for p in anchor_paths)
+        anchors_pem = b"\n".join(read_regular_bytes(p) for p in anchor_paths)
     except OSError as exc:
         return AnchorCheck(False, f"cannot read TSA CA bundle: {exc}")
     if token is None:

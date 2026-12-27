@@ -19,6 +19,7 @@ if TYPE_CHECKING:
 import typer
 from rich.console import Console
 
+from novafabric._bounded_read import read_regular_bytes
 from novafabric._capsule_fs import CapsuleEntryError, read_capsule_file
 from novafabric._oneline import printable
 from novafabric._paths import default_capsule_dir, default_replays_dir
@@ -482,7 +483,7 @@ def evidence_attest_replay_cmd(
     root_pem: bytes | None = None
     if root_pubkey is not None:
         try:
-            root_pem = root_pubkey.read_bytes()
+            root_pem = read_regular_bytes(root_pubkey)
         except OSError as exc:
             console.print(f"[red]Failed to read --root-pubkey:[/red] {safe(exc)}")
             raise typer.Exit(code=1) from exc
@@ -854,10 +855,15 @@ def evidence_check_admissibility_cmd(
         raise typer.Exit(code=1)
 
     capsule_dir = _resolve_capsule(capsule) if capsule is not None else None
+    try:
+        trusted_pem = read_regular_bytes(pubkey) if pubkey is not None else None
+    except OSError as exc:
+        console.print(f"[red]Failed to read --pubkey:[/red] {safe(exc)}", soft_wrap=True)
+        raise typer.Exit(code=1) from exc
     result = reverify_admissibility(
         data,
         capsule_dir=capsule_dir,
-        trusted_public_pem=pubkey.read_bytes() if pubkey is not None else None,
+        trusted_public_pem=trusted_pem,
         audit_log_path=resolve_audit_log_path(),
         timestamp_ok=timestamp_ok,
     )
@@ -1140,8 +1146,8 @@ def evidence_verify_sample_cmd(
         report = verify_sample_index(
             json.loads(index.read_text(encoding="utf-8")),
             bundle_dir,
-            public_pem=public_key.read_bytes(),
-            bundle_pems=[p.read_bytes() for p in bundle_key or []],
+            public_pem=read_regular_bytes(public_key),
+            bundle_pems=[read_regular_bytes(p) for p in bundle_key or []],
         )
     except (OSError, ValueError, RecursionError) as exc:  # SampleIndexError included
         console.print(f"[red]✗[/red] {safe(exc)}", soft_wrap=True)
