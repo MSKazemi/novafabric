@@ -12,6 +12,7 @@ from __future__ import annotations
 import json
 import shutil
 import sqlite3
+import threading
 import time
 from collections.abc import Callable
 from contextlib import closing
@@ -23,7 +24,11 @@ import yaml
 from typer.testing import CliRunner
 
 from novafabric._sqlite_util import connect_sqlite
+from novafabric.capsule._relist import RelistError, stale_entries
+from novafabric.capture.finalize import evidence_digests
 from novafabric.cli.main import app
+from novafabric.eval.score_store import ScoreTurnBusyError, score_turn
+from novafabric.eval.scores import Score, ScoreSource, ScoreValueType, append_score
 from novafabric.lineage._importer import index_capsule_lineage
 from novafabric.lineage._store import LineageStore
 from novafabric.query import content_index as ci
@@ -525,3 +530,219 @@ def test_a_run_marked_not_indexed_is_read_or_stays_marked(
         state = _state(conn, "run-secret")
     assert state is not None
     assert (state[0] > 0, state[1]) == ((True, 0) if why == "read" else (False, 1))
+
+
+def _listed_and_indexed(home: Path) -> Path:
+    """An indexed capsule that lists its files, ``scores.jsonl`` among them."""
+    cap = _capsule(home / "capsules", "run-secret", SECRET)
+    (cap / "scores.jsonl").write_text("")
+    manifest = yaml.safe_load((cap / "capsule.yaml").read_text())
+    manifest["evidence_digests"] = evidence_digests(cap)
+    (cap / "capsule.yaml").write_text(yaml.safe_dump(manifest))
+    result = CliRunner().invoke(app, ["search", "--reindex"])
+    assert result.exit_code == 0, result.output
+    assert _files_holding_the_secret(home)
+    return cap
+
+
+def _post_redact(home: Path) -> tuple[int, dict[str, object]]:
+    pytest.importorskip("fastapi")
+    from fastapi.testclient import TestClient
+
+    from novafabric.serve.app import create_app
+
+    token = "test-token-" + "0123456789abcdef"
+    api = create_app(
+        token=token, capsule_dir=home / "capsules", db_path=home / "registry.db", static_dir=None
+    )
+    headers = {"host": "127.0.0.1:4321", "Authorization": f"Bearer {token}"}
+    with TestClient(api) as client:
+        response = client.post(
+            "/api/runs/run-secret/redact", headers=headers, json={"confirmed": True}
+        )
+    return response.status_code, response.json()
+
+
+def _lock_is_free(capsule: Path) -> bool:
+    """Whether another thread can take the capsule's lock now."""
+    got: list[bool] = []
+
+    def take() -> None:
+        try:
+            with score_turn(capsule, wait_s=0.1):
+                got.append(True)
+        except ScoreTurnBusyError:
+            got.append(False)
+
+    other = threading.Thread(target=take)
+    other.start()
+    other.join()
+    return got == [True]
+
+
+def _busy(conn: sqlite3.Connection, **_: object) -> None:
+    raise sqlite3.OperationalError("database is locked")
+
+
+def test_a_score_written_under_the_registry_lock_does_not_stop_the_purge(
+    home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An annotation submit holds registry.db and then waits for the capsule's lock."""
+    pytest.importorskip("fcntl")
+    from novafabric.cli import redact
+
+    cap = _listed_and_indexed(home)
+    score = Score(
+        subject="sha256:" + "a" * 64,
+        name="quality",
+        value=1.0,
+        value_type=ScoreValueType.NUMERIC,
+        source=ScoreSource.CODE,
+        evaluator_id="ev",
+        eval_card_digest="sha256:" + "c" * 64,
+    )
+    holding = threading.Event()
+    failures: list[Exception] = []
+
+    def submit() -> None:
+        try:
+            with closing(connect_sqlite(home / "registry.db")) as conn:
+                conn.execute("BEGIN IMMEDIATE")
+                holding.set()
+                append_score(cap / "scores.jsonl", score)
+                conn.rollback()
+        except Exception as exc:  # noqa: BLE001 - shown by the assertion below
+            failures.append(exc)
+
+    writer = threading.Thread(target=submit)
+    write_proof = redact._write_proof
+
+    def then_a_submit_starts(path: Path, proof: dict[str, object]) -> None:
+        write_proof(path, proof)
+        writer.start()
+        assert holding.wait(5)
+
+    monkeypatch.setattr(redact, "_write_proof", then_a_submit_starts)
+
+    result = CliRunner().invoke(app, ["redact", str(cap)])
+    assert holding.is_set(), result.output
+    writer.join(30)
+
+    assert result.exit_code == 0, result.output
+    assert not writer.is_alive() and failures == []
+    assert score.score_id in (cap / "scores.jsonl").read_text()
+    assert stale_entries(cap) == ()
+    with closing(sqlite3.connect(home / "registry.db")) as conn:
+        assert ci.search_content(conn, SECRET, create=False) == []
+        assert TRACE not in "\n".join(conn.iterdump()).lower().encode()
+
+
+@pytest.mark.parametrize("by", ["cli", "server"])
+def test_the_databases_are_cleared_with_the_capsule_lock_released(
+    home: Path, monkeypatch: pytest.MonkeyPatch, by: str
+) -> None:
+    pytest.importorskip("fcntl")
+    cap = _listed_and_indexed(home)
+    seen: list[tuple[bool, tuple[str, ...]]] = []
+
+    def look(*args: object, **kwargs: object) -> list[str]:
+        seen.append((_lock_is_free(cap), stale_entries(cap)))
+        return forget_redacted_text(*args, **kwargs)  # type: ignore[arg-type]
+
+    monkeypatch.setattr("novafabric.registry.redaction_purge.forget_redacted_text", look)
+
+    if by == "cli":
+        result = CliRunner().invoke(app, ["redact", str(cap)])
+        assert result.exit_code == 0, result.output
+    else:
+        assert _post_redact(home)[0] == 200
+
+    # Once, with the lock free and the rewritten files already listed again.
+    assert seen == [(True, ())]
+
+
+def test_the_index_holds_the_capsule_as_the_redaction_left_it(home: Path) -> None:
+    cap = _listed_and_indexed(home)
+
+    result = CliRunner().invoke(app, ["redact", str(cap)])
+
+    assert result.exit_code == 0, result.output
+    with closing(sqlite3.connect(home / "registry.db")) as conn:
+        row = conn.execute(
+            "SELECT source_stamp FROM capsule_index_state WHERE run_id = 'run-secret'"
+        ).fetchone()
+    # Another stamp would make the next reindex read the run again.
+    assert row == (ci.source_stamp(cap),)
+
+
+def test_an_interrupted_purge_leaves_the_files_listed_and_says_so(
+    home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    audit_log = tmp_path / "audit.jsonl"
+    monkeypatch.setenv("NOVAFABRIC_AUDIT_LOG_PATH", str(audit_log))
+    cap = _listed_and_indexed(home)
+
+    def interrupted(conn: sqlite3.Connection, **_: object) -> None:
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr("novafabric.registry.redaction_purge.scrub_database", interrupted)
+
+    result = CliRunner().invoke(app, ["redact", str(cap)])
+
+    assert result.exit_code != 0, result.output
+    assert stale_entries(cap) == ()
+    assert "clearing the copies of the earlier text did not finish" in result.stderr
+    assert "no new redaction proof" not in result.stderr
+    assert '"derived_copies_cleared":false' in audit_log.read_text().splitlines()[-1]
+
+
+@pytest.mark.parametrize("fails", ["relist", "_write_proof"])
+def test_a_redaction_that_fails_still_says_what_was_not_cleared(
+    home: Path, monkeypatch: pytest.MonkeyPatch, fails: str
+) -> None:
+    cap = _listed_and_indexed(home)
+
+    def full(*_: object) -> None:
+        raise RelistError("disk full") if fails == "relist" else OSError("disk full")
+
+    monkeypatch.setattr(f"novafabric.cli.redact.{fails}", full)
+    monkeypatch.setattr("novafabric.registry.redaction_purge.scrub_database", _busy)
+
+    result = CliRunner().invoke(app, ["redact", str(cap)])
+
+    assert result.exit_code == 1, result.output
+    said = "was not updated" if fails == "relist" else "no new redaction proof"
+    assert said in result.stdout + result.stderr
+    # The command's own line, not only the logged warning.
+    assert "Stop what is using it" in result.stderr
+    assert "registry.db" in result.stderr
+
+
+@pytest.mark.parametrize(
+    ("fails", "cleared"),
+    [
+        ("novafabric.capsule._relist.matching_entries", 0),
+        ("novafabric.cli.redact._write_proof", 1),
+    ],
+    ids=["before-the-writes", "during-the-writes"],
+)
+def test_the_server_clears_the_copies_only_once_the_writes_began(
+    home: Path, monkeypatch: pytest.MonkeyPatch, fails: str, cleared: int
+) -> None:
+    _listed_and_indexed(home)
+    calls: list[object] = []
+
+    def full(*_: object, **__: object) -> None:
+        raise OSError("disk full")
+
+    def spy(*args: object, **_: object) -> list[str]:
+        calls.append(args)
+        return []
+
+    monkeypatch.setattr(fails, full)
+    monkeypatch.setattr("novafabric.registry.redaction_purge.forget_redacted_text", spy)
+
+    status, _body = _post_redact(home)
+
+    assert status == 500
+    assert len(calls) == cleared

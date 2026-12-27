@@ -7112,42 +7112,50 @@ def create_app(
                 if prior.get("unsafe_skips"):
                     proof["unsafe_skips"] = prior["unsafe_skips"]
                 accepted_answer: dict[str, Any] = {}
-                with relist_lock(cdir):
-                    try:
-                        # Asked before the writes, as `nova redact` does.
-                        listed = matching_entries(cdir, [*staged.refs, proof_path.name])
-                        accepted = explained_by_redaction(cdir, prior)
-                        staged.commit(operation="nova serve")
-                        _write_proof(proof_path, proof)
-                    except Exception as e:
-                        raise _WritesUnfinishedError(type(e).__name__) from e
-                    finally:
-                        # Also when the writes stop part way: what was rewritten is taken
-                        # out of the search index and cache entries too.
+                # As in `nova redact`, the databases are cleared after the lock is
+                # released and the files are listed again: a registry writer may be
+                # waiting for the lock, and the search index has to see the final
+                # capsule.yaml.
+                writing = False
+                try:
+                    with relist_lock(cdir):
+                        try:
+                            # Asked before the writes, as `nova redact` does.
+                            listed = matching_entries(cdir, [*staged.refs, proof_path.name])
+                            accepted = explained_by_redaction(cdir, prior)
+                            writing = True
+                            staged.commit(operation="nova serve")
+                            _write_proof(proof_path, proof)
+                        except Exception as e:
+                            raise _WritesUnfinishedError(type(e).__name__) from e
+                        try:
+                            relist(cdir, listed | accepted)
+                        except RelistError as e:
+                            # Redacted all the same; `nova redact` accounts for the files
+                            # and lists them.
+                            logger.warning(
+                                "redact: evidence_digests of %s not updated (%s)", cdir.name, e
+                            )
+                        else:
+                            if accepted:
+                                accepted_answer = {
+                                    "accepted_through_proof": shown_names(accepted),
+                                    "unsafe_skips": shown_skips(prior),
+                                }
+                                logger.warning(
+                                    "redact: %s: %s accepted on the word of the earlier "
+                                    "redaction proof, which is not signed (%d unsafe_skips)",
+                                    cdir.name,
+                                    ", ".join(accepted_answer["accepted_through_proof"]),
+                                    len(accepted_answer["unsafe_skips"]),
+                                )
+                finally:
+                    # Also when the writes stop part way: what was rewritten is taken out
+                    # of the search index and cache entries too.
+                    if writing:
                         copies_left.extend(
                             forget_redacted_text(cdir, proof_run_id, registry_path=db_path)
                         )
-                    try:
-                        relist(cdir, listed | accepted)
-                    except RelistError as e:
-                        # Redacted all the same; `nova redact` accounts for the files and
-                        # lists them.
-                        logger.warning(
-                            "redact: evidence_digests of %s not updated (%s)", cdir.name, e
-                        )
-                    else:
-                        if accepted:
-                            accepted_answer = {
-                                "accepted_through_proof": shown_names(accepted),
-                                "unsafe_skips": shown_skips(prior),
-                            }
-                            logger.warning(
-                                "redact: %s: %s accepted on the word of the earlier "
-                                "redaction proof, which is not signed (%d unsafe_skips)",
-                                cdir.name,
-                                ", ".join(accepted_answer["accepted_through_proof"]),
-                                len(accepted_answer["unsafe_skips"]),
-                            )
             return proof, accepted_answer
 
         # The scan reads and rewrites every file of the run: one at a time per capsule,
