@@ -12,7 +12,7 @@ from __future__ import annotations
 import asyncio
 import time
 from collections.abc import AsyncGenerator
-from contextlib import aclosing
+from contextlib import aclosing, asynccontextmanager
 from pathlib import Path
 from typing import Any
 from unittest.mock import MagicMock, patch
@@ -29,10 +29,13 @@ from google.adk.agents import (  # noqa: E402
     ParallelAgent,
     SequentialAgent,
 )
+from google.adk.agents.live_request_queue import LiveRequestQueue  # noqa: E402
+from google.adk.agents.run_config import RunConfig  # noqa: E402
 from google.adk.code_executors.base_code_executor import BaseCodeExecutor  # noqa: E402
 from google.adk.code_executors.code_execution_utils import CodeExecutionResult  # noqa: E402
 from google.adk.events import Event, EventActions  # noqa: E402
 from google.adk.models import BaseLlm, LlmResponse  # noqa: E402
+from google.adk.models.base_llm_connection import BaseLlmConnection  # noqa: E402
 from google.adk.plugins.base_plugin import BasePlugin  # noqa: E402
 from google.adk.runners import Runner  # noqa: E402
 from google.adk.sessions import InMemorySessionService  # noqa: E402
@@ -221,6 +224,10 @@ def _drive(
                 **kwargs,
             )
 
+        _events.live = lambda **kwargs: runner.run_live(  # type: ignore[attr-defined]
+            user_id="u", session_id=session.id,
+            run_config=RunConfig(response_modalities=["AUDIO"]), **kwargs,
+        )
         # the synchronous ``Runner.run``, for a test that drives it from a thread
         _events.sync = lambda: runner.run(  # type: ignore[attr-defined]
             user_id="u", session_id=session.id,
@@ -724,6 +731,125 @@ def test_an_ordinary_run_read_to_the_end_is_a_success(tmp_path: Path, build: Any
 
     assert manifest["status"] == "success"
     assert "partial_reason" not in manifest["metadata"]
+
+
+class _FirstAnswerWins(BaseAgent):
+    """Yields the first sub-agent's answer, then cancels the others."""
+
+    async def _run_async_impl(self, ctx: Any) -> AsyncGenerator[Any, None]:
+        async def collect(agent: BaseAgent) -> list[Any]:
+            return [event async for event in agent.run_async(ctx)]
+
+        tasks = [asyncio.create_task(collect(agent)) for agent in self.sub_agents]
+        done, rest = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
+        for event in done.pop().result():
+            yield event
+        for task in rest:
+            task.cancel()
+        await asyncio.gather(*rest, return_exceptions=True)
+
+
+class _FallsBack(BaseAgent):
+    """Gives its first sub-agent a time limit, then asks the second."""
+
+    async def _run_async_impl(self, ctx: Any) -> AsyncGenerator[Any, None]:
+        try:
+            async with asyncio.timeout(0.05):
+                async for event in self.sub_agents[0].run_async(ctx):
+                    yield event  # pragma: no cover
+        except TimeoutError:
+            async for event in self.sub_agents[1].run_async(ctx):
+                yield event
+
+
+@pytest.mark.parametrize("parent", [_FirstAnswerWins, _FallsBack])
+def test_an_agent_its_parent_drops_does_not_spoil_the_answer(
+    tmp_path: Path, parent: type[BaseAgent]
+) -> None:
+    agent = parent(name="p", sub_agents=[_Hangs(name="slow"), _Says(name="fast")])
+
+    manifest, _ = _drive(tmp_path, agent, _read_all)
+
+    assert manifest["status"] == "success"
+
+
+async def _inside_a_handled_cancellation(events: Any) -> None:
+    try:
+        raise asyncio.CancelledError
+    except asyncio.CancelledError:
+        await _read_all(events)
+
+
+async def _read_on_inside_a_handler(events: Any) -> None:
+    stream = events()
+    await anext(stream)
+    try:
+        raise ValueError("earlier")
+    except ValueError:
+        async for _ in stream:
+            pass
+
+
+@pytest.mark.parametrize("consume", [_inside_a_handled_cancellation, _read_on_inside_a_handler])
+def test_what_the_caller_is_handling_is_not_the_runs(tmp_path: Path, consume: Any) -> None:
+    manifest, _ = _drive(tmp_path, _sequence(_Says), consume)
+
+    assert manifest["status"] == "success"
+
+
+class _LiveConnection(BaseLlmConnection):
+    """One audio turn: audio, which ADK does not keep, and the end of the turn."""
+
+    def __init__(self) -> None:
+        self.closed = asyncio.Event()
+
+    async def send_history(self, history: Any) -> None:
+        pass
+
+    async def send_content(self, content: Any) -> None:
+        pass
+
+    async def send_realtime(self, blob: Any) -> None:
+        pass
+
+    async def send_context_update(self, **kwargs: Any) -> None:
+        pass
+
+    async def close(self) -> None:
+        self.closed.set()
+
+    async def receive(self) -> AsyncGenerator[LlmResponse, None]:
+        if not self.closed.is_set():
+            yield LlmResponse(content=_content(
+                types.Part(inline_data=types.Blob(mime_type="audio/pcm", data=b"x"))
+            ))
+            yield LlmResponse(turn_complete=True)
+        await self.closed.wait()
+
+
+class _LiveModel(BaseLlm):
+    async def generate_content_async(
+        self, llm_request: Any, stream: bool = False
+    ) -> AsyncGenerator[LlmResponse, None]:
+        raise NotImplementedError  # pragma: no cover
+        yield
+
+    @asynccontextmanager
+    async def connect(self, llm_request: Any) -> Any:
+        yield _LiveConnection()
+
+
+def test_a_completed_audio_live_run_is_a_success(tmp_path: Path) -> None:
+    async def _consume(events: Any) -> None:
+        queue = LiveRequestQueue()
+        asyncio.get_running_loop().call_later(0.3, queue.close)
+        async for _ in events.live(live_request_queue=queue):
+            pass
+
+    agent = LlmAgent(name="one", model=_LiveModel(model="fake"))
+    manifest, _ = _drive(tmp_path, agent, _consume)
+
+    assert manifest["status"] == "success"
 
 
 def test_a_run_that_only_writes_state_has_no_answer(tmp_path: Path) -> None:

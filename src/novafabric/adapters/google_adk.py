@@ -98,8 +98,9 @@ class _Run:
         self.caller: asyncio.Task[Any] | None = None
         self.caller_cancels = 0
         self.outer_error: BaseException | None = None
-        #: One per agent ADK cancelled: (session events seen by then, the names
-        #: that can still answer for it -- its own and every agent's above it).
+        #: One per agent cancelled from inside itself: (session events seen by
+        #: then, the names that can still answer for it -- its own and every
+        #: agent's above it).
         self.cut_off: list[tuple[int, frozenset[str]]] = []
 
 
@@ -194,16 +195,21 @@ def _shortfall(run: _Run, context: Any) -> str | None:
     * the last of the run's session events to say anything concludes it: an
       answer, an escalation, a node's output or a pause for a long-running tool,
       with no call, code or transfer still to run; and
-    * if the run was read to its end, every agent ADK cancelled was answered for
-      afterwards, by itself or by an agent above it;
+    * if the run was read to its end, every agent cancelled from inside itself
+      was answered for afterwards, by itself or by an agent above it;
     * if instead the caller closed it early, nothing could have followed that
       event. ADK's own clean-up cancels agents then, so that says nothing.
+
+    A live run read to its end needs no concluding event: audio is not kept in
+    the session, so a finished turn may leave nothing there to observe.
     """
     if getattr(context, "is_aborted", False) is True:
         return CANCELLED
     unwinding = sys.exception()
-    # Not None, nor the caller's own ``except`` block the run was started in.
-    early = unwinding is not run.outer_error
+    # A close, not the caller's own ``except`` block the run is read in.
+    early = unwinding is not run.outer_error and isinstance(
+        unwinding, (GeneratorExit, asyncio.CancelledError)
+    )
     if early and _is_cancellation(unwinding):
         return CANCELLED
 
@@ -218,6 +224,8 @@ def _shortfall(run: _Run, context: Any) -> str | None:
             for at, event in mine
         ):
             return CANCELLED
+    if not early and getattr(context, "live_request_queue", None) is not None:
+        return None
     last, concluded = None, False
     for _, event in reversed(mine):
         verdict = _concludes(event)
@@ -384,26 +392,33 @@ class NovaAdkPlugin:
     async def after_agent_callback(
         self, *, agent: Any = None, callback_context: Any = None, **kwargs: Any
     ) -> None:
-        """Note an agent ADK cancels, and close a run the caller is cancelling.
+        """Note an agent cancelled from inside, and close a run being cancelled.
 
         ADK reports no end of run for the latter. :meth:`on_event_callback` sees
         its abort event; this covers an ADK that writes none. A cancellation the
         run survives (a sibling branch, a timeout inside an agent) closes
         nothing: :func:`_shortfall` judges it at the end.
         """
-        if not _is_cancellation(sys.exception()):
+        unwinding = sys.exception()
+        if not _is_cancellation(unwinding):
             return
         try:
             key = _invocation_key(callback_context)
             with self._lock:
                 run = self._runs.get(key)
-            if run is None:
+            if run is None or unwinding is run.outer_error:  # the caller's, handled
                 return
-            answerers, above = set(), agent
-            while above is not None:
-                answerers.add(str(getattr(above, "name", "")))
-                above = getattr(above, "parent_agent", None)
-            run.cut_off.append((len(_session_events(run.context)), frozenset(answerers)))
+            # Code that cancels an agent's task (a timeout, a first-answer-wins
+            # race) means to drop it. An agent nobody cancelled did not finish.
+            task = asyncio.current_task()
+            if task is None or task.cancelling() <= (
+                run.caller_cancels if task is run.caller else 0
+            ):
+                answerers, above = set(), agent
+                while above is not None:
+                    answerers.add(str(getattr(above, "name", "")))
+                    above = getattr(above, "parent_agent", None)
+                run.cut_off.append((len(_session_events(run.context)), frozenset(answerers)))
             if run.caller is None or _is_sync_run(run.caller):
                 return  # a caller that stopped reading: ``after_run`` follows
             from google.adk.agents import BaseAgent, LlmAgent

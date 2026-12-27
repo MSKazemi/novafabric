@@ -17268,6 +17268,7 @@ The capsule's `status` says how the trace's runs ended (works today):
 
 - **An error on an agent span** — where the SDK records `Max turns exceeded`, among others — is `failure`
   with `exit_code: 1` and `error: {type: AgentRunError, message}` (the SDK's span message, never its `data`).
+  A `max_turns` your `error_handlers` handles reads `failure` as well, although the run returns a result.
 - **An exception that leaves a run or a `with trace(...)` block** is `failure` too, with `error.type` the
   exception's class: a `ModelBehaviorError` (a call to an unknown tool, output that does not parse) or an
   exception of your own. It stays a `failure` when you catch a run's exception inside your own trace.
@@ -17377,11 +17378,17 @@ the adapter **and the adapter observed it finishing**; anything else is `partial
 
 - the last of the run's events to say anything is an answer (text or data), an escalation, a `Workflow` node's
   output, or a pause for a long-running tool, with no tool call, code or transfer still to run; and
-- every agent that ADK cancelled was answered for afterwards, by itself or by an agent above it.
+- every agent cancelled from inside itself was answered for afterwards, by itself or by an agent above it.
+  Code that cancels an agent's task, such as a timeout or a first-answer-wins race, means to drop that
+  agent, and is not counted.
 
 ADK can end a run as usual after swallowing a `CancelledError` raised inside a model or tool call, and it
 marks some events final that still have code to run or another agent to hand over to. Neither is a `success`.
-An agent that only writes state gives no answer, so a run made of nothing else is `partial`.
+An agent that only writes state gives no answer, so a run made of nothing else is `partial`, as is a run
+with no events at all.
+
+A `run_live` run read to its end needs no concluding event, because audio is not kept in the session. It is
+`success` unless an error was seen or an agent was cancelled from inside.
 
 | What happened | `metadata.partial_reason` |
 |---|---|
@@ -17404,9 +17411,12 @@ async with contextlib.aclosing(runner.run_async(...)) as events:
 In a `SequentialAgent`, `LoopAgent`, `ParallelAgent`, custom agent or `Workflow`, or at the answer of a `task`
 or `single_turn` sub-agent, more may have been due: read the events to the end to record a `success`.
 
-**One case the adapter cannot see.** ADK tells a plugin nothing when a `Workflow` function node is cancelled
-from inside and ADK swallows it, so such a run reads `success` if an earlier node produced output. An agent
-node is covered.
+**Limits.**
+
+- ADK tells a plugin nothing when a `Workflow` function node is cancelled from inside and ADK swallows it,
+  so such a run reads `success` if an earlier node produced output. An agent node is covered.
+- A `run_live` run you stop reading, even at `turn_complete`, is `partial` (`cancelled` or `abandoned`).
+  Close the `LiveRequestQueue` and read to the end to record a `success`.
 
 **When a cancelled run is closed.** Closing it writes the capsule and releases the capture hooks; until then
 later HTTP calls in the process are recorded in it.

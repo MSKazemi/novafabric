@@ -13,9 +13,11 @@ section: Fixed
   `success` when the stream is closed before your task ends; use `contextlib.aclosing` to make sure.
 - **Google ADK adapter: a run that ends without an answer is no longer recorded as `success`.** ADK
   can end a run as usual after a model or tool call was cancelled from inside, and it marks an event
-  with code still to run, or a hand-over to another agent, as final. These are `partial` now, as is a
-  run that only writes state. A cancelled `Workflow` function node cannot be seen (see the CLI
-  reference).
+  with code still to run, or a hand-over to another agent, as final. These are `partial` now. A
+  cancelled `Workflow` function node cannot be seen (see the CLI reference).
+- **Behaviour change (Google ADK adapter): a run whose events only write state, or that has no events,
+  is now `partial`** (`partial_reason: no_final_response`). It was `success`. Update any check that
+  requires `status: success` for such an agent.
 - **Google ADK adapter: a cancelled run is closed at once in more cases.** A timeout in your own task now
   writes the capsule and releases the capture hooks before your code goes on, also after a transfer to
   another agent. Which cases still wait for your task to end depends on the `google-adk` release (see the

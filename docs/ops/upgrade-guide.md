@@ -1254,6 +1254,17 @@ set.
 server request limits and OTLP content capture also changed; see the release
 note.
 
+### Unreleased — some adapter runs that read `success` are now `partial` or `failure`
+
+Check scripts and dashboards that act on a capsule's `status`.
+
+- **Google ADK:** a run whose events only write state, or that has no events, is `partial`
+  (`partial_reason: no_final_response`), although nothing went wrong in it. So is a run you stop reading
+  before it finishes, or one that ends without an answer.
+- **OpenAI Agents:** a run that raised is `failure`.
+
+The [adapter statuses](../cli-reference.md) say what each adapter counts.
+
 ### v0.122.0 — broader redaction and stricter evidence checks
 
 Read the [release note](../releases/v0.122.0.md#behaviour-changes-and-upgrade-notes)
