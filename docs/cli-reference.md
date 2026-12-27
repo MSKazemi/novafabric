@@ -8599,7 +8599,14 @@ Options:
 
 **works today** — for `nova lineage export-prov`, `export-system-card`, `export-hipaa-proof`,
 `export-aibom`, `aibom generate` (and `POST /api/aibom/generate`), `export --html`,
-`export-rocrate` and `export-examiner bagit`.
+`export-rocrate`, `export-examiner bagit`, `export-ropa`, `export-nist-rmf`, `export-annex-iv` and
+`audit bundle`.
+
+The same rule for a default or made-up name holds for `evidence bind`, `evidence completeness`,
+`evidence attest-replay`, `consent attest`, `incident export`, `promote --slsa-provenance`,
+`support-bundle`, `dashboard export` into a folder, `a2a-card capture --outputs`, the
+`export-evidence --dsse` file, registration drafts and the session replay result.
+`support-bundle` writes straight into its archive, so a failure can leave it partial.
 
 The whole output is built first, so a failure while building it leaves the earlier file as it was.
 Then it is written into the file:
@@ -8608,7 +8615,7 @@ Then it is written into the file:
   `/dev/stdout` is written to, a read-only file is refused, and an existing file stays the same
   file, with its owner, group, permissions, ACL and hard links. `export-aibom` refuses a symbolic
   link, `/dev/stdout` included.
-- **Default name, and the bag's name in `--output-dir`.** The file there is written into only when
+- **Default name, and a name made inside `--output-dir` or beside another output.** The file there is written into only when
   it is a regular file with no other name. A link or a hard link is removed and a new file made, no
   wider than your umask or the file that was there, so what it pointed to is not written.
   `export-aibom` and `aibom generate` refuse a symbolic link instead.

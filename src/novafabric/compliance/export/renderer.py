@@ -24,6 +24,8 @@ import json
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from novafabric._safe_path import publish_text, publishing_file
+
 from .models import ANNEX_IV_CHECKLIST_NOTE, AnnexIVDocument, AnnexIVElement
 
 if TYPE_CHECKING:
@@ -230,9 +232,7 @@ class DocumentRenderer:
                 mode="json",
             ),
         }
-        json_ld_path.write_text(
-            json.dumps(json_ld, indent=2, ensure_ascii=False), encoding="utf-8"
-        )
+        publish_text(json_ld_path, json.dumps(json_ld, indent=2, ensure_ascii=False), chosen=False)
 
         if not pdf:
             return json_ld_path, None
@@ -248,5 +248,6 @@ class DocumentRenderer:
             ) from exc
 
         html_str = _render_html(document)
-        HTML(string=html_str).write_pdf(str(pdf_path))
+        with publishing_file(pdf_path, chosen=False, parents=False) as out:
+            HTML(string=html_str).write_pdf(out)
         return json_ld_path, pdf_path

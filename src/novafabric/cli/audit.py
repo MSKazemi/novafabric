@@ -25,7 +25,12 @@ from rich.console import Console
 from rich.table import Table
 
 from novafabric import _paths as _nf_paths
-from novafabric._safe_path import PathEscapeError, UnsafePathSegmentError, safe_child
+from novafabric._safe_path import (
+    PathEscapeError,
+    UnsafePathSegmentError,
+    publishing_file,
+    safe_child,
+)
 from novafabric.cli._markup import safe
 from novafabric.cli._markup import safe as escape
 from novafabric.cli._path_arg import require_directory
@@ -441,6 +446,7 @@ def audit_verify(
 
 @app.command("bundle")
 def audit_bundle(
+    ctx: typer.Context,
     data_dir: _DataDirArg = None,
     profile: _ProfileArg = "nist-ai-rmf",
     output: Annotated[
@@ -495,7 +501,13 @@ def audit_bundle(
         console.print(f"[red]Error:[/red] {safe(exc)}")
         raise typer.Exit(code=1) from exc
 
-    with zipfile.ZipFile(output, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+    # The default name may hold a link someone else left: it is not written through.
+    source = ctx.get_parameter_source("output")
+    chosen = source is None or source.name != "DEFAULT"
+    with (
+        publishing_file(output, chosen=chosen, parents=False) as out,
+        zipfile.ZipFile(out, "w", compression=zipfile.ZIP_DEFLATED) as zf,
+    ):
         # Write the audit report as audit-report.json at the root
         report_json = report.model_dump_json(indent=2, by_alias=True, exclude_none=True)
         zf.writestr("audit-report.json", report_json)

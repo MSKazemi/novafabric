@@ -28,6 +28,7 @@ from rich.console import Console
 from rich.table import Table
 from rich.text import Text
 
+from novafabric._safe_path import publish_text
 from novafabric.capsule._held import check_held_output
 from novafabric.cli._markup import safe as escape
 from novafabric.cli._output import emit_json
@@ -198,7 +199,8 @@ def export_cmd(
             target = out if out.suffix else out / f"{identifier}{suffix}"
             check_held_output(target)
             target.parent.mkdir(parents=True, exist_ok=True)
-            target.write_text(payload, encoding="utf-8")
+            # A name made from the identifier, in a directory, is not one the user typed.
+            publish_text(target, payload, chosen=bool(out.suffix))
             console.print(f"[green]wrote[/green] {target}")
         return
     _fail_lookup(store, identifier, problem)

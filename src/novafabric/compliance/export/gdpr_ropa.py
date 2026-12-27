@@ -32,6 +32,7 @@ from pydantic import BaseModel, Field
 
 from novafabric._capsule_fs import read_capsule_member_or_none, read_required_capsule_member
 from novafabric._capsule_incomplete import record_incomplete_reason
+from novafabric._safe_path import publish_text
 
 from ._seal_guard import seal_is_valid_or_refuse, sealed_export
 
@@ -225,12 +226,17 @@ class GDPRRoPAExporter:
             completeness_summary=summary,
         )
 
-    def export_json(self, document: RoPADocument, output_path: Path) -> Path:
-        """Write the RoPA document as JSON-LD to *output_path*."""
+    def export_json(
+        self, document: RoPADocument, output_path: Path, *, chosen: bool = True
+    ) -> Path:
+        """Write the RoPA document as JSON-LD to *output_path*.
+
+        *chosen* is ``False`` for a name the caller made: nothing is written
+        through a link or a hard link there.
+        """
         from novafabric.capsule._manifest_write import check_export_target  # noqa: PLC0415
 
         check_export_target(output_path)
-        output_path.parent.mkdir(parents=True, exist_ok=True)
         payload = {
             "@context": {
                 "gdpr": "https://w3id.org/dpv/dpv-gdpr#",
@@ -246,9 +252,8 @@ class GDPRRoPAExporter:
                 self._entry_to_jsonld(e) for e in document.entries
             ],
         }
-        with open(output_path, "w", encoding="utf-8") as fh:
-            json.dump(payload, fh, indent=2, default=str)
-        return output_path
+        text = json.dumps(payload, indent=2, default=str)
+        return publish_text(output_path, text, chosen=chosen, parents=True)
 
     # ------------------------------------------------------------------
     # Helpers

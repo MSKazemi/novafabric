@@ -46,6 +46,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, BinaryIO
 
+from novafabric._safe_path import open_unshared
 from novafabric.support_bundle._collect import (
     LOGS_README_MEMBER,
     collect_doctor,
@@ -205,8 +206,13 @@ def build_support_bundle(
     identity: LocalIdentity | None = None,
     created_at: datetime | None = None,
     review: Review | None = None,
+    chosen: bool = True,
 ) -> SupportBundleResult:
     """Build a redacted diagnostics tarball at *output_path*.
+
+    *chosen* is ``False`` for a default name: nothing is written through a link
+    or a hard link there.
+
 
     ``log_window_hours`` bounds the ``logs/`` members (only ``*.log`` files
     modified within the window are collected, tail-truncated to a total
@@ -230,12 +236,12 @@ def build_support_bundle(
     if staging_dir is not None:
         return _build_in(
             staging_dir, output_path, log_window_hours, config_path, resolved_identity, when,
-            review,
+            review, chosen,
         )
     with tempfile.TemporaryDirectory(prefix="nova-support-bundle-") as tmp:
         return _build_in(
             Path(tmp), output_path, log_window_hours, config_path, resolved_identity, when,
-            review,
+            review, chosen,
         )
 
 
@@ -252,6 +258,7 @@ def _build_in(
     identity: LocalIdentity,
     when: datetime,
     review: Review | None,
+    chosen: bool,
 ) -> SupportBundleResult:
     staging.mkdir(parents=True, exist_ok=True)
     created_at = when.isoformat()
@@ -340,7 +347,7 @@ def _build_in(
         return info
 
     with (
-        _open_owner_only(output_path) as raw,
+        _open_owner_only(output_path, chosen=chosen) as raw,
         gzip.GzipFile(filename="", mode="wb", fileobj=raw, mtime=mtime) as compressed,
         tarfile.open(fileobj=compressed, mode="w", format=tarfile.PAX_FORMAT) as tar,
     ):
@@ -486,16 +493,18 @@ def _scrub_log_members(members: dict[str, str], identity: LocalIdentity) -> dict
     return scrubbed
 
 
-def _open_owner_only(path: Path) -> BinaryIO:
+def _open_owner_only(path: Path, *, chosen: bool = True) -> BinaryIO:
     """*path* opened for writing, readable by its owner only, whatever the umask.
 
     A file that is already there is made private before it is emptied and written.
+    With *chosen* ``False``, for a default name, a link or hard link there is
+    removed and a new file made, so what it pointed to is not written.
 
     Raises:
         OSError: the file cannot be opened, or its mode cannot be changed.
     """
     flags = os.O_WRONLY | os.O_CREAT | getattr(os, "O_BINARY", 0)
-    descriptor = os.open(path, flags, 0o600)
+    descriptor = os.open(path, flags, 0o600) if chosen else open_unshared(path, 0o600)
     try:
         if stat.S_ISREG(os.fstat(descriptor).st_mode):
             if hasattr(os, "fchmod"):

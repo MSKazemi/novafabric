@@ -41,6 +41,7 @@ from novafabric._capsule_incomplete import (
     record_incomplete_reason,
 )
 from novafabric._capsule_manifest import CapsuleManifestError
+from novafabric._safe_path import publish_text
 from novafabric.capture.deployment_env import ENVIRONMENT_VALUE_PATTERN
 from novafabric.compliance.capture_coverage import (
     NOT_CAPTURED_REASON,
@@ -238,16 +239,19 @@ class NISTAIRMFReporter:
             ],
         )
 
-    def export_json(self, report: NISTRMFReport, output_path: Path) -> Path:
-        """Write the NIST AI RMF report to *output_path* as JSON."""
+    def export_json(
+        self, report: NISTRMFReport, output_path: Path, *, chosen: bool = True
+    ) -> Path:
+        """Write the NIST AI RMF report to *output_path* as JSON.
+
+        *chosen* is ``False`` for a name the caller made: nothing is written
+        through a link or a hard link there.
+        """
         from novafabric.capsule._manifest_write import check_export_target  # noqa: PLC0415
 
         check_export_target(output_path)
-        output_path.parent.mkdir(parents=True, exist_ok=True)
-        payload = report.model_dump(mode="json")
-        with open(output_path, "w", encoding="utf-8") as fh:
-            json.dump(payload, fh, indent=2, default=str)
-        return output_path
+        text = json.dumps(report.model_dump(mode="json"), indent=2, default=str)
+        return publish_text(output_path, text, chosen=chosen, parents=True)
 
     # ------------------------------------------------------------------
     # Scoring helpers per RMF function

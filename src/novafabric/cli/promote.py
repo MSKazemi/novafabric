@@ -11,6 +11,7 @@ from rich.console import Console
 from novafabric._command_line import nova_command
 from novafabric._oneline import question_text
 from novafabric._paths import promote_signers_path
+from novafabric._safe_path import publish_text
 from novafabric.cli._markup import safe as escape
 from novafabric.cli._path_arg import require_writable_file
 from novafabric.registry.service import (
@@ -132,6 +133,7 @@ def _emit_slsa_provenance(
     gated: bool,
     out_path: Path,
     ml_profile: bool = False,
+    chosen: bool = True,
 ) -> Path:
     """Emit a DSSE-signed SLSA v1 provenance for a successful promotion (NF-031/NF-057)."""
     from novafabric.envelopes.slsa import (  # noqa: PLC0415
@@ -179,8 +181,7 @@ def _emit_slsa_provenance(
         )
     private_key, key_fp = ensure_keypair(identity)
     envelope = dsse_sign(statement, _KeyringSigner(private_key, key_fp))
-    out_path.write_text(json.dumps(envelope, indent=2), encoding="utf-8")
-    return out_path
+    return publish_text(out_path, json.dumps(envelope, indent=2), chosen=chosen)
 
 
 def _checked_slsa_path(out: Optional[Path], name: str, version: str) -> Path:
@@ -327,6 +328,7 @@ def promote_direct_cmd(
             identity=identity,
             gated=gate_ran,
             out_path=slsa_path,
+            chosen=slsa_out is not None,
             ml_profile=slsa_ml_profile,
         )
         profile = "SLSA-for-ML " if slsa_ml_profile else ""

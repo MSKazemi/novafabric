@@ -24,7 +24,7 @@ from rich.table import Table
 
 from novafabric._oneline import question_text
 from novafabric._paths import default_capsule_dir
-from novafabric._safe_path import capsule_ref_path
+from novafabric._safe_path import capsule_ref_path, publish_bytes
 from novafabric.capsule._held import check_held_output
 from novafabric.cli._key_notice import print_warning
 from novafabric.cli._markup import safe as escape
@@ -302,7 +302,8 @@ def _write_unless_edited(path: Path, body: bytes) -> None:
             soft_wrap=True,
         )
         return
-    path.write_bytes(_digest_line(body) + b"\n" + body)
+    # The name is made from the suggestion, so nothing is written through a link there.
+    publish_bytes(path, _digest_line(body) + b"\n" + body, chosen=False, parents=False)
 
 
 def _digest_line(body: bytes) -> bytes:

@@ -62,6 +62,7 @@ from pydantic import BaseModel, Field
 from novafabric._capsule_fs import CapsuleEntryError
 from novafabric._command_line import nova_command
 from novafabric._paths import default_replays_dir
+from novafabric._safe_path import publish_text
 from novafabric.replay._engine import (
     MASKING_ERROR_TYPE,
     ReplayEngine,
@@ -586,5 +587,4 @@ def write_session_replay_result(result: SessionReplayResult, output_dir: Path) -
     check_export_directory(output_dir)
     output_dir.mkdir(parents=True, exist_ok=True)
     path = output_dir / SESSION_REPLAY_RESULT_FILENAME
-    path.write_text(json.dumps(result.to_json_dict(), indent=2) + "\n", encoding="utf-8")
-    return path
+    return publish_text(path, json.dumps(result.to_json_dict(), indent=2) + "\n", chosen=False)

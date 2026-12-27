@@ -29,6 +29,7 @@ from typing import Optional
 import typer
 
 from novafabric._oneline import visible
+from novafabric._safe_path import publish_text
 from novafabric.compliance.incident.aim_export import (
     build_aim_report,
     build_nis2_report_from_incident,
@@ -244,8 +245,9 @@ def incident_export_cmd(
             from novafabric.cli._sealed_output import check_chosen_output  # noqa: PLC0415
 
             check_chosen_output(path)
+        text = json.dumps(payload, indent=2, default=str) + "\n"
         try:
-            path.write_text(json.dumps(payload, indent=2, default=str) + "\n")
+            publish_text(path, text, chosen=output is not None, encoding=None)
         except OSError as exc:
             # A missing parent directory, a directory at --output, or no write
             # permission used to escape as a traceback. The incident is NOT

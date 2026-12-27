@@ -52,6 +52,7 @@ from typing import Any
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from novafabric._json_depth import NestingTooDeepError, check_nesting
+from novafabric._safe_path import publish_text
 from novafabric.a2a.messages import card_fingerprint
 
 SCHEMA_VERSION = "0.1.0"
@@ -346,7 +347,5 @@ def write_portable_export(facet: A2ACardFacet, outputs_dir: Path) -> Path:
     outputs_dir.mkdir(parents=True, exist_ok=True)
     path = outputs_dir / export_filename(facet.card_fingerprint)
     check_held_output(path)
-    path.write_text(
-        json.dumps(facet.card, indent=2, sort_keys=True) + "\n", encoding="utf-8"
-    )
-    return path
+    text = json.dumps(facet.card, indent=2, sort_keys=True) + "\n"
+    return publish_text(path, text, chosen=False)

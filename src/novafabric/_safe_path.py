@@ -45,6 +45,8 @@ the same file (owner, group, ACL, mode, hard links). :func:`publish_bytes`, and
 :func:`publishing_file` for content a library streams, build the whole output
 first and only then write it into the target. Unlike the writers above, that is
 not atomic: a failure while writing (a full disk) can leave a partial file.
+:func:`publish_text` is the same for a command that used ``Path.write_text``.
+:func:`open_unshared` only opens, for a writer that streams straight into its output.
 
 * A path the user typed (``chosen=True``) is opened as ``open(path, "w")`` opens
   it: a link is followed, a read-only file is refused.
@@ -73,6 +75,7 @@ from __future__ import annotations
 
 import errno
 import io
+import locale
 import os
 import shutil
 import stat
@@ -95,7 +98,9 @@ __all__ = [
     "fsync_tree",
     "is_safe_path_segment",
     "is_windows_path_syntax",
+    "open_unshared",
     "publish_bytes",
+    "publish_text",
     "publishing_file",
     "replacing_file",
     "require_path_segment",
@@ -399,7 +404,7 @@ def replacing_file(path: Path) -> Iterator[BinaryIO]:
     fsync_dir(path.parent)
 
 
-def _open_unshared(path: Path, new_mode: int) -> int:
+def open_unshared(path: Path, new_mode: int = 0o666) -> int:
     """A descriptor to write the default or derived name *path*, never through a link.
 
     The regular file there, emptied, when this is its only name. Else the name is
@@ -414,7 +419,7 @@ def _open_unshared(path: Path, new_mode: int) -> int:
         # O_CREAT: without it Linux does not apply fs.protected_regular, which refuses
         # another user's file in a shared sticky folder. No O_TRUNC: the checks come first.
         flags = os.O_WRONLY | os.O_CREAT | _NOFOLLOW | _NONBLOCK | _CLOEXEC | _BINARY
-        fd = os.open(path, flags, mode)
+        fd = os.open(os.fspath(path), flags, mode)
     except OSError as exc:
         if exc.errno not in (errno.ELOOP, errno.EMLINK, errno.ENXIO):
             raise
@@ -432,7 +437,7 @@ def _open_unshared(path: Path, new_mode: int) -> int:
         mode &= stat.S_IMODE(old.st_mode)
         path.unlink()
     flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | _NOFOLLOW | _CLOEXEC | _BINARY
-    return os.open(path, flags, mode)
+    return os.open(os.fspath(path), flags, mode)
 
 
 def _scratch_file(path: Path) -> IO[bytes]:
@@ -453,22 +458,25 @@ def _publish(
     """Write the complete output *source* into *path*: the only step that touches it."""
     if chosen:
         flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC | _CLOEXEC | _BINARY
-        fd = os.open(path, flags if follow_links else flags | _NOFOLLOW, new_mode)
+        # A str, so that an error names the file as open() does.
+        fd = os.open(os.fspath(path), flags if follow_links else flags | _NOFOLLOW, new_mode)
     else:
-        fd = _open_unshared(path, new_mode)
+        fd = open_unshared(path, new_mode)
     with open(fd, "wb") as target:
         shutil.copyfileobj(source, target)
 
 
 @contextmanager
-def publishing_file(path: Path, *, chosen: bool) -> Iterator[IO[bytes]]:
+def publishing_file(path: Path, *, chosen: bool, parents: bool = True) -> Iterator[IO[bytes]]:
     """A file to build an export in; written into *path* when the block ends without an error.
 
     Until then *path* is not touched. *chosen* says the user typed *path* (see the
-    module docstring). A new file has the mode ``open()`` would give it.
+    module docstring). A new file has the mode ``open()`` would give it. With
+    ``parents=False`` a missing folder is an error, as it is for ``open()``.
     """
     path = Path(path)
-    path.parent.mkdir(parents=True, exist_ok=True)
+    if parents:
+        path.parent.mkdir(parents=True, exist_ok=True)
     with _scratch_file(path) as out:
         yield out
         out.seek(0)
@@ -476,17 +484,44 @@ def publishing_file(path: Path, *, chosen: bool) -> Iterator[IO[bytes]]:
 
 
 def publish_bytes(
-    path: Path, data: bytes, *, chosen: bool, follow_links: bool = True, new_mode: int = 0o666
+    path: Path,
+    data: bytes,
+    *,
+    chosen: bool,
+    follow_links: bool = True,
+    new_mode: int = 0o666,
+    parents: bool = True,
 ) -> Path:
     """:func:`publishing_file` for output already in memory. Returns *path*.
 
     ``follow_links=False`` refuses a link at a typed *path* too. *new_mode*,
-    filtered by the umask, is the mode of a file that did not exist.
+    filtered by the umask, is the mode of a file that did not exist. With
+    ``parents=False`` a missing folder is an error, as it is for ``open()``.
     """
     path = Path(path)
-    path.parent.mkdir(parents=True, exist_ok=True)
+    if parents:
+        path.parent.mkdir(parents=True, exist_ok=True)
     _publish(path, io.BytesIO(data), chosen=chosen, follow_links=follow_links, new_mode=new_mode)
     return path
+
+
+def publish_text(
+    path: Path,
+    text: str,
+    *,
+    chosen: bool,
+    encoding: str | None = "utf-8",
+    parents: bool = False,
+) -> Path:
+    """:func:`publish_bytes` for what ``path.write_text(text, encoding=...)`` writes.
+
+    The same bytes: a newline becomes the platform's line end, and ``encoding=None``
+    is the locale's. No folder is made unless *parents* says so. Returns *path*.
+    """
+    if os.linesep != "\n":
+        text = text.replace("\n", os.linesep)
+    data = text.encode(encoding or locale.getpreferredencoding(False))
+    return publish_bytes(path, data, chosen=chosen, parents=parents)
 
 
 def write_private_file(path: Path, data: bytes, *, exclusive: bool = False) -> Path:

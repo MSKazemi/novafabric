@@ -18,7 +18,7 @@ from rich.console import Console
 from novafabric import _bounded_yaml
 from novafabric import _paths as _nf_paths
 from novafabric._bounded_read import read_regular_text
-from novafabric._safe_path import replacing_file
+from novafabric._safe_path import publish_text, replacing_file
 from novafabric.cli._capsule_check import (
     echo_components_left_out,
     echo_skipped_lines,
@@ -649,7 +649,7 @@ def export_evidence_cmd(
             raise typer.Exit(code=1) from exc
         envelope = wrap_bundle(manifest_bytes, signer)
         dsse_path = _dsse_path(out_path)
-        dsse_path.write_text(json.dumps(envelope, indent=2), encoding="utf-8")
+        publish_text(dsse_path, json.dumps(envelope, indent=2), chosen=False)
         console.print(f"[green]✓[/green] DSSE envelope written: {escape(dsse_path)}")
 
     # Last: every step above that rewrites the ZIP would invalidate it.
