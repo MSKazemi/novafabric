@@ -173,6 +173,32 @@ def shown_folder_name(name: str) -> str:
     return os.fsencode(name).decode("utf-8", "backslashreplace")
 
 
+def left_out_message(name: str, reason: str) -> str:
+    """One line on a folder of :func:`folders_without_manifest`, for a command's warning."""
+    from novafabric._oneline import one_line  # noqa: PLC0415
+
+    shown = one_line(shown_folder_name(name), 255)
+    if reason == RUNNING:
+        return f"{shown}: {RUNNING}; skipped"
+    if reason == UNREADABLE:
+        return f"{shown} {UNREADABLE}"
+    return f"{shown} holds capsule records but no capsule.yaml"
+
+
+def left_out_fields(folders: dict[str, str]) -> dict[str, list[str]]:
+    """*folders* as the report fields ``POST /api/lineage/import`` names; empty ones left out."""
+    fields = {
+        "folders_without_capsule_yaml": NO_MANIFEST,
+        "folders_unreadable": UNREADABLE,
+        "folders_with_running_capture": RUNNING,
+    }
+    return {
+        key: names
+        for key, reason in fields.items()
+        if (names := [shown_folder_name(n) for n, why in folders.items() if why == reason])
+    }
+
+
 def manifest_marks_incomplete(capsule_dir: Path, *, prefilter: bool = False) -> bool:
     """True when ``capsule.yaml`` in *capsule_dir* carries the in-progress marker.
 

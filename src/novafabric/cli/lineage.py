@@ -16,6 +16,7 @@ from novafabric._capsule_incomplete import (
     RUNNING,
     UNREADABLE,
     folders_without_manifest,
+    left_out_message,
     shown_folder_name,
 )
 from novafabric._oneline import one_line, printable
@@ -610,7 +611,10 @@ def emit_openlineage_cmd(
 
     Scope: single capsule or a directory of capsules. Exits 1 and emits nothing
     when any of them has a damaged capsule.yaml, and 2 when the seal of any was
-    removed or does not verify.
+    removed or does not verify. In a directory, a folder that holds capsule
+    records or a seal and no capsule.yaml, or cannot be read, is named on stderr;
+    the other capsules are emitted and the exit code is 1. A capture that still
+    runs is named and does not change the exit code.
 
     A line of lineage.jsonl that cannot be read is left out and counted in a
     warning on stderr; the exit code stays 0.
@@ -634,16 +638,26 @@ def emit_openlineage_cmd(
         raise typer.Exit(code=1)
 
     # Collect capsule dirs
+    lost: dict[str, str] = {}
     if (path / "capsule.yaml").exists():
         capsule_dirs = [path]
     else:
         capsule_dirs = sorted(
             p for p in path.iterdir()
-            if p.is_dir() and (p / "capsule.yaml").exists()
+            # os.path: Path.exists raises on an unreadable folder before Python 3.14.
+            if p.is_dir() and os.path.exists(p / "capsule.yaml")
         )
+        lost = folders_without_manifest(path)
+    incomplete = bool(set(lost.values()) - {RUNNING})
 
     if not capsule_dirs:
         _refuse_capsule_without_manifest(path, "nova lineage emit-openlineage")
+    for name, reason in lost.items():  # stderr: stdout can be the events
+        kind = "note" if reason == RUNNING else "error"
+        typer.echo(f"{kind}: {left_out_message(name, reason)}", err=True)
+    if not capsule_dirs:
+        if incomplete:
+            raise typer.Exit(code=1)
         console.print("[yellow]![/yellow] No capsule directories found.")
         raise typer.Exit(code=0)
 
@@ -723,6 +737,8 @@ def emit_openlineage_cmd(
             console.print(
                 f"[green]✓[/green] {capsule_dir.name} ({len(events)} events → {escape(shown)})"
             )
+    if incomplete:
+        raise typer.Exit(code=1)
 
 
 # Graph-intelligence cohort commands (ADR-0212/0213/0214) live in their own

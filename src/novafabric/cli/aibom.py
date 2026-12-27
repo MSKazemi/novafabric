@@ -11,6 +11,11 @@ from rich.console import Console
 from rich.table import Table
 
 from novafabric._capsule_fs import capsule_roots_held, iter_capsule_dirs
+from novafabric._capsule_incomplete import (
+    RUNNING,
+    folders_without_manifest,
+    left_out_message,
+)
 from novafabric._command_line import gap, nova_command
 from novafabric._paths import default_capsule_dir
 from novafabric.capsule._manifest_write import is_sealed
@@ -292,6 +297,11 @@ def aibom_generate_cmd(
             except Exception as exc:  # noqa: BLE001
                 failed += 1
                 console.print(f"[yellow]⚠[/yellow] {safe(entry.name)}: {safe(exc)}")
+        for name, reason in folders_without_manifest(resolved_dir).items():
+            failed += reason != RUNNING
+            console.print(
+                f"[yellow]⚠[/yellow] {safe(left_out_message(name, reason))}", soft_wrap=True
+            )
         console.print(
             f"[green]✓[/green] AI-SBOM generate: "
             f"{written} written, {skipped} skipped (already present), "
@@ -370,6 +380,10 @@ def aibom_status_cmd(
     resolved_dir = (capsules_dir or default_capsule_dir()).resolve()
     total, covered, invalid, sealed = _count_capsule_coverage(resolved_dir)
     missing = total - covered - invalid - sealed
+    lost = folders_without_manifest(resolved_dir) if resolved_dir.is_dir() else {}
+    # A capsule of this store that no AIBOM can be counted for; a running one is not yet one.
+    uncounted = sum(reason != RUNNING for reason in lost.values())
+    total += uncounted
 
     if total == 0:
         coverage_str = "[dim]no capsules found[/dim]"
@@ -383,6 +397,8 @@ def aibom_status_cmd(
             gaps.append(f"{sealed} sealed (AIBOM must be written outside)")
         if invalid:
             gaps.append(f"{invalid} invalid AIBOM(s), not counted")
+        if uncounted:
+            gaps.append(f"{uncounted} left out (no capsule.yaml or unreadable)")
         coverage_str = f"[yellow]{covered}/{total} — {', '.join(gaps)}[/yellow]"
 
     table = Table(title="AI-SBOM coverage", show_header=False)
@@ -398,6 +414,10 @@ def aibom_status_cmd(
     linked = _count_linked_capsules(resolved_dir)
     if linked:
         console.print(f"[dim]{safe(linked)} linked capsule directories not counted.[/dim]")
+    for name, reason in lost.items():
+        console.print(
+            f"[yellow]⚠[/yellow] {safe(left_out_message(name, reason))}", soft_wrap=True
+        )
     if missing:
         console.print(
             "\n[dim]Run [bold]nova aibom generate <capsule_dir>[/bold] for each missing "

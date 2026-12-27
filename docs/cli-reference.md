@@ -383,8 +383,9 @@ not read, and a `note:` on stderr names it (works today).
 `lineage emit-openlineage` also refuses a manifest with no `run_id`, and checks every capsule of a
 `runs/` directory before it emits any. `lineage import` indexes the other capsules of a `runs/`
 directory and exits 1. Both still exit 0 on a directory that holds no capsule, unless it holds a
-`lineage.jsonl` with no `capsule.yaml`, or, for `lineage import`, a folder that holds capsule
-records and no `capsule.yaml`.
+`lineage.jsonl` with no `capsule.yaml`, or a folder that holds capsule
+records and no `capsule.yaml`. For `emit-openlineage` on a `runs/` directory, see
+[folders without `capsule.yaml`](#folders-without-capsuleyaml-in-a-scan).
 
 **A URL where a local path is expected** (works today). An option that names a capsule store, a
 NovaFabric home, another local store or a database file refuses a URL: exit `2`, no part of the
@@ -4175,6 +4176,25 @@ many lines it left out of which capsule, sends the rest, and exits `0`. A consum
 `name@version` also carries its version in the standard OpenLineage `version` dataset facet
 (`datasetVersion`).
 
+#### Folders without `capsule.yaml` in a scan
+
+`aibom generate --all`, `aibom status`, `annotate queue populate` and a `runs/` directory given to
+`lineage emit-openlineage` pick capsules by their `capsule.yaml`. As `lineage import` does, they name
+a folder that holds capsule records (a record stream, or `.seal/`) and has none, or that cannot be
+read (experimental):
+
+| Command | Stopped capture, lost or unreadable manifest | Capture still running |
+|---|---|---|
+| `aibom generate --all` | writes the others, counts it as failed, exit `1` | named, exit unchanged |
+| `aibom status` | counts it as not covered, so not `complete`; exit unchanged | named, not counted |
+| `annotate queue populate` | enqueues the others, exit `1` | named, exit unchanged |
+| `lineage emit-openlineage` | emits the others, exit `1` | named, exit unchanged |
+
+A capture is running while it holds its run lock; Windows has no run lock, so there it counts as
+stopped. The `populate --json` summary lists the names in `folders_without_capsule_yaml`,
+`folders_unreadable` and `folders_with_running_capture`, each only when it is not empty.
+`emit-openlineage` writes the names on stderr, so events on stdout stay clean.
+
 ```bash
 # Stdout
 nova lineage emit-openlineage ~/.novafabric/capsules/01HX.../  --output -
@@ -4899,7 +4919,9 @@ re-running after new capsules land adds only the new ones, which makes it safe t
 schedule. A `sample` fraction is applied **deterministically** (hash of the subject
 digest), so repeat runs choose the same subjects: an auditor asking "why was this run
 reviewed and that one not?" gets a stable answer rather than "chance". A span-scoped
-queue refuses auto-population, since spans are not enumerable from the capsule store.
+queue refuses auto-population, since spans are not enumerable from the capsule store. A folder
+with capsule records and no `capsule.yaml` cannot be matched against the selector; see
+[folders without `capsule.yaml`](#folders-without-capsuleyaml-in-a-scan).
 
 `submit` validates every queue criterion against its score config **before any write**
 (all-or-nothing: a bad value, missing criterion, or missing capsule appends nothing and
@@ -8314,7 +8336,8 @@ upstream schema.
 
 `--all` does not follow a linked entry in the capsule store and says how many it passed over
 (works today). A run whose directory is replaced, removed or made a link while it is read gets no
-`aibom.json`, is named and counted as failed (exit `1`).
+`aibom.json`, is named and counted as failed (exit `1`). `generate --all` and `status` also name
+[folders without `capsule.yaml`](#folders-without-capsuleyaml-in-a-scan).
 
 A sealed capsule takes no new file (works today). `nova aibom generate <capsule_dir>` exits `2`
 and writes nothing; with `--all` each sealed capsule that would be written is named and counted,
