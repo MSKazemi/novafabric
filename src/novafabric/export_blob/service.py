@@ -30,7 +30,7 @@ import os
 import tarfile
 import tempfile
 from collections.abc import Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import date, datetime, time, timezone
 from enum import Enum
 from importlib.metadata import PackageNotFoundError, version
@@ -182,10 +182,10 @@ class CapsuleSelection:
     left_out: tuple[tuple[str, str], ...] = ()
 
 
-def _run_ids_matching_query(
+def _folders_matching_query(
     query_text: str, root: Path
 ) -> tuple[set[str], str, set[str]]:
-    """Run an ADR-0129 query as a **filter** and return the matching run ids.
+    """Run an ADR-0129 query as a **filter** and return the matching folder names.
 
     Deliberately uses the query's ``where`` clause rather than its grouping:
     ``run_id`` is not one of the DSL's allow-listed ``DIMENSIONS``, so
@@ -193,14 +193,23 @@ def _run_ids_matching_query(
     documented public surface and invite exactly the high-cardinality grouping
     the DSL's cardinality cap exists to prevent. Filtering needs neither.
 
-    Returns the run ids, the canonical query object as recorded provenance (so
+    The index names a run by its manifest's ``run_id``, which need not be the name of
+    its folder, and two folders can claim one. The selection is a set of folders, so
+    here each row is keyed by the folder it was read from.
+
+    Returns the folder names, the canonical query object as recorded provenance (so
     the manifest states what was asked, not merely what came back), and the
-    directory names of the capsules the query could not index.
+    names of the folders the query could not index.
     """
     from novafabric.query.engine import QueryIndex  # noqa: PLC0415
     from novafabric.query.errors import QueryError  # noqa: PLC0415
     from novafabric.query.executor import resolve_time_window  # noqa: PLC0415
-    from novafabric.query.indexer import scan_capsule_dir  # noqa: PLC0415
+    from novafabric.query.indexer import (  # noqa: PLC0415
+        CallRow,
+        IndexRows,
+        UnusableCapsule,
+        each_capsule_folder,
+    )
     from novafabric.query.parser import parse_where  # noqa: PLC0415
 
     # parse_where, not plan_from_query_object: a full plan requires a `select`
@@ -217,8 +226,17 @@ def _run_ids_matching_query(
     since_epoch, until_epoch, _s, _u = resolve_time_window(
         None, None, datetime.now(timezone.utc)
     )
-    scanned = scan_capsule_dir(root)
-    index = QueryIndex.build(scanned, engine=None)
+    folders: list[str] = []
+    calls: list[CallRow] = []
+    unusable: list[UnusableCapsule] = []
+    for folder, (found, _scores) in each_capsule_folder(root, unusable):
+        # A number, not the folder name: a name need not be encodable for the index.
+        calls += [replace(row, run_id=str(len(folders))) for row in found]
+        folders.append(folder.name)
+    index = QueryIndex.build(
+        IndexRows(calls=calls, scores=[], capsule_count=len(folders), unusable=unusable),
+        engine=None,
+    )
     try:
         rows = index.fetch_calls(predicates, since_epoch, until_epoch)
     except QueryError as exc:
@@ -226,14 +244,14 @@ def _run_ids_matching_query(
     finally:
         index.close()
 
-    run_ids = {str(row["run_id"]) for row in rows if row.get("run_id")}
+    matched = {folders[int(row["run_id"])] for row in rows}
     # Predicate.normalized() is the spec's own canonical rendering — use it
     # rather than hand-formatting, so the manifest and `nova query` agree on
     # how a predicate is written.
     recorded = json.dumps(
         {"where": [p.normalized() for p in predicates]}, sort_keys=True
     )
-    return run_ids, recorded, {u.capsule_id for u in scanned.unusable}
+    return matched, recorded, {u.capsule_id for u in unusable}
 
 
 def select_capsules(
@@ -280,12 +298,12 @@ def select_capsules(
     if until and until_ts is None:
         raise ExportSelectionError(f"invalid --until timestamp: {until!r}")
 
-    matching_run_ids: set[str] | None = None
+    matching_folders: set[str] | None = None
     query_object: str | None = None
     unindexed: set[str] = set()
     unusable: list[str] = []
     if query:
-        matching_run_ids, query_object, unindexed = _run_ids_matching_query(
+        matching_folders, query_object, unindexed = _folders_matching_query(
             query, resolved_root
         )
 
@@ -312,7 +330,7 @@ def select_capsules(
             if child.name in unindexed:
                 unusable.append(child.name)
                 continue
-            if matching_run_ids is not None and child.name not in matching_run_ids:
+            if matching_folders is not None and child.name not in matching_folders:
                 continue
             if since_ts or until_ts:
                 try:

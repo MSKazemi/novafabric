@@ -9194,7 +9194,8 @@ Options:
   with** `--since`/`--until` (both must hold), and is mutually exclusive with
   `--capsule`. The *parsed, canonical* predicates are recorded in the manifest
   `query` field alongside the time window — so a manifest reader sees what was
-  asked, not free text they must re-parse. Filters on the query's `where`
+  asked, not free text they must re-parse. Each capsule folder is judged by its
+  own records, whatever `run_id` its manifest states. Filters on the query's `where`
   clause only: `run_id` is not a DSL dimension, and grouping by it would invite
   the high-cardinality blow-up the DSL's cardinality cap exists to prevent.
 - `--key PATH` — PEM ed25519 signing key (default: the NovaFabric keyring key,

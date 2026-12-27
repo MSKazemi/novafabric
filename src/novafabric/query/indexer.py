@@ -579,6 +579,14 @@ def each_capsule(
     capsule_dir: str | Path, unusable: list[UnusableCapsule]
 ) -> Iterator[tuple[list[CallRow], list[ScoreRow]]]:
     """:func:`scan_capsule_dir`, a capsule at a time; one left out goes to *unusable*."""
+    for _folder, scanned in each_capsule_folder(capsule_dir, unusable):
+        yield scanned
+
+
+def each_capsule_folder(
+    capsule_dir: str | Path, unusable: list[UnusableCapsule]
+) -> Iterator[tuple[Path, tuple[list[CallRow], list[ScoreRow]]]]:
+    """:func:`each_capsule`, with the folder each capsule was read from."""
     base = Path(capsule_dir)
     if not base.is_dir():
         raise QueryIndexError(f"capsule directory not found: {base}")
@@ -591,5 +599,5 @@ def each_capsule(
             unusable.append(note_unusable(child, exc))
             continue
         if scanned is not None:
-            yield scanned
+            yield child, scanned
     warn_unusable(unusable)
