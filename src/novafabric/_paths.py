@@ -94,6 +94,41 @@ def current_dir() -> Path | None:
         return None
 
 
+def absolute_path(path: Path) -> Path:
+    """*path* against the current working directory, so a later ``chdir`` does not move it.
+
+    ``..`` and links are left as they are. Unchanged when the working directory no
+    longer exists: there is nothing to resolve it against.
+    """
+    try:
+        return path.absolute()
+    except OSError:
+        return path
+
+
+#: Variables naming a local path that a process inside a captured workload may read.
+_WORKLOAD_PATH_ENV = (
+    "NOVAFABRIC_HOME",
+    "NOVAFABRIC_DB_PATH",
+    "NOVAFABRIC_EVIDENCE_DIR",
+    "NOVAFABRIC_METADATA_DB_PATH",
+    "NOVAFABRIC_SPOOL_DIR",
+    "NOVAFABRIC_URL_REGISTRY",
+)
+
+
+def absolute_path_env(env: dict[str, str]) -> None:
+    """Make the relative paths in *env* absolute, in place, for a process that may
+    start in, or move to, another directory.
+
+    Blank values, ``~`` values and URLs are not paths relative to this directory.
+    """
+    for name in _WORKLOAD_PATH_ENV:
+        value = env.get(name, "")
+        if value.strip() and not value.startswith("~") and not looks_like_url(value):
+            env[name] = str(absolute_path(Path(value)))
+
+
 def recorded_working_directory(cwd: Path | None) -> str:
     """A capsule's ``working_directory`` for *cwd*, ``"unknown"`` for ``None``."""
     return "unknown" if cwd is None else abbreviate_home(str(cwd), str(Path.home()))

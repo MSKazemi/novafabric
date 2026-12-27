@@ -38,6 +38,9 @@ HOOK_LOADER: str = textwrap.dedent("""\
         try:
             from pathlib import Path as _P
             from novafabric.capture.capsule import CapsuleWriter as _CW
+            # Before the program can change directory: the writer, the recorder and
+            # the exit-time hand-off of lost records all use this path.
+            _capsule_dir = str(_P(_capsule_dir).absolute())
             _run_id = _P(_capsule_dir).name
             _w = _CW(run_id=_run_id, base_dir=_P(_capsule_dir).parent)
             _w._dir = _P(_capsule_dir)

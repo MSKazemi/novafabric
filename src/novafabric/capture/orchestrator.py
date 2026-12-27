@@ -22,7 +22,12 @@ from novafabric._capsule_fs import (
 )
 from novafabric._capsule_version import CAPSULE_SCHEMA_VERSION
 from novafabric._lines import split_lines
-from novafabric._paths import abbreviate_home, unwritable_home_hint
+from novafabric._paths import (
+    abbreviate_home,
+    absolute_path,
+    absolute_path_env,
+    unwritable_home_hint,
+)
 from novafabric.capture._finalise_guard import (
     capsule_to_protect,
     defer_signals,
@@ -360,20 +365,23 @@ class CaptureOrchestrator:
         otel_capture_content: bool = False,
         maskers_resolved: bool = False,
     ) -> None:
-        self._base_dir = base_dir or (Path.cwd() / ".novafabric" / "runs")
+        # As named, for messages and the result; absolute for every read, write and
+        # child process, whose working directory need not be this one.
+        self._named_base_dir = base_dir or (Path.cwd() / ".novafabric" / "runs")
+        self._base_dir = absolute_path(self._named_base_dir)
         _chosen = "the -o/--output directory" if base_dir else "the default capsule directory"
         try:
-            self._base_dir.mkdir(parents=True, exist_ok=True)
+            self._named_base_dir.mkdir(parents=True, exist_ok=True)
         except OSError as exc:
             # B11: a full disk / read-only mount / missing parent is routine.
             # Name the path, say it was NovaFabric's choice and not the
             # workload's, and give the operator the next move -- the workload
             # has not started yet, so nothing is half-captured.
-            home_hint = unwritable_home_hint(exc, self._base_dir)
+            home_hint = unwritable_home_hint(exc, self._named_base_dir)
             if home_hint:
                 _chosen = "the capsule directory"
             raise CapsuleDirectoryError(
-                f"cannot create {_chosen} {self._base_dir}: "
+                f"cannot create {_chosen} {self._named_base_dir}: "
                 f"{exc.strerror or exc} (errno {exc.errno}). "
                 f"The workload was not started. "
                 + (
@@ -646,6 +654,10 @@ class CaptureOrchestrator:
         # path used (NOVAFABRIC_CAPSULE_DIR + NOVAFABRIC_SPAN_ID); the runner
         # is responsible for adding PYTHONPATH for the sitecustomize loader.
         runner_env = dict(os.environ)
+        # A container's paths are its own; everywhere else the workload and its
+        # children must find the same files from any directory.
+        if getattr(self._runner, "name", None) not in ("docker", "kubernetes"):
+            absolute_path_env(runner_env)
         runner_env["NOVAFABRIC_CAPSULE_DIR"] = str(capsule_dir)
         runner_env["NOVAFABRIC_SPAN_ID"] = root_span_id
         if self._fast_emit:
@@ -730,7 +742,7 @@ class CaptureOrchestrator:
                 raise interruption
             return CaptureResult(
                 run_id=run_id,
-                capsule_dir=capsule_dir,
+                capsule_dir=self._named_base_dir / run_id,
                 exit_code=exit_code,
                 runner_status=runner_result.runner_status,
                 runner_error=runner_result.runner_error,
@@ -993,7 +1005,7 @@ class CaptureOrchestrator:
                     if pii_result.redacted_count > 0:
                         # Write redacted manifest to legal_hold staging only.
                         legal_hold_dir = (
-                            self._base_dir.parent / "legal_hold" / run_id
+                            self._named_base_dir.parent / "legal_hold" / run_id
                         )
                         legal_hold_dir.mkdir(parents=True, exist_ok=True)
                         import yaml as _yaml
@@ -1139,7 +1151,7 @@ class CaptureOrchestrator:
             raise interruption  # finalised; now end the capture as interrupted
         return CaptureResult(
             run_id=run_id,
-            capsule_dir=capsule_dir,
+            capsule_dir=self._named_base_dir / run_id,
             exit_code=exit_code,
             runner_status=runner_result.runner_status,
             runner_error=runner_result.runner_error,
