@@ -442,4 +442,4 @@ def test_many_subjects_are_grouped_in_one_pass(
     for subject in report.subjects:
         assert subject.field_count == 2
         assert subject.detection_rule_ids == ["EMAIL", "PHONE"]
-        assert subject.last_redacted_at_utc.day == 2
+        assert str(subject.last_redacted_at_utc).startswith("2026-01-02")
