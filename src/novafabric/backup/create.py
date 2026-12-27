@@ -869,7 +869,9 @@ def _collect_object_store(
             raise BackupCreateError(
                 f"Local WAL at {wal_db_path} has {poisoned} dead-lettered upload(s) "
                 "that will never be chained — a manifest-only set cannot cover them. "
-                "Resolve them, or pass --allow-pending-wal to record the gap and proceed."
+                "Repair the cause and requeue them "
+                "(ObjectCapsuleStore.requeue_dead_lettered()), or pass "
+                "--allow-pending-wal to record the gap and proceed."
             )
 
     fingerprint = BackendFingerprint(

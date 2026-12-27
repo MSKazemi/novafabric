@@ -441,7 +441,8 @@ store.stop_wal_drainer(timeout=5.0)   # True once the thread has exited
 The drainer is one daemon thread. Its first tick runs at once, so rows left by an
 earlier process get one attempt without the constructor waiting on NovaSeal. Each
 tick tries at most `max_per_tick` rows, oldest first, and stops at the first
-"NovaSeal unavailable". After a tick that tried rows and drained none, the wait
+"NovaSeal unavailable", or after two rows in a row for which the object store
+gave no answer. After a tick that tried rows and drained none, the wait
 grows exponentially, with random jitter, from `interval_s` up to `max_backoff_s`;
 a tick that drains a row resets it. A second `start_wal_drainer()` while one runs
 raises `WalDrainerAlreadyRunning`. `drain_wal(limit=N)` still drains by hand, and
@@ -453,9 +454,29 @@ dead-lettered after `max_wal_attempts`. The same applies when a `novaseal.json`
 already at the capsule's key is not a seal of that capsule; `put_capsule()` then
 raises `CapsuleIntegrityError`.
 
+An outage does not count. When NovaSeal, the object store, the network or the WAL
+database fails (including timeouts, throttling, 5xx answers, refused access and a
+missing bucket), the row stays pending for as long as it takes. A store error
+that does not go away therefore shows as a growing oldest-pending age, not as a
+dead-lettered row.
+
+A dead-lettered row is not retried and is no longer in the pending count. List
+such rows, repair the cause, and requeue them; their attempts start again at zero:
+
+```python
+store.dead_lettered_count()
+store.dead_lettered_entries()      # [(row_id, WalEntry), ...]
+store.requeue_dead_lettered()      # or requeue_dead_lettered(row_id)
+store.drain_wal()
+```
+
+Earlier releases counted store errors too, so a WAL written by one of them can
+hold rows that an outage dead-lettered; requeueing recovers them.
+
 `store.pending_signature_count()` and `store.oldest_pending_age_s()` read the
-backlog from the WAL. To scrape them, register two gauges on a Prometheus registry
-your process owns (needs `prometheus-client`, in the `[server]` extra):
+backlog from the WAL. To scrape them, register the gauges on a Prometheus registry
+your process owns (needs `prometheus-client`, in the `[server]` extra); a third
+gauge counts the dead-lettered rows:
 
 ```python
 from prometheus_client import CollectorRegistry
@@ -469,6 +490,7 @@ register_wal_signature_gauges(store, registry)
 |---|---|---|
 | `nova_object_store_pending_signatures` | gauge | capsules waiting in the WAL; read at scrape time; NaN if the WAL cannot be read |
 | `nova_object_store_oldest_pending_signature_seconds` | gauge | age of the oldest waiting capsule; 0 when none; NaN if the WAL cannot be read |
+| `nova_object_store_dead_lettered_signatures` | gauge | rows no longer retried until requeued; NaN if the WAL cannot be read |
 
 These gauges are not on the `nova server` or `nova serve` `/metrics` endpoint,
 because neither process hosts the store. NovaFabric ships no alert rules; a

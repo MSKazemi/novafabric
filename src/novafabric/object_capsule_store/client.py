@@ -53,6 +53,12 @@ import threading
 from collections.abc import Callable
 from typing import Any, Literal
 
+from novafabric.object_capsule_store._failure import (
+    NO_ANSWERS_TO_STOP,
+    failure_is_not_the_rows,
+    store_failure_text,
+    store_gave_no_answer,
+)
 from novafabric.object_capsule_store.cas import (
     canonical_header,
     compute_sha256,
@@ -91,7 +97,7 @@ _DEFAULT_CHECKPOINT_EVERY = 1_000
 #: String fields of a ``novaseal.json`` sibling, besides ``capsule_sha256``.
 _SIBLING_FIELDS = ("leaf_hash", "signed_at", "dsse_envelope")
 
-_DrainOutcome = Literal["drained", "unavailable", "failed"]
+_DrainOutcome = Literal["drained", "unavailable", "no_answer", "store_error", "failed"]
 
 
 class ObjectCapsuleStore:
@@ -530,8 +536,12 @@ class ObjectCapsuleStore:
         """Attempt to drain pending WAL entries, oldest first.
 
         For each undrained entry, re-attempts NovaSeal signing and chain commit.
-        Entries that fail are left undrained for the next drain cycle. Drains
-        on one store never overlap: a second caller waits for the first.
+        Entries that fail are left undrained for the next drain cycle. A failure
+        of NovaSeal, the store, the network or the WAL itself is not counted
+        against the entry. Any other failure, such as a missing or altered
+        object, is counted, and after ``max_wal_attempts`` the entry is
+        dead-lettered (see :meth:`requeue_dead_lettered`). Drains on one store
+        never overlap: a second caller waits for the first.
 
         Args:
             limit: Try at most this many entries (``None``: all pending).
@@ -553,14 +563,16 @@ class ObjectCapsuleStore:
     ) -> DrainResult:
         """Drain up to *limit* rows; report how many were tried and drained.
 
-        *stop_on_unavailable* ends the pass at the first ``NovaSealUnavailable``
-        (the background drainer's choice: the remaining rows would fail the same
-        way). *should_stop* is checked before each row so a stop is prompt.
+        *stop_on_unavailable* ends the pass at the first ``NovaSealUnavailable``,
+        or after ``NO_ANSWERS_TO_STOP`` rows in a row for which the store gave no
+        answer (the background drainer's choice: the remaining rows would fail
+        the same way). *should_stop* is checked before each row so a stop is prompt.
         """
         if limit is not None and limit < 1:
             raise ValueError(f"limit must be >= 1 or None, got {limit!r}")
         attempted = 0
         drained = 0
+        no_answers = 0
         with self._drain_lock:
             for row_id, entry in self._wal.pending_entries(limit=limit):
                 if should_stop is not None and should_stop():
@@ -569,17 +581,21 @@ class ObjectCapsuleStore:
                 outcome = self._drain_one(row_id, entry)
                 if outcome == "drained":
                     drained += 1
-                elif outcome == "unavailable" and stop_on_unavailable:
+                no_answers = no_answers + 1 if outcome == "no_answer" else 0
+                if stop_on_unavailable and (
+                    outcome == "unavailable" or no_answers >= NO_ANSWERS_TO_STOP
+                ):
                     break
         return DrainResult(attempted=attempted, drained=drained)
 
     def _drain_one(self, row_id: int, entry: WalEntry) -> _DrainOutcome:
         """Sign and commit one WAL row.
 
-        Returns ``"drained"``; ``"unavailable"`` when NovaSeal is still down (the
-        row stays pending, its attempt counter untouched); or ``"failed"`` on any
-        other error (counted, and the row is dead-lettered once it reaches
-        ``max_wal_attempts``).
+        Returns ``"drained"``; ``"unavailable"`` when NovaSeal is still down;
+        ``"no_answer"`` or ``"store_error"`` when the store, the network or the
+        WAL failed (in these three the row stays pending, its attempt counter
+        untouched); or ``"failed"`` on any other error (counted, and the row is
+        dead-lettered once it reaches ``max_wal_attempts``).
         """
         try:
             # The row may be old: committing over a lost or damaged object would
@@ -624,7 +640,14 @@ class ObjectCapsuleStore:
             log.debug("WAL drain: NovaSeal still unavailable for row_id=%d", row_id)
             return "unavailable"
         except Exception as exc:
-            # Non-transient failure. Count the attempt and dead-letter the row
+            if failure_is_not_the_rows(exc):
+                # An outage of any length must not use up the row's attempts.
+                log.warning(
+                    "WAL drain: row_id=%d stays pending, the store or WAL failed: %s: %s",
+                    row_id, type(exc).__name__, store_failure_text(exc),
+                )
+                return "no_answer" if store_gave_no_answer(exc) else "store_error"
+            # The row's own failure. Count the attempt and dead-letter the row
             # once it exceeds the bound, so a poison entry can't be retried
             # forever on every drain cycle. (Enterprise-hardening 3.4.)
             attempts = self._wal.record_failure(row_id)
@@ -713,9 +736,32 @@ class ObjectCapsuleStore:
     def pending_signature_count(self) -> int:
         """Capsules uploaded but still waiting in the WAL for a NovaSeal signature.
 
-        One indexed ``COUNT(*)`` on the WAL. Dead-lettered rows are not counted.
+        One indexed ``COUNT(*)`` on the WAL. Dead-lettered rows are not counted
+        here: see :meth:`dead_lettered_count`.
         """
         return self._wal.pending_count()
+
+    def dead_lettered_count(self) -> int:
+        """Capsules uploaded but never committed, because their WAL row was dead-lettered."""
+        return self._wal.poisoned_count()
+
+    def dead_lettered_entries(self) -> list[tuple[int, WalEntry]]:
+        """The dead-lettered rows as ``(row_id, WalEntry)`` tuples, oldest first."""
+        return self._wal.poisoned_entries()
+
+    def requeue_dead_lettered(self, row_id: int | None = None) -> int:
+        """Make dead-lettered rows pending again, so the next drain retries them.
+
+        Repair the cause first (restore the object, the chain or the key): a row
+        that still fails is dead-lettered again after ``max_wal_attempts``.
+
+        Args:
+            row_id: Requeue only this row (``None``: every dead-lettered row).
+
+        Returns:
+            Number of rows requeued.
+        """
+        return self._wal.requeue_poisoned(row_id)
 
     def oldest_pending_age_s(self) -> float | None:
         """Age in seconds of the oldest capsule waiting for a signature, or None."""
