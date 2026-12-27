@@ -67,6 +67,7 @@ from novafabric.interop.mlflow_link import (
     MlflowLinkError,
     _capsule_identity,
     _default_client,
+    _refuse_databricks,
 )
 from novafabric.replay._result_content import ResultContent, resolve_result_content
 
@@ -289,14 +290,15 @@ def import_feedback(
     withdrawn when it is gone from MLflow, whatever *sources* says now.
 
     Raises:
-        MlflowLinkError: bad trace id, unknown source, no destination, ``mlflow``
-            not installed or an unreadable trace.
+        MlflowLinkError: bad trace id, unknown source, no destination, a Databricks
+            tracking URI, ``mlflow`` not installed or an unreadable trace.
         ScoreSubmissionError: the capsule cannot take a score.
     """
     if not _ID_RE.fullmatch(mlflow_trace_id):
         raise MlflowLinkError(f"not an MLflow trace id: {mlflow_trace_id[:64]!r}")
     if isinstance(sources, str) or not set(sources) <= {s.value for s in _SOURCES.values()}:
         raise MlflowLinkError("sources is a collection of 'human', 'judge' and 'code'")
+    _refuse_databricks(client, tracking_uri)  # before a client of it exists
     if client is None:
         if tracking_uri is None:
             raise MlflowLinkError("import_feedback needs a client or a tracking_uri")

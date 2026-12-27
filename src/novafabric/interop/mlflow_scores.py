@@ -47,6 +47,7 @@ from novafabric.interop.mlflow_link import (
     MlflowLinkError,
     _capsule_identity,
     _default_client,
+    _refuse_databricks,
 )
 from novafabric.replay._result_content import ResultContent
 
@@ -133,6 +134,7 @@ def _read_feedback(
     """Feedback assessments of the trace by id."""
     if not _ID_RE.fullmatch(trace_id):
         raise MlflowLinkError(f"not an MLflow trace id: {trace_id[:64]!r}")
+    _refuse_databricks(client, tracking_uri)  # before a client of it exists
     if client is None:
         if tracking_uri is None:
             raise MlflowLinkError("a client or a tracking_uri is needed")
@@ -246,9 +248,9 @@ def score_receipt(
     whoever writes the score. The receipt does not record that the check was made.
 
     Raises:
-        MlflowLinkError: bad trace id, no destination, ``mlflow`` not installed,
-            an unreadable trace, an unusable capsule or seal, or a score older than
-            ``scored_after``.
+        MlflowLinkError: bad trace id, no destination, a Databricks tracking URI,
+            ``mlflow`` not installed, an unreadable trace, an unusable capsule or seal,
+            or a score older than ``scored_after``.
         ValueError: ``scored_after`` has no UTC offset.
     """
     if scored_after is not None and scored_after.tzinfo is None:

@@ -13,6 +13,7 @@ import re
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal, Protocol
+from urllib.parse import urlsplit
 
 from novafabric.capture.hooks._fail_open import exception_text
 
@@ -73,6 +74,23 @@ def names_missing_sqlite_file(uri: str) -> bool:
     return not Path(rest.partition("?")[0].removeprefix("/")).is_file()
 
 
+def reaches_databricks(client: object, tracking_uri: str | None) -> bool:
+    """Whether the requests would be Databricks ones, where a redirect cannot be stopped.
+
+    With a *client* its own address counts; *tracking_uri* then only labels a receipt.
+    """
+    target = tracking_uri if client is None else getattr(client, "tracking_uri", None)
+    if not isinstance(target, str):
+        return False
+    # A Unity Catalog address names its server after ``uc:``.
+    address = target[3:] if target.lower().startswith("uc:") else target
+    try:
+        scheme = urlsplit(address).scheme
+    except ValueError:  # malformed: MLflow refuses it
+        scheme = ""
+    return scheme.startswith("databricks") or address.startswith("databricks")
+
+
 def validate_run_id(run_id: str) -> bool | None:
     """Whether *run_id* names an MLflow run: always ``None`` (not checked).
 
@@ -92,13 +110,17 @@ def lookup_run(
     """Ask the tracking server named by *client* or *tracking_uri* for *run_id*.
 
     With neither, the answer is ``not_checked``. A failure is reported in
-    ``status``, never raised. Timeouts and retries are MLflow's own settings
+    ``status``, never raised. A Databricks address is not asked: the answer is
+    ``unavailable``. Timeouts and retries are MLflow's own settings
     (``MLFLOW_HTTP_REQUEST_TIMEOUT``, ``MLFLOW_HTTP_REQUEST_MAX_RETRIES``).
     """
     if client is None and tracking_uri is None:
         return RunLookup("not_checked")
     if not _ID_RE.fullmatch(run_id):
         return RunLookup("invalid_run_id")
+    if reaches_databricks(client, tracking_uri):
+        _log.warning("mlflow_run_lookup_refused", extra={"reason": "databricks"})
+        return RunLookup("unavailable")
     try:
         if client is None:
             assert tracking_uri is not None

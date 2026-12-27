@@ -1,4 +1,4 @@
-"""``compare_run`` and the registry calls refuse a Databricks address.
+"""``compare_run``, the registry, score, feedback and run lookup calls refuse a Databricks address.
 
 MLflow sends a Databricks request with the Databricks SDK, which follows redirects whatever
 ``MLFLOW_ALLOW_HTTP_REDIRECTS`` says, so "no redirect is followed" cannot be kept there.
@@ -15,7 +15,9 @@ import pytest
 
 from interop.test_mlflow_sync import _capsule
 from interop.test_mlflow_sync_redirects import DATABRICKS, ENDPOINTS, TOKEN, servers
+from novafabric.adapters.mlflow import lookup_run
 from novafabric.interop.mlflow_compare import compare_run
+from novafabric.interop.mlflow_feedback import import_feedback
 from novafabric.interop.mlflow_link import MlflowLinkError
 from novafabric.interop.mlflow_registry import (
     RegisteredModelRef,
@@ -23,6 +25,7 @@ from novafabric.interop.mlflow_registry import (
     read_registered_model,
 )
 from novafabric.interop.mlflow_registry_attest import attest_model_version
+from novafabric.interop.mlflow_scores import ScoreReceipt, check_score_receipt, score_receipt
 
 __all__ = ["servers"]  # a fixture, used by name
 
@@ -63,7 +66,30 @@ def _attest(capsule: Path, uri: str | None, client: Any = None) -> Any:
     )
 
 
-CALLS = [_compare, _read, _check, _attest]
+def _score(capsule: Path, uri: str | None, client: Any = None) -> Any:
+    return score_receipt(capsule, RUN_ID, tracking_uri=uri, client=client)
+
+
+def _check_scores(capsule: Path, uri: str | None, client: Any = None) -> Any:
+    receipt = ScoreReceipt(
+        mlflow_trace_id=RUN_ID,
+        capsule_run_id=RUN_ID,
+        capsule_digest="sha256:" + "0" * 64,
+        seal_status="absent",
+        dataset="unknown",
+        dataset_revision="unknown",
+        dataset_split="unknown",
+        scores=(),
+        created_at="2026-01-01T00:00:00+00:00",
+    )
+    return check_score_receipt(receipt, tracking_uri=uri, client=client)
+
+
+def _import(capsule: Path, uri: str | None, client: Any = None) -> Any:
+    return import_feedback(capsule, RUN_ID, tracking_uri=uri, client=client)
+
+
+CALLS = [_compare, _read, _check, _attest, _score, _check_scores, _import]
 
 
 class Untouched:
@@ -149,3 +175,27 @@ def test_a_databricks_address_contacts_nothing_against_a_real_local_mlflow(
         act(capsule, "databricks")
 
     assert (host.requests, target.requests) == ([], [])
+
+
+@pytest.mark.parametrize("uri", [*DATABRICKS, "uc:databricks-uc"])
+def test_a_run_lookup_on_databricks_is_not_made(
+    monkeypatch: pytest.MonkeyPatch, uri: str
+) -> None:
+    built: list[str] = []
+    monkeypatch.setitem(
+        sys.modules,
+        "mlflow.tracking",
+        SimpleNamespace(MlflowClient=lambda tracking_uri, **_: built.append(tracking_uri)),
+    )
+
+    result = lookup_run(RUN_ID, tracking_uri=uri)
+
+    assert (result.status, result.exists) == ("unavailable", None)
+    assert built == []
+
+
+def test_a_run_lookup_with_a_databricks_client_asks_nothing() -> None:
+    client = Untouched("databricks://profile")
+
+    assert lookup_run(RUN_ID, client=client).status == "unavailable"
+    assert client.asked == []

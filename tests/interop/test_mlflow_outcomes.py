@@ -364,6 +364,9 @@ class _ReadOnlyClient:
         self.asked.append(trace_id)
         return SimpleNamespace(info=SimpleNamespace(assessments=[]))
 
+    #: ``MlflowClient`` has it; it is read to refuse Databricks and is no call.
+    tracking_uri = "http://127.0.0.1:5000"
+
     def __getattr__(self, name: str) -> Any:
         raise AssertionError(f"unexpected MLflow client call: {name}")
 
