@@ -1336,6 +1336,34 @@ def _redact_strings(
     return value, 0
 
 
+def _mask_argv_lists(value: Any, strategy: str, found: list[tuple[str, str]],
+                     key: Any = None) -> Any:
+    """*value* with the secret flag values masked in every argument vector in it, at any
+    depth. Appends ``(secret, marker)`` to *found*.
+    """
+    if isinstance(value, dict):
+        return {k: _mask_argv_lists(v, strategy, found, k) for k, v in value.items()}
+    if not isinstance(value, list):
+        return value
+    if key in _ARGV_KEYS and all(isinstance(v, str) for v in value):
+        masked, more, _ = _mask_flag_values(value, strategy)
+        found.extend(more)
+        return masked
+    return [_mask_argv_lists(v, strategy, found) for v in value]
+
+
+def mask_named_values(value: Any) -> Any:
+    """*value*, a manifest no scanner has read, with what only a flag or a name beside it
+    marks as a secret masked, as :meth:`SecretScannerV0.redact_manifest` masks it.
+
+    It is for the finalization-failure path, so it records no findings.
+    """
+    value = _mask_argv_lists(value, "mask", [])
+    value, _ = _redact_strings(value)
+    value = _mask_named_lines(value, lambda _id: "mask", [])
+    return _mask_held_passwords(value, lambda _secret: "[REDACTED:password-field]")
+
+
 def _is_regular_file(path: Path) -> bool:
     """Whether *path* is a regular file; a link to one is not.
 
@@ -3640,20 +3668,9 @@ class SecretScannerV0:
         flagged: list[tuple[str, str]] = []
         strategy = self._strategy_for(str(_FLAG_RULE["id"]))
 
-        def _mask_argv(value: Any, key: Any = None) -> Any:
-            if isinstance(value, dict):
-                return {k: _mask_argv(v, k) for k, v in value.items()}
-            if not isinstance(value, list):
-                return value
-            if key in _ARGV_KEYS and all(isinstance(v, str) for v in value):
-                masked, found, _ = _mask_flag_values(value, strategy)
-                flagged.extend(found)
-                return masked
-            return [_mask_argv(v) for v in value]
-
         # Before anything is hashed: a password is guessable, so a digest of the
         # manifest that still held it would let a reader test candidates.
-        manifest = _mask_argv(manifest)
+        manifest = _mask_argv_lists(manifest, strategy, flagged)
         before = _fast_yaml.dump(manifest)
         findings = self._text_findings(before, "capsule-yaml", "capsule.yaml")
         at = 0
