@@ -185,7 +185,8 @@ class CapsuleBinding:
             reasons.extend(
                 f"evidence file {what}: {p if quote_free_text else own_file(p)}" for p in paths
             )
-        return reasons if quote_free_text else [plain_line(r) for r in reasons]
+        # Plain ``str`` only: a caller may write these to a format that takes no subclass.
+        return [str(r) if quote_free_text else plain_line(r) for r in reasons]
 
 
 @dataclass(frozen=True)

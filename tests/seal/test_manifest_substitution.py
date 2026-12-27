@@ -14,8 +14,10 @@ and directly, the way capsules sealed before that record were made.
 
 from __future__ import annotations
 
+import copy
 import datetime
 import json
+import pickle
 from pathlib import Path
 from typing import Any
 
@@ -31,7 +33,9 @@ from typer.testing import CliRunner
 from novafabric._capsule_manifest import read_capsule_manifest
 from novafabric.capture.finalize import evidence_digests, seal_capsule
 from novafabric.cli.main import app as cli_app
+from novafabric.promote.dossier import build_dossier
 from novafabric.trust.novaseal import KeyConfig, NovaSeal
+from novafabric.trust.novaseal._quoted import Reason
 from novafabric.trust.novaseal.capsule_verify import verify_capsule
 
 RUN_ID = "01HMANIFESTSUBSTITUTION000"
@@ -275,6 +279,32 @@ def test_an_unsealed_file_under_a_signed_ref_fails(sealed: Path) -> None:
     assert not report.valid
     assert report.binding.unsealed_refs == ("tool-calls.jsonl",)
     assert "tool_calls_ref" in "\n".join(report.all_errors())
+
+
+def test_error_lines_about_substituted_content_are_ordinary_text(sealed: Path) -> None:
+    """A dossier copies them, and a caller may write them to YAML, which takes no subclass."""
+    manifest = yaml.safe_load((sealed / "capsule.yaml").read_text())
+    (sealed / "capsule.json").write_text(json.dumps({**manifest, "status": "forged"}))
+    (sealed / "tool-calls.jsonl").write_text("{}\n")
+    report = verify_capsule(sealed, None)
+    errors = report.all_errors()
+    assert {type(line) for line in errors} == {str}
+    assert any("capsule.json is a manifest file" in line for line in errors)
+    assert any("tool-calls.jsonl is named by" in line for line in errors)
+
+    written = build_dossier(sealed).as_dict()
+    assert written["candidate"]["errors"] == tuple(errors)
+
+    neutral = report.all_errors(quote_free_text=False)
+    for made in (copy.deepcopy(report), pickle.loads(pickle.dumps(report))):
+        assert made.all_errors() == errors
+        assert made.all_errors(quote_free_text=False) == neutral
+
+
+def test_a_reason_keeps_both_wordings_when_it_is_copied_or_pickled() -> None:
+    reason = Reason("capsule.yaml disagrees: x", "capsule.yaml disagrees: <unnamed field>")
+    for made in (copy.copy(reason), copy.deepcopy(reason), pickle.loads(pickle.dumps(reason))):
+        assert (type(made), made, made.plain) == (Reason, reason, reason.plain)
 
 
 # ── capsules sealed before ADR-0251 ─────────────────────────────────────────

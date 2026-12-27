@@ -94,6 +94,10 @@ class Reason(str):
         reason.plain = plain
         return reason
 
+    def __getnewargs__(self) -> tuple[str, str]:  # type: ignore[override]
+        """A copy or a pickle is built from these; ``str`` alone gives only the line."""
+        return str(self), self.plain
+
 
 def plain_line(line: str) -> str:
     """*line* without the manifest text it repeats."""
