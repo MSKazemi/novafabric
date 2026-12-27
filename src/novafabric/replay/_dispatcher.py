@@ -64,6 +64,8 @@ from novafabric.capture.hooks._mcp import (
     MCP_TASK_CREATED,
     MCP_TASK_RESULT_TYPE,
     MCP_TOOL_ERROR,
+    MCPHook,
+    _note_identity,
 )
 from novafabric.capture.hooks._reply_blocks import (
     CONTENT_BLOCKS_NOT_RECORDED_EXT,
@@ -123,6 +125,7 @@ from novafabric.replay._contract import (
     TOOL_SURFACE_PYTHON,
     ReplayEventLog,
     ToolCallMatcher,
+    comparable_server,
     interceptable_tool_calls,
     model_queue_key,
     model_queues,
@@ -3099,6 +3102,12 @@ class MockToolDispatcher:
             "mcp.client.session", "ClientSession", "call_tool", self._make_call_tool
         ):
             self.installed_surfaces.append(TOOL_SURFACE_MCP)
+            # Where a session learns which server it talks to (``initialize``, or a
+            # listing in the protocol without a handshake).
+            for method in ("initialize", "list_tools"):
+                self._patcher.patch(
+                    "mcp.client.session", "ClientSession", method, self._make_identity_note
+                )
             # Below call_tool. ``send_request`` is defined on ``BaseSession`` in the 1.x
             # SDK and on ``ClientSession`` in 2.x, which has no ``mcp.shared.session``;
             # ``request`` came with a later 2.x and does not go through ``send_request``.
@@ -3167,6 +3176,26 @@ class MockToolDispatcher:
             self._previous_pydantic_ai_handler = None
             self._handler_registered = False
         self.installed_surfaces = []
+
+    def _make_identity_note(self, original: Any) -> Any:
+        @functools.wraps(original)
+        async def noted(inner_self: Any, *args: Any, **kwargs: Any) -> Any:
+            result = await original(inner_self, *args, **kwargs)
+            try:
+                _note_identity(inner_self, result.model_dump(mode="json", by_alias=True))
+            except Exception:  # noqa: BLE001 -- the workload gets its answer regardless
+                pass  # the server stays unnamed, and the result says it was not checked
+            return result
+
+        return noted
+
+    @staticmethod
+    def _server_of(session: Any) -> str | None:
+        """The name of the server *session* talks to, read as capture reads it."""
+        try:
+            return comparable_server(MCPHook._server_attr(session, "server_name", ""))
+        except Exception:  # noqa: BLE001 -- unnamed: reported as not checked
+            return None
 
     def _make_call_tool(self, original: Any) -> Any:
         dispatcher = self
@@ -3276,16 +3305,19 @@ class MockToolDispatcher:
         # ADR-0306 Q3: an MCP call carries no trustworthy class -- always `unknown`.
         gating = gating_mutation_class(TOOL_SURFACE_MCP, "unknown")
         permitted = gating in self._permitted
+        server = self._server_of(inner_self)
         if override is True and permitted:
             # ADR-0306 D8: `allow: true` plus the operator's ladder flag --
             # re-execute; a matching record is consumed, never served.
-            consumed = self._matcher.match(None, name, arguments).record is not None
+            consumed = self._matcher.match(
+                None, name, arguments, server=server
+            ).record is not None
             self._events.emit(
                 "tool_live", tool_name=name, surface=TOOL_SURFACE_MCP,
                 mutation_class=gating, override="allow", consumed=consumed,
             )
             return await self._run_live(original, inner_self, name, arguments, *args, **kwargs)
-        match = self._matcher.match(None, name, arguments)
+        match = self._matcher.match(None, name, arguments, server=server)
         unservable = (
             _tool_codec.unservable_tool_record_reason(match.record)
             if match.record is not None else None
@@ -3315,6 +3347,8 @@ class MockToolDispatcher:
                 tool_name=name,
                 record_id=match.record.get("tool_call_id"),
                 how=match.how,
+                **({"server_unchecked": True} if match.server_unchecked else {}),
+                **({"ambiguous": True} if match.ambiguous else {}),
             )
             return _mcp_result_from_record(match.record)
         live = decide_intercepted(

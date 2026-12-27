@@ -166,9 +166,10 @@ REQUIRED_CHECKS: tuple[str, ...] = (
 #: Checks reported only when they apply, and then required like the ones above:
 #: ``stream_bytes``, when a streamed call was served from the capsule;
 #: ``network_coverage``, when the replay cannot say that it saw every connection attempt;
-#: ``recorded_calls_read``, when lines of a recorded call stream could not be read.
+#: ``recorded_calls_read``, when lines of a recorded call stream could not be read;
+#: ``served_call_identity``, when a served record could have been another call's.
 REQUIRED_WHEN_PRESENT: tuple[str, ...] = (
-    "stream_bytes", "network_coverage", "recorded_calls_read",
+    "stream_bytes", "network_coverage", "recorded_calls_read", "served_call_identity",
 )
 
 #: ``finding`` of the ``file_effects`` check: every recorded file effect was compared
@@ -1382,6 +1383,36 @@ def _records_read_check(unreadable: Mapping[str, int] | None) -> FidelityCheck |
     )
 
 
+def _served_identity_check(events: list[dict[str, Any]]) -> FidelityCheck | None:
+    """``None`` unless a served record could not be told apart from another one.
+
+    Nothing shows the workload got the wrong answer, and nothing shows it got the right
+    one, so the check is ``null``, never unequal and never true.
+    """
+    unsure = [
+        ev for ev in events
+        if ev.get("event") in ("tool_mocked", "model_request") and ev.get("ambiguous")
+    ]
+    if not unsure:
+        return None
+    listed = ", ".join(
+        str(ev.get("tool_name") or ev.get("surface")) + ":"
+        + str(ev.get("record_id") or ev.get("model_call_id"))
+        for ev in unsure[:5]
+    )
+    if len(unsure) > 5:
+        listed += f" (+{len(unsure) - 5} more)"
+    return FidelityCheck(
+        "served_call_identity", None,
+        note=(
+            f"{len(unsure)} served call(s) could not be told apart from another recorded "
+            "call with a different answer (in flight together at capture, or on servers "
+            "replay cannot tell apart), so it is not known that each got its own: "
+            f"{listed}"
+        ),
+    )
+
+
 def served_recorded_call(events: list[dict[str, Any]]) -> bool:
     """Was at least one recorded model or tool call served from the capsule?"""
     return any(ev.get("event") in SERVED_EVENTS for ev in events)
@@ -1660,6 +1691,9 @@ def compute_fidelity(
     records_read = _records_read_check(unreadable)
     if records_read is not None:
         checks.append(records_read)
+    identity = _served_identity_check(events)
+    if identity is not None:
+        checks.append(identity)
     checks.append(_evidence_check(checks, events))
 
     not_run_kinds = {str(d.get("kind")) for d in report.divergences} & _NOT_RUN_DIVERGENCES
@@ -1680,6 +1714,8 @@ def compute_fidelity(
         fidelity.verdict = VERDICT_NOT_COMPARED
         if records_read is not None:
             fidelity.reason = records_read.note
+        elif identity is not None:
+            fidelity.reason = identity.note
         elif stream_bytes is not None and stream_bytes.equal is None:
             fidelity.reason = stream_bytes.note
         elif requests.enforced and requests.equal is None:

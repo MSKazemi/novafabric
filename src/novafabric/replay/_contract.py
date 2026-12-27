@@ -26,6 +26,7 @@ from novafabric._lines import split_lines
 from novafabric._oneline import visible
 from novafabric.capture import _tool_codec
 from novafabric.capture._tool_codec import normalized_arg_hash as normalized_arg_hash
+from novafabric.capture._tool_codec import redact_for_digest
 from novafabric.capture.hooks._bedrock import (
     BEDROCK_CONVERSE_STREAM_SURFACE,
     BEDROCK_CONVERSE_SURFACE,
@@ -75,6 +76,7 @@ from novafabric.replay._event_log_integrity import (
 from novafabric.replay._hub_lookup import MAX_LISTED_SIDE_REQUESTS
 from novafabric.replay._launched_program import LaunchedProgram
 from novafabric.replay._model_errors import is_recorded_model_error
+from novafabric.replay._order import overlapping_different, span_of
 from novafabric.replay._recorded_pack import cannot_be_repeated, pack_of
 from novafabric.replay._undeclared_tools import (
     ANSWERED_EVENT,
@@ -933,31 +935,67 @@ def not_interceptable_tool_calls(tool_calls: list[dict[str, Any]]) -> list[dict[
     ]
 
 
+#: What capture writes for an MCP server that gave no name.
+UNNAMED_SERVER = "unknown"
+
+
+def recorded_server(record: dict[str, Any], *, pack: str | None = None) -> str | None:
+    """The MCP server *record* names, or ``None`` when it names none."""
+    mcp = record.get("mcp")
+    name = mcp.get("server_name") if isinstance(mcp, dict) else None
+    if not name:
+        provider = record.get("tool_provider")
+        if isinstance(provider, str) and provider.startswith("mcp://"):
+            name = provider.removeprefix("mcp://")
+    return comparable_server(name, pack=pack)
+
+
+def comparable_server(name: Any, *, pack: str | None = None) -> str | None:
+    """A server name as it is compared: redacted as the capsule's records are."""
+    if not isinstance(name, str) or not name or name == UNNAMED_SERVER:
+        return None
+    return str(redact_for_digest(name, pack=pack))
+
+
+def _served_answer(record: dict[str, Any]) -> str:
+    """What serving *record* hands the workload, to tell two records apart."""
+    mcp = record.get("mcp")
+    envelope = mcp.get("response_envelope") if isinstance(mcp, dict) else None
+    # Not the envelope's ``id``: every request has its own.
+    source = envelope if isinstance(envelope, dict) else record
+    answer = [record.get("status"), source.get("result"), source.get("error")]
+    return json.dumps(answer, sort_keys=True, default=str)
+
+
 def interceptable_tool_calls(tool_calls: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """Recorded tool calls a dispatcher can serve, in recorded order.
 
     When one call was captured twice -- by the in-process MCP hook *and* by
     ``nova mcp-proxy`` on the wire -- the proxy record (same name and arguments,
-    time interval nested inside the hook record's) is dropped, so one replayed
-    call is never expected to consume two records.
+    time interval nested inside the hook record's, and no other server named) is
+    dropped, so one replayed call is never expected to consume two records.
     """
     candidates = [r for r in tool_calls if is_interceptable_tool_call(r)]
     # Hook records' time spans by signature, so that each record's arguments are
     # hashed once and a proxy record is compared only with the calls it could be a
     # twin of.
-    hooks: dict[tuple[Any, str], list[tuple[str, str] | None]] = {}
+    hooks: dict[tuple[Any, str], list[tuple[tuple[str, str] | None, str | None]]] = {}
     if any(_is_proxy_record(r) for r in candidates):
         for record in candidates:
             if not _is_proxy_record(record):
-                hooks.setdefault(_signature(record), []).append(_span_text(record))
+                hooks.setdefault(_signature(record), []).append(
+                    (_span_text(record), recorded_server(record))
+                )
     dropped: set[int] = set()
     for idx, rec in enumerate(candidates):
         if not _is_proxy_record(rec):
             continue
         twins = hooks.get(_signature(rec), [])
         span = _span_text(rec) if twins else None
-        for position, hook in enumerate(twins):
-            if _nests(hook, span):
+        server = recorded_server(rec) if twins else None
+        for position, (hook, hook_server) in enumerate(twins):
+            other_server = None not in (server, hook_server) and server != hook_server
+            if _nests(hook, span) and not other_server:
                 del twins[position]  # one hook record absorbs one twin
                 dropped.add(idx)
                 break
@@ -996,10 +1034,21 @@ class ToolMatch:
     record: dict[str, Any] | None
     how: MatchHow | None = None
     reason: str | None = None
+    #: MCP only: the server of the call was not compared with the record's, because
+    #: the live session or the record names none.
+    server_unchecked: bool = False
+    #: MCP only: another record with a different answer could be this call's.
+    ambiguous: bool = False
 
 
 class ToolCallMatcher:
     """One-to-one matching of replayed tool calls to recorded ones.
+
+    An MCP record answers only calls on the server it names: a call on a server with a
+    name is served that server's records, else records that name none. When the live
+    session gives no name, any server's record is a candidate. Where the choice between
+    records with different answers rests on the order of calls that were in flight
+    together, or on servers that cannot be told apart, the match is ``ambiguous``.
 
     Order of preference:
 
@@ -1037,13 +1086,25 @@ class ToolCallMatcher:
         self._index: dict[tuple[Any, str], deque[int]] = {}
         self._raw_index: dict[tuple[Any, str], deque[int]] = {}
         self._signatures_by_name: dict[Any, set[str]] = {}
+        #: The MCP server each record names; ``None`` for every other record.
+        self._servers = [recorded_server(r, pack=self._pack) for r in self._records]
+        self._server_index: dict[tuple[str | None, Any, str], deque[int]] = {}
+        self._server_raw_index: dict[tuple[str | None, Any, str], deque[int]] = {}
+        #: Records by (name, digest), never popped: what a match could also have been.
+        self._groups: dict[tuple[bool, Any, str], list[int]] = {}
+        self._ambiguity: dict[tuple[bool, Any, str, bool, str | None], set[int]] = {}
         for idx, (rec, digest) in enumerate(zip(self._records, self._hashes)):
             name = rec.get("tool_name")
+            server = self._servers[idx]
             self._index.setdefault((name, digest), deque()).append(idx)
+            self._server_index.setdefault((server, name, digest), deque()).append(idx)
+            self._groups.setdefault((False, name, digest), []).append(idx)
             self._signatures_by_name.setdefault(name, set()).add(digest)
             raw = self._raw_hashes[idx]
             if raw is not None:
                 self._raw_index.setdefault((name, raw), deque()).append(idx)
+                self._server_raw_index.setdefault((server, name, raw), deque()).append(idx)
+                self._groups.setdefault((True, name, raw), []).append(idx)
 
     def __len__(self) -> int:
         return len(self._records)
@@ -1067,12 +1128,80 @@ class ToolCallMatcher:
                 return idx
         return None
 
-    def match(
-        self, tool_call_id: str | None, tool_name: str, arguments: Any
+    def _find(
+        self, raw: bool, name: str, digest: str, server: str | None
+    ) -> int | None:
+        """The earliest unconsumed record of *name* and *digest* a call on *server*
+        may be served."""
+        if server is None:
+            index = self._raw_index if raw else self._index
+            return self._first_unconsumed(index.get((name, digest)))
+        by_server = self._server_raw_index if raw else self._server_index
+        for holder in (server, None):
+            found = self._first_unconsumed(by_server.get((holder, name, digest)))
+            if found is not None:
+                return found
+        return None
+
+    def _served(
+        self, idx: int, how: MatchHow, *, server: str | None, raw: bool, digest: str
     ) -> ToolMatch:
+        match = self._take(idx, how)
+        record = self._records[idx]
+        if tool_surface(record) == TOOL_SURFACE_MCP:
+            match.server_unchecked = server is None or self._servers[idx] is None
+            key = (raw, record.get("tool_name"), digest, server is None,
+                   None if server is None else self._servers[idx])
+            if key not in self._ambiguity:
+                self._ambiguity[key] = self._ambiguous(
+                    self._groups.get((raw, record.get("tool_name"), digest), []),
+                    any_server=server is None, holder=key[4],
+                )
+            match.ambiguous = idx in self._ambiguity[key]
+        return match
+
+    def _ambiguous(
+        self, group: list[int], *, any_server: bool, holder: str | None
+    ) -> set[int]:
+        """The records of *group* whose order does not say which call they answered.
+
+        *any_server*: the live session gave no name, so records of every server are
+        candidates, and two servers answering differently cannot be told apart at all.
+        Otherwise the candidates are *holder*'s records and those that name no server.
+        """
+        if not any_server:
+            group = [i for i in group if self._servers[i] in (holder, None)]
+        if len(group) < 2:
+            return set()
+        answers = [_served_answer(self._records[i]) for i in group]
+        found = {
+            group[p] for p in overlapping_different(
+                [span_of(self._records[i]) for i in group], answers
+            )
+        }
+        if any_server:
+            pairs = {
+                (self._servers[i], a) for i, a in zip(group, answers) if self._servers[i]
+            }
+            by_server = Counter(s for s, _ in pairs)
+            by_answer = Counter(a for _, a in pairs)
+            for i, answer in zip(group, answers):
+                server = self._servers[i]
+                # Pairs of another server *and* another answer (inclusion-exclusion).
+                if server and len(pairs) - by_server[server] - by_answer[answer] + 1 > 0:
+                    found.add(i)
+        return found
+
+    def match(
+        self, tool_call_id: str | None, tool_name: str, arguments: Any,
+        *, server: str | None = None,
+    ) -> ToolMatch:
+        """Match and consume one record. *server*: the MCP server the live call goes to,
+        ``None`` when the session gives no name (or the surface has no servers)."""
         return self.match_digest(
             tool_call_id, tool_name, self.digest(arguments),
             raw_digest=normalized_arg_hash(arguments),
+            server=comparable_server(server, pack=self._pack),
         )
 
     def digest(self, arguments: Any) -> str:
@@ -1109,6 +1238,7 @@ class ToolCallMatcher:
     def match_digest(
         self, tool_call_id: str | None, tool_name: str, digest: str,
         *, raw_digest: str | None = None, holds_secret: bool | None = None,
+        server: str | None = None,
     ) -> ToolMatch:
         """As :meth:`match`, for a caller that already hashed its arguments.
 
@@ -1122,7 +1252,12 @@ class ToolCallMatcher:
                     if self._consumed[idx] or rec.get("tool_call_id") != tool_call_id:
                         continue
                     if rec.get("tool_name") == tool_name:
-                        return self._take(idx, "id")
+                        match = self._take(idx, "id")
+                        match.server_unchecked = (
+                            tool_surface(rec) == TOOL_SURFACE_MCP
+                            and (server is None or self._servers[idx] is None)
+                        )
+                        return match
                     return ToolMatch(
                         record=None,
                         reason=(
@@ -1131,18 +1266,31 @@ class ToolCallMatcher:
                         ),
                     )
             if raw_digest is not None:
-                found = self._first_unconsumed(self._raw_index.get((tool_name, raw_digest)))
+                found = self._find(True, tool_name, raw_digest, server)
                 if found is not None:
-                    return self._take(found, "signature")
-            found = self._first_unconsumed(self._index.get((tool_name, digest)))
+                    return self._served(
+                        found, "signature", server=server, raw=True, digest=raw_digest
+                    )
+            found = self._find(False, tool_name, digest, server)
             if found is not None:
                 # Redaction changed nothing in the live arguments, or the record
                 # holds them raw: no secret was collapsed to reach this record.
                 exact = raw_digest is None or raw_digest in (digest, self._raw_hashes[found])
-                return self._take(found, "signature" if exact else "redacted-signature")
+                return self._served(
+                    found, "signature" if exact else "redacted-signature",
+                    server=server, raw=False, digest=digest,
+                )
             signatures = self._signatures_by_name.get(tool_name)
             if signatures and digest in signatures:
-                reason = "every recorded call with these arguments was already consumed"
+                if server is not None and not any(
+                    self._servers[i] in (server, None)
+                    for i in self._groups.get((False, tool_name, digest), [])
+                ):
+                    reason = (
+                        "the tool was recorded with these arguments only on another MCP server"
+                    )
+                else:
+                    reason = "every recorded call with these arguments was already consumed"
             elif signatures:
                 if holds_secret is None:
                     holds_secret = raw_digest is not None and raw_digest != digest
@@ -1314,6 +1462,9 @@ class ReplayContractReport:
     #: ADR-0306 r3: served tool calls whose result did not come from the record
     #: itself, by source (``model-request-echo``); empty -> omitted.
     tool_calls_mocked_by_source: dict[str, int] = field(default_factory=dict)
+    #: Served MCP calls whose server was not compared, because the live session or
+    #: the record names none; zero -> omitted.
+    tool_calls_server_unchecked: int = 0
     #: Recorded tool calls replay does not serve by policy (LangChain tools
     #: that were not passed through ``wrap_tools``), by surface
     #: (``{"count", "tools"}``); they run live if made (``--permissive``).
@@ -1577,6 +1728,8 @@ class ReplayContractReport:
             }
         if self.tool_calls_mocked_by_source:
             out["tool_calls_mocked_by_source"] = dict(self.tool_calls_mocked_by_source)
+        if self.tool_calls_server_unchecked:
+            out["tool_calls_server_unchecked"] = self.tool_calls_server_unchecked
         if self.tool_overrides:
             out["tool_overrides"] = [dict(o) for o in self.tool_overrides]
         if self.adapter_runs_expected is not None:
@@ -1858,6 +2011,8 @@ def summarize(
         elif kind == "tool_mocked":
             report.tool_calls_mocked += 1
             _surface_of(ev)["mocked"] += 1
+            if ev.get("server_unchecked"):
+                report.tool_calls_server_unchecked += 1
             source = ev.get("source")
             if isinstance(source, str) and source:
                 report.tool_calls_mocked_by_source[source] = (

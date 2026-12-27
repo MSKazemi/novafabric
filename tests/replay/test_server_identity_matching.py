@@ -1,0 +1,289 @@
+"""Mocked replay serves an MCP record only to a call on the server it names, and says so
+when it cannot know which of two records is a call's own."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import random
+import sys
+from pathlib import Path
+from typing import Any
+
+import pytest
+import yaml
+from _mocked_replay_agent import mcp_record
+from typer.testing import CliRunner
+
+from novafabric.cli.main import app
+from novafabric.replay._contract import (
+    ReplayEventLog,
+    ToolCallMatcher,
+    interceptable_tool_calls,
+    read_events,
+    summarize,
+)
+from novafabric.replay._dispatcher import MockToolDispatcher
+from novafabric.replay._fidelity import _served_identity_check
+from novafabric.replay._order import overlapping_different
+
+_runner = CliRunner()
+
+
+def _at(second: float) -> str:
+    return f"2026-12-01T00:00:{second:09.6f}Z"
+
+
+def _record(
+    server: str | None, text: str, *, ident: str, start: float = 0.0, end: float = 1.0,
+    tool: str = "status", args: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    record = mcp_record(
+        tool, args or {}, text, tool_call_id=ident,
+        started_at=_at(start), finished_at=_at(end),
+    )
+    record["tool_provider"] = f"mcp://{server or 'unknown'}"
+    record["mcp"]["server_name"] = server or "unknown"
+    return record
+
+
+def _text(match: Any) -> str:
+    return str(match.record["result"]["content"][0]["text"])
+
+
+# ── the server decides ───────────────────────────────────────────────────────
+
+
+def test_a_call_gets_its_own_servers_record_when_they_finished_out_of_call_order() -> None:
+    matcher = ToolCallMatcher([
+        _record("staging", "of staging", ident="s", start=0.1, end=0.2),
+        _record("prod", "of prod", ident="p", start=0.0, end=0.5),
+    ])
+    prod = matcher.match(None, "status", {}, server="prod")
+    staging = matcher.match(None, "status", {}, server="staging")
+    assert (_text(prod), _text(staging)) == ("of prod", "of staging")
+    for match in (prod, staging):
+        assert not match.ambiguous
+        assert not match.server_unchecked
+
+
+def test_another_servers_record_is_never_served() -> None:
+    matcher = ToolCallMatcher([_record("staging", "of staging", ident="s")])
+    match = matcher.match(None, "status", {}, server="prod")
+    assert match.record is None
+    assert match.reason == (
+        "the tool was recorded with these arguments only on another MCP server"
+    )
+    assert matcher.consumed_count == 0
+
+
+def test_a_record_that_names_no_server_still_replays_and_says_it_was_not_checked() -> None:
+    matcher = ToolCallMatcher([
+        _record(None, "one", ident="1", start=0, end=1),
+        _record(None, "two", ident="2", start=2, end=3),
+    ])
+    first = matcher.match(None, "status", {}, server="prod")
+    second = matcher.match(None, "status", {}, server="prod")
+    assert (_text(first), _text(second)) == ("one", "two")
+    for match in (first, second):
+        assert match.server_unchecked
+        assert not match.ambiguous
+
+
+@pytest.mark.parametrize("live", ["twin", None])
+def test_calls_in_flight_together_that_identity_cannot_separate_are_ambiguous(
+    live: str | None,
+) -> None:
+    name = "twin" if live else None
+    matcher = ToolCallMatcher([
+        _record(name, "second", ident="b", start=0.1, end=0.2),
+        _record(name, "first", ident="a", start=0.0, end=0.5),
+    ])
+    assert matcher.match(None, "status", {}, server=live).ambiguous
+    assert matcher.match(None, "status", {}, server=live).ambiguous
+
+
+def test_repeated_calls_made_one_after_another_are_not_ambiguous() -> None:
+    matcher = ToolCallMatcher(
+        [_record("prod", f"poll {i}", ident=str(i), start=i, end=i + 0.5) for i in range(5)]
+    )
+    assert not any(
+        matcher.match(None, "status", {}, server="prod").ambiguous for _ in range(5)
+    )
+
+
+def test_calls_in_flight_together_with_one_answer_are_not_ambiguous() -> None:
+    matcher = ToolCallMatcher(
+        [_record("prod", "same", ident=str(i), start=0, end=1) for i in range(3)]
+    )
+    assert not any(
+        matcher.match(None, "status", {}, server="prod").ambiguous for _ in range(3)
+    )
+
+
+def test_without_a_live_name_two_servers_that_answered_differently_are_ambiguous() -> None:
+    matcher = ToolCallMatcher([
+        _record("prod", "of prod", ident="p", start=0, end=1),
+        _record("staging", "of staging", ident="s", start=2, end=3),
+    ])
+    match = matcher.match(None, "status", {})
+    assert match.server_unchecked and match.ambiguous
+
+
+def test_a_proxy_record_of_another_server_is_not_a_twin() -> None:
+    hook = _record("prod", "x", ident="h", start=0, end=1)
+    proxy = _record("staging", "y", ident="p", start=0.2, end=0.3)
+    proxy["extensions"] = {"io.novafabric.capture_method": "proxy"}
+    assert len(interceptable_tool_calls([hook, proxy])) == 2
+    proxy["mcp"]["server_name"] = "prod"
+    assert len(interceptable_tool_calls([hook, proxy])) == 1
+
+
+def test_overlapping_different_matches_the_pairwise_definition() -> None:
+    rng = random.Random(7)
+    for _ in range(300):
+        spans, answers = [], []
+        for _ in range(rng.randint(0, 8)):
+            start = rng.randint(0, 20)
+            spans.append((_at(start), _at(start + rng.randint(1, 6))))
+            answers.append(rng.choice("abc"))
+        expected = {
+            i
+            for i, (a, b) in enumerate(spans)
+            for j, (c, d) in enumerate(spans)
+            if answers[i] != answers[j] and a < d and c < b
+        }
+        assert overlapping_different(spans, answers) == expected, (spans, answers)
+
+
+# ── what the result says ─────────────────────────────────────────────────────
+
+
+def test_the_dispatcher_reports_unchecked_and_ambiguous_served_calls(tmp_path: Path) -> None:
+    pytest.importorskip("mcp")
+    from mcp.client.session import ClientSession
+
+    records = [
+        _record(None, "one", ident="1", start=0, end=1),
+        _record(None, "two", ident="2", start=0, end=1),
+    ]
+    log = tmp_path / "events.jsonl"
+    dispatcher = MockToolDispatcher(records, events=ReplayEventLog(log))
+    dispatcher.install()
+    try:
+        session = object.__new__(ClientSession)
+        asyncio.run(ClientSession.call_tool(session, "status", {}))
+        asyncio.run(ClientSession.call_tool(session, "status", {}))
+    finally:
+        dispatcher.uninstall()
+    events = read_events(log)
+    report = summarize(
+        [], records, events, divergence_policy="fail", substitute_tools=True
+    ).as_dict()
+    assert report["tool_calls_server_unchecked"] == 2
+    check = _served_identity_check(events)
+    assert check is not None and check.equal is None
+    assert check.name == "served_call_identity"
+
+
+def test_two_live_servers_with_one_tool_name_each_get_their_own_result() -> None:
+    pytest.importorskip("mcp")
+    from mcp.server.fastmcp import FastMCP
+    from mcp.shared.memory import create_connected_server_and_client_session as connect
+
+    async def run() -> tuple[str, str, str]:
+        async with connect(FastMCP("prod")) as prod, connect(FastMCP("staging")) as staging, \
+                connect(FastMCP("other")) as other:
+            a, b = await asyncio.gather(
+                prod.call_tool("status", {}), staging.call_tool("status", {})
+            )
+            try:
+                await other.call_tool("status", {})
+            except Exception as exc:  # noqa: BLE001 -- the refusal is what is asserted
+                return a.content[0].text, b.content[0].text, type(exc).__name__
+            return a.content[0].text, b.content[0].text, "served"
+
+    dispatcher = MockToolDispatcher([
+        _record("staging", "of staging", ident="s", start=0.1, end=0.2),
+        _record("prod", "of prod", ident="p", start=0.0, end=0.5),
+    ])
+    dispatcher.install()
+    try:
+        assert asyncio.run(run()) == ("of prod", "of staging", "ReplayToolUnmatchedError")
+    finally:
+        dispatcher.uninstall()
+
+
+_AGENT = r'''
+import asyncio, os
+from mcp.server.fastmcp import FastMCP
+from mcp.shared.memory import create_connected_server_and_client_session as connect
+
+
+def server(name, delay):
+    s = FastMCP(os.environ.get("ONE_NAME") or name)
+
+    @s.tool()
+    async def status() -> str:
+        await asyncio.sleep(delay)
+        return f"status of {name}"
+
+    return s
+
+
+async def main():
+    async with connect(server("prod", 0.5)) as prod, connect(server("staging", 0.0)) as staging:
+        a, b = await asyncio.gather(
+            prod.call_tool("status", {}), staging.call_tool("status", {}))
+        # The same bytes whichever call got which: only the matching can tell.
+        print("".join(sorted([a.content[0].text, b.content[0].text])))
+        if not os.environ.get("ONE_NAME"):
+            with open("per-server.txt", "w") as out:
+                out.write(f"{a.content[0].text}|{b.content[0].text}")
+
+
+asyncio.run(main())
+'''
+
+
+@pytest.mark.parametrize(
+    ("one_name", "exit_code", "verdict"),
+    [(None, 0, "faithful"), ("twin", 4, "not_compared")],
+)
+def test_captured_parallel_calls_to_two_servers(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, one_name: str | None,
+    exit_code: int, verdict: str,
+) -> None:
+    pytest.importorskip("mcp")
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.delenv("NOVA_CAPTURE_LEVEL", raising=False)
+    if one_name:
+        monkeypatch.setenv("ONE_NAME", one_name)
+    else:
+        monkeypatch.delenv("ONE_NAME", raising=False)
+    agent = tmp_path / "agent.py"
+    agent.write_text(_AGENT)
+    runs, replays = tmp_path / "runs", tmp_path / "replays"
+    captured = _runner.invoke(
+        app, ["capture", "--output-dir", str(runs), sys.executable, str(agent)]
+    )
+    assert captured.exit_code == 0, captured.output
+    (capsule,) = [p for p in runs.iterdir() if (p / "capsule.yaml").exists()]
+    records = [
+        json.loads(line)
+        for line in (capsule / "tool-calls.jsonl").read_text().splitlines()
+    ]
+    assert len(records) == 2
+
+    result = _runner.invoke(
+        app, ["replay", str(capsule), "-o", str(replays), "--require-faithful"]
+    )
+
+    (made,) = list(replays.iterdir())
+    report = yaml.safe_load((made / "replay_result.yaml").read_text())
+    assert result.exit_code == exit_code, (result.output, report)
+    assert report["fidelity"]["verdict"] == verdict, report["fidelity"]
+    if one_name is None:
+        assert (tmp_path / "per-server.txt").read_text() == "status of prod|status of staging"
+    else:
+        assert "served_call_identity" in result.output
