@@ -13399,7 +13399,14 @@ Options:
 
 Exit codes: `0` (exported OK), `2` (bad parameters), `3` (chain verification
 failed — the export is still written, so pipelines can alert on the tamper
-evidence itself).
+evidence itself — or there is no audit log although there had to be one).
+
+**No log file (works today).** stderr names the path that was looked at. Nothing records that an audit
+log was ever written, so a deleted log and one that never existed look the same. The exit code is
+`3`, as for `nova seal log verify` without a log, when this host holds a seal bypass or a legal hold:
+both are written only after an entry in the audit log. Otherwise it is `0`, so that a new
+installation does not fail; a deleted log is then **not** detected. A missing `dashboard` log is
+reported and exits `0`.
 
 A line that cannot be read (not UTF-8, not JSON, or not an object) is left out, and stderr gives the
 count and the first 20 line numbers. In the `audit` log it also fails the chain (exit `3`). The `dashboard`

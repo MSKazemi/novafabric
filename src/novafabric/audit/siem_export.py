@@ -331,6 +331,8 @@ class ExportResult:
     #: The dashboard log has no chain, so nothing else reports such a line.
     unreadable_count: int = 0
     unreadable_lines: list[int] = field(default_factory=list)
+    #: The path looked at, when no file is there: not the same answer as an empty log.
+    missing_source: Path | None = None
 
 
 # --- canonical hashing (mirror of audit._log; keep in sync) ----------------
@@ -927,7 +929,9 @@ def export_entries(
     verifier = _ChainVerifier(enabled=source == "audit")
 
     if not src_path.exists():
-        return ExportResult(entries_exported=0, chain_errors=verifier.errors)
+        return ExportResult(
+            entries_exported=0, chain_errors=verifier.errors, missing_source=src_path
+        )
 
     # Bytes, decoded per line: one non-UTF-8 byte is a chain error on its own line.
     with src_path.open("rb") as fh:

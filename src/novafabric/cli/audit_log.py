@@ -15,7 +15,9 @@ the separate ``nova audit-log`` group.
 
 Exit codes: 0 = exported OK; 2 = bad parameters; 3 = chain verification
 failed (the export is still written — tamper evidence must be
-distinguishable, not suppressed).
+distinguishable, not suppressed), or ``export`` found no audit log although
+this host's records show that one was written (as ``nova seal log verify``
+exits 3 for a log that is not there).
 """
 
 from __future__ import annotations
@@ -60,6 +62,55 @@ def _say_unreadable(count: int, first: list[int], left_out_of: str) -> None:
 def _say_unreadable_now(lineno: int) -> None:
     err_console.print(
         f"[yellow]![/yellow] line {escape(lineno)} could not be read and is not in the stream",
+        highlight=False,
+        soft_wrap=True,
+    )
+
+
+def _record_that_needed_the_audit_log() -> str | None:
+    """A record on this host that is written only after an audit entry, or None.
+
+    Nothing records that an audit log was ever written, so a deleted log and one that
+    never existed look the same. A seal bypass and a legal hold are both refused when
+    the log cannot take their entry, so either one shows that there was a log.
+    """
+    from novafabric._paths import seal_data_dir, seal_fallback_data_dirs
+    from novafabric.retention.holds import HOLDS_FILENAME, hold_roots
+
+    data_dir = seal_data_dir()
+    for base in (data_dir, *seal_fallback_data_dirs(data_dir)):
+        if next((base / "promote").glob("*/bypass/*.json"), None) is not None:
+            return "a stored seal bypass"
+    for root in hold_roots():
+        if any(ledger.is_file() and ledger.stat().st_size for ledger in
+               root.glob(f"*/{HOLDS_FILENAME}")):
+            return "a legal hold"
+    return None
+
+
+def _say_missing_log(source: str, path: Path) -> None:
+    """Say that no log is there; exit 3 when the audit log must have existed."""
+    record = _record_that_needed_the_audit_log() if source == "audit" else None
+    where = escape(str(path))
+    if record is not None:
+        err_console.print(
+            f"[red]✗[/red] no audit log at {where}, but this host holds {escape(record)}, "
+            "which was written only after an entry in one: the log was moved or deleted, "
+            "or is named differently here (NOVAFABRIC_AUDIT_LOG_PATH, XDG_DATA_HOME). "
+            "No entry was exported.",
+            highlight=False,
+            soft_wrap=True,
+        )
+        raise typer.Exit(code=3)
+    name = "audit" if source == "audit" else "dashboard audit"
+    hint = (
+        " No seal bypass or legal hold here shows that one was written; without such a "
+        "record a deleted log cannot be told from one that never existed."
+        if source == "audit"
+        else ""
+    )
+    err_console.print(
+        f"[yellow]![/yellow] no {name} log at {where}: there was nothing to export.{hint}",
         highlight=False,
         soft_wrap=True,
     )
@@ -128,6 +179,10 @@ def export_cmd(
     pipelines can alert on the tamper evidence itself. A line that cannot be
     read is left out, and stderr gives the count and the line numbers.
 
+    When there is no log file, stderr says so. The exit code is 3 if this host
+    holds a seal bypass or a legal hold, which is written only after an audit
+    entry, and 0 otherwise, as on a new installation.
+
     \b
     Examples:
       nova audit-log export --source audit --format ocsf --out audit.ocsf.jsonl
@@ -172,6 +227,8 @@ def export_cmd(
         f"{'y' if result.entries_exported == 1 else 'ies'} "
         f"(source={source}, format={fmt})[/dim]"
     )
+    if result.missing_source is not None:
+        _say_missing_log(source, result.missing_source)
     _say_unreadable(result.unreadable_count, result.unreadable_lines, "export")
 
     if result.chain_errors:
