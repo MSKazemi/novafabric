@@ -6,6 +6,10 @@ confidence, and failure correlation across sibling failed runs. Builds on
 ADR-0084 (which localises the step *inside* one run); never fabricates a
 culprit — no error signal anywhere means ``responsible is None``.
 
+A captured run node holds only its run id, so a run's status and error are read
+from its capsule under ``capsule_dir``. A run with no recorded outcome is listed
+as not checked, never as free of errors.
+
 Read-only. Scores are relative ranking weights, not calibrated probabilities.
 Deterministic: no wall clock (recency is relative to the newest candidate
 timestamp), fixed tie-breaks.
@@ -18,6 +22,9 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from novafabric import _bounded_yaml
+from novafabric._capsule_fs import read_capsule_text_or_none
+
 # Deliberate reuse of ADR-0084's error heuristics so the two attribution
 # surfaces classify failures identically.
 from novafabric.diagnose.attribution import (
@@ -28,6 +35,7 @@ from novafabric.diagnose.attribution import (
     _has_error,
     attribute_failure,
 )
+from novafabric.registry.runs_cache import run_id_of
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
     from novafabric.lineage._store import LineageStore
@@ -40,12 +48,18 @@ _NO_SIGNAL_NOTE = (
     "No upstream node carries an error signal; refusing to fabricate a "
     "culprit (ADR-0213 I-1)."
 )
+_NOT_CHECKED_NOTE = (
+    "No error signal in the upstream nodes that could be checked; refusing to "
+    "fabricate a culprit (ADR-0213 I-1)."
+)
 
 _ERROR_WEIGHT = 1.0
 _RECENCY_WEIGHT = 0.5
 _CORRELATION_WEIGHT = 0.25
 _CORRELATION_CAP = 4
 _INFERRED_CONFIDENCE_MULTIPLIER = 0.8
+#: Most capsules read to find the *other* failed runs; more are said in the notes.
+_MAX_CORRELATION_CAPSULES = 1000
 
 _TIMESTAMP_KEYS = ("finished_at", "started_at", "created_at")
 
@@ -79,6 +93,8 @@ class RootCauseReport:
     responsible: SuspectNode | None
     taxonomy: AgentErrorTaxonomy
     notes: list[str]
+    #: Upstream runs whose outcome is recorded nowhere that was read.
+    unchecked_runs: list[str] = field(default_factory=list)
 
     def as_dict(self) -> dict[str, Any]:
         return {
@@ -87,6 +103,7 @@ class RootCauseReport:
             "responsible": self.responsible.as_dict() if self.responsible else None,
             "suspects": [s.as_dict() for s in self.suspects],
             "notes": self.notes,
+            "unchecked_runs": self.unchecked_runs,
         }
 
 
@@ -119,13 +136,59 @@ def _node_timestamp(payload: dict[str, Any], edge_times: list[str]) -> datetime 
     return max(edge_ts) if edge_ts else None
 
 
-def _failed_run_refs(store: LineageStore) -> list[str]:
-    """Refs of every run node whose payload carries an error signal."""
-    return [
-        n["ref"]
-        for n in store.all_nodes()
-        if n["kind"] == "run" and _has_error(n["payload"])
-    ]
+def _records_outcome(payload: dict[str, Any]) -> bool:
+    return bool(payload.get("status")) or _has_error(payload)
+
+
+def _capsule_outcome(capsule_dir: Path, ref: str) -> dict[str, Any]:
+    """``status`` / ``error`` of run *ref* from its capsule; empty when not known.
+
+    *ref* can come from an imported capsule, so it is looked up as a directory
+    name and never as a path.
+    """
+    if ref in ("", ".", "..") or Path(ref).name != ref:
+        return {}
+    try:
+        text = read_capsule_text_or_none(
+            capsule_dir / ref, "capsule.yaml", operation="lineage root-cause"
+        )
+        manifest = None if text is None else _bounded_yaml.safe_load(text)
+    except Exception:  # noqa: BLE001 — unreadable is "not checked", said in the notes
+        return {}
+    if not isinstance(manifest, dict) or run_id_of(manifest, ref) != ref:
+        return {}
+    outcome: dict[str, Any] = {}
+    status = manifest.get("status")
+    if isinstance(status, str) and status:
+        outcome["status"] = status
+    error = manifest.get("error")
+    if error:
+        # The type only: a message is captured text, and the ranking does not need it.
+        kind = error.get("type") if isinstance(error, dict) else None
+        outcome["error"] = {"type": kind} if isinstance(kind, str) and kind else True
+    return outcome
+
+
+def _failed_run_refs(
+    store: LineageStore, capsule_dir: Path | None
+) -> tuple[list[str], bool]:
+    """Refs of the run nodes known to have failed, and whether capsules were left unread."""
+    failed: list[str] = []
+    reads = 0
+    cut = False
+    for node in store.all_nodes():
+        if node["kind"] != "run":
+            continue
+        payload = node["payload"]
+        if capsule_dir is not None and not _records_outcome(payload):
+            if reads == _MAX_CORRELATION_CAPSULES:
+                cut = True
+            else:
+                reads += 1
+                payload = {**payload, **_capsule_outcome(capsule_dir, node["ref"])}
+        if _has_error(payload):
+            failed.append(node["ref"])
+    return failed, cut
 
 
 def rank_root_causes(
@@ -137,6 +200,9 @@ def rank_root_causes(
     half_life_hours: float = 24.0,
 ) -> RootCauseReport:
     """Rank upstream suspect nodes for a failed run (ADR-0213).
+
+    *capsule_dir* holds one capsule directory per run id. It supplies the outcome
+    of run nodes (else they are ``unchecked_runs``) and the step-level taxonomy.
 
     Raises :class:`UnknownLineageRunError` when *run_id* has no lineage node.
     """
@@ -168,6 +234,25 @@ def rank_root_causes(
             payload = json.loads(payload)
         parsed[row["node_id"]] = {**row, "payload": payload}
 
+    unchecked: list[str] = []
+    for cand in parsed.values():
+        if cand["kind"] != "run" or _records_outcome(cand["payload"]):
+            continue
+        ref = str(cand["ref"])
+        outcome = {} if capsule_dir is None else _capsule_outcome(capsule_dir, ref)
+        if outcome:
+            cand["payload"] = {**cand["payload"], **outcome}
+        else:
+            unchecked.append(ref)
+    unchecked.sort()
+    if unchecked:
+        why = (
+            "pass --capsule-dir to read their status"
+            if capsule_dir is None
+            else "no capsule with a recorded status for them"
+        )
+        notes.append(f"{len(unchecked)} upstream run(s) were not checked for errors: {why}.")
+
     # Subgraph edges: weakest-confidence and latest-timestamp per candidate.
     node_ids = [*parsed.keys(), start]
     conf_by_node: dict[str, str] = {}
@@ -186,7 +271,13 @@ def rank_root_causes(
 
     # Failure correlation: how many *other* failed runs share this ancestor?
     correlation: dict[str, int] = dict.fromkeys(parsed, 0)
-    for ref in _failed_run_refs(store):
+    failed_refs, correlation_cut = _failed_run_refs(store, capsule_dir)
+    if correlation_cut:
+        notes.append(
+            f"Only {_MAX_CORRELATION_CAPSULES} capsules were read for failure "
+            "correlation; other failed runs may be missing from it."
+        )
+    for ref in failed_refs:
         if ref == run_id:
             continue
         for row in store.provenance(ref, kind="run", depth=depth):
@@ -260,7 +351,8 @@ def rank_root_causes(
             suspects=suspects,
             responsible=None,
             taxonomy=AgentErrorTaxonomy.UNKNOWN,
-            notes=[*notes, _NO_SIGNAL_NOTE],
+            notes=[*notes, _NOT_CHECKED_NOTE if unchecked else _NO_SIGNAL_NOTE],
+            unchecked_runs=unchecked,
         )
 
     responsible = next(s for s in suspects if "error signal" in " ".join(s.signals))
@@ -272,6 +364,7 @@ def rank_root_causes(
         responsible=responsible,
         taxonomy=taxonomy,
         notes=notes,
+        unchecked_runs=unchecked,
     )
 
 

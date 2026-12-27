@@ -37,8 +37,8 @@ def root_cause_cmd(
         Optional[Path],
         typer.Option(
             "--capsule-dir",
-            help="Capsule storage dir for ADR-0084 step-level taxonomy "
-            "(defaults to none: lineage payload cues only).",
+            help="Capsule storage dir: run status and error for the ranking, and "
+            "ADR-0084 step-level taxonomy (defaults to none: lineage payload cues only).",
         ),
     ] = None,
     output: Annotated[
@@ -51,7 +51,9 @@ def root_cause_cmd(
     Experimental (ADR-0213). Combines error signals, recency decay, edge
     confidence, and failure correlation across sibling failed runs. Scores are
     relative ranking weights, not calibrated probabilities; with no error
-    signal anywhere the command honestly reports no responsible node.
+    signal anywhere the command honestly reports no responsible node. Captured
+    run nodes carry no status: without --capsule-dir upstream runs are reported
+    as not checked.
 
     Scope: lineage graph (plus capsules when --capsule-dir is given).
 
@@ -83,7 +85,12 @@ def root_cause_cmd(
             console.print(f"[dim]{safe(note)}[/dim]")
         return
 
-    if report.responsible is None:
+    if report.responsible is None and report.unchecked_runs:
+        console.print(
+            f"[yellow]![/yellow] {len(report.unchecked_runs)} run(s) upstream of "
+            f"{safe(run_id)} were not checked for errors — no responsible node."
+        )
+    elif report.responsible is None:
         console.print(
             f"[yellow]![/yellow] No error signal upstream of {safe(run_id)} — "
             "no responsible node."

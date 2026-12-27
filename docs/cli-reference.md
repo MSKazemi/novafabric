@@ -4113,9 +4113,14 @@ When the graph goes on beyond `--depth`, the report's notes say that those nodes
 
 Walk the failed run's upstream provenance and rank suspect nodes with bounded additive
 signals: error evidence (cues shared with ADR-0084), recency decay, an edge-confidence
-multiplier, and failure correlation across sibling failed runs. With `--capsule-dir`,
+multiplier, and failure correlation across sibling failed runs. A captured run node
+holds only its run id: a run's status and error are read from `DIR/<run-id>/capsule.yaml`,
+so pass `--capsule-dir` (works today). A run whose outcome cannot be read that way is listed
+in `unchecked_runs` and the notes say it was not checked. With `--capsule-dir`,
 the responsible run is additionally step-attributed via the `nova diagnose` engine. No
 error signal upstream → `responsible: null`; the command never fabricates a culprit.
+For failure correlation at most 1000 other capsules are read; the notes say when more
+were left unread.
 Recency reads node and edge timestamps as ISO 8601; a timestamp without an offset is
 taken as UTC.
 
