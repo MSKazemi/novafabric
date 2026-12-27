@@ -11,6 +11,130 @@ longer forwards the submitting shell's environment (ADR-0270).
 
 ## [Unreleased]
 
+## [0.126.0] - 2026-12-27
+
+A correctness and security minor release with some behaviour changes; **read the upgrade notes before you
+upgrade.** More secret forms are masked, the MLflow comparison, registry, feedback, score receipt and run lookup
+functions refuse Databricks and follow no redirect, new SCIM names and role subjects are limited to 1,024
+characters, and the console runs checks of a file you hold. See
+[the release note](docs/releases/v0.126.0.md).
+
+### Added
+
+- **The Commands tab can run the checks of a file you hold** *(experimental)*. On a server started with
+  `nova serve --experimental --console-read`, the forms of `a2a-card verify`, `assure-alarm check`,
+  `assure-impact report`, `assure-run check`, `passport verify`, `mcp card validate`,
+  `eval dataset-version verify`, `replay-equivalence check`, `insurance sla verify`,
+  `insurance coverage check`, `assure-baseline verify`, `eval suite-chain verify`, `safety-case verify` and
+  `evidence runai verify` take the files in the browser. A file over its size cap, or one that holds the text
+  `PRIVATE KEY`, is not sent; a key in another format (DER, PKCS#12, JWK, UTF-16) is not detected.
+
+### Changed
+
+- **The console shows empty, failed and partial states the same way on its screens.** A list, a
+  total or a search shown in part says so in one notice. A read that
+  fails now says what could not be loaded and why; a failed action is announced to screen readers
+  and reads the same beside every form; a refusal is marked as refused. The Alerts screen shows the
+  "no alert endpoint" notice as a feature that is not available, with the variable that enables it.
+
+- **The tooltip of a panel that could not be refreshed uses the word of its label.** It says "The last
+  update failed" beside "update failed".
+
+- **The MLflow feedback import, score receipts and run lookup refuse a Databricks address** (experimental),
+  as publish, link, compare and the registry calls do: MLflow can send such a request with the Databricks
+  SDK, which may follow redirects. `import_feedback`, `score_receipt` and `check_score_receipt` raise
+  `MlflowLinkError`; `lookup_run` answers `unavailable`.
+
+- **A new SCIM user or group name, or a role subject given to `nova serve`, of more than 1,024
+  characters is refused** (400 for SCIM, 422 for the role). The check of a very long name held the
+  server for a second or more. The `/v0` routes of `nova server` already refused a name of more than
+  256 characters. Stored names can still be read and removed.
+
+### Fixed
+
+- **A password that `capsule.yaml` holds in a list, a `value` field or a wrapper is now masked.** Some
+  manifest shapes of a password were neither masked nor refused and were sealed as written. Capsules
+  sealed earlier are unchanged: check their `capsule.yaml` if a manifest held a password.
+
+- **A capsule whose manifest holds a password or token that only its key names can be sealed.** Such
+  a value, for example a password with a space or a quote in it, was left as it was, and the last
+  check before sealing then refused the manifest. The whole value is now masked.
+
+- **The console's `ledger status` read holds a run to the record limits of `ledger verify`.** A run over 200,000
+  records is answered 413 before a chain is built; run `nova ledger status` on the server host instead. The read also
+  stops at its time limit between streams, and a credential below `admin` gets stream file names cleaned, as in
+  other console reads.
+- **`pii status` stays quick for a run with many data subjects.** Its time now grows with the number of redacted
+  fields. The output is unchanged.
+
+- **Commands shown for copying no longer put a run id where a capsule directory is needed.**
+  The dashboard audit log now names the run's directory in commands such as
+  `nova export-aibom` and `nova kg ingest`, and the console's export panels show a
+  `<capsule_dir>` gap to fill in. `nova scan-secrets` names the directory in its
+  `nova redact` hint. A reader without the admin role sees a directory outside the
+  home folder by its last part only, so such a command needs the full path added.
+
+- **A legal hold that reached the ledger is recorded in the audit log even when placing it then
+  fails.** A failed flush of the hold ledger left the hold in effect with no audit entry. The call
+  still fails; check `nova hold list` before you place the hold again.
+
+- **The console's Holds tab says when a hold was placed or released and its audit record was not
+  written.** It showed plain success.
+- **A partly written hold line that cannot be removed is now recorded in the audit log.** It took
+  effect as a hold with no audit entry.
+
+- **A large asset spec or query document is now parsed off the event loop.** `POST /v0/assets`
+  of `nova server`, the two registration routes and the spec validation of `nova serve`, and
+  `POST /api/query` parse in a separate thread, one spec and one query document at a time, so
+  other requests no longer wait for the whole parse. Large requests can still hold them for
+  seconds, as the registry write stays on the event loop.
+
+- **The support bundle and exported records mask two more forms of a secret** (ruleset `v28`): a
+  value in quotes that starts with `;` under a password name, also without a digit (a value that
+  holds brackets, `=`, `+` or a backslash is not covered), and the rest of an `sk-` key that an
+  apostrophe splits, also when that rest is short and holds a digit or starts with `-` or `_`.
+
+- **An OTLP import no longer reads as `success` when a later model turn reuses a tool call id and only the
+  earlier call ran.** A tool span that ended before the requesting model span began is not the outcome of
+  that request, so the run is `partial` with `tool_outcome_missing`. The check compares the two spans' own
+  times: clocks that disagree between services can give the same result.
+
+- **A tool call imported over OTLP has the `arguments` and `result` its span reports**
+  (experimental), at the capture levels that store content (`forensic`, `air_gapped`). They are
+  taken from `gen_ai.tool.call.arguments` and `.result` when the value is an object or the JSON
+  text of one, and the attributes stay under `otlp.unmapped`. Before, the tool record had neither
+  field. Capsules already imported are not changed. So
+  `nova diff` between an import made before and one made after shows such a tool call as changed.
+
+### Security
+
+- **A capsule whose finalization fails masks the values that a flag, a key or a name marks.** The manifest
+  written with the failure reason now gets the same masking as the manifest of a capsule that finalizes:
+  flags in the recorded command and in `command` or `argv` lists, keys and names at any depth. Capsules
+  written earlier are unchanged: check the `capsule.yaml` of a capsule with `metadata.finalization_error`.
+
+- **The capsule secret rules mask more forms of a secret** (rule pack 0.15.6, 38 rules). The value under a quoted
+  key such as `accessToken` or `client_secret`, a `Bearer` token with an apostrophe inside it (when 8 characters or
+  more and a digit follow the apostrophe), and a secret flag right after a written `\n` in a shell command line. In the manifest, a list, an object or a `{name, value}`
+  pair under a secret's name is masked too, and the redaction proof keeps no plain digest of a value that only
+  the item before it names. The capsule format is unchanged and capsules written earlier are not changed. A replay
+  of an older capsule that has masked output can read `not_compared`: capture the recorded run again. The
+  forms still not detected are listed in [the Run Capsule page](docs/architecture/run-capsule.md).
+- **Support bundles and audit records mask a `Bearer` credential with two to four apostrophes in a row**
+  (redaction ruleset v29).
+
+- **Comparing a run and the MLflow model registry calls refuse a Databricks address.** MLflow can
+  send those requests with the Databricks SDK, which follows redirects although these functions
+  say that none is followed. `compare_run` (`nova evidence completeness --mlflow-run`),
+  `read_registered_model`, `check_registered_model` and `attest_model_version` now raise
+  `MlflowLinkError` for a `databricks` URI or a client of one, as `publish_run` and `link_run`
+  already did.
+
+- **The MLflow run lookup, feedback import and score receipts follow no redirect** (experimental), as
+  publish, link, compare and the registry calls already do. Where a server or proxy answers with a
+  redirect, `lookup_run` now reports `unavailable`, and `import_feedback`, `score_receipt` and
+  `check_score_receipt` raise `MlflowLinkError`. Give the final address as `tracking_uri`.
+
 ## [0.125.0] - 2026-12-26
 
 A correctness and security minor release with some behaviour changes; **read the upgrade notes before you
