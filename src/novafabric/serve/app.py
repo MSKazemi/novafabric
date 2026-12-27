@@ -4948,11 +4948,12 @@ def create_app(
 
             # A run id resolves to the capsule itself; import_capsule_dir walks a
             # directory's *children*, so it imported nothing (review serve-06).
-            if (cap_dir / "capsule.yaml").is_file():
+            # Decided once: the directory can change while the import is awaited.
+            single = (cap_dir / "capsule.yaml").is_file()
+            if single:
                 results = [await off_loop.one_at_a_time(index_capsule_lineage, cap_dir)]
             else:
                 results = await off_loop.one_at_a_time(import_capsule_dir, cap_dir)
-            single = (cap_dir / "capsule.yaml").is_file()
             # Folders the scan of a runs directory cannot take for capsules.
             lost = (
                 {} if single
@@ -7753,6 +7754,7 @@ def create_app(
         about_refusal.assign_role,
         say=lambda status, reason: "invalid role" if status == 422 else reason,
     )
+    @off_loop.writes_registry
     async def assign_role_endpoint(
         body: AssignRoleRequest,
         actor_fp: str = Depends(verify_token),
@@ -7803,6 +7805,7 @@ def create_app(
         about_refusal.revoke_role,
         unrecordable="act",
     )
+    @off_loop.writes_registry
     async def revoke_role_endpoint(
         subject: str,
         role: str,

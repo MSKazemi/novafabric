@@ -79,6 +79,8 @@ WRITERS: list[tuple[str, str, dict[str, Any] | None, int]] = [
     ("DELETE", "/api/assets/a/1.0.0", None, 404),
     ("POST", "/api/assets", {"spec_yaml": SPEC, "confirmed": True}, 200),
     ("POST", "/api/assets/register-from-yaml", {"spec_yaml": SPEC}, 200),
+    ("POST", "/api/admin/roles", {"subject": "a", "role": "reader"}, 201),
+    ("DELETE", "/api/admin/roles/a/reader", None, 404),
 ]
 
 
