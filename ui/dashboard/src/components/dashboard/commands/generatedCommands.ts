@@ -1058,6 +1058,7 @@ const COMPACT: readonly CompactCommand[] = [
     ["--output", "Path to write the NIS2 incident report JSON file.", {"required": true}],
     ["--incident-id", "Operator-assigned incident identifier.", {"required": true}],
     ["--phase", "NIS2 reporting phase: 1 (initial, ≤24h) | 2 (detailed, ≤72h) | 3 (final, ≤1 month).", {"type": "number", "defaultValue": "1"}],
+    ["--detected-at", "When the incident was first detected: ISO 8601 with a UTC offset, such as 2026-06-12T10:00:00+02:00. Without it first_detection_timestamp is missing."],
   ]],
   ["export-nist-rmf", "audit", "Export a NIST AI RMF 1.0 risk report from a capsule.", [
     ["capsule-dir", "", {"required": true}],

@@ -136,16 +136,23 @@ def _present(manifest: dict[str, Any], path: str, capsule_dir: Path | None) -> b
     """Whether *path* holds evidence, not merely a key.
 
     An empty string, list or mapping holds nothing (a failed host probe writes
-    ``host: {}``). With *capsule_dir*, a ``*_ref`` path must also name a regular
-    file inside the capsule: capture writes ``environment_ref: env.lock`` and the
-    other refs whether or not the step that writes the file succeeded, so the key
-    alone does not show the evidence exists. ``0`` and ``False`` are values.
+    ``host: {}``), and a ``*_count`` of zero records nothing. With *capsule_dir*,
+    a ``*_ref`` path must also name a regular file inside the capsule that is not
+    empty: capture writes ``environment_ref: env.lock`` and the other refs whether
+    or not there was anything to write, so the key alone does not show the
+    evidence exists. Any other ``0`` or ``False`` is a value.
     """
     val = _resolve(manifest, path)
     if val is None or (isinstance(val, (str, list, dict)) and not val):
         return False
+    if val == 0 and path.endswith("_count"):
+        return False
     if capsule_dir is not None and _is_file_ref(path):
-        return isinstance(val, str) and is_capsule_regular_file(capsule_dir, val)
+        return (
+            isinstance(val, str)
+            and is_capsule_regular_file(capsule_dir, val)
+            and (capsule_dir / val).lstat().st_size > 0
+        )
     return True
 
 
@@ -156,32 +163,28 @@ def _assess_completeness(
     population_method: str,
     *,
     capsule_dir: Path | None = None,
+    capsule_can_complete: bool = True,
 ) -> str:
     """Determine completeness status for an element.
 
     A path counts only when :func:`_present` finds evidence there; with
     *capsule_dir*, a ``*_ref`` path counts only when its file is in the capsule.
+    No evidence is ``missing``. With *capsule_can_complete* false, the capsule
+    fields answer only part of the element, so evidence is never more than
+    ``partial``.
     """
     if population_method == POPULATION_OPERATOR:
         return COMPLETENESS_MISSING  # must be supplied by operator
 
-    if not required_paths:
-        # No required fields — check optional
-        if not optional_paths:
-            return COMPLETENESS_COMPLETE
-        present = sum(1 for p in optional_paths if _present(manifest, p, capsule_dir))
-        if present == 0:
-            return COMPLETENESS_PARTIAL
-        return COMPLETENESS_COMPLETE
+    present_required = [p for p in required_paths if _present(manifest, p, capsule_dir)]
+    present_optional = [p for p in optional_paths if _present(manifest, p, capsule_dir)]
+    if not present_required and not present_optional:
+        return COMPLETENESS_MISSING
 
-    missing_required = [p for p in required_paths if not _present(manifest, p, capsule_dir)]
-    if not missing_required:
+    # Without required fields, any optional field carries the element.
+    if capsule_can_complete and len(present_required) == len(required_paths):
         return COMPLETENESS_COMPLETE
-
-    present_optional = sum(1 for p in optional_paths if _present(manifest, p, capsule_dir))
-    if present_optional > 0:
-        return COMPLETENESS_PARTIAL
-    return COMPLETENESS_MISSING
+    return COMPLETENESS_PARTIAL
 
 
 class AnnexIVExporter:
@@ -255,7 +258,12 @@ class AnnexIVExporter:
             template = spec.get("description_template", "")
 
             completeness = _assess_completeness(
-                manifest, required, optional, method, capsule_dir=capsule_dir
+                manifest,
+                required,
+                optional,
+                method,
+                capsule_dir=capsule_dir,
+                capsule_can_complete=spec.get("capsule_can_complete", True),
             )
             operator_overridden = elem_id in overrides
 

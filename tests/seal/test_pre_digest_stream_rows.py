@@ -84,7 +84,6 @@ def test_nis2_actions_taken_follows_what_the_seal_covers(
 
     rows = {entry.field_name: entry for entry in report.completeness_summary}
     _assert_row(rows["actions_taken"], with_digests=with_digests)
-    assert rows["first_detection_timestamp"].evidence_source is EvidenceSource.capsule_verified
 
 
 @pytest.mark.parametrize("with_digests", [False, True])
@@ -99,5 +98,4 @@ def test_nis2_wording_follows_what_the_seal_covers(
     plain = "Phase 2 field present"
     expected = plain if with_digests else f"{PRE_DIGEST_SEAL_NOTE}; {plain} but not verified"
     assert reasons["actions_taken"] == expected
-    # capsule.yaml is what an old seal does check.
-    assert reasons["first_detection_timestamp"] == "Phase 1 required field — present"
+    assert reasons["incident_id"] == "Phase 1 required field — present"

@@ -36,28 +36,39 @@ def _rewrite_manifest(capsule_dir: Path, **changes: object) -> None:
 
 def test_environment_ref_without_env_lock_is_not_complete(minimal_capsule_dir: Path) -> None:
     assert not (minimal_capsule_dir / "env.lock").exists()
+    # Without the host block, the name of a file that is not there leaves nothing.
+    _rewrite_manifest(minimal_capsule_dir, host={})
     elem = _element(minimal_capsule_dir, 12)
-    # host is there and novafabric_version (optional) is there: partial, not complete.
-    assert elem.completeness_flag == COMPLETENESS_PARTIAL
+    assert elem.completeness_flag == COMPLETENESS_MISSING
     assert "file:env.lock" not in elem.evidence_refs
 
 
-def test_environment_ref_with_env_lock_is_complete(minimal_capsule_dir: Path) -> None:
+def test_environment_ref_with_env_lock_is_evidence(minimal_capsule_dir: Path) -> None:
     (minimal_capsule_dir / "env.lock").write_text("python: '3.12'\n")
+    _rewrite_manifest(minimal_capsule_dir, host={})
     elem = _element(minimal_capsule_dir, 12)
-    assert elem.completeness_flag == COMPLETENESS_COMPLETE
+    assert elem.completeness_flag == COMPLETENESS_PARTIAL
     assert "file:env.lock" in elem.evidence_refs
 
 
 def test_an_empty_host_block_is_not_evidence(minimal_capsule_dir: Path) -> None:
-    (minimal_capsule_dir / "env.lock").write_text("python: '3.12'\n")
     _rewrite_manifest(minimal_capsule_dir, host={})
-    assert _element(minimal_capsule_dir, 12).completeness_flag != COMPLETENESS_COMPLETE
+    assert _element(minimal_capsule_dir, 12).completeness_flag == COMPLETENESS_MISSING
 
 
-def test_model_calls_ref_with_its_file_stays_complete(minimal_capsule_dir: Path) -> None:
-    # The fixture carries model-calls.jsonl, so element 2 is unchanged.
-    assert _element(minimal_capsule_dir, 2).completeness_flag == COMPLETENESS_COMPLETE
+def test_model_calls_ref_with_its_file_is_listed(minimal_capsule_dir: Path) -> None:
+    elem = _element(minimal_capsule_dir, 2)
+    assert elem.completeness_flag == COMPLETENESS_PARTIAL
+    assert "file:model-calls.jsonl" in elem.evidence_refs
+
+
+def test_a_run_with_no_calls_says_nothing_about_its_elements(
+    minimal_capsule_dir: Path,
+) -> None:
+    for name in ("model-calls.jsonl", "tool-calls.jsonl"):
+        (minimal_capsule_dir / name).write_text("")
+    _rewrite_manifest(minimal_capsule_dir, model_call_count=0, tool_call_count=0)
+    assert _element(minimal_capsule_dir, 2).completeness_flag == COMPLETENESS_MISSING
 
 
 def test_a_ref_that_is_a_symlink_is_not_evidence(
@@ -108,7 +119,14 @@ def test_a_ref_needs_its_file_when_the_capsule_is_given(tmp_path: Path) -> None:
         )
         == COMPLETENESS_MISSING
     )
-    (tmp_path / "trace.jsonl").write_text("")
+    (tmp_path / "trace.jsonl").write_text("")  # capture writes it even with nothing to say
+    assert (
+        _assess_completeness(
+            manifest, ["trace_ref"], [], "capsule_derived", capsule_dir=tmp_path
+        )
+        == COMPLETENESS_MISSING
+    )
+    (tmp_path / "trace.jsonl").write_text('{"span_id": "s1"}\n')
     assert (
         _assess_completeness(
             manifest, ["trace_ref"], [], "capsule_derived", capsule_dir=tmp_path
@@ -132,7 +150,7 @@ def test_a_nested_ref_key_is_checked_as_a_file(tmp_path: Path) -> None:
         _assess_completeness(
             manifest, [], ["evals.results_ref"], "capsule_derived", capsule_dir=tmp_path
         )
-        == COMPLETENESS_PARTIAL
+        == COMPLETENESS_MISSING
     )
     (tmp_path / "evals").mkdir()
     (tmp_path / "evals" / "results.json").write_text("{}")

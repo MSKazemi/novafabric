@@ -7,7 +7,9 @@ from __future__ import annotations
 from pathlib import Path
 
 import pytest
+from typer.testing import CliRunner
 
+from novafabric.cli.main import app
 from novafabric.compliance.export.models import (
     COMPLETENESS_COMPLETE,
     COMPLETENESS_MISSING,
@@ -71,14 +73,15 @@ class TestNIS2Exporter:
             phase=1,
         )
         assert report.incident_id == "INC-2024-001"
-        assert report.first_detection_timestamp  # from the capsule's created_at
+        # The capsule's created_at is when the run started, not a detection.
+        assert report.first_detection_timestamp is None
         # Review compliance-privacy-14: no operator input -> no fabricated values.
         assert report.preliminary_classification is None
         assert report.preliminary_severity_indicator is None
         assert report.cross_border_dimensions_flag is None
         by_field = {e.field_name: e for e in report.completeness_summary}
-        for field in ("preliminary_classification", "preliminary_severity_indicator",
-                      "cross_border_dimensions_flag"):
+        for field in ("first_detection_timestamp", "preliminary_classification",
+                      "preliminary_severity_indicator", "cross_border_dimensions_flag"):
             assert by_field[field].status == COMPLETENESS_MISSING, field
 
     def test_completeness_summary_present(self, minimal_capsule_dir: Path) -> None:
@@ -119,7 +122,6 @@ class TestNIS2Exporter:
         exporter = NIS2Exporter(cap006_available=False)
         report = exporter.build_nis2_report("INC-001", minimal_capsule_dir, phase=2)
         assert report.incident_id == "INC-001"
-        assert report.first_detection_timestamp
         assert report.report_phase == 2
 
     def test_phase3_completeness_summary_has_p3_entries(
@@ -149,6 +151,34 @@ class TestNIS2Exporter:
         assert report.preliminary_classification == "unauthorized_tool_use"
         assert report.preliminary_severity_indicator == "high"
         assert report.cross_border_dimensions_flag is True
+
+    def test_detection_time_is_the_operators(self, minimal_capsule_dir: Path) -> None:
+        report = NIS2Exporter().build_nis2_report(
+            "INC-004",
+            minimal_capsule_dir,
+            operator_inputs={"first_detection_timestamp": "2024-01-02T11:30:00+02:00"},
+        )
+        assert report.first_detection_timestamp == "2024-01-02T09:30:00+00:00"
+        entry = {e.field_name: e for e in report.completeness_summary}[
+            "first_detection_timestamp"
+        ]
+        assert entry.status == COMPLETENESS_COMPLETE
+        assert entry.evidence_source is EvidenceSource.operator_asserted
+        assert entry.evidence_ref is None
+        assert entry.reason == "Phase 1 required field — present (operator-supplied)"
+
+    @pytest.mark.parametrize(
+        "value", ["", "yesterday", "2024-01-02", "2024-01-02T11:30:00", 1704187800]
+    )
+    def test_a_detection_time_without_a_zone_or_shape_is_refused(
+        self, value: object, minimal_capsule_dir: Path
+    ) -> None:
+        with pytest.raises(ValueError, match="detection time"):
+            NIS2Exporter().build_nis2_report(
+                "INC-005",
+                minimal_capsule_dir,
+                operator_inputs={"first_detection_timestamp": value},
+            )
 
     def test_invalid_phase_raises(self, minimal_capsule_dir: Path) -> None:
         exporter = NIS2Exporter()
@@ -346,12 +376,11 @@ class TestNIS2BrokenSeal:
         report = NIS2Exporter().build_nis2_report("INC-S1", cap, phase=2)
 
         by_field = {e.field_name: e for e in report.completeness_summary}
-        for name in ("first_detection_timestamp", "actions_taken"):
-            entry = by_field[name]
-            assert entry.evidence_source is EvidenceSource.unverifiable, name
-            assert entry.evidence_ref is None, name
-            assert "seal_not_a_directory" in entry.reason, name
-            assert entry.status == COMPLETENESS_COMPLETE, name  # the value is still there
+        entry = by_field["actions_taken"]
+        assert entry.evidence_source is EvidenceSource.unverifiable
+        assert entry.evidence_ref is None
+        assert "seal_not_a_directory" in entry.reason
+        assert entry.status == COMPLETENESS_COMPLETE  # the value is still there
         assert not any(
             e.evidence_source is EvidenceSource.capsule_verified
             for e in report.completeness_summary
@@ -389,9 +418,6 @@ class TestNIS2BrokenSeal:
 
         assert report.seal_status == status
         reasons = {e.field_name: e.reason for e in report.completeness_summary}
-        assert reasons["first_detection_timestamp"].startswith(
-            "Phase 1 required field — present but not verified; "
-        )
         # Operator-supplied values were not read from the capsule.
         assert reasons["preliminary_classification"] == "Phase 1 required field — present"
         assert reasons["incident_id"] == "Phase 1 required field — present"
@@ -417,7 +443,7 @@ class TestNIS2BrokenSeal:
 
         assert report.seal_status == "not_covered"
         reasons = {e.field_name: e.reason for e in report.completeness_summary}
-        assert reasons["first_detection_timestamp"] == "Phase 1 required field — present"
+        assert reasons["incident_id"] == "Phase 1 required field — present"
 
     def test_a_never_sealed_capsule_keeps_capsule_verified(self, tmp_path: Path) -> None:
         cap = self._capsule(tmp_path)
@@ -500,3 +526,38 @@ class TestNIS2LegacyEventFile:
         report = NIS2Exporter().build_nis2_report("INC-L4", cap, phase=2)
         (entry,) = [e for e in report.completeness_summary if e.field_name == "actions_taken"]
         assert entry.evidence_source is EvidenceSource.capsule_verified
+
+
+class TestNIS2DetectedAtOption:
+    """``nova export-nis2 --detected-at``."""
+
+    @staticmethod
+    def _run(capsule: Path, out: Path, *extra: str):  # type: ignore[no-untyped-def]
+        argv = ["export-nis2", str(capsule), "-o", str(out), "--incident-id", "i", *extra]
+        return CliRunner().invoke(app, argv)
+
+    def test_without_it_the_timestamp_is_missing(
+        self, minimal_capsule_dir: Path, tmp_path: Path
+    ) -> None:
+        out = tmp_path / "nis2.json"
+        assert self._run(minimal_capsule_dir, out).exit_code == 0
+        report = NIS2IncidentReport.model_validate_json(out.read_text())
+        assert report.first_detection_timestamp is None
+
+    def test_with_it_the_operators_time_is_written(
+        self, minimal_capsule_dir: Path, tmp_path: Path
+    ) -> None:
+        out = tmp_path / "nis2.json"
+        result = self._run(minimal_capsule_dir, out, "--detected-at", "2024-01-02T09:30:00Z")
+        assert result.exit_code == 0, result.output
+        report = NIS2IncidentReport.model_validate_json(out.read_text())
+        assert report.first_detection_timestamp == "2024-01-02T09:30:00+00:00"
+
+    @pytest.mark.parametrize("value", ["2024-01-02T09:30:00", "soon", ""])
+    def test_a_bad_value_writes_nothing(
+        self, value: str, minimal_capsule_dir: Path, tmp_path: Path
+    ) -> None:
+        out = tmp_path / "nis2.json"
+        result = self._run(minimal_capsule_dir, out, "--detected-at", value)
+        assert result.exit_code == 2, result.output
+        assert not out.exists()

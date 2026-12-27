@@ -82,17 +82,29 @@ class TestAssessCompleteness:
         result = _assess_completeness({}, [], [], "operator_declared")
         assert result == COMPLETENESS_MISSING
 
-    def test_no_required_no_optional_is_complete(self) -> None:
+    def test_no_required_no_optional_is_missing(self) -> None:
         result = _assess_completeness({}, [], [], "capsule_derived")
-        assert result == COMPLETENESS_COMPLETE
+        assert result == COMPLETENESS_MISSING
 
     def test_no_required_optional_present_complete(self) -> None:
         result = _assess_completeness({"a": 1}, [], ["a"], "capsule_derived")
         assert result == COMPLETENESS_COMPLETE
 
-    def test_no_required_optional_all_missing_partial(self) -> None:
+    def test_no_required_optional_all_missing_is_missing(self) -> None:
         result = _assess_completeness({}, [], ["a"], "capsule_derived")
+        assert result == COMPLETENESS_MISSING
+
+    @pytest.mark.parametrize("required", [["a"], []])
+    def test_partly_covering_fields_are_never_complete(self, required: list[str]) -> None:
+        result = _assess_completeness(
+            {"a": 1}, required, ["a"], "capsule_derived", capsule_can_complete=False
+        )
         assert result == COMPLETENESS_PARTIAL
+
+    def test_a_count_of_zero_is_not_evidence(self) -> None:
+        manifest = {"model_call_count": 0}
+        result = _assess_completeness(manifest, ["model_call_count"], [], "capsule_derived")
+        assert result == COMPLETENESS_MISSING
 
     def test_all_required_present_complete(self) -> None:
         result = _assess_completeness({"a": 1, "b": 2}, ["a", "b"], [], "capsule_derived")
@@ -119,30 +131,44 @@ class TestAnnexIVExporter:
         ids = [e.element_id for e in doc.elements]
         assert ids == list(range(1, 16))
 
-    def test_at_least_11_capsule_derived_elements_populated(self, minimal_capsule_dir: Path) -> None:
-        """At least 11 of 15 capsule-derived elements must be non-missing.
+    def test_what_a_capsule_alone_supports(self, minimal_capsule_dir: Path) -> None:
+        """Only the run record is complete from a capsule; the rest is partial or missing."""
+        doc = AnnexIVExporter().build_annex_iv_document("deploy-test", minimal_capsule_dir)
 
-        4 elements (5, 7, 8, 10) are marked operator_declared and will be
-        'missing' until the operator supplies them via overrides. This tests
-        the capsule-derived elements only.
-        """
-        exporter = AnnexIVExporter()
-        doc = exporter.build_annex_iv_document("deploy-test", minimal_capsule_dir)
-        capsule_derived = [
-            e for e in doc.elements
-            if e.population_method == "capsule_derived"
-        ]
-        populated = [
-            e for e in capsule_derived
-            if e.completeness_flag in (COMPLETENESS_COMPLETE, COMPLETENESS_PARTIAL)
-        ]
-        assert len(populated) >= 11, (
-            f"Expected ≥11 capsule-derived elements populated, got {len(populated)}. "
-            f"Missing: {[e.element_id for e in capsule_derived if e.completeness_flag == COMPLETENESS_MISSING]}"
-        )
-        # Operator-declared elements (5, 7, 8, 10) should have content with [OPERATOR REQUIRED]
-        operator_elems = [e for e in doc.elements if e.population_method == "operator_declared"]
-        assert len(operator_elems) == 4
+        flags = {e.element_id: e.completeness_flag for e in doc.elements}
+        by_flag = {
+            flag: sorted(i for i, f in flags.items() if f == flag) for flag in set(flags.values())
+        }
+        assert by_flag == {
+            COMPLETENESS_COMPLETE: [13],
+            COMPLETENESS_PARTIAL: [1, 2, 3, 12, 14],
+            COMPLETENESS_MISSING: [4, 5, 6, 7, 8, 9, 10, 11, 15],
+        }
+        operator = [e for e in doc.elements if e.population_method == "operator_declared"]
+        assert [e.element_id for e in operator] == [5, 6, 7, 8, 10]
+        assert all(e.content and e.content.startswith("[OPERATOR REQUIRED]") for e in operator)
+
+    def test_a_secret_scan_is_no_test_report(self, minimal_capsule_dir: Path) -> None:
+        (minimal_capsule_dir / "redaction-proof.json").write_text("{}")
+        doc = AnnexIVExporter().build_annex_iv_document("deploy-test", minimal_capsule_dir)
+
+        element = doc.elements[14]
+        assert element.completeness_flag == COMPLETENESS_MISSING
+        assert element.evidence_source is EvidenceSource.unverifiable
+        assert "file:redaction-proof.json" not in element.evidence_refs
+
+    @pytest.mark.parametrize(
+        ("content", "flag"), [("{}", COMPLETENESS_PARTIAL), ("", COMPLETENESS_MISSING)]
+    )
+    def test_eval_results_are_part_of_a_test_report(
+        self, content: str, flag: str, minimal_capsule_dir: Path
+    ) -> None:
+        manifest = minimal_capsule_dir / "capsule.yaml"
+        manifest.write_text(manifest.read_text() + "eval_results_ref: evals.json\n")
+        (minimal_capsule_dir / "evals.json").write_text(content)
+        doc = AnnexIVExporter().build_annex_iv_document("deploy-test", minimal_capsule_dir)
+
+        assert [doc.elements[i - 1].completeness_flag for i in (4, 9, 15)] == [flag] * 3
 
     def test_schema_validation(self, minimal_capsule_dir: Path) -> None:
         """JSON output must validate against the JSON Schema."""

@@ -48,6 +48,8 @@ def _capsule(root: Path, *, broken: bool) -> Path:
         "created_at": "2026-01-01T00:00:00Z",
         "finished_at": "2026-01-01T00:01:00Z",
         "status": "production",
+        "exit_code": 0,
+        "duration_ms": 60000,
         "model_calls_ref": "model-calls.jsonl",
         "model_call_count": 1,
     }

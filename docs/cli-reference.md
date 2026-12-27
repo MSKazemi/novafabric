@@ -7229,7 +7229,19 @@ An element does not ask for everything in its point. No element asks for the tra
 
 #### Status and provenance
 
-Elements are marked `complete`, `partial`, or `missing` based on capsule content: an empty manifest value counts as absent, and a `*_ref` key (such as `environment_ref`) counts only when the file it names is a regular file inside the capsule. Each element carries an [`evidence_source`](#provenance-marking--evidence_source-adr-0197-experimental) provenance marker (ADR-0197). An element is `capsule_verified` only if the capsule is unsealed or its seal verifies. If a `.seal` is present and fails verification, the document is still written (exit `0`, with a warning): those elements are `unverifiable` with no reference, and `seal_status` and `seal_reason` at the top of the document say why. `annex-iv-document.schema.json` declares both as optional properties (`seal_status` is one of `invalid`, `digest_mismatch`, `not_covered`) and keeps its `$id`; a copy of the schema taken earlier allows no unknown property, so it rejects a document that carries them.
+Elements are marked `complete`, `partial`, or `missing` based on capsule content: an empty manifest value and a `*_count` of zero count as absent, and a `*_ref` key (such as `environment_ref`) counts only when the file it names is a regular file inside the capsule that is not empty. Only fields about an element's own subject count, and an element with none of them is `missing`.
+
+From a capsule alone, only element 13 (the run record) can be `complete`:
+
+| Elements | State from a capsule |
+|---|---|
+| 1, 2, 3, 12, 14 | at best `partial`: the run record answers only part of the subject |
+| 4, 9 | `partial` with eval results (or, for 4, a regression report), else `missing` |
+| 11 | `partial` with a tool-permission event record or a policy, else `missing` |
+| 15 | `partial` with eval results, else `missing`; a secret-scan record is not a test report |
+| 5, 6, 7, 8, 10 | `missing`: the operator has to supply them |
+
+The `capsule_derived` or `operator_declared` value of `population_method` says which kind an element is. Element 6 was `capsule_derived` in earlier releases. Each element carries an [`evidence_source`](#provenance-marking--evidence_source-adr-0197-experimental) provenance marker (ADR-0197). An element is `capsule_verified` only if the capsule is unsealed or its seal verifies. If a `.seal` is present and fails verification, the document is still written (exit `0`, with a warning): those elements are `unverifiable` with no reference, and `seal_status` and `seal_reason` at the top of the document say why. `annex-iv-document.schema.json` declares both as optional properties (`seal_status` is one of `invalid`, `digest_mismatch`, `not_covered`) and keeps its `$id`; a copy of the schema taken earlier allows no unknown property, so it rejects a document that carries them.
 
 Exit codes: `0` (success), `1` (missing compliance extra or export error).
 
@@ -7243,6 +7255,7 @@ Export a NIS2 incident report (Directive (EU) 2022/2555 Art. 23) from a Run Caps
 nova export-nis2 ~/.novafabric/capsules/01HX.../ \
   --output incident-report.json \
   --incident-id "INC-2026-0042" \
+  --detected-at "2026-06-12T10:00:00+02:00" \
   --phase 1    # initial report (≤24h, default)
 
 nova export-nis2 <capsule> --output report.json --incident-id INC-001 --phase 2   # ≤72h
@@ -7253,6 +7266,14 @@ Options:
 - `--output, -o PATH` (required) — path to write the NIS2 incident report JSON
 - `--incident-id TEXT` (required) — operator-assigned incident identifier
 - `--phase INT` — reporting phase: `1` (initial, ≤24h), `2` (detailed, ≤72h), `3` (final, ≤1 month). Default: `1`
+- `--detected-at TEXT` — when the incident was first detected: an ISO 8601 date and time with a UTC offset (`2026-06-12T10:00:00+02:00` or `…Z`). A value without an offset, or one that is not a time, exits `2` and writes nothing
+
+`first_detection_timestamp` comes from `--detected-at` only. It is written in UTC and marked
+`operator_asserted`. Without the option it is `null` and `missing`: the capsule's `created_at` is
+when the run started, not when anyone detected an incident (earlier releases filled the field with
+it). The report computes no deadline; count the reporting periods from the detection time yourself.
+The HTTP route `GET /api/compliance/nis2` takes no detection time, so its reports have the field
+`missing`.
 
 Fields requiring cross-session lineage (cap-006) are explicitly marked `missing` with reason `requires_cap_006_cross_session_lineage`.
 

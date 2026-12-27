@@ -795,6 +795,14 @@ def export_nis2_cmd(
         max=3,
         help="NIS2 reporting phase: 1 (initial, ≤24h) | 2 (detailed, ≤72h) | 3 (final, ≤1 month).",
     ),
+    detected_at: str | None = typer.Option(
+        None,
+        "--detected-at",
+        help=(
+            "When the incident was first detected: ISO 8601 with a UTC offset, such as "
+            "2026-06-12T10:00:00+02:00. Without it first_detection_timestamp is missing."
+        ),
+    ),
 ) -> None:
     """Export a NIS2 incident report from a capsule.
 
@@ -807,15 +815,23 @@ def export_nis2_cmd(
     \b
     Examples:
       nova export-nis2 path/to/my-capsule/ --output incident.json \\
-        --incident-id INC-001
+        --incident-id INC-001 --detected-at 2026-06-12T08:00:00Z
     """
     try:
-        from novafabric.compliance.export.nis2 import NIS2Exporter
+        from novafabric.compliance.export.nis2 import NIS2Exporter, parse_detected_at
     except ImportError as exc:
         console.print(
             f"[red]✗[/red] compliance module not available: {escape(exc)}"
         )
         raise typer.Exit(code=1) from exc
+
+    operator_inputs: dict[str, str] = {}
+    if detected_at is not None:
+        try:
+            parse_detected_at(detected_at)
+        except ValueError as exc:
+            raise typer.BadParameter(str(exc), param_hint="--detected-at") from exc
+        operator_inputs["first_detection_timestamp"] = detected_at
 
     require_readable_capsule(capsule_dir, "nova export-nis2", seal_checked=True)
     exporter = NIS2Exporter(cap006_available=False)
@@ -824,6 +840,7 @@ def export_nis2_cmd(
             incident_id=incident_id,
             capsule_dir=capsule_dir,
             phase=phase,
+            operator_inputs=operator_inputs,
         )
     except Exception as exc:
         console.print(f"[red]✗[/red] NIS2 export failed: {escape(exc)}")
