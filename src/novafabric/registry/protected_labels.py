@@ -1371,8 +1371,9 @@ def _policy_gate(record: dict[str, Any], approver: str) -> PolicyDecision:
             False,
             f"the stored policy_ref {policy_ref!r} is {kind}, so it names no one file "
             "(fail-closed). Reject this move, run 'nova label protect' with the "
-            "absolute path of the policy (a protection change that needs approval), "
-            "and propose the move again",
+            "absolute path of the policy and --required-approvals "
+            f"{record.get('required_approvals', '<the current number>')} (left out, it "
+            "proposes 1; a protection change needs approval), and propose the move again",
         )
     try:
         source = _read_policy_source(Path(policy_ref))

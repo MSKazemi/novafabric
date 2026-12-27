@@ -8,7 +8,8 @@ section: Security
   shell variable) was accepted and then allowed moves with the built-in default; it is now
   refused. Upgrade step: a protection already stored with a relative or blank value refuses
   every move until you reject the pending move, run `nova label protect` with the absolute path
-  of the policy (a protection change that needs approval), and propose the move again.
+  of the policy and `--required-approvals` set to the current number (left out, it defaults to
+  1), approve that protection change, and propose the move again.
 - **Policy decisions on protected labels are audited.** Every allow and deny of
   `nova label approve-move` is written to the audit log, a refusal prints its `decision_id` for
   `nova policy explain`, and no move is applied when the entry cannot be written.

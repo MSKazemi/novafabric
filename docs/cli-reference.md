@@ -11176,8 +11176,9 @@ pending with the approval recorded.
 A relative `--policy-ref` is stored as an absolute path, anchored at the directory where it was
 given, so every checker reads the same file. An empty or blank value is refused (exit 1). A
 protection stored by an earlier release with a relative or blank value refuses every move: reject
-the pending move, run `nova label protect` with the absolute path of the policy (a protection
-change that needs approval), then propose the move again.
+the pending move, run `nova label protect` with the absolute path of the policy and
+`--required-approvals` set to the current number (left out, it defaults to 1 and proposes a
+lower quorum), approve that protection change, then propose the move again.
 
 Every decision of the gate, including the built-in default allow, is written to the
 [audit log](#nova-policy-explain-decision-id) with the approver as actor; a refusal prints its
