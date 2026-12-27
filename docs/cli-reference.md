@@ -10826,7 +10826,8 @@ mean and drift in the `numeric`/`drift` blocks and never exits `3` on those. Exi
 regression, **`3` = regression** (`accept_h1` on a boolean metric, or an item lost by the candidate), `2` = usage
 error or nothing to compare. The comparison record
 (`schemas/experiment-comparison.schema.json`) also renders a `regression_report`-shaped gate input
-for the existing Rego regression gate (ADR-0003/0019) — no new gate engine.
+for the existing Rego regression gate (ADR-0003/0019) — no new gate engine. No command
+evaluates that gate: the exit code above is what a CI job acts on.
 
 ---
 
@@ -13558,13 +13559,30 @@ Returns exit code 0 if all tests pass, 1 if any test fails or `opa` is not found
 
 `opa` runs sandboxed, as everywhere in NovaFabric: it inherits no environment variable except a fixed `PATH`, and the Rego cannot call `opa.runtime`, `http.send` or `net.lookup_ip_addr` (they are removed from the capabilities `opa` runs with, and network access is denied). A test that relies on one of them fails to compile. An `opa` too old to report its capabilities (`opa capabilities --current`) is refused with exit code 1.
 
-The built-in bundle ships reference gates including `promote_gate.rego`,
-`regression_gate.rego` (v0.9), and `budget_gate.rego` — the **cost/energy budget
-gate** ([ADR-0136](./decisions.md), *experimental*).
+**Which built-in policies run.** A file in the bundle is not a gate until something asks
+for its action:
 
-**Budget gate (`budget_gate.rego`, experimental).** Denies promotion when the
-capsule's *already-recorded* cost/energy/token rollup exceeds declared ceilings —
-a promotion gate over sealed evidence, never a live spend alert. The rollup is
+| Policy | Evaluated by |
+|---|---|
+| `promote_gate.rego` | every promotion (action `promote`) |
+| `promote_direct.rego` | single-actor promotion into `production` |
+| `replay_mutating.rego` | `nova replay` with a write-permitting flag |
+| `evidence_export.rego` | Evidence Bundle export |
+| `replay_attestation.rego` | no command: a library-only gate |
+| `dataset_license.rego` | no command: only an explicit request (`POST /api/policy/check`, the dashboard Policy tab, or `evaluate()` in Python) |
+| `regression_gate.rego` | no command, and no action is mapped to it |
+| `budget_gate.rego` | no command, and no action is mapped to it |
+
+So an expired dataset licence, a detected regression or a cost ceiling does **not** block
+`nova promote` or any other command today. An `evaluate()` call with action
+`regression_gate` or `budget_gate` is refused with `no policy registered for action`. To use
+either, evaluate the file yourself: with `opa eval`, or by passing its source as
+`policy_source` to `OpaEngine.evaluate()`, and act on the answer in your own pipeline.
+
+**Budget gate (`budget_gate.rego`, experimental).** A reference policy
+([ADR-0136](./decisions.md)) that denies when the capsule's *already-recorded*
+cost/energy/token rollup exceeds declared ceilings — a check over sealed evidence that you
+run yourself, never a live spend alert. The rollup is
 assembled with `novafabric.policy.budget_block_from_capsule(capsule_dir)` (reads
 `nova.cost` from `model-calls.jsonl`, `measured_joules` from
 `energy-receipts.jsonl`, and `gen_ai.usage.*` token counts) and passed as

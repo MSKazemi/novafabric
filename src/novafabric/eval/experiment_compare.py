@@ -43,7 +43,7 @@ Wire contract: ``schemas/experiment-comparison.schema.json``. For CI gating the
 comparison also renders a ``regression_report``-shaped dict
 (:meth:`ExperimentComparison.to_policy_regression_report`) that drops straight
 into ``PolicyResource.regression_report`` for the existing Rego regression gate
-(ADR-0003/0019) — no new gate engine.
+(ADR-0003/0019) — no new gate engine. No command evaluates that gate.
 """
 
 from __future__ import annotations
@@ -183,8 +183,9 @@ class ExperimentComparison(BaseModel):
 
         Drops into ``PolicyResource.regression_report`` so the **existing**
         default Rego regression gate (which reads
-        ``regression_report.regression_detected``) can fail a promotion on a
-        statistically significant experiment regression — no new gate engine.
+        ``regression_report.regression_detected``) denies a statistically
+        significant experiment regression when the caller evaluates it (no command
+        does, and no action is mapped to it) — no new gate engine.
         """
         sprt = self.significance.get("sprt", {})
         verdict = sprt.get("verdict", "")
