@@ -1405,10 +1405,9 @@ def _served_identity_check(events: list[dict[str, Any]]) -> FidelityCheck | None
     return FidelityCheck(
         "served_call_identity", None,
         note=(
-            f"{len(unsure)} served call(s) could not be told apart from another recorded "
-            "call with a different answer (in flight together at capture, or on servers "
-            "replay cannot tell apart), so it is not known that each got its own: "
-            f"{listed}"
+            f"{len(unsure)} served call(s) may have been given another call's recorded "
+            "answer (calls in flight together at capture, servers replay cannot tell "
+            f"apart, or another record's request), so it is not known: {listed}"
         ),
     )
 

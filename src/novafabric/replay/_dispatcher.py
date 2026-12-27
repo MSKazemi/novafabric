@@ -203,6 +203,7 @@ from novafabric.replay._request_compare import (
     REQUEST_CHANGES_FAIL,
     REQUEST_CHECK_REWRITTEN,
     TIME_ONLY_OUTCOME,
+    RecordedRequests,
     compare_request,
     describe_difference,
     differs_only_in_time,
@@ -1443,6 +1444,8 @@ class MockModelDispatcher:
         #: A served reply held values rewritten at capture, so later requests
         #: cannot be compared with the recorded ones.
         self._served_rewritten = False
+        #: Per queue, built when a request first differs from its record.
+        self._recorded_requests: dict[str, RecordedRequests] = {}
         #: No model request without a recorded answer is sent: a strict replay, and
         #: an intervention without ``--permissive`` (whose policy stays ``warn``).
         self._refuses_live = divergence_policy != "warn" or (
@@ -2305,9 +2308,21 @@ class MockModelDispatcher:
         except Exception:  # noqa: BLE001 -- a request check never breaks a replay
             fields = None
         outcome = "not_checked" if fields is None else "mismatched" if fields else "matched"
+        another = ambiguous = False
         try:
-            if fields and differs_only_in_time(record, request, queue, fields):
-                outcome = TIME_ONLY_OUTCOME
+            if fields:
+                recorded = self._recorded_requests.get(queue)
+                if recorded is None:
+                    recorded = RecordedRequests(self._queues[queue], queue)
+                    self._recorded_requests[queue] = recorded
+                equal, alike = recorded.lookup(request)
+                others = [i for i in equal if i != idx]
+                # The exact content of another record outranks "only the clock moved".
+                another = bool(others)
+                ambiguous = another and recorded.answered_differently(idx, others)
+                if not another and differs_only_in_time(record, request, queue, fields):
+                    outcome = TIME_ONLY_OUTCOME
+                    ambiguous = recorded.unordered(idx, alike)
         except Exception:  # noqa: BLE001 -- then it stays a mismatch
             pass
         self._events.emit(
@@ -2315,19 +2330,25 @@ class MockModelDispatcher:
             call_index=idx, model_call_id=record.get("model_call_id"),
             **({"fields": fields} if fields else {}),
             **({"reason": reason} if reason else {}),
+            **({"ambiguous": True} if ambiguous else {}),
         )
         if fields and outcome == "mismatched" and self._request_changes_diverge:
-            self._report_request_change(queue, idx, record, request, fields)
+            self._report_request_change(queue, idx, record, request, fields, another)
 
     def _report_request_change(
         self, queue: str, idx: int, record: dict[str, Any], request: dict[str, Any],
-        fields: list[str],
+        fields: list[str], another: bool = False,
     ) -> None:
         surface = MODEL_SURFACES[queue]
         try:
             detail = describe_difference(record, request, queue, fields)
         except Exception:  # noqa: BLE001 -- the divergence is reported without detail
             detail = f"{', '.join(fields)} differ"
+        if another:
+            detail += (
+                "; the request equals another recorded one, so calls made in parallel "
+                "may be getting each other's replies"
+            )
         error = ReplayModelRequestMismatchError(
             f"call #{idx + 1} to {surface} differs from the recorded request: {detail}; "
             "the recorded response was served; pass --allow-request-changes if the "

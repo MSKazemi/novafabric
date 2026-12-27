@@ -1273,7 +1273,7 @@ what the capsule recorded:
 | `outcome_evidence` (required) | — | `equal: true` when something beyond the exit code was compared: recorded stdout that is not empty, a recorded file with non-empty content that was written again, or a served model or tool call; otherwise `null` |
 | `network_coverage` (only when `network_observation_coverage` is not `complete`) | — | always `null`: a live call may have been made without being counted, so the verdict is not `faithful`; the note names the gap (**experimental**) |
 | `recorded_calls_read` (only when a line of `model-calls.jsonl` or `tool-calls.jsonl` could not be read) | — | always `null`: the replay ran without that line, which may have been a recorded call, so the verdict is not `faithful`; the note names the file and the number of lines (**experimental**) |
-| `served_call_identity` (only when a served record could not be told apart from another one with a different answer, experimental) | — | always `null`: see [how tool calls are matched](#the-mocked-replay-contract-adr-0300-adr-0304), so the verdict is not `faithful`; `note` names the calls |
+| `served_call_identity` (only when a served record could not be told apart from another one with a different answer, experimental) | — | always `null`: see [how tool calls are matched](#the-mocked-replay-contract-adr-0300-adr-0304) and [changed model requests](#changed-model-requests-experimental), so the verdict is not `faithful`; `note` names the calls |
 | `stream_bytes` (required when present, experimental) | the number of streamed calls served | the number whose content and tool-call argument strings matched the recorded ones, piece by piece; `equal: false` when one differs, `null` when the capsule did not keep the pieces (an earlier version, or more than 20000 fragments) |
 | `model_request_content` (required when a call was served, experimental; advisory under `--allow-request-changes`) | the number of served model requests compared with `gen_ai.request.model` / `gen_ai.request.messages` of the record answering them | the number that matched, including requests that differ in [time values only](#changed-model-requests-experimental); `equal: false` when one differs, `null` when one could not be compared and none differs; `note` names the differing calls and fields, never a message value |
 
@@ -1384,6 +1384,22 @@ unchanged. It cannot tell the clock from an edit, so a date you changed in a
 prompt yourself is noted the same way. Still changes: epoch numbers, a weekday or
 month on its own, a date inside a hyphenated or underscored name
 (`report-2026-12-19.csv`), a model id, and any other difference next to a date.
+
+**Several calls that differ only in dates** (experimental). The tolerance never
+chooses between records:
+
+- A sent request that equals **another** record of the same queue exactly is not
+  "time values only": it is the divergence `model_request_mismatch`. The response
+  at its position is still the one served. Parallel calls keyed by date that
+  finished out of call order end this way.
+- A sent request that equals no record, while the record at its position and
+  another with a different request differ only in times, were in flight together
+  at capture and were answered differently, is noted as time values only, and
+  the `served_call_identity` check is `null`: the verdict is not `faithful`,
+  because it is not known which answer belongs to this call. Calls made one after
+  another are not affected.
+- Under `--allow-request-changes`, a request that equals another record with a
+  different answer also makes `served_call_identity` `null`.
 
 **Reported as changes,** although the program did not change:
 
