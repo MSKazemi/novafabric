@@ -6944,6 +6944,12 @@ def create_app(
         cdir = await off_loop.in_thread(_resolve_capsule, run_id, capsule_dir)
         try:
             from novafabric.capsule._manifest_write import is_sealed
+            from novafabric.capsule._relist import (
+                RelistError,
+                explained_by_redaction,
+                matching_entries,
+                relist,
+            )
             from novafabric.capsule._unseal import has_unfinished_unseal
             from novafabric.capture._redaction_limit import (
                 ENV_TIME_LIMIT,
@@ -7075,10 +7081,20 @@ def create_app(
                 if prior.get("unsafe_skips"):
                     proof["unsafe_skips"] = prior["unsafe_skips"]
                 try:
+                    # Asked before the writes, as `nova redact` does.
+                    listed = matching_entries(cdir, [*staged.refs, proof_path.name])
+                    listed |= explained_by_redaction(cdir, prior)
                     staged.commit(operation="nova serve")
                     _write_proof(proof_path, proof)
                 except Exception as e:
                     raise _WritesUnfinishedError(type(e).__name__) from e
+            try:
+                relist(cdir, listed)
+            except RelistError as e:
+                # Redacted all the same; `nova redact` accounts for the files and lists them.
+                logger.warning(
+                    "redact: evidence_digests of %s not updated (%s)", cdir.name, e
+                )
             return proof
 
         # The scan reads and rewrites every file of the run: one at a time per capsule,

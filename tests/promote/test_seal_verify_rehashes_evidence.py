@@ -212,3 +212,23 @@ def test_the_command_says_whether_the_files_were_checked(
     ])
     assert done.exit_code == 0, done.output
     assert says in " ".join(done.output.split())
+
+
+def test_propose_refuses_files_that_are_not_as_listed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("NOVAFABRIC_HOME", str(tmp_path / "home"))
+    capsule = _capsule(tmp_path)
+    _stores(tmp_path)  # a policy, without which nothing is proposed anyway
+    (capsule / "trace.jsonl").write_text("forged\n")
+
+    done = CliRunner().invoke(app, [
+        "seal", "propose", str(capsule),
+        "--justification", "Ready for production after the full review.",
+        "--db", str(tmp_path / "merkle.db"), "--data-dir", str(tmp_path / "data"),
+        "--key", str(KEYS / "proposer.pem"), "--cert", str(KEYS / "proposer_cert.pem"),
+    ])
+
+    assert done.exit_code == 1, done.output
+    said = " ".join(done.output.split())
+    assert "trace.jsonl" in said and "nothing was proposed" in said

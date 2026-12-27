@@ -4819,6 +4819,21 @@ under `inputs/` or `outputs/` cannot be listed or searched, nothing is redacted 
 exits `2`: make the folder readable and run it again. The scan at the end of `nova capture` goes on
 instead, and the proof names such a folder as skipped.
 
+**Capsules that were never sealed (works today).** Their `capsule.yaml` lists the evidence files in
+`evidence_digests`, and [`nova seal verify`](#nova-seal-verify-capsule_id) reads the files against
+that list. `nova redact` and the redact route of `nova serve` list again, with its new digest, each
+file they rewrote that matched its entry before the rewrite, and `redaction-proof.json`, which every
+run rewrites. `capsule.yaml` then differs from the one an earlier proposal signed, so **propose and
+approve the capsule again**, also after a run with no findings. A file that did not match before is
+never listed again; `nova redact` names it.
+
+A `nova redact` of v0.127.0 or earlier did not update the list. Run `nova redact` on the capsule
+once more: an entry is brought up to date when the redaction proof records that exactly the listed
+bytes became the bytes on disk, or were removed. That does **not** work when the capsule was redacted
+more than once and an earlier run changed a file (the proof records the last run only), when the
+redacted value was one a person chose (its digest is withheld), or when something else changed a
+file too. Capture such a run again.
+
 **Sealed capsules.** The seal holds one SHA-256 per evidence file, so a capsule with a `.seal/`
 directory is refused (exit `2`) and nothing is changed. `POST /api/runs/{run_id}/redact` answers
 `409`, the run list marks such runs `sealed: true`, and the dashboard disables its redact buttons.
@@ -5701,7 +5716,7 @@ Checks (all must pass for exit 0; a check that could not run is printed `⊘ …
 | Signer identity | Not a pass/fail check: the **trust level** this verifier established for the signer (ADR-0301) — `SELF-ASSERTED local key` (`identity_trust=self-asserted`: the holder of the key signed; nothing you trust vouches for the certificate), `LOCAL CA PINNED` (`--ca-bundle` validated the chain to a `nova seal init` local CA), `CA-ANCHORED` (`--ca-bundle` validated the chain to another CA) or `NONE` (no valid signature). An unanchored certificate's subject is printed as an *unverified claim* |
 | Timestamp | RFC 3161 token, offline: the token covers SHA-256 of the whole DSSE envelope (signature included — the token is computed over the signature, so it is outside it by design, ADR-0030). Checked positionally: TSTInfo `messageImprint` equals that hash, `messageDigest` equals the hash of the TSTInfo, the CMS signature verifies under the embedded TSA certificate bound by ESSCertID. A response with no TSA-signed token fails. *Who* the TSA is needs `--tsa-ca-bundle` (below): without it a verified token prints `⚠ Timestamp (RFC 3161): UNANCHORED` with the `genTime` and TSA name it *claims* (`timestamp_trust=unanchored`) — anyone can mint a TSA certificate and sign any time, so this is integrity, not trusted time. It does not change the exit code unless `--strict`; `OK` is printed only for an anchored token (`timestamp_trust=anchored`). A token the strict parser cannot read (BER encoding) is reported `structural check only` and must still prove the same three bindings; one whose TSA signature cannot be extracted or verified **fails** |
 | Merkle log | `log-entry.json`'s entry must hash to its `leaf_hash` and name the signed payload's capsule id; then inclusion is checked by every means available — the **inclusion proof carried in `log-entry.json`** (seals from v0.103) must recompute the recorded `root_hash`, and when the local (sealer's) log holds the entry it must sit at the recorded index under the log's root (a manifest sealed twice verifies at each of its indexes). When the configured log holds other seals by the same signer it is the sealer's log (whatever its root version — `root_version` is a field of `log-entry.json`, which the capsule's writer controls, so it never decides this). An entry **missing** from the sealer's log of the record's root version fails, carried proof or not, and so does a record claiming a newer root version than the sealer's log (a v2 record against a v1 log). A v1 capsule on a host whose sealer's log is v2 (the ADR-0313 migration) is checked against the retired logs listed in `previous_merkle_dbs`; without them it keeps its carried-proof result but prints `⚠ Sealer's log: UNVERIFIED` (`sealer_log=unverifiable-other-version`), because a genuine pre-migration capsule and a key holder's forgery claiming v1 look the same there; a capsule sealed elsewhere with a shared key is verified with that host's log, or with a `--seal-config` whose `merkle_db` does not exist. A log of another signer, a fresh log, or no log keeps the carried-proof result. A capsule with neither (sealed by ≤ v0.102.x, verified away from the sealer's log) prints `⊘ Merkle log inclusion: NOT CHECKED — log not available` and does **not** fail. The carried proof's tree head is not independently anchored (not signed or witnessed) |
-| Manifest binding | the manifest the capsule was sealed with (`capsule.yaml`; the signed payload names it as `_novaseal.manifest`, and any seal carrying `evidence_digests` implies it) exists and matches the signed DSSE payload, and `capsule_id` is recomputed from that payload rather than read from `log-entry.json` (ADR-0251). A manifest that repeats a key **fails** (works today): parsers keep the last value without a word, so lines above the sealed ones would be read by a person and by no check. A deleted or renamed sealed manifest **fails**; so does any other manifest-named file (`capsule.yaml`, `capsule.json`) the seal does not cover that differs from the payload — readers accept `capsule.json` as a manifest. Only a seal that names no manifest (made before `evidence_digests`) prints `NOT PRESENT` for a missing one |
+| Manifest binding | the manifest the capsule was sealed with (`capsule.yaml`; the signed payload names it as `_novaseal.manifest`, and any seal carrying `evidence_digests` implies it) exists and matches the signed DSSE payload, and `capsule_id` is recomputed from that payload rather than read from `log-entry.json` (ADR-0251). A manifest that repeats a key or holds a YAML merge key (`<<`) **fails** (works today): parsers keep the last value without a word, so added lines would be read by a person and by no check. A deleted or renamed sealed manifest **fails**; so does any other manifest-named file (`capsule.yaml`, `capsule.json`) the seal does not cover that differs from the payload — readers accept `capsule.json` as a manifest. Only a seal that names no manifest (made before `evidence_digests`) prints `NOT PRESENT` for a missing one |
 | Evidence binding | every file listed in the manifest's `evidence_digests` still hashes to the value that was signed (ADR-0251). A file a signed `*_ref` field names but that was added after sealing **fails**; other post-seal files (`c2pa-manifest.json`, …) are printed as `not covered by the seal` and do not fail |
 
 **Completeness is not checked** (the `Completeness: UNKNOWN` line, `completeness: "not_checked"`
@@ -8579,7 +8594,8 @@ answers `409`).
 
 Options:
 - `--output, -o PATH` — output JSON file (default: `<capsule_dir>/c2pa-manifest.json`;
-  a sealed capsule needs a path outside it)
+  a sealed capsule needs a path outside it, and so does one whose `evidence_digests` lists the
+  file, as after `nova capture --mark-provenance`: an export does not replace evidence, exit `1`)
 - `--training-mining` — include `c2pa.training-mining: notAllowed` assertion (opt-in)
 
 The output is never written through a link (works today). Inside the capsule (the
@@ -9616,8 +9632,11 @@ Other files added later do not count. A pass prints
 `evidence files: not checked` and the reason (the `message` of the routes says
 `evidence files not checked: …`); it does not say that the files are intact.
 
-A capsule whose files were rewritten after capture, such as by `nova redact` on a capsule that was
-never sealed, keeps the old digests and exits `10`. Releases up to v0.127.0 did not read the files.
+`nova seal propose` makes the same comparison and exits `1` without proposing when a file is not as
+listed. Commands that rewrite a listed file of a capsule that was never sealed, such as
+[`nova redact`](#nova-redact-capsule), `nova validate --schemas --write` and the copy of
+`nova migrate`, list it again when it matched before. Releases up to v0.127.0 did not read the files,
+and their redaction left the old digests: see [`nova redact`](#nova-redact-capsule).
 
 **Replaced approvals (experimental).** After the result, pass or fail, the command prints one
 `replaced approval` line for each approval that a later one replaced, for every proposal of the
@@ -13404,7 +13423,8 @@ evidence itself — or there is no audit log although there had to be one).
 **No log file (works today).** stderr names the path that was looked at. Nothing records that an audit
 log was ever written, so a deleted log and one that never existed look the same. The exit code is
 `3`, as for `nova seal log verify` without a log, when this host holds a seal bypass or a legal hold:
-both are written only after an entry in the audit log. Otherwise it is `0`, so that a new
+both are written only after an entry in the audit log. A bypass counts only when it signed
+`issued_at` (v0.111.0 and later), because releases before v0.107.0 did not audit one. Otherwise it is `0`, so that a new
 installation does not fail; a deleted log is then **not** detected. A missing `dashboard` log is
 reported and exits `0`.
 

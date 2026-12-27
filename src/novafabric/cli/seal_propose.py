@@ -505,6 +505,7 @@ def seal_propose_cmd(
 
     # Review cli-b-01: sign the capsule's real content digest, never a hash of its id.
     capsule_digest_hex = _capsule_digest_or_exit(capsule_id, "nothing was proposed")
+    _refuse_stale_evidence_or_exit(capsule_id, capsule_digest_hex)
     capsule_ref = capsule_id  # as typed: the run id alone is found in the default store only
     # Bundles are keyed by the run id: a path reference is stored under its capsule's id.
     capsule_id = _run_id_or_exit(capsule_id)
@@ -769,6 +770,41 @@ def _capsule_digest_or_exit(capsule_id: str, consequence: str) -> str:
     except (CapsuleRefError, CapsuleDigestError) as exc:
         err_console.print(f"[red]Error:[/red] {escape(exc)} — {escape(consequence)}.")
         raise typer.Exit(code=1) from exc
+
+
+def _refuse_stale_evidence_or_exit(capsule_id: str, digest_hex: str) -> None:
+    """Exit 1 when the evidence files are not those capsule.yaml lists.
+
+    ``seal verify`` reads the files again, so such a proposal could be approved and
+    never pass.
+    """
+    from novafabric.cli._capsule_ref import CapsuleRefError, resolve_capsule_ref
+    from novafabric.promote.capsule_digest import (
+        CapsuleDigestError,
+        check_evidence_files,
+        read_signed_manifest,
+    )
+
+    try:
+        capsule_dir = resolve_capsule_ref(capsule_id)
+        manifest = read_signed_manifest(capsule_dir)
+    except (CapsuleRefError, CapsuleDigestError) as exc:
+        err_console.print(f"[red]Error:[/red] {escape(exc)} — nothing was proposed.")
+        raise typer.Exit(code=1) from exc
+    if hashlib.sha256(manifest).hexdigest() != digest_hex:
+        err_console.print(
+            "[red]Error:[/red] capsule.yaml changed while it was read — nothing was proposed."
+        )
+        raise typer.Exit(code=1)
+    failure = check_evidence_files(capsule_dir, manifest, digest_of="capsule.yaml").failure
+    if failure is not None:
+        err_console.print(
+            f"[red]Error:[/red] {escape(failure)} — nothing was proposed. If a `nova redact` "
+            "of an earlier release rewrote them, run `nova redact` on the capsule again: it "
+            "lists again the files its redaction proof accounts for.",
+            soft_wrap=True,
+        )
+        raise typer.Exit(code=1)
 
 
 def _policy_bypass_limit(db_path: Path | None) -> float | None:

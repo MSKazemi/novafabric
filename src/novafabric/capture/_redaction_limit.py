@@ -188,6 +188,11 @@ class StagedRedaction:
             # No file name: it can itself hold the secret.
             raise CapsuleChangedError("a file of the capsule changed while it was scanned")
 
+    @property
+    def refs(self) -> tuple[str, ...]:
+        """The files :meth:`commit` will write or remove."""
+        return tuple(self._writes)
+
     def commit(self, *, operation: str) -> None:
         """Apply what is held, one file after another, each replaced in one step.
 

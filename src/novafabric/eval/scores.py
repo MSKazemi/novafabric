@@ -53,6 +53,7 @@ from novafabric._capsule_fs import (
 )
 from novafabric._capsule_incomplete import is_partial_record
 from novafabric.capsule._manifest_write import SealedCapsuleError, sealed_capsule_protecting
+from novafabric.capsule._relist import relisted
 from novafabric.capture._line_append import append_line
 from novafabric.capture._ulid import new_ulid
 
@@ -429,7 +430,10 @@ def append_score(path: str | Path, score: Score) -> None:
     _refuse_sealed(p)
     p.parent.mkdir(parents=True, exist_ok=True)
     line = (score.model_dump_json(exclude_none=True) + "\n").encode("utf-8")
-    with open_capsule_member_for_write(p, mode="a", operation="append_score") as fh:
+    with (
+        relisted(p),
+        open_capsule_member_for_write(p, mode="a", operation="append_score") as fh,
+    ):
         # Locked; a failed write (disk full) leaves no partial line behind, and a
         # log ending in a partial record is refused, never appended after (strict).
         append_line(fh, line, strict=True, name=p.name, path=p)
@@ -448,4 +452,5 @@ def write_scores(path: str | Path, scores: Iterable[Score]) -> None:
     _refuse_sealed(p)
     p.parent.mkdir(parents=True, exist_ok=True)
     data = "".join(s.model_dump_json(exclude_none=True) + "\n" for s in scores)
-    replace_capsule_file(p.parent, p.name, data.encode("utf-8"), operation="write_scores")
+    with relisted(p):
+        replace_capsule_file(p.parent, p.name, data.encode("utf-8"), operation="write_scores")

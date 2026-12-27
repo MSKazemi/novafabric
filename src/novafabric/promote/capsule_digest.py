@@ -67,10 +67,13 @@ class EvidenceCheck:
     not_checked: str | None = None
 
 
-def check_evidence_files(capsule_dir: Path, manifest: bytes) -> EvidenceCheck:
+def check_evidence_files(
+    capsule_dir: Path, manifest: bytes, *, digest_of: str = "the signed capsule.yaml"
+) -> EvidenceCheck:
     """Compare the files of *capsule_dir* with the ``evidence_digests`` of *manifest*.
 
-    *manifest* must be the bytes the signed digest was compared with, not a second read.
+    *manifest* must be the bytes the signed digest was compared with (or is about to be
+    taken of), not a second read. *digest_of* names that file in a failure.
     A listed file that is changed, unreadable or gone fails, also when all of them are:
     a capsule reduced to its manifest looks the same as one whose evidence was removed.
     A file that a ``*_ref`` field names and the map does not list fails too, as it does
@@ -107,8 +110,7 @@ def check_evidence_files(capsule_dir: Path, manifest: bytes) -> EvidenceCheck:
     ]
     if found:
         return EvidenceCheck(
-            failure="the evidence files are not those of the signed capsule.yaml: "
-            + "; ".join(found)
+            failure=f"the evidence files are not those of {digest_of}: " + "; ".join(found)
         )
     if not digests:
         return EvidenceCheck(not_checked="capsule.yaml lists no evidence files")

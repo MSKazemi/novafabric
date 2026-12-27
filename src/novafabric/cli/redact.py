@@ -19,6 +19,7 @@ from rich.console import Console
 from novafabric import _bounded_yaml
 from novafabric import _paths as _nf_paths
 from novafabric._capsule_fs import (
+    CapsuleEntryError,
     read_capsule_file,
     read_capsule_text_or_none,
     read_required_capsule_member,
@@ -27,6 +28,14 @@ from novafabric._capsule_fs import (
 from novafabric._command_line import gap, nova_command
 from novafabric._safe_path import atomic_write_bytes, fsync_dir
 from novafabric.capsule._manifest_write import FORCE_UNSEAL_FLAG, is_sealed
+from novafabric.capsule._relist import (
+    RelistError,
+    explained_by_redaction,
+    matching_entries,
+    relist,
+    shown,
+    stale_entries,
+)
 from novafabric.capsule._unseal import (
     PartlyUnsealedError,
     UnsealError,
@@ -498,6 +507,46 @@ def _write_proof(path: Path, proof: dict[str, Any]) -> None:
     )
 
 
+def _earlier_proof(path: Path) -> dict[str, Any]:
+    """The capsule's redaction proof as it is; empty when there is none to use."""
+    try:
+        proof = json.loads(_proof_as_it_is(path) or "")
+    except (ValueError, RecursionError, OSError, CapsuleEntryError):
+        return {}
+    return proof if isinstance(proof, dict) else {}
+
+
+def _relist_and_say(
+    capsule_dir: Path, listed: dict[str, str], entry: dict[str, Any]
+) -> None:
+    """List the rewritten files in evidence_digests again, and say what still differs."""
+    try:
+        changed = relist(capsule_dir, listed)
+    except RelistError as exc:
+        console.print(
+            f"[red]✗[/red] redacted, but capsule.yaml's evidence_digests was not updated: "
+            f"{escape(str(exc))}. Fix the cause and run `nova redact` again.",
+            soft_wrap=True,
+        )
+        raise typer.Exit(code=1) from None
+    if changed:
+        entry["relisted_files_count"] = len(changed)
+        console.print(
+            f"[yellow]![/yellow] capsule.yaml's evidence_digests updated for "
+            f"{len(changed)} rewritten file(s): propose the capsule again, an earlier "
+            "proposal or approval signs the old capsule.yaml.",
+            soft_wrap=True,
+        )
+    if stale := stale_entries(capsule_dir):
+        console.print(
+            f"[yellow]![/yellow] {len(stale)} file(s) do not match capsule.yaml's "
+            f"evidence_digests and were not listed again: {escape(shown(stale))}. "
+            "This redaction does not account for the difference, so "
+            "`nova seal verify` will not pass.",
+            soft_wrap=True,
+        )
+
+
 def _parse_overrides(items: list[str]) -> dict[str, str]:
     parsed: dict[str, str] = {}
     for raw in items:
@@ -609,6 +658,12 @@ def redact_cmd(
     A sealed capsule is refused (exit 2) and left untouched. --force-unseal
     with --rationale removes the seal, records why, then redacts.
 
+    In a capsule that was never sealed, each rewritten file that matched its
+    evidence_digests entry is listed again with its new digest, so propose the
+    capsule again afterwards. A file that did not match stays as listed and is
+    named. Running this again also lists the files an older release's redaction
+    rewrote, where its redaction proof accounts for the difference.
+
     While a legal hold is active, a retention binding with legal_hold: true
     matches the capsule, or a WORM lock is on the run, nothing is changed
     (exit 2). No flag overrides this.
@@ -710,7 +765,9 @@ def redact_cmd(
                 entry["seal_moved_to"] = _unseal(capsule_dir, rationale).seal_moved_to
             else:
                 _finish_unseal(capsule_dir)
+            listed = matching_entries(capsule_dir, [proof_path.name])
             _write_proof(proof_path, proof)
+            _relist_and_say(capsule_dir, listed, entry)
         if mark_unsafe_skip and (
             notice := credential_warning(
                 {"rationale": rationale},
@@ -728,6 +785,7 @@ def redact_cmd(
     run_id = _run_id_for_capsule(capsule_dir)
     prior_unsafe_skips: list[dict[str, Any]] = []
     prior_proof_id = None
+    earlier_proof = _earlier_proof(proof_path)
     proof_before = _proof_as_it_is(proof_path)  # taken before it is read below
     if os.path.lexists(proof_path) and not clear_unsafe_skips:
         prior = _read_proof(proof_path)
@@ -784,8 +842,13 @@ def redact_cmd(
                     # Named only now: a refused redaction has rewritten none of them.
                     entry["redacted_files"] = redacted[:_MAX_FILES_IN_ENTRY]
                     entry["redacted_files_count"] = len(redacted)
+                    # Asked before the writes: only a file that is as listed now, or
+                    # differs as an earlier redaction recorded, is listed again.
+                    listed = matching_entries(capsule_dir, [*staged.refs, proof_path.name])
+                    listed |= explained_by_redaction(capsule_dir, earlier_proof)
                     staged.commit(operation="nova redact")
                     _write_proof(proof_path, proof)
+                _relist_and_say(capsule_dir, listed, entry)
         except RedactionTimeLimitError as exc:
             entry["refused"] = f"time limit of {exc.seconds} s; nothing was redacted"
             console.print(

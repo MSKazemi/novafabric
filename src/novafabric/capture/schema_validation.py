@@ -650,6 +650,7 @@ def write_back_verdicts(capsule_dir: Path) -> int:
             is never written through.
     """
     from novafabric.capsule._manifest_write import SealedCapsuleError, is_sealed
+    from novafabric.capsule._relist import relisted
 
     if is_sealed(capsule_dir):
         raise SealedCapsuleError(
@@ -689,6 +690,7 @@ def write_back_verdicts(capsule_dir: Path) -> int:
         # Never through a link, even one planted after the read above.
         with (
             _recorded_tool_call_change(capsule_dir, annotated),
+            relisted(capsule_dir / "tool-calls.jsonl"),
             open_capsule_file_for_write(
                 capsule_dir, "tool-calls.jsonl", mode="w", operation="nova validate --write"
             ) as fh,

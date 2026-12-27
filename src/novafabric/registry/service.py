@@ -557,9 +557,14 @@ def record_asset_consumption(
     from novafabric.capsule._manifest_write import say_uncovered  # noqa: PLC0415
 
     say_uncovered(capsule_dir / "assets.jsonl")
-    with open_capsule_member_for_write(
-        capsule_dir / "assets.jsonl", mode="a", operation="recording asset consumption"
-    ) as fh:
+    from novafabric.capsule._relist import relisted  # noqa: PLC0415
+
+    with (
+        relisted(capsule_dir / "assets.jsonl"),
+        open_capsule_member_for_write(
+            capsule_dir / "assets.jsonl", mode="a", operation="recording asset consumption"
+        ) as fh,
+    ):
         # Locked like the capture writers' appends; a failed write leaves no partial line.
         append_line(fh, line.encode("utf-8"))
 

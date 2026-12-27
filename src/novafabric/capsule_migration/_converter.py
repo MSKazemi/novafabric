@@ -9,6 +9,7 @@ its chain_hash checked out; any other is copied byte for byte.
 from __future__ import annotations
 
 import json
+import os
 import shutil
 from dataclasses import dataclass
 from pathlib import Path
@@ -33,6 +34,7 @@ from novafabric._capsule_incomplete import STRICT_STREAM_FILES, strict_append_re
 from novafabric._capsule_version import CAPSULE_SCHEMA_VERSION
 from novafabric._decode_error import without_document
 from novafabric.capsule._manifest_write import is_sealed
+from novafabric.capsule._relist import RelistError, matching_entries, relist
 from novafabric.capture._line_append import append_line
 from novafabric.capture._ulid import new_ulid
 from novafabric.lineage._types import LineageEdge
@@ -206,8 +208,21 @@ class CapsuleMigrator:
         # so nothing here removes anything until the copy has returned.
         copy_capsule_tree(source, output, operation=_OPERATION, error=CapsuleMigrationLinkError)
         try:
+            # The files of the copy that are as capsule.yaml lists them, asked before
+            # any is rewritten: only those are listed again.
+            listed = matching_entries(output)
+            new_log = not os.path.lexists(output / "lineage.jsonl")
             files_updated, proof_kept = self._bump_versions(output)
             edge_id = self._write_migration_edge(source, output)
+            relist(output, listed, created=["lineage.jsonl"] if new_log else [])
+        except RelistError as exc:
+            shutil.rmtree(output, ignore_errors=True)
+            raise CapsuleMigrationError(
+                f"evidence_digests of the copy could not be updated: {exc}",
+                field="capsule.yaml/evidence_digests",
+                rule="the copy must list the files the migration rewrote",
+                spec_section="ADR-0034 §6",
+            ) from exc
         except BaseException:
             # Never leave a half-built output: a re-run would find it and refuse.
             shutil.rmtree(output, ignore_errors=True)
