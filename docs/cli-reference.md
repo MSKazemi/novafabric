@@ -8090,24 +8090,31 @@ captured today. The newest of these decides:
   capsule, the signed date). The capsule stores searched are `--capsule-dir` and the configured
   one; `nova serve` searches its own, and `nova retention apply` the swept one. Capsules are found
   at any depth of a store, and a renamed folder is matched by the `capsule_id` of its
-  `redaction_manifest.json`;
+  `redaction_manifest.json`. Every file below a capsule folder, `outputs/` included, is that
+  capsule's data: a `redaction_manifest.json` there is as old as the capsule, unless it has a
+  capsule manifest of its own;
 - the last time a capture was given the key, which `dek.db` records. It covers a capsule written
   to another directory (`nova capture --output-dir`) and one that is still being captured;
 - the day the key was made.
 
 The erasure is also deferred when the age cannot be established: a capsule in a searched store
 cannot be read or has no date (whose it is cannot be told either, so it defers every subject), a
-folder cannot be listed, a `redaction_manifest.json` that names the subject has no capsule manifest
-beside it, a capsule named in the request is not in a searched store, or the record of the key's use
+folder cannot be listed (the `lost+found` of a file system is left out), a `redaction_manifest.json`
+that names the subject is in no capsule folder and has no capsule manifest beside it, a capsule named in the request is not in a searched store, or the record of the key's use
 cannot be read. A key made by an earlier
 release has no such record, so it is deferred too when no capsule of the subject is found, when a
 store that should be there is not, or when `NOVA_PII_PEPPER` is not set; **capsules of such a key
-that were written outside the searched stores are not seen.** A date in the future defers until
+that were written outside the searched stores are not seen.** No link is followed, so for such a
+key a link in a store that leads out of it (a group folder kept on another disk) defers the erasure
+too: pass the folder it leads to as `--capsule-dir` (the receipt's `capsule_ids_affected` then lists
+the capsules of that folder), or move it into the store. A date in the future defers until
 the window after that date. Without the pepper, and for a subject reference that no known subject
 explains, a capsule counts as possibly this subject's. The receipt's `reason` names the capsule or
 date that decides (and, for what cannot be read, its store), and `earliest_erasure_at` is, where the age is unknown, the soonest it could be:
 waiting does not repair an unreadable capsule. The capsules are looked at again right before the
-key is destroyed, so one that arrives meanwhile defers the erasure. `--retention-months 0` means
+key is destroyed, so one that arrives meanwhile defers the erasure. A large store takes a while to
+walk; that happens before the write lock of `dek.db` is taken, so captures do not wait for it, and
+one that takes the key meanwhile is seen by the record of its use. `--retention-months 0` means
 that no window applies, and none of this is checked.
 
 **Legal holds win (GDPR Art.17(3)(e)).** While any legal hold is active

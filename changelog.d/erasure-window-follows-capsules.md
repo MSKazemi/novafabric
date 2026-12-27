@@ -12,9 +12,13 @@ section: Fixed
   future), the erasure is deferred and the receipt's `reason` says why.
   `nova retention plan` and `apply --dry-run` now show a crypto-shred inside the window as
   `deferred`, as `apply` records it, and `retention status` counts it as one apply would not do.
-  Capsules are found at any depth of a store. `nova pii dek-rows remove` uses the same window, and
+  Capsules are found at any depth of a store, and the files below a capsule folder count as that
+  capsule's data. The stores are walked before the write lock of `dek.db` is taken, so captures do
+  not wait for a large one. `GET /api/compliance/erasure/status` shortens the server paths in a
+  receipt for a credential below `admin`. `nova pii dek-rows remove` uses the same window, and
   the console shows why an erasure was deferred.
   **Upgrade:** a key made by an earlier release has no record of its use. Its erasure is deferred
   when no capsule of the subject can be found, or without `NOVA_PII_PEPPER`; capsules of such a key
-  that were written outside the searched stores are not seen. Pass `--retention-months 0` when no
-  window applies.
+  that were written outside the searched stores are not seen. A link that leads out of a store is
+  not followed and defers such a key: pass its target as `--capsule-dir`. Pass
+  `--retention-months 0` when no window applies.

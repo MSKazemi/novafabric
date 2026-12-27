@@ -784,8 +784,9 @@ class DEKStore:
         :class:`ErasureDeferredReceipt` without modifying the DEK
         (:mod:`novafabric.pii.dek.window`). The use is that of a capsule that carries the
         subject, or may, in the stores of *hold_roots*, *capsule_dirs* and the configured
-        one, or the last time a capture was given the DEK. It is judged again right
-        before the DEK is destroyed, under the write lock that a capture needs for the DEK.
+        one, or the last time a capture was given the DEK. It is judged again before the DEK
+        is destroyed, and a capture that takes the DEK after that is seen under the write
+        lock that it needs for the DEK.
 
         Otherwise: rewrites the store without its free space, where an older copy of the
         DEK can be (:func:`drop_old_key_copies`), overwrites the DEK bytes with
@@ -812,7 +813,7 @@ class DEKStore:
                               ``nova pii erase``. ``0``: no window.
             capsule_dirs: further capsule stores to search for the subject's capsules.
             look: how the stores are read for the window, default :func:`window.look`. A sweep
-                  passes one that reads them once for all its keys; the check right before the
+                  passes one that reads them once for all its keys; the check before the
                   DEK is destroyed reads what changed since.
             before_destroy: Called right before the DEK is destroyed, with the receipt
                             that is returned after it (which can have
@@ -969,11 +970,20 @@ class DEKStore:
             )
             note = before_destroy(receipt) if before_destroy is not None else None
 
-            # The write lock, before the window is judged the last time: a capture records
-            # its use of a key under it, so none can begin between that and the delete.
-            self._conn.execute("BEGIN IMMEDIATE")
+            # The window is judged again before the write lock, not under it: the stores are
+            # walked, which takes long for a large one, and a capture waits for the lock.
             if seen_stores is not None:
-                deferral = window_of(window.look_again(seen_stores))
+                judged_use = _last_use(self._conn, used_keys)
+                seen_stores = window.look_again(seen_stores)
+                deferral = window_of(seen_stores)
+                if deferral is not None:
+                    return _deferred_receipt(subject_id, deferral, retention_months, now)
+
+            # A capture records its use of a key under the write lock, before it writes text.
+            # So under it, a record that is the one just judged shows that none began since.
+            self._conn.execute("BEGIN IMMEDIATE")
+            if seen_stores is not None and _last_use(self._conn, used_keys) != judged_use:
+                deferral = window_of(seen_stores)
                 if deferral is not None:
                     self._conn.rollback()
                     return _deferred_receipt(subject_id, deferral, retention_months, now)
@@ -1012,9 +1022,13 @@ class DEKStore:
                 if c.dek_hex is not None and c.dek_hex.lower() not in kept
             )
             further.pop(fingerprint or "", None)
+            # The record of a key that another subject's row keeps stays with that key.
+            forgotten = list(further)
+            if fingerprint is not None and dek_hex is not None and dek_hex.lower() not in kept:
+                forgotten.append(fingerprint)
             self._conn.executemany(
                 "DELETE FROM dek_last_used WHERE dek_fingerprint = ?",
-                [(name,) for name in (fingerprint, *further) if name is not None],
+                [(name,) for name in forgotten],
             )
             # Until they are deleted, the note counts those that go after the commit.
             receipt = receipt.model_copy(

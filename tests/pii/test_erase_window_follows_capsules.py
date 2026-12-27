@@ -8,6 +8,7 @@ is kept and the receipt says why.
 from __future__ import annotations
 
 import json
+import os
 from collections.abc import Callable, Iterator
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -212,17 +213,91 @@ def test_a_capsule_that_arrives_deeper_down_keeps_the_key(
     assert isinstance(receipt, ErasureDeferredReceipt)
 
 
-def test_a_nested_redaction_manifest_counts_only_as_a_capsule_would(
-    home: Path, store: DEKStore
+def _bare(capsule: Path) -> Path:
+    """Leave only the redaction manifest of *capsule*."""
+    (capsule / "capsule.yaml").unlink()
+    return capsule
+
+
+@pytest.mark.parametrize(("age", "erased"), [(OLD, True), (NOW, False)], ids=["old", "new"])
+@pytest.mark.parametrize("recorded", [True, False], ids=["recorded", "unrecorded"])
+def test_a_manifest_among_a_capsules_own_files_is_as_old_as_the_capsule(
+    home: Path, store: DEKStore, recorded: bool, age: datetime, erased: bool
 ) -> None:
-    capsule = _capsule(home, "run-old", OLD)
-    (capsule / "out").mkdir()
-    (capsule / "out" / "redaction_manifest.json").write_text("a workload's own file")
-    bare = _capsule(home, "run-old/bare", OLD)
-    (bare / "capsule.yaml").unlink()
+    if not recorded:
+        _without_use_record(store)
+    _capsule(home, "run-a", age)
+    _bare(_capsule(home, "run-a/outputs/copy", OLD))
+    receipt = store.erase_subject(SUBJECT, ["run-a"], 6)
+    assert isinstance(receipt, ErasureReceipt) is erased
+    if isinstance(receipt, ErasureDeferredReceipt):
+        assert f"Capsule run-a was created at {age.isoformat()}" in receipt.reason
+
+
+def test_a_manifest_that_is_in_no_capsule_keeps_the_key(home: Path, store: DEKStore) -> None:
+    _capsule(home, "run-old", OLD)
+    bare = _bare(_capsule(home, "group/unfinished", OLD))
     assert f"{bare} has a redaction_manifest.json and no capsule" in _deferred(store).reason
     (bare / "redaction_manifest.json").unlink()
     assert isinstance(store.erase_subject(SUBJECT, ["run-old"], 6), ErasureReceipt)
+
+
+def test_the_lost_and_found_of_a_file_system_keeps_nothing(
+    home: Path, store: DEKStore, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from novafabric.retention import sweep
+
+    _capsule(home, "run-old", OLD)
+    made_by_mkfs = home / "capsules" / "lost+found"
+    made_by_mkfs.mkdir(mode=0)
+    monkeypatch.setattr(sweep, "_ROOT_UID", os.getuid())
+    monkeypatch.setattr(os.path, "ismount", lambda _: True)
+    try:
+        assert isinstance(store.erase_subject(SUBJECT, [], 6), ErasureReceipt)
+    finally:
+        made_by_mkfs.chmod(0o700)
+
+
+def test_the_record_of_use_of_a_shared_key_stays_with_the_other_subject(
+    home: Path, store: DEKStore
+) -> None:
+    store.get_or_create_dek("other@example.com")
+    with store._conn:
+        store._conn.execute(
+            "DELETE FROM dek_last_used WHERE rowid = (SELECT max(rowid) FROM dek_last_used)"
+        )
+        store._conn.execute(
+            "UPDATE data_subject_deks SET dek_hex = "
+            "(SELECT dek_hex FROM data_subject_deks WHERE subject_id = ?)",
+            (SUBJECT,),
+        )
+    _capsule(home, "run-old", OLD)
+    assert isinstance(store.erase_subject(SUBJECT, [], 6), ErasureReceipt)
+    assert store._conn.execute("SELECT count(*) FROM dek_last_used").fetchone()[0] == 1
+
+
+@pytest.mark.parametrize(("age", "erased"), [(OLD, True), (NOW, False)], ids=["old", "new"])
+def test_a_link_out_of_the_store_keeps_a_key_without_a_record_of_use(
+    home: Path, store: DEKStore, tmp_path: Path, age: datetime, erased: bool
+) -> None:
+    _without_use_record(store)
+    _capsule(home, "run-old", OLD)
+    away = tmp_path / "other-disk"
+    _capsule(home, "run-away", age, store=away)
+    (home / "capsules" / "group").symlink_to(away)
+    assert "is a link out of the capsule store" in _deferred(store).reason
+    # Named as a store, the folder is searched.
+    receipt = store.erase_subject(SUBJECT, [], 6, capsule_dirs=[home / "capsules", away])
+    assert isinstance(receipt, ErasureReceipt) is erased
+
+
+def test_a_link_out_of_the_store_keeps_no_key_whose_use_is_on_record(
+    home: Path, store: DEKStore, tmp_path: Path
+) -> None:
+    _capsule(home, "run-old", OLD)
+    (tmp_path / "other-disk").mkdir()
+    (home / "capsules" / "group").symlink_to(tmp_path / "other-disk")
+    assert isinstance(store.erase_subject(SUBJECT, [], 6), ErasureReceipt)
 
 
 @pytest.mark.parametrize("damaged", [b"\x00", "unknown"], ids=["blob", "text"])
@@ -384,3 +459,35 @@ def test_a_sweep_reads_the_stores_once_for_all_its_capsules(
     assert done.exit_code == 0, done.output
     assert [r["outcome"] for r in json.loads(done.stdout)["due"]] == ["deferred"] * 3
     assert len(reads) == 2  # the preview before the confirmation, then the pass
+
+
+def test_the_queue_shows_no_server_path_below_admin(home: Path, tmp_path: Path) -> None:
+    pytest.importorskip("fastapi")
+    from fastapi.testclient import TestClient
+
+    from novafabric.serve import token_store
+    from novafabric.serve.app import create_app
+
+    capsules = tmp_path / "srv data" / "capsules"
+    (_capsule(home, "run-1", OLD, store=capsules) / "capsule.yaml").write_text("run_id: [")
+    admin, read = "erasure-admin-token-0123456789abcdef", "erasure-read-token-0123456789abcdef"
+    api = create_app(
+        token=admin, capsule_dir=capsules, db_path=tmp_path / "r.db", static_dir=None
+    )
+    token_store.issue("erasure-reader", read, "read")
+
+    def headers(token: str) -> dict[str, str]:
+        return {"host": "127.0.0.1:4321", "authorization": f"Bearer {token}"}
+
+    with TestClient(api) as client:
+        client.post(
+            "/api/compliance/erasure/request",
+            json={"subject_id": SUBJECT, "confirmed": True},
+            headers=headers(admin),
+        )
+        full = client.get("/api/compliance/erasure/status", headers=headers(admin))
+        short = client.get("/api/compliance/erasure/status", headers=headers(read))
+    assert str(capsules) in full.text
+    assert short.status_code == 200, short.text
+    assert "capsule run-1 in capsules cannot be read" in short.text
+    assert str(tmp_path) not in short.text

@@ -313,6 +313,7 @@ from novafabric.serve.seal_listing import (
 from novafabric.serve.shown_paths import (
     full_paths,
     shown_bundle,
+    shown_erasure,
     shown_fields,
     shown_manifest,
     shown_manifest_text,
@@ -9864,10 +9865,24 @@ def create_app(
             )
         return None
 
+    def _shown_erasure(value: Any, request: Request) -> Any:
+        """An answer with an erasure receipt: server paths in full to ``admin`` only."""
+        from novafabric._paths import default_capsule_dir, nova_home  # noqa: PLC0415
+
+        if full_paths(request):
+            return value
+        # Where the capsules, the keys and the hold ledgers are: what a receipt can name.
+        roots = [
+            *hold_locations, *hold_locations.stores(), capsule_dir, default_capsule_dir(),
+            nova_home(),
+        ]
+        return shown_erasure(value, roots, full=False)
+
     @app.post("/api/compliance/erasure/request")
     @record_refusal("erasure_request", about_refusal.erasure, confirmed=True)
     @_off_the_loop
     def erasure_request_endpoint(
+        request: Request,
         body: ErasureRequestBody = Body(...),
         actor_fp: str = Depends(verify_token),
     ) -> Any:
@@ -10016,25 +10031,28 @@ def create_app(
         else:
             if record.state == eq.STATE_COMPLETED:
                 drop_erasure_note(home, noted.record_id)
-        view = record.api_view()
+        view = _shown_erasure(record.api_view(), request)
         if record.state == eq.STATE_HELD:
             # GDPR Art.17(3)(e): a legal hold keeps the DEK. Not a success and not
             # a machinery failure -- a refusal the caller can retry after release.
             return JSONResponse(
                 status_code=409,
-                content={
-                    "ok": False,
-                    "error": "legal_hold_active",
-                    "erased": False,
-                    "detail": (
-                        f"erasure request {record.request_id} HELD: "
-                        + str((record.receipt or {}).get("reason", "active legal hold"))
-                    ),
-                    "cap003_enabled": _cap003_enabled(),
-                    "crypto_shred_available": True,
-                    "reattached": reattached,
-                    "request": view,
-                },
+                content=_shown_erasure(
+                    {
+                        "ok": False,
+                        "error": "legal_hold_active",
+                        "erased": False,
+                        "detail": (
+                            f"erasure request {record.request_id} HELD: "
+                            + str((record.receipt or {}).get("reason", "active legal hold"))
+                        ),
+                        "cap003_enabled": _cap003_enabled(),
+                        "crypto_shred_available": True,
+                        "reattached": reattached,
+                        "request": view,
+                    },
+                    request,
+                ),
             )
         if record.state == eq.STATE_FAILED:
             # A GDPR erasure that did not happen must never read as success.
@@ -10049,19 +10067,22 @@ def create_app(
                     "subject_not_found": 404, StoredRecordError.__name__: 422,
                     "row_copies_unchecked": 422,
                 }.get(record.error_class or "", 500),
-                content={
-                    "ok": False,
-                    "error": "erasure_failed",
-                    "erased": False,
-                    "detail": (
-                        f"erasure request {record.request_id} FAILED "
-                        f"({record.error_class}): {reason}"
-                    ),
-                    "cap003_enabled": _cap003_enabled(),
-                    "crypto_shred_available": True,
-                    "reattached": reattached,
-                    "request": view,
-                },
+                content=_shown_erasure(
+                    {
+                        "ok": False,
+                        "error": "erasure_failed",
+                        "erased": False,
+                        "detail": (
+                            f"erasure request {record.request_id} FAILED "
+                            f"({record.error_class}): {reason}"
+                        ),
+                        "cap003_enabled": _cap003_enabled(),
+                        "crypto_shred_available": True,
+                        "reattached": reattached,
+                        "request": view,
+                    },
+                    request,
+                ),
             )
         left: list[str] = []
         if record.state == eq.STATE_COMPLETED:
@@ -10089,6 +10110,7 @@ def create_app(
         dependencies=[Depends(verify_token)],
     )
     async def erasure_status_endpoint(
+        request: Request,
         subject_id: str | None = Query(default=None),
         limit: int = Query(default=200, ge=1, le=1000),
     ) -> dict[str, Any]:
@@ -10123,7 +10145,7 @@ def create_app(
             return {
                 "cap003_enabled": _cap003_enabled(),
                 "crypto_shred_available": _crypto_shred_unavailable() is None,
-                "requests": [r.api_view() for r in listing.requests],
+                "requests": [_shown_erasure(r.api_view(), request) for r in listing.requests],
                 "unreadable": listing.unreadable,
                 **({"not_erased": left} if left else {}),
             }
@@ -13386,6 +13408,7 @@ def create_app(
     @app.post("/api/compliance/pii/erase", responses=documented_refusals(422))
     @_off_the_loop
     def compliance_pii_erase_endpoint(
+        request: Request,
         body: dict[str, Any] = Body(...),
         actor_fp: str = Depends(verify_token),
     ) -> Any:
@@ -13490,16 +13513,19 @@ def create_app(
             if isinstance(receipt, ErasureHeldReceipt):
                 return JSONResponse(
                     status_code=409,
-                    content={
-                        "ok": False,
-                        "error": "legal_hold_active",
-                        "subject_id": subject_id,
-                        "erased": False,
-                        "receipt": receipt.model_dump(mode="json"),
-                        "note": receipt.reason,
-                        "retention_window": window,
-                        "audit_recorded": audit_recorded,
-                    },
+                    content=_shown_erasure(
+                        {
+                            "ok": False,
+                            "error": "legal_hold_active",
+                            "subject_id": subject_id,
+                            "erased": False,
+                            "receipt": receipt.model_dump(mode="json"),
+                            "note": receipt.reason,
+                            "retention_window": window,
+                            "audit_recorded": audit_recorded,
+                        },
+                        request,
+                    ),
                 )
             erased = isinstance(receipt, ErasureReceipt)
             note = (
@@ -13530,8 +13556,9 @@ def create_app(
                 **({"key_copies_may_remain": copies} if copies else {}),
                 "subject_id": subject_id,
                 "erased": erased,
-                "receipt": receipt.model_dump(mode="json"),
-                "note": note,
+                **_shown_erasure(
+                    {"receipt": receipt.model_dump(mode="json"), "note": note}, request
+                ),
                 "retention_window": window,
                 "audit_recorded": audit_recorded,
             }

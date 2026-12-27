@@ -83,13 +83,13 @@ def _find_capsule_ids_for_subject(subject_id: str, capsule_dir: Path) -> list[st
     "affected", other subjects' included). The manifests are found and named as the
     retention window of the erasure does, at any depth and without following a link.
     """
-    from novafabric.pii.dek.window import declaration, redaction_manifests
+    from novafabric.pii.dek.window import declaration, walk_store
     from novafabric.pii.erasure_audit import subject_audit_ref
 
     ref = subject_audit_ref(subject_id)
     if ref is None:
         return None
-    found = (declaration(path) for path in redaction_manifests(capsule_dir))
+    found = (declaration(path) for path, _ in walk_store(capsule_dir).manifests)
     return [name for name, refs in filter(None, found) if ref in refs]
 
 

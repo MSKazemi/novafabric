@@ -97,6 +97,8 @@ was given the key ([rule](../cli-reference.md#pii-erase-window)). What can surpr
 - **Capsules of such a key that lie outside the searched stores are not seen.** If some are found inside, the key can be
   destroyed although a newer one is elsewhere. For a folder captures wrote to, pass `--capsule-dir`, or wait until the
   window has passed since the last capture there.
+- **A link that leads out of a store is not followed.** For such a key it defers the erasure of every subject: pass the
+  folder it leads to as `--capsule-dir`, or move it into the store.
 - **One capsule that cannot be read defers every subject**, because it may be anyone's. The receipt names the folder and
   its store. Repair or restore it. `--retention-months 0` ends every check, so use it only when no window applies to any
   of the subject's data.

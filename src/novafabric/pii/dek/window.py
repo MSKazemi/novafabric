@@ -24,7 +24,8 @@ Three things date that use, and the newest decides:
 - the day the key was made, which no use is older than.
 
 In doubt the key is kept: a capsule that cannot be read or found, and a key from a release
-that recorded no use and for which no capsule can be found, defer the erasure.
+that recorded no use and for which no capsule can be found, defer the erasure. So does, for
+such a key, a link that leads out of a store: what is behind it is not looked at.
 """
 
 from __future__ import annotations
@@ -50,6 +51,18 @@ _FOREVER = datetime.max.replace(tzinfo=timezone.utc)
 #: How many of the things that cannot be established a reason names.
 _NAMED = 5
 REDACTION_MANIFEST = "redaction_manifest.json"
+#: A folder that holds one of these is a capsule, and what is below it is that capsule's data.
+_CAPSULE_MANIFESTS = ("capsule.yaml", "capsule.json")
+
+
+@dataclass(frozen=True)
+class Walk:
+    """What :func:`walk_store` found."""
+
+    #: ``(redaction_manifest.json, the outermost capsule folder above its folder)``.
+    manifests: list[tuple[Path, Path | None]]
+    #: Links, not in a capsule folder, to a folder or to nothing outside the store.
+    links: list[Path]
 
 
 @dataclass(frozen=True)
@@ -61,6 +74,10 @@ class Declared:
     mark: tuple[int, ...]
     #: The capsule of its folder, for a folder below those of the store, when it can be read.
     nested: SweepItem | None = None
+    #: The outermost capsule folder above its folder, if there is one.
+    outer: Path | None = None
+    #: That capsule, when the folder has none of its own and it can be read.
+    outer_item: SweepItem | None = None
 
     @cached_property
     def says(self) -> tuple[str, tuple[str, ...]]:
@@ -84,6 +101,8 @@ class Looked:
     declared: dict[Path, Declared] = field(default_factory=dict)
     #: The folders in the stores that cannot be listed.
     denied: tuple[Path, ...] = ()
+    #: :attr:`Walk.links` of the stores.
+    links: tuple[Path, ...] = ()
 
     def covers(self, required: Sequence[Path], searched: Sequence[Path]) -> bool:
         """Whether this read serves an erasure that asks for these stores."""
@@ -117,27 +136,60 @@ def stores_of(
     return required, list(dict.fromkeys([*required, configured]))
 
 
-def redaction_manifests(store: Path, denied: list[Path] | None = None) -> list[Path]:
-    """Every ``redaction_manifest.json`` at any depth of *store*, sorted.
+def _within(path: str, folder: str) -> bool:
+    return path == folder or path.startswith(os.path.join(folder, ""))
 
-    Links to folders are not followed, and the store's tombstone area is left out: what is
-    there is being erased. A folder that cannot be listed is added to *denied*.
+
+def walk_store(store: Path, denied: list[Path] | None = None) -> Walk:
+    """The redaction manifests at any depth of *store*, and the links that lead out of it.
+
+    No link is followed. The store's tombstone area is left out: what is there is being
+    erased. A folder that cannot be listed is added to *denied*, except the ``lost+found``
+    of a file system, as a sweep leaves it out.
     """
+    from novafabric.retention.sweep import _file_systems_own  # noqa: PLC0415
 
-    def refused(exc: OSError) -> None:
-        gone = isinstance(exc, (FileNotFoundError, NotADirectoryError))
-        if denied is not None and not gone:
-            denied.append(Path(exc.filename))
-
-    found = []
     top = os.fspath(store)
-    for folder, folders, files in os.walk(top, onerror=refused):
-        if os.path.dirname(folder) == top:  # the tombstone area is two folders down
-            here = os.path.basename(folder)
-            folders[:] = [n for n in folders if not in_store_tombstones(f"{here}/{n}")]
-        if REDACTION_MANIFEST in files:
-            found.append(Path(folder, REDACTION_MANIFEST))
-    return sorted(found)
+    real_top = os.path.realpath(top)
+    manifests: list[tuple[Path, Path | None]] = []
+    links: list[Path] = []
+    todo: list[tuple[str, str | None]] = [(top, None)]  # folder, capsule folder above it
+    while todo:
+        folder, above = todo.pop()
+        try:
+            with os.scandir(folder) as scanned:
+                entries = list(scanned)
+        except (FileNotFoundError, NotADirectoryError):
+            continue
+        except OSError:
+            if denied is not None and not _file_systems_own(Path(folder)):
+                denied.append(Path(folder))
+            continue
+        inside = above
+        if above is None and folder != top:
+            if any(entry.name in _CAPSULE_MANIFESTS for entry in entries):
+                inside = folder
+        for entry in entries:
+            try:
+                is_dir = entry.is_dir()  # of a link: what it leads to
+            except OSError:
+                is_dir = False
+            if entry.is_symlink():
+                if (
+                    inside is None
+                    and (is_dir or not os.path.exists(entry.path))
+                    and not _within(os.path.realpath(entry.path), real_top)
+                ):
+                    links.append(Path(entry.path))
+            elif is_dir:
+                tombstones = os.path.dirname(folder) == top and in_store_tombstones(
+                    f"{os.path.basename(folder)}/{entry.name}"
+                )
+                if not tombstones:
+                    todo.append((entry.path, inside))
+            if entry.name == REDACTION_MANIFEST and not is_dir:
+                manifests.append((Path(entry.path), None if above is None else Path(above)))
+    return Walk(sorted(manifests, key=lambda found: found[0]), sorted(links))
 
 
 def declaration(manifest_path: Path) -> tuple[str, tuple[str, ...]] | None:
@@ -172,24 +224,32 @@ def _mark(manifest_path: Path) -> tuple[int, ...]:
     )
 
 
-def _declarations(
-    store: Path, denied: list[Path], known: dict[Path, Declared]
-) -> dict[Path, Declared]:
-    """The redaction manifests of *store*; *known* ones that did not change are kept."""
+def _capsule_at(folder: Path) -> SweepItem | None:
     from novafabric.retention.sweep import scan_capsules  # noqa: PLC0415
 
+    items = scan_capsules(folder.parent, only=[folder.name]).items
+    return items[0] if items else None
+
+
+def _declarations(
+    store: Path, denied: list[Path], links: list[Path], known: dict[Path, Declared]
+) -> dict[Path, Declared]:
+    """The redaction manifests of *store*; *known* ones that did not change are kept."""
+    walk = walk_store(store, denied)
+    links.extend(walk.links)
     found: dict[Path, Declared] = {}
-    for manifest_path in redaction_manifests(store, denied):
+    for manifest_path, outer in walk.manifests:
         folder, mark = manifest_path.parent, _mark(manifest_path)
         before = known.get(folder)
-        if before is not None and mark and before.mark == mark:
+        if before is not None and mark and before.mark == mark and before.outer == outer:
             found[folder] = before
             continue
-        nested = None
+        nested = outer_item = None
         if folder != store and folder.parent != store:
-            items = scan_capsules(folder.parent, only=[folder.name]).items
-            nested = items[0] if items else None
-        found[folder] = Declared(manifest_path, mark, nested)
+            nested = _capsule_at(folder)
+            if nested is None and outer is not None:
+                outer_item = _capsule_at(outer)
+        found[folder] = Declared(manifest_path, mark, nested, outer, outer_item)
     return found
 
 
@@ -208,9 +268,10 @@ def look(required: Sequence[Path], searched: Sequence[Path]) -> Looked:
         inventories[store] = scan_capsules(store)
     declared: dict[Path, Declared] = {}
     denied: list[Path] = []
+    links: list[Path] = []
     for store in searched:
-        declared.update(_declarations(store, denied, {}))
-    return Looked(tuple(required), inventories, marks, declared, tuple(denied))
+        declared.update(_declarations(store, denied, links, {}))
+    return Looked(tuple(required), inventories, marks, declared, tuple(denied), tuple(links))
 
 
 def look_again(looked: Looked) -> Looked:
@@ -232,9 +293,12 @@ def look_again(looked: Looked) -> Looked:
         )
     declared = dict(looked.declared)  # what has gone meanwhile still counts
     denied: list[Path] = []
+    links: list[Path] = []
     for store in looked.inventories:
-        declared.update(_declarations(store, denied, looked.declared))
-    return Looked(looked.required, inventories, looked.marks, declared, tuple(denied))
+        declared.update(_declarations(store, denied, links, looked.declared))
+    return Looked(
+        looked.required, inventories, looked.marks, declared, tuple(denied), tuple(links)
+    )
 
 
 def judge(
@@ -326,15 +390,21 @@ def judge(
             if listed & known_as or may_carry(manifest.nested):
                 seen |= known_as
                 date(manifest.nested, _shown(folder))
-        elif listed & known_as or (
-            manifest.says[1]
-            and may_carry(
-                SweepItem(
-                    item_id=folder.name, created_at=now, pii_subject_refs=list(manifest.says[1])
-                )
+            continue
+        refs = list(manifest.says[1])
+        if not (
+            listed & known_as
+            or (
+                refs
+                and may_carry(SweepItem(item_id=folder.name, created_at=now, pii_subject_refs=refs))
             )
         ):
-            seen |= known_as
+            continue
+        seen |= known_as
+        if manifest.outer_item is not None:
+            # A file below a capsule folder is that capsule's data, as old as the capsule.
+            date(manifest.outer_item, _shown(manifest.outer_item.item_id))
+        elif manifest.outer is None or manifest.outer not in judged:
             unknown.append(
                 f"{_shown(folder)} has a redaction_manifest.json and no capsule manifest "
                 "that can be read"
@@ -358,6 +428,13 @@ def judge(
             f"the capsule store {_shown(store)} is not there"
             for store in looked.required
             if not os.path.isdir(store)
+        )
+        stores = [os.path.realpath(store) for store in looked.inventories]
+        unknown.extend(
+            f"{_shown(link)} is a link out of the capsule store, which is not followed"
+            for link in looked.links
+            if link not in judged
+            and not any(_within(os.path.realpath(link), store) for store in stores)
         )
         if not dated:
             unknown.append(

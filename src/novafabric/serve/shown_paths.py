@@ -40,6 +40,7 @@ __all__ = [
     "WITHHELD_REASON",
     "full_paths",
     "shown_bundle",
+    "shown_erasure",
     "shown_fields",
     "shown_manifest",
     "shown_manifest_text",
@@ -101,6 +102,35 @@ def shown_text(text: str, root: str | os.PathLike[str], *, full: bool) -> str:
     if full or prefix == os.path.abspath(os.sep):
         return text
     return text.replace(prefix, shown_path(prefix, full=False))
+
+
+#: The fields of an erasure receipt, and of an answer that holds one, whose text can name a
+#: server path. A subject id is in none of them.
+_ERASURE_TEXT: Final = frozenset({"reason", "error_detail", "note", "detail"})
+
+
+def shown_erasure(value: Any, roots: Sequence[Path], *, full: bool) -> Any:
+    """An erasure receipt, or an answer or queue row that holds one, as a caller may see it.
+
+    Every server path in its texts is written as :func:`shown_path` does, the *roots* (the
+    folders that the texts can name) first and whole, so that a space in one does not split
+    it. Returns a copy unless *full*: what is stored is never changed.
+    """
+    if full:
+        return value
+    if isinstance(value, list):
+        return [shown_erasure(item, roots, full=False) for item in value]
+    if not isinstance(value, dict):
+        return value
+    shown = {}
+    for key, item in value.items():
+        if key in _ERASURE_TEXT and isinstance(item, str):
+            for root in sorted({os.fspath(r) for r in roots}, key=len, reverse=True):
+                item = shown_text(item, root, full=False)
+            shown[key] = shown_record(item, full=False)
+        else:
+            shown[key] = shown_erasure(item, roots, full=False)
+    return shown
 
 
 def shown_fields(body: dict[str, Any], *fields: str, full: bool) -> dict[str, Any]:
