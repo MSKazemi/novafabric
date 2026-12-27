@@ -39,6 +39,7 @@ from urllib.parse import quote
 
 from novafabric import _capsule_fs
 from novafabric._capsule_fs import read_capsule_file, read_required_capsule_member
+from novafabric._safe_path import replacing_file
 from novafabric.compliance.export._left_out import (
     SEAL_ENVELOPE,
     is_hidden,
@@ -375,49 +376,43 @@ def _write_crate(
     refuse()
 
     output_path.parent.mkdir(parents=True, exist_ok=True)
-    archive = zipfile.ZipFile(output_path, "w", zipfile.ZIP_DEFLATED)
-    try:
-        with archive as zf:
-            file_entities: list[dict[str, Any]] = []
-            total = 0
-            for rel in packed:
-                info = zipfile.ZipInfo(rel, date_time=time.localtime()[:6])
-                info.compress_type = zipfile.ZIP_DEFLATED
-                info.external_attr = 0o600 << 16
-                size = 0
-                with zf.open(info, "w", force_zip64=True) as member:
-                    for chunk in _chunks(listing.root, rel, held.get(rel)):
-                        size += len(chunk)
-                        total += len(chunk)
-                        if max_bytes is not None and total > max_bytes:
-                            raise RoCrateTooLargeError(max_bytes)
-                        member.write(chunk)
-                file_entities.append(
-                    {
-                        "@id": _entity_id(rel),
-                        "@type": "File",
-                        "name": rel.rsplit("/", 1)[-1],
-                        "encodingFormat": _mime_type(rel),
-                        "contentSize": size,
-                    }
-                )
-            metadata = _build_metadata(file_entities, run_id, complete=not (outside or lines))
-            root = next(e for e in metadata["@graph"] if e["@id"] == "./")
-            if outside:
-                root["novafabric:notCoveredBySeal"] = [
-                    {**f.as_record(), "path": printable_name(f.path)} for f in outside
-                ]
-            if lines:
-                root["novafabric:leftOut"] = ["This crate is not complete.", *lines]
-            zf.writestr(
-                _METADATA_NAME,
-                json.dumps(metadata, indent=2, ensure_ascii=False).encode("utf-8"),
+    # A failed export leaves what was at the path, and never a partial archive.
+    with replacing_file(output_path) as out, zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as zf:
+        file_entities: list[dict[str, Any]] = []
+        total = 0
+        for rel in packed:
+            info = zipfile.ZipInfo(rel, date_time=time.localtime()[:6])
+            info.compress_type = zipfile.ZIP_DEFLATED
+            info.external_attr = 0o600 << 16
+            size = 0
+            with zf.open(info, "w", force_zip64=True) as member:
+                for chunk in _chunks(listing.root, rel, held.get(rel)):
+                    size += len(chunk)
+                    total += len(chunk)
+                    if max_bytes is not None and total > max_bytes:
+                        raise RoCrateTooLargeError(max_bytes)
+                    member.write(chunk)
+            file_entities.append(
+                {
+                    "@id": _entity_id(rel),
+                    "@type": "File",
+                    "name": rel.rsplit("/", 1)[-1],
+                    "encodingFormat": _mime_type(rel),
+                    "contentSize": size,
+                }
             )
-    except BaseException:
-        # Never a partial archive that could pass for the run.
-        if output_path.is_file():
-            output_path.unlink()
-        raise
+        metadata = _build_metadata(file_entities, run_id, complete=not (outside or lines))
+        root = next(e for e in metadata["@graph"] if e["@id"] == "./")
+        if outside:
+            root["novafabric:notCoveredBySeal"] = [
+                {**f.as_record(), "path": printable_name(f.path)} for f in outside
+            ]
+        if lines:
+            root["novafabric:leftOut"] = ["This crate is not complete.", *lines]
+        zf.writestr(
+            _METADATA_NAME,
+            json.dumps(metadata, indent=2, ensure_ascii=False).encode("utf-8"),
+        )
 
     for line in omitted:
         add_export_note(f"{printable_name(capsule_dir.name)}: {line}")

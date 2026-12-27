@@ -50,7 +50,7 @@ from novafabric._capsule_fs import (
 )
 from novafabric._capsule_manifest import MANIFEST_NAMES
 from novafabric._hashutil import sha256_file_hex, sha256_hex
-from novafabric._safe_path import require_path_segment
+from novafabric._safe_path import replacing_file, require_path_segment
 from novafabric.registry.runs_cache import run_id_of
 
 from ._left_out import printable_name, unsafe_name_reason
@@ -422,7 +422,10 @@ class BagItExporter:
         )
 
         # Write ZIP
-        with zipfile.ZipFile(output_path, "w", zipfile.ZIP_DEFLATED) as zf:
+        with (
+            replacing_file(output_path) as out,
+            zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as zf,
+        ):
             prefix = self.capsule_id
 
             # Tag files
