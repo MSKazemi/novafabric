@@ -3,8 +3,10 @@
 An unsealed capsule's ``capsule.yaml`` lists each evidence file's digest, and
 maker-checker verification reads the files against it. A command that rewrites one
 lists it again, but only when the file matched its entry before the write: a file
-changed by anything else stays one that verification reports. A sealed capsule is
-never changed here; its writers refuse it, or unseal it, which takes the list out.
+changed by anything else stays one that verification reports. The one exception is
+:func:`explained_by_redaction`, which takes the word of an unsigned redaction proof,
+so its callers name what they accepted. A sealed capsule is never changed here; its
+writers refuse it, or unseal it, which takes the list out.
 
 The new ``capsule.yaml`` is not the one an earlier proposal signed, so the capsule
 has to be proposed again.
@@ -16,6 +18,7 @@ import hashlib
 import json
 import logging
 import os
+import time
 from collections.abc import Iterable, Iterator, Mapping
 from contextlib import contextmanager
 from pathlib import Path
@@ -40,10 +43,53 @@ _log = logging.getLogger(__name__)
 _KEY = "evidence_digests"
 _PROOF = "redaction-proof.json"
 _EMPTY = "sha256:" + hashlib.sha256(b"").hexdigest()
+#: Longest wait for another of our writers of the same capsule; then the write goes on.
+_LOCK_WAIT_S = 10.0
+#: Most ``unsafe_skips`` of one proof put into output.
+MAX_SHOWN_SKIPS = 100
 
 
 class RelistError(Exception):
     """The files were written and ``evidence_digests`` could not be updated."""
+
+
+@contextmanager
+def relist_lock(capsule_dir: Path) -> Iterator[None]:
+    """One of our writers at a time checks, rewrites and lists a capsule's files again.
+
+    Without it, one writer checks a file between another's append and its new entry,
+    and neither lists the file that results. The lock is on the capsule directory, so
+    no file is added to it. Not re-entrant. Where the directory cannot be locked
+    (Windows, some filesystems), or another holds it past the wait, the block runs
+    unlocked.
+    """
+    try:
+        import fcntl  # noqa: PLC0415 - not on Windows
+
+        fd = os.open(capsule_dir, os.O_RDONLY)
+    except (ImportError, OSError):
+        yield
+        return
+    try:
+        deadline = time.monotonic() + _LOCK_WAIT_S
+        while True:
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                if time.monotonic() >= deadline:
+                    _log.warning(
+                        "%s: another writer held it for over %g s; writing unlocked",
+                        visible(str(capsule_dir)),
+                        _LOCK_WAIT_S,
+                    )
+                    break
+                time.sleep(0.01)
+            except OSError:  # no directory locks on this filesystem
+                break
+        yield
+    finally:
+        os.close(fd)
 
 
 def listed_digests(capsule_dir: Path) -> dict[str, str]:
@@ -121,7 +167,9 @@ def explained_by_redaction(capsule_dir: Path, proof: Mapping[str, Any]) -> dict[
     ``nova redact`` wrote (it has no ``residual_check``) from the listed bytes.
 
     A proof records the last redaction only, so a file redacted by one run and then
-    scanned by another is not accounted for.
+    scanned by another is not accounted for. The proof is not signed, and marks added
+    to it by hand cannot be told from those of ``nova redact``: a caller names every
+    file returned and shows :func:`shown_skips` of the proof.
     """
     listed = listed_digests(capsule_dir)
     changed, missing = _differences(capsule_dir, listed)
@@ -264,6 +312,33 @@ def _write(capsule_dir: Path, manifest: dict[str, Any]) -> None:
         raise RelistError(str(exc)) from exc
 
 
+def shown_names(files: Iterable[str]) -> list[str]:
+    """Every name of *files*, fit for output: a secret in a name is masked."""
+    from novafabric.capture.secrets import redact_identifiers  # noqa: PLC0415
+
+    return sorted(visible(str(redact_identifiers(name))) for name in files)
+
+
+def shown_skips(proof: Mapping[str, Any]) -> list[dict[str, str]]:
+    """The ``unsafe_skips`` of *proof*, fit for output: masked, then cut."""
+    from novafabric.capture.secrets import (  # noqa: PLC0415
+        redact_identifiers,
+        redact_secrets_in_text,
+    )
+
+    skips = proof.get("unsafe_skips")
+    result = []
+    for skip in (skips if isinstance(skips, list) else [])[:MAX_SHOWN_SKIPS]:
+        entry = skip if isinstance(skip, dict) else {}
+        fields = {
+            name: str(redact_identifiers(str(entry.get(name, ""))))
+            for name in ("finding_id", "rule_id", "decided_by", "decided_at")
+        }
+        fields["rationale"] = redact_secrets_in_text(str(entry.get("rationale", "")))
+        result.append({name: visible(value)[:200] for name, value in fields.items()})
+    return result
+
+
 def shown(files: Iterable[str], limit: int = 10) -> str:
     """*files* for one line of output."""
     names = list(files)
@@ -275,17 +350,28 @@ def shown(files: Iterable[str], limit: int = 10) -> str:
 def relisted(path: Path) -> Iterator[None]:
     """Around a write of *path*: list it again if its capsule listed it and it matched.
 
-    The write is never failed for it: what cannot be listed again is logged, and
-    verification then reports the file.
+    Writers of a listed file take turns (:func:`relist_lock`). The write is never
+    failed for it: what cannot be listed again is logged, and verification then
+    reports the file.
     """
     capsule_dir = capsule_containing(path.parent)
-    before: dict[str, str] = {}
+    rel = ""
     if capsule_dir is not None:
-        rel = (Path(os.path.realpath(path.parent)) / path.name).relative_to(capsule_dir)
-        before = matching_entries(capsule_dir, [rel.as_posix()])
-    yield
-    if capsule_dir is None or not before:
+        rel = (Path(os.path.realpath(path.parent)) / path.name).relative_to(
+            capsule_dir
+        ).as_posix()
+    # A file that is not listed, as during a capture, takes no lock.
+    if capsule_dir is None or rel not in listed_digests(capsule_dir):
+        yield
         return
+    with relist_lock(capsule_dir):
+        before = matching_entries(capsule_dir, [rel])
+        yield
+        if before:
+            _relist_and_log(capsule_dir, before, path)
+
+
+def _relist_and_log(capsule_dir: Path, before: Mapping[str, str], path: Path) -> None:
     try:
         if relist(capsule_dir, before):
             _log.warning(

@@ -6949,6 +6949,9 @@ def create_app(
                 explained_by_redaction,
                 matching_entries,
                 relist,
+                relist_lock,
+                shown_names,
+                shown_skips,
             )
             from novafabric.capsule._unseal import has_unfinished_unseal
             from novafabric.capture._redaction_limit import (
@@ -7051,7 +7054,8 @@ def create_app(
         class _WritesUnfinishedError(Exception):
             """The writes after the scan stopped: the run may be partly redacted."""
 
-        def _redact_and_write() -> dict[str, Any]:
+        def _redact_and_write() -> tuple[dict[str, Any], dict[str, Any]]:
+            """The new proof, and what was accepted on the earlier proof's word."""
             # A prior proof is read before the scan: if it cannot be used, nothing is
             # written, so what it recorded (unsafe_skips included) is not dropped.
             prior: dict[str, Any] = {}
@@ -7080,22 +7084,38 @@ def create_app(
                 # Preserve any prior unsafe_skips
                 if prior.get("unsafe_skips"):
                     proof["unsafe_skips"] = prior["unsafe_skips"]
-                try:
-                    # Asked before the writes, as `nova redact` does.
-                    listed = matching_entries(cdir, [*staged.refs, proof_path.name])
-                    listed |= explained_by_redaction(cdir, prior)
-                    staged.commit(operation="nova serve")
-                    _write_proof(proof_path, proof)
-                except Exception as e:
-                    raise _WritesUnfinishedError(type(e).__name__) from e
-            try:
-                relist(cdir, listed)
-            except RelistError as e:
-                # Redacted all the same; `nova redact` accounts for the files and lists them.
-                logger.warning(
-                    "redact: evidence_digests of %s not updated (%s)", cdir.name, e
-                )
-            return proof
+                accepted_answer: dict[str, Any] = {}
+                with relist_lock(cdir):
+                    try:
+                        # Asked before the writes, as `nova redact` does.
+                        listed = matching_entries(cdir, [*staged.refs, proof_path.name])
+                        accepted = explained_by_redaction(cdir, prior)
+                        staged.commit(operation="nova serve")
+                        _write_proof(proof_path, proof)
+                    except Exception as e:
+                        raise _WritesUnfinishedError(type(e).__name__) from e
+                    try:
+                        relist(cdir, listed | accepted)
+                    except RelistError as e:
+                        # Redacted all the same; `nova redact` accounts for the files and
+                        # lists them.
+                        logger.warning(
+                            "redact: evidence_digests of %s not updated (%s)", cdir.name, e
+                        )
+                    else:
+                        if accepted:
+                            accepted_answer = {
+                                "accepted_through_proof": shown_names(accepted),
+                                "unsafe_skips": shown_skips(prior),
+                            }
+                            logger.warning(
+                                "redact: %s: %s accepted on the word of the earlier "
+                                "redaction proof, which is not signed (%d unsafe_skips)",
+                                cdir.name,
+                                ", ".join(accepted_answer["accepted_through_proof"]),
+                                len(accepted_answer["unsafe_skips"]),
+                            )
+            return proof, accepted_answer
 
         # The scan reads and rewrites every file of the run: one at a time per capsule,
         # held from the read of the prior proof to the write of the new one, and off the
@@ -7132,7 +7152,7 @@ def create_app(
             )
 
         try:
-            proof = await asyncio.to_thread(_redact_and_write)
+            proof, accepted_answer = await asyncio.to_thread(_redact_and_write)
         except RedactionTimeLimitError as e:
             _refused("time limit")
             raise HTTPException(
@@ -7217,9 +7237,17 @@ def create_app(
             args={"run_id": run_id},
             cli_equivalent=nova_command("nova redact", cdir),
             actor_token_fp=actor_fp,
-            extra={"findings_count": findings},
+            extra={
+                "findings_count": findings,
+                **{k: v for k, v in accepted_answer.items() if k == "accepted_through_proof"},
+            },
         )
-        return {"ok": True, "findings_count": findings, "proof_path": str(proof_path)}
+        return {
+            "ok": True,
+            "findings_count": findings,
+            "proof_path": str(proof_path),
+            **accepted_answer,
+        }
 
     # ---------- Layer B: Validate capsule ----------
 

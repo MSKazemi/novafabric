@@ -4833,14 +4833,33 @@ that list. `nova redact` and the redact route of `nova serve` list again, with i
 file they rewrote that matched its entry before the rewrite, and `redaction-proof.json`, which every
 run rewrites. `capsule.yaml` then differs from the one an earlier proposal signed, so **propose and
 approve the capsule again**, also after a run with no findings. A file that did not match before is
-never listed again; `nova redact` names it.
+not listed again, and `nova redact` names it, with the one exception below.
 
-A `nova redact` of v0.127.0 or earlier did not update the list. Run `nova redact` on the capsule
-once more: an entry is brought up to date when the redaction proof records that exactly the listed
-bytes became the bytes on disk, or were removed. That does **not** work when the capsule was redacted
-more than once and an earlier run changed a file (the proof records the last run only), when the
-redacted value was one a person chose (its digest is withheld), or when something else changed a
-file too. Capture such a run again.
+**What an earlier redaction proof accounts for.** A `nova redact` of v0.127.0 or earlier did not
+update the list. Run `nova redact` on the capsule once more, and an entry that does not match is
+brought up to date in two cases:
+
+- the proof that is there records that exactly the listed bytes became the bytes on disk, or were
+  removed;
+- for `redaction-proof.json` itself, when every other file is listed or accounted for, and either the
+  proof is the listed one with only `unsafe_skips` added, or `nova redact` wrote it from the listed
+  bytes.
+
+**The proof is not signed.** Anyone who can write the capsule can write a proof that accounts for
+their change, and `unsafe_skips` added by hand look like those of `--mark-unsafe-skip`. So the command
+names every file it accepted this way and prints the proof's `unsafe_skips`; the redact route of
+`nova serve` returns them as `accepted_through_proof` and `unsafe_skips` (the dashboard does not show
+them). **Read them before you propose the capsule.**
+
+This recovery does **not** work when the capsule was redacted more than once and an earlier run
+changed a file (the proof records the last run only), when the redacted value was one a person chose
+(its digest is withheld), or when another command or person changed a file too, including
+[our own commands of earlier releases](ops/upgrade-guide.md#capsules-that-an-earlier-releases-commands-rewrote-v01280).
+
+Commands that rewrite a listed file take turns, by a lock on the capsule directory. Where it cannot be
+locked (Windows, some network filesystems), or another holds it for over 10 seconds, the command goes
+on unlocked: do not run two such writers on one capsule at once there, or a file can be left that no
+entry matches.
 
 **Sealed capsules.** The seal holds one SHA-256 per evidence file, so a capsule with a `.seal/`
 directory is refused (exit `2`) and nothing is changed. `POST /api/runs/{run_id}/redact` answers
@@ -9644,7 +9663,8 @@ Other files added later do not count. A pass prints
 listed. Commands that rewrite a listed file of a capsule that was never sealed, such as
 [`nova redact`](#nova-redact-capsule), `nova validate --schemas --write` and the copy of
 `nova migrate`, list it again when it matched before. Releases up to v0.127.0 did not read the files,
-and their redaction left the old digests: see [`nova redact`](#nova-redact-capsule).
+and their commands that rewrote a file left the old digests:
+[what to do](ops/upgrade-guide.md#capsules-that-an-earlier-releases-commands-rewrote-v01280).
 
 **Replaced approvals (experimental).** After the result, pass or fail, the command prints one
 `replaced approval` line for each approval that a later one replaced, for every proposal of the

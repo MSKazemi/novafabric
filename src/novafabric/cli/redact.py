@@ -33,7 +33,10 @@ from novafabric.capsule._relist import (
     explained_by_redaction,
     matching_entries,
     relist,
+    relist_lock,
     shown,
+    shown_names,
+    shown_skips,
     stale_entries,
 )
 from novafabric.capsule._unseal import (
@@ -516,6 +519,44 @@ def _earlier_proof(path: Path) -> dict[str, Any]:
     return proof if isinstance(proof, dict) else {}
 
 
+def _say_accepted(
+    accepted: dict[str, str],
+    proof: dict[str, Any],
+    entry: dict[str, Any],
+    *,
+    skips_dropped: bool,
+) -> None:
+    """Name each file accepted on the earlier proof's word, and print the proof's skips."""
+    if not accepted:
+        return
+    names = shown_names(accepted)
+    skips = shown_skips(proof)
+    recorded = proof.get("unsafe_skips")
+    total = len(recorded) if isinstance(recorded, list) else 0
+    entry["accepted_through_proof"] = names[:_MAX_FILES_IN_ENTRY]
+    entry["accepted_through_proof_count"] = len(names)
+    console.print(
+        f"[yellow]![/yellow] {len(names)} file(s) did not match capsule.yaml's "
+        "evidence_digests and were accepted on the word of the earlier redaction proof, "
+        "which is not signed: check them before you propose the capsule.",
+        soft_wrap=True,
+    )
+    for name in names:
+        console.print(f"    {escape(name)}", highlight=False, soft_wrap=True)
+    dropped = " (dropped by --clear-unsafe-skips)" if total and skips_dropped else ""
+    console.print(f"  unsafe_skips in that proof: {total}{dropped}", highlight=False)
+    for skip in skips:
+        console.print(
+            f"    finding {escape(skip['finding_id'])} rule {escape(skip['rule_id'])} "
+            f"by {escape(skip['decided_by'])} at {escape(skip['decided_at'])}: "
+            f"{escape(skip['rationale'])}",
+            highlight=False,
+            soft_wrap=True,
+        )
+    if total > len(skips):
+        console.print(f"    (+{total - len(skips)} more in redaction-proof.json)")
+
+
 def _relist_and_say(
     capsule_dir: Path, listed: dict[str, str], entry: dict[str, Any]
 ) -> None:
@@ -662,7 +703,9 @@ def redact_cmd(
     evidence_digests entry is listed again with its new digest, so propose the
     capsule again afterwards. A file that did not match stays as listed and is
     named. Running this again also lists the files an older release's redaction
-    rewrote, where its redaction proof accounts for the difference.
+    rewrote, where its redaction proof accounts for the difference. The proof is
+    not signed: those files are named and its unsafe_skips printed, so check them
+    before you propose the capsule.
 
     While a legal hold is active, a retention binding with legal_hold: true
     matches the capsule, or a WORM lock is on the run, nothing is changed
@@ -765,9 +808,10 @@ def redact_cmd(
                 entry["seal_moved_to"] = _unseal(capsule_dir, rationale).seal_moved_to
             else:
                 _finish_unseal(capsule_dir)
-            listed = matching_entries(capsule_dir, [proof_path.name])
-            _write_proof(proof_path, proof)
-            _relist_and_say(capsule_dir, listed, entry)
+            with relist_lock(capsule_dir):
+                listed = matching_entries(capsule_dir, [proof_path.name])
+                _write_proof(proof_path, proof)
+                _relist_and_say(capsule_dir, listed, entry)
         if mark_unsafe_skip and (
             notice := credential_warning(
                 {"rationale": rationale},
@@ -833,22 +877,30 @@ def redact_cmd(
                     entry["seal_moved_to"] = _unseal(capsule_dir, rationale).seal_moved_to
                 else:
                     _finish_unseal(capsule_dir)
-                with _writes(seal_removed=sealed or unfinished):
-                    # A staged capsule.yaml must not replace other bytes than it was made of.
-                    if manifest is not None and manifest != read_capsule_file(
-                        capsule_dir, "capsule.yaml", operation="nova redact"
-                    ):
-                        raise OSError("capsule.yaml is not as the unseal was to leave it")
-                    # Named only now: a refused redaction has rewritten none of them.
-                    entry["redacted_files"] = redacted[:_MAX_FILES_IN_ENTRY]
-                    entry["redacted_files_count"] = len(redacted)
-                    # Asked before the writes: only a file that is as listed now, or
-                    # differs as an earlier redaction recorded, is listed again.
-                    listed = matching_entries(capsule_dir, [*staged.refs, proof_path.name])
-                    listed |= explained_by_redaction(capsule_dir, earlier_proof)
-                    staged.commit(operation="nova redact")
-                    _write_proof(proof_path, proof)
-                _relist_and_say(capsule_dir, listed, entry)
+                # Held until the files are listed again, so no writer of ours comes between.
+                with relist_lock(capsule_dir):
+                    with _writes(seal_removed=sealed or unfinished):
+                        # A staged capsule.yaml must not replace other bytes than it was
+                        # made of.
+                        if manifest is not None and manifest != read_capsule_file(
+                            capsule_dir, "capsule.yaml", operation="nova redact"
+                        ):
+                            raise OSError("capsule.yaml is not as the unseal was to leave it")
+                        # Named only now: a refused redaction has rewritten none of them.
+                        entry["redacted_files"] = redacted[:_MAX_FILES_IN_ENTRY]
+                        entry["redacted_files_count"] = len(redacted)
+                        # Asked before the writes: only a file that is as listed now, or
+                        # differs as an earlier redaction recorded, is listed again.
+                        listed = matching_entries(
+                            capsule_dir, [*staged.refs, proof_path.name]
+                        )
+                        accepted = explained_by_redaction(capsule_dir, earlier_proof)
+                        staged.commit(operation="nova redact")
+                        _write_proof(proof_path, proof)
+                    _relist_and_say(capsule_dir, listed | accepted, entry)
+                    _say_accepted(
+                        accepted, earlier_proof, entry, skips_dropped=clear_unsafe_skips
+                    )
         except RedactionTimeLimitError as exc:
             entry["refused"] = f"time limit of {exc.seconds} s; nothing was redacted"
             console.print(

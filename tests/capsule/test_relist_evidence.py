@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import threading
 from pathlib import Path
 from typing import Any
 
@@ -17,10 +18,12 @@ import yaml
 from typer.testing import CliRunner, Result
 
 from novafabric.capsule._relist import (
+    MAX_SHOWN_SKIPS,
     RelistError,
     explained_by_redaction,
     matching_entries,
     relist,
+    shown_skips,
     stale_entries,
 )
 from novafabric.capsule_migration._converter import CapsuleMigrator
@@ -261,3 +264,69 @@ def test_a_migrated_copy_lists_the_files_the_migration_rewrote(tmp_path: Path) -
     assert "lineage.jsonl" in yaml.safe_load((copy / "capsule.yaml").read_text())[
         "evidence_digests"
     ]
+
+
+_HAND_SKIP = {
+    "finding_id": "by-hand",
+    "rule_id": "aws-access-key-id",
+    "rationale": f"added by hand {_KEY}",
+    "decided_by": "nobody",
+    "decided_at": "2026-01-01T00:00:00Z",
+}
+
+
+def test_redact_names_what_it_accepts_on_the_proofs_word_and_prints_its_skips(
+    tmp_path: Path,
+) -> None:
+    """The proof is not signed: a mark added by hand cannot be told from ours."""
+    capsule = _capsule(tmp_path)
+    proof = recompute_chain_hash({"findings": [], "targets": [], "residual_check": {}})
+    (capsule / _PROOF).write_text(json.dumps(proof, indent=2))
+    _list_again(capsule)
+    marked = recompute_chain_hash({**proof, "unsafe_skips": [_HAND_SKIP]})
+    (capsule / _PROOF).write_text(json.dumps(marked, indent=2))
+
+    said = " ".join(_redact(capsule).output.split())
+
+    assert "accepted on the word of the earlier redaction proof" in said
+    assert _PROOF in said and "unsafe_skips in that proof: 1" in said
+    assert "by-hand" in said and "added by hand" in said
+    assert _KEY not in said
+
+
+def test_redact_of_matching_files_accepts_nothing_on_a_proofs_word(tmp_path: Path) -> None:
+    said = _redact(_capsule(tmp_path)).output
+    assert "accepted on the word" not in said
+
+
+@pytest.mark.parametrize(
+    "skips", [None, "not a list", [None, 3], [{"rationale": "x" * 500}], [{}] * 150]
+)
+def test_shown_skips_are_bounded_whatever_the_proof_holds(skips: Any) -> None:
+    result = shown_skips({"unsafe_skips": skips})
+    assert len(result) <= MAX_SHOWN_SKIPS
+    assert all(len(value) <= 200 for skip in result for value in skip.values())
+
+
+def test_writers_of_one_listed_file_take_turns(tmp_path: Path) -> None:
+    """Unlocked, one checked the file between another's append and its new entry."""
+    for number in range(20):
+        capsule = tmp_path / str(number) / "cap"
+        capsule.mkdir(parents=True)
+        (capsule / "assets.jsonl").write_text("")
+        _list_again(capsule, {"run_id": "cap"})
+        start = threading.Barrier(4)
+
+        def record(ref: str, capsule: Path = capsule, start: threading.Barrier = start) -> None:
+            start.wait()
+            record_asset_consumption(ref, "approved", capsule)
+
+        writers = [
+            threading.Thread(target=record, args=(f"agent/{i}@1",)) for i in range(4)
+        ]
+        for writer in writers:
+            writer.start()
+        for writer in writers:
+            writer.join()
+
+        assert stale_entries(capsule) == ()
