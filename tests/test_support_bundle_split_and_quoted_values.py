@@ -6,7 +6,9 @@ exported record.
 
 from __future__ import annotations
 
+import re
 import time
+from collections.abc import Callable
 from pathlib import Path
 
 import pytest
@@ -502,3 +504,144 @@ def test_long_hostile_lines_take_linear_time(unit: str) -> None:
     started = time.process_time()
     redact_line(unit * 20_000)
     assert time.process_time() - started < 20
+
+
+#: Split keys that run into what follows them: the first part long, the apostrophe in each
+#: way it is written, and the older short forms.
+_KEYS_BEFORE = [
+    "sk-proj-a1b2c3d4e5f6g7h8i9j0k1'",
+    "sk-svcacct-a1b2c3d4e5f6g7h8i9j0k1\\'",
+    "sk-admin-a1b2c3d4e5f6g7h8i9j0k1'\"'\"'",
+    "sk-ant-api03-a1b2c3d4e5f6g7h8i9j0k1'",
+    "sk-abcd'",
+    "sk-ab'",
+    "sk-'",
+]
+_TAIL = "Hunter2" + "Value99"
+#: Longer than twenty characters, with letters and digits: a token as URL userinfo.
+_URL_TOKEN = "a1b2c3d4e5" + "f6g7h8i9j0k1"
+
+
+@pytest.mark.parametrize("key", _KEYS_BEFORE)
+@pytest.mark.parametrize(
+    ("rest", "secret"),
+    [
+        (f"--password {_TAIL}", _TAIL),
+        (f"--password={_TAIL}", _TAIL),
+        (f'--password "{_TAIL}"', _TAIL),
+        (f"--password='{_TAIL}'", _TAIL),
+        (f"--token {_TAIL}", _TAIL),
+        (f'--api-key="{_TAIL}"', _TAIL),
+        (f"--client-secret {_TAIL}", _TAIL),
+        (f"auth:bob:{_TAIL}", _TAIL),
+        (f"Bearer {_TAIL}", _TAIL),
+        (f"https://{_URL_TOKEN}@h/x", _URL_TOKEN),
+    ],
+)
+def test_a_split_key_does_not_take_the_name_of_the_value_after_it(
+    key: str, rest: str, secret: str
+) -> None:
+    assert secret not in redact_line(rest)
+    for mask in (redact_line, mask_record_text):
+        out = mask(key + rest)
+        assert secret not in out, f"{mask.__name__}: {out!r}"
+        assert "a1b2c3d4e5f6" not in out, f"{mask.__name__}: {out!r}"
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        f"sk-proj-abcd'efghij&{_TAIL}",
+        f"sk-svcacct-abcd'efgh&{_TAIL}",
+        f"sk-abcd'efgh!{_TAIL}",
+        f"sk-proj-a1b2c3d4e5f6g7h8i9j0k1'wxyz&{_TAIL}",
+        f"sk-proj-abcd\\'efghij&{_TAIL}",
+    ],
+)
+@pytest.mark.parametrize(
+    "line",
+    [
+        "--password {}",
+        "--password={}",
+        '--password "{}"',
+        '--password="{}"',
+        "--token {}",
+        "--api-key={}",
+        "-u bob:{}",
+        "--user=bob:{}",
+        "password={}",
+        "postgresql://u:{}@db/x",
+    ],
+)
+def test_a_value_that_holds_a_split_key_is_masked_whole(line: str, value: str) -> None:
+    for mask in (redact_line, mask_record_text):
+        out = mask(line.format(value))
+        for part in (_TAIL, "efgh", "wxyz", "a1b2c3d4e5f6"):
+            assert part not in out, f"{mask.__name__}: {out!r}"
+
+
+_OTHER_SECRETS = [
+    f"--password {_TAIL}",
+    f"--token='{_TAIL}'",
+    f'password="{_TAIL}"',
+    f"--api-key={_TAIL}",
+    f"Bearer {_TAIL}",
+    f"auth: bob:{_TAIL}",
+]
+
+
+def _cases_of(test: object) -> list[str]:
+    return list(test.pytestmark[0].args[1])  # type: ignore[attr-defined]
+
+
+def _hidden(mask: Callable[[str], str], line: str) -> set[str]:
+    """The words of *line* that *mask* does not show."""
+    out = mask(line)
+    return {word for word in re.findall(r"[A-Za-z0-9]{4,}", line) if word not in out}
+
+
+@pytest.mark.parametrize(
+    "case",
+    _cases_of(test_a_key_split_by_an_apostrophe_is_masked)
+    + _cases_of(test_a_split_key_with_a_short_or_signed_rest_is_masked)
+    + _cases_of(test_a_split_key_with_a_short_rest_of_letters_is_masked),
+)
+def test_what_two_lines_mask_apart_stays_masked_in_one(case: str) -> None:
+    for mask in (redact_line, mask_record_text):
+        for other in _OTHER_SECRETS:
+            hidden = _hidden(mask, case) | _hidden(mask, other)
+            for line in (f"{case} {other}", f"{case}'{other}", f"{other} {case}"):
+                out = mask(line)
+                shown = sorted(word for word in hidden if word in out)
+                assert not shown, f"{mask.__name__}({line!r}) = {out!r}"
+
+
+@pytest.mark.parametrize(
+    "unit",
+    [
+        "sk-'--password ",
+        "sk-abcd'efgh ",
+        "sk-abcd'--token x ",
+        "sk-abcdefghijklmnopqrstuvwxyz0123'--password x' ",
+        "--password sk-ab'cd ",
+        "sk-ab'auth:a:",
+        "sk-ab'Bearer ",
+        "sk-ab'-u a:",
+        "sk-ab'https://",
+        "a",
+        "a'",
+    ],
+)
+def test_a_long_line_with_split_keys_is_masked_quickly(unit: str) -> None:
+    line = ("sk-" + unit * 80_000)[:80_000]
+    started = time.process_time()
+    redact_line(line)
+    assert time.process_time() - started < 5
+
+
+def test_a_split_key_leaves_the_word_auth_to_its_own_rule() -> None:
+    """The password looks like a URL, so its rule reads it only after the other rules."""
+    password = "Plain" + "wordsecret"
+    line = f"sk-proj-abcd'auth:bob:{password}sk-admin-https://{_NL},"
+    for mask in (redact_line, mask_record_text):
+        assert password not in mask(line), mask(line)

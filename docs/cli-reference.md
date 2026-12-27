@@ -12912,7 +12912,8 @@ From `v29` (experimental) a `Bearer` credential is also read over up to four apo
 YAML writes one inside single quotes).
 From `v30` (experimental) the rest of an `sk-` key split by an apostrophe is also replaced when it is one to seven
 letters after a first part that ends in a letter or a digit (`sk-ab'abcd`), except `s`, `t`, `d`, `m`, `ll`, `re` and
-`ve` (`sk-learn's`), and when the part before the apostrophe is long. After a token or key name, a quoted value that
+`ve` (`sk-learn's`) and `auth` before a `:` (it names a `user:password` pair), and when the part before the
+apostrophe is long. After a token or key name, a quoted value that
 is `;`, any spaces and then one word of eight characters or more is replaced without a digit
 (`token="; examplevalue"`).
 In audit records a value is also replaced under a camel-case key such as `accessToken`, `clientSecret` or `dbPass`.

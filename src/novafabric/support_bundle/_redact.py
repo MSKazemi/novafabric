@@ -761,7 +761,8 @@ _BEARER_RE = re.compile(
 #: ``\\'``, and a rest that starts with ``-`` or ``_``, or a shorter one that holds a digit.
 #: v30: the first part may be long (the key was split in its middle), and a shorter rest of
 #: letters counts after a first part that ends in a letter or a digit, unless it is what an
-#: English word takes after an apostrophe (``sk-learn's``). ``'sk-'prod`` names a prefix.
+#: English word takes after an apostrophe (``sk-learn's``), or ``auth:``, which has a rule of
+#: its own. ``'sk-'prod`` names a prefix.
 _APOSTROPHE = r"""(?:\\{0,4}+'(?:"'"')?)"""
 _NO_SECRET_NAME_HERE = (
     r"(?!(?=[A-Za-z0-9_\-]*?(?i:" + _DENY_FRAGMENTS + r"))"
@@ -781,7 +782,8 @@ _SPLIT_KEY_RE = re.compile(
     + r"|(?=[A-Za-z_\-]{0,6}+[0-9])[A-Za-z0-9_\-]{1,7}+)"
     + rf"(?:{_APOSTROPHE}{_NO_SECRET_NAME_HERE}[A-Za-z0-9_\-]++)*+"
     + rf"|(?<=[A-Za-z0-9]){_APOSTROPHE}{_SPLIT_KEY_MIDDLE}"
-    + r"(?!(?i:s|t|d|m|ll|re|ve)(?![A-Za-z]))(?=[_\-]{0,6}+[A-Za-z])"
+    + r"""(?!(?i:s|t|d|m|ll|re|ve)(?![A-Za-z])|(?i:auth)[\\"']*+[ \t]*+:)"""
+    + r"(?=[_\-]{0,6}+[A-Za-z])"
     + r"[A-Za-z_\-]{1,7}+(?![A-Za-z0-9_\-]))"
 )
 
@@ -1306,6 +1308,49 @@ def _named_spans(text: str) -> list[tuple[int, int]]:
     return spans + _encoded_url_password_spans(text) + _url_password_spans(text)
 
 
+def _value_spans(text: str) -> set[tuple[int, int]]:
+    """Where the values are that a key, a parameter, a flag or a URL names as secret."""
+    return {
+        *_named_spans(text),
+        *((max(m.end(1), m.end(2)), m.end()) for m in _FLAG_VALUE_RE.finditer(text)),
+        *((m.end(1), m.end()) for m in _CLI_USER_PASSWORD_RE.finditer(text)),
+        *_nested_spans(text, _NESTED_PARAM_RE),
+        *_nested_spans(text, _ENCODED_NESTED_RE),
+        *_nested_spans(text, _BODY_NAME_RE, _opens_a_form_body),
+    }
+
+
+def _blanked(text: str, spans: list[tuple[int, int]]) -> str:
+    """*text* with each of *spans*, in order, filled in at the same length, as a mark is."""
+    pieces: list[str] = []
+    done = 0
+    for start, end in spans:
+        pieces += (text[done:start], "[", "x" * (end - start - 2), "]")
+        done = end
+    return "".join(pieces) + text[done:]
+
+
+def _mask_split_keys(line: str) -> str:
+    """*line* with each split ``sk-`` key masked (ruleset v22), and what a rule finds there.
+
+    A match can take the name that a later rule goes by (``sk-…'--password x``) or a part of
+    the value that one reads (``--password sk-…'efgh&more``). So the rules read the line
+    before the key is replaced, and what they find is masked together with the keys.
+    """
+    spans = [m.span() for m in _SPLIT_KEY_RE.finditer(line)]
+    if not spans:
+        return line
+    spans += _value_spans(line)
+    spans += _auth_pair_spans(line)
+    for after_name in (_BEARER_RE, _BASIC_RE, _QUERY_SECRET_RE, _WEBHOOK_URL_RE):
+        spans += [(m.end(1), m.end()) for m in after_name.finditer(line)]
+    for before_at in (_URL_USERINFO_RE, _URL_TOKEN_RE):
+        spans += [(m.end(1), m.end() - 1) for m in before_at.finditer(line)]
+    for whole in (_JWT_RE, _VALUE_SECRET_RE):
+        spans += [m.span() for m in whole.finditer(line)]
+    return _mask_spans(line, [(start, end) for start, end in spans if end > start])
+
+
 def _mask_scheme_credentials(line: str) -> str:
     """*line* with the credential after each ``Bearer`` and ``Basic`` masked.
 
@@ -1326,21 +1371,8 @@ def _mask_scheme_credentials(line: str) -> str:
             found = scheme.search(line, found.end(1))
     if not credentials:
         return line
-    pieces: list[str] = []
-    done = 0
-    for start, end in sorted(credentials):
-        pieces += (line[done:start], "[", "x" * (end - start - 2), "]")
-        done = end
     named, others = (
-        {
-            *_named_spans(text),
-            *((max(m.end(1), m.end(2)), m.end()) for m in _FLAG_VALUE_RE.finditer(text)),
-            *((m.end(1), m.end()) for m in _CLI_USER_PASSWORD_RE.finditer(text)),
-            *_nested_spans(text, _NESTED_PARAM_RE),
-            *_nested_spans(text, _ENCODED_NESTED_RE),
-            *_nested_spans(text, _BODY_NAME_RE, _opens_a_form_body),
-        }
-        for text in (line, "".join(pieces) + line[done:])
+        _value_spans(text) for text in (line, _blanked(line, sorted(credentials)))
     )
     if named <= others:  # No credential names a value: the rules after this one find them all.
         return _mask_spans(line, credentials)
@@ -1418,7 +1450,7 @@ def _redact_line_by_the_rules(line: str) -> str:
     line = _mask_key_blocks(line)
     line = decode_parameter_names(line, _names_a_secret)
     line = _HEADER_SECRET_RE.sub(lambda m: f"{m.group(1)}{m.group(2) or ''}{REDACTED}", line)
-    line = _SPLIT_KEY_RE.sub(REDACTED, line)
+    line = _mask_split_keys(line)
     line = _mask_scheme_credentials(line)
     line = _QUERY_SECRET_RE.sub(lambda m: f"{m.group(1)}{REDACTED}", line)
     line = _mask_spans(line, _nested_spans(line, _NESTED_PARAM_RE))
