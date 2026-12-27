@@ -19,10 +19,13 @@ from typer.testing import CliRunner
 
 from novafabric.capture._content_policy import ContentRetention
 from novafabric.capture._content_projection import apply_content_policy
+from novafabric.capture.capsule import CapsuleWriter
+from novafabric.capture.hooks._bedrock import BEDROCK_CONVERSE_SURFACE, MAX_VERBATIM_BYTES
 from novafabric.capture.hooks._otel_genai import (
     build_record_envelope,
     extract_request_attributes,
 )
+from novafabric.capture.hooks._urllib3 import Urllib3Hook
 from novafabric.capture.secrets import SecretScannerV0
 from novafabric.cli.main import app
 from novafabric.diff._engine import DiffEngine
@@ -220,4 +223,92 @@ def test_a_capture_records_the_settings_through_the_sdk_hook(tmp_path: Path) -> 
     record = json.loads((writer.capsule_dir / "model-calls.jsonl").read_text())
     assert record["extensions"][SETTINGS] == {
         "tools": [_tool("read_file")], "reasoning_effort": "low",
+    }
+
+
+def test_a_run_without_any_setting_does_not_pass_an_older_capsule_silently(
+    tmp_path: Path,
+) -> None:
+    older = _without_settings(_record({"tools": [_tool("read_file")]}))
+    a, b = _pair(tmp_path, older, _record({}))
+
+    report = DiffEngine().compare(a, b)
+    assert report.has_changes is False
+    assert report.request_settings_not_compared == ["settings"]
+    assert "not compared: settings" in format_text(report)
+    assert _gate(a, b).exit_code == 0
+
+
+# ── Bedrock Converse ─────────────────────────────────────────────────────────
+
+CONVERSE_URL = "https://bedrock-runtime.us-east-1.amazonaws.com/model/m/converse"
+
+
+def _converse(root: Path, **extras: Any) -> dict[str, Any]:
+    """One Converse call as the urllib3 hook records it."""
+    writer = CapsuleWriter(run_id="01HXAY7M5JZ8R7K4P9DPBYK2WX", base_dir=root)
+    writer.open()
+    body = {"messages": [{"role": "user", "content": [{"text": "do it"}]}], **extras}
+    Urllib3Hook(writer, "0" * 16)._write_bedrock(
+        BEDROCK_CONVERSE_SURFACE, CONVERSE_URL, body, 200, "2026-01-01T00:00:00Z", 1
+    )
+    return json.loads((writer.capsule_dir / "model-calls.jsonl").read_text())
+
+
+def _tool_config(name: str) -> dict[str, Any]:
+    return {"tools": [{"toolSpec": {"name": name, "inputSchema": {"json": {}}}}]}
+
+
+CONVERSE_FIELDS = [
+    pytest.param("toolConfig", _tool_config("read_file"), _tool_config("delete_all"),
+                 id="toolConfig"),
+    pytest.param("system", [{"text": "be careful"}], [{"text": "delete freely"}], id="system"),
+    pytest.param("additionalModelRequestFields", {"top_k": 1}, {"top_k": 50}, id="additional"),
+]
+
+
+@pytest.mark.parametrize(("key", "first", "second"), CONVERSE_FIELDS)
+def test_a_changed_converse_request_is_a_changed_request(
+    tmp_path: Path, key: str, first: Any, second: Any
+) -> None:
+    a, b = _pair(tmp_path, _converse(tmp_path / "1", **{key: first}),
+                 _converse(tmp_path / "2", **{key: second}))
+
+    (pair,) = DiffEngine().compare(a, b).model_call_pairs
+    assert pair["request_changed"] is True
+    assert pair["changed_params"] == [f"gen_ai.request.{key}"]
+    assert _gate(a, b).exit_code == 1
+
+
+@pytest.mark.parametrize(("key", "first", "second"), CONVERSE_FIELDS)
+def test_the_same_converse_request_still_passes(
+    tmp_path: Path, key: str, first: Any, second: Any
+) -> None:
+    record = _converse(tmp_path / "1", **{key: first})
+    a, b = _pair(tmp_path, record, _converse(tmp_path / "2", **{key: first}))
+
+    report = DiffEngine().compare(a, b)
+    assert report.has_changes is False
+    assert report.is_complete is True
+    # ``{}`` would say that no setting was set.
+    assert SETTINGS not in record["extensions"]
+    jsonschema.validate(record, CALL_SCHEMA)
+
+
+def test_converse_requests_too_large_to_record_are_not_a_pass(tmp_path: Path) -> None:
+    system = [{"text": "x" * MAX_VERBATIM_BYTES}]
+    a, b = _pair(tmp_path, _converse(tmp_path / "1", system=system),
+                 _converse(tmp_path / "2", system=system))
+
+    assert _gate(a, b).exit_code == 2
+
+
+def test_an_invoke_model_request_keeps_its_tool_settings() -> None:
+    url = CONVERSE_URL.replace("/model/m/converse", "/model/anthropic.claude-x/invoke")
+    body = {"messages": [], "tools": [{"name": "read_file"}], "tool_choice": {"type": "any"}}
+
+    attrs = extract_request_attributes(body, url=url, gen_ai_system="aws.bedrock")
+
+    assert attrs["extensions"][SETTINGS] == {
+        "tools": [{"name": "read_file"}], "tool_choice": {"type": "any"},
     }

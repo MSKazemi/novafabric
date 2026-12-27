@@ -58,7 +58,7 @@ _REQUEST_FIELD_MAP: tuple[tuple[str, str, type | tuple[type, ...]], ...] = (
 REQUEST_SETTINGS_EXT = "io.novafabric.request_settings"
 _SETTING_KEYS = (
     "tools", "tool_choice", "functions", "function_call", "response_format",
-    "reasoning_effort",
+    "reasoning_effort", "toolConfig",
 )
 #: Responses API objects under names other APIs use for a prompt, so only an object.
 _OBJECT_SETTING_KEYS = ("reasoning", "text")
@@ -211,6 +211,8 @@ def extract_request_attributes(
     # before extraction. Adapters are pure dict→dict transforms with no
     # side effects; passthrough for OpenAI-shaped bodies.
     from novafabric.capture.body_adapters import adapt_body
+    # The adapters keep only what the semconv names, so settings are read before them.
+    settings = _request_settings(body)
     body = adapt_body(body, url=url)
 
     model = str(body["model"] if "model" in body
@@ -238,7 +240,6 @@ def extract_request_attributes(
     from novafabric.capture.hooks._hf_identity import IDENTITY_EXT, identity_extension
 
     identity = identity_extension(gen_ai_system, body.get("model"))
-    settings = _request_settings(body)
     attrs["extensions"] = {} if identity is None else {IDENTITY_EXT: identity}
     attrs["extensions"][REQUEST_SETTINGS_EXT] = settings
 

@@ -571,7 +571,7 @@
         },
         "io.novafabric.request_settings": {
           "type": "object",
-          "description": "Additive, optional. The request settings beside the gen_ai.request.* fields: tools, tool_choice, functions, function_call, response_format, reasoning_effort, the Responses API reasoning and text objects, and max_completion_tokens (also recorded as gen_ai.request.max_tokens). An empty object: none was set. Absent: not recorded."
+          "description": "Additive, optional. The request settings beside the gen_ai.request.* fields: tools, tool_choice, functions, function_call, response_format, reasoning_effort, toolConfig, the Responses API reasoning and text objects, and max_completion_tokens (also recorded as gen_ai.request.max_tokens). An empty object: none was set. Absent: not recorded, or a Bedrock Converse call, whose system, toolConfig and additionalModelRequestFields are in io.novafabric.bedrock.request."
         },
         "io.novafabric.stream_complete": {
           "type": "boolean",

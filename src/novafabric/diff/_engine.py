@@ -27,8 +27,13 @@ from novafabric._capsule_fs import (
 from novafabric._capsule_incomplete import capsule_streams_present, capture_incomplete_note
 from novafabric._decode_error import without_document
 from novafabric._record_limit import TooManyRecordsError, check_record_count
+from novafabric.capture.hooks._bedrock import (
+    BEDROCK_CONVERSE_STREAM_SURFACE,
+    BEDROCK_CONVERSE_SURFACE,
+    BEDROCK_REQUEST_EXT,
+)
 from novafabric.capture.hooks._otel_genai import REQUEST_SETTINGS_EXT
-from novafabric.capture.hooks._sdk_streams import REFUSAL_EXT
+from novafabric.capture.hooks._sdk_streams import API_SURFACE_EXT, REFUSAL_EXT
 from novafabric.capture.hooks._tool_call_refs import (
     OTHER_TOOL_CALLS_EXT,
     TOOL_CALLS_DROPPED_EXT,
@@ -54,6 +59,7 @@ from novafabric.diff._withheld import (
     NOT_COMPARABLE_OTHER_KEY,
     NOT_COMPARABLE_UNAVAILABLE,
     NOT_RECORDED,
+    REQUEST_NOT_RECORDED,
     TOOL_CALLS_NOT_RECORDED,
     error_not_compared,
     error_note,
@@ -635,8 +641,40 @@ def _compare_settings(
                 changed_params = [p for p in changed_params if p != _MAX_TOKENS]
             else:
                 not_compared.discard(_LIMIT_SPELLING)
-            return changed_params, sorted(not_compared)
+            # ``{}`` names no key, yet the other record may have had any of them set.
+            return changed_params, sorted(not_compared) or ["settings"]
     return changed_params, []
+
+
+_CONVERSE_SURFACES = (BEDROCK_CONVERSE_SURFACE, BEDROCK_CONVERSE_STREAM_SURFACE)
+
+
+def _compare_bedrock_request(a: dict[str, Any], b: dict[str, Any]) -> tuple[list[str], bool]:
+    """``(changed_params, not_recorded)`` for a Converse request beside its messages.
+
+    ``system``, ``toolConfig`` and ``additionalModelRequestFields`` are kept in an
+    extension of their own, in older captures too. Above the size limit only a marker
+    is kept, and two markers establish nothing.
+    """
+    if any(_extension(r, API_SURFACE_EXT) not in _CONVERSE_SURFACES for r in (a, b)):
+        return [], False
+    if _native_withheld_block(a) is not None or _native_withheld_block(b) is not None:
+        return [], False  # compared by keyed digest only
+    found = [_extension(r, BEDROCK_REQUEST_EXT) for r in (a, b)]
+    kept_a, kept_b = (value if isinstance(value, dict) else {} for value in found)
+    omitted_a, omitted_b = "omitted" in kept_a, "omitted" in kept_b
+    if omitted_a and omitted_b:
+        return [], True
+    if omitted_a or omitted_b:  # one request is over the limit and the other is not
+        keys = sorted(kept_b if omitted_a else kept_a) or ["settings"]
+    else:
+        keys = sorted(
+            key
+            for key in kept_a.keys() | kept_b.keys()
+            if (key in kept_a) != (key in kept_b)
+            or values_differ(kept_a.get(key), kept_b.get(key))
+        )
+    return [f"gen_ai.request.{key}" for key in keys], False
 
 
 _RESULT_DIGEST = "io.novafabric.result_digest"
@@ -815,8 +853,9 @@ def _compare_beside_choices(a: dict[str, Any], b: dict[str, Any]) -> tuple[bool,
     """``(changed, not_recorded)`` for what a reply holds outside its choices.
 
     Refusal texts, and the custom and legacy function calls. ``not_recorded``: a call
-    was dropped, or one side asked for a call that only the other side recorded (a
-    capsule written before such calls were kept), so equality cannot be established.
+    was dropped, or only one side recorded a call that the other asked for or marked
+    as dropped (a capsule written before such calls were kept), so equality cannot be
+    established.
     """
     dropped = bool(_extension(a, TOOL_CALLS_DROPPED_EXT) or _extension(b, TOOL_CALLS_DROPPED_EXT))
     if _withholds_content(a) or _withholds_content(b):
@@ -825,7 +864,11 @@ def _compare_beside_choices(a: dict[str, Any], b: dict[str, Any]) -> tuple[bool,
     calls_a, calls_b = _extension(a, OTHER_TOOL_CALLS_EXT), _extension(b, OTHER_TOOL_CALLS_EXT)
     if values_differ(calls_a, calls_b):
         if any(
-            not calls and _asked_for_unrecorded_calls(record)
+            not calls
+            and (
+                _asked_for_unrecorded_calls(record)
+                or _extension(record, TOOL_CALLS_DROPPED_EXT)
+            )
             for record, calls in ((a, calls_a), (b, calls_b))
         ):
             dropped = True
@@ -1000,6 +1043,8 @@ class DiffEngine:
                 report.request_settings_not_compared = sorted(
                     {*report.request_settings_not_compared, *not_compared}
                 )
+                bedrock_params, request_not_recorded = _compare_bedrock_request(a, b)
+                changed_params = sorted([*changed_params, *bedrock_params])
                 req_a = {
                     "model": a.get("gen_ai.request.model"),
                     "messages": a.get("gen_ai.request.messages"),
@@ -1053,6 +1098,8 @@ class DiffEngine:
                 resp_changed = resp_changed or beside_changed
                 if calls_not_recorded:
                     content.setdefault("content_not_comparable", TOOL_CALLS_NOT_RECORDED)
+                if request_not_recorded:
+                    content.setdefault("content_not_comparable", REQUEST_NOT_RECORDED)
                 changed = (
                     req_changed
                     or resp_changed

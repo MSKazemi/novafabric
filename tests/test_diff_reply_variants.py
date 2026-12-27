@@ -187,6 +187,25 @@ def test_an_older_record_of_the_call_is_not_comparable_rather_than_changed(
     assert _gate(a, b).exit_code == 2
 
 
+def test_an_older_reply_with_a_function_and_a_custom_call_is_not_comparable(
+    tmp_path: Path,
+) -> None:
+    function = types.SimpleNamespace(
+        id="f1", type="function",
+        function=types.SimpleNamespace(name="read_file", arguments="{}"),
+    )
+    (custom,) = _custom("ls")[0].tool_calls
+    reply = _message(tool_calls=[function, custom]), "tool_calls"
+    a, b = _capture(tmp_path, "a", reply), _capture(tmp_path, "b", reply)
+    old = _record(a)
+    del old["extensions"][OTHER]
+    old["extensions"][DROPPED] = 1
+    _rewrite(a, old)
+
+    assert DiffEngine().compare(a, b).has_changes is False
+    assert _gate(a, b).exit_code == 2
+
+
 def test_a_streamed_custom_call_and_function_call_are_recorded(tmp_path: Path) -> None:
     def fold(*deltas: dict[str, Any]) -> Any:
         accumulator = OpenAIChatStreamAccumulator()

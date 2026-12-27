@@ -2558,17 +2558,26 @@ and `--assert-no-regressions` exits **`2`** when nothing else differs.
   `response_changed`.
 - A refusal text (`io.novafabric.refusal`), an OpenAI custom tool call and the legacy
   `function_call` (both in `io.novafabric.other_tool_calls`, with name and input) are part of the
-  reply: a difference, or one side only, is `response_changed`.
+  reply: a difference, or one side only, is `response_changed`. A baseline from an earlier version
+  that called a Responses API custom tool recorded neither the call nor a mark, so it reads as
+  changed (exit **`1`**) even against an identical run: re-capture it.
 - The request includes the tool definitions, `tool_choice`, `functions`, `function_call`,
   `response_format`, `reasoning_effort`, the Responses API `reasoning` and `text` objects
   (`extensions["io.novafabric.request_settings"]`) and `max_completion_tokens` (recorded as
   `gen_ai.request.max_tokens`). A change is listed in `changed_params`. A capsule written before
   they were recorded is not read as changed: the report names them in
-  `request_settings_not_compared`, and that note does not change the exit code. Re-capture the
-  baseline to compare them. Other request fields are not compared.
-- A pair that dropped a tool call (`io.novafabric.tool_calls_dropped`), or where one side asked
-  for a call that only the other side recorded, has `content_not_comparable: "tool calls not
-  recorded"`. With nothing else different, `--assert-no-regressions` exits **`2`**.
+  `request_settings_not_compared` (`settings` when the newer run set none), and that note does not
+  change the exit code. Re-capture the baseline to compare them. Other request fields are not
+  compared.
+- A Bedrock `Converse` / `ConverseStream` request is compared by its `system`, `toolConfig` and
+  `additionalModelRequestFields` (`extensions["io.novafabric.bedrock.request"]`, recorded by
+  earlier versions too), listed in `changed_params` under those names. When they were too large
+  to record on both sides, the pair has `content_not_comparable: "request too large to record"`,
+  and with nothing else different `--assert-no-regressions` exits **`2`**.
+- A pair in which either record dropped a tool call (`io.novafabric.tool_calls_dropped`), or in
+  which one side asked for or dropped a call that only the other side recorded, has
+  `content_not_comparable: "tool calls not recorded"`. With nothing else different,
+  `--assert-no-regressions` exits **`2`**.
 - A boolean is never equal to a number (`false` is not `0`) in arguments, results, messages,
   parameters and asset spec fields. `1` and `1.0` stay equal.
 - When a capture did not finish (`metadata.capture_incomplete`, or record streams with no
