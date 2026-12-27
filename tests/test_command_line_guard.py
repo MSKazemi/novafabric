@@ -23,8 +23,6 @@ QUOTED = "‹quoted›"
 #: A place that ``%`` or ``format`` fills, also when another statement or a logger does it.
 PERCENT = re.compile(r"%(?:\(\w+\))?[#0-9.+-]*[sdrifx]")
 FIELD = re.compile(r"\{\w*(?:![rsa])?(?::[^{}]*)?\}")
-#: The folders whose templates are checked as well as the lines that are put together.
-SERVER = ("serve/", "server/")
 #: The start of a message, such as "nova seal init: the file ...": not a command.
 PREFIX = re.compile(r"(?<![\w.\-/])nova(?: [a-z][a-z-]*)+(?: --[a-z-]+)?:")
 
@@ -79,10 +77,10 @@ def _name(node: ast.Call) -> str:
     return getattr(node.func, "id", getattr(node.func, "attr", ""))
 
 
-def hand_made(code: str, *, templates: bool = True) -> list[tuple[int, str]]:
+def hand_made(code: str) -> list[tuple[int, str]]:
     """``(line, text)`` of each ``nova`` command line that takes a value without the helper.
 
-    With *templates*, a text with a place left to fill counts too, wherever it is filled.
+    A text with a place left to fill counts too, wherever it is filled.
     """
     tree = ast.parse(code)
     found = _in_steps(tree)
@@ -93,7 +91,7 @@ def hand_made(code: str, *, templates: bool = True) -> list[tuple[int, str]]:
         if node in inside:
             continue
         text = ""
-        if isinstance(node, ast.Constant) and templates and isinstance(node.value, str):
+        if isinstance(node, ast.Constant) and isinstance(node.value, str):
             text = FIELD.sub(VALUE, PERCENT.sub(VALUE, node.value))
         elif isinstance(node, ast.JoinedStr | ast.BinOp):
             text = _text(node)
@@ -274,7 +272,7 @@ def _offenders(src: Path) -> tuple[list[str], set[tuple[str, str]]]:
     for path in sorted(src.rglob("*.py")):
         file = path.relative_to(src).as_posix()
         code = path.read_text(encoding="utf-8")
-        for line, text in hand_made(code, templates=file.startswith(SERVER)):
+        for line, text in hand_made(code):
             allowed = [a for a in ALLOWED if a[0] == file and text.startswith(a[1])]
             used.update(allowed)
             if not allowed:
@@ -343,13 +341,13 @@ def test_a_line_written_by_hand_is_reported_at_its_own_line() -> None:
 
 
 def test_a_planted_line_fails_the_guard_with_its_file_and_line(tmp_path: Path) -> None:
-    for folder in SERVER:
+    for folder, line in (("kg", '"nova redact %s"'), ("serve", 'f"nova redact {x}"')):
         (tmp_path / folder).mkdir()
         planted = tmp_path / folder / "planted.py"
-        planted.write_text('import x\n\ncli = f"nova redact {x}"\n', encoding="utf-8")
+        planted.write_text(f"import x\n\ncli = {line}\n", encoding="utf-8")
     assert _offenders(tmp_path)[0] == [
+        "kg/planted.py:3: nova redact ‹value›",
         "serve/planted.py:3: nova redact ‹value›",
-        "server/planted.py:3: nova redact ‹value›",
     ]
 
 

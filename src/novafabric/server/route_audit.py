@@ -32,6 +32,7 @@ from fastapi import HTTPException
 from fastapi.responses import JSONResponse, Response
 from starlette.concurrency import run_in_threadpool
 
+from novafabric._command_line import join_words
 from novafabric.audit import audit_room, resolve_audit_log_path
 from novafabric.serve import audit
 from novafabric.serve.mutation_audit import unrecorded, write_record
@@ -79,10 +80,13 @@ def write(
     error: str | None = None,
 ) -> bool:
     """Append one record to the dashboard audit log. False when it was not written."""
+    filled = _Placeholders(args)
     return write_record(
         action=action,
         args=args,
-        cli_equivalent=operation.format_map(_Placeholders(args)),
+        # A value can come from the request, so each word is quoted for a shell. The
+        # words are kept, so the log redacts each one before it is quoted.
+        cli_equivalent=join_words(word.format_map(filled) for word in operation.split()),
         actor_token_fp=actor,
         result="error" if error else "ok",
         error=error,

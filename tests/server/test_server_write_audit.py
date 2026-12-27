@@ -224,6 +224,24 @@ def test_replay_scheduling_and_cancelling_are_recorded(server: Server) -> None:
     _ok(server.one("cancel_replay"), replay_id=replay_id)
 
 
+
+def test_a_value_of_the_request_is_one_quoted_word_of_the_recorded_line(server: Server) -> None:
+    value = "%24%28id%29%3B%20x"  # a substitution, an operator and a space
+    assert server.client.delete(f"/v0/replays/{value}").status_code == 404
+    moved = server.client.put(f"/v0/assets/{value}/promote", json={"to_status": "staging"})
+    assert moved.status_code >= 400, moved.text
+    cancelled = server.one("cancel_replay")["cli_equivalent"]
+    assert cancelled == "DELETE '/v0/replays/$(id); x'"
+    promoted = server.one("promote_asset")["cli_equivalent"]
+    assert promoted == "PUT '/v0/assets/$(id); x/promote'"
+
+
+def test_a_secret_in_a_recorded_line_is_masked_before_it_is_quoted(server: Server) -> None:
+    head = "sw0rd" + "fish"
+    server.client.delete(f"/v0/replays/password%3D{head}%27tail")
+    assert server.one("cancel_replay")["result"] == "error"
+    assert head not in server.log.read_text()
+
 def test_device_sign_in_is_recorded_without_its_codes_or_token(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

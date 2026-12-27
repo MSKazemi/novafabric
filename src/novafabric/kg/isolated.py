@@ -42,6 +42,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, NoReturn
 
+from novafabric._command_line import nova_command
 from novafabric.kg.close_crashes import record_close_crash
 from novafabric.kg.worker_memory import (
     BATCH_SHARE,
@@ -83,9 +84,14 @@ CLOSE_CHECK_PAUSE_S = 0.5
 _RECOVERY = (
     "If this keeps happening, stop the server, move (do not delete) %s, %s.wal, "
     "%s.shadow and ingest_tracker.db* from the same folder somewhere safe, then run "
-    "`nova kg init --path %s` and start the server again to rebuild the graph from "
-    "your capsules."
+    "`%s` and start the server again to rebuild the graph from your capsules."
 )
+
+
+def _recovery_args(db_path: Path) -> tuple[Path, Path, Path, str]:
+    """What :data:`_RECOVERY` is filled with; the command is quoted for a shell."""
+    command = nova_command("nova kg init", options=[("--path", db_path)])
+    return db_path, db_path, db_path, command
 
 
 class KGWorkerError(RuntimeError):
@@ -456,7 +462,7 @@ class IsolatedKG:
                     "Store files after the crash: %s. " + _RECOVERY,
                     died, attempt, CLOSE_CHECK_ATTEMPTS,
                     "unknown" if count is None else count, sizes,
-                    db_path, db_path, db_path, db_path,
+                    *_recovery_args(db_path),
                 )
                 return
             busy = reply.get("kind") == "busy"
@@ -493,7 +499,7 @@ class IsolatedKG:
             logger.error(
                 "%s%s The server keeps running. " + _RECOVERY,
                 self._reason, f" Detail: {detail}." if detail else "",
-                db_path, db_path, db_path, db_path,
+                *_recovery_args(db_path),
             )
             raise KGUnavailableError(self._reason)
         self._retry_at = time.monotonic() + delay
@@ -505,7 +511,7 @@ class IsolatedKG:
             "%s%s Failure %d in a row; the pause grows with each one. The server keeps "
             "running. " + _RECOVERY,
             self._reason, f" Detail: {detail}." if detail else "", self._failures,
-            db_path, db_path, db_path, db_path,
+            *_recovery_args(db_path),
         )
         raise KGUnavailableError(self._reason)
 

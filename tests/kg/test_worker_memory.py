@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import json
 import logging
+import shlex
 import subprocess
 import sys
 import time
@@ -92,6 +93,21 @@ def test_a_worker_over_the_limit_is_stopped_soon_and_the_user_is_told_to_rebuild
     assert "SIGKILL" not in text and "did not respond" not in text
     assert "tried again" in text and kg.disabled_reason is not None
     assert f"nova kg init --path {path}" in caplog.text
+
+
+@needs_proc
+def test_the_command_to_rebuild_names_the_store_as_one_word(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    kg = IsolatedKG(command=_script(tmp_path, _TAKES_MEMORY), max_memory_mb=_LIMIT_MB)
+    path = tmp_path / "my graph; $(x)" / "g.kuzu"
+    path.parent.mkdir()
+
+    with caplog.at_level(logging.ERROR, logger="novafabric.kg.isolated"):
+        with pytest.raises(KGUnavailableError):
+            kg.call(path, "status")
+
+    assert f"`nova kg init --path {shlex.quote(str(path))}`" in caplog.text
 
 
 @needs_proc
