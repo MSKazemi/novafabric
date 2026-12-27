@@ -1,7 +1,7 @@
 """The routes that take YAML parse it off the event loop, and one document at a time.
 
-PyYAML takes seconds for each MiB, and writing a large spec to the registry takes seconds
-more, so either of them on the loop stops every other request of the server.
+PyYAML takes seconds for each MiB, so parsing on the loop stops every other request of
+the server. The registry transaction stays on the loop, where the other writes are.
 """
 
 from __future__ import annotations
@@ -129,10 +129,10 @@ def _on_the_loop(monkeypatch: pytest.MonkeyPatch, module: Any, function: str) ->
 
 
 @pytest.mark.parametrize("route", ["register", "register-from-yaml"])
-def test_the_spec_is_registered_off_the_event_loop(
+def test_the_registration_is_prepared_off_the_event_loop(
     client: TestClient, monkeypatch: pytest.MonkeyPatch, route: str
 ) -> None:
-    seen = _on_the_loop(monkeypatch, service, "register_asset")
+    seen = _on_the_loop(monkeypatch, service, "prepare_registration")
 
     answer = _post(client, route, "one-prompt")
 

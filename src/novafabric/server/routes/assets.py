@@ -184,7 +184,8 @@ async def create_asset(
     from novafabric.registry.service import (
         DuplicateAssetError,
         RegistrationStatusError,
-        register_asset,
+        prepare_registration,
+        write_registration,
     )
     from novafabric.spec.validator import SpecValidationError, validate_spec
 
@@ -201,13 +202,9 @@ async def create_asset(
 
             note(name=spec.name, version=spec.version)
             try:
-                result = await off_loop.in_thread(
-                    register_asset,
-                    spec,
-                    tmp_path,
-                    db_path=db_path,
-                    actor=f"server:{_auth.subject}",
-                )
+                prepared = await off_loop.in_thread(prepare_registration, spec)
+                # On the loop, like the server's other writes: see off_loop.
+                result = write_registration(prepared, db_path, actor=f"server:{_auth.subject}")
             except RegistrationStatusError as exc:
                 raise ValidationError(str(exc), code="registration_status_not_allowed")
             except DuplicateAssetError as exc:

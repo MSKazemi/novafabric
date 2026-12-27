@@ -1,7 +1,7 @@
-"""``POST /v0/assets`` parses and registers its spec off the event loop, one at a time.
+"""``POST /v0/assets`` parses its spec off the event loop, one at a time.
 
-PyYAML takes seconds for each MiB and writing a large spec to the registry takes seconds
-more, so either of them on the loop stops every other request of the server.
+PyYAML takes seconds for each MiB, so parsing on the loop stops every other request of
+the server. The registry transaction stays on the loop, where the other writes are.
 """
 
 from __future__ import annotations
@@ -47,8 +47,8 @@ def _register(client: TestClient, name: str) -> Any:
 
 @pytest.mark.parametrize(
     ("module", "function"),
-    [(validator, "validate_spec"), (service, "register_asset")],
-    ids=["parse", "register"],
+    [(validator, "validate_spec"), (service, "prepare_registration")],
+    ids=["parse", "prepare"],
 )
 def test_the_slow_work_is_off_the_event_loop(
     client: TestClient, monkeypatch: pytest.MonkeyPatch, module: Any, function: str

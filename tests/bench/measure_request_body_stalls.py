@@ -17,6 +17,7 @@ from __future__ import annotations
 import asyncio
 import json
 import time
+import warnings
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -134,8 +135,30 @@ def test_stall(case: str, tmp_path: Path) -> None:
     app, base_url, headers = _app(server, tmp_path)
     status, seconds, stall = asyncio.run(_measured(app, base_url, headers, path, body))
 
-    print(
-        f"\nSTALL {case}: POST {path} {len(body):,} bytes -> {status} in {seconds:.1f} s, "
+    _report(case, path, body, status, seconds, stall)
+    assert status == expected
+
+
+def test_stall_of_many_dependencies(tmp_path: Path) -> None:
+    """The registry transaction runs on the loop, and writes one edge per dependency."""
+    names = ",".join(f"dep-{i}@1" for i in range(100_000))
+    body = json.dumps(
+        {"spec_yaml": _SPEC_HEAD + "[0]\ndependencies: [" + names + "]\n"}
+    ).encode()
+
+    app, base_url, headers = _app("server", tmp_path)
+    status, seconds, stall = asyncio.run(_measured(app, base_url, headers, "/v0/assets", body))
+
+    _report("server register, 100,000 dependencies", "/v0/assets", body, status, seconds, stall)
+    assert status == 201
+
+
+def _report(
+    case: str, path: str, body: bytes, status: int, seconds: float, stall: float
+) -> None:
+    line = (
+        f"STALL {case}: POST {path} {len(body):,} bytes -> {status} in {seconds:.1f} s, "
         f"longest loop stall {stall:.2f} s"
     )
-    assert status == expected
+    print(f"\n{line}")
+    warnings.warn(line, stacklevel=2)  # the warnings summary shows it under xdist too

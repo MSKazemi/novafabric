@@ -5596,7 +5596,8 @@ def create_app(
         from novafabric.registry.service import (
             DuplicateAssetError,
             RegistrationStatusError,
-            register_asset,
+            prepare_registration,
+            write_registration,
         )
         from novafabric.spec.validator import SpecValidationError, validate_spec
 
@@ -5624,13 +5625,10 @@ def create_app(
                     raise HTTPException(status_code=422, detail=f"spec validation failed: {said}")
 
                 try:
-                    result = await off_loop.in_thread(
-                        register_asset,
-                        spec,
-                        tmp_path,
-                        db_path=db_path,
-                        actor=f"serve:{actor_fp}",
-                        warn=warnings.append,
+                    prepared = await off_loop.in_thread(prepare_registration, spec)
+                    # On the loop, like the server's other writes: see off_loop.
+                    result = write_registration(
+                        prepared, db_path, actor=f"serve:{actor_fp}", warn=warnings.append
                     )
                 except (DuplicateAssetError, RegistrationStatusError) as e:
                     # A declared non-development status is refused, never downgraded
@@ -5691,7 +5689,8 @@ def create_app(
             DuplicateAssetError,
             RegistrationStatusError,
             VersionReuseError,
-            register_asset,
+            prepare_registration,
+            write_registration,
         )
         from novafabric.spec.validator import SpecValidationError, validate_spec
 
@@ -5723,13 +5722,10 @@ def create_app(
                 async with off_loop.SPECS:
                     spec = await off_loop.in_thread(validate_spec, tmp)
                     args = {"name": spec.name, "version": spec.version}
-                    await off_loop.in_thread(
-                        register_asset,
-                        spec,
-                        spec_path=tmp,
-                        db_path=db_path,
-                        actor=f"serve:{actor_fp}",
-                        warn=warnings.append,
+                    prepared = await off_loop.in_thread(prepare_registration, spec)
+                    # On the loop, like the server's other writes: see off_loop.
+                    write_registration(
+                        prepared, db_path, actor=f"serve:{actor_fp}", warn=warnings.append
                     )
                 registered: dict[str, Any] = {"ok": True, "name": spec.name}
                 if warnings:

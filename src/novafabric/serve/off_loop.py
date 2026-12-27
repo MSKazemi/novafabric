@@ -1,8 +1,13 @@
 """Work that grows with a request body, in a thread instead of on the event loop.
 
-A spec or a query document is as long as its request. PyYAML takes seconds for each MiB
-and writing a large spec to the registry takes seconds more, so on the loop either one
-stops every other request. ``nova serve`` and ``nova server`` both use this module.
+A spec or a query document is as long as its request. PyYAML takes seconds for each MiB,
+so parsing one on the loop stops every other request. ``nova serve`` and ``nova server``
+both use this module.
+
+The registry transaction of a registration is not run here. Most other writes to the
+registry database run on the loop, and one that met a long transaction of a thread would
+hold the loop while it waits for SQLite's lock, then fail as "database is locked". On the
+loop they take turns. A request cancelled meanwhile cannot commit after it was recorded.
 """
 
 from __future__ import annotations
