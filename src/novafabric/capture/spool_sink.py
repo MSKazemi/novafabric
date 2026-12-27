@@ -344,10 +344,11 @@ def emit_call_events_from_capsule(
     Deliberately excludes request/response message content and tool
     arguments/results from the payload — this re-emission crosses a network
     boundary (NATS), unlike the local capsule file it reads from, so it stays
-    to summary fields only (ADR-0021 §4 capture-privacy default). A record
-    missing the field the KG pipeline keys edges on (``model_id``/
-    ``tool_name``) is skipped, as is a malformed JSON line — both silently,
-    matching ``CapsuleEventConsumer``'s own local-dir read tolerance.
+    to summary fields only (ADR-0021 §4 capture-privacy default). A model call
+    that names no model is sent with ``model_id: null``: the cost stores count it,
+    and the KG pipeline adds no edge for it. A tool call without a ``tool_name``
+    is skipped, as is a malformed JSON line — both silently, matching
+    ``CapsuleEventConsumer``'s own local-dir read tolerance.
 
     Fail-open throughout: each ``sink.emit_event()`` call already swallows its
     own errors; a missing/unreadable source file is also swallowed rather than
@@ -359,9 +360,8 @@ def emit_call_events_from_capsule(
         # ADR-0305: one event per logical call -- a retried wire attempt under
         # an SDK call is not a ModelCallFailed.
         for record in read_logical_model_calls(capsule_dir / "model-calls.jsonl"):
-            model_id = record.get("gen_ai.response.model") or record.get("gen_ai.request.model")
-            if not model_id:
-                continue
+            named = record.get("gen_ai.response.model") or record.get("gen_ai.request.model")
+            model_id = named or None
             event_type = (
                 "ModelCallCompleted" if record.get("status") == "success" else "ModelCallFailed"
             )

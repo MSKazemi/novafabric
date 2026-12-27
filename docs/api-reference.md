@@ -1368,6 +1368,11 @@ runs the `nova serve` ingest could not read (`nova.cost_unread_runs`), and adds
 `notes.unreadable_runs_checked: false` when it cannot count them. A run that was ingested
 before its file became unreadable is counted too.
 
+*(Works today.)* A model call that names no model is in the calls and token counts of
+`/api/cost/report`, in a `by_model` row named `(unknown)`. Unless it has a recorded USD
+`nova.cost`, it is unpriced and `(unknown)` is listed in `unpriced_models`, so its `0.0` in
+`cost_usd` does not read as a measured cost. A price catalog cannot price it.
+
 *(Experimental.)* When the DuckDB evidence store answers `/api/cost/report`, the report is that of
 the tenant in `NOVA_COLLECTOR_TENANT`, else `default`. `aggregate.notes.unknown_tenant_calls` is the number of model calls in the
 window whose tenant is not known, and, when `NOVA_COLLECTOR_TENANT` names another tenant,

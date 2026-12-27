@@ -1289,6 +1289,7 @@ def _cost_report_from_capsules(
 
     cutoff = _dt.datetime.now(_dt.timezone.utc) - _dt.timedelta(days=days)
     from novafabric.cost.pricing_catalog import (  # noqa: PLC0415
+        UNNAMED_MODEL,
         load_merged_catalog,
         tokens_incomplete,
         usd_cost_for_model_call_record,
@@ -1327,13 +1328,10 @@ def _cost_report_from_capsules(
                 when = None
             if when is not None and when < cutoff:
                 continue
-            model = (
-                rec.get("gen_ai.response.model")
-                or rec.get("gen_ai.request.model")
-                or ""
-            )
-            if not model:
-                continue
+            named = rec.get("gen_ai.response.model") or rec.get("gen_ai.request.model")
+            # A call without a model name is still a call: its tokens count, and
+            # with no recorded cost there is nothing to price it by.
+            model = named if isinstance(named, str) and named else UNNAMED_MODEL
             usage = rec.get("nova.usage") or {}
             tok_in = int(
                 rec.get("gen_ai.usage.input_tokens") or usage.get("input_tokens") or 0
@@ -10408,6 +10406,8 @@ def create_app(
         """
         import datetime as _dt  # noqa: PLC0415
 
+        from novafabric.cost.pricing_catalog import UNNAMED_MODEL  # noqa: PLC0415
+
         clickhouse_url = os.environ.get("NOVA_CLICKHOUSE_URL")
         if clickhouse_url:
             try:
@@ -10712,6 +10712,11 @@ def create_app(
                 remedy=(
                     "add a USD price with a local pricing catalog, or read token counts — "
                     "which are exact — instead of cost"
+                    + (
+                        ". A call that names no model cannot be priced from a catalog"
+                        if UNNAMED_MODEL in unpriced
+                        else ""
+                    )
                 ),
                 unpriced_models=unpriced,
                 backend=_backend,

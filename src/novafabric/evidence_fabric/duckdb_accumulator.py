@@ -22,6 +22,7 @@ import pyarrow as pa
 
 from novafabric._sqlite_util import refuse_database_in_sealed_capsule
 from novafabric.cost.pricing_catalog import (
+    UNNAMED_MODEL,
     load_merged_catalog,
     recorded_cost,
     usd_cost_for_model_call_record,
@@ -335,6 +336,8 @@ class DuckDBAccumulator:
         Queries ``capsule_events`` for the rows that are a model call
         (:data:`~novafabric.evidence_fabric._event_fields.MODEL_CALL_EVENT_TYPES`).
         Events that named no tenant are in the report of the tenant ``(unknown)`` only.
+        Calls that named no model are under
+        :data:`~novafabric.cost.pricing_catalog.UNNAMED_MODEL`.
         Each call is priced by
         :func:`~novafabric.cost.pricing_catalog.usd_cost_for_model_call_record`:
         a recorded ``nova.cost`` wins, else its input, output and cache-read
@@ -349,7 +352,7 @@ class DuckDBAccumulator:
         # estimate are priced from their per-model sums.
         sql = f"""
             SELECT
-                model,
+                COALESCE(NULLIF(model, ''), '{UNNAMED_MODEL}') AS model_name,
                 COUNT(*)               AS calls,
                 SUM(tokens_in)         AS total_tokens_in,
                 SUM(tokens_out)        AS total_tokens_out,
@@ -378,11 +381,9 @@ class DuckDBAccumulator:
               AND ts >= ?
               AND ts <= ?
               AND (? IS NULL OR run_id = ?)
-              AND model IS NOT NULL
-              AND model != ''
-            GROUP BY model
+            GROUP BY model_name
             ORDER BY calls DESC
-        """  # noqa: S608 - only "?" marks are formatted in
+        """  # noqa: S608 - only "?" marks and a constant are formatted in
         with self._lock:
             result = self._conn.execute(
                 sql, [tenant, *MODEL_CALL_EVENT_TYPES, start, end, run_id, run_id]
@@ -400,7 +401,8 @@ class DuckDBAccumulator:
             if to_estimate:
                 estimate = usd_cost_for_model_call_record(
                     {
-                        "gen_ai.response.model": model,
+                        # No name to price by, so no catalog entry may match.
+                        "gen_ai.response.model": "" if model == UNNAMED_MODEL else model,
                         "nova.usage": {
                             "input_tokens": int(est_in or 0),
                             "output_tokens": int(est_out or 0),

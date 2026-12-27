@@ -121,7 +121,7 @@ def test_tolerates_missing_dirs_bad_lines_and_nova_usage(tmp_path: Path) -> None
             [
                 "",
                 "{not json",
-                json.dumps({"gen_ai.request.model": ""}),  # no model -> skipped
+                json.dumps({"gen_ai.request.model": ""}),  # no model -> "(unknown)"
                 json.dumps(
                     {
                         "gen_ai.request.model": "gpt-4o",
@@ -137,6 +137,7 @@ def test_tolerates_missing_dirs_bad_lines_and_nova_usage(tmp_path: Path) -> None
 
     report = _cost_report_from_capsules(tmp_path, days=7)
 
+    assert report["(unknown)"]["calls"] == 1
     assert report["gpt-4o"]["calls"] == 1
     assert report["gpt-4o"]["tokens_in"] == 7
     assert report["gpt-4o"]["tokens_out"] == 3

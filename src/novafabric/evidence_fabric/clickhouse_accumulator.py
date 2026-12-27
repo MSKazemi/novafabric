@@ -27,7 +27,9 @@ from datetime import datetime, timezone
 from typing import Any
 from urllib.parse import urlparse
 
+from novafabric.cost.pricing_catalog import UNNAMED_MODEL
 from novafabric.evidence_fabric._event_fields import (
+    MODEL_CALL_EVENT_TYPES,
     analytic_fields,
     event_tenant,
     event_time,
@@ -299,7 +301,8 @@ class ClickHouseAccumulator:
             List of dicts: ``[{"model_id": str, "call_count": int,
             "tokens": int, "calls_without_tokens": int}, ...]`` ordered by
             ``call_count`` descending. A non-zero ``calls_without_tokens`` makes
-            ``tokens`` a lower bound.
+            ``tokens`` a lower bound. Model calls that named no model are under
+            :data:`~novafabric.cost.pricing_catalog.UNNAMED_MODEL`.
         """
         self._ensure_schema()
         client = self._get_client()
@@ -308,7 +311,10 @@ class ClickHouseAccumulator:
         # paste it into the SQL. It used to be interpolated inside a quoted literal, so
         # a value holding a quote rewrote the query. Only the database name (operator
         # configuration, NOVA_CLICKHOUSE_DB) is still formatted in, as in the DDL.
-        parameters = {"since_iso": since_iso}
+        parameters: dict[str, Any] = {
+            "since_iso": since_iso,
+            "call_types": list(MODEL_CALL_EVENT_TYPES),
+        }
         of_tenant = ""
         if tenant is not None:
             of_tenant = " AND tenant = {tenant:String}"
@@ -321,7 +327,8 @@ class ClickHouseAccumulator:
                 countIf(tokens_total IS NULL) AS calls_without_tokens
             FROM {self._db}.capsule_events
             WHERE ts >= toDateTime({{since_iso:String}})
-              AND model_id IS NOT NULL{of_tenant}
+              AND (model_id IS NOT NULL
+                   OR event_type IN {{call_types:Array(String)}}){of_tenant}
             GROUP BY model_id
             ORDER BY call_count DESC
         """  # noqa: S608
@@ -330,7 +337,7 @@ class ClickHouseAccumulator:
         for row in result.result_rows:
             rows.append(
                 {
-                    "model_id": row[0],
+                    "model_id": row[0] or UNNAMED_MODEL,
                     "call_count": int(row[1]),
                     "tokens": int(row[2] or 0),
                     "calls_without_tokens": int(row[3]),

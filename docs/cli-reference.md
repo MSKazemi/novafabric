@@ -16402,9 +16402,15 @@ capsules (no ClickHouse): a recorded `nova.cost` wins, else the merged catalog o
 the server process, with `./.novafabric/` read from its working directory. A call
 with a non-USD price, no price, or no or incomplete token usage is counted in `unpriced_calls`.
 Its rows name the response model, falling back to the request model.
+A call that names neither (an imported OTLP span can) is counted in calls and tokens under
+`(unknown)`, as `nova cost estimate` lists it, and is unpriced unless it has a recorded USD
+`nova.cost` (works today).
 
 The DuckDB accumulator, when it holds data, applies the same prices and the same
-unpriced rule. It reads cache reads from an event's `nova.usage.cached_tokens` and
+unpriced rule, and lists calls that name no model under `(unknown)` (experimental). The
+ClickHouse store does the same in `/api/cost/report` and `nova cost report`. An earlier
+version of `nova capture --emit-spool` did not send calls that name no model, so a DuckDB
+store fed from such a spool does not hold them. It reads cache reads from an event's `nova.usage.cached_tokens` and
 a recorded amount from its `nova.cost`; input and output counts come from
 `tokens_in` / `tokens_out`, and an event with only one of them is unpriced. Events ingested by an earlier version have no cache
 reads or recorded amount.

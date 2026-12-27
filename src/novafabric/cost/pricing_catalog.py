@@ -52,6 +52,10 @@ log = logging.getLogger(__name__)
 #: Catalog file schema version (spec model-pricing-catalog-v0).
 SCHEMA_VERSION = "0.1.0"
 
+#: The name a report gives a model call that names no model. It is never priced by
+#: name: only a recorded ``nova.cost`` gives such a call a cost.
+UNNAMED_MODEL = "(unknown)"
+
 #: The closed set of priceable usage types (ties to the ADR-0132 taxonomy).
 PRICING_USAGE_TYPES: tuple[str, ...] = (
     "input",
