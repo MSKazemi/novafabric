@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import os
 import re
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any, Final
 
@@ -32,11 +33,13 @@ import yaml
 
 from novafabric import _bounded_yaml, _fast_yaml
 from novafabric.capture.finalize import FINALIZATION_ERROR_KEY
+from novafabric.compliance.export._left_out import SEAL_ENVELOPE, left_out_lines
 from novafabric.serve import authz
 
 __all__ = [
     "WITHHELD_REASON",
     "full_paths",
+    "shown_bundle",
     "shown_fields",
     "shown_manifest",
     "shown_manifest_text",
@@ -206,6 +209,41 @@ def shown_manifest_text(text: str, *, full: bool) -> str:
     except (yaml.YAMLError, ValueError, RecursionError):
         pass
     return _fast_yaml.dump(shown)
+
+
+def shown_bundle(
+    evidence: Sequence[tuple[str, bytes]], hidden: Mapping[str, int]
+) -> tuple[list[tuple[str, bytes]], str]:
+    """An audit bundle's files for a caller below ``admin``, and the note about them.
+
+    *evidence* is ``(capsules/<id>/<file>, bytes)`` and *hidden* the number of hidden
+    files already left out of each capsule. The note is empty when nothing is lacking.
+    """
+    shown = dict(evidence)
+    masked: dict[str, bool] = {}  # capsule id -> its envelope was left out too
+    for name, data in evidence:
+        _, run, rel = name.split("/", 2)
+        if rel != "capsule.yaml":
+            continue
+        text = data.decode("utf-8", errors="surrogateescape")
+        new = shown_manifest_text(text, full=False)
+        if new != text:
+            shown[name] = new.encode("utf-8", errors="surrogateescape")
+            masked[run] = shown.pop(f"capsules/{run}/{SEAL_ENVELOPE}", None) is not None
+    lines = [
+        f"capsules/{run}: {line}"
+        for run in sorted({*hidden, *masked})
+        for line in left_out_lines(
+            hidden.get(run, 0), manifest_masked=run in masked, envelope=masked.get(run, False)
+        )
+    ]
+    if not lines:
+        return list(shown.items()), ""
+    head = (
+        "This bundle is not complete: it was made for a caller without the admin scope.\n"
+        "An admin token, or `nova audit bundle` on the server's host, gives what is left out."
+    )
+    return list(shown.items()), "\n".join([head, "", *lines, ""])
 
 
 def _shown_match(match: re.Match[str]) -> str:

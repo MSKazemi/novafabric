@@ -18,6 +18,7 @@ from novafabric._capsule_fs import (
 )
 from novafabric._safe_path import is_reserved_store_name
 from novafabric.compliance.audit.models import AuditReport
+from novafabric.compliance.export._left_out import is_hidden
 from novafabric.compliance.export._seal_guard import (
     all_seals_valid_or_refuse,
     files_outside_seal,
@@ -47,12 +48,21 @@ def contributing_capsules(report: AuditReport) -> set[str]:
 
 
 def collect_evidence(
-    capsules_root: Path, report: AuditReport, *, max_bytes: int | None = None
+    capsules_root: Path,
+    report: AuditReport,
+    *,
+    max_bytes: int | None = None,
+    hidden_left_out: dict[str, int] | None = None,
 ) -> list[tuple[str, bytes]]:
     """``(archive name, bytes)`` of every file the bundle carries.
 
     Everything is read here, before an archive is opened, so a refusal writes nothing.
     A file no seal covers is left out.
+
+    Args:
+        hidden_left_out: given, files hidden by their name are left out too, and their
+            number is added here under the capsule's id. For a caller who may not read
+            the whole capsule; ``nova audit bundle`` never passes it.
 
     Raises:
         CapsuleSealInvalidError: the report reads every capsule, so one whose ``.seal``
@@ -69,13 +79,16 @@ def collect_evidence(
     with capsule_roots_held(
         *(d for d in sorted(capsules_root.iterdir()) if d.name in wanted and d.is_dir())
     ):
-        evidence = _read_evidence(capsules_root, wanted, max_bytes)
+        evidence = _read_evidence(capsules_root, wanted, max_bytes, hidden_left_out)
         check_capsule_root_pins(operation=_OPERATION)
     return evidence
 
 
 def _read_evidence(
-    capsules_root: Path, wanted: set[str], max_bytes: int | None
+    capsules_root: Path,
+    wanted: set[str],
+    max_bytes: int | None,
+    hidden_left_out: dict[str, int] | None,
 ) -> list[tuple[str, bytes]]:
     all_seals_valid_or_refuse(sorted(
         d for d in capsules_root.iterdir() if d.is_dir() and not is_reserved_store_name(d.name)
@@ -89,6 +102,9 @@ def _read_evidence(
         listing = list_capsule(capsule_dir, operation=_OPERATION)
         left_out = {f.path for f in outside}
         for rel in (r for r in listing.files if r not in left_out):
+            if hidden_left_out is not None and is_hidden(rel):
+                hidden_left_out[capsule_dir.name] = hidden_left_out.get(capsule_dir.name, 0) + 1
+                continue
             carried.append((f"capsules/{capsule_dir.name}/{rel}", listing.root, rel))
     if max_bytes is not None:
         found = sum(os.lstat(root / rel).st_size for _, root, rel in carried)

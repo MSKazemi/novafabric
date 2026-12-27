@@ -32,6 +32,7 @@ from typing import Any
 
 from novafabric import _capsule_fs
 from novafabric._capsule_fs import read_capsule_file, read_required_capsule_member
+from novafabric.compliance.export._left_out import SEAL_ENVELOPE, is_hidden, left_out_lines
 from novafabric.compliance.export._seal_guard import (
     ExcludedFile,
     files_outside_seal,
@@ -155,6 +156,7 @@ def export_ro_crate(
     output_path: Path,
     *,
     shown_manifest: Callable[[str], str] | None = None,
+    leave_out_hidden: bool = False,
 ) -> Path:
     """Export a Run Capsule as an RO-Crate v1.1 ZIP archive.
 
@@ -163,7 +165,11 @@ def export_ro_crate(
         output_path: Destination ``.zip`` file path.  Parent directories
             are created automatically.
         shown_manifest: Given the text of ``capsule.yaml``, returns the text to pack,
-            for a caller who may not see all of it. The capsule is not changed.
+            for a caller who may not see all of it. The capsule is not changed. Where
+            it changes the text, the seal envelope, which holds the manifest, is left out.
+        leave_out_hidden: Pack and name no file hidden by its name (``.seal/`` stays).
+
+    What is left out for the caller is said in the root entity, ``novafabric:leftOut``.
 
     Returns:
         ``output_path`` (the written ZIP file).
@@ -178,7 +184,9 @@ def export_ro_crate(
     """
     # Files the seal does not cover are listed in the metadata, never packed.
     with sealed_view(capsule_dir) as view:
-        return _write_crate(view, output_path, files_outside_seal(capsule_dir), shown_manifest)
+        return _write_crate(
+            view, output_path, files_outside_seal(capsule_dir), shown_manifest, leave_out_hidden
+        )
 
 
 def _write_crate(
@@ -186,6 +194,7 @@ def _write_crate(
     output_path: Path,
     outside: Sequence[ExcludedFile],
     shown_manifest: Callable[[str], str] | None,
+    leave_out_hidden: bool,
 ) -> Path:
     from novafabric.capsule._manifest_write import check_export_target  # noqa: PLC0415
 
@@ -243,12 +252,22 @@ def _write_crate(
             f"which can stand for the crate's own {_METADATA_NAME}; refusing to export "
             "(it would replace the metadata in the archive or once extracted)"
         )
+    hidden = 0
+    if leave_out_hidden:
+        hidden = sum(map(is_hidden, [*selected, *(f.path for f in outside)]))
+        selected = [rel for rel in selected if not is_hidden(rel)]
+        outside = [f for f in outside if not is_hidden(f.path)]
     payloads: dict[str, bytes] = {
         rel: read_capsule_file(listing.root, rel, operation=_OPERATION) for rel in selected
     }
+    masked = envelope = False
     if shown_manifest is not None and "capsule.yaml" in payloads:
         text = payloads["capsule.yaml"].decode("utf-8", errors="surrogateescape")
-        payloads["capsule.yaml"] = shown_manifest(text).encode("utf-8", errors="surrogateescape")
+        shown = shown_manifest(text)
+        masked = shown != text
+        payloads["capsule.yaml"] = shown.encode("utf-8", errors="surrogateescape")
+        if masked:
+            envelope = payloads.pop(SEAL_ENVELOPE, None) is not None
     file_entities: list[dict[str, Any]] = [
         {
             "@id": rel,
@@ -262,9 +281,12 @@ def _write_crate(
 
     # Build metadata
     metadata = _build_metadata(capsule_dir, file_entities, run_id)
+    root = next(e for e in metadata["@graph"] if e["@id"] == "./")
     if outside:
-        root = next(e for e in metadata["@graph"] if e["@id"] == "./")
         root["novafabric:notCoveredBySeal"] = [f.as_record() for f in outside]
+    lines = left_out_lines(hidden, manifest_masked=masked, envelope=envelope)
+    if lines:
+        root["novafabric:leftOut"] = ["This crate is not complete.", *lines]
     metadata_bytes = json.dumps(metadata, indent=2, ensure_ascii=False).encode("utf-8")
 
     # Write ZIP

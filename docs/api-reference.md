@@ -65,7 +65,8 @@ itself recorded, such as its command line and working directory, is returned as 
 
 The reason why a capsule was left unsealed (`metadata.finalization_error` in its manifest) can name any
 file of the server. Below `admin`, `GET /api/runs/{run_id}`, `GET /api/runs/{run_id}/file/capsule.yaml` and the
-`capsule.yaml` in the archive of `POST /api/compliance/export/rocrate` give a fixed text in its place.
+`capsule.yaml` in the archives of `POST /api/compliance/export/rocrate` and `POST /api/compliance/audit/bundle`
+give a fixed text in its place (see [Archives below `admin`](#archives-below-admin)).
 An Evidence Bundle (`GET /api/evidence/{bundle_id}/download`) holds the manifest as it was written,
 because its digests cover it.
 
@@ -362,6 +363,24 @@ Other refusals follow the same rule when the underlying error could quote a serv
 library error, subprocess output or a policy's text: the answer is a fixed message with an error
 reference. Messages that only repeat values of your own request (an unknown asset, a query clause)
 are returned as they are.
+
+### Archives below `admin`
+
+*Status: experimental.*
+
+`POST /api/compliance/audit/bundle` and `POST /api/compliance/export/rocrate` need `read`. For a
+scope below `admin` their archive also differs from the capsule:
+
+- `capsule.yaml` holds the fixed text above in place of `metadata.finalization_error`. Where that
+  changes the file, `.seal/manifest.dsse` is left out too, because the signed copy of the manifest
+  holds the recorded text.
+- Files and folders whose name starts with `.` are left out. The `.seal/` folder stays.
+
+An archive that lacks something says so: the bundle has a `LEFT-OUT.txt` member, and the crate's
+root entity has a `novafabric:leftOut` list. Both give counts, not the names of hidden files.
+`nova verify` on the extracted files reports a sealed file that was left out as missing, and cannot
+verify a seal whose envelope was left out. An `admin` token and the CLI (`nova audit bundle`,
+`nova export-rocrate`) leave none of this out. The response fields are the same for every scope.
 
 ### Capsule files and symbolic links
 

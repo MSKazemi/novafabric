@@ -300,6 +300,7 @@ from novafabric.serve.seal_listing import (
 )
 from novafabric.serve.shown_paths import (
     full_paths,
+    shown_bundle,
     shown_fields,
     shown_manifest,
     shown_manifest_text,
@@ -12160,8 +12161,9 @@ def create_app(
         try:
             # The bundle is built and sent from memory, with every file it carries.
             bounds = read_bounds(diff_configured, shared=diff_shared, headers=request.headers)
+            hidden: dict[str, int] | None = None if full_paths(request) else {}
             evidence = collect_evidence(
-                capsule_dir, report, max_bytes=_byte_limit(bounds)
+                capsule_dir, report, max_bytes=_byte_limit(bounds), hidden_left_out=hidden
             )
         except AuditBundleTooLargeError as exc:
             detail = audit_bundle_too_large_detail(exc.limit, exc.found)
@@ -12179,10 +12181,15 @@ def create_app(
                 detail=client_error_text(exc, where="POST /api/compliance/audit/bundle"),
             ) from exc
 
+        note = ""
+        if hidden is not None:  # below admin
+            evidence, note = shown_bundle(evidence, hidden)
         buf = io.BytesIO()
         with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
             report_json = _json.dumps(report.model_dump(by_alias=True, mode="json"), indent=2)
             zf.writestr("audit-report.json", report_json)
+            if note:
+                zf.writestr("LEFT-OUT.txt", note)
             for arc_name, data in evidence:
                 zf.writestr(arc_name, data)
         raw = buf.getvalue()
@@ -12679,15 +12686,15 @@ def create_app(
         cap_dir = _resolve_capsule(run_id, capsule_dir)
         await _hold_proof_to_limits(cap_dir, request)
         await _hold_to_run_limits(cap_dir, request)
+        full = full_paths(request)
         # The crate is built and sent from memory, with every file it packs.
         bounds = read_bounds(diff_configured, shared=diff_shared, headers=request.headers)
         if bounds is not None:
-            size = await asyncio.to_thread(_crate_bytes, cap_dir)
+            size = await asyncio.to_thread(_crate_bytes, cap_dir, hidden=full)
             if size > bounds[1]:
                 detail = rocrate_too_large_detail(bounds[1], size)
                 raise HTTPException(status_code=413, detail=detail)
 
-        full = full_paths(request)
 
         def build_zip() -> tuple[str, int]:
             """The crate in base64 and its size. Blocking: runs off the event loop."""
@@ -12697,6 +12704,7 @@ def create_app(
                     cap_dir,
                     zip_path,
                     shown_manifest=functools.partial(shown_manifest_text, full=full),
+                    leave_out_hidden=not full,
                 )
                 zip_bytes = zip_path.read_bytes()
             return base64.b64encode(zip_bytes).decode(), len(zip_bytes)
@@ -16171,8 +16179,12 @@ def _read_limits(bounds: tuple[int, int, int, int, int]) -> "ReadLimits":
     return ReadLimits(*bounds)
 
 
-def _crate_bytes(cdir: Path) -> int:
-    """The bytes of the files an RO-Crate of *cdir* could pack, from their sizes."""
+def _crate_bytes(cdir: Path, *, hidden: bool) -> int:
+    """The bytes of the files an RO-Crate of *cdir* could pack, from their sizes.
+
+    *hidden* says whether the crate packs files hidden by their name.
+    """
+    from novafabric.compliance.export._left_out import is_hidden  # noqa: PLC0415
     from novafabric.compliance.export.ro_crate import is_crate_file  # noqa: PLC0415
 
     total = 0
@@ -16183,7 +16195,8 @@ def _crate_bytes(cdir: Path) -> int:
             with os.scandir(cdir / folder) as entries:
                 for entry in entries:
                     rel = f"{folder}/{entry.name}" if folder else entry.name
-                    if entry.is_file(follow_symlinks=False) and is_crate_file(rel):
+                    packed = is_crate_file(rel) and (hidden or not is_hidden(rel))
+                    if packed and entry.is_file(follow_symlinks=False):
                         total += entry.stat(follow_symlinks=False).st_size
         except OSError:  # no such folder, or one the export reports
             continue
