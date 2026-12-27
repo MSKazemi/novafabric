@@ -6,6 +6,7 @@ the httpx hook. Wire-level hooks consume it; users override it via
 """
 from __future__ import annotations
 
+import os
 from pathlib import Path
 
 import pytest
@@ -172,3 +173,13 @@ def test_an_invalid_regex_entry_is_rejected_when_the_registry_loads(tmp_path: Pa
     bad.write_text("patterns:\n  - match: '([unclosed'\n    match_kind: regex\n    gen_ai_system: x\n")
     with pytest.raises(UrlRegistryError):
         load_url_registry(_override_path=bad)
+
+
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="needs a FIFO")
+def test_a_fifo_registry_is_refused_instead_of_blocking(tmp_path: Path) -> None:
+    fifo = tmp_path / "url_registry.yaml"
+    os.mkfifo(fifo)
+
+    with pytest.raises(UrlRegistryError, match="not a regular file"):
+        load_url_registry(_override_path=fifo)
+
