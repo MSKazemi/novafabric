@@ -29,6 +29,7 @@ from novafabric.promote.exceptions import PolicyNotFoundError
 from novafabric.promote.policy_store import PolicyStore
 from novafabric.promote.predicates import stored_policy_predicate
 from novafabric.promote.verifier import stored_decision, stored_proposal, verify_sod
+from novafabric.serve import off_loop
 from novafabric.serve.refusal_text import path_refusal
 from novafabric.serve.safe_errors import client_error_text, withheld_text
 from novafabric.server.auth import AuthContext
@@ -185,7 +186,8 @@ async def get_seal_policy(
     response_model=list[ProposalSummary],
     responses=error_responses(400, 413),
 )
-async def list_seal_proposals(
+@off_loop.whole_handler
+def list_seal_proposals(
     capsule_id: str,
     _auth: Annotated[AuthContext, Depends(require_role(Role.reader))] = None,  # type: ignore[assignment]
 ) -> list[ProposalSummary]:
@@ -280,13 +282,14 @@ async def verify_seal_chain(
         if not checked_path.is_dir():
             # Not read by its name, which may be filled meanwhile.
             return _verify_absent(capsule_id, held=True)
-        return _verify_chain(capsule_id, hold_run_directory(capsule_path))
+        held_path = hold_run_directory(capsule_path)
+        return await off_loop.one_at_a_time(_verify_chain, capsule_id, held_path)
     try:
         lease = await lend_capsule(store, capsule_id, field="capsule_id")
     except CapsuleNotStoredError:
         return _verify_absent(capsule_id, held=False)
     with lease as lent:
-        return _verify_chain(capsule_id, lent)
+        return await off_loop.one_at_a_time(_verify_chain, capsule_id, lent)
 
 
 def _verify_absent(capsule_id: str, *, held: bool) -> VerifyResponse:
