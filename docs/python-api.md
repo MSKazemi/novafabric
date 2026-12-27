@@ -144,9 +144,12 @@ wrote every call into `capsule_dir` itself, so a second call overwrote
 - **Not followed: a plain function that returns an `asyncio` Task or Future**
   (`ensure_future`, `create_task`, `gather`, `run_in_executor`). The capsule is
   written when the function returns, with `success` even if the work later
-  fails, and calls that start after that are not recorded, which the capsule
-  does not say. Make the function `async def` and await the work inside it:
-  `return await asyncio.gather(...)`.
+  fails, and calls that start after that are not recorded. When the Task or
+  Future is still pending at that moment, the capsule says
+  `metadata.wire_capture: scoped-truncated` (and the warning
+  `sdk_capsule_work_still_running` is logged); one that has already finished is
+  not marked. What you get back is unchanged. Make the function `async def` and
+  await the work inside it: `return await asyncio.gather(...)`.
 - The OpenTelemetry span of a generator agent is current only while the
   generator's own code runs, so your spans between two `yield`s are not
   parented under it.
