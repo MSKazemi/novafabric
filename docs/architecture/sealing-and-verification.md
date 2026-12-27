@@ -413,7 +413,8 @@ the files it looked at and the `nova verify` command that repeats it offline. Se
 
 `nova seal propose` (maker) and `nova seal approve` (checker) add a
 separation-of-duties signature chain on top of the capsule seal. `nova seal verify`
-checks that chain. `nova seal bypass` creates a time-limited, audited exception.
+checks that chain, and hashes again the files that the approved `capsule.yaml` lists in
+`evidence_digests` ([details](../cli-reference.md#nova-seal-verify-capsule-id---offline)). `nova seal bypass` creates a time-limited, audited exception.
 The latest approval of a proposal counts; the ones it replaced are kept under
 `promote/<capsule-id>/approval-replaced/`, which no check reads, and `nova seal verify` names them.
 Every promote signer must chain to a pinned CA (`--ca-bundle` or

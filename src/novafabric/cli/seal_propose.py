@@ -824,7 +824,9 @@ def seal_verify_cmd(
 ) -> None:
     """Verify the full NovaSeal chain including proposer and approver signatures.
 
-    Runs the five-check SoD (Separation of Duties) verification.
+    Runs the five-check SoD (Separation of Duties) verification, then hashes again
+    the files listed in the capsule.yaml's evidence_digests. A capsule.yaml that
+    lists no files is reported as "evidence files: not checked".
 
     Scope: single capsule.
 
@@ -845,7 +847,8 @@ def seal_verify_cmd(
       9  — missing proposal bundle
       10 — the capsule does not exist (also: a path that names no capsule), or is
            not the one that was proposed (its capsule.yaml changed since, or the
-           proposal signed a hash of the id)
+           proposal signed a hash of the id), or an evidence file it lists was
+           changed or removed
       11 — the proposal or approval bundle file is damaged and cannot be read
     """
     require_local_path(data_dir, "--data-dir")
@@ -868,6 +871,14 @@ def seal_verify_cmd(
         console.print("[green]SoD verification passed[/green]")
         if result.bypass_used:
             console.print("[yellow]  (bypass active — SoD checks skipped)[/yellow]")
+        if result.evidence_checked:
+            console.print("  evidence files: match the signed capsule.yaml")
+        elif result.evidence_not_checked:
+            console.print(
+                f"[yellow]  evidence files: not checked ({escape(result.evidence_not_checked)})"
+                "[/yellow]",
+                soft_wrap=True,
+            )
         if result.target_environment:
             _print_under(
                 Text("  signed for environment: "), result.target_environment, to=console

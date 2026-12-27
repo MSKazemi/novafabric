@@ -1825,6 +1825,8 @@ the generic `{kind}` route is registered last so it never shadows them
 
 Both routes bind to the served capsule's content (review cli-b-01): a bypass signs the SHA-256 of its `capsule.yaml` (an unknown capsule answers **404**, nothing is signed), and verify recomputes it — a proposal or bypass signed for other content, or a capsule that no longer exists, fails with `exit_code: 10`; the response carries `content_checked: true` and `target_environment`, the environment that was signed for (reported, not checked; `null` unless `passed`). Under an active bypass the five checks do not run, so `check_results` is empty, `message` starts `bypass active until` and `bypass_used` is `true` (otherwise `false`). `passed` is `true` then, so a caller must read `bypass_used`; the dashboard shows a bypass, not a pass.
 
+Verify also hashes again the files listed in that `capsule.yaml`'s `evidence_digests`: a changed or removed one fails with `exit_code: 10` and is named in `message`. When the manifest lists no files, a pass says `evidence files not checked` in `message`.
+
 `POST /api/seal/{capsule_id}/bypass` answers **422**, and stores nothing, when `key_pem` does not match `cert_pem` or the certificate is expired or not yet valid ([the signing pair](cli-reference.md#the-signing-pair)).
 
 `POST /api/seal/{capsule_id}/bypass` takes `duration_hours` from 1 to 168 (default 24). One longer than the latest promotion policy's `bypass_valid_duration_hours` is a **422** that names the limit, and nothing is stored; the policy is read from the store the verify route uses, and when none can be read the bypass is stored and verification decides.

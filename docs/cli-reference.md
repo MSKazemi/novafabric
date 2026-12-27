@@ -9605,6 +9605,20 @@ nova seal verify capsule-abc123 --insecure-self-signed   # development only
 # SoD verification passed   (exit 0; signer identity NOT checked)
 ```
 
+**The evidence files (works today).** `capsule.yaml` only lists the evidence files by their digests,
+so before a pass, also a bypassed one, each file listed in `evidence_digests` is hashed again. A
+file that is changed, unreadable or missing exits `10` and is named, and so is a file that a `*_ref`
+field of `capsule.yaml` names and that was added after capture. A capsule holding only its
+`capsule.yaml` and seal fails this way too: it looks the same as one whose evidence was removed.
+Other files added later do not count. A pass prints
+`evidence files: match the signed capsule.yaml`. When there is nothing to compare, because
+`capsule.yaml` lists no files or a library caller passed no `capsule_dir`, the result says
+`evidence files: not checked` and the reason (the `message` of the routes says
+`evidence files not checked: …`); it does not say that the files are intact.
+
+A capsule whose files were rewritten after capture, such as by `nova redact` on a capsule that was
+never sealed, keeps the old digests and exits `10`. Releases up to v0.127.0 did not read the files.
+
 **Replaced approvals (experimental).** After the result, pass or fail, the command prints one
 `replaced approval` line for each approval that a later one replaced, for every proposal of the
 capsule: its id and the decision. The proposal, who signed the approval and when are on lines of their
@@ -9642,7 +9656,7 @@ Additional exit codes:
 - `9` — Proposal bundle not found for capsule
 - `10` — the capsule does not exist (including a path that names no capsule), or is not the one that was proposed: the proposal's (or a
   bypass's) signed `capsule_digest` is not the SHA-256 of its `capsule.yaml` now — the capsule
-  changed after approval, or the proposal predates content binding (it signed a hash of the id;
+  changed after approval, or an evidence file it lists was changed or removed, or the proposal predates content binding (it signed a hash of the id;
   the message says to re-propose), or the proposal names another capsule id. A bypass signed for
   other content is ignored.
 - `11` — the proposal or approval bundle file is damaged: it cannot be read, is not a JSON

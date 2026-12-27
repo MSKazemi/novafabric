@@ -15,8 +15,9 @@ from typing import Any
 from novafabric.promote.bundle_store import PromoteBundleStore, audit_log_damage
 from novafabric.promote.capsule_digest import (
     CapsuleDigestError,
-    capsule_content_digest,
+    check_evidence_files,
     id_stand_in_digest,
+    read_signed_manifest,
 )
 from novafabric.promote.exceptions import (
     BundleNotFoundError,
@@ -48,7 +49,8 @@ PROMOTE_BYPASS_AUDIT_OPTIONAL_ENV = "NOVAFABRIC_PROMOTE_BYPASS_AUDIT_OPTIONAL"
 class VerifyResult:
     passed: bool
     # 0=pass; 3-7 per check; 8=missing approval; 9=missing proposal;
-    # 10=the capsule is absent, or not the one that was proposed (cli-b-01);
+    # 10=the capsule is absent, or not the one that was proposed (cli-b-01), or its
+    # evidence files are not those its capsule.yaml lists;
     # 11=the proposal or approval bundle file is damaged
     exit_code: int
     message: str
@@ -67,6 +69,36 @@ class VerifyResult:
     #: content nobody has vouched for yet: what a server answers instead.
     #: ``message`` stays complete, for the operator and the CLI.
     public_message: str | None = None
+    #: True when every file listed in the capsule's ``evidence_digests`` was read again
+    #: and matches.
+    evidence_checked: bool = field(default=False)
+    #: On a pass where it is False, why no file was compared; ``message`` says it too.
+    evidence_not_checked: str | None = None
+
+
+def _with_evidence(
+    result: VerifyResult, capsule_dir: Path | None, manifest: bytes | None
+) -> VerifyResult:
+    """The pass *result*, as far as the capsule's evidence files bear it out.
+
+    Run last, so the file names a failure gives come from a manifest whose digest a
+    trusted, authorised signer signed.
+    """
+    if capsule_dir is None or manifest is None:
+        not_checked: str | None = "no capsule directory was given"
+    else:
+        check = check_evidence_files(capsule_dir, manifest)
+        if check.failure is not None:
+            log.warning(check.failure)
+            return VerifyResult(passed=False, exit_code=10, message=check.failure)
+        not_checked = check.not_checked
+    if not_checked is None:
+        return replace(result, evidence_checked=True)
+    return replace(
+        result,
+        message=f"{result.message}; evidence files not checked: {not_checked}",
+        evidence_not_checked=not_checked,
+    )
 
 
 def _refused(exit_code: int, prefix: str, exc: Exception) -> VerifyResult:
@@ -121,6 +153,11 @@ def verify_sod(
     ``content_checked=False``, and the signed ``capsule_id`` is all that ties the
     proposal to this capsule. That id must always match (exit 10): the directory a
     bundle is stored under is not signed.
+
+    Before a pass, or a bypass, the files listed in that ``capsule.yaml``'s
+    ``evidence_digests`` are hashed again; a changed, removed or added-after one exits
+    10 and is named. Without *capsule_dir*, or for a manifest that lists no files, the
+    result has ``evidence_checked=False`` and its message says ``not checked``.
     """
     # ------------------------------------------------------------------
     # Trust root (ADR-0315): every envelope below is signed by a certificate the
@@ -140,9 +177,11 @@ def verify_sod(
     # Bypass check — a valid, trusted, authorised, unexpired bypass skips SoD
     # ------------------------------------------------------------------
     content_digest: str | None = None
+    manifest: bytes | None = None
     if capsule_dir is not None:
         try:
-            content_digest = capsule_content_digest(capsule_dir)
+            manifest = read_signed_manifest(capsule_dir)
+            content_digest = hashlib.sha256(manifest).hexdigest()
         except CapsuleDigestError as exc:
             return VerifyResult(
                 passed=False, exit_code=10, message=str(exc), public_message=exc.public_message
@@ -157,9 +196,13 @@ def verify_sod(
     )
     if bypass is not None:
         bypass_msg, bypass_environment = bypass
-        return VerifyResult(
-            passed=True, exit_code=0, message=bypass_msg, bypass_used=True,
-            content_checked=checked, target_environment=bypass_environment,
+        return _with_evidence(
+            VerifyResult(
+                passed=True, exit_code=0, message=bypass_msg, bypass_used=True,
+                content_checked=checked, target_environment=bypass_environment,
+            ),
+            capsule_dir,
+            manifest,
         )
 
     # ------------------------------------------------------------------
@@ -360,7 +403,7 @@ def verify_sod(
         log.warning(msg)
         return VerifyResult(passed=False, exit_code=7, message=msg)
 
-    return VerifyResult(
+    passed = VerifyResult(
         passed=True,
         exit_code=0,
         message="SoD verification passed",
@@ -368,6 +411,7 @@ def verify_sod(
         approver_subject=approver_subject,
         target_environment=_signed_environment(proposal_predicate),
     )
+    return _with_evidence(passed, capsule_dir, manifest)
 
 
 def signed_object(payload: bytes) -> dict[str, Any] | None:
