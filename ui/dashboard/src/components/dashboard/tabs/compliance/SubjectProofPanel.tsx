@@ -5,6 +5,7 @@ import { useLocalMru } from './useLocalMru';
 import { FIELD_EDGE } from '../../../../lib/fieldClass';
 import { novaCommand, orPlaceholder } from '../../../../lib/shell';
 import EmptyState from '../../../ui/EmptyState';
+import PartNotice from '../../../ui/PartNotice';
 import { ErrorBox } from '../../helpers';
 
 // ---------- Subject Proof panel ----------
@@ -45,6 +46,8 @@ export default function SubjectProofPanel() {
   }, [result, subjectId]);
 
   const records = Array.isArray(result?.records) ? result!.records as unknown[] : null;
+  // A cut list proves nothing about what it left out: no count and no "none found" then.
+  const cutAndEmpty = records?.length === 0 && result?.truncated === true;
 
   return (
     <section className="rounded-lg border border-[var(--color-border)] bg-[var(--color-bg-raised)] p-4 space-y-3">
@@ -93,7 +96,7 @@ export default function SubjectProofPanel() {
         <div className="space-y-2">
           <div className="flex items-center justify-between">
             <span className="text-[10px] text-[var(--color-text-faint)]">
-              {records !== null ? `${records.length} redaction record${records.length !== 1 ? 's' : ''}${result.truncated ? ' — partial list, more exist' : ''}` : 'Proof ready'}
+              {cutAndEmpty ? '' : records !== null ? `${records.length} redaction record${records.length !== 1 ? 's' : ''}${result.truncated ? ' — partial list, more exist' : ''}` : 'Proof ready'}
             </span>
             <button
               onClick={downloadJson}
@@ -102,7 +105,12 @@ export default function SubjectProofPanel() {
               ↓ Download JSON
             </button>
           </div>
-          {records !== null && records.length === 0 && (
+          {cutAndEmpty && (
+            <PartNotice role="note" testId="subject-proof-part" shown="Partial:">
+              the server cut this list and sent no redaction record.
+            </PartNotice>
+          )}
+          {!cutAndEmpty && records !== null && records.length === 0 && (
             <EmptyState variant="line" message="No redaction records found for this subject — either not captured or already erased." className="italic py-2 text-center" />
           )}
           {records !== null && records.length > 0 && (
