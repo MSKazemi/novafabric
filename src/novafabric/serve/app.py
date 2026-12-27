@@ -13398,6 +13398,10 @@ def create_app(
             return encodable_answer({
                 "ok": True,
                 "run_id": run_id,
+                "govern_score": report.govern_score,
+                "map_score": report.map_score,
+                "measure_score": report.measure_score,
+                "manage_score": report.manage_score,
                 "overall_score": report.overall_score,
                 "risk_level": report.risk_level,
                 "metrics": [m.model_dump(mode="json") for m in report.metrics],

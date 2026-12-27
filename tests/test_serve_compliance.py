@@ -395,6 +395,10 @@ def test_export_nist_rmf_returns_report(client: TestClient, capsule_dir: Path) -
     assert "risk_level" in body
     assert isinstance(body["metrics"], list)
     assert isinstance(body["missing_evidence"], list)
+    # The console draws these; it must not average the metrics itself.
+    for function in ("govern", "map", "measure", "manage"):
+        score = body[f"{function}_score"]
+        assert score is None or 0.0 <= score <= 1.0
 
 
 def test_export_nist_rmf_missing_run_id(client: TestClient) -> None:

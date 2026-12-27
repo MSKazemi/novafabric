@@ -190,7 +190,9 @@ class NISTAIRMFReporter:
 
         # Aggregate function scores.
         def _avg(ms: list[RMFMetric]) -> float | None:
-            vals = [m.value for m in ms if m.value is not None]
+            # Only scores are averaged. A count has no upper bound, so one in the mean
+            # rated a run with more personal data better.
+            vals = [m.value for m in ms if m.unit == "score_0_1" and m.value is not None]
             return sum(vals) / len(vals) if vals else None
 
         govern_score = _avg(govern_metrics)
@@ -523,9 +525,13 @@ class NISTAIRMFReporter:
                         rmf_function="MANAGE",
                         risk_category="privacy",
                         value=float(len(entries)),
+                        unit="count",
                         measurement_method="redaction_manifest_json",
                         data_source="redaction-manifest.json",
-                        notes="count of redaction records; no detection denominator is recorded",
+                        notes=(
+                            "count of redaction records, in no score; "
+                            "no detection denominator is recorded"
+                        ),
                     )
                 )
             except Exception:

@@ -7350,7 +7350,15 @@ Derives scores for all four NIST AI RMF Core functions:
   number from 0 to 1 and `regression_detected` must be `true` or `false` (the GV-1.1
   `coverage_fraction` must also be 0 to 1). Anything else is listed in `missing_evidence` and
   passes nothing.
-- **MANAGE** (MG-2.2 PII redaction records — a count of `redaction_manifest.json` entries, with no threshold or verdict, because no detection denominator is recorded; releases up to v0.107.0 reported a 1.0 "rate", compliant, from a single entry — and MG-4.1 lifecycle management score)
+- **MANAGE** (MG-2.2 PII redaction records and MG-4.1 lifecycle management score). MG-2.2 is a
+  count of `redaction-manifest.json` entries (`unit: "count"`), with no threshold or verdict,
+  because no detection denominator is recorded. Releases up to v0.107.0 reported a 1.0 "rate",
+  compliant, from a single entry; releases up to v0.127.0 averaged the count with the scores.
+
+Each function score is the mean of that function's metrics with `unit: "score_0_1"` that have a
+value, and the overall score is the mean of the function scores, so none exceeds 1. A count is
+reported but is in no score.
+
 
 `risk_level` = `low|medium|high|critical` based on overall score and non-compliant metric count.
 It is never `low` when MEASURE has no value (no eval or regression result was read).
@@ -15082,7 +15090,7 @@ Start the experimental local dashboard. Read-only browsing of capsules, registry
 | `POST /api/compliance/export/c2pa` | C2PA v2.3 manifest for a run ID. Body: `{run_id, include_training_mining?}`. Returns `{ok, run_id, manifest, note}`. Mirrors `nova export-c2pa`. Dashboard: **ComplianceTab → C2PA Export**. |
 | `POST /api/compliance/export/ropa` | GDPR Art.30 RoPA entry for a run ID. Body: `{run_id, controller_name?, controller_contact?}`. Returns `{ok, run_id, document, completeness, missing_fields, note}`. Mirrors `nova export-ropa`. A capsule whose `.seal` fails verification is refused: HTTP 409, `detail` = a message that names the run id and `nova verify`, never a server path, no document (the CLI exits `2`); an unsealed capsule still exports, unsigned. Dashboard: **ComplianceTab → GDPR Art.30 RoPA Export**. |
 | `POST /api/compliance/export/aibom` | CycloneDX 1.7 AI-SBOM for a run ID. Body: `{run_id}`. Returns `{ok, run_id, bom_format, serial_number, component_count, skipped_lines, components, generated_at, note}`. Mirrors `nova export-aibom`. Dashboard: **ComplianceTab → AI-SBOM Export**. |
-| `POST /api/compliance/export/nist-rmf` | NIST AI RMF 1.0 quantitative risk report for a run ID. Body: `{run_id}`. Returns `{ok, run_id, overall_score, risk_level, metrics, missing_evidence, generated_at, note}`. Mirrors `nova export-nist-rmf`. Dashboard: **ComplianceTab → NIST AI RMF Report**. |
+| `POST /api/compliance/export/nist-rmf` | NIST AI RMF 1.0 quantitative risk report for a run ID. Body: `{run_id}`. Returns `{ok, run_id, govern_score, map_score, measure_score, manage_score, overall_score, risk_level, metrics, missing_evidence, generated_at, note}`. A function score is from 0 to 1, or `null` when the function has no score. Mirrors `nova export-nist-rmf`. Dashboard: **ComplianceTab → NIST AI RMF Report**. |
 | `GET /api/aibom/status` | CRA SBOM compliance coverage across all capsules. Returns `{ok, regulation, cra_deadline, spec_version, capsule_directory, total_capsules, capsules_with_aibom, capsules_missing_aibom, capsules_invalid_aibom, coverage_status}`. Mirrors `nova aibom status`. One check runs at a time (429 otherwise) and has 10 seconds; over that the answer is 504 and no partial count. A capsule is covered only when its `aibom.json` passes the `nova aibom validate` check. `capsules_invalid_aibom` counts the files that do not (empty, corrupt, schema-invalid or linked); `capsules_missing_aibom` counts capsules with no file. Dashboard: **ComplianceTab → AI-SBOM Coverage Status**. |
 
 **v0.12.8 fixes** — eval results panel:

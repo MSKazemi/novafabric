@@ -3064,7 +3064,9 @@ export const api = {
   exportNistRmf: (run_id: string) =>
     postJson<{
       ok: boolean; run_id: string; overall_score: number | null; risk_level: string;
-      metrics: Array<{ function: string; category: string; metric_id: string; description: string; score: number | null; evidence: string | null }>;
+      govern_score?: number | null; map_score?: number | null;
+      measure_score?: number | null; manage_score?: number | null;
+      metrics: Array<{ metric_id: string; name: string; rmf_function: string; value: number | null; unit: string }>;
       missing_evidence: string[]; generated_at: string; note: string;
     }>(
       '/api/compliance/export/nist-rmf', { run_id }
