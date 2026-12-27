@@ -140,12 +140,13 @@ function Body({ outcome, scores, checks, onRetry }: {
         </p>
       ))}
       {truncated && (
-        <PartNotice testId="scores-part" shown="The server cut this list.">
-          It is not complete. Run the command in a terminal for all of it.
+        <PartNotice testId="scores-part" shown={scores.length ? 'The server cut this list.' : 'Partial:'}>
+          {scores.length ? 'It is not complete.' : 'the server cut this list and sent no score.'} Run the command in a terminal for all of it.
         </PartNotice>
       )}
       {scores.length === 0 ? (
-        <EmptyState message="No scores on this run. Run a suite or add a score." />
+        // A cut list proves nothing about what it left out: no "no scores" then.
+        !truncated && <EmptyState message="No scores on this run. Run a suite or add a score." />
       ) : (
         <>
           <p role="status" className={MUTED}>

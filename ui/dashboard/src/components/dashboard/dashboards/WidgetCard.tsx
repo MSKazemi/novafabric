@@ -359,6 +359,26 @@ export default function WidgetCard({
   }
 
   const data = q.data?.data ?? null;
+  const partNotices = data && (
+    <>
+      {data.truncated && (
+        <PartNotice role="note" testId="widget-part" shown="Partial:">
+          {data.truncated_reasons?.length
+            ? `${data.truncated_reasons.join('; ')}.`
+            : <>more rows exist than are shown. Narrow the widget&apos;s query or raise its limit.</>}
+        </PartNotice>
+      )}
+      {data.tree_scope && !data.tree_scope.complete && (
+        <PartNotice role="note" testId="widget-scope-part" shown={`Partial ${data.tree_scope.scope} scope:`}>
+          {data.tree_scope.incomplete_reasons.join('; ') || 'expansion cut short'}
+        </PartNotice>
+      )}
+    </>
+  );
+  // A cut result proves nothing about the rows it left out, so with no row to show
+  // the notices stand where "no rows matched" would.
+  const cutAndEmpty = !!data && !q.error && data.rows.length === 0
+    && (data.truncated || data.tree_scope?.complete === false);
   return (
     <WidgetFrame
       headingId={headingId}
@@ -384,18 +404,7 @@ export default function WidgetCard({
               <span>{data.row_count} row{data.row_count === 1 ? '' : 's'}</span>
               <span>{data.index.capsule_count} capsules indexed</span>
             </div>
-            {data.truncated && (
-              <PartNotice role="note" testId="widget-part" shown="Partial:">
-                {data.truncated_reasons?.length
-                  ? `${data.truncated_reasons.join('; ')}.`
-                  : <>more rows exist than are shown. Narrow the widget&apos;s query or raise its limit.</>}
-              </PartNotice>
-            )}
-            {data.tree_scope && !data.tree_scope.complete && (
-              <PartNotice role="note" testId="widget-scope-part" shown={`Partial ${data.tree_scope.scope} scope:`}>
-                {data.tree_scope.incomplete_reasons.join('; ') || 'expansion cut short'}
-              </PartNotice>
-            )}
+            {!cutAndEmpty && partNotices}
             <UnusableCapsulesNotice block={data.unusable_capsules} />
             <p className="font-mono overflow-x-auto whitespace-nowrap">$ {data.cli_equivalent}</p>
           </>
@@ -423,7 +432,7 @@ export default function WidgetCard({
           <LoadError what="this widget" error={q.error} onRetry={q.reload} />
         </div>
       )}
-      {data && !q.error && <WidgetBody key={data.generated_at} data={data} />}
+      {cutAndEmpty ? partNotices : data && !q.error && <WidgetBody key={data.generated_at} data={data} />}
     </WidgetFrame>
   );
 }

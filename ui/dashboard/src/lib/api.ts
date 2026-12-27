@@ -170,6 +170,8 @@ export interface AlertsRecentResult {
   alerts: AlertRow[];
   total: number;
   alerting_configured: boolean;
+  /** True when the server's read ran out before the start of an alert log. */
+  truncated?: boolean;
 }
 
 // ADR-0193 API keys (read-only view for the admin console; never secrets/hashes).

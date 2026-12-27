@@ -207,7 +207,8 @@ export default function RunsSavedViewsBar({
             >×</button>
           </span>
         ))}
-        {(server.kind !== 'ok' || server.views.length === 0) && local.views.length === 0 && (
+        {/* A cut list proves nothing about the views it left out: no "none saved" then. */}
+        {(server.kind !== 'ok' || (server.views.length === 0 && !server.more)) && local.views.length === 0 && (
           <span className="text-[10px] text-[var(--color-text-faint)] italic">
             {server.kind === 'loading' ? 'loading…' : server.kind === 'ok' ? 'none saved' : 'none saved in this browser'}
           </span>
