@@ -155,6 +155,9 @@ What a binding grants, when a credential's own roles fall short:
   takes its roles from its bindings.
 - **SCIM:** a user who is `active: false` gets no role from any mapped group, even
   when the IdP adds them to one; reactivation restores the roles of their groups.
+  A group change that takes a role away revokes it before it saves the group, so a
+  request that fails part way can be sent again. Some of the members it removes may
+  already have lost the role while the group still lists them.
 
 ### Replays that run the capsule's command
 

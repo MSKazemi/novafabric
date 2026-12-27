@@ -1057,7 +1057,14 @@ def _group_resource(group: scim_store.ScimGroup) -> dict[str, Any]:
     return resource
 
 
-def _reconcile_member(request: Request, user_id: str, actor: str, *, db_path: Path | None) -> None:
+def _reconcile_member(
+    request: Request,
+    user_id: str,
+    actor: str,
+    *,
+    db_path: Path | None,
+    revoke_for: list[str] | None = None,
+) -> None:
     """Recompute and apply the RBAC roles a SCIM member should have from all groups.
 
     An inactive user should have none: de-provisioning (``active: false``) revoked
@@ -1068,6 +1075,9 @@ def _reconcile_member(request: Request, user_id: str, actor: str, *, db_path: Pa
     A LastAdminError from the reconcile surfaces as a SCIM 409. Group routes refuse
     such a change before mutating (:func:`_refuse_stranding_the_last_admin`), so
     this is the backstop for a concurrent change.
+
+    *revoke_for* is the group displayNames the member is about to have: only the
+    roles those names do not give are revoked, and nothing is granted.
     """
     user = scim_store.get_user(user_id, need_emails=False, db_path=db_path)
     if user is None:
@@ -1077,12 +1087,21 @@ def _reconcile_member(request: Request, user_id: str, actor: str, *, db_path: Pa
 
     desired: set[str] = set()
     if user.active:
-        display_names = scim_store.group_display_names_for_user(user_id, db_path=db_path)
+        display_names = (
+            scim_store.group_display_names_for_user(user_id, db_path=db_path)
+            if revoke_for is None
+            else revoke_for
+        )
         desired = resolve_roles(display_names, config.scim.role_mapping())
     before = set(rbac_store.get_roles(user.user_name, db_path=db_path))
     try:
         scim_store.reconcile_subject_roles(
-            user.user_name, desired, actor, oidc_configured=config.oidc.enabled, db_path=db_path
+            user.user_name,
+            desired,
+            actor,
+            oidc_configured=config.oidc.enabled,
+            grant=revoke_for is None,
+            db_path=db_path,
         )
     except rbac_store.LastAdminError as exc:
         raise _ScimError(409, str(exc), "mutability") from exc
@@ -1126,6 +1145,19 @@ def _refuse_stranding_the_last_admin(
             "is configured",
             "mutability",
         )
+
+
+def _revoke_before_saving(
+    request: Request, after: dict[str, list[str]], actor: str, *, db_path: Path | None
+) -> None:
+    """Revoke the roles a group change takes away, before the change is saved.
+
+    A retry finds the members a change removed by reading the saved group. So
+    while that group still lists them, a request that fails can be sent again; were
+    the removal saved first, the retry would not see them and they would keep the role.
+    """
+    for user_id, names in after.items():
+        _reconcile_member(request, user_id, actor, revoke_for=names, db_path=db_path)
 
 
 @router.post(
@@ -1246,16 +1278,14 @@ async def patch_group(
     if len(final) > len(group.members):
         _hold_group_size(len(final))
     affected = list(dict.fromkeys(uid for _, uid in changes))
-    _refuse_stranding_the_last_admin(
-        request,
-        {
-            uid: _names_after(
-                uid, group_id, group.display_name if uid in final else None, db_path=db_path
-            )
-            for uid in affected
-        },
-        db_path=db_path,
-    )
+    after = {
+        uid: _names_after(
+            uid, group_id, group.display_name if uid in final else None, db_path=db_path
+        )
+        for uid in affected
+    }
+    _refuse_stranding_the_last_admin(request, after, db_path=db_path)
+    _revoke_before_saving(request, after, actor, db_path=db_path)
     for verb, uid in changes:
         if verb == "add":
             scim_store.add_group_member(group_id, uid, db_path=db_path)
@@ -1307,17 +1337,15 @@ async def put_group(
         _refuse_bad_name(fields["display_name"], "displayName")
     if len(new_members) > len(old_members):
         _hold_group_size(len(new_members))
-    _refuse_stranding_the_last_admin(
-        request,
-        {
-            uid: _names_after(
-                uid, group_id, fields["display_name"] if uid in new_members else None,
-                db_path=db_path,
-            )
-            for uid in sorted(old_members | new_members)
-        },
-        db_path=db_path,
-    )
+    after = {
+        uid: _names_after(
+            uid, group_id, fields["display_name"] if uid in new_members else None,
+            db_path=db_path,
+        )
+        for uid in sorted(old_members | new_members)
+    }
+    _refuse_stranding_the_last_admin(request, after, db_path=db_path)
+    _revoke_before_saving(request, after, actor, db_path=db_path)
     updated = scim_store.replace_group(
         group_id,
         display_name=fields["display_name"],
@@ -1344,11 +1372,9 @@ async def delete_group(group_id: str, request: Request, actor: _Actor, db_path: 
     if group is None:
         raise _ScimError(404, f"Group {group_id} not found", "invalidValue")
     members = list(group.members)
-    _refuse_stranding_the_last_admin(
-        request,
-        {uid: _names_after(uid, group_id, None, db_path=db_path) for uid in members},
-        db_path=db_path,
-    )
+    after = {uid: _names_after(uid, group_id, None, db_path=db_path) for uid in members}
+    _refuse_stranding_the_last_admin(request, after, db_path=db_path)
+    _revoke_before_saving(request, after, actor, db_path=db_path)
     scim_store.delete_group(group_id, db_path=db_path)
     _record_group(actor, "group.delete", group_id, db_path=db_path)
     # After the group is gone, each member's role set is recomputed from the
