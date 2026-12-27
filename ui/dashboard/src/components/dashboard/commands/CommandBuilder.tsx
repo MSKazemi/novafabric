@@ -294,8 +294,10 @@ function CommandForm({
           operation={operation}
           served={served}
           command={preview}
-          blocked={error !== null || missing.length > 0}
-          blockedId={missing.length > 0 ? blockedId : undefined}
+          // A check of files says itself what it needs: the command line also wants
+          // values, such as a directory, that Run never sends.
+          blocked={error !== null || (!upload && missing.length > 0)}
+          blockedId={!upload && missing.length > 0 ? blockedId : undefined}
           copyOnly={copyOnly}
           upload={upload}
         />

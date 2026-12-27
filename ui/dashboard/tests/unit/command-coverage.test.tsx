@@ -119,7 +119,7 @@ describe('form commands that can also run on a server', () => {
     cleanup();
     renderRowsOf('--console-read');
     // The header row and the forms that can run.
-    expect(screen.getAllByRole('row').length).toBe(37);
+    expect(screen.getAllByRole('row').length).toBe(51);
   });
 });
 
