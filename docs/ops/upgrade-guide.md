@@ -50,7 +50,7 @@ See [Version diagnostics](../dashboard.md#version-diagnostics-and-about-this-con
 | Do this | Check |
 |---|---|
 | Take a backup with the **old** release. No database migration is new, but a backup is still the only fully supported way back. | `nova backup create -o pre-upgrade.tar.gz` (server mode: add `--profile pg`) exits 0 |
-| Jobs that compare a run with MLflow or read its model registry (experimental): give them an address that is not a Databricks one. A `databricks` or `databricks-uc` address is now refused, see the table below. | search the jobs for `--mlflow-uri`, `registry_uri=` and `tracking_uri=` |
+| Jobs that compare a run with MLflow, read its model registry, import its feedback, take or check score receipts, or look up a run (experimental): give them an address that is not a Databricks one. A `databricks` or `databricks-uc` address is now refused, see the table below. | search the jobs for `--mlflow-uri`, `registry_uri=` and `tracking_uri=` |
 
 ### During
 
@@ -62,10 +62,17 @@ dashboard pages. There is no database migration, and the dashboard API contract 
 | What is different | Check |
 |---|---|
 | **Comparing a run and the MLflow model registry calls refuse a Databricks address** (experimental). `nova evidence completeness --coverage --mlflow-run` exits 2. `compare_run`, `read_registered_model`, `check_registered_model` and `attest_model_version` raise `MlflowLinkError`, also for a client of such an address. So a model version that an earlier release read from a Databricks registry can no longer be checked against it. See [redirects](../integrations/mlflow.md#redirects-are-not-followed). | run those jobs once and read the exit code |
+| **The MLflow feedback import, score receipts and run lookup refuse a Databricks address too** (experimental), also for a client of such an address. `import_feedback`, `score_receipt` and `check_score_receipt` raise `MlflowLinkError`; `lookup_run` asks nothing and answers `unavailable`. | jobs that call these from Python |
 | **A new SCIM `userName` or group `displayName`, or a role `subject` in `POST /api/admin/roles` of `nova serve`, of more than 1,024 characters is refused** (400 for SCIM, 422 for the role; experimental). `nova serve` refuses such a subject also when it already holds a role. Stored names can still be read and removed. The `/v0` routes of `nova server` refuse an organization or workspace name, role `subject`, membership `principal` or API key `owner` of more than 256 characters, as before. | the logs of your identity provider for refused users or groups |
 | `nova serve` parses asset specs one at a time, apart from its other requests: `POST /api/validate-spec`, `POST /api/assets` and `POST /api/assets/register-from-yaml`. One of these now waits for a large spec that is being parsed. | time limits of clients that register or validate many specs |
 | A capsule whose manifest holds a password or token that only its key names is now sealed, with the whole value masked. Before, such a capsule could be left unsealed. Capsules that are already unsealed are not changed. | runs that printed `was NOT sealed` with `manifest gate refused to seal`: capture them again if you need a seal |
-| A legal hold whose line reached the hold ledger is recorded in the audit log also when the ledger then cannot be flushed to disk. The call still fails and the hold is in effect. | `nova hold list` before you place a failed hold again |
+| **More shapes of a password in `capsule.yaml` are masked**: one in a list or a `value` field under a password key, the `value` beside a `name` or `key` such as `DB_PASSWORD`, and one that starts with a space, a quote, a backtick or `{`. See [the run capsule](../architecture/run-capsule.md). Capsules sealed earlier are not changed. | if a manifest held a password, look at the `capsule.yaml` of those capsules |
+| Support bundles, `nova serve` records and log lines and SIEM exports mask two more forms of a secret (ruleset `v28`, experimental): a quoted password that starts with `;` also without a digit, and a short rest of an `sk-` key that an apostrophe splits. What was written before is not changed. | make a support bundle again before you share it; a consumer that matches `redaction_ruleset` accepts `adr0187-v28` |
+| A legal hold whose line reached the hold ledger is recorded in the audit log also when the ledger then cannot be flushed to disk. The call still fails and the hold is in effect. So is a partly written ledger line that could not be removed, which reads as a hold: its entry has `ledger_line: incomplete`. | `nova hold list` before you place a failed hold again |
+| The console's Holds tab says when a hold was placed or released and its audit record was not written. It showed plain success. | do not repeat such a change; note it by hand |
+| **A command that the dashboard audit log records names the run's directory** where the command takes one, such as `nova export-aibom` and `nova kg ingest`, not the run id; `<capsule_dir>` stands where the server finds no directory. The console's export panels show that gap to fill in, and `nova scan-secrets` names the directory in its `nova redact` hint. | programs that read the command of an audit entry |
+| A tool call imported over OTLP has the `arguments` and `result` its span reports, when each is an object or the JSON text of one, at the capture levels that store content (experimental). Capsules imported earlier are not changed. | import the trace again if you need the fields |
+| On a server started with `--console-read`, the Commands tab can [run the checks of a file you hold](../dashboard.md#checks-of-a-file-you-hold-experimental) (experimental): the browser sends the chosen files to the server, which stores none of them. | decide whether users of that server may upload such documents |
 | The console shows empty, failed and partly shown data the same way on its screens. On the Alerts screen, "no alert endpoint is configured" is now shown as a feature that is not available, with a variable that enables it. | reload open pages |
 
 Then run the general checks in [§8](#8-post-upgrade-verification).
@@ -76,9 +83,10 @@ No database migration has to be undone. Install v0.125.0 again. These difference
 
 | What to know | Check |
 |---|---|
-| It sends the requests of a run comparison and of the model registry calls to a Databricks address again, where a redirect may be followed (experimental). | give it addresses that are not Databricks ones |
+| It sends the requests of a run comparison, the model registry calls, the feedback import, score receipts and run lookup to a Databricks address again, where a redirect may be followed (experimental). | give it addresses that are not Databricks ones |
 | It accepts names over 1,024 characters again on the SCIM routes and on `POST /api/admin/roles`, and parses asset specs where they hold up other requests. | your identity provider |
-| It can leave a capsule with a secret that only its key names unsealed, and writes no audit entry for a hold whose ledger flush fails. | `nova hold list` after a failed `nova hold place` |
+| It can leave a capsule with a secret that only its key names unsealed, and writes no audit entry for a hold whose ledger flush fails or whose line is only partly written. | `nova hold list` after a failed `nova hold place` |
+| It seals the other shapes of a password in `capsule.yaml` as written, and masks with ruleset `v27` again. | manifests that hold passwords; support bundles before you share them |
 
 ---
 
