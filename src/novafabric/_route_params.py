@@ -43,9 +43,13 @@ class _Last(_Text):
 
 
 class _Asset(_Text):
-    # An asset name, slashes and all; it is only ever looked up in the registry. One whose text
-    # up to a "#" or "?" reads as the path of a POST route is not matched: see the module text.
-    regex = r"(?![\s\S]*/(?:approve|eval|promote|rollback)/*[?#])[\s\S]+"
+    # An asset name, slashes and all; it is only ever looked up in the registry. Not matched,
+    # see the module text: one whose text up to a "#" or "?" reads as the path of a POST
+    # route, and one with a "." or ".." segment, which a redirected client would resolve.
+    regex = (
+        r"(?!(?:[\s\S]*/)?\.\.?(?:[/?#]|$))"
+        r"(?![\s\S]*/(?:approve|eval|promote|rollback)/*[?#])[\s\S]+"
+    )
 
 
 class _AssetVersion(_Text):

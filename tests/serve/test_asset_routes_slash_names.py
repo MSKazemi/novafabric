@@ -167,6 +167,34 @@ def test_a_name_that_reads_as_a_post_route_is_not_redirected(
     assert get_asset("victim", "1.0.0", db_path=db)["status"] == "development"
 
 
+@pytest.mark.parametrize(
+    ("method", "name", "rest"),
+    [
+        ("POST", "../db/upgrade#", ("rollback",)),
+        ("POST", "a/../../db/upgrade#", ("rollback",)),
+        ("DELETE", "../runs/r1#", ("zz",)),
+        ("DELETE", "./x#", ("zz",)),
+    ],
+)
+def test_a_name_with_dot_segments_is_never_redirected(
+    client: TestClient, method: str, name: str, rest: tuple[str, ...]
+) -> None:
+    r = client.request(
+        method, _url(name, *rest) + "/", headers=H, json={}, follow_redirects=False
+    )
+
+    assert r.status_code == 404, r.text
+
+
+@pytest.mark.parametrize("name", ["org/.hidden", "a..b/c", "v1../x"])
+def test_dots_inside_a_segment_still_name_an_asset(
+    client: TestClient, db: Path, name: str
+) -> None:
+    _register(db, name)
+
+    assert client.get(_url(name, "1.0.0"), headers=H).status_code == 200
+
+
 def test_routes_by_id_are_unchanged(client: TestClient, db: Path) -> None:
     asset_id = _register(db, "org/search")
 
