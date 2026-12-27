@@ -320,7 +320,7 @@ def test_azure_confirms_only_a_locked_long_enough_policy(
 # ---------------------------------------------------------------------------
 
 
-class _AzureContainer:
+class _AzureContainerClient:
     """An in-memory ``ContainerClient``. Every blob shows the policy set on the fake."""
 
     def __init__(
@@ -358,7 +358,7 @@ class _AzureContainer:
         return [SimpleNamespace(name=k) for k in self.blobs if k.startswith(name_starts_with)]
 
 
-def _azure(container: _AzureContainer, flag: bool) -> AzureWormAdapter:
+def _azure(container: _AzureContainerClient, flag: bool) -> AzureWormAdapter:
     return AzureWormAdapter("c", client=container, container_policy_retention=flag)
 
 
@@ -366,7 +366,7 @@ def test_azure_container_policy_is_refused_by_default_and_names_the_flag(
     mem_wal: LocalWal,
 ) -> None:
     pytest.importorskip("azure.storage.blob")
-    store = _store(_azure(_AzureContainer(), flag=False), _Signer(), mem_wal)
+    store = _store(_azure(_AzureContainerClient(), flag=False), _Signer(), mem_wal)
 
     for _attempt in range(2):
         with pytest.raises(WormPolicyViolation, match="container_policy_retention=True"):
@@ -379,7 +379,7 @@ def test_azure_container_policy_opt_in_commits_and_says_not_verified(
     mem_wal: LocalWal, caplog: pytest.LogCaptureFixture
 ) -> None:
     pytest.importorskip("azure.storage.blob")
-    adapter = _azure(_AzureContainer(), flag=True)
+    adapter = _azure(_AzureContainerClient(), flag=True)
     store = _store(adapter, _Signer(), mem_wal)
 
     with caplog.at_level("WARNING"):
@@ -409,7 +409,7 @@ def test_azure_container_policy_opt_in_commits_and_says_not_verified(
 )
 def test_azure_opt_in_still_refuses_a_bad_blob_policy(mode: str, days: int | None) -> None:
     pytest.importorskip("azure.storage.blob")
-    adapter = _azure(_AzureContainer(mode, days), flag=True)
+    adapter = _azure(_AzureContainerClient(mode, days), flag=True)
 
     result = adapter.put_object("k", b"x", compute_sha256(b"x"), _DAYS)
 
@@ -420,15 +420,15 @@ def test_azure_opt_in_still_refuses_a_bad_blob_policy(mode: str, days: int | Non
 
 @pytest.mark.parametrize("mode", [None, "Mutable"])
 def test_azure_opt_in_accepts_a_blob_with_no_lock_of_its_own(mode: str | None) -> None:
-    adapter = _azure(_AzureContainer(mode), flag=True)
+    adapter = _azure(_AzureContainerClient(mode), flag=True)
 
     assert adapter.confirm_lock("k", _DAYS) is None
-    assert _azure(_AzureContainer(mode), flag=False).confirm_lock("k", _DAYS) is False
+    assert _azure(_AzureContainerClient(mode), flag=False).confirm_lock("k", _DAYS) is False
 
 
 def test_azure_opt_in_still_refuses_a_failed_read() -> None:
     pytest.importorskip("azure.storage.blob")
-    adapter = _azure(_AzureContainer(error=RuntimeError("denied")), flag=True)
+    adapter = _azure(_AzureContainerClient(error=RuntimeError("denied")), flag=True)
 
     result = adapter.put_object("k", b"x", compute_sha256(b"x"), _DAYS)
 

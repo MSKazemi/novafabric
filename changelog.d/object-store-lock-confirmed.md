@@ -8,6 +8,9 @@ section: Fixed
   `WormPolicyViolation` and commits nothing when the capsule or its seal is uploaded with
   `lock_verified=False`, or is already stored without a lock that is in force and lasts for the
   configured retention from when it was stored. A WAL drain leaves such a row pending.
+  A pending WAL row also stays pending if `retention_days` was raised after the upload, or the
+  lock expired before the drain; extending the lock, or lowering `retention_days` again,
+  resolves it.
   Adapters that report no locks (in-memory, and custom adapters that do not override the new
   `WormAdapter.confirm_lock`) behave as before; a custom adapter that locks objects must override
   it, and one that wraps another adapter must pass the call on.
