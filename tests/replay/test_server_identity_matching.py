@@ -15,7 +15,9 @@ import yaml
 from _mocked_replay_agent import mcp_record
 from typer.testing import CliRunner
 
+from novafabric.capture.hooks._mcp import MCPHook, _note_identity
 from novafabric.cli.main import app
+from novafabric.proxy import mcp_proxy
 from novafabric.replay._contract import (
     ReplayEventLog,
     ToolCallMatcher,
@@ -287,3 +289,33 @@ def test_captured_parallel_calls_to_two_servers(
         assert (tmp_path / "per-server.txt").read_text() == "status of prod|status of staging"
     else:
         assert "served_call_identity" in result.output
+
+
+_GATEWAY = {"protocolVersion": "2025-06-18", "serverInfo": {"name": "gateway"}}
+_DOWNSTREAM = {
+    "content": [], "_meta": {"io.modelcontextprotocol/serverInfo": {"name": "downstream"}},
+}
+
+
+def test_a_name_in_a_call_result_does_not_replace_the_sessions() -> None:
+    """Replay sees the handshake and no recorded call's result."""
+
+    class Session:
+        pass
+
+    session, bare = Session(), Session()
+    _note_identity(session, _GATEWAY)
+    _note_identity(session, _DOWNSTREAM)
+    assert MCPHook._identity(session, "server_name", "downstream") == "gateway"
+
+    _note_identity(bare, _DOWNSTREAM)
+    assert MCPHook._server_attr(bare, "server_name", "") == ""
+    assert MCPHook._identity(bare, "server_name") == "downstream"
+
+
+def test_the_proxy_names_the_server_the_same_way() -> None:
+    state, bare = mcp_proxy._ProxyState(), mcp_proxy._ProxyState()
+    mcp_proxy._note_identity(state, _GATEWAY)
+    mcp_proxy._note_identity(state, _DOWNSTREAM)
+    assert mcp_proxy._record_identity(state, _DOWNSTREAM).name == "gateway"
+    assert mcp_proxy._record_identity(bare, _DOWNSTREAM).name == "downstream"

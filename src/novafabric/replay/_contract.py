@@ -961,9 +961,13 @@ def _served_answer(record: dict[str, Any]) -> str:
     """What serving *record* hands the workload, to tell two records apart."""
     mcp = record.get("mcp")
     envelope = mcp.get("response_envelope") if isinstance(mcp, dict) else None
-    # Not the envelope's ``id``: every request has its own.
-    source = envelope if isinstance(envelope, dict) else record
-    answer = [record.get("status"), source.get("result"), source.get("error")]
+    # Not the envelope's ``id``: every request has its own. Served from the envelope,
+    # else from the record, so both are compared.
+    envelope = envelope if isinstance(envelope, dict) else {}
+    answer = [
+        record.get("status"), envelope.get("result", record.get("result")),
+        envelope.get("error"), record.get("error"),
+    ]
     return json.dumps(answer, sort_keys=True, default=str)
 
 

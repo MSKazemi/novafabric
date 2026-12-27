@@ -58,6 +58,7 @@ from typing import IO, TYPE_CHECKING, Any, TypeGuard
 from novafabric.capture._mcp_offer import (
     UNKNOWN_DEFINITION,
     ToolOffers,
+    describes_session,
     identity_text,
     server_identity,
 )
@@ -142,6 +143,8 @@ class _ServerIdentity:
 class _ProxyState:
     pending: dict[str, _PendingCall] = field(default_factory=dict)
     server: _ServerIdentity = field(default_factory=_ServerIdentity)
+    #: What a call's result named: it may be a server behind this one.
+    answered: _ServerIdentity = field(default_factory=_ServerIdentity)
     lock: threading.Lock = field(default_factory=threading.Lock)
     #: The tool definitions offered. HTTP clients share it, as they share
     #: ``server``. Locks internally.
@@ -502,12 +505,7 @@ class MCPProxy:
         finished_at: str,
         duration_ms: int,
     ) -> dict[str, Any]:
-        with self._state.lock:
-            server = _ServerIdentity(
-                name=self._state.server.name,
-                version=self._state.server.version,
-                protocol_version=self._state.server.protocol_version,
-            )
+        server = _record_identity(self._state, response_envelope.get("result"))
         is_error = "error" in response_envelope
         if pending.typed:
             response_envelope = omit_error_text(response_envelope)
@@ -560,10 +558,25 @@ def _note_identity(state: _ProxyState, result: Any) -> None:
     """Remember the server name and version *result* gives, whichever way it does."""
     name, version = server_identity(result)
     with state.lock:
+        target = state.server if describes_session(result) else state.answered
         if name is not None:
-            state.server.name = name
+            target.name = name
         if version is not None:
-            state.server.version = version
+            target.version = version
+
+
+def _record_identity(state: _ProxyState, result: Any) -> _ServerIdentity:
+    """The server a call's record names: the session's, which replay compares with;
+    else what *result* says; else what an earlier answer did."""
+    said_name, said_version = server_identity(result)
+    with state.lock:
+        held, earlier = state.server, state.answered
+        return _ServerIdentity(
+            name=held.name if held.name != "unknown" else said_name or earlier.name,
+            version=held.version if held.version != "unknown"
+            else said_version or earlier.version,
+            protocol_version=held.protocol_version,
+        )
 
 
 def _note_offer(state: _ProxyState, ticket: int, result: Any, *, truncated: bool) -> None:
@@ -1399,12 +1412,7 @@ class MCPHttpProxy:
     ) -> None:
         """Record one ``tools/call``. ``no_response`` is ``(status, error type,
         message)`` when no JSON-RPC response to it arrived."""
-        with self._state.lock:
-            server = _ServerIdentity(
-                name=self._state.server.name,
-                version=self._state.server.version,
-                protocol_version=self._state.server.protocol_version,
-            )
+        server = _record_identity(self._state, response_msg.get("result"))
         # Before the call's own record, as the stdio pumps order them. A truncated
         # answer holds only its naming fields, which give no legs.
         _capture_legs(
