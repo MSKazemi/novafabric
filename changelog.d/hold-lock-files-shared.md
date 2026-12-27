@@ -3,7 +3,7 @@ section: Fixed
 ---
 
 - **Legal-hold lock files can be shared, and a lock that cannot be taken says what to change.** A new
-  lock file takes the read and write bits of its directory, so a restrictive umask no longer makes it
+  lock file can be read and written by whoever may write its directory, so a restrictive umask no longer makes it
   unopenable for the other users of that directory; files that already exist keep their mode. Where
   only read access to a lock file is possible and the filesystem refuses an exclusive lock on it, as
   Linux NFS does (not tested on an NFS mount), a delete now takes the gate lock shared and still

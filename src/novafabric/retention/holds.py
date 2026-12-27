@@ -929,11 +929,13 @@ def _ledger_lock(reg_dir: Path) -> Iterator[None]:
 
 
 def _share_new_lock(path: Path) -> None:
-    """Make the lock file *path*, if it is not there, as open to others as its directory.
+    """Make the lock file *path*, if it is not there, open to who may write its directory.
 
     Whoever shares the directory must be able to lock the file, whatever the umask of
     the user who came first; write access is what an exclusive lock needs over NFS.
-    Bits are only added, and only to a file made here.
+    Bits are only added, and only to a file made here: read and write for the owner,
+    group and others that may write the directory. One who may only read it gets
+    nothing, as a lock they could take would hang every delete and placement.
     """
     try:
         fd = os.open(path, os.O_RDWR | os.O_CREAT | os.O_EXCL, 0o666)
@@ -942,7 +944,8 @@ def _share_new_lock(path: Path) -> None:
     try:
         with contextlib.suppress(OSError):  # it keeps the umask's mode, which still locks
             mode = stat.S_IMODE(os.fstat(fd).st_mode)
-            shared = mode | (stat.S_IMODE(os.stat(path.parent).st_mode) & 0o666)
+            may_write = stat.S_IMODE(os.stat(path.parent).st_mode) & 0o222
+            shared = mode | may_write | (may_write << 1)  # w, and the r beside it
             if shared != mode:
                 os.fchmod(fd, shared)
     finally:

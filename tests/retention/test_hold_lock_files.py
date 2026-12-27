@@ -2,7 +2,7 @@
 
 Pinned here:
 
-* a new lock file is as open as its directory, whatever the umask; one that exists keeps
+* a new lock file is open to who may write its directory, whatever the umask; one that exists keeps
   its mode;
 * where an exclusive lock needs write access (NFS), a delete that may only read the gate
   still runs, and still keeps a hold placement out;
@@ -58,8 +58,8 @@ def private_umask() -> Any:
     os.umask(old)
 
 
-@pytest.mark.parametrize(("directory", "expected"), [(0o775, 0o664), (0o700, 0o600)])
-def test_a_new_lock_file_is_as_open_as_its_directory(
+@pytest.mark.parametrize(("directory", "expected"), [(0o775, 0o660), (0o755, 0o600), (0o777, 0o666), (0o700, 0o600)])
+def test_a_new_lock_file_is_open_to_who_may_write_the_directory(
     home: Path, private_umask: None, directory: int, expected: int
 ) -> None:
     root = canonical_holds_root()

@@ -13716,7 +13716,7 @@ A placement locks the registries of its own `NOVAFABRIC_HOME`. A delete locks ev
 holds from: its own `$NOVAFABRIC_HOME/registries`, `./.novafabric/registries` and
 `<capsule store>/../registries`, so a process with another home waits too. The lock files,
 `.delete.lock` and `.delete-gate.lock`, need to be openable by every user that deletes or places
-holds there, so a new lock file (also a ledger's `.holds.lock`) takes the read and write bits of its
+holds there, so a new lock file (also a ledger's `.holds.lock`) can be read and written by whoever may write its
 directory, whatever the umask. A delete makes them, and the `registries` directory, only in
 directories of its own user, and never inside the capsule store. A lock file made by an earlier
 release keeps its mode: give the users who share the directory read and write access to it. Do not

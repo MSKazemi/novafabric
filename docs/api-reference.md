@@ -1916,8 +1916,8 @@ caller-supplied numbers isn't a mutating or boundary-crossing action).
 | Method | Path | Summary |
 |---|---|---|
 | `GET` | `/api/holds` | list holds; a reason over 4,000 characters is cut and says so; 413 when the ledgers are over 16 MiB together, long reasons cut. Holds of retention bindings are listed apart, in `binding_holds`, and what cannot be read in `binding_holds_unknown` (experimental) |
-| `POST` | `/api/holds` | create hold; 400 for a `reason` over 4,000 characters; audited as `hold.create` with actor `serve-api:<credential fingerprint>`; 503 and no hold when the audit log takes no entry; `audit_recorded: false` when the hold was placed and its entry was lost |
-| `POST` | `/api/holds/{hold_id}/release` | release hold; audited as `hold.release` with actor `serve-api:<credential fingerprint>`; 503 and nothing released when the audit log takes no entry; `audit_recorded: false` when released and the entry was lost |
+| `POST` | `/api/holds` | create hold; 400 for a `reason` over 4,000 characters; audited as `hold.create` with actor `serve-api:<credential fingerprint>`; 503 and no hold when the audit log takes no entry or the hold lock cannot be taken; `audit_recorded: false` when the hold was placed and its entry was lost |
+| `POST` | `/api/holds/{hold_id}/release` | release hold; audited as `hold.release` with actor `serve-api:<credential fingerprint>`; 503 and nothing released when the audit log takes no entry or the hold lock cannot be taken; `audit_recorded: false` when released and the entry was lost |
 
 ## Schema  (1)
 
