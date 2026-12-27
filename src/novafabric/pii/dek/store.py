@@ -44,7 +44,7 @@ from collections.abc import Callable, Iterable
 from contextlib import closing, suppress
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, TypeVar
 
 from pydantic import BaseModel, Field, SerializerFunctionWrapHandler, model_serializer
 
@@ -65,6 +65,8 @@ if TYPE_CHECKING:
     from novafabric.pii.dek.row_copies import RowCopies
 
 logger = logging.getLogger(__name__)
+
+_T = TypeVar("_T")
 
 
 def _subject_hash_prefix(subject_id: str) -> str:
@@ -402,6 +404,19 @@ def _read_subjects(conn: sqlite3.Connection) -> tuple[list[DEKSubjectRecord], in
     return records, damaged
 
 
+def _read_keys(conn: sqlite3.Connection) -> list[DataSubjectDEK]:
+    """The keys of the rows that can be read."""
+    conn.text_factory = text_or_bytes
+    rows = conn.execute(
+        "SELECT subject_id, tenant_id, dek_hex, created_at FROM data_subject_deks"
+    )
+    keys: list[DataSubjectDEK] = []
+    for row in rows.fetchall():
+        with suppress(StoredRecordError):
+            keys.append(_readable_dek(row))
+    return keys
+
+
 class UncheckedKeyCopiesError(KeyError):
     """No key was found, and files in ``dek-row-backups/`` may still hold one."""
 
@@ -651,6 +666,10 @@ class DEKStore:
                 extra={"event": "dek_rows_unreadable", "count": damaged},
             )
         return records, damaged
+
+    def read_keys(self) -> list[DataSubjectDEK]:
+        """The keys of the store that can be read, to find out which text they open."""
+        return _read_keys(self._conn)
 
     def erase_subject(
         self,
@@ -1017,6 +1036,14 @@ class DEKStore:
 # ---------------------------------------------------------------------------
 
 
+def read_keys_without_writing(
+    db_path: Path, *, deadline: float | None = None
+) -> list[DataSubjectDEK]:
+    """:meth:`DEKStore.read_keys` of *db_path*, as :func:`read_subjects_without_writing` reads."""
+    none: list[DataSubjectDEK] = []
+    return _look_without_writing(db_path, _read_keys, none, deadline)
+
+
 def read_subjects_without_writing(
     db_path: Path, *, deadline: float | None = None
 ) -> tuple[list[DEKSubjectRecord], int]:
@@ -1031,12 +1058,22 @@ def read_subjects_without_writing(
         SnapshotTooLargeError: only a copy could read it now.
         TimeoutError, OSError, sqlite3.Error: it cannot be read.
     """
+    none: tuple[list[DEKSubjectRecord], int] = ([], 0)
+    return _look_without_writing(db_path, _read_subjects, none, deadline)
+
+
+def _look_without_writing(
+    db_path: Path,
+    query: Callable[[sqlite3.Connection], _T],
+    empty: _T,
+    deadline: float | None,
+) -> _T:
     if not stat.S_ISREG(db_path.lstat().st_mode):
         raise StoredRecordError("the key store is not a regular file")
 
-    def look(conn: sqlite3.Connection) -> tuple[list[DEKSubjectRecord], int]:
+    def look(conn: sqlite3.Connection) -> _T:
         table = "SELECT 1 FROM sqlite_master WHERE name = 'data_subject_deks'"
-        return _read_subjects(conn) if conn.execute(table).fetchone() else ([], 0)
+        return query(conn) if conn.execute(table).fetchone() else empty
 
     live = open_in_use(db_path)
     if live is not None:

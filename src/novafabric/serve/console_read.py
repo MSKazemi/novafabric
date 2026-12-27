@@ -3318,8 +3318,14 @@ def _retention_preview(stores: ReadStores, registry: str, action: str | None) ->
             check()  # a shred is compared with every other capsule of its subject
             return super()._subject_marks(item)
 
+        def _opened_by(self, item: Any) -> set[str] | None:
+            check()  # it may read the files of the capsule
+            return super()._opened_by(item)
+
     pepper = os.environ.get("NOVA_PII_PEPPER", "")
     unreadable = [u.name for u in sweep.unreadable]  # names: apply's reason has the paths
+
+    untold: list[bool] = []  # a preview could not read the keys
 
     def preview(plan: list[Any]) -> list[Any]:
         executor = Timed(
@@ -3328,8 +3334,10 @@ def _retention_preview(stores: ReadStores, registry: str, action: str | None) ->
             audit_log=None,
             hold_roots=locations,
             pepper=pepper.encode("utf-8") if pepper else None,
+            read_keys=None if stores.keys is None else partial(_subject_keys, stores),
         )
         records = executor.execute(plan, dry_run=True, inventory=sweep.items, unreadable=unreadable)
+        untold.append(executor.keys_unreadable)
         return [
             r if r.reason is None else r.model_copy(update={"reason": reads.shown_reason(r.reason)})
             for r in records
@@ -3342,6 +3350,12 @@ def _retention_preview(stores: ReadStores, registry: str, action: str | None) ->
     warnings = _holds_warnings(sweep.hold_ids)
     keys, key_warnings = _unreadable_keys(stores, sweep.acted)
     warnings += key_warnings
+    if any(untold):
+        warnings.append(
+            "the keys of the key store cannot be read without writing it, so this preview "
+            "cannot tell whether a capsule that stays holds text of a subject; such a "
+            "crypto-shred is shown skipped (inventory_incomplete)"
+        )
     shreds = [b for b in sweep.bindings if b.action is RetentionAction.CRYPTO_SHRED]
     if any(d.action is RetentionAction.CRYPTO_SHRED for d in sweep.acted):
         warnings.append(
@@ -3360,6 +3374,25 @@ def _retention_preview(stores: ReadStores, registry: str, action: str | None) ->
         )
     unknown = reads.unknown_subjects(sweep.unreadable, sweep.items, keys)
     return _Preview(sweep, records, excluded, unknown, warnings)
+
+
+def _subject_keys(stores: ReadStores) -> list[Any] | None:
+    """The keys of the key store, without writing it; ``None`` when it cannot be read.
+
+    They decide which capsule a shred would keep a key for. None leaves this request.
+    """
+    from novafabric._stored_record import StoredRecordError  # noqa: PLC0415
+    from novafabric.pii.dek.store import read_keys_without_writing  # noqa: PLC0415
+
+    assert stores.keys is not None
+    try:
+        return read_keys_without_writing(stores.keys, deadline=stores.deadline)
+    except FileNotFoundError:
+        return []
+    except TimeoutError:
+        raise  # the request's deadline: an answer without the keys would be another one
+    except (StoredRecordError, OSError, sqlite3.Error):
+        return None
 
 
 def _unreadable_keys(stores: ReadStores, plan: list[Any]) -> tuple[int, list[str]]:

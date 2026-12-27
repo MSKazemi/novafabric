@@ -44,6 +44,7 @@ from novafabric._safe_path import atomic_write_bytes, safe_child
 from novafabric._storage_full import caused_by_full_volume
 from novafabric.audit import AuditEventType, AuditLog, audit_room
 from novafabric.pii.dek import (
+    DataSubjectDEK,
     DEKStore,
     ErasureDeferredReceipt,
     ErasureHeldReceipt,
@@ -221,6 +222,7 @@ class SweepExecutor:
         include_sealed: bool = False,
         hold_check_all: HoldCheckAll | None = None,
         late_capsules: Callable[[], CapsuleInventory] | None = None,
+        read_keys: Callable[[], list[DataSubjectDEK] | None] | None = None,
     ) -> None:
         self._registry = registry
         self._principal = principal
@@ -240,6 +242,19 @@ class SweepExecutor:
         #: The capsules that came, or changed, after the plan's inventory; read before each key.
         self._late_capsules = late_capsules or (lambda: CapsuleInventory(items=[]))
         self._pepper = pepper
+        #: Every subject key; a preview, which has no *dek_store*, passes its own reader.
+        if read_keys is None and dek_store is not None:
+            read_keys = dek_store.read_keys
+        self._read_keys = read_keys
+        #: Read once in a pass.
+        self._keys: list[DataSubjectDEK] | None = None
+        self._keys_read = False
+        #: capsule of the inventory -> :meth:`_opened_by`, read once in a pass.
+        self._opened: dict[str, set[str] | None] = {}
+        #: Capsules with a file too large to read, which the reason says.
+        self._over_limit: set[str] = set()
+        #: After a preview: a shred is shown refused because the keys cannot be read.
+        self.keys_unreadable = False
         self._include_sealed = include_sealed
         self._shred_siblings: list[SweepItem] = []
         self._shred_unreadable: list[str] = []
@@ -349,6 +364,8 @@ class SweepExecutor:
         self._shred_due = {d.item.item_id for d in plan if _is_due_shred(d)}
         self._shred_not_done = set()
         self._retained_by_subject = None
+        self._keys, self._keys_read, self._opened = None, False, {}
+        self._over_limit, self.keys_unreadable = set(), False
         records: list[RetentionActionRecord] = []
         applied_count = 0
         self._refused = 0
@@ -962,14 +979,34 @@ class SweepExecutor:
         if self._retained_by_subject is None:
             self._retained_by_subject = {}
             for other in self._shred_siblings:
-                if other.item_id not in self._shred_due or self._own_refusal(other):
+                if self._stays(other):
                     for mark in self._subject_marks(other):
                         self._retained_by_subject.setdefault(mark, set()).add(other.item_id)
         found: set[str] = set()
         for mark in self._subject_marks(item):
             found |= self._retained_by_subject.get(mark, set())
+        stays = [other for other in self._shred_siblings if self._stays(other)]
+        found |= {o.item_id for o in self._opening(stays, item, self._subjects_of(item))}
         found.discard(item.item_id)
-        return _retained_reason(found) if found else None
+        return _retained_reason(found) if found else self._untold_refusal(item, stays)
+
+    def _untold_refusal(self, item: SweepItem, stays: list[SweepItem]) -> str | None:
+        """For a preview that cannot read the keys: it cannot say that the key of *item*
+        goes while a capsule that stays names another reference, which may be its subject."""
+        own = {mark for mark in self._subject_marks(item) if mark.startswith("ref:")}
+        others = [
+            other.item_id
+            for other in stays
+            if other.item_id != item.item_id
+            and {f"ref:{ref}" for ref in other.pii_subject_refs} - own
+        ]
+        if not own or not others:
+            return None
+        self._subject_keys()
+        if self._keys is not None:
+            return None
+        self.keys_unreadable = True
+        return inventory_incomplete_reason(sorted(others))
 
     def _subject_marks(self, item: SweepItem) -> set[str]:
         from novafabric.pii.envelope import subject_ref  # noqa: PLC0415
@@ -986,7 +1023,8 @@ class SweepExecutor:
 
         Every capsule whose manifest could not be read, plus every other readable
         item whose ``redaction_manifest.json`` is unusable and that is not itself
-        due for crypto-shred in this plan.
+        due for crypto-shred in this plan, and every one that stays whose text
+        cannot be read to see whether the key opens it.
         """
         torn = {
             other.item_id
@@ -995,7 +1033,20 @@ class SweepExecutor:
             and other.redaction_manifest_error is not None
             and other.item_id not in self._shred_due
         }
-        return sorted(torn.union(self._shred_unreadable))
+        torn.update(
+            other.item_id
+            for other in self._shred_siblings
+            if other.item_id != item.item_id
+            and self._stays(other)
+            and self._opened_in_inventory(other) is None
+        )
+        return [
+            name + self._limit_note(name)
+            for name in sorted(torn.union(self._shred_unreadable))
+        ]
+
+    def _limit_note(self, item_id: str) -> str:
+        return " (a file is over the read limit)" if item_id in self._over_limit else ""
 
     def _retained_siblings(self, item: SweepItem, subject_ids: list[str]) -> set[str]:
         """Other inventory items carrying one of *subject_ids* that are not to be shredded.
@@ -1003,11 +1054,95 @@ class SweepExecutor:
         Not due, or due with an unusable ``redaction_manifest.json`` or several subjects:
         that shred is refused at its own turn, which may come after this one.
         """
+        stays = [other for other in self._shred_siblings if self._stays(other)]
         return {
             other.item_id
-            for other in self._carrying(self._shred_siblings, item, subject_ids)
-            if other.item_id not in self._shred_due or self._own_refusal(other)
+            for other in (
+                *self._carrying(stays, item, subject_ids),
+                *self._opening(stays, item, subject_ids),
+            )
         }
+
+    def _stays(self, other: SweepItem) -> bool:
+        """Whether the shred of *other* is not one that this pass may do."""
+        return other.item_id not in self._shred_due or bool(self._own_refusal(other))
+
+    def _subject_keys(self) -> list[DataSubjectDEK]:
+        """The keys; none also when they cannot be read, which leaves ``_keys`` unset."""
+        if not self._keys_read:
+            self._keys = self._read_keys() if self._read_keys is not None else []
+            self._keys_read = True
+        return self._keys or []
+
+    def _subjects_of(self, item: SweepItem) -> list[str]:
+        """The subjects with a key that *item* names."""
+        from novafabric.pii.envelope import subject_ref  # noqa: PLC0415
+
+        if item.pii_subject_id is not None:
+            return [item.pii_subject_id]
+        pepper = self._pepper
+        if pepper is None or not item.pii_subject_refs:
+            return []
+        return [
+            key.subject_id
+            for key in self._subject_keys()
+            if subject_ref(pepper, key.subject_id) in item.pii_subject_refs
+        ]
+
+    def _opened_by(self, item: SweepItem) -> set[str] | None:
+        """The subjects whose key opens text of *item*; ``None`` when that cannot be told.
+
+        Only a capsule with an HMAC that no key has under this pepper is read: it may be
+        of any subject under another pepper. Any other names whose text it holds.
+        """
+        from novafabric.pii.envelope import (  # noqa: PLC0415
+            CapsuleTextUnreadableError,
+            subject_ref,
+            subjects_opened,
+        )
+
+        pepper = self._pepper
+        if pepper is None or item.path is None or not item.pii_subject_refs:
+            return set()  # without the pepper no key is destroyed while a capsule names one
+        keys = self._subject_keys()
+        if not keys:
+            return set()
+        named = {subject_ref(pepper, key.subject_id) for key in keys}
+        if named.issuperset(item.pii_subject_refs):
+            return set()
+        try:
+            return subjects_opened(item.path, keys)
+        except CapsuleTextUnreadableError as exc:
+            if exc.over_limit:
+                self._over_limit.add(item.item_id)
+            why = f"{exc.rel}: {exc.why}"
+        except Exception as exc:  # noqa: BLE001 — fail closed: the key stays
+            why = type(exc).__name__
+        log.warning(
+            "retention: cannot read the text of capsule %s, so no key is destroyed while it "
+            "stays (%s)", item.item_id, why,
+        )
+        return None
+
+    def _opened_in_inventory(self, item: SweepItem) -> set[str] | None:
+        if item.item_id not in self._opened:
+            self._opened[item.item_id] = self._opened_by(item)
+        return self._opened[item.item_id]
+
+    def _opening(
+        self, items: Iterable[SweepItem], item: SweepItem, subject_ids: list[str]
+    ) -> list[SweepItem]:
+        """The *items* of the inventory, other than *item*, with text that a key of
+        *subject_ids* opens."""
+        wanted = set(subject_ids)
+        if not wanted:
+            return []
+        return [
+            other
+            for other in items
+            if other.item_id != item.item_id
+            and wanted & (self._opened_in_inventory(other) or set())
+        ]
 
     def _due_shreds(self) -> dict[str, PlannedDecision]:
         return {d.item.item_id: d for d in self._plan if _is_due_shred(d)}
@@ -1022,6 +1157,8 @@ class SweepExecutor:
             _KeyStillNeededError: the key must stay; it carries the reason to record.
         """
         due = [d.item for d in self._due_shreds().values()]
+        # By name only: a due capsule of another pepper is never "done" (its subject is not
+        # resolved), and its text goes with the key, as its binding asks.
         siblings = {s.item_id for s in self._carrying(due, decision.item, subject_ids)}
         not_done = self._shred_not_done & siblings
         if not_done:
@@ -1041,8 +1178,18 @@ class SweepExecutor:
         due = self._due_shreds()
         item_id = decision.item.item_id
         items = [d.item for d in due.values()]
-        siblings = {s.item_id for s in self._carrying(items, decision.item, subject_ids)}
-        unknown = {i.item_id for i in items if i.redaction_manifest_error is not None}
+        siblings = {
+            s.item_id
+            for s in (
+                *self._carrying(items, decision.item, subject_ids),
+                *self._opening(items, decision.item, subject_ids),
+            )
+        }
+        unknown = {
+            i.item_id
+            for i in items
+            if i.redaction_manifest_error is not None or self._opened_in_inventory(i) is None
+        }
         others = sorted((siblings | unknown) - {item_id})
         held = self._hold_check_all([decision, *(due[other] for other in others)])
         self._shred_due -= held.keys()
@@ -1068,23 +1215,31 @@ class SweepExecutor:
             _KeyStillNeededError: the key must stay; it carries the reason to record.
         """
         late = self._late_capsules()
-        carrying = self._carrying(late.items, decision.item, subject_ids)
+        # Read now, not from the inventory's readings: these are new, or have changed.
+        opened = {
+            item.item_id: self._opened_by(item)
+            for item in late.items
+            if item.item_id != decision.item.item_id
+        }
+        carrying = {s.item_id for s in self._carrying(late.items, decision.item, subject_ids)}
+        carrying |= {
+            item_id for item_id, found in opened.items() if found and found & set(subject_ids)
+        }
         if carrying:
-            raise _KeyStillNeededError(_retained_reason({item.item_id for item in carrying}))
-        unknown = [u.path for u in late.unreadable] + [
-            item.path
+            raise _KeyStillNeededError(_retained_reason(carrying))
+        unknown = [str(u.path.absolute()) for u in late.unreadable] + [
+            str(item.path.absolute()) + self._limit_note(item.item_id)
             for item in late.items
             if item.path is not None
             and (
                 item.item_id == decision.item.item_id
                 or item.redaction_manifest_error is not None
                 or (item.pii_subject_refs and self._pepper is None)
+                or opened.get(item.item_id, set()) is None
             )
         ]
         if unknown:
-            raise _KeyStillNeededError(
-                inventory_incomplete_reason(sorted(str(path.absolute()) for path in unknown))
-            )
+            raise _KeyStillNeededError(inventory_incomplete_reason(sorted(unknown)))
 
     def _carrying(
         self, items: Iterable[SweepItem], item: SweepItem, subject_ids: list[str]
@@ -1125,7 +1280,13 @@ class SweepExecutor:
         # One key covers every capsule of its subject. The receipt lists them, so that a later
         # record of any of them can name it: a restore learns the subject from a receipt only.
         due = [d.item for d in self._due_shreds().values()]
-        siblings = {s.item_id for s in self._carrying(due, decision.item, [subject_id])}
+        siblings = {
+            s.item_id
+            for s in (
+                *self._carrying(due, decision.item, [subject_id]),
+                *self._opening(due, decision.item, [subject_id]),
+            )
+        }
 
         def before_destroy(_: ErasureReceipt) -> tuple[str, str]:
             self._check_earlier(decision, [subject_id])

@@ -472,17 +472,19 @@ but must be treated with equivalent care.
 HMAC under the pepper of its capture. NovaFabric does not record which pepper that was, and cannot
 match earlier captures under a new one:
 
-- The `crypto-shred` action of `nova retention apply` (experimental) does not see that an earlier
-  capture belongs to the same subject. The key is shared by all of a subject's captures, so the
-  sweep **may destroy a key that an earlier capsule still needs**, also one under a WORM lock.
-  Nothing warns about it, and a destroyed key cannot be brought back.
+- The `crypto-shred` action of `nova retention apply` (experimental) cannot match an earlier
+  capture by name. It tries the subject's key on the text of each capsule that stays and names an
+  HMAC that no key has, and keeps the key when it opens a value or a file cannot be read. It sees
+  only the capsules directly in the swept capsule directory: a key **may still be destroyed while a
+  capsule elsewhere needs it**, and a destroyed key cannot be brought back.
 - An earlier capsule that is itself due is `skipped` (`pii_subject_unresolved`).
 - `nova pii erase` still erases the subject in every capsule, but its receipt does not list the
   earlier ones. `nova subject-proof` does not find them, and `nova pii status` cannot tell whether
   their key exists.
 
-If the pepper leaked and must be replaced, first remove the `crypto-shred` bindings from every
-`retention-policy.yaml`, and leave them out while capsules from before the change are kept.
+If the pepper leaked and must be replaced, and capsules of one home are kept in more than one
+directory, first remove the `crypto-shred` bindings from every `retention-policy.yaml`, and leave
+them out while capsules from before the change are kept.
 Record the date of the change, and keep the old value in your secrets manager: the commands above
 find the earlier capsules only when it is set.
 

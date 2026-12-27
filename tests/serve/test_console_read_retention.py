@@ -560,6 +560,72 @@ def test_the_runs_that_share_a_subject_are_for_admin(home: Path) -> None:
     assert held(Authorization=f"Bearer {secret}") == ["subject_in_retained_capsule"]
 
 
+def test_a_run_with_text_under_the_key_is_shown_as_apply_would_keep_it(
+    home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """It names the subject by the HMAC of another pepper, so only the key tells."""
+    from novafabric.pii.capture_stage import SubjectEnvelopeStage
+    from novafabric.pii.dek import open_dek_store
+
+    monkeypatch.setenv("NOVA_PII_PEPPER", "pepper-of-now")
+    store = home / "capsules"
+    _capsule(store, RUNS[0], pii_subject_id="subject-one")
+    recent = _capsule(store, RUNS[1])
+    manifest = yaml.safe_load((recent / "capsule.yaml").read_text())
+    manifest["created_at"] = datetime.now(timezone.utc).isoformat()
+    (recent / "capsule.yaml").write_text(yaml.safe_dump(manifest))
+    (recent / "outputs").mkdir()
+    (recent / "outputs" / "stdout.txt").write_text("contact someone@example.com\n")
+    stage = SubjectEnvelopeStage("subject-one", pepper=b"pepper-of-before")
+    stage.run(recent, RUNS[1], targets=[("outputs/stdout.txt", "output-artifact")])
+    _policy(_binding("shred-old", "crypto-shred"))
+    assert open_dek_store().get_dek("subject-one") is not None
+    client = _client(store)
+    secret = "issued-read-" + "k" * 24
+    token_store.issue("test-read", secret, "read")
+
+    def held(**headers: str) -> list[str]:
+        response = client.post(PATHS["plan"], json={"registry": "records"}, headers=headers)
+        assert response.status_code == 200, response.text
+        return [r["reason"] for r in response.json()["result"]["held"]]
+
+    assert held() == [f"subject_in_retained_capsule: {RUNS[1]}"]
+    assert held(Authorization=f"Bearer {secret}") == ["subject_in_retained_capsule"]
+
+
+def test_a_preview_that_cannot_read_the_keys_says_so_and_shreds_nothing(
+    home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from novafabric.pii import dek
+    from novafabric.pii.envelope import subject_ref
+
+    monkeypatch.setenv("NOVA_PII_PEPPER", "pepper-of-now")
+    store = home / "capsules"
+    _capsule(store, RUNS[0], pii_subject_id="subject-one")
+    recent = _capsule(store, RUNS[1])
+    manifest = yaml.safe_load((recent / "capsule.yaml").read_text())
+    manifest["created_at"] = datetime.now(timezone.utc).isoformat()
+    (recent / "capsule.yaml").write_text(yaml.safe_dump(manifest))
+    ref = subject_ref(b"pepper-of-before", "subject-one")
+    entry = {"protection": "envelope", "subject_id_hmac": ref}
+    (recent / "redaction_manifest.json").write_text(json.dumps({"entries": [entry]}))
+    _policy(_binding("shred-old", "crypto-shred"))
+    keys = dek.open_dek_store()
+    keys.get_or_create_dek("subject-one")
+    keys.close()
+
+    def refused(*_: object, **__: object) -> list[object]:
+        raise OSError("only a copy could read it now")
+
+    monkeypatch.setattr(dek.store, "read_keys_without_writing", refused)
+
+    body = _ok(_client(store), "plan", registry="records")
+
+    held = [r["reason"] for r in body["result"]["held"]]
+    assert held == [f"inventory_incomplete: {RUNS[1]}"]
+    assert any("keys of the key store" in warning for warning in body["warnings"])
+
+
 # ---------------------------------------------------------------------------
 # The holds of retention bindings, in the answer and not only in a warning
 # ---------------------------------------------------------------------------

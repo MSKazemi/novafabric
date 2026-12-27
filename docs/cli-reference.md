@@ -14046,9 +14046,20 @@ dashboard show the stored token, which can no longer be opened. Know before you 
   shred of one subject only. `nova capture --pii-subject` records one subject per capsule, so this
   concerns manifests written by other tools: use [`nova pii erase`](#nova-pii-erase-subject_id) for each
   subject.
-- **Keep one `NOVA_PII_PEPPER` for as long as the capsules are kept.** `apply` compares subjects by
-  their HMAC under the current pepper. After a change it does not see that a capsule captured
-  before belongs to the same subject, and may destroy a key that capsule still needs. See
+- **A capsule of another `NOVA_PII_PEPPER` keeps the key too.** A capsule names its subject by an
+  HMAC under the pepper of its capture, but the pepper is no part of the encryption. So before
+  `apply` destroys a key, it tries the key on the text of each capsule that stays and names an HMAC
+  that no key has under the current pepper. When the key opens a value, the item is `skipped`
+  (`subject_in_retained_capsule`); when a file of such a capsule cannot be read, it is `skipped`
+  (`inventory_incomplete`), and the log names the capsule and the file. The files are read a line
+  at a time: a line, or a YAML or JSON document such as `env.lock`, of more than 16 MiB counts as
+  one that cannot be read, and the reason says `(a file is over the read limit)`. `plan` and `apply --dry-run`
+  show the same. When they cannot read the keys of `dek.db` without writing it, they warn and show
+  `inventory_incomplete` for a shred that such a capsule could stop. The key can go once those
+  capsules are due for the shred too, or are deleted or purged (a WORM lock, a hold or a retention
+  window delays that, and the shred with it). `nova pii erase <subject>` destroys the key without
+  looking at capsules; legal holds and the retention window still apply to it. Other commands still
+  compare by HMAC, so keep one pepper: see
   [PII pepper management](novaseal-key-management.md#6-pii-pepper-management-nova_pii_pepper).
 - **Unknown subjects fail closed.** "Cannot read which subjects" is never treated as "no
   subject" (subjects, and their keys, exist only in capsules captured with `--pii-subject`). A capsule whose `redaction_manifest.json` is present but unusable (a symbolic
@@ -14098,9 +14109,8 @@ dashboard show the stored token, which can no longer be opened. Know before you 
   that home, and these are **not** looked at: capsules in another store (another `--capsule-dir`,
   `$NOVAFABRIC_HOME/runs`), capsules deeper than one folder, copies and exports. A capture folder that
   has neither a capsule manifest nor a `redaction_manifest.json` yet is not seen either: a capture that
-  has only just started does not keep the key. One captured under another `NOVA_PII_PEPPER` is read
-  but not recognised. If such a capsule holds the subject, its encrypted text can no longer be read.
-  When a crypto-shred is due, `plan` and `apply` name the first two on stderr, `apply` before the
+  has only just started does not keep the key. A capsule outside the swept directory that holds the
+  subject loses its encrypted text with the key, whichever pepper it was captured with. When a crypto-shred is due, `plan` and `apply` name the first two on stderr, `apply` before the
   question.
 - `lost+found` is passed over only when it is the file system's own: closed to the command, owned by
   root, and in the root of a mounted file system. Any other directory of that name counts like the
