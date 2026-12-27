@@ -15,7 +15,7 @@ import { FIELD_EDGE } from '../../../lib/fieldClass';
 import ActionGateNote, { useActionAvailability } from '../../ui/ActionGateNote';
 import LoadError from '../../ui/LoadError';
 import { FEATURE_CAPABILITY, mayRead } from '../../../lib/featureGate';
-import { novaCommand, orPlaceholder, pathWord } from '../../../lib/shell';
+import { novaCommand, orPlaceholder, pathWord, placeholder } from '../../../lib/shell';
 import { readFailureText } from '../../../lib/capabilityState';
 import { isRefusal } from '../../../lib/freshness';
 
@@ -290,7 +290,10 @@ export function LineageImportPanel({ runIds }: { runIds: string[] }) {
     }
   }, [capsulePath]);
 
-  const cliCmd = novaCommand('nova lineage import', { args: [pathWord(capsulePath, 'capsule_path')] });
+  // The server reads a value without a slash as a run id, which the CLI does not take.
+  const cliCmd = novaCommand('nova lineage import', {
+    args: [pathWord(capsulePath.includes('/') ? capsulePath : '')],
+  });
   const inputClass =
     `${FIELD_EDGE} text-xs rounded bg-[var(--color-bg-sunken)] px-2 py-1.5 font-mono focus:outline-none`;
 
@@ -425,7 +428,7 @@ export function OpenLineageExportPanel({ runIds }: { runIds: string[] }) {
   const inputClass =
     `${FIELD_EDGE} text-xs rounded bg-[var(--color-bg-sunken)] px-2 py-1.5 font-mono focus:outline-none w-full`;
 
-  const cliCmd = novaCommand('nova lineage emit-openlineage', { args: [pathWord(runId.trim())] });
+  const cliCmd = novaCommand('nova lineage emit-openlineage', { args: [placeholder('capsule_dir')] });
 
   return (
     <section className="rounded-lg border border-[var(--color-border)] bg-[var(--color-bg-raised)] p-4 space-y-4">

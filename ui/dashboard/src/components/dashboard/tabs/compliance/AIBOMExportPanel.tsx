@@ -3,7 +3,7 @@ import { api } from '../../../../lib/api';
 import { SuggestInput } from '../../../ui/SuggestInput';
 import CopyButton from '../../../ui/CopyButton';
 import { FIELD_EDGE } from '../../../../lib/fieldClass';
-import { novaCommand, pathWord } from '../../../../lib/shell';
+import { novaCommand, placeholder } from '../../../../lib/shell';
 import { ErrorBox } from '../../helpers';
 
 // ---------- AI-SBOM export panel (nova export-aibom — cap-008) ----------
@@ -97,7 +97,7 @@ export default function AIBOMExportPanel({ runIds }: { runIds: string[] }) {
             serial: {result.serial_number} · generated: {result.generated_at}
           </p>
           <p className="text-[10px] font-mono text-[var(--color-text-faint)]">
-            $ {novaCommand('nova export-aibom', { args: [pathWord(resultFor)], options: [['--output', 'aibom.json']] })}
+            $ {novaCommand('nova export-aibom', { args: [placeholder('capsule_dir')], options: [['--output', 'aibom.json']] })}
           </p>
         </div>
       )}

@@ -4,7 +4,7 @@ import { SuggestInput } from '../../../ui/SuggestInput';
 import CopyButton from '../../../ui/CopyButton';
 import { FIELD_EDGE } from '../../../../lib/fieldClass';
 import SealStatusNotice from '../../../ui/SealStatusNotice';
-import { novaCommand, pathWord } from '../../../../lib/shell';
+import { novaCommand, placeholder } from '../../../../lib/shell';
 import { ErrorBox } from '../../helpers';
 
 // ---------- HIPAA Safe Harbor proof panel (nova export-hipaa-proof) ----------
@@ -121,7 +121,7 @@ export default function HIPAAProofPanel({ runIds }: { runIds: string[] }) {
           </div>
           <p className="text-[10px] italic text-[var(--color-text-faint)]">{result.disclaimer}</p>
           <p className="text-[10px] font-mono text-[var(--color-text-faint)]">
-            $ {novaCommand('nova export-hipaa-proof', { args: [pathWord(resultFor)], options: [['--output', 'hipaa-proof.json']] })}
+            $ {novaCommand('nova export-hipaa-proof', { args: [placeholder('capsule_dir')], options: [['--output', 'hipaa-proof.json']] })}
           </p>
         </div>
       )}
