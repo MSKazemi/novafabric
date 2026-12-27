@@ -2580,6 +2580,13 @@ and `--assert-no-regressions` exits **`2`** when nothing else differs.
   written before the digests were recorded has none either. None of these reads as changed: the
   report names the settings in `request_settings_not_compared` (`settings` when the newer run set
   none), and that note does not change the exit code. Re-capture an older baseline to compare it.
+- **Two older capsules get no note.** When neither run holds the digests (both were captured before
+  them), nothing says that the settings were not compared, and a changed tool definition or other
+  setting passes `--assert-no-regressions`. Two older Bedrock Converse captures are the exception:
+  their `system`, `toolConfig` and `additionalModelRequestFields` are compared by value.
+- Settings passed to the OpenAI or Anthropic SDK through `extra_body` are compared like named
+  arguments, because the SDK sends them in the same request body. Other `extra_body` fields are
+  not compared.
 
   **Comparing request settings in CI.** Give every job the key the baseline was captured with. On
   the machine that captured the baseline, print it once and store the output as a CI secret:

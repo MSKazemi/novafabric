@@ -13,7 +13,8 @@ section: Fixed
   comparisons. CI runners that keep no `NOVAFABRIC_HOME` need the shared key step in the CLI
   reference, or a changed tool definition passes the gate there. A capsule from an earlier
   version does not read as changed: the report notes what was not compared, so re-capture a
-  baseline to compare it.
+  baseline to compare it. Two capsules that are both from an earlier version get no such note
+  and their settings are not compared (Bedrock Converse captures excepted).
 - **Changed:** a Bedrock Converse capture keeps keyed digests of `system`, `toolConfig` and
   `additionalModelRequestFields` in `extensions["io.novafabric.bedrock.request"]`, no longer
   their values. Capsules already captured keep what they hold.

@@ -71,7 +71,15 @@ REQUEST_SETTING_NAMES = frozenset({*_SETTING_KEYS, *_OBJECT_SETTING_KEYS, "syste
 _UNSET_TYPES = frozenset({"NotGiven", "Omit"})
 
 
+def _as_sent(body: dict[str, Any]) -> dict[str, Any]:
+    """The request's top-level fields as the OpenAI and Anthropic SDKs send them:
+    ``extra_body`` is merged over the named arguments, one level deep, and wins."""
+    extra = body.get("extra_body")
+    return {**body, **extra} if isinstance(extra, dict) else body
+
+
 def _request_settings(body: dict[str, Any]) -> dict[str, Any]:
+    body = _as_sent(body)
     keys = [k for k in _SETTING_KEYS if k in body]
     keys += [k for k in _OBJECT_SETTING_KEYS if isinstance(body.get(k), dict)]
     return {
@@ -261,7 +269,7 @@ def extract_request_attributes(
 
     # OpenAI's current name for max_tokens. The setting keeps where the limit came
     # from: nova diff must not read an older record without it as a change.
-    limit = body.get("max_completion_tokens")
+    limit = _as_sent(body).get("max_completion_tokens")
     if isinstance(limit, int) and not isinstance(limit, bool):
         attrs["gen_ai.request.max_tokens"] = limit
         settings["max_completion_tokens"] = limit

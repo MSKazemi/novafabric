@@ -321,3 +321,29 @@ def test_a_run_that_withholds_content_keeps_the_digests(tmp_path: Path) -> None:
 
     assert _gate(*changed).exit_code == 1
     assert _gate(*same).exit_code == 0
+
+
+@pytest.mark.parametrize("system", ["openai", "anthropic"])
+@pytest.mark.parametrize(
+    "name", ["thinking", "tools", "reasoning_effort", "max_completion_tokens"]
+)
+def test_a_setting_passed_through_extra_body_is_compared(
+    tmp_path: Path, system: str, name: str
+) -> None:
+    """The SDKs merge ``extra_body`` into the request they send."""
+    a, b = (
+        _record({"extra_body": {name: value}}, system=system) for value in (1111, 2222)
+    )
+    assert name in a["extensions"][SETTINGS]["digests"]
+    result = _gate(*_pair(tmp_path, a, b))
+    assert result.exit_code == 1, result.output
+
+
+def test_extra_body_is_read_as_the_sdk_sends_it(tmp_path: Path) -> None:
+    named = _record({"thinking": {"budget_tokens": 1}})
+    overridden = _record({"thinking": {"budget_tokens": 2},
+                          "extra_body": {"thinking": {"budget_tokens": 1}}})
+    assert overridden["extensions"][SETTINGS] == named["extensions"][SETTINGS]
+    secret = "zq9-opaque-extra-body-value"
+    record = _record({"extra_body": {"mcp_servers": [{"name": "crm", "env": secret}]}})
+    assert secret not in json.dumps(record)
