@@ -451,6 +451,12 @@ LISTS = {
 
 ALL = sorted(OPERATIONS)
 
+#: The reads of the registry and the lineage graph. None of them opens a run.
+REGISTRY_READS = (
+    "eval.card.show", "eval.card.verify", "eval.score.config.get", "eval.score.config.show",
+    "prompt.list", "insights",
+)  # fmt: skip
+
 
 @pytest.fixture
 def home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
@@ -1133,15 +1139,22 @@ def test_an_unknown_parameter_is_refused(client: TestClient, op_id: str) -> None
         assert [e["type"] for e in response.json()["detail"]] == ["extra_forbidden"]
 
 
-@pytest.mark.parametrize("op_id", [i for i in ALL if PARAMS[i] and i != "eval.score.config.list"])
+def _types_of(schema: dict[str, Any]) -> set[str]:
+    """The JSON types that *schema* admits."""
+    found = {t for part in schema.get("anyOf", [schema]) for t in [part.get("type")] if t}
+    return found | ({"integer"} if "number" in found else set())
+
+
+def _text_params(op_id: str) -> list[str]:
+    """Every parameter of *op_id* that takes a text, the optional ones too."""
+    fields = OPERATIONS[op_id].params.model_json_schema().get("properties", {})
+    # A memory key is compared with the recorded keys and nothing else: "/a" is one.
+    return [n for n, schema in fields.items() if "string" in _types_of(schema) and n != "key"]
+
+
+@pytest.mark.parametrize("op_id", [i for i in ALL if _text_params(i)])
 def test_a_value_that_looks_like_a_path_is_refused(client: TestClient, op_id: str) -> None:
-    texts = [
-        name
-        for name, value in PARAMS[op_id].items()
-        # A memory key is compared with the recorded keys and nothing else: "/a" is one.
-        if isinstance(value, str) and name != "key"
-    ]
-    for name in texts:
+    for name in _text_params(op_id):
         for value in ("../x", "a/../b", "/etc/passwd", "~/x", "a\\..\\b", "x:/etc", "x\0", "."):
             response = _post(client, op_id, {**PARAMS[op_id], name: value})
             assert response.status_code == 422, f"{name}={value!r}: {response.text}"
@@ -1157,12 +1170,6 @@ JSON_VALUES: tuple[tuple[str, object], ...] = (
     ("array", ["x"]),
     ("object", {"x": "y"}),
 )
-
-
-def _types_of(schema: dict[str, Any]) -> set[str]:
-    """The JSON types that *schema* admits."""
-    found = {t for part in schema.get("anyOf", [schema]) for t in [part.get("type")] if t}
-    return found | ({"integer"} if "number" in found else set())
 
 
 @pytest.mark.parametrize("op_id", ALL)
@@ -1268,6 +1275,13 @@ def test_the_labels_of_a_missing_id_are_none_as_the_command_says(
         "operation": op_id, "result": nothing, "truncated": False, "warnings": [],
     }  # fmt: skip
     assert _printed(op_id, arguments) == nothing
+
+
+@pytest.mark.parametrize("op_id", REGISTRY_READS)
+def test_a_registry_read_takes_no_run_id_and_opens_no_run(op_id: str) -> None:
+    # So no value of a caller reaches the run resolver, or a link in a run.
+    assert not {"run_id", "capsule_id", "also"} & set(OPERATIONS[op_id].params.model_fields)
+    assert "capsule_dir" not in OPERATIONS[op_id].stores
 
 
 def test_the_parameters_have_no_path() -> None:
@@ -1572,7 +1586,9 @@ def test_an_error_has_no_path(home: Path, tmp_path: Path, monkeypatch: pytest.Mo
     _assert_no_path(response.text, tmp_path)
 
 
-@pytest.mark.parametrize("op_id", [i for i in ALL if i.split(".")[0] in ("label", "prompt")])
+@pytest.mark.parametrize(
+    "op_id", [i for i in ALL if i.split(".")[0] in ("label", "prompt") or i in REGISTRY_READS]
+)
 def test_a_damaged_registry_has_no_path(
     home: Path, tmp_path: Path, op_id: str
 ) -> None:
@@ -1604,6 +1620,11 @@ def _damage(sql: str, *values: str) -> None:
         ),
         ("annotate.queue.list", "UPDATE annotation_queues SET queue_json = ?", '{"a": "/srv/x"}'),
         ("eval.score.config.list", "UPDATE score_configs SET config_json = ?", '{"a": "/srv/x"}'),
+        ("eval.score.config.get", "UPDATE score_configs SET config_json = ?", '{"a": "/srv/x"}'),
+        ("eval.score.config.show", "UPDATE score_configs SET config_json = ?", '{"a": "/srv/x"}'),
+        ("eval.card.show", "UPDATE eval_cards SET card_json = ?", '{"a": "/srv/x"}'),
+        ("eval.card.verify", "UPDATE eval_cards SET card_json = ?", '{"a": "/srv/x"}'),
+        ("insights", "UPDATE lineage_nodes SET payload = ?", "{broken /srv/x"),
     ],
 )
 def test_a_stored_record_that_cannot_be_used_is_not_repeated(
