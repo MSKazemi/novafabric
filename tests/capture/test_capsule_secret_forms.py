@@ -239,7 +239,7 @@ def test_nothing_of_a_split_sk_key_stays(written: str) -> None:
 
     masked = secrets.redact_secrets_in_text(text)
 
-    assert _SHAPED not in masked and _SK not in masked and "[REDACTED:split-sk-api-key]" in masked
+    assert _SHAPED not in masked and _SK not in masked and "[REDACTED:split-api-key]" in masked
     assert secrets.redact_secrets_in_text(masked) == masked
     stored = secrets.redact_secrets_in_text(json.dumps({"h": text}))
     assert _SHAPED not in json.loads(stored)["h"]
@@ -265,8 +265,8 @@ def test_text_that_is_no_split_sk_key_is_unchanged(text: str) -> None:
 
 
 def test_an_older_pack_did_not_have_the_split_sk_key_rule() -> None:
-    assert "split-sk-api-key" in secrets.rules_newer_than("0.15.6")
-    assert "split-sk-api-key" not in secrets.rules_newer_than("0.15.7")
+    assert "split-api-key" in secrets.rules_newer_than("0.15.6")
+    assert "split-api-key" not in secrets.rules_newer_than("0.15.7")
 
 
 # ── a flag after a written line break ──

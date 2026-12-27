@@ -398,7 +398,7 @@ def test_value_redaction_covers_every_prefixed_capsule_secret_rule() -> None:
     # ``Bearer`` credential (v22; more than one in a row from v29).
     covered |= {"credential-field", "split-bearer-token"}
     # An ``sk-`` key split by an apostrophe is a line rule of its own (v22).
-    covered.add("split-sk-api-key")
+    covered.add("split-api-key")
     assert "NOTREAL" not in redact_line("sk" + "-ab'" + "NOTREAL0token1value")
     for line in (
         '{"access' + 'Token": "NOTREAL0token1value"}',

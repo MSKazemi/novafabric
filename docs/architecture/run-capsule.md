@@ -602,7 +602,7 @@ token or in a client, app or consumer secret: `{"accessToken": "…"}`, `"client
 a `Bearer` token with an apostrophe inside it (`Bearer ab'…`, `ab''…`) when what follows the apostrophe has 8
 characters or more and a digit.
 
-**Split `sk-` keys** (from pack 0.15.7, works today). The rule `split-sk-api-key` masks an `sk-` key that holds an
+**Split `sk-` keys** (from pack 0.15.7, works today). The rule `split-api-key` masks an `sk-` key that holds an
 apostrophe (`sk-ab'…`, `sk-ab''…`, also written `'\''` or `'"'"'`), wherever in the key it stands, when what
 follows has 8 characters or more and a digit.
 

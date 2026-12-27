@@ -176,7 +176,7 @@ _POSITIVES = {
     "password-field": ('{"pass' + 'word": "Zq7Rt9Lm2Nb4Vc6Xz8Qw1"}'),
     "credential-field": ('{"access' + 'Token": "Zq7Rt9Lm2Nb4Vc6Xz8Qw1"}'),
     "split-bearer-token": ("Auth" + "orization: Bearer ab'Zq7Rt9Lm2Nb4Vc6Xz8Qw1"),
-    "split-sk-api-key": ("s" + "k-ab'Zq7Rt9Lm2Nb4Vc6Xz8Qw1"),
+    "split-api-key": ("s" + "k-ab'Zq7Rt9Lm2Nb4Vc6Xz8Qw1"),
 }
 
 

@@ -131,7 +131,7 @@ def test_a_split_key_with_a_long_first_part_is_masked_whole() -> None:
         "sk-learn's-style API",
         "they'll say sk-ab'll do",
         "--prefix 'sk-proj-'prod",
-        "keys = ['sk-a', 'sk-b']",
+        "models = ['sk-a', 'sk-b']",
         "see the sk-learn's guide",
         "sk-learn's `fit` and sk-image's",
         "the sk-'word' prefix",

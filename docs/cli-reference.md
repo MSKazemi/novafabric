@@ -12811,7 +12811,7 @@ computer only; nothing is uploaded. It contains ONLY allowlisted members:
 | `logs/*.log` | Redacted tails of `*.log` files modified within `--log-window-hours`, only if you keep logs in `NOVAFABRIC_LOG_DIR` or `$NOVAFABRIC_HOME/logs` (`logs/README.txt` says when none were found, and names any recent log left out because it could not be read or the 5 MiB log limit was used up) |
 | `manifest.json` | SHA-256 and size of every other member, the redaction ruleset version and the local scrub version |
 
-Two passes run on every member. **Redaction** (ruleset `v29`) replaces values
+Two passes run on every member. **Redaction** (ruleset `v30`) replaces values
 under secret-like keys (from `v8` a quoted value up to its closing quote), known credential shapes (from `v7` also Google API keys, GitLab
 tokens and Stripe live keys) and the password of a URL's
 userinfo (`postgresql://nova:[REDACTED]@db/nova`) whatever key holds them, plus
@@ -12925,7 +12925,7 @@ is not replaced either (`--password ab cd` stays as written).
 The third form is a value in plain quotes that starts with `;` or `,`, after a token or key name in a line of text.
 When a space or a tab follows the `;`, it is replaced when a digit stands in it before the next quote character
 of either kind, or when it is one word of eight characters or more with the closing quote right after it (`v30`).
-So `token="; hunter"` and `token="; two words"` stay readable, as do `token="; it's9"` and, also after a password name,
+So `token="; hunter"` stays readable, as do `token="; two words"`, `token="; it's9"` and, also after a password name,
 every such value that starts with `,` and a space. The same shape is ordinary text and code (`sep_token = "; and "`), which
 is why no digit-free value of a token or a key is taken. A value that starts with `;` or `,` also needs a closing quote
 followed by a space, one of `,;)]}&` or the end of the line (`token=";x9y8".` stays readable), and stays readable when

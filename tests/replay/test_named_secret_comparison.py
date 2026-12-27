@@ -80,7 +80,7 @@ _NOT_AFTER_A_NAME = {
     "private-key", "bearer-token", "url-access-token", "url-credential", "url-password",
     "url-token-userinfo", "aws-secret-access-key", "named-secret-value",
     "encoded-url-credential", "encoded-url-password", "password-field",
-    "credential-field", "split-bearer-token", "split-sk-api-key",
+    "credential-field", "split-bearer-token", "split-api-key",
 }
 
 
@@ -221,8 +221,8 @@ def test_the_rules_of_an_older_pack() -> None:
     assert set(_RULE_SINCE) <= {str(r["id"]) for r in _RULES}
     assert rules_newer_than(PACK_VERSION) == frozenset()
     encoded = {"encoded-url-credential", "encoded-url-password"}
-    newest = {"credential-field", "split-bearer-token", "split-sk-api-key"}
-    assert rules_newer_than("0.15.6") == {"split-sk-api-key"}
+    newest = {"credential-field", "split-bearer-token", "split-api-key"}
+    assert rules_newer_than("0.15.6") == {"split-api-key"}
     assert rules_newer_than("0.15.5") == newest
     assert rules_newer_than("0.14.1") == encoded | {"password-field"} | newest
     assert rules_newer_than(OLD) == {"named-secret-value", "password-field"} | encoded | newest

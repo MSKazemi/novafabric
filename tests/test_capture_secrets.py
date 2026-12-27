@@ -93,7 +93,7 @@ def test_proof_pack_has_correct_name(tmp_path: Path) -> None:
     # + named-secret-value (pack 0.14.0)
     # + encoded-url-credential, encoded-url-password (pack 0.15.0)
     # + credential-field, split-bearer-token (pack 0.15.6)
-    # + split-sk-api-key (pack 0.15.7)
+    # + split-api-key (pack 0.15.7)
     assert proof["packs"][0]["rules_count"] == 39
 
 
