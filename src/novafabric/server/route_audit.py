@@ -132,9 +132,17 @@ def _taken_back(action: str, credential: _Issued) -> JSONResponse:
     return error_response(503, WITHDRAWN_CODE, f"{lost}, so {credential.done}", credential.ids)
 
 
-def _actor(call: dict[str, Any]) -> str:
-    auth = call.get("auth") or call.get("_auth")
+def actor_of(auth: object) -> str:
+    """Who a record names: the whole subject of *auth*, never a part of it.
+
+    A part makes different callers look the same. The subject is an identifier, never a
+    credential; the dashboard log masks and cuts it as it does ``args``.
+    """
     return str(getattr(auth, "subject", "") or "anonymous")
+
+
+def _actor(call: dict[str, Any]) -> str:
+    return actor_of(call.get("auth") or call.get("_auth"))
 
 
 def _reason(exc: BaseException) -> str:

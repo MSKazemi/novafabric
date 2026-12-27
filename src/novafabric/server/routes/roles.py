@@ -38,7 +38,7 @@ from novafabric.server.resource_schemas import (
     RoleListResponse,
     RoleRevoked,
 )
-from novafabric.server.route_audit import audited
+from novafabric.server.route_audit import actor_of, audited
 from novafabric.server.schemas import answers
 from novafabric.server.step_up import require_step_up
 
@@ -138,7 +138,6 @@ async def assign_role(
 ) -> dict[str, Any]:
     """Assign a role to a subject (idempotent). Admin only."""
     rbac_store.assign_role(body.subject, body.role.value, auth.subject, db_path=db_path)
-    actor_fp = auth.subject[:8] if auth.subject else "anonymous"
     _chained_audit(
         "role.assign",
         actor=auth.subject or "anonymous",
@@ -149,7 +148,7 @@ async def assign_role(
         action="assign_role",
         args={"subject": body.subject, "role": body.role.value},
         cli_equivalent=nova_command("nova server assign-role", body.subject, body.role.value),
-        actor_token_fp=actor_fp,
+        actor_token_fp=actor_of(auth),
         result="ok",
     )
     return {
@@ -190,24 +189,22 @@ async def revoke_role(
             subject, role, oidc_configured=_server_oidc_configured(request), db_path=db_path
         )
     except LastAdminError as e:
-        actor_fp = auth.subject[:8] if auth.subject else "anonymous"
         audit.append(
             action="revoke_role",
             args={"subject": subject, "role": role},
             cli_equivalent=nova_command("nova server revoke-role", subject, role),
-            actor_token_fp=actor_fp,
+            actor_token_fp=actor_of(auth),
             result="error",
             error=str(e),
         )
         raise HTTPException(status_code=409, detail=str(e)) from e
 
-    actor_fp = auth.subject[:8] if auth.subject else "anonymous"
     if not deleted:
         audit.append(
             action="revoke_role",
             args={"subject": subject, "role": role},
             cli_equivalent=nova_command("nova server revoke-role", subject, role),
-            actor_token_fp=actor_fp,
+            actor_token_fp=actor_of(auth),
             result="error",
             error="not found",
         )
@@ -225,7 +222,7 @@ async def revoke_role(
         action="revoke_role",
         args={"subject": subject, "role": role},
         cli_equivalent=nova_command("nova server revoke-role", subject, role),
-        actor_token_fp=actor_fp,
+        actor_token_fp=actor_of(auth),
         result="ok",
     )
     return {"ok": True, "subject": subject, "role": role}

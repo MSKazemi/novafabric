@@ -22,7 +22,7 @@ from novafabric.server.resource_schemas import (
     FlushJwksResponse,
     RevokedOfflineToken,
 )
-from novafabric.server.route_audit import audited
+from novafabric.server.route_audit import actor_of, audited
 from novafabric.server.schemas import answers
 
 router = APIRouter(prefix="/admin", tags=["admin"])
@@ -80,7 +80,7 @@ async def revoke_offline_token(
         action="revoke_offline_token",
         args={"token_id": token_id, "already_revoked": record.already_revoked},
         cli_equivalent=f"POST /v0/admin/offline-tokens/{token_id}/revoke",
-        actor_token_fp=auth.subject[:8] if auth.subject else "anonymous",
+        actor_token_fp=actor_of(auth),
         result="ok",
     )
     return {

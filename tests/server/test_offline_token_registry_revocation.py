@@ -120,7 +120,7 @@ def test_a_registry_revocation_reaches_a_pub_only_server(
     revocations = _revocation_audits(audit_calls)
     assert len(revocations) == 1
     assert revocations[0]["args"] == {"token_id": _jti(target), "already_revoked": False}
-    assert revocations[0]["actor_token_fp"] == "ops@exam"
+    assert revocations[0]["actor_token_fp"] == "ops@example.com"
 
 
 def test_revoking_twice_is_idempotent(

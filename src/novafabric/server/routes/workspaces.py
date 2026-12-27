@@ -31,7 +31,7 @@ from novafabric.server.resource_schemas import (
     WorkspaceListResponse,
     WorkspaceResponse,
 )
-from novafabric.server.route_audit import audited
+from novafabric.server.route_audit import actor_of, audited
 from novafabric.server.schemas import answers
 from novafabric.server.step_up import require_step_up
 
@@ -71,10 +71,6 @@ class MembershipRequest(BaseModel):
         return value
 
 
-def _actor_fp(auth: AuthContext) -> str:
-    return auth.subject[:8] if auth.subject else "anonymous"
-
-
 @router.post("", status_code=201, responses=answers(201, WorkspaceCreated, 404, 409))
 @audited("create_workspace")
 async def create_workspace(
@@ -95,7 +91,7 @@ async def create_workspace(
         action="create_workspace",
         args={"org_id": body.org_id, "slug": body.slug},
         cli_equivalent=f"POST /v0/workspaces {body.slug}",
-        actor_token_fp=_actor_fp(auth),
+        actor_token_fp=actor_of(auth),
         result="ok",
     )
     return {"workspace": ws}
@@ -155,7 +151,7 @@ async def delete_workspace(
         action="delete_workspace",
         args={"ws_id": ws_id},
         cli_equivalent=f"DELETE /v0/workspaces/{ws_id}",
-        actor_token_fp=_actor_fp(auth),
+        actor_token_fp=actor_of(auth),
         result="ok",
     )
     return {"ok": True, "id": ws_id}
@@ -185,7 +181,7 @@ async def grant_membership(
         action="grant_membership",
         args={"ws_id": ws_id, "principal": body.principal, "role": body.role},
         cli_equivalent=f"POST /v0/workspaces/{ws_id}/memberships",
-        actor_token_fp=_actor_fp(auth),
+        actor_token_fp=actor_of(auth),
         result="ok",
     )
     return {
@@ -225,7 +221,7 @@ async def revoke_membership(
         cli_equivalent=(
             f"DELETE /v0/workspaces/{ws_id}/memberships/{quote(principal, safe='')}/{role}"
         ),
-        actor_token_fp=_actor_fp(auth),
+        actor_token_fp=actor_of(auth),
         result="ok",
     )
     return {"ok": True, "principal": principal, "scope_id": ws_id, "role": role}

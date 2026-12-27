@@ -219,7 +219,7 @@ export default function AuditTab({
     { key: 'ts', header: 'Timestamp', className: 'w-48', sortValue: (e) => String(e.ts ?? ''),
       render: (e) => <span className="text-[10px] font-mono text-[var(--color-text-faint)] truncate">{String(e.ts ?? '')}</span> },
     { key: 'actor_token_fp', header: 'Actor', className: 'w-24',
-      render: (e) => <code className="text-[10px] font-mono text-[var(--color-text-faint)]">fp:{String(e.actor_token_fp ?? '')}</code> },
+      render: (e) => <code className="text-[10px] font-mono text-[var(--color-text-faint)] truncate" title={String(e.actor_token_fp ?? '')}>fp:{String(e.actor_token_fp ?? '')}</code> },
   ], [isOrphaned]);
 
   return (
@@ -312,7 +312,7 @@ export default function AuditTab({
           <div className="flex items-baseline gap-2 flex-wrap">
             <code className="font-mono text-sm text-[var(--color-text)]">{String(selected.action ?? '?')}</code>
             <span className="text-[10px] text-[var(--color-text-faint)] font-mono">{String(selected.ts ?? '')}</span>
-            <code className="text-[10px] text-[var(--color-text-faint)] font-mono ml-auto">
+            <code className="text-[10px] text-[var(--color-text-faint)] font-mono ml-auto min-w-0 break-all">
               fp:{String(selected.actor_token_fp ?? '')}
             </code>
           </div>

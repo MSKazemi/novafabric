@@ -34,7 +34,7 @@ from novafabric.server.resource_schemas import (
     ServiceAccountDisabled,
     ServiceAccountListResponse,
 )
-from novafabric.server.route_audit import audited, issued
+from novafabric.server.route_audit import actor_of, audited, issued
 from novafabric.server.schemas import answers
 from novafabric.server.step_up import require_step_up
 
@@ -49,10 +49,6 @@ class CreateServiceAccountRequest(BaseModel):
     name: str = Field(..., min_length=1, max_length=64, pattern=_NAME_PATTERN)
     description: str = Field(default="", max_length=1024)
     expires_in_days: int = Field(default=90, ge=1, le=3650)
-
-
-def _actor_fp(auth: AuthContext) -> str:
-    return auth.subject[:8] if auth.subject else "anonymous"
 
 
 def _offline_key_path(request: Request) -> Path:
@@ -135,7 +131,7 @@ async def create_service_account(
         action="create_service_account",
         args={"name": body.name, "subject": subject, "token_id": token_id},
         cli_equivalent=f"POST /v0/service-accounts {body.name}",
-        actor_token_fp=_actor_fp(auth),
+        actor_token_fp=actor_of(auth),
         result="ok",
     )
     return {
@@ -223,7 +219,7 @@ async def disable_service_account(
             "registry_revoked": registry_revoked,
         },
         cli_equivalent=f"POST /v0/service-accounts/{account_id}/disable",
-        actor_token_fp=_actor_fp(auth),
+        actor_token_fp=actor_of(auth),
         result="ok",
     )
     return {

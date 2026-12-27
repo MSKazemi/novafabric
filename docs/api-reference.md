@@ -2220,8 +2220,9 @@ This section is about the multi-user `nova server`, not `nova serve`.
 
 Every route that changes something writes one record per completed call, naming the caller, the
 action and the object by identifier. No token, sign-in code, SAML assertion, capsule content or
-request body is recorded. In the dashboard audit log the caller's subject is masked and cut as
-`args` are. A webhook update that changes nothing writes none.
+request body is recorded. The caller is named by the whole authenticated subject, never a part
+of it; in the dashboard audit log (`actor_token_fp`) it is masked and cut as `args` are. A webhook
+update that changes nothing writes none.
 
 | Records written to | Actions |
 |---|---|
