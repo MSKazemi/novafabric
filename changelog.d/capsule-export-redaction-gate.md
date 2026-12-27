@@ -8,3 +8,4 @@ section: Security
   exports it anyway. The RO-Crate, audit-bundle and BagIt routes of `nova serve` answer `409`
   until the body holds `"allow_unsafe_skips": true`. A script that exports capsules without a
   redaction proof now needs the flag.
+  The console's export panels cannot send that field yet: export such a capsule from the command line.
