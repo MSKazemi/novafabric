@@ -467,6 +467,7 @@ def _compare_manifest_file(capsule_dir: Path, name: str, signed: dict[str, Any])
             read_capsule_file(
                 capsule_dir, name, operation=_OPERATION, max_bytes=_MAX_MANIFEST_BYTES
             ),
+            unique_keys=True,
         )
     except (OSError, ValueError, yaml.YAMLError, CapsuleEntryError) as exc:
         return _ManifestCheck(name, exists=True, error=f"Cannot read {name}: {exc}")

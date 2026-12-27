@@ -105,8 +105,12 @@ class CapsuleManifest:
         return self.source == SEALED_ENVELOPE
 
 
-def parse_manifest_bytes(name: str, raw: bytes) -> object:
+def parse_manifest_bytes(name: str, raw: bytes, *, unique_keys: bool = False) -> object:
     """Parse manifest file *name*'s bytes: JSON for ``*.json``, YAML otherwise.
+
+    *unique_keys* refuses a mapping that repeats a key. Both parsers keep the last value
+    and say nothing, so lines put above the real ones are read by a person and by nobody
+    else. Every check of a manifest against a signature sets it.
 
     Raises:
         ValueError: the bytes are not UTF-8, not valid JSON, or nested too deeply
@@ -117,9 +121,20 @@ def parse_manifest_bytes(name: str, raw: bytes) -> object:
     """
     text = decode_utf8(raw)
     try:
-        return json.loads(text) if name.endswith(".json") else _bounded_yaml.safe_load_capsule(text)
+        if name.endswith(".json"):
+            return json.loads(text, object_pairs_hook=_unique_object if unique_keys else None)
+        if unique_keys:
+            return _bounded_yaml.safe_load_sealed_capsule(text)
+        return _bounded_yaml.safe_load_capsule(text)
     except RecursionError:
         raise ValueError(f"{name} is nested too deeply to parse") from None
+
+
+def _unique_object(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    value = dict(pairs)
+    if len(value) != len(pairs):
+        raise ValueError("found a repeated key")
+    return value
 
 
 def signed_payload(dsse_bytes: bytes) -> dict[str, Any]:
