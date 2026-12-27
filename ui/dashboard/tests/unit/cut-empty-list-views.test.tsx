@@ -1,7 +1,7 @@
 /**
  * A list the server cut proves nothing about what it left out: with no row to show,
- * GDPR Subject Proof, the signed policies and the agent edge query say the list is
- * partial, never that there is nothing. A complete empty list still says so.
+ * GDPR Subject Proof and the signed policies say the list is partial, never that there
+ * is nothing. The agent edge query cuts each list on its own, so an empty one is complete.
  */
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
@@ -103,7 +103,6 @@ describe('Signed promotion policies', () => {
 });
 
 describe('Agent edge query', () => {
-  const NONE = /No (models|tools|MCP servers) recorded for this agent\./;
   const EMPTY = { models: [], tools: [], mcp_servers: [] };
 
   async function query(answer: Record<string, unknown>): Promise<void> {
@@ -114,24 +113,14 @@ describe('Agent edge query', () => {
     await screen.findByText('mcp_server (via tool)');
   }
 
-  it('a cut answer with no edge says it is partial', async () => {
-    await query({ ...EMPTY, truncated: true });
+  // Each list is cut on its own and a cut one keeps its rows, so an empty one is complete.
+  it('a cut answer still says which lists are empty', async () => {
+    await query({ ...EMPTY, truncated: true, tools: [{ tool_id: 'search', tool_name: 'search', call_count: 2, confidence: 0.5 }] });
     expect(screen.getByTestId('agent-edges-part')).toHaveTextContent('Partial list —');
-    expect(screen.queryByText(NONE)).toBeNull();
-    expect(screen.getByText('No models in the part shown.')).toBeInTheDocument();
-    expect(screen.getByText('No tools in the part shown.')).toBeInTheDocument();
-    expect(screen.getByText('No MCP servers in the part shown.')).toBeInTheDocument();
-  });
-
-  it('a cut answer with some edges claims nothing about the empty lists', async () => {
-    await query({
-      ...EMPTY, truncated: true,
-      tools: [{ tool_id: 'search', call_count: 2, verified_count: 1, confidence: 0.5 }],
-    });
-    expect(screen.getByTestId('agent-edges-part')).toBeInTheDocument();
     expect(screen.getByText('search')).toBeInTheDocument();
-    expect(screen.queryByText(NONE)).toBeNull();
-    expect(screen.getByText('No models in the part shown.')).toBeInTheDocument();
+    expect(screen.getByText('No models recorded for this agent.')).toBeInTheDocument();
+    expect(screen.getByText('No MCP servers recorded for this agent.')).toBeInTheDocument();
+    expect(screen.queryByText('No tools recorded for this agent.')).toBeNull();
   });
 
   it('a complete empty answer says none are recorded', async () => {

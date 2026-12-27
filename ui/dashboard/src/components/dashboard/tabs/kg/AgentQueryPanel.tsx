@@ -136,8 +136,8 @@ export default function AgentQueryPanel({ runIds }: { runIds: string[] }) {
 
       {resultFor !== '' && resultFor === agentId.trim() && (
         <div className="rounded border border-[var(--color-border)] bg-[var(--color-bg-sunken)] divide-y divide-[var(--color-border)]">
-          {/* A cut answer proves nothing about what it left out: an empty list
-              below is empty in the part shown, not "none recorded". */}
+          {/* The server cuts each list on its own (kg/reports.py): a cut one keeps
+              its rows, so an empty list here is complete. */}
           {partial && (
             <PartNotice testId="agent-edges-part" shown="Partial list —">
               this agent has more edges than are shown.
@@ -147,13 +147,13 @@ export default function AgentQueryPanel({ runIds }: { runIds: string[] }) {
             title="model_id"
             rows={models}
             refKey="model_id"
-            emptyMsg={partial ? 'No models in the part shown.' : 'No models recorded for this agent.'}
+            emptyMsg="No models recorded for this agent."
           />
           <EdgeTable<ToolEdge>
             title="tool_id"
             rows={tools}
             refKey="tool_id"
-            emptyMsg={partial ? 'No tools in the part shown.' : 'No tools recorded for this agent.'}
+            emptyMsg="No tools recorded for this agent."
           />
           {/* MCP Servers — 2-hop: Agent → Tool → MCPServer */}
           <div className="px-3 py-2">
@@ -162,7 +162,7 @@ export default function AgentQueryPanel({ runIds }: { runIds: string[] }) {
             </p>
             {mcpServers.length === 0 ? (
               <p className="text-[10px] text-[var(--color-text-faint)] italic">
-                {partial ? 'No MCP servers in the part shown.' : 'No MCP servers recorded for this agent.'}
+                No MCP servers recorded for this agent.
               </p>
             ) : (
               <table className="w-full text-[10px] font-mono">
