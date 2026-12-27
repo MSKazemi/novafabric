@@ -52,7 +52,7 @@ import io
 import json
 import os
 import re
-from collections.abc import Collection, Iterator, Sequence
+from collections.abc import Callable, Collection, Iterator, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -520,6 +520,17 @@ PROBE_MAX_BYTES = MAX_JSONL_LINE_BYTES
 #: every key on every one of its tokens.
 _TRIES = 16
 
+class ProbeStopped(BaseException):
+    """The ``check`` of :func:`subjects_opened` raised: ``error`` is what it raised.
+
+    Not an ``Exception``, so that no handler takes it for a file that cannot be read.
+    """
+
+    def __init__(self, error: Exception) -> None:
+        super().__init__(error)
+        self.error = error
+
+
 #: Enough of a file to tell a binary one.
 _HEAD_BYTES = 64 * 1024
 
@@ -531,11 +542,16 @@ class _Probe(EnvelopeKeyring):
     ``subject_ref`` was made with another pepper. It renders nothing.
     """
 
-    def __init__(self, keys: Sequence[DataSubjectDEK], due: Collection[str]) -> None:
+    def __init__(
+        self,
+        keys: Sequence[DataSubjectDEK],
+        due: Collection[str],
+        check: Callable[[], None] | None = None,
+    ) -> None:
         super().__init__(dek_store=None, pepper=None)
         self.keys = keys
-        #: The keys of the due subjects not found yet: tried however many tokens failed,
-        #: since tokens that open for nobody can stand ahead of theirs.
+        self.check = check
+        #: The keys of the due subjects not found yet: tried on every token.
         self.sought = [dek for dek in keys if dek.subject_id in due]
         self.opened: set[str] = set()
         #: References whose key is known: one reference names one subject.
@@ -543,9 +559,19 @@ class _Probe(EnvelopeKeyring):
         #: Reference -> its tokens of the current file that no key opened.
         self.failed: dict[str, int] = {}
 
+    def tick(self) -> None:
+        """Let the caller stop the reading; asked at every line and every token."""
+        if self.check is None:
+            return
+        try:
+            self.check()
+        except Exception as exc:
+            raise ProbeStopped(exc) from exc
+
     def open(
         self, env: PIIEnvelope, *, run_id: str, field_path: str, span_index: int
     ) -> str:
+        self.tick()
         ref = env.subject_ref
         if ref in self.known:
             return ""
@@ -634,6 +660,7 @@ def _probe_file(capsule_dir: Path, rel: str, probe: _Probe, run_id: str) -> None
             return
     lineno = 0
     for line in _probe_lines(capsule_dir, rel, jsonl=mode == "jsonl"):
+        probe.tick()
         lineno += 1
         locator = f"{rel}#L{lineno}"
         if mode == "jsonl" and line.strip():
@@ -673,19 +700,25 @@ def _probe_lines(capsule_dir: Path, rel: str, *, jsonl: bool) -> Iterator[str]:
 
 
 def subjects_opened(
-    capsule_dir: Path, keys: Sequence[DataSubjectDEK], *, due: Collection[str]
+    capsule_dir: Path,
+    keys: Sequence[DataSubjectDEK],
+    *,
+    due: Collection[str],
+    check: Callable[[], None] | None = None,
 ) -> set[str]:
     """The subjects of *keys* whose key opens a token in a file of *capsule_dir*.
 
-    Walks the files and locators of the capture stage, a line at a time. Every subject of
-    *due* that has such a token is found; another one can be missed when more than
-    ``_TRIES`` tokens of its reference that no key opens stand ahead of it.
+    Walks the files and locators of the capture stage, a line at a time. Every token is
+    tried with the keys of *due*; the other keys stop after ``_TRIES`` tokens of a
+    reference in a file that none of them opens. *check* is called as the reading goes on,
+    and stops it by raising.
 
     Raises:
         CapsuleTextUnreadableError: a file cannot be read, or is too large to, so it is
             not known whose text it holds.
+        ProbeStopped: *check* raised, so nothing is known about the capsule.
     """
-    probe = _Probe(keys, due)
+    probe = _Probe(keys, due, check)
     run_id = _manifest_run_id(capsule_dir)
     for rel in _protected_files(capsule_dir):
         probe.failed.clear()

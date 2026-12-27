@@ -3335,6 +3335,7 @@ def _retention_preview(stores: ReadStores, registry: str, action: str | None) ->
             hold_roots=locations,
             pepper=pepper.encode("utf-8") if pepper else None,
             read_keys=None if stores.keys is None else partial(_subject_keys, stores),
+            probe_check=check,  # one capsule can take longer than the request has
         )
         records = executor.execute(plan, dry_run=True, inventory=sweep.items, unreadable=unreadable)
         untold.append(executor.keys_unreadable)

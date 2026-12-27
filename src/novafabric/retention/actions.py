@@ -223,6 +223,7 @@ class SweepExecutor:
         hold_check_all: HoldCheckAll | None = None,
         late_capsules: Callable[[], CapsuleInventory] | None = None,
         read_keys: Callable[[], list[DataSubjectDEK] | None] | None = None,
+        probe_check: Callable[[], None] | None = None,
     ) -> None:
         self._registry = registry
         self._principal = principal
@@ -249,6 +250,11 @@ class SweepExecutor:
         #: Read once in a pass.
         self._keys: list[DataSubjectDEK] | None = None
         self._keys_read = False
+        #: Raises to stop the reading of a capsule's text; only a preview has one.
+        self._probe_check = probe_check
+        self._dry_run = False
+        #: :meth:`_staying` of a preview.
+        self._staying_items: list[SweepItem] | None = None
         #: :meth:`_due_subjects`, found once in a pass.
         self._due_ids: set[str] | None = None
         #: capsule of the inventory -> :meth:`_opened_by`, read once in a pass.
@@ -368,6 +374,7 @@ class SweepExecutor:
         self._retained_by_subject = None
         self._keys, self._keys_read, self._opened = None, False, {}
         self._due_ids = None
+        self._dry_run, self._staying_items = dry_run, None
         self._over_limit, self.keys_unreadable = set(), False
         records: list[RetentionActionRecord] = []
         applied_count = 0
@@ -981,14 +988,13 @@ class SweepExecutor:
         """
         if self._retained_by_subject is None:
             self._retained_by_subject = {}
-            for other in self._shred_siblings:
-                if self._stays(other):
-                    for mark in self._subject_marks(other):
-                        self._retained_by_subject.setdefault(mark, set()).add(other.item_id)
+            for other in self._staying():
+                for mark in self._subject_marks(other):
+                    self._retained_by_subject.setdefault(mark, set()).add(other.item_id)
         found: set[str] = set()
         for mark in self._subject_marks(item):
             found |= self._retained_by_subject.get(mark, set())
-        stays = [other for other in self._shred_siblings if self._stays(other)]
+        stays = self._staying()
         found |= {o.item_id for o in self._opening(stays, item, self._subjects_of(item))}
         found.discard(item.item_id)
         return _retained_reason(found) if found else self._untold_refusal(item, stays)
@@ -1038,10 +1044,8 @@ class SweepExecutor:
         }
         torn.update(
             other.item_id
-            for other in self._shred_siblings
-            if other.item_id != item.item_id
-            and self._stays(other)
-            and self._opened_in_inventory(other) is None
+            for other in self._staying()
+            if other.item_id != item.item_id and self._opened_in_inventory(other) is None
         )
         return [
             name + self._limit_note(name)
@@ -1057,7 +1061,7 @@ class SweepExecutor:
         Not due, or due with an unusable ``redaction_manifest.json`` or several subjects:
         that shred is refused at its own turn, which may come after this one.
         """
-        stays = [other for other in self._shred_siblings if self._stays(other)]
+        stays = self._staying()
         return {
             other.item_id
             for other in (
@@ -1069,6 +1073,19 @@ class SweepExecutor:
     def _stays(self, other: SweepItem) -> bool:
         """Whether the shred of *other* is not one that this pass may do."""
         return other.item_id not in self._shred_due or bool(self._own_refusal(other))
+
+    def _staying(self) -> list[SweepItem]:
+        """The inventory items that :meth:`_stays`.
+
+        A preview builds the list once. A pass that acts builds it each time: a hold takes
+        an item out of the due shreds while it runs.
+        """
+        if self._staying_items is not None:
+            return self._staying_items
+        found = [other for other in self._shred_siblings if self._stays(other)]
+        if self._dry_run:
+            self._staying_items = found
+        return found
 
     def _subject_keys(self) -> list[DataSubjectDEK]:
         """The keys; none also when they cannot be read, which leaves ``_keys`` unset."""
@@ -1117,6 +1134,7 @@ class SweepExecutor:
         """
         from novafabric.pii.envelope import (  # noqa: PLC0415
             CapsuleTextUnreadableError,
+            ProbeStopped,
             subject_ref,
             subjects_opened,
         )
@@ -1131,7 +1149,11 @@ class SweepExecutor:
         if named.issuperset(item.pii_subject_refs):
             return set()
         try:
-            return subjects_opened(item.path, keys, due=self._due_subjects())
+            return subjects_opened(
+                item.path, keys, due=self._due_subjects(), check=self._probe_check
+            )
+        except ProbeStopped as stopped:
+            raise stopped.error from None
         except CapsuleTextUnreadableError as exc:
             if exc.over_limit:
                 self._over_limit.add(item.item_id)
