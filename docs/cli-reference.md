@@ -17373,13 +17373,21 @@ runner = Runner(
 
 The adapter is a `NovaAdkPlugin` instance that follows ADK's run, agent and event callbacks. A run that
 raised, or reported an error event, is `failure`. It is `success` only when ADK reports the end of the run to
-the adapter and nothing was left to run; anything else is `partial`:
+the adapter **and the adapter observed it finishing**; anything else is `partial`. Observed finishing means:
+
+- the last of the run's events to say anything is an answer (text or data), an escalation, a `Workflow` node's
+  output, or a pause for a long-running tool, with no tool call, code or transfer still to run; and
+- every agent that ADK cancelled was answered for afterwards, by itself or by an agent above it.
+
+ADK can end a run as usual after swallowing a `CancelledError` raised inside a model or tool call, and it
+marks some events final that still have code to run or another agent to hand over to. Neither is a `success`.
+An agent that only writes state gives no answer, so a run made of nothing else is `partial`.
 
 | What happened | `metadata.partial_reason` |
 |---|---|
-| Your task was cancelled (`task.cancel()`, `asyncio.timeout`, `wait_for`), or the run stopped with `abort_signal` | `cancelled` |
+| Your task was cancelled (`task.cancel()`, `asyncio.timeout`, `wait_for`), the run stopped with `abort_signal`, or an agent was cancelled from inside and nothing above it answered | `cancelled` |
 | You stopped reading (`break`, an exception in the loop body, `aclose()`, or `close()` on `Runner.run`) before the run finished | `abandoned` |
-| Your task ended and ADK had not reported the run's end | `no_final_response` |
+| Your task ended and ADK had not reported the run's end, or the run ended without an answer | `no_final_response` |
 
 **Stopping at the final answer** is `success` only for an `LlmAgent` that has only `LlmAgent` around it, none
 with an `after_agent_callback`, and only if ADK closes the generator before your task ends. A task that ends
@@ -17395,6 +17403,10 @@ async with contextlib.aclosing(runner.run_async(...)) as events:
 
 In a `SequentialAgent`, `LoopAgent`, `ParallelAgent`, custom agent or `Workflow`, or at the answer of a `task`
 or `single_turn` sub-agent, more may have been due: read the events to the end to record a `success`.
+
+**One case the adapter cannot see.** ADK tells a plugin nothing when a `Workflow` function node is cancelled
+from inside and ADK swallows it, so such a run reads `success` if an earlier node produced output. An agent
+node is covered.
 
 **When a cancelled run is closed.** Closing it writes the capsule and releases the capture hooks; until then
 later HTTP calls in the process are recorded in it.

@@ -70,7 +70,7 @@ class _Run:
     __slots__ = (
         "writer", "run_id", "span_id", "created_at", "t0", "hook_token", "invocation",
         "task", "on_task_done", "cwd", "event_errors", "context", "caller",
-        "caller_cancels", "outer_error", "answered",
+        "caller_cancels", "outer_error", "cut_off",
     )
 
     def __init__(
@@ -98,9 +98,9 @@ class _Run:
         self.caller: asyncio.Task[Any] | None = None
         self.caller_cancels = 0
         self.outer_error: BaseException | None = None
-        #: The last event answered the run: ADK had nothing left to do. Read only
-        #: when ADK closes the run; it cannot tell how a task ended.
-        self.answered = False
+        #: One per agent ADK cancelled: (session events seen by then, the names
+        #: that can still answer for it -- its own and every agent's above it).
+        self.cut_off: list[tuple[int, frozenset[str]]] = []
 
 
 def _pick(ctx: Any, invocation_context: Any) -> Any:
@@ -130,56 +130,104 @@ def _is_sync_run(task: asyncio.Task[Any]) -> bool:
     return getattr(task.get_coro(), "__name__", None) == "_invoke_run_async"
 
 
-def _answers_the_run(context: Any, event: Any) -> bool:
-    """True when nothing is left to run after *event*.
+def _concludes(event: Any) -> bool | None:
+    """Whether *event* leaves its author nothing to do; ``None`` if it says neither.
 
-    A final response alone does not say so: in a sequential, loop, parallel or
-    custom agent, and for a task or single-turn sub-agent, work follows it, and
-    so does an ``after_agent_callback``. Only a final response from an
-    ``LlmAgent`` under nothing but ``LlmAgent``, none with such a callback, ends
-    the run. Anything that cannot be read this way is not an answer.
+    ADK's ``is_final_response`` is not enough: it holds for an event whose code
+    has not run yet, and for a tool result that transfers to another agent.
     """
-    try:
-        from google.adk.agents import LlmAgent
+    if event.error_code:
+        return False
+    if event.actions.transfer_to_agent:
+        return False
+    if event.actions.escalate:
+        return True
+    parts = getattr(event.content, "parts", None)
+    if not parts:  # a workflow node's output, or only state
+        return True if getattr(event, "output", None) is not None else None
+    code_to_run = False
+    for part in parts:
+        if part.executable_code is not None:
+            code_to_run = True
+        elif part.code_execution_result is not None:
+            code_to_run = False
+    return not code_to_run and bool(event.is_final_response())
 
+
+def _nothing_can_follow(context: Any, event: Any) -> bool:
+    """True when ADK has nothing left to run after the concluding *event*.
+
+    In a sequential, loop, parallel or custom agent, and for a task or
+    single-turn sub-agent, work can follow one agent's answer, and so can an
+    ``after_agent_callback``. Only an ``LlmAgent`` under nothing but ``LlmAgent``,
+    none with such a callback, ends the run with it.
+    """
+    from google.adk.agents import LlmAgent
+
+    if event.long_running_tool_ids:  # the call may not even have run
+        return False
+    agent = context.agent.root_agent.find_agent(event.author) if context.agent else None
+    if agent is None:
+        return False
+    while agent is not None:
         if (
-            event.partial
-            or event.long_running_tool_ids  # the run is paused, not answered
-            or not event.is_final_response()
+            not isinstance(agent, LlmAgent)
+            or agent.mode in ("task", "single_turn")
+            or agent.after_agent_callback
         ):
             return False
-        agent = context.agent.root_agent.find_agent(event.author)
-        if agent is None:
-            return False
-        while agent is not None:
-            if (
-                not isinstance(agent, LlmAgent)
-                or agent.mode in ("task", "single_turn")
-                or agent.after_agent_callback
-            ):
-                return False
-            agent = agent.parent_agent
-        return True
-    except Exception:
-        _log.debug("google_adk: could not tell whether the run answered", exc_info=True)
-        return False
+        agent = agent.parent_agent
+    return True
 
 
-def _closed_early_reason(run: _Run, context: Any) -> str | None:
-    """Why the run ADK is reporting as finished did not finish, or ``None``.
+def _session_events(context: Any) -> list[Any]:
+    return list(getattr(getattr(context, "session", None), "events", None) or ())
 
-    ADK also calls ``after_run`` when the caller stops reading (``break``, an
-    exception in the loop body, ``aclose()``) and when the run is aborted.
+
+def _shortfall(run: _Run, context: Any) -> str | None:
+    """Why a run ADK reports as ended is not a success, or ``None`` when it is.
+
+    ADK reports the end of a finished run, but also of one the caller stopped
+    reading, one that was aborted, and one where it swallowed a cancellation from
+    a model or a tool. So success is what must have been observed:
+
+    * the last of the run's session events to say anything concludes it: an
+      answer, an escalation, a node's output or a pause for a long-running tool,
+      with no call, code or transfer still to run; and
+    * if the run was read to its end, every agent ADK cancelled was answered for
+      afterwards, by itself or by an agent above it;
+    * if instead the caller closed it early, nothing could have followed that
+      event. ADK's own clean-up cancels agents then, so that says nothing.
     """
     if getattr(context, "is_aborted", False) is True:
         return CANCELLED
     unwinding = sys.exception()
-    if unwinding is run.outer_error:  # None, or the caller's own ``except`` block
-        return None
-    if _is_cancellation(unwinding):
+    # Not None, nor the caller's own ``except`` block the run was started in.
+    early = unwinding is not run.outer_error
+    if early and _is_cancellation(unwinding):
         return CANCELLED
-    if isinstance(unwinding, (GeneratorExit, asyncio.CancelledError)):
-        return None if run.answered else ABANDONED
+
+    events = _session_events(context)
+    mine = [
+        (at, event) for at, event in enumerate(events)
+        if event.invocation_id == context.invocation_id and event.author != "user"
+    ]
+    for cut_at, answerers in () if early else run.cut_off:
+        if not any(
+            at >= cut_at and event.author in answerers and _concludes(event)
+            for at, event in mine
+        ):
+            return CANCELLED
+    last, concluded = None, False
+    for _, event in reversed(mine):
+        verdict = _concludes(event)
+        if verdict is not None:
+            last, concluded = event, verdict
+            break
+    if not concluded:
+        return ABANDONED if early else "no_final_response"
+    if early and not _nothing_can_follow(context, last):
+        return ABANDONED
     return None
 
 
@@ -323,12 +371,12 @@ class NovaAdkPlugin:
         self, ctx: Any = None, *, invocation_context: Any = None, **kwargs: Any
     ) -> None:
         context = _pick(ctx, invocation_context)
-        reason = None
+        reason: str | None = "no_final_response"  # unless success is observed
         try:
             with self._lock:
                 run = self._runs.get(_invocation_key(context))
             if run is not None:
-                reason = _closed_early_reason(run, context)
+                reason = _shortfall(run, context)
         except Exception as exc:  # noqa: BLE001 -- the run goes on, the loss is counted
             note_capture_failure("google-adk", "capsule", exc)
         self._close(_invocation_key(context), None, partial=reason)
@@ -336,11 +384,12 @@ class NovaAdkPlugin:
     async def after_agent_callback(
         self, *, agent: Any = None, callback_context: Any = None, **kwargs: Any
     ) -> None:
-        """Close a run the caller is cancelling, as its agent unwinds.
+        """Note an agent ADK cancels, and close a run the caller is cancelling.
 
-        ADK reports no end of run then. :meth:`on_event_callback` sees its abort
-        event; this covers an ADK that writes none. A cancellation the run
-        survives (a sibling branch, a timeout inside an agent) is left alone.
+        ADK reports no end of run for the latter. :meth:`on_event_callback` sees
+        its abort event; this covers an ADK that writes none. A cancellation the
+        run survives (a sibling branch, a timeout inside an agent) closes
+        nothing: :func:`_shortfall` judges it at the end.
         """
         if not _is_cancellation(sys.exception()):
             return
@@ -348,7 +397,14 @@ class NovaAdkPlugin:
             key = _invocation_key(callback_context)
             with self._lock:
                 run = self._runs.get(key)
-            if run is None or run.caller is None or _is_sync_run(run.caller):
+            if run is None:
+                return
+            answerers, above = set(), agent
+            while above is not None:
+                answerers.add(str(getattr(above, "name", "")))
+                above = getattr(above, "parent_agent", None)
+            run.cut_off.append((len(_session_events(run.context)), frozenset(answerers)))
+            if run.caller is None or _is_sync_run(run.caller):
                 return  # a caller that stopped reading: ``after_run`` follows
             from google.adk.agents import BaseAgent, LlmAgent
 
@@ -487,7 +543,7 @@ class NovaAdkPlugin:
                 "adk_invocation_id": inv_key,
             },
         }
-        if partial:
+        if partial and not failed:
             manifest["metadata"]["partial_reason"] = partial
         if error is not None:
             manifest["error"] = {
@@ -538,14 +594,12 @@ class NovaAdkPlugin:
                     self._close(key, None, partial=CANCELLED)
                 return
             if code:
-                run.answered = False
                 run.event_errors[author] = (
                     str(getattr(code, "value", code))[:64],
                     str(getattr(event, "error_message", "") or ""),
                 )
             elif getattr(event, "content", None) is not None:
                 run.event_errors.pop(author, None)
-                run.answered = _answers_the_run(run.context, event)
         except Exception as exc:  # noqa: BLE001 -- the run goes on, the loss is counted
             note_capture_failure("google-adk", "capsule", exc)
 

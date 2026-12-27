@@ -1,6 +1,7 @@
 """An ADK run that did not finish never reads ``success``.
 
-Two ways it did. A caller that stops reading ``run_async`` (``break``, an exception in
+Three ways it did. ADK swallows a cancellation raised inside a model or a tool and ends
+the run as usual, so a run is a success only when its answer is observed. A caller that stops reading ``run_async`` (``break``, an exception in
 the loop body, ``aclose()``) gets ``after_run_callback`` from ADK as for a finished
 run. A run cancelled by ``asyncio.timeout`` in the caller's own task may get no run
 callback at all, so it stayed open, with the wire hooks claimed, until the task ended;
@@ -21,14 +22,23 @@ import yaml
 
 pytest.importorskip("google.adk.runners")
 
-from google.adk.agents import BaseAgent, LlmAgent, ParallelAgent, SequentialAgent  # noqa: E402
-from google.adk.events import Event  # noqa: E402
+from google.adk.agents import (  # noqa: E402
+    BaseAgent,
+    LlmAgent,
+    LoopAgent,
+    ParallelAgent,
+    SequentialAgent,
+)
+from google.adk.code_executors.base_code_executor import BaseCodeExecutor  # noqa: E402
+from google.adk.code_executors.code_execution_utils import CodeExecutionResult  # noqa: E402
+from google.adk.events import Event, EventActions  # noqa: E402
 from google.adk.models import BaseLlm, LlmResponse  # noqa: E402
 from google.adk.plugins.base_plugin import BasePlugin  # noqa: E402
 from google.adk.runners import Runner  # noqa: E402
 from google.adk.sessions import InMemorySessionService  # noqa: E402
-from google.adk.tools import FunctionTool  # noqa: E402
+from google.adk.tools import FunctionTool, LongRunningFunctionTool  # noqa: E402
 from google.genai import types  # noqa: E402
+from pydantic import BaseModel  # noqa: E402
 
 from novafabric.adapters.google_adk import make_plugin  # noqa: E402
 
@@ -190,7 +200,8 @@ class _TakesEvents(BasePlugin):
 
 
 def _drive(
-    tmp_path: Path, agent: BaseAgent, consume: Any, first: tuple[BasePlugin, ...] = ()
+    tmp_path: Path, agent: BaseAgent, consume: Any, first: tuple[BasePlugin, ...] = (),
+    last: tuple[BasePlugin, ...] = (),
 ) -> tuple[dict[str, Any], list[str]]:
     """Run *consume*(events) in one task; returns the capsule and the released hooks."""
     released: list[str] = []
@@ -200,7 +211,7 @@ def _drive(
         session = await sessions.create_session(app_name="app", user_id="u")
         runner = Runner(
             agent=agent, app_name="app", session_service=sessions,
-            plugins=[*first, make_plugin(data_dir=tmp_path)],
+            plugins=[*first, make_plugin(data_dir=tmp_path), *last],
         )
 
         def _events(**kwargs: Any) -> Any:
@@ -554,3 +565,196 @@ def test_the_sync_runners_caller_stopping_during_a_tool_is_abandoned(tmp_path: P
 
     assert manifest["status"] == "partial"
     assert manifest["metadata"]["partial_reason"] == "abandoned"
+
+
+class _Model(BaseLlm):
+    """Plays *script*: a response, or an exception the model call raises."""
+
+    script: list[Any]
+
+    async def generate_content_async(
+        self, llm_request: Any, stream: bool = False
+    ) -> AsyncGenerator[LlmResponse, None]:
+        item = self.script.pop(0)
+        if isinstance(item, BaseException):
+            raise item
+        yield LlmResponse(content=item)
+
+
+def _llm(name: str = "one", *script: Any, **kwargs: Any) -> LlmAgent:
+    return LlmAgent(
+        name=name, model=_Model(model="fake", script=list(script or [_text("answer")])), **kwargs
+    )
+
+
+def _call(name: str, **args: Any) -> types.Content:
+    return _content(types.Part(function_call=types.FunctionCall(name=name, args=args)))
+
+
+async def cancels() -> str:
+    """Await something that was cancelled: the error comes from inside the tool."""
+    inner = asyncio.create_task(asyncio.sleep(10))
+    inner.cancel()
+    await inner
+    return "never"  # pragma: no cover
+
+
+@pytest.mark.parametrize(
+    "build",
+    [
+        lambda: _llm("one", asyncio.CancelledError()),
+        lambda: _llm("one", _call("cancels"), tools=[cancels]),
+        lambda: _llm("one", _call("lookup"), asyncio.CancelledError(), tools=[lookup]),
+        lambda: _llm(
+            "r", _call("transfer_to_agent", agent_name="c"),
+            sub_agents=[_llm("c", asyncio.CancelledError())],
+        ),
+        lambda: ParallelAgent(
+            name="par", sub_agents=[_llm("a1", asyncio.CancelledError()), _llm("a2")]
+        ),
+    ],
+    ids=["model", "tool", "second_model_call", "transfer_target", "parallel_branch"],
+)
+def test_a_cancellation_adk_swallows_is_not_a_success(tmp_path: Path, build: Any) -> None:
+    """The stream ends as usual and the caller sees no error."""
+    manifest, released = _drive(tmp_path, build(), _read_all)
+
+    assert manifest["status"] == "partial"
+    assert manifest["metadata"]["partial_reason"] == "cancelled"
+    assert released == ["own:test"]
+
+
+class _Executor(BaseCodeExecutor):
+    def execute_code(self, invocation_context: Any, code_execution_input: Any) -> Any:
+        return CodeExecutionResult(stdout="4\n")
+
+
+async def _stop_at_final(events: Any) -> None:
+    async with aclosing(events()) as stream:
+        async for event in stream:
+            if event.is_final_response():
+                break
+
+
+def _with_code() -> LlmAgent:
+    return _llm(
+        "one", _text("```python\nprint(2+2)\n```"), _text("4"), code_executor=_Executor()
+    )
+
+
+def skip_and_transfer(tool_context: Any) -> str:
+    """Hand over, without summarizing."""
+    tool_context.actions.skip_summarization = True
+    tool_context.actions.transfer_to_agent = "helper"
+    return "ok"
+
+
+def _hands_over() -> LlmAgent:
+    return _llm(
+        "r", _call("skip_and_transfer"), tools=[skip_and_transfer], sub_agents=[_llm("helper")]
+    )
+
+
+@pytest.mark.parametrize("build", [_with_code, _hands_over], ids=["code_to_run", "transfer"])
+def test_a_final_response_with_work_behind_it_is_not_an_answer(
+    tmp_path: Path, build: Any
+) -> None:
+    """``is_final_response()`` holds for both events, and nothing has run yet."""
+    manifest, _ = _drive(tmp_path, build(), _stop_at_final)
+
+    assert manifest["status"] == "partial"
+    assert manifest["metadata"]["partial_reason"] == "abandoned"
+
+
+class _Number(BaseModel):
+    x: int
+
+
+def skip(tool_context: Any) -> str:
+    """The tool's result is the answer."""
+    tool_context.actions.skip_summarization = True
+    return "raw"
+
+
+def silent() -> None:
+    """Answer later."""
+
+
+class _Escalates(BaseAgent):
+    async def _run_async_impl(self, ctx: Any) -> AsyncGenerator[Any, None]:
+        yield Event(
+            author=self.name, invocation_id=ctx.invocation_id,
+            actions=EventActions(escalate=True),
+        )
+
+
+class _OnlyState(BaseAgent):
+    async def _run_async_impl(self, ctx: Any) -> AsyncGenerator[Any, None]:
+        yield Event(
+            author=self.name, invocation_id=ctx.invocation_id,
+            actions=EventActions(state_delta={"k": 1}),
+        )
+
+
+@pytest.mark.parametrize(
+    "build",
+    [
+        _with_code,  # needs ADK 2.15 or later: older ones want an artifact service
+        _hands_over,
+        lambda: _llm("one", _content(types.Part(
+            inline_data=types.Blob(mime_type="image/png", data=b"x")
+        ))),
+        lambda: _llm("one", _text('{"x": 1}'), output_schema=_Number),
+        lambda: _llm("one", _call("skip"), tools=[skip]),
+        lambda: _llm("one", _call("silent"), tools=[LongRunningFunctionTool(silent)]),
+        lambda: LoopAgent(
+            name="loop", max_iterations=3, sub_agents=[_llm("a1"), _Escalates(name="check")]
+        ),
+        lambda: SequentialAgent(
+            name="seq", sub_agents=[_Says(name="a1"), _OnlyState(name="a2")]
+        ),
+    ],
+    ids=[
+        "code_executor", "transfer", "data", "output_schema", "skip_summarization",
+        "long_running", "escalate", "state_after_answer",
+    ],
+)
+def test_an_ordinary_run_read_to_the_end_is_a_success(tmp_path: Path, build: Any) -> None:
+    manifest, _ = _drive(tmp_path, build(), _read_all)
+
+    assert manifest["status"] == "success"
+    assert "partial_reason" not in manifest["metadata"]
+
+
+def test_a_run_that_only_writes_state_has_no_answer(tmp_path: Path) -> None:
+    manifest, _ = _drive(tmp_path, _OnlyState(name="st"), _read_all)
+
+    assert manifest["status"] == "partial"
+    assert manifest["metadata"]["partial_reason"] == "no_final_response"
+
+
+class _SlowAfterAgent(BasePlugin):
+    def __init__(self) -> None:
+        super().__init__(name="slow_after_agent")
+
+    async def after_agent_callback(self, *, agent: Any, callback_context: Any) -> None:
+        await asyncio.sleep(0.3)
+
+
+def test_the_sync_runners_caller_stopping_at_the_answer_is_a_success(tmp_path: Path) -> None:
+    """ADK's clean-up cancels the agent that is still closing; the answer stands."""
+
+    async def _consume(events: Any) -> None:
+        def _until_final() -> None:
+            stream = events.sync()
+            for event in stream:
+                if event.is_final_response():
+                    break
+            stream.close()
+
+        await asyncio.to_thread(_until_final)
+
+    # registered after NovaFabric's, so that NovaFabric's callbacks are still asked first
+    manifest, _ = _drive(tmp_path, _llm(), _consume, last=(_SlowAfterAgent(),))
+
+    assert manifest["status"] == "success"
