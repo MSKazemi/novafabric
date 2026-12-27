@@ -5,6 +5,8 @@ A deleted ``audit.jsonl`` exported as ``0 entries`` with exit 0 and no word abou
 
 from __future__ import annotations
 
+import base64
+import json
 from pathlib import Path
 
 import pytest
@@ -34,6 +36,15 @@ def _record(tmp_path: Path, relative: str, text: str = "{}\n") -> None:
     path.write_text(text)
 
 
+def _bypass(**signed: str) -> str:
+    """A stored bypass envelope; only its payload is read."""
+    payload = {"valid_until": "2026-01-01T00:00:00+00:00", **signed}
+    return json.dumps({"payload": base64.b64encode(json.dumps(payload).encode()).decode()})
+
+
+_DATED = _bypass(issued_at="2026-01-01T00:00:00+00:00")
+
+
 def test_a_new_installation_exits_0_and_says_there_is_no_log() -> None:
     result = _export()
     assert result.exit_code == 0, result.output
@@ -41,19 +52,28 @@ def test_a_new_installation_exits_0_and_says_there_is_no_log() -> None:
 
 
 @pytest.mark.parametrize(
-    ("relative", "named"),
+    ("relative", "text", "named"),
     [
-        ("promote/cap-1/bypass/b-1.json", "a stored seal bypass"),
-        ("registries/reg/holds.jsonl", "a legal hold"),
+        ("promote/cap-1/bypass/b-1.json", _DATED, "a stored seal bypass"),
+        ("registries/reg/holds.jsonl", "{}\n", "a legal hold"),
     ],
 )
 def test_a_missing_log_that_had_to_exist_exits_3(
-    tmp_path: Path, relative: str, named: str
+    tmp_path: Path, relative: str, text: str, named: str
 ) -> None:
-    _record(tmp_path, relative)
+    _record(tmp_path, relative, text)
     result = _export()
     assert result.exit_code == 3, result.output
     assert named in _said(result)
+
+
+@pytest.mark.parametrize("text", [_bypass(), "not json", "[]", "{}"])
+def test_a_bypass_that_does_not_show_an_audit_entry_exits_0(tmp_path: Path, text: str) -> None:
+    """Releases before v0.107.0 did not audit a bypass and signed no ``issued_at``."""
+    _record(tmp_path, "promote/cap-1/bypass/b-1.json", text)
+    result = _export()
+    assert result.exit_code == 0, result.output
+    assert "no audit log at" in _said(result)
 
 
 def test_an_empty_hold_ledger_is_no_record(tmp_path: Path) -> None:
@@ -62,7 +82,7 @@ def test_an_empty_hold_ledger_is_no_record(tmp_path: Path) -> None:
 
 
 def test_an_empty_log_is_not_a_missing_one(tmp_path: Path) -> None:
-    _record(tmp_path, "promote/cap-1/bypass/b-1.json")
+    _record(tmp_path, "promote/cap-1/bypass/b-1.json", _DATED)
     (tmp_path / "audit.jsonl").write_text("")
     result = _export()
     assert result.exit_code == 0, result.output

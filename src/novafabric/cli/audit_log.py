@@ -22,6 +22,8 @@ exits 3 for a log that is not there).
 
 from __future__ import annotations
 
+import base64
+import json
 import sys
 from collections.abc import Callable
 from datetime import datetime, timezone
@@ -72,20 +74,33 @@ def _record_that_needed_the_audit_log() -> str | None:
 
     Nothing records that an audit log was ever written, so a deleted log and one that
     never existed look the same. A seal bypass and a legal hold are both refused when
-    the log cannot take their entry, so either one shows that there was a log.
+    the log cannot take their entry, so either one shows that there was a log. Releases
+    before v0.107.0 did not audit a bypass, so only a bundle that signed ``issued_at``
+    (v0.111.0 and later) counts.
     """
     from novafabric._paths import seal_data_dir, seal_fallback_data_dirs
     from novafabric.retention.holds import HOLDS_FILENAME, hold_roots
 
     data_dir = seal_data_dir()
     for base in (data_dir, *seal_fallback_data_dirs(data_dir)):
-        if next((base / "promote").glob("*/bypass/*.json"), None) is not None:
+        if any(map(_bypass_signed_when, (base / "promote").glob("*/bypass/*.json"))):
             return "a stored seal bypass"
     for root in hold_roots():
         if any(ledger.is_file() and ledger.stat().st_size for ledger in
                root.glob(f"*/{HOLDS_FILENAME}")):
             return "a legal hold"
     return None
+
+
+def _bypass_signed_when(bundle: Path) -> bool:
+    """Whether the bypass envelope in *bundle* signed ``issued_at``; no signature check."""
+    try:
+        if not bundle.is_file() or bundle.stat().st_size > 1024 * 1024:
+            return False
+        payload = json.loads(base64.b64decode(json.loads(bundle.read_bytes())["payload"]))
+        return "issued_at" in payload
+    except (OSError, ValueError, KeyError, TypeError, RecursionError):
+        return False
 
 
 def _say_missing_log(source: str, path: Path) -> None:
