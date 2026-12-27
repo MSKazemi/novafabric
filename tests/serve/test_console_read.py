@@ -827,7 +827,8 @@ def _federation_facet() -> dict[str, Any]:
         key,
         from_org="org:a",
         to_org="org:b",
-        subject_public_key=key.public_key(),
+        # Another key: one that vouches for itself is a cycle.
+        subject_public_key=Ed25519PrivateKey.from_private_bytes(b"\x04" * 32).public_key(),
         anchor_digest=PinnedAnchor.from_public_key("org:a", key.public_key()).digest,
     )
     return {"schema_version": "0.1.0", "trust_path": [hop.model_dump(exclude_none=True)]}

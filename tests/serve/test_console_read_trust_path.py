@@ -288,7 +288,8 @@ def test_a_refused_parameter_is_422_and_returns_no_private_key(
     assert _private_pem().splitlines()[1] not in response.text
 
 
-@pytest.mark.parametrize(("run_id", "status"), [("a/b", 400), ("..", 400), ("no-such-run", 404)])
+# ".." is refused as a path before the run is looked for, as for every run parameter.
+@pytest.mark.parametrize(("run_id", "status"), [("a/b", 400), ("..", 422), ("no-such-run", 404)])
 def test_a_run_is_named_by_one_id(
     home: Path, tmp_path: Path, run_id: str, status: int
 ) -> None:
