@@ -188,3 +188,85 @@ def test_a_real_capture_with_no_calls_records_no_event(tmp_path: Path) -> None:
     assert (capsule / "trace.jsonl").read_text().strip()
     for key in EVENT_ROWS:
         assert _row(capsule, key).status == "missing", key
+
+
+@pytest.mark.parametrize(
+    "stream",
+    [
+        "assets.jsonl",
+        "tool-permission-events.jsonl",
+        "file_events.jsonl",
+        "network_events.jsonl",
+        "human_approvals.jsonl",
+        "state_transitions.jsonl",
+        "memory_operations.jsonl",
+        "guardrail_events.jsonl",
+        "evaluator_events.jsonl",
+        "reranker_events.jsonl",
+        "vector_retrievals.jsonl",
+        "a2a-tasks.jsonl",
+        "bedrock-traces.jsonl",
+    ],
+)
+def test_a_record_in_any_event_stream_is_an_event(
+    minimal_capsule_dir: Path, stream: str
+) -> None:
+    _empty_call_streams(minimal_capsule_dir)
+    _write_spans(minimal_capsule_dir, "novafabric.otlp_ingest")
+    (minimal_capsule_dir / stream).write_text('{"outcome": "blocked"}\n')
+    assert _row(minimal_capsule_dir, "traceability").status == "complete"
+    for key in EVENT_ROWS:
+        row = _row(minimal_capsule_dir, key)
+        assert row.status != "missing", key
+        assert row.evidence_source is EvidenceSource.capsule_verified, key
+        assert "model/tool calls" not in row.reason, key
+
+
+@pytest.mark.parametrize("stream", ["energy-receipts.jsonl", "lineage.jsonl", "scores.jsonl"])
+def test_measurements_and_derived_files_are_no_events(
+    minimal_capsule_dir: Path, stream: str
+) -> None:
+    _empty_call_streams(minimal_capsule_dir)
+    _write_spans(minimal_capsule_dir, "novafabric.capture")
+    (minimal_capsule_dir / stream).write_text('{"a": 1}\n')
+    for key in EVENT_ROWS:
+        assert _row(minimal_capsule_dir, key).status == "missing", key
+
+
+def test_an_otlp_import_of_one_blocked_check_records_an_event(tmp_path: Path) -> None:
+    from novafabric.otel.genai_ingest import (  # noqa: PLC0415
+        GenAIIngestResult,
+        write_ingest_capsule,
+    )
+
+    result = GenAIIngestResult(
+        guardrail_events=[
+            {
+                "guardrail_name": "rail",
+                "guardrail_type": "input",
+                "outcome": "blocked",
+                "timestamp_utc": "2024-01-01T00:00:00Z",
+            }
+        ],
+        spans_seen=1,
+    )
+    capsule = write_ingest_capsule(result, tmp_path)
+    assert (capsule / "guardrail_events.jsonl").read_text().strip()
+    assert _row(capsule, "traceability").status == "complete"
+    assert _row(capsule, "automatic_event_recording").status == "partial"
+
+
+def test_an_otlp_import_of_agent_spans_alone_is_partly_traceable(tmp_path: Path) -> None:
+    from novafabric.otel.genai_ingest import (  # noqa: PLC0415
+        GenAIIngestResult,
+        write_ingest_capsule,
+    )
+
+    result = GenAIIngestResult(
+        agent={"agent_name": "triage", "provider": None}, agent_span_count=2, spans_seen=2
+    )
+    capsule = write_ingest_capsule(result, tmp_path)
+    for key in EVENT_ROWS:
+        row = _row(capsule, key)
+        assert row.status == "partial", key
+        assert "did not keep them" in row.reason, key

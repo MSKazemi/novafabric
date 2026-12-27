@@ -172,6 +172,29 @@ class TestGDPRRoPAExporter:
         assert entry.detected_personal_data_categories == ["email", "phone"]
         assert "personal_data_categories" not in entry.missing_fields
 
+    @pytest.mark.parametrize(
+        ("value", "categories"),
+        [
+            ("health data", ["health data"]),
+            (("health data",), ["health data"]),
+            ("", None),
+            ({"health": True}, None),
+            (7, None),
+            (["health data", 7], None),
+        ],
+        ids=["string", "tuple", "blank", "mapping", "number", "mixed-list"],
+    )
+    def test_no_declared_value_fails_the_export(
+        self, capsule_dir: Path, value: object, categories: list[str] | None
+    ) -> None:
+        from novafabric.compliance.export.gdpr_ropa import GDPRRoPAExporter
+
+        entry = GDPRRoPAExporter(
+            operator_config={"personal_data_categories": value}
+        ).build_ropa_entry(capsule_dir)
+        assert entry.personal_data_categories == (categories or [])
+        assert ("personal_data_categories" in entry.missing_fields) is (categories is None)
+
     def test_no_manifest_and_no_declaration_is_not_examined(self, capsule_dir: Path) -> None:
         from novafabric.compliance.export.gdpr_ropa import GDPRRoPAExporter
 

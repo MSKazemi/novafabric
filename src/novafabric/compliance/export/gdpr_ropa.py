@@ -189,7 +189,7 @@ class GDPRRoPAExporter:
                 missing.append(name)
         # A detected list is not the register's list: what detection missed was
         # processed too. No readable record is "not examined", not "no personal data".
-        declared = self._cfg.get("personal_data_categories")
+        declared = self._declared_data_categories()
         source: Literal["operator_declared", "detected_only", "not_examined"]
         if declared:
             categories, source = declared, "operator_declared"
@@ -292,6 +292,20 @@ class GDPRRoPAExporter:
         from novafabric import _bounded_yaml  # noqa: PLC0415
 
         return _bounded_yaml.safe_load(text) or {}
+
+    def _declared_data_categories(self) -> list[str]:
+        """``operator_config["personal_data_categories"]``, empty when not declared.
+
+        This key was ignored before it was read, so no value may start to fail the
+        export: a string is one category, and anything but names declares nothing.
+        """
+        value = self._cfg.get("personal_data_categories")
+        names = [value] if isinstance(value, str) else value
+        if not isinstance(names, (list, tuple)):
+            return []
+        if not all(isinstance(n, str) and n.strip() for n in names):
+            return []
+        return list(names)
 
     def _derive_personal_data_categories(self, capsule_dir: Path) -> list[str] | None:
         """Infer personal data categories from the redaction manifest.

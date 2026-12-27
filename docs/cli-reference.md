@@ -9378,13 +9378,22 @@ recorded, but which events are relevant is set by the provider's risk management
 file inside the capsule; the manifest key alone, a link or a directory does not count.
 A stream also has to hold a record: capture creates the streams empty for every run, so for
 a run that recorded no events the rows read from them are `missing`.
-A span NovaFabric writes about its own capture or import (`novafabric.capture`,
-`novafabric.otlp_ingest` and its grouping spans, `novafabric.temporal_import`,
-`novafabric.test_report_import`) is not an event. A run whose trace holds only such a span, with
-no model or tool call, has no recorded events and no traceability, and the reason says so. The
-span still counts as the root of recorded calls, and the agent, step and tool spans that the SDK
-and the adapters write (`novafabric.agent.*`, `novafabric.adapter.*` and others) count on their
-own.
+A recorded event is a record in any of these streams: `model-calls.jsonl`, `tool-calls.jsonl`,
+`assets.jsonl`, `tool-permission-events.jsonl`, `file_events.jsonl`, `network_events.jsonl`,
+`human_approvals.jsonl`, `state_transitions.jsonl`, `memory_operations.jsonl`,
+`guardrail_events.jsonl`, `evaluator_events.jsonl`, `reranker_events.jsonl`,
+`vector_retrievals.jsonl`, `a2a-tasks.jsonl` and `bedrock-traces.jsonl`, or a span in
+`trace.jsonl`. Energy receipts and samples, `lineage.jsonl`, scores, comments and attestations
+are not events. Nor is a span NovaFabric writes about its own capture or import
+(`novafabric.capture`, `novafabric.otlp_ingest` and its grouping spans,
+`novafabric.temporal_import`, `novafabric.test_report_import`): a run whose trace holds only
+such a span, with no record in the other streams, has no recorded events and no traceability,
+and the reason says so. The span still counts as the root of recorded events, and the agent,
+step and tool spans that the SDK and the adapters write (`novafabric.agent.*`,
+`novafabric.adapter.*` and others) count on their own.
+An OTLP import does not keep the sender's agent spans. For an export of agent spans alone, the
+import's count of them makes `traceability` `partial` and counts as recorded events, and the
+reasons say that only a count is held.
 
 ---
 
@@ -15878,8 +15887,9 @@ when it holds none. A record over the server's read limit counts as held. The fi
 The same rule applies to the other reports read from a capsule. A safety-case claim is
 `CONTESTED` instead of `SUPPORTED`. Rows of the EU AI Act Art. 12, NIS2, Annex IV, adverse-action
 and CAT reports that would be `complete` are `partial`, with the reason; the GDPR Art. 30 entry
-is `partial` (the reason is in `missing_fields`); the HIPAA proof has
-`evidence_status: incomplete` (the reason is in `limitations`); and the NIST AI RMF report has
+is `partial` (the reason is in `missing_fields`); the HIPAA proof gives the reason in
+`limitations` (its `evidence_status` is `incomplete` for every capsule, so it does not show
+this); and the NIST AI RMF report has
 no `compliant: true` metric, `completeness: partial` and
 `capsule.yaml:capture_incomplete` in `missing_evidence`, so `export-compliance genai-profile`
 reads no evidence from the capsule. A capsule whose streams hold a line that is not a JSON

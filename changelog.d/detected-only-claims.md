@@ -18,7 +18,10 @@ section: Fixed
   `detected_personal_data_categories`, in JSON-LD `nova:personalDataCategoriesSource` and
   `nova:detectedPersonalDataCategories`.
 - **The Art. 12 report (Python API) no longer counts NovaFabric's own capture or import span as
-  a recorded event.** For a run with no model call, no tool call and no other span,
+  a recorded event.** For a run with no other span and no record in any event stream,
   `traceability`, `automatic_event_recording`, the three Art. 12(2)(a)-(c) rows and
-  `authority_log_access` are now `missing`. Runs with recorded calls, and the agent, step and
-  tool spans of the SDK and the adapters, are read as before.
+  `authority_log_access` are now `missing`. Records in the other event streams (guardrail checks,
+  memory operations, retrievals, network events and so on) now count as recorded events, and the
+  reason no longer names model and tool calls. An OTLP import of agent spans alone, which keeps
+  only their count, has `traceability` `partial` instead of `complete`. Agent, step and tool
+  spans of the SDK and the adapters are read as before.
