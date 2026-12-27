@@ -52,6 +52,30 @@ _REQUEST_FIELD_MAP: tuple[tuple[str, str, type | tuple[type, ...]], ...] = (
 )
 
 
+#: Reverse-DNS extension key: the request settings beside the semconv ones that change
+#: what the model may do. Written on every record, ``{}`` when none was set, so that
+#: "not set" can be told from a record made before they were recorded.
+REQUEST_SETTINGS_EXT = "io.novafabric.request_settings"
+_SETTING_KEYS = (
+    "tools", "tool_choice", "functions", "function_call", "response_format",
+    "reasoning_effort",
+)
+#: Responses API objects under names other APIs use for a prompt, so only an object.
+_OBJECT_SETTING_KEYS = ("reasoning", "text")
+#: How the SDKs spell "argument not passed".
+_UNSET_TYPES = frozenset({"NotGiven", "Omit"})
+
+
+def _request_settings(body: dict[str, Any]) -> dict[str, Any]:
+    keys = [k for k in _SETTING_KEYS if k in body]
+    keys += [k for k in _OBJECT_SETTING_KEYS if isinstance(body.get(k), dict)]
+    return {
+        k: to_jsonable(body[k])
+        for k in keys
+        if body[k] is not None and type(body[k]).__name__ not in _UNSET_TYPES
+    }
+
+
 def _extract_stop_sequences(body: dict[str, Any]) -> list[str] | None:
     """Normalize OpenAI's ``stop`` (str | list) and Anthropic's
     ``stop_sequences`` (list) into a single ``list[str]``."""
@@ -214,8 +238,9 @@ def extract_request_attributes(
     from novafabric.capture.hooks._hf_identity import IDENTITY_EXT, identity_extension
 
     identity = identity_extension(gen_ai_system, body.get("model"))
-    if identity is not None:
-        attrs["extensions"] = {IDENTITY_EXT: identity}
+    settings = _request_settings(body)
+    attrs["extensions"] = {} if identity is None else {IDENTITY_EXT: identity}
+    attrs["extensions"][REQUEST_SETTINGS_EXT] = settings
 
     # Optional/conditional fields per OTel semconv "Required when applicable".
     for body_key, attr_name, expected_type in _REQUEST_FIELD_MAP:
@@ -228,6 +253,13 @@ def extract_request_attributes(
     max_output = body.get("max_output_tokens")
     if responses and isinstance(max_output, int) and not isinstance(max_output, bool):
         attrs["gen_ai.request.max_tokens"] = max_output
+
+    # OpenAI's current name for max_tokens. The setting keeps where the limit came
+    # from: nova diff must not read an older record without it as a change.
+    limit = body.get("max_completion_tokens")
+    if isinstance(limit, int) and not isinstance(limit, bool):
+        attrs["gen_ai.request.max_tokens"] = limit
+        settings["max_completion_tokens"] = limit
 
     # Cohere's native v2 chat API calls top_p ``p`` and top_k ``k``.
     if gen_ai_system == "cohere":

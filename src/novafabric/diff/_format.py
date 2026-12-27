@@ -49,13 +49,20 @@ def content_not_comparable_messages(report: DiffReport) -> list[str]:
 
 
 def not_recorded_messages(report: DiffReport) -> list[str]:
-    """One sentence per stream or message a run left out at its capture level."""
-    return [
+    """One sentence per stream or message a run left out at its capture level, and one
+    for the request settings an older capsule does not hold."""
+    messages = [
         f"{name}: content not recorded, not compared ({reason})"
         if reason != NOT_RECORDED
         else f"{name}: {reason}, not compared"
         for name, reason in report.not_recorded.items()
     ]
+    if names := report.request_settings_not_compared:
+        messages.append(
+            "request settings that one run did not record, not compared: "
+            f"{', '.join(_shown(name) for name in names)}"
+        )
+    return messages
 
 
 def not_captured_messages(report: DiffReport) -> list[str]:
@@ -324,9 +331,9 @@ def format_text(report: DiffReport) -> str:
         lines.append("Content not compared:")
         for message in not_comparable:
             lines.append(f"  ? {message}")
-    if report.not_recorded:
+    if notes := not_recorded_messages(report):
         lines.append("Note (does not change the exit code):")
-        lines.extend(f"  ? {message}" for message in not_recorded_messages(report))
+        lines.extend(f"  ? {message}" for message in notes)
 
     definitions = tool_definition_messages(report)
     if definitions:

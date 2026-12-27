@@ -27,6 +27,7 @@ from novafabric._capsule_fs import (
 from novafabric._capsule_incomplete import capsule_streams_present, capture_incomplete_note
 from novafabric._decode_error import without_document
 from novafabric._record_limit import TooManyRecordsError, check_record_count
+from novafabric.capture.hooks._otel_genai import REQUEST_SETTINGS_EXT
 from novafabric.capture.hooks._sdk_streams import REFUSAL_EXT
 from novafabric.capture.hooks._tool_call_refs import (
     OTHER_TOOL_CALLS_EXT,
@@ -592,6 +593,52 @@ def _changed_params(a: dict[str, Any], b: dict[str, Any]) -> list[str]:
     return sorted(k for k in keys if (k in a) != (k in b) or values_differ(a.get(k), b.get(k)))
 
 
+#: The spelling of the output limit; its value is compared as ``max_tokens``.
+_LIMIT_SPELLING = "max_completion_tokens"
+_MAX_TOKENS = "gen_ai.request.max_tokens"
+
+
+def _compare_settings(
+    a: dict[str, Any], b: dict[str, Any], changed_params: list[str]
+) -> tuple[list[str], list[str]]:
+    """``(changed_params, not_compared)`` with the request settings of two calls.
+
+    A record from before the settings were kept says nothing about them, so they are
+    named as not compared rather than as changed, and so is a limit it did not record
+    because the request spelt it ``max_completion_tokens``.
+    """
+    block_a, block_b = _native_withheld_block(a), _native_withheld_block(b)
+    if block_a is not None or block_b is not None:
+        if block_a is None or block_b is None:
+            return changed_params, []  # content on one side only: said already
+        digests = [block.get("request_settings_digest") for block in (block_a, block_b)]
+        if None in digests:
+            return changed_params, ["settings"] if any(digests) else []
+        if digests[0] != digests[1] and block_a.get("key_id") == block_b.get("key_id"):
+            changed_params = sorted([*changed_params, "gen_ai.request.settings"])
+        return changed_params, []
+
+    settings_a = _extension(a, REQUEST_SETTINGS_EXT)
+    settings_b = _extension(b, REQUEST_SETTINGS_EXT)
+    if isinstance(settings_a, dict) and isinstance(settings_b, dict):
+        differing = [
+            f"gen_ai.request.{key}"
+            for key in (settings_a.keys() | settings_b.keys()) - {_LIMIT_SPELLING}
+            if (key in settings_a) != (key in settings_b)
+            or values_differ(settings_a.get(key), settings_b.get(key))
+        ]
+        return sorted([*changed_params, *differing]), []
+    for old, new in ((a, settings_b), (b, settings_a)):
+        if isinstance(new, dict):
+            not_compared = set(new)
+            if _LIMIT_SPELLING in new and _MAX_TOKENS not in old:
+                changed_params = [p for p in changed_params if p != _MAX_TOKENS]
+            else:
+                not_compared.discard(_LIMIT_SPELLING)
+            return changed_params, sorted(not_compared)
+    return changed_params, []
+
+
 _RESULT_DIGEST = "io.novafabric.result_digest"
 _ARGUMENTS_DIGEST = "io.novafabric.arguments_digest"
 
@@ -949,7 +996,10 @@ class DiffEngine:
                 provider_changed = a.get("gen_ai.system") != b.get("gen_ai.system")
                 # Sampling parameters are part of the request too: a temperature
                 # or seed change can alter every response (ADR-0303 Am. 2).
-                changed_params = _changed_params(a, b)
+                changed_params, not_compared = _compare_settings(a, b, _changed_params(a, b))
+                report.request_settings_not_compared = sorted(
+                    {*report.request_settings_not_compared, *not_compared}
+                )
                 req_a = {
                     "model": a.get("gen_ai.request.model"),
                     "messages": a.get("gen_ai.request.messages"),

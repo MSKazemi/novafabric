@@ -1029,8 +1029,10 @@ accountability claim checkable.
 - **Model call alignment** — a `parent_span_id` unique on both sides pairs
   exactly; the remaining calls pair by sequence position, anchored on
   identical requests so an inserted or deleted call does not shift the rest.
-  Aligned pairs are compared for the request (provider, model and messages)
-  and the response choices.
+  Aligned pairs are compared for the request (provider, model, messages,
+  sampling parameters, tool definitions, `tool_choice`, `response_format` and
+  reasoning settings) and the response (choices, refusals and tool calls). See
+  [`nova diff`](cli-reference.md) for the fields.
 - **Tool call alignment** — calls are matched by `tool_name` + argument hash,
   each call used once, then by position among calls with the same tool name.
   A pair is changed when its arguments, result, `status` or `error.type` differ,

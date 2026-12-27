@@ -85,6 +85,7 @@ from novafabric.capture._content_policy import ContentRetention, RunContentPolic
 from novafabric.capture._jsonable import json_default
 from novafabric.capture._record_names import OTHER_NAME, extension_name, field_name
 from novafabric.capture._tool_codec import CONTENT_EXT
+from novafabric.capture.hooks._otel_genai import REQUEST_SETTINGS_EXT
 
 __all__ = [
     "CHOICE_DOMAIN",
@@ -543,6 +544,14 @@ def _minimized(
         for name, value in raw_extensions.items():
             if name in STRUCTURAL_EXTENSIONS and _structural(value):
                 extensions[name] = value
+            elif name == REQUEST_SETTINGS_EXT:
+                # A commitment of its own: in ``withheld_digest`` it would make a
+                # record from before the settings were kept read as different.
+                if commit is not None:
+                    block["request_settings_digest"] = commit(value, WITHHELD_DOMAIN)
+                withhold(
+                    f"extensions.{name}", value, committed=False, listed=extension_name(name)
+                )
             else:
                 withhold(
                     f"extensions.{name}", value, committed=name not in DELIVERY_EXTENSIONS,
