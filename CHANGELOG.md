@@ -11,6 +11,15 @@ longer forwards the submitting shell's environment (ADR-0270).
 
 ## [Unreleased]
 
+### Fixed
+
+- **A redaction that fails now says more about what it left.** When the writes of `nova serve`'s
+  redact route stop part way, its answer says whether earlier text may also remain in the registry
+  or query cache, and its audit entry records `derived_copies_cleared`. A failure before the first
+  write now says that nothing was redacted, instead of that the run may be partly redacted.
+  `nova redact` names the databases that may still hold the earlier text before it writes its audit
+  entry, so a log that cannot take the entry no longer hides that warning.
+
 ## [0.127.0] - 2026-12-27
 
 A correctness and security minor release with some behaviour changes; **read the upgrade notes before you

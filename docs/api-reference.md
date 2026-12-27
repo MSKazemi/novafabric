@@ -484,7 +484,10 @@ when a folder under `inputs/` or `outputs/` cannot be read. It reads
 [the same files as `nova redact`](cli-reference.md#nova-redact-capsule); no other file of the run
 is scanned. The writes after the scan are made file by
 file: if they stop part way (a full disk, a folder that cannot be written), it answers **500**, the
-run may be partly redacted and has no new redaction proof.
+run may be partly redacted and has no new redaction proof. That answer says whether earlier text may
+also remain in the server's registry or query cache, and the dashboard audit entry records
+`derived_copies_cleared`. When the run's files cannot be checked before the first write, it answers
+**500** and says that nothing was redacted or rewritten.
 
 ### Request body size (works today)
 

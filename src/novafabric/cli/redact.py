@@ -959,8 +959,9 @@ def redact_cmd(
                         copies_left = _clear_copies(
                             lambda: forget_redacted_text(capsule_dir, run_id), entry
                         )
-                        if failed:
-                            _say_copies_left(copies_left, redacted=False)
+                        # Said before the audit entry is written: a log that cannot
+                        # take it ends the command there.
+                        _say_copies_left(copies_left, redacted=not failed)
         except RedactionTimeLimitError as exc:
             entry["refused"] = f"time limit of {exc.seconds} s; nothing was redacted"
             console.print(
@@ -994,5 +995,4 @@ def redact_cmd(
         f"{total} findings, {skip_count} unsafe_skips"
     )
     if copies_left:
-        _say_copies_left(copies_left, redacted=True)
         raise typer.Exit(code=1)

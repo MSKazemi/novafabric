@@ -7075,11 +7075,17 @@ def create_app(
         class _PriorProofUnusableError(Exception):
             """The capsule's earlier proof cannot be used; the scan did not start."""
 
+        class _NotWrittenError(Exception):
+            """Failed after the scan and before the first write: the run is as it was."""
+
         class _WritesUnfinishedError(Exception):
             """The writes after the scan stopped: the run may be partly redacted."""
 
         #: Databases that may still hold the text the redaction took out.
         copies_left: list[str] = []
+        #: ``derived_copies_cleared`` for the audit entry of a failure; empty when no
+        #: write was started, so nothing was to be cleared.
+        purge_record: dict[str, Any] = {}
 
         def _redact_and_write() -> tuple[dict[str, Any], dict[str, Any]]:
             """The new proof, and what was accepted on the earlier proof's word."""
@@ -7123,7 +7129,10 @@ def create_app(
                             # Asked before the writes, as `nova redact` does.
                             listed = matching_entries(cdir, [*staged.refs, proof_path.name])
                             accepted = explained_by_redaction(cdir, prior)
-                            writing = True
+                        except Exception as e:
+                            raise _NotWrittenError(type(e).__name__) from e
+                        writing = True
+                        try:
                             staged.commit(operation="nova serve")
                             _write_proof(proof_path, proof)
                         except Exception as e:
@@ -7153,9 +7162,11 @@ def create_app(
                     # Also when the writes stop part way: what was rewritten is taken out
                     # of the search index and cache entries too.
                     if writing:
+                        purge_record["derived_copies_cleared"] = False
                         copies_left.extend(
                             forget_redacted_text(cdir, proof_run_id, registry_path=db_path)
                         )
+                        purge_record["derived_copies_cleared"] = not copies_left
             return proof, accepted_answer
 
         # The scan reads and rewrites every file of the run: one at a time per capsule,
@@ -7182,7 +7193,7 @@ def create_app(
                 detail="a redaction of this run is already running; try again when it has ended",
             )
 
-        def _refused(reason: str) -> None:
+        def _refused(reason: str, extra: dict[str, Any] | None = None) -> None:
             audit.append(
                 action="redact",
                 args={"run_id": run_id},
@@ -7190,6 +7201,7 @@ def create_app(
                 actor_token_fp=actor_fp,
                 result="error",
                 error=f"refused: {reason}",
+                extra=extra,
             )
 
         try:
@@ -7223,15 +7235,32 @@ def create_app(
                     "Nothing was redacted or rewritten."
                 ),
             ) from e
+        except _NotWrittenError as e:
+            logger.warning("redact: nothing of %s was written (%s)", cdir.name, e)
+            _refused("the files could not be checked; nothing was written")
+            raise HTTPException(
+                status_code=500,
+                detail=(
+                    "the run's files could not be checked before the writes. Nothing was "
+                    "redacted or rewritten, so treat this run as not redacted."
+                ),
+            ) from e
         except _WritesUnfinishedError as e:
             logger.warning("redact: the writes of %s did not finish (%s)", cdir.name, e)
-            _refused("the writes did not finish; the run may be partly redacted")
+            _refused("the writes did not finish; the run may be partly redacted", purge_record)
+            # The databases were read again from files that may still hold the text.
+            copies = (
+                "Earlier text may also remain in the server's registry or query cache."
+                if copies_left
+                else "The server's registry and query cache were updated to match the "
+                "files as they are now."
+            )
             raise HTTPException(
                 status_code=500,
                 detail=(
                     "the writes did not finish: this run may be partly redacted and has "
-                    "no new redaction proof. Treat it as not redacted, fix the cause and "
-                    "redact it again."
+                    f"no new redaction proof. {copies} Treat it as not redacted, fix the "
+                    "cause and redact it again."
                 ),
             ) from e
         except DeleteBlockedError as e:
@@ -7264,6 +7293,7 @@ def create_app(
                 actor_token_fp=actor_fp,
                 result="error",
                 error=repr(e),
+                extra=purge_record or None,
             )
             raise HTTPException(
                 status_code=500, detail=client_error_text(e, where="redaction")

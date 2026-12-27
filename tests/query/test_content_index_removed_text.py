@@ -722,13 +722,16 @@ def test_a_redaction_that_fails_still_says_what_was_not_cleared(
     ("fails", "cleared"),
     [
         ("novafabric.capsule._relist.matching_entries", 0),
+        ("novafabric.capsule._relist.explained_by_redaction", 0),
         ("novafabric.cli.redact._write_proof", 1),
     ],
-    ids=["before-the-writes", "during-the-writes"],
+    ids=["listing-the-files", "reading-the-earlier-proof", "during-the-writes"],
 )
 def test_the_server_clears_the_copies_only_once_the_writes_began(
     home: Path, monkeypatch: pytest.MonkeyPatch, fails: str, cleared: int
 ) -> None:
+    from novafabric.serve import audit
+
     _listed_and_indexed(home)
     calls: list[object] = []
 
@@ -742,7 +745,84 @@ def test_the_server_clears_the_copies_only_once_the_writes_began(
     monkeypatch.setattr(fails, full)
     monkeypatch.setattr("novafabric.registry.redaction_purge.forget_redacted_text", spy)
 
-    status, _body = _post_redact(home)
+    status, body = _post_redact(home)
 
     assert status == 500
     assert len(calls) == cleared
+    detail = str(body["detail"])
+    entry = audit.read_recent(1)[0]
+    assert entry["result"] == "error"
+    if cleared:
+        assert "may be partly redacted" in detail
+        assert entry["extra"] == {"derived_copies_cleared": True}
+    else:
+        assert "Nothing was redacted or rewritten" in detail
+        assert "partly redacted" not in detail
+        assert "nothing was written" in entry["error"]
+        assert "extra" not in entry
+
+
+@pytest.mark.parametrize("busy", [True, False], ids=["copies-left", "copies-cleared"])
+def test_the_server_says_what_became_of_the_copies_when_the_writes_stop(
+    home: Path, monkeypatch: pytest.MonkeyPatch, busy: bool
+) -> None:
+    from novafabric.serve import audit
+
+    _listed_and_indexed(home)
+
+    def full(*_: object) -> None:
+        raise OSError("disk full")
+
+    monkeypatch.setattr("novafabric.cli.redact._write_proof", full)
+    if busy:
+        monkeypatch.setattr("novafabric.registry.redaction_purge.scrub_database", _busy)
+
+    status, body = _post_redact(home)
+
+    assert status == 500
+    detail = str(body["detail"])
+    assert ("Earlier text may also remain" in detail) is busy
+    assert ("were updated to match the files" in detail) is not busy
+    # No path of the server's in the answer.
+    assert str(home) not in detail
+    assert audit.read_recent(1)[0]["extra"] == {"derived_copies_cleared": not busy}
+
+
+def test_the_server_records_the_purge_when_listing_the_files_fails(
+    home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from novafabric.serve import audit
+
+    _listed_and_indexed(home)
+
+    def broken(*_: object, **__: object) -> None:
+        raise OSError("disk full")
+
+    # Not a RelistError, which the route answers as a redaction that succeeded.
+    monkeypatch.setattr("novafabric.capsule._relist.relist", broken)
+
+    status, _body = _post_redact(home)
+
+    assert status == 500
+    assert audit.read_recent(1)[0]["extra"] == {"derived_copies_cleared": True}
+
+
+def test_the_copies_left_are_named_when_the_audit_log_cannot_take_the_entry(
+    home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    cap = _listed_and_indexed(home)
+
+    def refuse(*_: object, **__: object) -> None:
+        raise OSError("read-only file system")
+
+    monkeypatch.setattr("novafabric.audit._log.AuditLog.append", refuse)
+    monkeypatch.setattr("novafabric.registry.redaction_purge.scrub_database", _busy)
+
+    result = CliRunner().invoke(app, ["redact", str(cap)])
+
+    assert result.exit_code == 1, result.output
+    assert "did not take the entry" in result.stderr
+    assert "the capsule is redacted" in result.stderr
+    assert "registry.db" in result.stderr
+    said = result.stderr
+    assert said.index("the capsule is redacted") < said.index("did not take the entry")
