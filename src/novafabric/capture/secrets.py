@@ -3049,6 +3049,16 @@ _STRAY_BYTES_RE = re.compile(r"([\udc80-\udcbf]+)")
 _SHORTEST_NAMED = 12
 
 
+def _between_stray_bytes(text: str) -> Iterator[tuple[int, int]]:
+    """The spans of *text* between its stray bytes, one at a time: a file full of them
+    would otherwise be held as millions of small strings."""
+    start = 0
+    for stray in _STRAY_BYTES_RE.finditer(text):
+        yield start, stray.start()
+        start = stray.end()
+    yield start, len(text)
+
+
 def _holds_name_word(data: bytes) -> bool:
     lowered = data.lower()
     if any(word.search(lowered) for word in _NAME_WORD_RES):
@@ -3825,15 +3835,18 @@ class SecretScannerV0:
         findings: list[dict[str, Any]] = []
         offset = 0
         for segment in segments():
-            # The stray bytes are the odd pieces: each rule sees only what lies between.
-            for index, piece in enumerate(_STRAY_BYTES_RE.split(segment)):
+            # Each rule sees only what lies between the stray bytes.
+            for start, end in _between_stray_bytes(segment):
                 checkpoint()
-                if not index % 2 and len(piece) >= _SHORTEST_NAMED:
+                if end - start >= _SHORTEST_NAMED:
+                    piece = segment[start:end]
                     matches = _matches(piece, _NAME_RULES)
                     if any(m[2] is _SCAN_LIMIT_RULE for m in matches):
                         return None
-                    findings += self._match_findings(piece, matches, kind, ref, offset, None)
-                offset += len(piece)
+                    findings += self._match_findings(
+                        piece, matches, kind, ref, offset + start, None
+                    )
+            offset += len(segment)
         if not findings:
             return None
         after = hashlib.sha256()
@@ -3842,12 +3855,19 @@ class SecretScannerV0:
         def redacted() -> Iterator[bytes]:
             nonlocal written
             for segment in segments():
-                pieces = _STRAY_BYTES_RE.split(segment)
-                for index in range(0, len(pieces), 2):
+                parts: list[str] = []
+                done = 0
+                for start, end in _between_stray_bytes(segment):
                     checkpoint()
-                    if len(pieces[index]) >= _SHORTEST_NAMED:
-                        pieces[index] = _redact(pieces[index], _NAME_RULES, self._strategy_for)
-                text = "".join(pieces)
+                    if end - start < _SHORTEST_NAMED:
+                        continue
+                    piece = segment[start:end]
+                    masked = _redact(piece, _NAME_RULES, self._strategy_for)
+                    if masked != piece:
+                        parts += (segment[done:start], masked)
+                        done = end
+                parts.append(segment[done:])
+                text = "".join(parts)
                 if whole:  # quotes a JSON or YAML value that the marker would retype
                     text = keep_structure(ref, segment, text)
                 chunk = text.encode("utf-8", errors="surrogateescape")
