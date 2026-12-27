@@ -203,6 +203,18 @@ def _failed_run_refs(
     return failed, cut
 
 
+def _unchecked_note(unchecked: list[str], capsule_dir: Path | None) -> list[str]:
+    """The note counting *unchecked*, to be written once that list is complete."""
+    if not unchecked:
+        return []
+    why = (
+        "pass --capsule-dir to read their status"
+        if capsule_dir is None
+        else "no capsule with a recorded status was read for them"
+    )
+    return [f"{len(unchecked)} upstream run(s) were not checked against a capsule: {why}."]
+
+
 def rank_root_causes(
     store: LineageStore,
     run_id: str,
@@ -257,13 +269,6 @@ def rank_root_causes(
         else:
             unchecked.append(ref)
     unchecked.sort()
-    if unchecked:
-        why = (
-            "pass --capsule-dir to read their status"
-            if capsule_dir is None
-            else "no capsule with a recorded status for them"
-        )
-        notes.append(f"{len(unchecked)} upstream run(s) were not checked for errors: {why}.")
 
     # Subgraph edges: weakest-confidence and latest-timestamp per candidate.
     node_ids = [*parsed.keys(), start]
@@ -363,7 +368,11 @@ def rank_root_causes(
             suspects=suspects,
             responsible=None,
             taxonomy=AgentErrorTaxonomy.UNKNOWN,
-            notes=[*notes, _NOT_CHECKED_NOTE if unchecked else _NO_SIGNAL_NOTE],
+            notes=[
+                *notes,
+                *_unchecked_note(unchecked, capsule_dir),
+                _NOT_CHECKED_NOTE if unchecked else _NO_SIGNAL_NOTE,
+            ],
             unchecked_runs=unchecked,
         )
 
@@ -375,7 +384,7 @@ def rank_root_causes(
         suspects=suspects,
         responsible=responsible,
         taxonomy=taxonomy,
-        notes=notes,
+        notes=[*notes, *_unchecked_note(unchecked, capsule_dir)],
         unchecked_runs=sorted(unchecked),
     )
 

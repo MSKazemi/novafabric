@@ -1032,7 +1032,7 @@ instead of truncating. See the CLI reference for the command equivalents
 | Function | Returns | Notes |
 |---|---|---|
 | `compute_graph_metrics(store, *, top_n=20, betweenness_sample_threshold=2000, seed=0)` | `GraphMetricsReport` | hubs and articulation points as `NodeMetric` rows; an empty graph gives an empty report |
-| `rank_root_causes(store, run_id, *, depth=5, capsule_dir=None, half_life_hours=24.0)` | `RootCauseReport` | upstream `SuspectNode`s for a failed run; raises `UnknownLineageRunError` (a `KeyError` subclass) when `run_id` has no lineage node |
+| `rank_root_causes(store, run_id, *, depth=5, capsule_dir=None, half_life_hours=24.0)` | `RootCauseReport` | upstream `SuspectNode`s for a failed run; raises `UnknownLineageRunError` (a `KeyError` subclass) when `run_id` has no lineage node. A captured run's status is read from `capsule_dir/<run-id>/capsule.yaml`; `unchecked_runs` lists the upstream run ids whose outcome or capsule could not be read that way, which does not mean they succeeded |
 | `build_insights_report(store, *, top_n=10, seed=0, cost_db=None)` | `InsightsReport` | node/edge counts, hubs, communities, orphans, cost hot spots |
 | `to_graphml(nodes, edges)`, `to_gexf(nodes, edges)`, `to_cypher(nodes, edges)` | `str` | serialise `store.all_nodes()` / `store.all_edges()` |
 

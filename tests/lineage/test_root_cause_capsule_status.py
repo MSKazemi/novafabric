@@ -206,3 +206,19 @@ def test_attribution_reads_a_plain_run_directory(
     )
     assert read == [tmp_path / "caps" / "A"]
     assert report.unchecked_runs == []
+
+
+def test_the_note_counts_a_refused_responsible_run(tmp_path: Path) -> None:
+    store = _imported_failure(tmp_path, "../refused")
+    store.insert_edge(
+        LineageEdge(
+            edge_type="replayed_from",
+            source={"kind": "run", "run_id": "B"},
+            target={"kind": "run", "run_id": "no-capsule"},
+            confidence="declared",
+            capsule_run_id="B",
+        )
+    )
+    report = rank_root_causes(store, "B", capsule_dir=tmp_path / "caps")
+    assert report.unchecked_runs == ["../refused", "no-capsule"]
+    assert any(note.startswith("2 upstream run(s)") for note in report.notes)
