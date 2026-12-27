@@ -2585,8 +2585,10 @@ and `--assert-no-regressions` exits **`2`** when nothing else differs.
   setting passes `--assert-no-regressions`. Two older Bedrock Converse captures are the exception:
   their `system`, `toolConfig` and `additionalModelRequestFields` are compared by value.
 - Settings passed to the OpenAI or Anthropic SDK through `extra_body` are compared like named
-  arguments, because the SDK sends them in the same request body. Other `extra_body` fields are
-  not compared.
+  arguments, because the SDK sends them in the same request body; so is
+  `max_completion_tokens`. **Nothing else in `extra_body` is compared:** a change to
+  `temperature`, `top_k`, `chat_template_kwargs` or any other field passed there is not reported,
+  and the recorded `temperature` is the named argument even when `extra_body` overrides it.
 
   **Comparing request settings in CI.** Give every job the key the baseline was captured with. On
   the machine that captured the baseline, print it once and store the output as a CI secret:

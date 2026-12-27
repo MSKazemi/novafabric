@@ -550,6 +550,9 @@ def _minimized(
                 # Keyed digests already, no content. Kept rather than committed: in
                 # ``withheld_digest`` they would make an older record read as different.
                 # A run without a usable key stores no commitment, this one included.
+                # Bedrock's digests are committed below like any extension: an older
+                # record committed the request as sent, so exempting them would not
+                # make the two commitments equal.
                 extensions[name] = value
             else:
                 withhold(

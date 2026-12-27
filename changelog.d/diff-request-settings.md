@@ -14,7 +14,9 @@ section: Fixed
   reference, or a changed tool definition passes the gate there. A capsule from an earlier
   version does not read as changed: the report notes what was not compared, so re-capture a
   baseline to compare it. Two capsules that are both from an earlier version get no such note
-  and their settings are not compared (Bedrock Converse captures excepted).
+  and their settings are not compared (Bedrock Converse captures excepted). A Bedrock Converse
+  record minimized by the internal, experimental content preview before this version committed to
+  the request as sent, so it reads as changed against an identical new run: re-capture it.
 - **Changed:** a Bedrock Converse capture keeps keyed digests of `system`, `toolConfig` and
   `additionalModelRequestFields` in `extensions["io.novafabric.bedrock.request"]`, no longer
   their values. Capsules already captured keep what they hold.
