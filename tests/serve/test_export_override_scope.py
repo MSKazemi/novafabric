@@ -153,3 +153,15 @@ def test_a_format_that_ignores_the_field_asks_no_more_of_read(client: TestClient
         json={"run_id": RUN, "allow_unsafe_skips": True},
     )
     assert answer.status_code == 200, answer.text
+
+
+def test_a_folder_name_that_is_not_utf8_still_gives_a_sendable_refusal() -> None:
+    """The 409 names the folder, and the response is UTF-8: the name must encode."""
+    from novafabric.serve.safe_errors import client_error_text
+
+    text = client_error_text(
+        RuntimeError("refused"), where="POST /x", run_id="bad\udcff", message="not exported"
+    )
+
+    assert text.startswith("capsule bad\\udcff: not exported")
+    text.encode("utf-8")

@@ -152,7 +152,9 @@ def client_error_text(
             else ""
         )
         message = f"{where} failed{cause}"
-    subject = f"capsule {run_id}: " if run_id else ""
+    # A directory name that is not UTF-8 cannot go into a JSON response as it is.
+    name = run_id.encode("utf-8", "backslashreplace").decode("utf-8") if run_id else ""
+    subject = f"capsule {name}: " if name else ""
     return f"{subject}{message} (details in the server log, error ref {ref})"
 
 
