@@ -1034,7 +1034,7 @@ def scim_map_group_cmd(
     import pydantic  # noqa: PLC0415
     import yaml
 
-    from novafabric import _bounded_yaml  # noqa: PLC0415
+    from novafabric import _bounded_read, _bounded_yaml  # noqa: PLC0415
     from novafabric.server.config import (
         ServerConfigFileError,
         default_config_path,
@@ -1079,7 +1079,16 @@ def scim_map_group_cmd(
         raise typer.Exit(code=2)
     path.parent.mkdir(parents=True, exist_ok=True)
     with _config_edit_lock(path):
-        loaded = _bounded_yaml.safe_load(path.read_text()) if path.exists() else None
+        try:
+            text = _bounded_read.read_regular_text(path) if path.exists() else None
+        except OSError as exc:
+            typer.echo(
+                f"Error: server config {path} is not readable ({exc.strerror}). "
+                "Nothing was changed.",
+                err=True,
+            )
+            raise typer.Exit(code=2) from None
+        loaded = None if text is None else _bounded_yaml.safe_load(text)
         # The file is written back whole, so a block of another type is never replaced.
         raw = _config_mapping(loaded, path, "the file")
         scim = _config_mapping(raw.get("scim"), path, "scim")

@@ -14,6 +14,7 @@ import secrets
 from pathlib import Path
 from typing import Final
 
+from novafabric._bounded_read import read_regular_text
 from novafabric._decode_error import without_document
 from novafabric._paths import serve_token_path
 from novafabric._safe_path import write_private_file
@@ -96,7 +97,7 @@ def read_stored_token(path: Path) -> str:
             names the file, never its content.
     """
     try:
-        stored = path.read_text(encoding="utf-8").strip()
+        stored = read_regular_text(path, encoding="utf-8").strip()
     except UnicodeDecodeError as exc:
         without_document(exc)  # ``from None`` hides it, and would keep the whole token
         raise UnusableTokenError(

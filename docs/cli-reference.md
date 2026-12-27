@@ -10577,7 +10577,8 @@ sequence from a `scores.jsonl`).
 > *statistically significant* regression. Fully local, offline, zero-token (scores come from the
 > built-in exact-match `code` scorer — no model call, ever).
 
-The dataset is a JSONL file, one item per line:
+The dataset is a JSONL file, one item per line. It must be a regular file (a link to one is
+followed) of at most 256 MiB; a pipe, `<(…)` or a device is refused with exit 2:
 
 ```json
 {"item_id": "q-001", "input": "What is 2+2?", "expected": "4"}

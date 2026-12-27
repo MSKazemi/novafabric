@@ -102,6 +102,7 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Optional
 
+from novafabric._bounded_read import read_regular_text
 from novafabric._paths import nova_home
 
 if TYPE_CHECKING:
@@ -221,8 +222,7 @@ def read_seal_config(path: Path) -> dict[str, Any] | None:
     if yaml is None:  # pragma: no cover
         raise SealConfigError("PyYAML is required for novaseal config parsing")
     try:
-        with open(path, encoding="utf-8") as f:
-            raw = _bounded_yaml.safe_load(f)
+        raw = _bounded_yaml.safe_load(read_regular_text(path, encoding="utf-8"))
     except OSError as exc:
         raise SealConfigUnusableError(f"{path} cannot be read ({type(exc).__name__})") from None
     except Exception as exc:  # noqa: BLE001 — PyYAML lets more than YAMLError out

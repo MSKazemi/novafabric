@@ -23,6 +23,7 @@ from cryptography.hazmat.primitives.serialization import (
 )
 from rich.console import Console
 
+from novafabric._bounded_read import read_regular_bytes
 from novafabric._paths import EVIDENCE_KEY_NAME, nova_home
 from novafabric._safe_path import atomic_write_bytes, fsync_dir, write_private_file
 from novafabric.cli._markup import safe
@@ -143,7 +144,7 @@ def _check_keypair(key_path: Path, pub_path: Path) -> None:
     A missing public half is written again from the private one.
     """
     try:
-        private_key = load_pem_private_key(key_path.read_bytes(), password=None)
+        private_key = load_pem_private_key(read_regular_bytes(key_path), password=None)
     except TypeError:  # passphrase-encrypted: present, not damaged
         return
     except (OSError, ValueError, UnsupportedAlgorithm) as exc:
@@ -156,7 +157,7 @@ def _check_keypair(key_path: Path, pub_path: Path) -> None:
         console.print(f"Wrote the missing public key again: {safe(pub_path)}")
         return
     try:
-        public_key = load_pem_public_key(pub_path.read_bytes())
+        public_key = load_pem_public_key(read_regular_bytes(pub_path))
     except (OSError, ValueError, UnsupportedAlgorithm) as exc:
         _refuse_key(f"the public key {pub_path} cannot be read ({type(exc).__name__})")
     if not isinstance(public_key, Ed25519PublicKey) or _public_pem(public_key) != expected:
