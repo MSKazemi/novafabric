@@ -302,7 +302,8 @@ under a legal hold or WORM lock is refused with **409** (experimental); a new on
 In the evidence folder (`$NOVAFABRIC_EVIDENCE_DIR`, else `$NOVAFABRIC_HOME/evidence`) a bundle is listed and downloaded
 by its file name, so the `output_path` of `POST /api/evidence/{run_id}` is refused with **409** there unless the file name
 is exactly `<run_id>.zip` and no folder between the evidence folder and the file has a name ending in `.zip`. A symlink is
-followed first. Anywhere else under a write root any file name is accepted. Relative paths are taken from
+followed first. Anywhere else under a write root any file name is accepted; if the evidence folder is
+set to `$NOVAFABRIC_HOME/exports`, relative paths land in it and follow this rule. Relative paths are taken from
 `$NOVAFABRIC_HOME` (reads) or `$NOVAFABRIC_HOME/exports` (writes). Operators add directories with
 `NOVAFABRIC_SERVE_PATH_ROOTS` (absolute paths, `os.pathsep`-separated).
 `NOVAFABRIC_SERVE_ALLOW_ANY_PATH` is no longer honoured.
