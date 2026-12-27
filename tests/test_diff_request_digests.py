@@ -8,7 +8,9 @@ here are opaque on purpose: no scanner rule and no list of names knows them.
 from __future__ import annotations
 
 import json
+from collections.abc import Callable
 from pathlib import Path
+from types import MappingProxyType
 from typing import Any
 
 import jsonschema
@@ -347,3 +349,35 @@ def test_extra_body_is_read_as_the_sdk_sends_it(tmp_path: Path) -> None:
     secret = "zq9-opaque-extra-body-value"
     record = _record({"extra_body": {"mcp_servers": [{"name": "crm", "env": secret}]}})
     assert secret not in json.dumps(record)
+
+
+def test_a_schema_that_holds_itself_twice_is_given_up_on(tmp_path: Path) -> None:
+    """The depth limit alone would expand it 2**64 times, on the caller's thread."""
+    node: dict[str, Any] = {"type": "object", "description": "x" * 4096, "properties": {}}
+    node["properties"]["left"] = node["properties"]["right"] = node
+    record = _record({"tools": [node], "tool_choice": "auto"})
+    digests = record["extensions"][SETTINGS]["digests"]
+    assert digests["tools"] is None
+    assert digests["tool_choice"] is not None
+
+
+def test_a_large_tool_list_still_has_a_digest() -> None:
+    tools = [{"type": "function", "function": {"name": f"f{i}", "description": "d" * 500,
+              "parameters": {"properties": {f"p{j}": {"type": "string"} for j in range(40)}}}}
+             for i in range(128)]
+    assert _record({"tools": tools})["extensions"][SETTINGS]["digests"]["tools"] is not None
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        pytest.param(lambda v: {"extra_body": MappingProxyType({"tool_choice": v})},
+                     id="extra_body"),
+        pytest.param(lambda v: {"reasoning": MappingProxyType({"effort": v})}, id="reasoning"),
+    ],
+)
+def test_a_mapping_that_is_not_a_dict_is_read(
+    tmp_path: Path, body: Callable[[str], dict[str, Any]]
+) -> None:
+    a, b = (_record(body(value)) for value in ("none", "auto"))
+    assert _gate(*_pair(tmp_path, a, b)).exit_code == 1

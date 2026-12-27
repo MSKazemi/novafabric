@@ -47,7 +47,7 @@ import os
 import time
 import types
 import weakref
-from collections.abc import Callable, Collection
+from collections.abc import Callable, Collection, Mapping
 from dataclasses import dataclass
 from typing import Any
 
@@ -969,7 +969,7 @@ def note_not_streamed(record: dict[str, Any], request: dict[str, Any]) -> None:
     so: replay treats it as unknown, never as "not streamed". A request that asked for
     a stream is never marked, also when the reply was not recognised as one."""
     extra = request.get("extra_body")
-    asked = request.get("stream") or (isinstance(extra, dict) and extra.get("stream"))
+    asked = request.get("stream") or (isinstance(extra, Mapping) and extra.get("stream"))
     if ("nova.streaming" not in record and not asked
             and record.get("gen_ai.response.choices")):
         record.setdefault("extensions", {})[STREAMED_EXT] = False

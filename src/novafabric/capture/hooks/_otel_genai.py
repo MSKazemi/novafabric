@@ -29,6 +29,7 @@ native Vertex, native watsonx) are queued as v0.6 sub-track C-3.3b.
 from __future__ import annotations
 
 import re
+from collections.abc import Mapping
 from typing import Any
 from urllib.parse import urlsplit
 
@@ -75,13 +76,19 @@ def _as_sent(body: dict[str, Any]) -> dict[str, Any]:
     """The request's top-level fields as the OpenAI and Anthropic SDKs send them:
     ``extra_body`` is merged over the named arguments, one level deep, and wins."""
     extra = body.get("extra_body")
-    return {**body, **extra} if isinstance(extra, dict) else body
+    try:
+        return {**body, **extra} if isinstance(extra, Mapping) else body
+    except Exception:  # noqa: BLE001 -- a mapping that cannot be read must not reach the caller
+        return body
 
 
 def _request_settings(body: dict[str, Any]) -> dict[str, Any]:
     body = _as_sent(body)
     keys = [k for k in _SETTING_KEYS if k in body]
-    keys += [k for k in _OBJECT_SETTING_KEYS if isinstance(body.get(k), dict)]
+    keys += [
+        k for k in _OBJECT_SETTING_KEYS
+        if isinstance(body.get(k), Mapping) or hasattr(body.get(k), "model_dump")
+    ]
     return {
         k: body[k]
         for k in keys
