@@ -84,6 +84,10 @@ class RedeemedTicket:
     session: str | None = None
     """The browser session that asked for it (``browser_session.session_ref``), if one did."""
 
+    full: bool = False
+    """True when the credential that minted it holds ``admin``: a ticket carries no
+    scope of its own to ask at redemption."""
+
 
 @dataclass(frozen=True)
 class _Ticket:
@@ -92,6 +96,7 @@ class _Ticket:
     credential_digest: str | None
     expires_at: float
     session: str | None = None
+    full: bool = False
 
 
 def _digest(ticket: str) -> bytes:
@@ -167,12 +172,14 @@ class DownloadTicketStore:
         *,
         credential_digest: str | None = None,
         session: str | None = None,
+        full: bool = False,
     ) -> str:
         """Issue a ticket for *bundle_id* on behalf of *subject* (an audit fingerprint).
 
         *credential_digest* names the issued token that minted it (``None`` for the
         server token); redemption re-checks that it has not been revoked. *session*
-        is carried to the redeemer, which decides what an ended session means.
+        is carried to the redeemer, which decides what an ended session means; *full*
+        says whether the minting credential holds ``admin``.
         """
         ticket = secrets.token_urlsafe(32)
         digest = _digest(ticket)
@@ -189,6 +196,7 @@ class DownloadTicketStore:
                 credential_digest=credential_digest,
                 expires_at=now + self.ttl_s,
                 session=session,
+                full=full,
             )
             self._per_subject[subject] = self._per_subject.get(subject, 0) + 1
         return ticket
@@ -217,4 +225,5 @@ class DownloadTicketStore:
             subject=entry.subject,
             credential_digest=entry.credential_digest,
             session=entry.session,
+            full=entry.full,
         )

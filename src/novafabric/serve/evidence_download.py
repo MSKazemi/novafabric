@@ -1,0 +1,110 @@
+# Copyright 2024 NovaFabric Contributors
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+"""Whether ``nova serve`` may hand a whole Evidence Bundle to a caller below ``admin``.
+
+A bundle is a signed, byte-level copy of one or more capsules. What the other routes
+withhold below ``admin`` cannot be cut out of it without breaking its digests, so a
+bundle that holds any of it is refused instead. A bundle that cannot be looked into is
+refused too: nothing shows that it holds nothing of the kind.
+"""
+
+from __future__ import annotations
+
+import zipfile
+from typing import BinaryIO, Final
+
+from novafabric.compliance.export._left_out import is_hidden
+from novafabric.evidence.bundle_verify import (
+    ARCHIVE_OPEN_ERRORS,
+    DEFAULT_MAX_MEMBERS,
+    MAX_TOTAL_RECORD_BYTES,
+    MEMBER_READ_ERRORS,
+    check_declared_size,
+    open_member,
+)
+from novafabric.serve.shown_paths import shown_manifest_text
+
+__all__ = ["NOT_CHECKED", "WITHHELD", "refusal_below_admin"]
+
+WITHHELD: Final = (
+    "This Evidence Bundle holds content shown to admin only (hidden files, or the reason "
+    "why a capsule was left unsealed), and a signed bundle is not altered for download. "
+    "A token with the admin scope can download it."
+)
+NOT_CHECKED: Final = (
+    "This Evidence Bundle could not be checked for content shown to admin only. "
+    "A token with the admin scope can download it."
+)
+
+_CAPSULES: Final = "run-capsule"
+_MANIFEST: Final = "capsule.yaml"
+#: ``ValueError`` covers a bundle over the member limit (``BundleTooLargeError``).
+_UNREADABLE: Final[tuple[type[BaseException], ...]] = (
+    *ARCHIVE_OPEN_ERRORS,
+    *MEMBER_READ_ERRORS,
+    ValueError,
+    RecursionError,
+)
+
+
+def refusal_below_admin(handle: BinaryIO) -> str | None:
+    """Why the open bundle *handle* is not for a caller below ``admin``; None when it is.
+
+    Reads the descriptor that is then streamed, so what was checked is what is sent,
+    and leaves it at its start. Blocking.
+    """
+    try:
+        with zipfile.ZipFile(handle) as zf:
+            return _refusal(zf)
+    except _UNREADABLE:
+        return NOT_CHECKED
+    finally:
+        handle.seek(0)
+
+
+def _refusal(zf: zipfile.ZipFile) -> str | None:
+    check_declared_size(zf, None, DEFAULT_MAX_MEMBERS)
+    members = zf.infolist()
+    names = {info.filename for info in members}
+    # One capsule sits in run-capsule/, each capsule of a set in run-capsule/<run_id>/.
+    depth = 1 if f"{_CAPSULES}/{_MANIFEST}" in names else 2
+    roots = {
+        tuple(parts[:-1])
+        for parts in (name.split("/") for name in names)
+        if len(parts) == depth + 1 and parts[0] == _CAPSULES and parts[-1] == _MANIFEST
+    }
+    manifests = []
+    for info in members:
+        parts = info.filename.split("/")
+        root = tuple(parts[:depth])
+        if root not in roots:
+            root = ()
+        # Inside a capsule its own ``.seal/`` is not hidden; anywhere else a dot is.
+        inside = "/".join(parts[len(root) :])
+        hidden = is_hidden(inside) if root else any(p.startswith(".") for p in parts)
+        if hidden or any(p.startswith(".") for p in root):
+            return WITHHELD
+        if root and inside == _MANIFEST:
+            manifests.append(info)
+    left = MAX_TOTAL_RECORD_BYTES
+    for info in manifests:
+        with open_member(zf, info) as member:
+            data = member.read(left + 1)
+        left -= len(data)
+        if left < 0:
+            return NOT_CHECKED
+        text = data.decode("utf-8", errors="surrogateescape")
+        if shown_manifest_text(text, full=False) != text:
+            return WITHHELD
+    return None

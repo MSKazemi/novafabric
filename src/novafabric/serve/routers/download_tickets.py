@@ -25,6 +25,7 @@ A router, not an inline route: ``serve/app.py``'s inline-route count is frozen
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import Callable
 from typing import Any
 from urllib.parse import quote
@@ -35,6 +36,7 @@ from pydantic import BaseModel
 
 from novafabric.serve.browser_session import SESSION_SCOPE_KEY
 from novafabric.serve.download_tickets import DownloadTicketStore
+from novafabric.serve.shown_paths import full_paths
 
 
 class DownloadTicketResponse(BaseModel):
@@ -52,15 +54,16 @@ def build_download_tickets_router(
     verify_token: Callable[..., Any],
     *,
     store: DownloadTicketStore,
-    check_bundle: Callable[[str], None],
+    check_bundle: Callable[[str, bool], None],
     credential_digest: Callable[[str | None, str | None], str | None],
 ) -> APIRouter:
     """Build the ticket-minting router.
 
     ``verify_token`` authenticates the request and returns the caller's audit
-    fingerprint, which the ticket remembers. ``check_bundle`` raises the same
-    HTTP errors as the download route (400 bad id, 404 missing, 422 unreadable)
-    so a ticket is never minted for a download that would fail.
+    fingerprint, which the ticket remembers. ``check_bundle``, given the bundle id
+    and whether the caller holds ``admin``, raises the same HTTP errors as the
+    download route (400 bad id, 403 withheld, 404 missing, 422 unreadable) so a
+    ticket is never minted for a download that would fail.
     ``credential_digest`` maps the request's ``(?token=, Authorization)`` to the
     digest of the issued token that authenticated it, or ``None`` for the server
     token; the ticket keeps it so revoking that token voids the ticket.
@@ -85,16 +88,19 @@ def build_download_tickets_router(
         ``GET /api/evidence/{bundle_id}/download?ticket=…`` accepts the ticket in
         place of the token: once, within ``expires_in`` seconds, for this bundle
         only. A used or expired ticket is 401, a ticket for another bundle 403.
-        A missing bundle is 404 and an unsafe id 400, as on the download route.
+        A missing bundle is 404 and an unsafe id 400, as on the download route, and
+        a bundle that route refuses below ``admin`` is 403 here too.
         Revoking the issued token that minted a ticket voids the ticket (401).
         """
-        check_bundle(bundle_id)
+        full = full_paths(request)
+        await asyncio.to_thread(check_bundle, bundle_id, full)
         issued = credential_digest(t, authorization)
         ticket = store.mint(
             bundle_id,
             subject,
             credential_digest=issued,
             session=request.scope.get(SESSION_SCOPE_KEY),
+            full=full,
         )
         body = DownloadTicketResponse(
             ticket=ticket,

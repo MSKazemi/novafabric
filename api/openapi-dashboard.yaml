@@ -6231,7 +6231,14 @@ paths:
 
         streamed from that descriptor: a symlink, FIFO or other non-regular file
 
-        is a 422, a missing bundle a 404. The response is never cached.'
+        is a 422, a missing bundle a 404. The response is never cached.
+
+
+        Below ``admin``, a bundle that holds hidden files (``.seal/`` aside) or the
+
+        recorded reason why a capsule was left unsealed is a 403: the bundle is
+
+        signed, so it is sent whole or not at all.'
       parameters:
       - in: path
         name: bundle_id
@@ -6288,7 +6295,9 @@ paths:
 
         only. A used or expired ticket is 401, a ticket for another bundle 403.
 
-        A missing bundle is 404 and an unsafe id 400, as on the download route.
+        A missing bundle is 404 and an unsafe id 400, as on the download route, and
+
+        a bundle that route refuses below ``admin`` is 403 here too.
 
         Revoking the issued token that minted a ticket voids the ticket (401).'
       operationId: dashboardMintEvidenceDownloadTicket

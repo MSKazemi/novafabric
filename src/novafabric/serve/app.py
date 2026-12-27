@@ -200,6 +200,7 @@ from novafabric.serve.download_tickets import (
     TicketInvalidError,
 )
 from novafabric.serve.event_ids import next_event_index
+from novafabric.serve.evidence_download import refusal_below_admin
 from novafabric.serve.http_cache import conditional_json
 from novafabric.serve.inflight_bodies import install_body_budget
 from novafabric.serve.inflight_bodies import (
@@ -4213,14 +4214,19 @@ def create_app(
     app.state.download_tickets = _download_tickets
 
     def verify_download_credential(
+        request: Request,
         bundle_id: str,
         ticket: str | None = Query(default=None),
         t: str | None = Query(default=None, alias="token"),
         authorization: str | None = Header(default=None),
-    ) -> str:
-        """The token (header or query), or else a ticket minted for this bundle."""
+    ) -> bool:
+        """The token (header or query), or else a ticket minted for this bundle.
+
+        Returns whether the credential holds ``admin``.
+        """
         if ticket is None or t or extract_bearer(authorization) is not None:
-            return verify_token(t, authorization)
+            verify_token(t, authorization)
+            return full_paths(request)
         try:
             redeemed = _download_tickets.redeem(ticket, bundle_id)
         except TicketBundleMismatchError as exc:
@@ -4243,7 +4249,7 @@ def create_app(
                 status_code=status.HTTP_401_UNAUTHORIZED,
                 detail="the browser session that minted this download ticket has ended",
             )
-        return redeemed.subject
+        return redeemed.full
 
     def _issued_credential_digest(t: str | None, authorization: str | None) -> str | None:
         """Digest of the issued token behind this request; None for the server token."""
@@ -4260,12 +4266,10 @@ def create_app(
             )
         return token_store.digest(candidate)
 
-    @app.get(
-        "/api/evidence/{bundle_id}/download",
-        dependencies=[Depends(verify_download_credential)],
-        response_model=None,
-    )
-    async def download_evidence_endpoint(bundle_id: str) -> Any:
+    @app.get("/api/evidence/{bundle_id}/download", response_model=None)
+    async def download_evidence_endpoint(
+        bundle_id: str, full: bool = Depends(verify_download_credential)
+    ) -> Any:
         """Download the Evidence Bundle ZIP.
 
         Authenticated by the token, or by ``?ticket=`` from
@@ -4273,6 +4277,10 @@ def create_app(
         this bundle only). The file is opened without following a link and
         streamed from that descriptor: a symlink, FIFO or other non-regular file
         is a 422, a missing bundle a 404. The response is never cached.
+
+        Below ``admin``, a bundle that holds hidden files (``.seal/`` aside) or the
+        recorded reason why a capsule was left unsealed is a 403: the bundle is
+        signed, so it is sent whole or not at all.
         """
         # FileResponse(path) re-opened the path at send time and followed links.
         from fastapi.responses import StreamingResponse  # noqa: PLC0415
@@ -4284,6 +4292,8 @@ def create_app(
 
         _validate_bundle_id(bundle_id)
         handle = _open_evidence_bundle(bundle_id)
+        if not full:
+            await asyncio.to_thread(_refuse_withheld_bundle, handle)
         size = os.fstat(handle.fileno()).st_size
         return StreamingResponse(
             iter_file_chunks(handle),
@@ -4297,10 +4307,19 @@ def create_app(
             background=BackgroundTask(handle.close),
         )
 
-    def _check_downloadable(bundle_id: str) -> None:
-        """Raise the download route's own 400/404/422 before a ticket is minted."""
+    def _refuse_withheld_bundle(handle: Any) -> None:
+        """403, closing *handle*, for a bundle a caller below ``admin`` may not have."""
+        refusal = refusal_below_admin(handle)
+        if refusal is not None:
+            handle.close()
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=refusal)
+
+    def _check_downloadable(bundle_id: str, full: bool) -> None:
+        """Raise the download route's own 400/403/404/422 before a ticket is minted."""
         _validate_bundle_id(bundle_id)
-        _open_evidence_bundle(bundle_id).close()
+        with _open_evidence_bundle(bundle_id) as handle:
+            if not full:
+                _refuse_withheld_bundle(handle)
 
     app.include_router(
         build_download_tickets_router(
