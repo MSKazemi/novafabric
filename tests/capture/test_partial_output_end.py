@@ -154,7 +154,7 @@ def test_a_key_collapsed_to_one_marker_takes_no_earlier_line_with_it(
 
 @pytest.mark.parametrize("stop", ["kill -9 $$", "cap"], ids=["killed", "cap"])
 @pytest.mark.parametrize(
-    "last", ["api_key ", "(api_key="], ids=["key-reaches-the-end", "key-stops-before-it"]
+    "last", ["api... ", "(api_key="], ids=["key-reaches-the-end", "key-stops-before-it"]
 )
 def test_a_line_the_key_rule_took_is_not_found_earlier_in_the_output(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, stop: str, last: str

@@ -109,7 +109,7 @@ _CUT = f"{BEGIN}\n{BODY}\n"
         f"key: |\n  {BEGIN}\n  {BODY}\n  password: {VALUE}\n",
         f"-{BEGIN}\n-{BODY}\n-password: {VALUE}\n",
         f"10:11:12 {BEGIN}\n10:11:12 {BODY}\n10:11:12 password: {VALUE}\n",
-        _CUT + f"app.env:password: {VALUE}",
+        _CUT + f"app.env:db_password: {VALUE}",
         _CUT + f"password:{VALUE}!x",
         _CUT + f"password\x1b[0m: {VALUE}",
         _CUT + f"\x1b[36mpassword\x1b[0m: {VALUE}",

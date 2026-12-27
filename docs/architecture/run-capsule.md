@@ -654,7 +654,7 @@ as the name of a Kubernetes object in `secret.secretName` or a time in `token.ex
   AWS secret access key and comes first, or the pair is in `capsule.yaml` (see the password shapes above);
 - from pack 0.15.9, a line of a private key, after the first, that is shorter than 40 characters and has other text behind it
   on the same line, such as a note; and one of 40 or more that runs straight into `.`, `_` or `-` and a
-  letter or digit. The other way round, a name of 40 or more unbroken letters and digits directly after a
+  letter or digit. The rest of that key, every later line, is then left too. The other way round, a name of 40 or more unbroken letters and digits directly after a
   cut-off key is still read as part of it, and the value behind it is left;
 - a legacy Pinecone key that is a bare UUID (indistinguishable from a run ID);
 - a 32-character Mistral-shaped token that reads as an exception class name: letters
