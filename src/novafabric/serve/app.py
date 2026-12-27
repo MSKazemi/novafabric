@@ -8040,7 +8040,7 @@ def create_app(
     ) -> dict[str, Any]:
         """Build and return an EU AI Act Annex IV document as JSON-LD."""
         try:
-            from novafabric.compliance.export.annex_iv import AnnexIVExporter
+            from novafabric.compliance.export.annex_iv import RECORD_FILES, AnnexIVExporter
         except ImportError as exc:
             raise HTTPException(
                 status_code=501,
@@ -8048,7 +8048,7 @@ def create_app(
             ) from exc
 
         capsule_path = await off_loop.in_thread(_resolve_capsule, run_id, capsule_dir)
-        await _hold_files_to_limits(capsule_path, request, ["capsule.yaml"])
+        await _hold_files_to_limits(capsule_path, request, ["capsule.yaml", *RECORD_FILES])
         try:
             exporter = await off_loop.one_at_a_time(AnnexIVExporter)
             document = await off_loop.one_at_a_time(

@@ -7229,19 +7229,22 @@ An element does not ask for everything in its point. No element asks for the tra
 
 #### Status and provenance
 
-Elements are marked `complete`, `partial`, or `missing` based on capsule content: an empty manifest value and a `*_count` of zero count as absent, and a `*_ref` key (such as `environment_ref`) counts only when the file it names is a regular file inside the capsule that is not empty. Only fields about an element's own subject count, and an element with none of them is `missing`.
+Elements are marked `complete`, `partial`, or `missing` based on capsule content: an empty manifest value and a `*_count` of zero count as absent, and a `*_ref` key (such as `environment_ref`) counts only when the file it names is a regular file inside the capsule that is not empty. Only fields and record files about an element's own subject count, and an element with none of them is `missing`.
 
 From a capsule alone, only element 13 (the run record) can be `complete`:
 
 | Elements | State from a capsule |
 |---|---|
 | 1, 2, 3, 12, 14 | at best `partial`: the run record answers only part of the subject |
-| 4, 9 | `partial` with eval results (or, for 4, a regression report), else `missing` |
-| 11 | `partial` with a tool-permission event record or a policy, else `missing` |
-| 15 | `partial` with eval results, else `missing`; a secret-scan record is not a test report |
+| 4, 9, 15 | `partial` with a score in `scores.jsonl`, or a results file the manifest names in `eval_results_ref` (for 4 also `regression_report_ref`), else `missing`; a secret-scan record is not a test report |
+| 11 | `partial` with a record in `human_approvals.jsonl`, `tool-permission-events.jsonl` or `tool_permission_events.jsonl`, or a file the manifest names in `tool_permission_events_ref` or `policy_ref`, else `missing` |
 | 5, 6, 7, 8, 10 | `missing`: the operator has to supply them |
 
-The `capsule_derived` or `operator_declared` value of `population_method` says which kind an element is. Element 6 was `capsule_derived` in earlier releases. Each element carries an [`evidence_source`](#provenance-marking--evidence_source-adr-0197-experimental) provenance marker (ADR-0197). An element is `capsule_verified` only if the capsule is unsealed or its seal verifies. If a `.seal` is present and fails verification, the document is still written (exit `0`, with a warning): those elements are `unverifiable` with no reference, and `seal_status` and `seal_reason` at the top of the document say why. `annex-iv-document.schema.json` declares both as optional properties (`seal_status` is one of `invalid`, `digest_mismatch`, `not_covered`) and keeps its `$id`; a copy of the schema taken earlier allows no unknown property, so it rejects a document that carries them.
+The `capsule_derived` or `operator_declared` value of `population_method` says which kind an element is. Element 6 was `capsule_derived` in earlier releases.
+
+**Record files.** A record is a line that holds a score (`scores.jsonl`), a JSON object with `approver_id` and `action` (`human_approvals.jsonl`), or one with a `decision` (the tool-permission files). A file with no such line, or a link, is no evidence. The element's content names each file it counted and how many records it holds. Such an element is `capsule_verified` only when `evidence_digests` in `capsule.yaml` lists a counted file as it is now; otherwise it is `unverifiable`, for example after you add a score to an unsealed capsule with `nova eval offline --emit-score`. Records added after sealing are not counted: a file added to a sealed capsule is not read, and the scores of a sealed capsule that go to the [score store](#score-store-experimental) are outside it.
+
+Each element carries an [`evidence_source`](#provenance-marking--evidence_source-adr-0197-experimental) provenance marker (ADR-0197). An element is `capsule_verified` only if the capsule is unsealed or its seal verifies. If a `.seal` is present and fails verification, the document is still written (exit `0`, with a warning): those elements are `unverifiable` with no reference, and `seal_status` and `seal_reason` at the top of the document say why. `annex-iv-document.schema.json` declares both as optional properties (`seal_status` is one of `invalid`, `digest_mismatch`, `not_covered`) and keeps its `$id`; a copy of the schema taken earlier allows no unknown property, so it rejects a document that carries them.
 
 Exit codes: `0` (success), `1` (missing compliance extra or export error).
 

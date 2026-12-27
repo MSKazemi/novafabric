@@ -1481,7 +1481,8 @@ one is answered **413**, naming the file and the limit, and no report is built f
 
 - `GET /api/runs/{run_id}/energy` (`energy-receipts.jsonl`), `/ledger` (the `.jsonl` streams and
   `.ledger/`) and `/safety-case` (`capsule.yaml` and the evidence files it reads)
-- `GET /api/compliance/annex-iv`, `GET /api/compliance/nis2`, `GET /api/governance/classify`
+- `GET /api/compliance/annex-iv` (also `scores.jsonl`, `human_approvals.jsonl` and the
+  tool-permission event files), `GET /api/compliance/nis2`, `GET /api/governance/classify`
 - `POST /api/compliance/export/{ropa,nist-rmf,hipaa-proof}`
 - `POST /api/compliance/examiner/{bagit,pccp}`; `pccp` holds the baseline run too. `iso42001` reads
   every run's `capsule.yaml` and leaves out one over the manifest limit, named in `omitted_capsules`;

@@ -19,19 +19,28 @@ Regulation (EU) 2024/1689: see ``annex_iv_mapping.yaml``.
 
 from __future__ import annotations
 
+import json
 import logging
 import re
+from collections.abc import Callable
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
 from novafabric import _bounded_yaml
 from novafabric._capsule_fs import (
+    CapsuleEntryError,
     is_capsule_regular_file,
+    open_capsule_file,
     read_capsule_text,
     sha256_required_capsule_file,
 )
 from novafabric._capsule_incomplete import record_incomplete_reason
+from novafabric.compliance.capture_coverage import (
+    TOOL_PERMISSION_EVENTS_FILE,
+    TOOL_PERMISSION_EVENTS_LEGACY_FILE,
+)
+from novafabric.eval.scores import SCORES_FILENAME, Score
 from novafabric.registry.runs_cache import run_id_of
 
 from ._seal_guard import ReportSeal, report_view
@@ -56,9 +65,79 @@ logger = logging.getLogger(__name__)
 
 _MAPPING_PATH = Path(__file__).parent / "annex_iv_mapping.yaml"
 
-# Annex IV re-performable references anchor on the manifest (no element states what an
-# event stream holds), so a third party re-hashing capsule.yaml reproduces it.
+# Annex IV re-performable references anchor on the manifest, so a third party re-hashing
+# capsule.yaml reproduces it. A record file an element counts is checked through it only
+# when the manifest's evidence_digests lists the file as it is (see :func:`_listed`).
 _ANNEX_REF_FILES = ("capsule.yaml",)
+
+
+def _is_score(line: bytes) -> bool:
+    try:
+        Score.model_validate_json(line)
+    except ValueError:  # pydantic's ValidationError is one
+        return False
+    return True
+
+
+def _object_with(*keys: str) -> Callable[[bytes], bool]:
+    """A test for a JSON object line that holds a non-empty string under each of *keys*."""
+
+    def check(line: bytes) -> bool:
+        try:
+            record = json.loads(line)
+        except (ValueError, RecursionError):
+            return False
+        return isinstance(record, dict) and all(
+            isinstance(record.get(key), str) and record[key] for key in keys
+        )
+
+    return check
+
+
+#: The capsule files an element may count, each with what makes a line a record.
+_RECORD_CHECKS: dict[str, Callable[[bytes], bool]] = {
+    SCORES_FILENAME: _is_score,
+    "human_approvals.jsonl": _object_with("approver_id", "action"),
+    TOOL_PERMISSION_EVENTS_FILE: _object_with("decision"),
+    TOOL_PERMISSION_EVENTS_LEGACY_FILE: _object_with("decision"),
+}
+#: For a caller that holds the files to a read limit before the export.
+RECORD_FILES: tuple[str, ...] = tuple(_RECORD_CHECKS)
+
+
+def _count_records(capsule_dir: Path, name: str) -> int:
+    """How many records capsule file *name* holds; 0 when it is absent or cannot be read."""
+    check = _RECORD_CHECKS[name]
+    try:
+        with open_capsule_file(capsule_dir, name, operation="compliance export") as handle:
+            return sum(1 for line in handle if check(line))
+    except (CapsuleEntryError, OSError, ValueError):
+        return 0
+
+
+def _listed(manifest: dict[str, Any], capsule_dir: Path, name: str) -> bool:
+    """Whether the manifest's ``evidence_digests`` lists *name* with the bytes it has now."""
+    entries = manifest.get("evidence_digests")
+    entry = entries.get(name) if isinstance(entries, dict) else None
+    if not isinstance(entry, dict):
+        return False
+    digest = sha256_required_capsule_file(capsule_dir, name, operation="compliance export")
+    return bool(entry.get("sha256") == f"sha256:{digest}")
+
+
+def _records_note(records: dict[str, int], completeness: str, unbound: bool) -> str:
+    """What the content of an element that counts record files says about them."""
+    if not records:
+        return (
+            " No such record is in the capsule."
+            if completeness == COMPLETENESS_MISSING
+            else ""
+        )
+    found = ", ".join(f"{name} ({count})" for name, count in records.items())
+    note = f" Records in the capsule: {found}."
+    if unbound:
+        note += " The capsule manifest does not list them as they are now."
+    return note
 
 
 def _capsule_ref(capsule_dir: Path, verified_at: str) -> EvidenceSourceRef | None:
@@ -71,6 +150,7 @@ def _mark_element(
     completeness: str,
     operator_overridden: bool,
     capsule_ref: EvidenceSourceRef | None,
+    unbound: bool = False,
 ) -> tuple[EvidenceSource, EvidenceSourceRef | None]:
     """Map a checklist element's origin to an ADR-0197 provenance marker.
 
@@ -80,6 +160,8 @@ def _mark_element(
       resolved and re-templated from the capsule manifest (``capsule_verified``,
       I-3). The ref lets a third party re-perform the derivation; the caller
       demotes this to ``unverifiable`` when the seal is broken (A52);
+    * ``capsule_derived`` resting only on record files the manifest does not list
+      (*unbound*) → ``unverifiable``: the reference does not reach them;
     * ``capsule_derived`` but ``missing`` → ``unverifiable`` (I-2: the value was
       expected from the capsule and could not be resolved);
     * anything else (e.g. ``not_applicable``) → ``operator_asserted``.
@@ -87,7 +169,7 @@ def _mark_element(
     if operator_overridden or method == POPULATION_OPERATOR:
         return mark(EvidenceSource.operator_asserted)
     if method == POPULATION_CAPSULE:
-        if completeness == COMPLETENESS_MISSING or capsule_ref is None:
+        if completeness == COMPLETENESS_MISSING or capsule_ref is None or unbound:
             return mark(EvidenceSource.unverifiable)
         return mark(EvidenceSource.capsule_verified, ref=capsule_ref)
     return mark(EvidenceSource.operator_asserted)
@@ -249,6 +331,7 @@ class AnnexIVExporter:
         for name in CAPSULE_REF_FILES:
             sha256_required_capsule_file(capsule_dir, name, operation="compliance export")
         incomplete = record_incomplete_reason(capsule_dir)
+        counts = {name: _count_records(capsule_dir, name) for name in RECORD_FILES}
 
         for spec in self._mapping:
             elem_id = spec["element_id"]
@@ -265,6 +348,12 @@ class AnnexIVExporter:
                 capsule_dir=capsule_dir,
                 capsule_can_complete=spec.get("capsule_can_complete", True),
             )
+            record_files = spec.get("record_files", [])
+            records = {name: counts[name] for name in record_files if counts[name]}
+            unbound = False
+            if records and method == POPULATION_CAPSULE and completeness == COMPLETENESS_MISSING:
+                completeness = COMPLETENESS_PARTIAL  # never more: a record is not the element
+                unbound = not any(_listed(manifest, capsule_dir, name) for name in records)
             operator_overridden = elem_id in overrides
 
             if operator_overridden:
@@ -277,6 +366,8 @@ class AnnexIVExporter:
                     content = _PLACEHOLDER.sub(r"<\1:unverifiable>", template)
                 else:
                     content = _populate_template(template, manifest) if template else ""
+                if record_files:
+                    content = content.rstrip() + _records_note(records, completeness, unbound)
                 if method == POPULATION_OPERATOR:
                     content = f"[OPERATOR REQUIRED] {spec['element_title']}: {content}"
                 elif incomplete and method == POPULATION_CAPSULE:
@@ -286,12 +377,14 @@ class AnnexIVExporter:
 
             # Gather evidence refs (capsule IDs, eval refs etc.)
             evidence_refs = self._gather_evidence_refs(manifest, spec, capsule_dir)
+            evidence_refs += [f"file:{name}" for name in records]
 
             source, ref = _mark_element(
                 method=method,
                 completeness=completeness,
                 operator_overridden=operator_overridden,
                 capsule_ref=capsule_ref,
+                unbound=unbound,
             )
             if seal.broken and source is EvidenceSource.capsule_verified:
                 source, ref = mark(EvidenceSource.unverifiable)
