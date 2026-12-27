@@ -51,7 +51,7 @@ MatchVerdict = Literal["exact", "semantic-match", "mismatch", "not-compared"]
 #: and comparing nothing; and ``intervention``, which changes the replayed inputs by design.
 _NOT_COMPARED_NOTE = (
     "replay mode '{mode}' compared no output with the recorded run; this attestation records "
-    "that the replay completed, not that its result matched"
+    "{ended}, not that its result matched"
 )
 
 
@@ -251,7 +251,11 @@ def build_reperformance_attestation(
     binding, unbound = _binding_for(capsule_dir, result, replay_capsule)
     match = verdict_for(result, binding=binding)
     if notes is None and match == "not-compared":
-        notes = _NOT_COMPARED_NOTE.format(mode=result.mode)
+        notes = _NOT_COMPARED_NOTE.format(
+            mode=result.mode,
+            ended="that the replay completed" if result.status == "success"
+            else f"a replay that ended with status '{result.status}'",
+        )
         if _fidelity_too_large(result):
             notes += (
                 f"; the fidelity comparison was dropped because it lists more than "

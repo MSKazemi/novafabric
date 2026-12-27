@@ -1008,10 +1008,10 @@ Subcommands:
   precondition failed → refusal) halts under the default
   `--on-divergence stop` and may be continued past with
   `--on-divergence continue`; turns after a halt are absent from the record,
-  never marked `skipped`; a `semantic` turn past a comparison limit is
-  `skipped` (not compared, not diverged, so it does not halt), the session is
-  then `partial` unless another turn refused or diverged, and the record's
-  `notes` says what was compared; a session with sequence gaps, or an empty
+  never marked `skipped`; a `semantic` turn with no similarity score (fewer than
+  two responses, or past a comparison limit) is `skipped` (not compared, not
+  diverged, so it does not halt), the session is then `partial` unless another
+  turn refused or diverged, and the record's `notes` says why; a session with sequence gaps, or an empty
   session, refuses outright. Exit code is 0 only when the whole-session verdict is
   `reproduced`. **P5 (experimental):** `--from`/`--to` (inclusive; one bound
   extends to the session edge) replay one contiguous slice, recorded as the

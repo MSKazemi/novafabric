@@ -53,6 +53,18 @@ def test_a_response_over_the_length_limit_is_not_a_match(
     assert "2 of 2 responses with text are longer than 4 characters" in result.reason
 
 
+def test_a_long_response_with_no_pair_is_not_reported_as_compared(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(_semantic, "MAX_CHARS", 4)
+    result = compare_responses(["", "long enough"])
+    assert result.score is None and result.incomplete
+    assert result.reason is not None
+    assert "1 of 1 responses with text are longer than 4 characters" in result.reason
+    assert "no text was compared" in result.reason
+    assert "were compared" not in result.reason
+
+
 def test_empty_responses_do_not_count_toward_the_pair_limit(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

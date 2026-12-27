@@ -86,17 +86,21 @@ def compare_responses(texts: list[str]) -> Similarity:
     if long_texts:
         cut.append(
             f"{long_texts} of {len(filled)} responses with text are longer than "
-            f"{MAX_CHARS} characters and were compared only on their first {MAX_CHARS}"
+            f"{MAX_CHARS} characters"
+            + (
+                f" and were compared only on their first {MAX_CHARS}" if ratios
+                else ", the most that is compared of one response"
+            )
         )
     if not cut:
         every = len(texts) * (len(texts) - 1) // 2
         both_empty = empty * (empty - 1) // 2
         return Similarity(round((sum(ratios) + both_empty) / every, 4))
     seen = (
-        f"; the mean over the compared pairs is {sum(ratios) / len(ratios):.4f}"
-        if ratios else ""
+        f"; the mean over the compared pairs is {sum(ratios) / len(ratios):.4f}, "
+        "which is not a score of the run"
+        if ratios else "; no text was compared"
     )
     return Similarity(None, (
-        f"incomplete comparison: {'; '.join(cut)}{seen}, which is not a score of the run, "
-        "so no similarity score"
+        f"incomplete comparison: {'; '.join(cut)}{seen}, so no similarity score"
     ), incomplete=True)

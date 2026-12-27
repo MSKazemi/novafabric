@@ -292,8 +292,9 @@ def _replay_turn(
     if result.status == "aborted":
         message = (result.error or {}).get("message", "replay aborted")
         return _refused_turn(resolved, mode, _for_session(str(message), resolved.capsule_dir))
-    if mode == "semantic" and result.status != "success":
-        # A limit cut the comparison: the turn neither reproduced nor diverged.
+    if mode == "semantic" and result.similarity_score is None:
+        # Fewer than 2 responses, or a limit cut the comparison: with nothing
+        # compared the turn neither reproduced nor diverged.
         not_compared.append(
             f"turn {member.sequence} not compared: {result.divergence_reason}"
         )

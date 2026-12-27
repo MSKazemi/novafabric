@@ -414,6 +414,7 @@ def test_a_semantic_turn_past_a_limit_is_skipped_and_does_not_halt(
     sid, session_root, caps, replays = build_session(tmp_path, {RUN_1: None, RUN_2: None})
     call = {"gen_ai.response.choices": [{"message": {"content": "same"}}]}
     (caps / RUN_1 / "model-calls.jsonl").write_text((json.dumps(call) + "\n") * 3)
+    (caps / RUN_2 / "model-calls.jsonl").write_text((json.dumps(call) + "\n") * 2)
 
     result = replay_session(
         sid, mode="semantic", root=session_root, capsule_base=caps, base_dir=replays
@@ -423,4 +424,29 @@ def test_a_semantic_turn_past_a_limit_is_skipped_and_does_not_halt(
     assert result.turns[0].divergence is None
     assert result.whole_session_verdict == "partial"
     assert (result.notes or "").startswith("turn 0 not compared: incomplete comparison:")
+    _validator().validate(result.to_json_dict())
+
+
+# ---------------------------------------------------------------------------
+# A semantic turn with nothing to compare is not reproduced
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("responses", [0, 1])
+def test_a_semantic_turn_with_nothing_to_compare_is_not_reproduced(
+    tmp_path: Path, responses: int
+) -> None:
+    sid, session_root, caps, replays = build_session(tmp_path, {RUN_1: None, RUN_2: None})
+    call = {"gen_ai.response.choices": [{"message": {"content": "same"}}]}
+    for run_id in (RUN_1, RUN_2):
+        (caps / run_id / "model-calls.jsonl").write_text((json.dumps(call) + "\n") * responses)
+
+    result = replay_session(
+        sid, mode="semantic", root=session_root, capsule_base=caps, base_dir=replays
+    )
+
+    assert [t.status for t in result.turns] == ["skipped", "skipped"]
+    assert result.whole_session_verdict == "partial"
+    assert "turn 0 not compared: fewer than 2" in (result.notes or "")
+    assert "turn 1 not compared: fewer than 2" in (result.notes or "")
     _validator().validate(result.to_json_dict())

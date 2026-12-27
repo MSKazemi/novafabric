@@ -77,6 +77,17 @@ def test_session_replay_two_turns_reproduced(tmp_path: Path) -> None:
     assert [t["sequence"] for t in payload["turns"]] == [0, 1]
 
 
+def test_session_replay_that_compared_nothing_exits_nonzero(tmp_path: Path) -> None:
+    session_id, args = build_session(tmp_path, [RUN_1, RUN_2])
+    result = runner.invoke(
+        app, ["session", "replay", session_id, "--mode", "semantic", "--json", *args]
+    )
+    assert result.exit_code == 1, result.output
+    payload = json.loads(result.stdout)
+    assert payload["whole_session_verdict"] == "partial"
+    assert [t["status"] for t in payload["turns"]] == ["skipped", "skipped"]
+
+
 def test_session_replay_json_output(tmp_path: Path) -> None:
     session_id, args = build_session(tmp_path, [RUN_1, RUN_2])
     result = runner.invoke(app, ["session", "replay", session_id, "--json", *args])
