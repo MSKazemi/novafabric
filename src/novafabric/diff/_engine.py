@@ -677,6 +677,8 @@ def _compare_bedrock_request(
         if _native_withheld_block(a) is not None or _native_withheld_block(b) is not None:
             return [], [], []  # compared by keyed digest only
         # A rotated credential is no change between two older captures either.
+        kept_a: dict[str, Any]
+        kept_b: dict[str, Any]
         kept_a, kept_b = (
             without_credentials(value) if isinstance(value, dict) else {} for value in found
         )
