@@ -1417,6 +1417,8 @@ a day later is noted as time values only.
 - when the request is no other record's exact request, for example when every date
   or time in the parallel requests moved since capture;
 - when a moved date makes a request read exactly like the record it is given;
+- between two calls that finished in the order they were made, also when one request is
+  exactly the other record's (a hedged request replayed on a later date);
 - between calls that sent the same model and messages (tool definitions and
   sampling parameters are not compared);
 - when the calls finished in the order they were made but the replayed program makes
