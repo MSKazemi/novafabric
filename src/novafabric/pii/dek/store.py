@@ -788,7 +788,7 @@ class DEKStore:
         is destroyed, and a capture that takes the DEK after that is seen under the write
         lock that it needs for the DEK. The holds are read after that second judgement, which
         can take long, and the legal-hold ledgers once more under the write lock. What arrives
-        in a store during *before_destroy* is listed and judged too.
+        at the top level of a store during *before_destroy* is listed and judged too.
 
         Otherwise: rewrites the store without its free space, where an older copy of the
         DEK can be (:func:`drop_old_key_copies`), overwrites the DEK bytes with
