@@ -65,6 +65,10 @@ def _length(value: Any) -> int:
     return sum(len(chunk) for chunk in iter_json(value))
 
 
+def _chunks(value: Any) -> list[bytes]:
+    return list(iter_json(value))
+
+
 async def streamed_json_response(content: dict[str, Any]) -> StreamingResponse:
     """A 200 JSON response whose body is produced while it is sent.
 
@@ -85,4 +89,21 @@ async def streamed_json_response(content: dict[str, Any]) -> StreamingResponse:
         iter_json(content),
         media_type="application/json",
         headers={"content-length": str(length)},
+    )
+
+
+async def encoded_json_response(content: dict[str, Any]) -> StreamingResponse:
+    """:func:`streamed_json_response`, with the whole body serialized before it returns.
+
+    *content* is not kept while the client reads, only the bytes of the body: for a
+    value that takes many times their memory.
+    """
+    try:
+        chunks = await asyncio.to_thread(_chunks, content)
+    except PydanticSerializationError:
+        chunks = await asyncio.to_thread(_chunks, await asyncio.to_thread(encodable, content))
+    return StreamingResponse(
+        iter(chunks),
+        media_type="application/json",
+        headers={"content-length": str(sum(map(len, chunks)))},
     )

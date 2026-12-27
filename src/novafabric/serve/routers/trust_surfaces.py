@@ -64,7 +64,7 @@ def build_trust_surfaces_router(
         cdir = resolve_capsule(run_id, capsule_dir)
         if hold_proof is not None:
             await hold_proof(cdir, request)
-        async with off_loop.manifest_turn(cdir):
+        async with off_loop.manifest_turn(request, cdir):
             radar = await off_loop.in_thread(
                 lambda: build_trust_radar(flags_from_capsule(cdir), capsule_id=run_id)
             )

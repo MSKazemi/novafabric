@@ -204,7 +204,7 @@ from novafabric.serve.inflight_bodies import install_body_budget
 from novafabric.serve.inflight_bodies import (
     max_inflight_body_bytes as resolve_max_inflight_body_bytes,
 )
-from novafabric.serve.json_stream import streamed_json_response
+from novafabric.serve.json_stream import encoded_json_response, streamed_json_response
 from novafabric.serve.lineage_scan import (
     MAX_VALIDATE_LINEAGE_BYTES,
     LineageAnswerTooLargeError,
@@ -3362,49 +3362,53 @@ def create_app(
         # line at a time (ADR-0339).
         bounds = read_bounds(diff_configured, shared=diff_shared, headers=request.headers)
         paged = limit is not None or offset > 0
-        if bounds is None and not paged:
-            async with off_loop.manifest_turn(cdir):
+        async with off_loop.manifest_turn(request, cdir) as large:
+            if bounds is None and not paged:
                 detail = await off_loop.in_thread(load_full_capsule, cdir)
-        else:
-            from novafabric.diff._engine import (  # noqa: PLC0415
-                ComparisonTooLargeError,
-                ReadLimits,
-            )
-            from novafabric.serve.run_detail_read import (  # noqa: PLC0415
-                RunChangedError,
-                RunRead,
-            )
-
-            limits = ReadLimits() if bounds is None else ReadLimits(*bounds)
-            read = RunRead(limits, offset, limit)
-
-            def bounded_read() -> dict[str, Any]:
-                read.check_size(cdir)
-                body = load_full_capsule(cdir, read.manifest, read.records, read.model_calls)
-                if paged:
-                    body["page"] = read.page()
-                return body
-
-            try:
-                detail = await asyncio.get_running_loop().run_in_executor(
-                    run_reads, bounded_read
+            else:
+                from novafabric.diff._engine import (  # noqa: PLC0415
+                    ComparisonTooLargeError,
+                    ReadLimits,
                 )
-            except ComparisonTooLargeError as exc:
-                message = too_large_detail(
-                    exc.measure, exc.limit, exc.found, run_id, file=exc.file, paged=paged
+                from novafabric.serve.run_detail_read import (  # noqa: PLC0415
+                    RunChangedError,
+                    RunRead,
                 )
-                raise HTTPException(status_code=413, detail=message) from exc
-            except RunChangedError as exc:
-                detail_text = "Not shown: run changed while reading, retry."
-                raise HTTPException(status_code=409, detail=detail_text) from exc
-        from novafabric.eval.score_store import seal_findings  # noqa: PLC0415
 
-        findings = await asyncio.to_thread(seal_findings, cdir)
-        if findings:  # the records are still returned, never without saying this
-            detail["findings"] = findings
-        full = full_paths(request)
-        detail = shown_fields(detail, "capsule_path", full=full)
-        detail["manifest"] = shown_manifest(detail["manifest"], full=full)
+                limits = ReadLimits() if bounds is None else ReadLimits(*bounds)
+                read = RunRead(limits, offset, limit)
+
+                def bounded_read() -> dict[str, Any]:
+                    read.check_size(cdir)
+                    body = load_full_capsule(cdir, read.manifest, read.records, read.model_calls)
+                    if paged:
+                        body["page"] = read.page()
+                    return body
+
+                try:
+                    detail = await asyncio.get_running_loop().run_in_executor(
+                        run_reads, bounded_read
+                    )
+                except ComparisonTooLargeError as exc:
+                    message = too_large_detail(
+                        exc.measure, exc.limit, exc.found, run_id, file=exc.file, paged=paged
+                    )
+                    raise HTTPException(status_code=413, detail=message) from exc
+                except RunChangedError as exc:
+                    detail_text = "Not shown: run changed while reading, retry."
+                    raise HTTPException(status_code=409, detail=detail_text) from exc
+            from novafabric.eval.score_store import seal_findings  # noqa: PLC0415
+
+            findings = await off_loop.in_thread(seal_findings, cdir)
+            if findings:  # the records are still returned, never without saying this
+                detail["findings"] = findings
+            full = full_paths(request)
+            detail = shown_fields(detail, "capsule_path", full=full)
+            detail["manifest"] = shown_manifest(detail["manifest"], full=full)
+            if large:
+                # Serialized inside the turn, so that the parsed detail is not kept for
+                # as long as the client takes to read it.
+                return await encoded_json_response(detail)
         # Sent in chunks: a long run's records are tens of megabytes (#270).
         return await streamed_json_response(detail)
 
@@ -3568,7 +3572,7 @@ def create_app(
 
         await _hold_files_to_limits(cdir, request, _case_files)
         try:
-            async with off_loop.manifest_turn(cdir):
+            async with off_loop.manifest_turn(request, cdir):
                 case = await off_loop.in_thread(SafetyCaseCompiler().build, cdir, template)
                 seal = await off_loop.in_thread(broken_seal, cdir)
         except TemplateError as exc:
@@ -4909,7 +4913,7 @@ def create_app(
         await _hold_lineage_to_limits(cdir, request, manifest=True)
         from novafabric.compliance.export._seal_guard import broken_seal  # noqa: PLC0415
 
-        async with off_loop.manifest_turn(cdir):
+        async with off_loop.manifest_turn(request, cdir):
             # A read answer that sends nothing: what the command refuses is said beside the events.
             seal = await off_loop.in_thread(broken_seal, cdir, exported=True)
             skipped: dict[str, int] = {}
@@ -11236,7 +11240,7 @@ def create_app(
 
         scan = _lineage_scan(request)
 
-        def _read_family() -> tuple[Any, Any, list[dict[str, Any]], list[Path]]:
+        def _read_parent() -> tuple[Any, Any]:
             # A sealed capsule's status is its signed payload's (ADR-0251), never an
             # unsealed capsule.yaml / capsule.json placed beside the seal.
             try:
@@ -11251,11 +11255,10 @@ def create_app(
                     status_code=422, detail=f"Cannot parse manifest: no manifest in {run_id}"
                 )
             # Only these two are kept: a parsed manifest takes much memory.
-            status = parent_manifest.data.get("status")
-            exit_code = parent_manifest.data.get("exit_code")
-            del parent_manifest
-            children: list[dict[str, Any]] = []
-            listed_dirs: list[Path] = []
+            return parent_manifest.data.get("status"), parent_manifest.data.get("exit_code")
+
+        def _find_children() -> list[tuple[Path, Any]]:
+            found: list[tuple[Path, Any]] = []
             # A sibling is listed only as a real directory, and each file is read
             # without following a link (iter_capsule_dirs / read_capsule_text_or_none).
             for child_dir in iter_capsule_dirs(capsule_dir, markers=("lineage.jsonl",)):
@@ -11268,35 +11271,52 @@ def create_app(
                         scan.keep(size)
                     except LineageAnswerTooLargeError as exc:
                         raise _lineage_too_large(exc, run_id) from exc
-                    try:
-                        child = read_capsule_manifest(child_dir, operation="nova serve")
-                        if child is not None:
-                            children.append({
-                                "run_id": child_dir.name,
-                                "status": child.data.get("status"),
-                                "edge_type": rec.get("edge_type"),
-                                "exit_code": child.data.get("exit_code"),
-                            })
-                            listed_dirs.append(child_dir)
-                    except CapsuleManifestError:
+                    found.append((child_dir, rec.get("edge_type")))
+                    break
+            return found
+
+        def _read_children(
+            found: list[tuple[Path, Any]],
+        ) -> tuple[list[dict[str, Any]], list[Path]]:
+            children: list[dict[str, Any]] = []
+            listed_dirs: list[Path] = []
+            for child_dir, edge_type in found:
+                try:
+                    child = read_capsule_manifest(child_dir, operation="nova serve")
+                    if child is not None:
                         children.append({
                             "run_id": child_dir.name,
-                            "status": "unknown",
-                            "edge_type": rec.get("edge_type"),
-                            "exit_code": None,
+                            "status": child.data.get("status"),
+                            "edge_type": edge_type,
+                            "exit_code": child.data.get("exit_code"),
                         })
                         listed_dirs.append(child_dir)
-                    except Exception:  # noqa: BLE001 - one unreadable run is not listed
-                        continue
-                    break
-            return status, exit_code, children, listed_dirs
+                except CapsuleManifestError:
+                    children.append({
+                        "run_id": child_dir.name,
+                        "status": "unknown",
+                        "edge_type": edge_type,
+                        "exit_code": None,
+                    })
+                    listed_dirs.append(child_dir)
+                except Exception:  # noqa: BLE001 - one unreadable run is not listed
+                    continue
+            return children, listed_dirs
 
         from novafabric.compliance.export._seal_guard import broken_seal  # noqa: PLC0415
 
-        async with off_loop.manifest_turn(parent_dir):
-            status, exit_code, children, listed_dirs = await off_loop.in_thread(_read_family)
-            invalid = await _seal_invalid_dirs(listed_dirs)
+        async with off_loop.manifest_turn(request, parent_dir):
+            status, exit_code = await off_loop.in_thread(_read_parent)
             parent_seal = await off_loop.in_thread(broken_seal, parent_dir)
+            found = await off_loop.in_thread(_find_children)
+        children: list[dict[str, Any]] = []
+        listed_dirs: list[Path] = []
+        invalid: set[str] = set()
+        if found:
+            # A turn of its own: the children may be large where the parent is not.
+            async with off_loop.manifest_turn(request, *(d for d, _ in found)):
+                children, listed_dirs = await off_loop.in_thread(_read_children, found)
+                invalid = await _seal_invalid_dirs(listed_dirs)
         for row, child_dir in zip(children, listed_dirs, strict=True):
             if str(child_dir) in invalid:
                 row[SEAL_INVALID_FIELD] = True
@@ -14983,7 +15003,7 @@ def create_app(
         await _hold_to_run_limits(cap, request)
         from novafabric.compliance.export._seal_guard import broken_seal  # noqa: PLC0415
 
-        async with off_loop.manifest_turn(cap):
+        async with off_loop.manifest_turn(request, cap):
             seal = await off_loop.in_thread(broken_seal, cap)
             try:
                 from novafabric.diagnose import attribute_failure

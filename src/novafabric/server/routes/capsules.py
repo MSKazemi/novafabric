@@ -694,13 +694,14 @@ def _index_and_meter(
 )
 async def get_capsule(
     run_id: str,
+    request: Request,
     store: Annotated[CapsuleStore, Depends(get_capsule_store)] = None,  # type: ignore[assignment]
     _auth: Annotated[AuthContext, Depends(require_role(Role.reader))] = None,  # type: ignore[assignment]
 ) -> dict[str, Any]:
     with _refusing(run_id):
         lease = await run_in_threadpool(store.materialize, run_id)
     with lease as cdir:
-        return await _capsule_detail(cdir)
+        return await _capsule_detail(cdir, request)
 
 
 def _manifest_detail(cdir: Path) -> dict[str, Any]:
@@ -714,10 +715,10 @@ def _manifest_detail(cdir: Path) -> dict[str, Any]:
     return detail
 
 
-async def _capsule_detail(cdir: Path) -> dict[str, Any]:
+async def _capsule_detail(cdir: Path, request: Request) -> dict[str, Any]:
     from novafabric.eval.score_store import seal_findings
 
-    async with off_loop.manifest_turn(cdir):
+    async with off_loop.manifest_turn(request, cdir):
         detail = await off_loop.in_thread(_manifest_detail, cdir)
         findings = await off_loop.in_thread(seal_findings, cdir)
     if findings:

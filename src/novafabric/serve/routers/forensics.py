@@ -193,7 +193,7 @@ def build_forensics_router(
             records, gaps = _collect_evidence(run_id, cdir, manifest)
             return merge_timeline(run_id, records, gaps=gaps).model_dump(mode="json")
 
-        async with off_loop.manifest_turn(cdir):
+        async with off_loop.manifest_turn(request, cdir):
             timeline = await off_loop.in_thread(_timeline)
             seal = await off_loop.in_thread(broken_seal, cdir)
         # A sealed capsule's reconstructed timeline is immutable, so a content
