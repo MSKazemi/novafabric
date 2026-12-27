@@ -890,6 +890,79 @@ def carry_holds(into_root: Path, lines: dict[str, list[str]]) -> None:
                 os.fsync(f.fileno())
 
 
+@dataclass(frozen=True)
+class LedgerMerge:
+    """What :func:`merge_ledger` did with the holds of an older copy of a ledger."""
+
+    #: Holds that are active in the live ledger because of the merge.
+    added: tuple[str, ...] = ()
+    #: Active in the copy, released here after the copy was made: they stay released.
+    released_since: tuple[str, ...] = ()
+    #: Released in the copy, active here: they stay active.
+    stays_active: tuple[str, ...] = ()
+
+
+def _released_after(released_at: str | None, taken_at: str) -> bool:
+    """True only when the release is known to be later than *taken_at*."""
+    try:
+        return datetime.fromisoformat(str(released_at)) >= datetime.fromisoformat(taken_at)
+    except (TypeError, ValueError):  # cannot tell, so the hold stays held
+        return False
+
+
+def merge_ledger(path: Path, registry: str, incoming: str, *, taken_at: str) -> LedgerMerge:
+    """Add to the ledger *path* what *incoming*, a copy made at *taken_at*, holds and it lacks.
+
+    A union that only appends: a hold that is active in either stays active, so no
+    hold is weakened. The one exception is a release made here after the copy was:
+    the copy is older than it and cannot undo it.
+
+    Raises:
+        OSError: the ledger cannot be read or written.
+        UnicodeDecodeError: the ledger is not UTF-8 text, so nothing is added to it.
+    """
+    validate_registry_name(registry)
+    with _ledger_lock(path.parent):
+        present = set(split_lines(path.read_bytes().decode("utf-8")))
+        records = read_ledger(path, registry)
+        known = {r.hold_id for r in records}
+        active = {r.hold_id for r in records if r.active}
+        released = {r.hold_id: r.released_at for r in records if not r.active}
+        lines: list[str] = []
+        added: list[str] = []
+        released_since: list[str] = []
+        stays_active: list[str] = []
+        for line in split_lines(incoming):
+            if not line.strip() or line in present:
+                continue
+            record = _parse_line(line, registry, path)
+            hold_id = record.hold_id
+            if record.corrupt:  # reads as an active hold, so it is kept
+                added.append(hold_id)
+            elif record.active:
+                if hold_id in active:
+                    continue
+                if _released_after(released.get(hold_id), taken_at):
+                    released_since.append(hold_id)
+                    continue
+                added.append(hold_id)
+                active.add(hold_id)
+            elif hold_id in active:
+                stays_active.append(hold_id)
+                continue
+            elif hold_id in known:
+                continue
+            known.add(hold_id)
+            present.add(line)
+            lines.append(line)
+        if lines:
+            with path.open("a+b") as f:
+                for line in lines:
+                    append_line(f, (line + "\n").encode("utf-8"), name=path.name)
+                os.fsync(f.fileno())
+    return LedgerMerge(tuple(added), tuple(released_since), tuple(stays_active))
+
+
 # ---------------------------------------------------------------------------
 # Writing
 # ---------------------------------------------------------------------------

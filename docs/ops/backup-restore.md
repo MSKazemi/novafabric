@@ -635,7 +635,8 @@ local stores (the ones it does not carry are listed below): `registry.db` (resto
 `capsules/`, `runs/`,
 `incidents.db`, `metadata.db`, `dek.db` (sensitive; restored 0600),
 `tsa_nonces.db`, `registries/` (legal holds, WORM locks, retention policies;
-restore adds missing files and never overwrites a live one, even with `--force`;
+restore adds missing files and never overwrites a live one, even with `--force`
+([how a live one is merged](#files-the-home-already-has));
 new in this release), `novaseal-merkle.db` (when local — a Postgres-backed seal
 log is skipped with a signed coverage row: it is in a set only when `--profile pg` dumped
 the database that holds it;
@@ -695,10 +696,29 @@ files aside together with it.
 **Erasure and import records (experimental, new in this release):** `evidence/erasure/`
 receipts (restored 0600), the erasure queue `erasure.db` (restored 0600) and
 `import-receipts/`. Restore adds the missing ones and never overwrites a live one,
-even with `--force`. Crypto-shred replay reads a receipt from the restored home when
+even with `--force` (see below). Crypto-shred replay reads a receipt from the restored home when
 the absolute path in the audit log no longer exists, and after that from the present
 home (`NOVAFABRIC_HOME`): see
 [A shred whose receipt is not found](#a-shred-whose-receipt-is-not-found).
+
+#### Files the home already has
+
+`restore --force` moves most data aside, but not the files under `registries/`, the erasure
+receipts, `erasure.db` or `import-receipts/`: those in the home are newer and are never
+replaced. Where the set's copy differs, the restore applies it as follows (experimental).
+
+| File | What the restore does |
+|---|---|
+| `registries/<r>/holds.jsonl` | Appends the holds that the live ledger lacks. A hold that is active in either stays active. A hold released after the set was taken stays released. |
+| `registries/<r>/worm.db` | Adds missing locks, keeps the later `locked_until` and every hold id. Stored bytes are never replaced. |
+| `erasure.db` | Adds missing requests and finishes a live open request that the set has finished. A finished request is not changed. |
+| anything else (a retention policy, a receipt), or one of the above that cannot be read or merged | Keeps the live file and fails the restore. |
+
+The `extract` step names what was merged. When something could not be applied, a failed
+`live-state` step names each file and why, the other steps still run, and the command exits 1.
+Extract the set's copy into an empty directory (`tar -xzf <set> <path>`), compare it with the
+live file and apply by hand what you need. Running the same restore again fails again for as
+long as the two files differ.
 
 **Not in a `local` set**, and named in its coverage table: `tokens.jsonl`,
 `.serve-token` and `.server-token` (issue new ones after a restore);

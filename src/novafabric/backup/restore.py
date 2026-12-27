@@ -20,6 +20,9 @@
    restored, nor are its stored scores or index rows (:func:`_erased_since`).
    After such a purge a knowledge graph kept in a capsule store is not restored
    either: it is rebuilt from the capsules (:func:`_is_graph_member`).
+   Holds, WORM locks, policies and erasure records that the home already has are
+   never overwritten: what can only grow is merged, and anything else of the set
+   that differs fails the restore (:mod:`novafabric.backup.live_state`).
    A set holds regular files only, so each restored capsule then gets back
    the format's required ``inputs/`` and ``outputs/`` directories when they
    are missing (an empty directory is not a member of any set).
@@ -110,6 +113,7 @@ from novafabric.backup.create import (
     _without_dsn,
     is_denied,
 )
+from novafabric.backup.live_state import merge_live_state
 from novafabric.backup.models import (
     PROFILE_LOCAL_FULL,
     PROFILE_MANIFEST_ONLY,
@@ -431,8 +435,8 @@ def restore_backup(
         m.path for m in restorable if erased and _is_graph_member(m, home, roots)
     ]
     restorable = [m for m in restorable if m.path not in graph_members]
-    # Holds, WORM locks and policies only get added back, never rolled back: a
-    # hold placed after the backup must survive a restore.
+    # Holds, WORM locks and policies are never overwritten: a hold placed after the
+    # backup must survive a restore. What the set has of them is merged (step 3).
     live_registry_files = {
         m.path for m in restorable if _is_registry_member(m) and os.path.lexists(home / m.path)
     }
@@ -497,6 +501,13 @@ def restore_backup(
                 return _failed_result(verdict, home, steps, moved_aside, notices)
 
         # --- 3. extract members (manifest-listed paths only) --------------------
+        # Merged first: a restore that stops part-way then has the set's holds too.
+        merged = merge_live_state(
+            set_path,
+            home,
+            [m for m in restorable if m.path in live_registry_files | live_records],
+            taken_at=manifest.created_at,
+        )
         restorable = [
             m for m in restorable if m.path not in live_registry_files | live_records
         ]
@@ -535,6 +546,7 @@ def restore_backup(
                 f"; {len(live_records)} live erasure and import record file(s) kept, not "
                 "overwritten"
             )
+        detail += "".join(f"; {note}" for note in merged.applied)
         recreated = _recreate_required_capsule_dirs(home, restorable, roots)
         if recreated:
             detail += (
@@ -547,6 +559,8 @@ def restore_backup(
                 "restore key material"
             )
         steps.append(RestoreStepResult(name="extract", ok=True, detail=detail))
+        if merged.not_applied:
+            steps.append(_not_applied_step(set_path, merged.not_applied))
 
         # --- 3b. pg profile: restore the dump into the target DB (ADR-0217) -----
         if is_pg:
@@ -669,6 +683,20 @@ def restore_backup(
 # ---------------------------------------------------------------------------
 # Steps
 # ---------------------------------------------------------------------------
+
+def _not_applied_step(set_path: Path, not_applied: list[str]) -> RestoreStepResult:
+    """The failed step for what the set holds and the home does not have after it."""
+    return RestoreStepResult(
+        name="live-state",
+        ok=False,
+        detail=(
+            f"{len(not_applied)} file(s) of this set were NOT applied, because the home has "
+            f"its own, which are never overwritten: {'; '.join(not_applied)}. The other steps "
+            "ran. Extract the set's copy into an empty directory (`tar -xzf "
+            f"{printable(str(set_path))} <path>`), compare, and apply by hand what you need"
+        ),
+    )
+
 
 def _verify_set(set_path: Path, *, signer_key: Optional[str] = None) -> VerifyResult:
     try:
