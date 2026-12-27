@@ -26,6 +26,7 @@ dependency.
 
 from __future__ import annotations
 
+import contextlib
 import json
 import logging
 import sqlite3
@@ -101,6 +102,7 @@ class LocalWal:
         self._conn.executescript(_DDL)
         self._migrate_add_attempts()
         self._migrate_add_put_metadata()
+        self._migrate_add_drain_state()
         self._conn.commit()
 
     def _migrate_add_attempts(self) -> None:
@@ -125,9 +127,33 @@ class LocalWal:
         if "stats_json" not in cols:
             add_column_if_missing(self._conn, "wal_entries", "stats_json", "TEXT")
 
+    def _migrate_add_drain_state(self) -> None:
+        """Additive migration: what a later drain attempt needs to know about a row."""
+        cols = {row[1] for row in self._conn.execute("PRAGMA table_info(wal_entries)")}
+        if "requeued" not in cols:
+            add_column_if_missing(
+                self._conn, "wal_entries", "requeued", "INTEGER NOT NULL DEFAULT 0"
+            )
+        if "signed_leaf_json" not in cols:
+            add_column_if_missing(self._conn, "wal_entries", "signed_leaf_json", "TEXT")
+
     # -----------------------------------------------------------------------
     # Write
     # -----------------------------------------------------------------------
+
+    def _write(self, sql: str, params: tuple[object, ...]) -> sqlite3.Cursor:
+        """Run one write statement and commit it, or leave nothing of it behind."""
+        with self._lock:
+            try:
+                cur = self._conn.execute(sql, params)
+                self._conn.commit()
+            except sqlite3.Error:
+                # A failed commit can leave the transaction open: this connection
+                # would then read a change that was never saved.
+                with contextlib.suppress(sqlite3.Error):
+                    self._conn.rollback()
+                raise
+        return cur
 
     def enqueue(
         self,
@@ -150,20 +176,17 @@ class LocalWal:
             Row ID of the inserted WAL entry.
         """
         now_iso = datetime.now(tz=timezone.utc).isoformat()
-        with self._lock:
-            cur = self._conn.execute(
-                """
-                INSERT INTO wal_entries (capsule_uri, capsule_sha256, tenant, run_id,
-                                         uploaded_at, compression_dict_id, stats_json)
-                VALUES (?, ?, ?, ?, ?, ?, ?)
-                """,
-                (
-                    capsule_uri, capsule_sha256, tenant, run_id, now_iso,
-                    compression_dict_id, json.dumps(stats) if stats else None,
-                ),
-            )
-            self._conn.commit()
-            row_id = cur.lastrowid
+        row_id = self._write(
+            """
+            INSERT INTO wal_entries (capsule_uri, capsule_sha256, tenant, run_id,
+                                     uploaded_at, compression_dict_id, stats_json)
+            VALUES (?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                capsule_uri, capsule_sha256, tenant, run_id, now_iso,
+                compression_dict_id, json.dumps(stats) if stats else None,
+            ),
+        ).lastrowid
         log.debug("WAL enqueue: row_id=%d capsule_uri=%s", row_id, capsule_uri)
         return row_id  # type: ignore[return-value]
 
@@ -171,30 +194,36 @@ class LocalWal:
     # Read / drain
     # -----------------------------------------------------------------------
 
-    def pending_entries(self, limit: int | None = None) -> list[tuple[int, WalEntry]]:
+    def pending_entries(
+        self, limit: int | None = None, *, after_id: int = 0
+    ) -> list[tuple[int, WalEntry]]:
         """Return undrained WAL entries as ``(row_id, WalEntry)`` tuples, oldest first.
 
         Args:
             limit: Return at most this many entries (``None``: all of them).
+            after_id: Start after this row id and wrap to the oldest (0: from
+                      the oldest).
 
         Raises:
             ValueError: if *limit* is not ``None`` and below 1.
         """
-        return self._entries(0, limit)
+        return self._entries(0, limit, after_id)
 
     def poisoned_entries(self) -> list[tuple[int, WalEntry]]:
         """Return dead-lettered entries as ``(row_id, WalEntry)`` tuples, oldest first."""
         return self._entries(_DRAINED_POISONED, None)
 
-    def _entries(self, state: int, limit: int | None) -> list[tuple[int, WalEntry]]:
+    def _entries(
+        self, state: int, limit: int | None, after_id: int = 0
+    ) -> list[tuple[int, WalEntry]]:
         # *state* is a module constant, written into the SQL so that the partial
         # index ``idx_wal_undrained`` still serves the pending query.
         sql = f"""
             SELECT id, capsule_uri, capsule_sha256, tenant, run_id, uploaded_at,
-                   compression_dict_id, stats_json
+                   compression_dict_id, stats_json, requeued, signed_leaf_json
             FROM wal_entries
             WHERE drained = {state:d}
-            ORDER BY id
+            ORDER BY id <= {after_id:d}, id
             """
         params: tuple[int, ...] = ()
         if limit is not None:
@@ -207,7 +236,7 @@ class LocalWal:
         result = []
         for row in rows:
             (row_id, capsule_uri, capsule_sha256, tenant, run_id, uploaded_at,
-             compression_dict_id, stats_json) = row
+             compression_dict_id, stats_json, requeued, signed_leaf_json) = row
             result.append((
                 row_id,
                 WalEntry(
@@ -218,28 +247,28 @@ class LocalWal:
                     uploaded_at=uploaded_at,
                     compression_dict_id=compression_dict_id,
                     stats=json.loads(stats_json) if stats_json else {},
+                    requeued=bool(requeued),
+                    signed_leaf=json.loads(signed_leaf_json) if signed_leaf_json else None,
                 ),
             ))
         return result
 
     def mark_drained(self, row_id: int) -> None:
         """Mark a WAL entry as successfully drained (signed + chain-committed)."""
-        with self._lock:
-            self._conn.execute(
-                "UPDATE wal_entries SET drained = 1 WHERE id = ?",
-                (row_id,),
-            )
-            self._conn.commit()
+        self._write("UPDATE wal_entries SET drained = 1 WHERE id = ?", (row_id,))
         log.debug("WAL drained: row_id=%d", row_id)
+
+    def save_signed_leaf(self, row_id: int, leaf: dict[str, str]) -> None:
+        """Keep the NovaSeal leaf of a row, so a later attempt does not sign again."""
+        self._write(
+            "UPDATE wal_entries SET signed_leaf_json = ? WHERE id = ?",
+            (json.dumps(leaf), row_id),
+        )
 
     def record_failure(self, row_id: int) -> int:
         """Increment the drain-attempt counter for a row; return the new count."""
+        self._write("UPDATE wal_entries SET attempts = attempts + 1 WHERE id = ?", (row_id,))
         with self._lock:
-            self._conn.execute(
-                "UPDATE wal_entries SET attempts = attempts + 1 WHERE id = ?",
-                (row_id,),
-            )
-            self._conn.commit()
             row = self._conn.execute(
                 "SELECT attempts FROM wal_entries WHERE id = ?", (row_id,)
             ).fetchone()
@@ -247,12 +276,9 @@ class LocalWal:
 
     def mark_poisoned(self, row_id: int) -> None:
         """Dead-letter a row: exclude it from ``pending_entries`` until it is requeued."""
-        with self._lock:
-            self._conn.execute(
-                "UPDATE wal_entries SET drained = ? WHERE id = ?",
-                (_DRAINED_POISONED, row_id),
-            )
-            self._conn.commit()
+        self._write(
+            "UPDATE wal_entries SET drained = ? WHERE id = ?", (_DRAINED_POISONED, row_id)
+        )
         log.warning("WAL poisoned (dead-lettered): row_id=%d", row_id)
 
     def requeue_poisoned(self, row_id: int | None = None) -> int:
@@ -264,14 +290,12 @@ class LocalWal:
         Returns:
             Number of rows requeued; 0 if *row_id* is not a dead-lettered row.
         """
-        sql = "UPDATE wal_entries SET drained = 0, attempts = 0 WHERE drained = ?"
+        sql = "UPDATE wal_entries SET drained = 0, attempts = 0, requeued = 1 WHERE drained = ?"
         params: tuple[int, ...] = (_DRAINED_POISONED,)
         if row_id is not None:
             sql += " AND id = ?"
             params += (row_id,)
-        with self._lock:
-            requeued = self._conn.execute(sql, params).rowcount
-            self._conn.commit()
+        requeued = self._write(sql, params).rowcount
         if requeued:
             log.info("WAL requeued %d dead-lettered row(s)", requeued)
         return requeued

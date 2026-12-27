@@ -114,11 +114,14 @@ _NOT_THE_ROW = (
 def _object_is_missing_or_damaged(exc: BaseException) -> bool:
     """Whether *exc* says that this one object is gone or does not hold its bytes."""
     if isinstance(exc, FileNotFoundError):
-        return True
+        # With an errno it is a local file, such as a key file or a login token file.
+        # The adapter that keeps objects in memory raises it without one.
+        return exc.errno is None
     names = {f"{cls.__module__}.{cls.__name__}" for cls in type(exc).__mro__}
     return (
         "botocore.exceptions.FlexibleChecksumError" in names
-        or _s3_answer(exc, "Error", "Code") == "NoSuchKey"
+        # InvalidCiphertextException: AWS KMS says the wrapped data key is damaged.
+        or _s3_answer(exc, "Error", "Code") in ("NoSuchKey", "InvalidCiphertextException")
         or getattr(exc, "error_code", None) == "BlobNotFound"  # azure
         or ("google.api_core.exceptions.NotFound" in names and "No such object" in str(exc))
     )

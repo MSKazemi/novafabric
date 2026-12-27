@@ -27,7 +27,8 @@ Bounds:
 
 - each tick drains at most ``max_per_tick`` WAL rows, and stops at the first
   ``NovaSealUnavailable``, or after two rows in a row for which the store gave
-  no answer (the remaining rows would fail the same way);
+  no answer (the remaining rows would fail the same way), or at a failed WAL
+  write; the next tick goes on after the last row tried and wraps to the oldest;
 - after a tick in which rows were tried and none drained, or the drain itself
   raised, the wait before the next tick grows exponentially, with jitter, up to
   ``max_backoff_s``; a tick that drains a row, or finds nothing pending, resets

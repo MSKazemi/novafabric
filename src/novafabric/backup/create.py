@@ -869,9 +869,9 @@ def _collect_object_store(
             raise BackupCreateError(
                 f"Local WAL at {wal_db_path} has {poisoned} dead-lettered upload(s) "
                 "that will never be chained — a manifest-only set cannot cover them. "
-                "Repair the cause and requeue them "
-                "(ObjectCapsuleStore.requeue_dead_lettered()), or pass "
-                "--allow-pending-wal to record the gap and proceed."
+                "No nova command requeues them: repair the cause, then call "
+                "requeue_dead_lettered() and drain_wal() on your ObjectCapsuleStore "
+                "in Python, or pass --allow-pending-wal to record the gap and proceed."
             )
 
     fingerprint = BackendFingerprint(

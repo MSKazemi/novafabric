@@ -49,6 +49,7 @@ import hashlib
 import json
 import logging
 import random
+import sqlite3
 import threading
 from collections.abc import Callable
 from typing import Any, Literal
@@ -77,7 +78,7 @@ from novafabric.object_capsule_store.exceptions import (
 from novafabric.object_capsule_store.local_wal import DEFAULT_MAX_WAL_ATTEMPTS, LocalWal
 from novafabric.object_capsule_store.manifest_chain import ManifestChainWriter
 from novafabric.object_capsule_store.models import CapsuleReceipt, ReceiptStatus, WalEntry
-from novafabric.object_capsule_store.novaseal_client import NovaSealClient
+from novafabric.object_capsule_store.novaseal_client import NovaSealClient, NovaSealLeaf
 from novafabric.object_capsule_store.wal_drainer import (
     DEFAULT_INTERVAL_S,
     DEFAULT_MAX_BACKOFF_S,
@@ -97,7 +98,9 @@ _DEFAULT_CHECKPOINT_EVERY = 1_000
 #: String fields of a ``novaseal.json`` sibling, besides ``capsule_sha256``.
 _SIBLING_FIELDS = ("leaf_hash", "signed_at", "dsse_envelope")
 
-_DrainOutcome = Literal["drained", "unavailable", "no_answer", "store_error", "failed"]
+_DrainOutcome = Literal[
+    "drained", "unavailable", "no_answer", "store_error", "failed", "wal_failed"
+]
 
 
 class ObjectCapsuleStore:
@@ -136,6 +139,10 @@ class ObjectCapsuleStore:
         # Serialises drains: a manual drain_wal() racing the background drainer
         # would sign the same row twice and append two chain commits for it.
         self._drain_lock = threading.Lock()
+        # Both guarded by _drain_lock. The last row a limited drain tried, so the
+        # next one goes on from there; and the leaves the WAL could not take.
+        self._drain_after_id = 0
+        self._unsaved_leaves: dict[int, NovaSealLeaf] = {}
         self._drainer_guard = threading.Lock()
         self._drainer: WalDrainer | None = None
 
@@ -533,7 +540,7 @@ class ObjectCapsuleStore:
     # -----------------------------------------------------------------------
 
     def drain_wal(self, limit: int | None = None) -> int:
-        """Attempt to drain pending WAL entries, oldest first.
+        """Attempt to drain pending WAL entries.
 
         For each undrained entry, re-attempts NovaSeal signing and chain commit.
         Entries that fail are left undrained for the next drain cycle. A failure
@@ -541,10 +548,14 @@ class ObjectCapsuleStore:
         against the entry. Any other failure, such as a missing or altered
         object, is counted, and after ``max_wal_attempts`` the entry is
         dead-lettered (see :meth:`requeue_dead_lettered`). Drains on one store
-        never overlap: a second caller waits for the first.
+        never overlap: a second caller waits for the first. The pass ends early
+        if a write to the WAL fails.
 
         Args:
-            limit: Try at most this many entries (``None``: all pending).
+            limit: Try at most this many entries (``None``: all pending, oldest
+                   first). With a limit, a drain goes on after the last entry an
+                   earlier one tried and wraps to the oldest, so entries that
+                   keep failing cannot hold back the ones behind them.
 
         Returns:
             Number of entries successfully drained.
@@ -566,7 +577,9 @@ class ObjectCapsuleStore:
         *stop_on_unavailable* ends the pass at the first ``NovaSealUnavailable``,
         or after ``NO_ANSWERS_TO_STOP`` rows in a row for which the store gave no
         answer (the background drainer's choice: the remaining rows would fail
-        the same way). *should_stop* is checked before each row so a stop is prompt.
+        the same way). A failed WAL write always ends the pass: nothing done
+        after it could be recorded. *should_stop* is checked before each row so a
+        stop is prompt.
         """
         if limit is not None and limit < 1:
             raise ValueError(f"limit must be >= 1 or None, got {limit!r}")
@@ -574,11 +587,17 @@ class ObjectCapsuleStore:
         drained = 0
         no_answers = 0
         with self._drain_lock:
-            for row_id, entry in self._wal.pending_entries(limit=limit):
+            after_id = 0 if limit is None else self._drain_after_id
+            for row_id, entry in self._wal.pending_entries(limit=limit, after_id=after_id):
                 if should_stop is not None and should_stop():
                     break
                 attempted += 1
                 outcome = self._drain_one(row_id, entry)
+                if outcome == "wal_failed":
+                    break
+                # NovaSeal being down is not about this row: try it again first.
+                if limit is not None and outcome != "unavailable":
+                    self._drain_after_id = row_id
                 if outcome == "drained":
                     drained += 1
                 no_answers = no_answers + 1 if outcome == "no_answer" else 0
@@ -594,8 +613,9 @@ class ObjectCapsuleStore:
         Returns ``"drained"``; ``"unavailable"`` when NovaSeal is still down;
         ``"no_answer"`` or ``"store_error"`` when the store, the network or the
         WAL failed (in these three the row stays pending, its attempt counter
-        untouched); or ``"failed"`` on any other error (counted, and the row is
-        dead-lettered once it reaches ``max_wal_attempts``).
+        untouched); ``"wal_failed"`` when the WAL could not be written; or
+        ``"failed"`` on any other error (counted, and the row is dead-lettered
+        once it reaches ``max_wal_attempts``).
         """
         try:
             # The row may be old: committing over a lost or damaged object would
@@ -608,7 +628,12 @@ class ObjectCapsuleStore:
             sibling_exists = self._adapter.object_exists(novaseal_key)
             if sibling_exists:
                 self._check_existing_sibling(novaseal_key, entry.capsule_sha256)
-            leaf = self._novaseal.sign(entry.capsule_sha256)
+            # A requeued or once-signed row may be listed already: the capsule was
+            # stored again, or an earlier attempt committed it and could not say so.
+            if (entry.requeued or entry.signed_leaf) and self._is_committed(entry):
+                self._wal.mark_drained(row_id)
+                return "drained"
+            leaf = self._leaf_for(row_id, entry)
             novaseal_payload = json.dumps({
                 "capsule_sha256": entry.capsule_sha256,
                 "leaf_hash": leaf.leaf_hash,
@@ -639,6 +664,8 @@ class ObjectCapsuleStore:
             # Transient: leave the row pending, retry on the next drain.
             log.debug("WAL drain: NovaSeal still unavailable for row_id=%d", row_id)
             return "unavailable"
+        except sqlite3.Error as exc:
+            return self._wal_failed(row_id, exc)
         except Exception as exc:
             if failure_is_not_the_rows(exc):
                 # An outage of any length must not use up the row's attempts.
@@ -650,9 +677,13 @@ class ObjectCapsuleStore:
             # The row's own failure. Count the attempt and dead-letter the row
             # once it exceeds the bound, so a poison entry can't be retried
             # forever on every drain cycle. (Enterprise-hardening 3.4.)
-            attempts = self._wal.record_failure(row_id)
+            try:
+                attempts = self._wal.record_failure(row_id)
+                if attempts >= self._max_wal_attempts:
+                    self._wal.mark_poisoned(row_id)
+            except sqlite3.Error as wal_exc:
+                return self._wal_failed(row_id, wal_exc)
             if attempts >= self._max_wal_attempts:
-                self._wal.mark_poisoned(row_id)
                 log.error(
                     "WAL drain: row_id=%d dead-lettered after %d attempts: %s",
                     row_id, attempts, exc,
@@ -664,6 +695,45 @@ class ObjectCapsuleStore:
                 )
             return "failed"
         return "drained"
+
+    def _wal_failed(self, row_id: int, exc: sqlite3.Error) -> _DrainOutcome:
+        log.error(
+            "WAL drain: cannot write the WAL at row_id=%d, stopping this pass: %s", row_id, exc
+        )
+        return "wal_failed"
+
+    def _is_committed(self, entry: WalEntry) -> bool:
+        """Whether the chain of the row's run already lists its capsule."""
+        return any(
+            commit.operation == "put" and commit.capsule_uri == entry.capsule_uri
+            for commit in self._chain.read_chain(
+                entry.tenant, entry.run_id, verify_integrity=False
+            )
+        )
+
+    def _leaf_for(self, row_id: int, entry: WalEntry) -> NovaSealLeaf:
+        """The row's NovaSeal leaf: the saved one, or a new one, saved before use.
+
+        Saving comes before the upload and the commit, so a WAL that cannot be
+        written stops the row here, and no attempt after the first signs it again.
+        """
+        saved = entry.signed_leaf
+        if saved is not None:
+            return NovaSealLeaf(
+                leaf_hash=saved["leaf_hash"],
+                signed_at=saved["signed_at"],
+                dsse_envelope_bytes=saved["dsse_envelope"].encode("utf-8"),
+            )
+        leaf = self._unsaved_leaves.get(row_id) or self._novaseal.sign(entry.capsule_sha256)
+        record = {
+            "leaf_hash": leaf.leaf_hash,
+            "signed_at": leaf.signed_at,
+            "dsse_envelope": leaf.dsse_envelope_bytes.decode("utf-8"),
+        }
+        self._unsaved_leaves[row_id] = leaf
+        self._wal.save_signed_leaf(row_id, record)
+        del self._unsaved_leaves[row_id]
+        return leaf
 
     # -----------------------------------------------------------------------
     # Opt-in background drainer and WAL backlog (experimental)

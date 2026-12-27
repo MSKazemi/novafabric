@@ -440,28 +440,54 @@ store.stop_wal_drainer(timeout=5.0)   # True once the thread has exited
 
 The drainer is one daemon thread. Its first tick runs at once, so rows left by an
 earlier process get one attempt without the constructor waiting on NovaSeal. Each
-tick tries at most `max_per_tick` rows, oldest first, and stops at the first
-"NovaSeal unavailable", or after two rows in a row for which the object store
-gave no answer. After a tick that tried rows and drained none, the wait
-grows exponentially, with random jitter, from `interval_s` up to `max_backoff_s`;
-a tick that drains a row resets it. A second `start_wal_drainer()` while one runs
-raises `WalDrainerAlreadyRunning`. `drain_wal(limit=N)` still drains by hand, and
-two drains on one store never overlap.
+tick tries at most `max_per_tick` rows and ends early at the first "NovaSeal
+unavailable", after two rows in a row for which the object store gave no answer,
+or at a failed write to the WAL. After a tick that tried rows and drained none,
+the wait grows exponentially, with random jitter, from `interval_s` up to
+`max_backoff_s`; a tick that drains a row resets it. A second
+`start_wal_drainer()` while one runs raises `WalDrainerAlreadyRunning`.
+`drain_wal(limit=N)` still drains by hand, and two drains on one store never
+overlap.
 
-A drain reads each uploaded object back before signing it. A missing or altered
-object is not committed; the row is counted as a failed attempt and is
-dead-lettered after `max_wal_attempts`. The same applies when a `novaseal.json`
-already at the capsule's key is not a seal of that capsule; `put_capsule()` then
-raises `CapsuleIntegrityError`.
+A tick, or `drain_wal(limit=N)`, goes on after the last row the previous one tried
+and wraps to the oldest, so rows that keep failing do not hold back the rows
+behind them. `drain_wal()` without a limit tries every row, oldest first. After a
+failure, capsules can therefore be committed in another order than they were
+uploaded. Many rows with no answer in one block (one jurisdiction's backend down,
+for example) are passed two per tick.
 
-An outage does not count. When NovaSeal, the object store, the network or the WAL
-database fails (including timeouts, throttling, 5xx answers, refused access and a
-missing bucket), the row stays pending for as long as it takes. A store error
-that does not go away therefore shows as a growing oldest-pending age, not as a
-dead-lettered row.
+A drain reads each uploaded object back before signing it. Whether a failed row
+counts an attempt, and is dead-lettered after `max_wal_attempts`, depends on the
+error:
+
+| Failure | Counted |
+|---|---|
+| NovaSeal does not sign | no |
+| An error of the S3, Azure or GCS client or its HTTP layer: network, timeout, throttling, 5xx, refused access or login, missing bucket | no |
+| Any other operating-system error (including a missing local key file or login token file), a WAL database error, a rejected upload checksum, an Object Lock that cannot be applied or read back, a chain commit conflict | no |
+| The object is gone (S3 `NoSuchKey`, Azure `BlobNotFound`, GCS "No such object") or its bytes are not the ones uploaded | yes |
+| AWS KMS rejects the wrapped data key (`InvalidCiphertextException`) | yes |
+| Everything else: a `novaseal.json` at the capsule's key that is not a seal of it, a damaged chain, a shredded or undecryptable object (including with a wrong or malformed local key file) | yes |
+
+An error that wraps another is judged by the outermost one in its chain of causes
+that the table names; the last line is for chains where none is named. A row that
+is not counted stays pending for as long as the error lasts, so it shows as a growing
+oldest-pending age, not as a dead-lettered row. This includes errors that will not
+go away by themselves, such as access denied to one object, or a damaged wrapped
+key under Azure Key Vault or GCP KMS. `put_capsule()` raises
+`CapsuleIntegrityError` when what is already at the key is not the capsule or its
+seal.
+
+The NovaSeal leaf of a row is saved in the WAL before anything is committed, and
+used again, so a failing upload or commit does not sign the row again. A failed
+WAL write ends the pass. A leaf that the WAL did not take is kept in memory, so the
+same store object does not sign that row again, and a row that was committed but
+could not be marked is found in the chain and not committed again.
 
 A dead-lettered row is not retried and is no longer in the pending count. List
-such rows, repair the cause, and requeue them; their attempts start again at zero:
+such rows, repair the cause, and requeue them; their attempts start again at zero.
+A requeued capsule that the chain already lists, because it was stored again, is
+not committed twice. No `nova` command does this:
 
 ```python
 store.dead_lettered_count()
