@@ -593,6 +593,47 @@ def test_a_run_with_text_under_the_key_is_shown_as_apply_would_keep_it(
     assert held(Authorization=f"Bearer {secret}") == ["subject_in_retained_capsule"]
 
 
+def test_the_deadline_stops_the_reading_of_a_capsule(
+    home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Also between the values of one capsule: the request's thread must be let go."""
+    from novafabric.pii import envelope
+    from novafabric.pii.capture_stage import SubjectEnvelopeStage
+
+    monkeypatch.setenv("NOVA_PII_PEPPER", "pepper-of-now")
+    store = home / "capsules"
+    _capsule(store, RUNS[0], pii_subject_id="subject-one")
+    recent = _capsule(store, RUNS[1])
+    manifest = yaml.safe_load((recent / "capsule.yaml").read_text())
+    manifest["created_at"] = datetime.now(timezone.utc).isoformat()
+    (recent / "capsule.yaml").write_text(yaml.safe_dump(manifest))
+    output = recent / "outputs" / "stdout.txt"
+    output.parent.mkdir()
+    output.write_text("contact someone@example.com\n")
+    stage = SubjectEnvelopeStage("subject-one", pepper=b"pepper-of-before")
+    stage.run(recent, RUNS[1], targets=[("outputs/stdout.txt", "output-artifact")])
+    # Off the line it was made for, no value opens, so the reading would try every one.
+    output.write_text("\n" + output.read_text() * 200)
+    _policy(_binding("shred-old", "crypto-shred"))
+    tried: list[None] = []
+    real = envelope.open_value
+
+    def counting(*args: Any, **kwargs: Any) -> str:
+        tried.append(None)
+        return real(*args, **kwargs)
+
+    def late(stores: object) -> None:
+        if tried:  # the time is up once a value was tried
+            raise TimeoutError
+
+    monkeypatch.setattr(envelope, "open_value", counting)
+    monkeypatch.setattr(console_read, "_check_time", late)
+
+    _refused(_client(store), "plan", 504, tmp_path)
+
+    assert len(tried) == 1
+
+
 def test_a_preview_that_cannot_read_the_keys_says_so_and_shreds_nothing(
     home: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

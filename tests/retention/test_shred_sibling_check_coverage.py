@@ -1628,10 +1628,9 @@ def test_the_log_names_the_capsule_and_the_file_that_cannot_be_read(
     assert any("model-calls.jsonl" in m and "run-old" in m for m in said), said
 
 
-def _read_back(capsule: Path, where: str) -> Path:
-    """*capsule* of a workload that read an earlier capture's token back 16 times, then
-    handled the subject's text itself: 16 tokens of one reference that no key opens there,
-    ahead of the one that the subject's key opens."""
+def _many_tokens(capsule: Path, where: str) -> Path:
+    """*capsule* with 17 tokens in *where*; the last one is its own, the others are of
+    another run."""
     home = capsule.parents[1]
     earlier = _captured(_capsule(home / "earlier", "run-before"))
     copied = (earlier / "outputs" / "stdout.txt").read_text().strip()
@@ -1653,17 +1652,17 @@ def _read_back(capsule: Path, where: str) -> Path:
 
 @pytest.mark.parametrize("where", ["outputs/stdout.txt", "model-calls.jsonl"])
 @pytest.mark.parametrize("stays", ["locked", "not due by a binding"])
-def test_tokens_that_no_key_opens_do_not_hide_one_that_a_due_key_opens(
+def test_a_due_key_is_tried_on_every_token_of_a_kept_capsule(
     capsules: Path, stays: str, where: str
 ) -> None:
     env = "dev" if stays == "locked" else "prod"
-    kept = _read_back(_capsule(capsules, "run-old", env=env), where)
+    kept = _many_tokens(_capsule(capsules, "run-old", env=env), where)
     if stays == "locked":
         _lock(capsules, "run-old")
     store = DEKStore(capsules.parent / "dek.db")
     keys = store.read_keys()
     store.close()
-    # The layout does reach the limit: only the key of a due subject is tried past it.
+    # Only the key of a due subject is tried on every token.
     assert subjects_opened(kept, keys, due=set()) == set()
     assert subjects_opened(kept, keys, due={SUBJECT}) == {SUBJECT}
 
@@ -1676,12 +1675,12 @@ def test_tokens_that_no_key_opens_do_not_hide_one_that_a_due_key_opens(
     assert held["run-dev"] == said
 
 
-def test_a_capsule_with_such_tokens_that_arrives_while_the_sweep_runs_keeps_the_key(
+def test_a_capsule_of_many_tokens_that_arrives_while_the_sweep_runs_keeps_the_key(
     capsules: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     _while_it_runs(
         monkeypatch,
-        lambda: _read_back(_capsule(capsules, "run-old", env="prod"), "model-calls.jsonl"),
+        lambda: _many_tokens(_capsule(capsules, "run-old", env="prod"), "model-calls.jsonl"),
     )
     _apply("--yes")
     assert _key_is_live(capsules)
@@ -1713,10 +1712,29 @@ def test_an_erased_subject_costs_a_bounded_number_of_tries(
 
     assert _reasons()["run-dev"] == ("applied", None)
     # One file, one reference, 200 tokens: each reading gives up on a key after 16 of them,
-    # except on the key of the due subject, which may be the one for any later token.
+    # except on the key of the due subject, which is tried on every one.
     # The run reads it twice (the sweep, then the preview of what it did not act on).
     assert 0 < tried.count("carol") <= 2 * 16
     assert 200 <= tried.count(SUBJECT) <= 2 * 200
+
+
+def test_a_preview_judges_which_capsules_stay_once(
+    capsules: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Not once for every capsule it previews."""
+    for number in range(11):
+        _capsule(capsules, f"run-{number}")
+    judged: list[str] = []
+    real = SweepExecutor._stays
+
+    def counting(self: SweepExecutor, other: Any) -> bool:
+        judged.append(other.item_id)
+        return real(self, other)
+
+    monkeypatch.setattr(SweepExecutor, "_stays", counting)
+
+    assert _held("plan") == {}
+    assert 0 < len(judged) <= 2 * 12
 
 
 @pytest.mark.parametrize("command", [("plan",), ("apply", "--dry-run")], ids=["plan", "dry-run"])
