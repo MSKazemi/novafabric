@@ -45,7 +45,7 @@ from novafabric.server.challenge import SCIM_REALM, bearer_challenge
 from novafabric.server.config import ServerConfig
 from novafabric.server.deps import DbPath
 from novafabric.server.rbac_store import LastAdminError
-from novafabric.server.route_audit import audited
+from novafabric.server.route_audit import audited, chained
 from novafabric.server.schemas import request_body
 from novafabric.server.scim_schemas import (
     ScimErrorBody,
@@ -445,7 +445,7 @@ def _oidc_configured(request: Request) -> bool:
 
 
 def _revoke_all_roles(
-    user_name: str, *, oidc_configured: bool, db_path: Path | None
+    user_name: str, actor: str, *, oidc_configured: bool, db_path: Path | None
 ) -> tuple[list[str], list[str]]:
     """Revoke every role assignment for *user_name*.
 
@@ -457,11 +457,13 @@ def _revoke_all_roles(
     ordered = sorted(roles_before, key=lambda r: (r != "admin", r))
     for role in ordered:
         try:
-            rbac_store.revoke_role(
+            revoked = rbac_store.revoke_role(
                 user_name, role, oidc_configured=oidc_configured, db_path=db_path
             )
         except LastAdminError as exc:
             raise _ScimError(409, str(exc), "mutability") from exc
+        if revoked:
+            chained("role.revoke", actor=actor, resource_id=user_name, details={"role": role})
     return roles_before, sorted(rbac_store.get_roles(user_name, db_path=db_path))
 
 
@@ -474,7 +476,7 @@ def _block_refused_name(
     identity provider takes away. No User is stored.
     """
     roles_before, roles_after = _revoke_all_roles(
-        name, oidc_configured=_oidc_configured(request), db_path=db_path
+        name, actor, oidc_configured=_oidc_configured(request), db_path=db_path
     )
     _remove_memberships(name, actor, db_path=db_path)
     scim_store.block_user_name(name, db_path=db_path)
@@ -506,6 +508,12 @@ def _remove_memberships(user_name: str, actor: str, *, db_path: Path | None) -> 
             },
             cli_equivalent="n/a (SCIM de-provisioning, ADR-0139)",
             actor_token_fp=actor,
+        )
+        chained(
+            "membership.revoke",
+            actor=actor,
+            resource_id=user_name,
+            details={key: row[key] for key in ("scope_type", "scope_id", "role")},
         )
 
 
@@ -700,7 +708,7 @@ async def create_user(request: Request, actor: _Actor, db_path: DbPath) -> JSONR
         # The new row refuses the credentials of this subject, who can have roles already:
         # a de-provisioning like any other, so the last-admin guard comes first.
         roles_before, roles_after = _revoke_all_roles(
-            name, oidc_configured=_oidc_configured(request), db_path=db_path
+            name, actor, oidc_configured=_oidc_configured(request), db_path=db_path
         )
         _remove_memberships(name, actor, db_path=db_path)
     try:
@@ -893,7 +901,7 @@ def _change_user(
         # Revoke first: if the last-admin guard refuses, nothing has mutated
         # (neither role assignments nor the stored user).
         roles_before, roles_after = _revoke_all_roles(
-            user.user_name, oidc_configured=_oidc_configured(request), db_path=db_path
+            user.user_name, actor, oidc_configured=_oidc_configured(request), db_path=db_path
         )
         _remove_memberships(user.user_name, actor, db_path=db_path)
         if user.active or roles_before:
@@ -929,7 +937,7 @@ async def delete_user(user_id: str, request: Request, actor: _Actor, db_path: Db
     # De-provision before deleting: the last-admin guard can still refuse,
     # in which case the user row is untouched.
     roles_before, roles_after = _revoke_all_roles(
-        user.user_name, oidc_configured=_oidc_configured(request), db_path=db_path
+        user.user_name, actor, oidc_configured=_oidc_configured(request), db_path=db_path
     )
     _remove_memberships(user.user_name, actor, db_path=db_path)
     # The store writes a tombstone in the same transaction as the deletion:
@@ -1071,12 +1079,19 @@ def _reconcile_member(request: Request, user_id: str, actor: str, *, db_path: Pa
     if user.active:
         display_names = scim_store.group_display_names_for_user(user_id, db_path=db_path)
         desired = resolve_roles(display_names, config.scim.role_mapping())
+    before = set(rbac_store.get_roles(user.user_name, db_path=db_path))
     try:
         scim_store.reconcile_subject_roles(
             user.user_name, desired, actor, oidc_configured=config.oidc.enabled, db_path=db_path
         )
     except rbac_store.LastAdminError as exc:
         raise _ScimError(409, str(exc), "mutability") from exc
+    finally:
+        # What changed in the role table, also when a later change was refused.
+        after = set(rbac_store.get_roles(user.user_name, db_path=db_path))
+        for event, roles in (("role.assign", after - before), ("role.revoke", before - after)):
+            for role in sorted(roles):
+                chained(event, actor=actor, resource_id=user.user_name, details={"role": role})
 
 
 def _names_after(

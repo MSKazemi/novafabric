@@ -12184,7 +12184,7 @@ Options:
 - `--i-accept-shared-capsule-store` — acknowledge the unpartitioned capsule store and run multiple organizations anyway. Env: `NOVAFABRIC_SERVER_I_ACCEPT_SHARED_CAPSULE_STORE`
 - `--workers, -w INTEGER` — uvicorn worker processes for horizontal scaling (default `1`, **experimental**, v0.98.0). Values `>1` require `--backend postgres` — multiple processes cannot safely share a SQLite file — and launch the app through an import-string factory (`server/factory.py`) so each worker reconstructs its config from the config file and environment
 - `--log-format TEXT` — `text` (default) or `json` (**experimental**, v0.98.0). JSON emits one object per log record including the request-correlation id. Env: `NOVAFABRIC_SERVER_LOG_FORMAT`; the CLI exports it so `--workers` processes inherit the format
-- **Step-up fresh-auth for destructive actions (ADR-0246, experimental, default off).** With `step_up: {enabled: true, max_age_seconds: 300}` (or env `NOVAFABRIC_SERVER_STEP_UP_ENABLED=1`), role grant/revoke (workspace memberships included), API key create and rotate, service-account creation and capsule delete/bulk-delete additionally require the caller's OIDC authentication to be fresh (`auth_time`/`iat` within the window) — a stolen-but-valid session is no longer enough to destroy evidence; stale auth gets 401 `step_up_required`. Credentials without a freshness signal (API keys, local token) are exempt in this slice. Role grant/revoke now also writes the hash-chained audit log (`role.assign`/`role.revoke`), not only the dashboard log
+- **Step-up fresh-auth for destructive actions (ADR-0246, experimental, default off).** With `step_up: {enabled: true, max_age_seconds: 300}` (or env `NOVAFABRIC_SERVER_STEP_UP_ENABLED=1`), role grant/revoke (workspace memberships included), API key create and rotate, service-account creation and capsule delete/bulk-delete additionally require the caller's OIDC authentication to be fresh (`auth_time`/`iat` within the window) — a stolen-but-valid session is no longer enough to destroy evidence; stale auth gets 401 `step_up_required`. Credentials without a freshness signal (API keys, local token) are exempt in this slice. Changes to who has access are also written to the hash-chained audit log, not only to the dashboard log: see [which changes are chained](api-reference.md#audit-records-of-nova-server-routes-experimental)
 - **Listener TLS (ADR-0241, experimental).** Set the `tls:` block in the config file (`enabled`, `cert_path`, `key_path`) or env `NOVA_TLS_ENABLED=1` + `NOVA_TLS_CERT_PATH` + `NOVA_TLS_KEY_PATH` to serve HTTPS natively (works with `--workers`). Fail-closed at launch: missing or unreadable material, files that are not PEM, a key that does not belong to the certificate, an encrypted key or a group/world-readable key refuses to start (exit 2, before the token file is written). The reverse-proxy posture remains supported; native TLS exists for deployments (HPC nodes, VMs) that have no proxy
 
 **Request correlation (v0.98.0, experimental).** Every request carries an id — taken from an inbound
@@ -13083,11 +13083,16 @@ OCSF classes (API Activity 6003, Application Lifecycle 6002, Authentication
 3002) per a mapping table kept in the maintainers' internal design notes (not published); fields
 OCSF has no slot for are preserved verbatim under `unmapped` — no silent loss.
 
-These entries record a change to stored evidence or to a key (experimental). In `ocsf` format
+These entries record a change to access, to stored evidence or to a key (experimental). In `ocsf` format
 all of them are API Activity (6003):
 
 | `event_type` | Written when | OCSF activity |
 |---|---|---|
+| `membership.grant` | `nova server` binds a role to a principal in a workspace | Create (1) |
+| `membership.revoke` | `nova server` removes such a binding | Delete (4) |
+| `service_account.create` | `nova server` creates a service account and issues its token | Create (1) |
+| `service_account.disable` | `nova server` disables a service account, or removes a new one whose record was lost | Update (3) |
+| `offline_token.revoke` | an offline token is revoked through `nova server` | Delete (4) |
 | `capsule.rewrite` | files of a stored capsule are changed in place: `nova redact`, `nova migrate-schema`, `nova doctor --recover`, `nova validate --schemas --write`, and [the writers of `capsule.yaml`](#commands-that-rewrite-capsuleyaml). The details name the capsule's `run_id` when its manifest does | Update (3) |
 | `seal.ratchet.rotate` | a [signing-key ratchet](#nova-seal-ratchet-experimental-v0500-adr-0089) moves to its next epoch | Update (3) |
 | `run.index_delete_refused` | a delete is refused by a hold, a WORM lock, a seal or the retention window | Other (99) |

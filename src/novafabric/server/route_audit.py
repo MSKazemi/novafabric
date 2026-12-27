@@ -33,7 +33,7 @@ from fastapi.responses import JSONResponse, Response
 from starlette.concurrency import run_in_threadpool
 
 from novafabric._command_line import join_words
-from novafabric.audit import audit_room, resolve_audit_log_path
+from novafabric.audit import AuditEventType, AuditLog, audit_room, resolve_audit_log_path
 from novafabric.serve import audit
 from novafabric.serve.mutation_audit import unrecorded, write_record
 from novafabric.server.errors import error_response
@@ -91,6 +91,26 @@ def write(
         result="error" if error else "ok",
         error=error,
     )
+
+
+def chained(event: str, *, actor: str, resource_id: str, details: dict[str, Any]) -> None:
+    """Append one entry to the hash-chained log for a change that is already made.
+
+    A route that lists ``"chained"`` in its ``logs`` was refused before acting when that
+    log could not be written. An entry lost after all never turns the answer into an
+    error: it is logged and noted, and :func:`audited` says so or withdraws the new
+    credential. *details* holds identifiers only, never a token or a key.
+    """
+    try:
+        AuditLog(resolve_audit_log_path()).append(
+            event_type=AuditEventType(event),
+            actor=actor,
+            resource_id=resource_id,
+            details=details,
+        )
+    except Exception as exc:  # noqa: BLE001 — the change stands, whatever went wrong
+        if not audit.note_lost(event, exc):
+            logger.error("audit: the %s entry was not written (%s)", event, type(exc).__name__)
 
 
 @dataclass(frozen=True)

@@ -38,33 +38,11 @@ from novafabric.server.resource_schemas import (
     RoleListResponse,
     RoleRevoked,
 )
-from novafabric.server.route_audit import actor_of, audited
+from novafabric.server.route_audit import actor_of, audited, chained
 from novafabric.server.schemas import answers
 from novafabric.server.step_up import require_step_up
 
 router = APIRouter(prefix="/admin", tags=["admin"])
-
-
-def _chained_audit(event_value: str, actor: str, subject: str, details: "dict[str, Any]") -> None:
-    """ADR-0246 §12.1 fix: the most privileged mutation joins the HASH-CHAINED
-    audit log (the dashboard append-only log alone is not tamper-evident).
-    Best-effort like every audit writer here — an audit IO failure must not
-    turn a completed grant into a 500, but it is logged, never swallowed."""
-    import logging
-
-    from novafabric.audit import AuditEventType, AuditLog
-    from novafabric.audit._paths import resolve_audit_log_path
-
-    try:
-        AuditLog(resolve_audit_log_path()).append(
-            event_type=AuditEventType(event_value),
-            actor=actor,
-            resource_id=subject,
-            details=details,
-        )
-    except Exception as exc:  # noqa: BLE001
-        logging.getLogger(__name__).exception("chained audit append failed")
-        audit.note_lost(event_value, exc)
 
 
 class AssignRoleRequest(BaseModel):
@@ -138,10 +116,10 @@ async def assign_role(
 ) -> dict[str, Any]:
     """Assign a role to a subject (idempotent). Admin only."""
     rbac_store.assign_role(body.subject, body.role.value, auth.subject, db_path=db_path)
-    _chained_audit(
+    chained(
         "role.assign",
-        actor=auth.subject or "anonymous",
-        subject=body.subject,
+        actor=actor_of(auth),
+        resource_id=body.subject,
         details={"role": body.role.value},
     )
     audit.append(
@@ -212,10 +190,10 @@ async def revoke_role(
             status_code=404, detail=f"no assignment of role {role!r} to {subject!r}"
         )
 
-    _chained_audit(
+    chained(
         "role.revoke",
-        actor=auth.subject or "anonymous",
-        subject=subject,
+        actor=actor_of(auth),
+        resource_id=subject,
         details={"role": role},
     )
     audit.append(

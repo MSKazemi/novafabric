@@ -152,6 +152,13 @@ OCSF_CLASS_MAP: Final[dict[str, tuple[int, str, int]]] = {
     # the product surface (credential logons would be Authentication).
     "role.assign": (_API_ACTIVITY, "API Activity", 1),  # Create
     "role.revoke": (_API_ACTIVITY, "API Activity", 4),  # Delete
+    # Role bindings in an organization or workspace, and the other credentials of
+    # `nova server` — the same class of IAM mutation as a role grant.
+    "membership.grant": (_API_ACTIVITY, "API Activity", 1),  # Create
+    "membership.revoke": (_API_ACTIVITY, "API Activity", 4),  # Delete
+    "service_account.create": (_API_ACTIVITY, "API Activity", 1),  # Create
+    "service_account.disable": (_API_ACTIVITY, "API Activity", 3),  # Update
+    "offline_token.revoke": (_API_ACTIVITY, "API Activity", 4),  # Delete
     "api_key.create": (_API_ACTIVITY, "API Activity", 1),  # Create
     "api_key.revoke": (_API_ACTIVITY, "API Activity", 4),  # Delete
     "api_key.rotate": (_API_ACTIVITY, "API Activity", 3),  # Update

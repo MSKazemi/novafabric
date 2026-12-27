@@ -2227,8 +2227,23 @@ update that changes nothing writes none.
 | Records written to | Actions |
 |---|---|
 | the dashboard audit log (`dashboard-audit.jsonl`) | `flush_jwks`, `register_asset`, `promote_asset`, `upload_capsule`, `export_evidence`, `schedule_replay`, `cancel_replay`, `score_submit`, `capsule_delete`, `revoke_offline_token`, `create_org`, `delete_org`, `create_workspace`, `delete_workspace`, `grant_membership`, `revoke_membership`, `create_service_account`, `disable_service_account`, `assign_role`, `revoke_role`; for the sign-in routes `start_device_sign_in`, `approve_sign_in`, `issue_token` (device sign-in demo) and `saml_sign_in` |
-| the hash-chained audit log | `api_key.create`, `api_key.revoke`, `api_key.rotate`, `webhook.create`, `webhook.update`, `webhook.delete`, `webhook.ping`, `webhook.redeliver`; also `role.assign` and `role.revoke` |
+| the hash-chained audit log | `api_key.create`, `api_key.revoke`, `api_key.rotate`, `webhook.create`, `webhook.update`, `webhook.delete`, `webhook.ping`, `webhook.redeliver`; also `role.assign`, `role.revoke`, `membership.grant`, `membership.revoke`, `service_account.create`, `service_account.disable` and `offline_token.revoke` (see below) |
 | the SCIM provisioning log | `user.create`, `user.update`, `user.deactivate`, `user.delete`, `group.create`, `group.update`, `group.delete`, `group-role-remap` |
+
+**Changes to who has access** are in the hash-chained log as well as in the log that the table
+names for their route (experimental). Each entry names the caller, and:
+
+| Entry | Written for | `resource_id` and `details` |
+|---|---|---|
+| `role.assign`, `role.revoke` | `POST` and `DELETE /v0/admin/roles`; SCIM group mapping and de-provisioning | the subject; `role` |
+| `membership.grant`, `membership.revoke` | the workspace membership routes; SCIM de-provisioning (revoke only) | the principal; `scope_type`, `scope_id`, `role` |
+| `service_account.create`, `service_account.disable` | the service-account routes | the account id; `subject`, `token_id`, and `withdrawn: true` when a new account is removed again |
+| `offline_token.revoke` | `POST /v0/admin/offline-tokens/{token_id}/revoke` | the token id; `already_revoked` |
+
+For a change made by SCIM the caller is `scim-token:` and a fingerprint of the provisioning token.
+Creating and deleting organizations and workspaces (only an empty one can be deleted) is recorded in
+the dashboard log only. So are the demo device sign-in and the SAML sign-in. A role or membership
+changed with the `nova` command line or in `nova serve` is not covered by this section.
 
 **When a log cannot be written.**
 
@@ -2252,7 +2267,9 @@ update that changes nothing writes none.
 - A device token that cannot be recorded is refused with `audit_unavailable` before the approval is
   used up, so the same poll works once the log does.
 - The SCIM routes are not refused: their log is a table of the database the change itself is written
-  to, and an identity provider's de-provisioning must not wait for it.
+  to, and an identity provider's de-provisioning must not wait for it. They are not refused for the
+  hash-chained log either: a role or membership entry it does not take is reported as
+  `audit_recorded: false`, and the change stands.
 - `DELETE /v0/capsules/{run_id}` and the bulk delete keep their own answers for an unwritten entry
   (`audit_append_failed`, `audit_unavailable`). The single delete answers 503 `audit_unavailable`
   before doing anything when the log cannot be opened, and its 500 `audit_append_failed` names what
