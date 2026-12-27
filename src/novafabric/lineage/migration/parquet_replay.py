@@ -10,7 +10,7 @@ from typing import Any
 import pyarrow as pa
 import pyarrow.parquet as pq
 
-from novafabric.lineage._types import DEFAULT_CONFIDENCE, EDGE_RECORD_KEYS
+from novafabric.lineage._types import DEFAULT_CONFIDENCE, EDGE_RECORD_KEYS, endpoint_column
 
 log = logging.getLogger(__name__)
 
@@ -42,6 +42,17 @@ _EDGE_SCHEMA = pa.schema(
 #: Columns added after the first format, with the JSON type of each value.
 JSON_COLUMNS: dict[str, type] = {"emitter": dict, "facets": dict, "evidence_refs": list}
 
+#: Keys of a record whose value is text.
+TEXT_KEYS: tuple[str, ...] = (
+    "capsule_run_id",
+    "confidence",
+    "created_at",
+    "direction",
+    "edge_id",
+    "edge_type",
+    "schema_version",
+)
+
 #: Keys named per record; a line can hold any number of them.
 _MAX_UNCARRIED = 20
 
@@ -49,13 +60,15 @@ _MAX_UNCARRIED = 20
 def uncarried_keys(record: dict[str, Any]) -> list[str]:
     """The keys of *record* whose value a lineage edge cannot hold.
 
-    A key an edge has no place for, or a ``facets``, ``evidence_refs`` or
-    ``emitter`` of the wrong type: the edge is kept without it.
+    A key an edge has no place for, a ``facets``, ``evidence_refs`` or ``emitter``
+    of the wrong type, or a text field that holds something else, ``null`` included:
+    the edge is kept without it.
     """
     wrong = [
         key for key, kind in JSON_COLUMNS.items()
         if record.get(key) is not None and not isinstance(record[key], kind)
     ]
+    wrong += [key for key in TEXT_KEYS if key in record and not isinstance(record[key], str)]
     unknown = sorted(
         str(key)[:64] for key, value in record.items()
         if key not in EDGE_RECORD_KEYS and value is not None
@@ -63,17 +76,18 @@ def uncarried_keys(record: dict[str, Any]) -> list[str]:
     return wrong + unknown[:_MAX_UNCARRIED]
 
 
+def text_field(record: dict[str, Any], key: str, default: str = "") -> str:
+    """The text at *key*; *default* when the record holds no text there.
+
+    Never ``str()`` of another value: a ``null`` was stored as the word ``None``.
+    """
+    value = record.get(key)
+    return value if isinstance(value, str) else default
+
+
 def _json_or_null(record: dict[str, Any], key: str) -> str | None:
     value = record.get(key)
     return json.dumps(value) if isinstance(value, JSON_COLUMNS[key]) else None
-
-
-def _extract_run_id(node: dict[str, Any]) -> str:
-    """Extract the run-id string from a source/target node dict."""
-    kind = node.get("kind", "")
-    if kind == "run":
-        return str(node.get("run_id", ""))
-    return str(node.get("ref", str(node)))
 
 
 def edges_from_jsonl(path: Path, *, bad_lines: list[int] | None = None) -> pa.Table:
@@ -105,17 +119,17 @@ def edges_from_jsonl(path: Path, *, bad_lines: list[int] | None = None) -> pa.Ta
                 if bad_lines is not None:
                     bad_lines.append(lineno)
                 continue
-            rows["edge_id"].append(str(obj.get("edge_id", "")))
-            rows["edge_type"].append(str(obj.get("edge_type", "")))
-            rows["source_run_id"].append(_extract_run_id(source))
-            rows["target_run_id"].append(_extract_run_id(target))
-            rows["confidence"].append(str(obj.get("confidence", DEFAULT_CONFIDENCE)))
-            rows["capsule_run_id"].append(str(obj.get("capsule_run_id", "")))
-            rows["schema_version"].append(str(obj.get("schema_version", "0.1.0")))
-            rows["created_at"].append(str(obj.get("created_at", "")))
+            rows["edge_id"].append(text_field(obj, "edge_id"))
+            rows["edge_type"].append(text_field(obj, "edge_type"))
+            rows["source_run_id"].append(endpoint_column(source))
+            rows["target_run_id"].append(endpoint_column(target))
+            rows["confidence"].append(text_field(obj, "confidence", DEFAULT_CONFIDENCE))
+            rows["capsule_run_id"].append(text_field(obj, "capsule_run_id"))
+            rows["schema_version"].append(text_field(obj, "schema_version", "0.1.0"))
+            rows["created_at"].append(text_field(obj, "created_at"))
             rows["source_node"].append(source_node)
             rows["target_node"].append(target_node)
-            rows["direction"].append(str(obj.get("direction", "")))
+            rows["direction"].append(text_field(obj, "direction"))
             for key, encoded in details.items():
                 rows[key].append(encoded)
             rows["uncarried"].append(json.dumps(extra) if extra else None)

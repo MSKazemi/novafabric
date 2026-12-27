@@ -341,4 +341,203 @@ def test_stored_records_are_read_in_batches(
         target, "edge_records", lambda ids: asked.append(len(ids)) or read(ids)
     )
     assert _migrate(_parquet(tmp_path, *records), target, commit=True)["diverged"] == 0
-    assert max(asked) == 2 and sum(asked) == 5
+    # Each edge is read once before the write and once to compare after it.
+    assert max(asked) == 2 and sum(asked) == 10
+
+
+# ── invalid and unusual input ────────────────────────────────────────────
+
+
+def _nodes(db: Path) -> list[str]:
+    with LineageStore(db_path=db) as store:
+        return sorted(node["ref"] for node in store.all_nodes())
+
+
+def _artifact_record() -> dict[str, Any]:
+    """A line that names no capsule, whose source is an artifact known by its path."""
+    return _record(
+        edge_type="produced_by",
+        source={"kind": "artifact", "artifact_ref": {"path": "out.txt"}},
+        target={"kind": "run", "run_id": "r1"},
+        capsule_run_id=None,
+    )
+
+
+@pytest.mark.parametrize("source", ["parquet", "capsule"])
+def test_a_value_that_is_not_text_is_named_and_never_stored_as_text(
+    tmp_path: Path, source: str
+) -> None:
+    record = _record() | {"confidence": None, "created_at": ["a"], "schema_version": 2}
+    db = tmp_path / "t.db"
+    target = SqliteLineageStore(db_path=db)
+    if source == "parquet":
+        result = _migrate(_parquet(tmp_path, record), target, commit=True)
+    else:
+        result = migrate_from_ocs(_ocs(record), "t", target, run_ids=["r1"], commit=True)
+    assert result["not_carried"] == ["confidence", "created_at", "schema_version"]
+    stored = _stored(db)[0]
+    assert (stored["confidence"], stored["created_at"], stored["schema_version"]) == (
+        "observed",
+        "",
+        "0.1.0",
+    )
+
+
+@pytest.mark.parametrize("key", ["edge_id", "edge_type"])
+def test_a_null_edge_id_or_type_refuses_the_parquet_file(tmp_path: Path, key: str) -> None:
+    db = tmp_path / "t.db"
+    with pytest.raises(ValueError, match=f"has no {key}"):
+        _migrate(
+            _parquet(tmp_path, _record() | {key: None}),
+            SqliteLineageStore(db_path=db),
+            commit=True,
+        )
+    assert _stored(db) == []
+
+
+def test_a_null_registry_is_the_local_one(tmp_path: Path) -> None:
+    db = tmp_path / "t.db"
+    record = _record(target=_asset(registry=None))
+    migrate_from_ocs(
+        _ocs(record), "t", SqliteLineageStore(db_path=db), run_ids=["r1"], commit=True
+    )
+    assert _nodes(db) == ["local:m@1", "r1"]
+
+
+@pytest.mark.parametrize("record", [_record(capsule_run_id=None), _artifact_record()])
+def test_parquet_after_a_capsule_migration_does_not_diverge(
+    tmp_path: Path, record: dict[str, Any]
+) -> None:
+    db = tmp_path / "t.db"
+    target = SqliteLineageStore(db_path=db)
+    migrate_from_ocs(_ocs(record), "t", target, run_ids=["r1"], commit=True)
+    before = (_stored(db), _nodes(db))
+    result = _migrate(_parquet(tmp_path, record), target, commit=True)
+    assert (result["diverged"], result["not_carried"]) == (0, [])
+    assert (_stored(db), _nodes(db)) == before
+
+
+def test_parquet_names_an_artifact_it_cannot_attribute_to_a_capsule(tmp_path: Path) -> None:
+    result = _migrate(
+        _parquet(tmp_path, _artifact_record()),
+        SqliteLineageStore(db_path=tmp_path / "t.db"),
+        commit=True,
+    )
+    assert result["not_carried"] == ["capsule_run_id"]
+
+
+def test_a_capsule_migration_after_parquet_reports_and_adds_no_node(tmp_path: Path) -> None:
+    db = tmp_path / "t.db"
+    target = SqliteLineageStore(db_path=db)
+    _migrate(_parquet(tmp_path, _artifact_record()), target, commit=True)
+    before = _nodes(db)
+    result = migrate_from_ocs(
+        _ocs(_artifact_record()), "t", target, run_ids=["r1"], commit=True
+    )
+    assert (result["diverged"], result["not_carried"]) == (0, ["capsule_run_id"])
+    assert _nodes(db) == before
+
+
+@pytest.mark.parametrize("source", ["parquet", "capsule"])
+def test_an_empty_stored_capsule_run_id_does_not_hide_a_stated_one(
+    tmp_path: Path, source: str
+) -> None:
+    target = SqliteLineageStore(db_path=tmp_path / "t.db")
+    _migrate(_parquet(tmp_path, _record(capsule_run_id=None)), target, commit=True)
+    other = _record(capsule_run_id="r2")
+    with pytest.raises(MigrationDivergenceError, match="e1: capsule_run_id"):
+        if source == "parquet":
+            _migrate(_parquet(tmp_path, other), target, commit=True)
+        else:
+            migrate_from_ocs(_ocs(other), "t", target, run_ids=["r1"], commit=True)
+
+
+def test_not_carried_lists_only_so_many_unknown_keys(tmp_path: Path) -> None:
+    records = [
+        _record(edge_id=f"e{i}", facets=[1], **{f"k{i}_{j}": 1 for j in range(20)})
+        for i in range(10)
+    ]
+    result = _migrate(
+        _parquet(tmp_path, *records), SqliteLineageStore(db_path=tmp_path / "t.db"), commit=True
+    )
+    names = result["not_carried"]
+    assert "facets" in names and "further keys (not named)" in names
+    assert len(names) <= 52
+
+
+def test_a_run_endpoint_with_only_a_ref_is_carried(tmp_path: Path) -> None:
+    record = _record(
+        edge_type="replayed_from",
+        source={"kind": "run", "ref": "r1"},
+        target={"kind": "run", "ref": "r0"},
+    )
+    db = tmp_path / "t.db"
+    result = _migrate(_parquet(tmp_path, record), SqliteLineageStore(db_path=db), commit=True)
+    assert (result["diverged"], result["not_carried"]) == (0, [])
+    assert _nodes(db) == ["r0", "r1"]
+
+
+def _first_format(tmp_path: Path, record: dict[str, Any]) -> Path:
+    """A file that says each endpoint's id and not what kind of node it is."""
+    path = _old_parquet(tmp_path, record)
+    pq.write_table(pq.read_table(path).drop_columns(["source_node", "target_node"]), path)
+    return path
+
+
+def _imported(tmp_path: Path, record: dict[str, Any]) -> Path:
+    capsule = tmp_path / "capsule"
+    capsule.mkdir()
+    (capsule / "capsule.yaml").write_text("run_id: r1\n")
+    (capsule / "lineage.jsonl").write_text(json.dumps(record) + "\n")
+    db = tmp_path / "t.db"
+    assert index_capsule_lineage(capsule, db_path=db).edges_indexed == 1
+    return db
+
+
+def test_an_old_file_into_an_imported_database_adds_no_node(tmp_path: Path) -> None:
+    db = _imported(tmp_path, _record())
+    before = (_stored(db), _nodes(db))
+    result = _migrate(
+        _first_format(tmp_path, _record()), SqliteLineageStore(db_path=db), commit=True
+    )
+    assert result["diverged"] == 0
+    assert {"source_node", "target_node"} <= set(result["not_carried"])
+    assert (_stored(db), _nodes(db)) == before
+
+
+def test_an_old_file_that_disagrees_diverges_and_adds_no_node(tmp_path: Path) -> None:
+    db = _imported(tmp_path, _record())
+    before = _nodes(db)
+    other = _record(target=_asset(asset_ref="other@1"))
+    with pytest.raises(MigrationDivergenceError):
+        _migrate(_first_format(tmp_path, other), SqliteLineageStore(db_path=db), commit=True)
+    assert _nodes(db) == before
+
+
+@pytest.mark.parametrize("artifact_ref", ["out.txt", [1], {"path": ["a"]}])
+def test_an_artifact_ref_that_names_no_path_is_refused_cleanly(
+    tmp_path: Path, artifact_ref: object
+) -> None:
+    record = _record(source={"kind": "artifact", "artifact_ref": artifact_ref})
+    db = tmp_path / "t.db"
+    result = runner.invoke(
+        app,
+        ["lineage-store", "migrate", str(_parquet(tmp_path, record)), "--db", str(db),
+         "--commit"],
+    )
+    assert result.exit_code == 1, result.output
+    assert "nothing was written" in " ".join(result.output.split())
+    assert _stored(db) == []
+    capsule = migrate_from_ocs(
+        _ocs(record), "t", SqliteLineageStore(db_path=db), run_ids=["r1"], commit=True
+    )
+    assert (capsule["loaded"], capsule["skipped_lines"]) == (0, 1)
+
+
+def test_a_run_id_that_is_a_list_skips_the_line(tmp_path: Path) -> None:
+    record = _record(source={"kind": "run", "run_id": ["a"]})
+    result = migrate_from_ocs(
+        _ocs(record), "t", SqliteLineageStore(db_path=tmp_path / "t.db"),
+        run_ids=["r1"], commit=True,
+    )
+    assert (result["loaded"], result["skipped_lines"]) == (0, 1)

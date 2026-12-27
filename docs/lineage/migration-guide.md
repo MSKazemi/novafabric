@@ -88,6 +88,12 @@ with a different record (a store keeps the first). `ok` means the file held all 
 not by itself mean the target does: only the divergence check confirms that, so with
 `--no-validate` a target that already had a different record keeps it and the command still
 prints `ok`.
+An edge whose `edge_id` the target already holds is compared and not written again, so it
+adds no node. A value of the wrong type in a text field (`null` included) is replaced by the
+default and named; a row whose `edge_id` or `edge_type` is not text refuses the file.
+`capsule_run_id` is named when an artifact's capsule is in neither the file nor the target:
+a line that names none cannot be attributed from a Parquet file, and equal paths of two runs
+are then one node.
 A Parquet file written by an earlier release has no columns for `direction`, `emitter`,
 `facets` or `evidence_refs`: regenerate it from the JSONL, and migrate into a new `--db`
 file, because a store keeps the first record it holds for an `edge_id`.

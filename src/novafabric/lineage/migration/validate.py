@@ -4,10 +4,16 @@ from __future__ import annotations
 
 import json
 from collections.abc import Collection, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any
 
-from novafabric.lineage._types import EDGE_RECORD_KEYS, LineageEdge, node_from_edge_dict
+from novafabric.lineage._types import (
+    EDGE_RECORD_KEYS,
+    LineageEdge,
+    endpoint_column,
+    node_from_edge_dict,
+    with_artifact_run,
+)
 from novafabric.lineage.store import AbstractLineageStore
 
 
@@ -139,6 +145,101 @@ def first_per_edge_id(
     return list(first.values()), names
 
 
+def _artifact_run(node: dict[str, Any]) -> str:
+    """The run an artifact endpoint is attributed to; empty when it names none."""
+    artifact_ref = node.get("artifact_ref")
+    if node.get("kind") != "artifact" or not isinstance(artifact_ref, dict):
+        return ""
+    return str(artifact_ref.get("capsule_run_id") or "")
+
+
+def _without_artifact_run(node: dict[str, Any]) -> dict[str, Any]:
+    """*node* as it was before :func:`with_artifact_run` stamped it."""
+    if not _artifact_run(node):
+        return node
+    artifact_ref = {k: v for k, v in node["artifact_ref"].items() if k != "capsule_run_id"}
+    bare = {k: v for k, v in node.items() if k != "artifact_ref"}
+    return {**bare, "artifact_ref": artifact_ref} if artifact_ref else bare
+
+
+def unattributed_artifacts(edges: Sequence[LineageEdge]) -> bool:
+    """Is there an artifact endpoint, known by its path, that names no capsule?
+
+    Equal paths of different runs are then one node.
+    """
+    for edge in edges:
+        for node in (edge.source, edge.target):
+            artifact_ref = node.get("artifact_ref")
+            if (
+                node.get("kind") == "artifact"
+                and isinstance(artifact_ref, dict)
+                and artifact_ref.get("path")
+                and not artifact_ref.get("capsule_run_id")
+            ):
+                return True
+    return False
+
+
+def _as_held(
+    edge: LineageEdge, stored: dict[str, Any], filled: bool, id_only: Collection[str]
+) -> LineageEdge:
+    """*edge* with what only one side could know taken from the record already stored.
+
+    A line need not name its capsule. A migration from the capsule, and ``nova lineage
+    import``, fill it in; a Parquet file cannot. *filled* says that *edge* got its
+    capsule that way. A side in *id_only* comes from a file that holds its id and not
+    what kind of node it is. Everything else stays as *edge* has it, to be compared.
+    """
+    run_unknown = filled and not stored.get("capsule_run_id")
+    changes: dict[str, Any] = {}
+    for side in ("source", "target"):
+        node, held = getattr(edge, side), stored.get(side)
+        if not isinstance(held, dict):
+            continue
+        if side in id_only:
+            ids = (endpoint_column(held), endpoint_column(_without_artifact_run(held)))
+            if node.get("run_id") in ids:
+                changes[side] = held
+        elif not edge.capsule_run_id:
+            changes[side] = with_artifact_run(node, _artifact_run(held))
+        elif run_unknown and not _artifact_run(held) and _artifact_run(node) == edge.capsule_run_id:
+            changes[side] = _without_artifact_run(node)
+    if not edge.capsule_run_id or run_unknown:
+        changes["capsule_run_id"] = str(stored.get("capsule_run_id") or "")
+    return replace(edge, **changes)
+
+
+def against_target(
+    edges: Sequence[LineageEdge],
+    target: AbstractLineageStore,
+    *,
+    filled: Collection[str] = (),
+    id_only: Collection[str] = (),
+) -> tuple[list[LineageEdge], set[str]]:
+    """``(edges, held)``: what *target* holds already, read before anything is written.
+
+    *held* are the ``edge_id`` values in the store. Writing such an edge again would
+    keep the stored one and only add this one's nodes, which no edge then uses. Each
+    held edge is returned as :func:`_as_held` reads it. *filled* are the ``edge_id``
+    values whose capsule the line did not name. A target that cannot give records back
+    holds nothing as far as this can tell.
+    """
+    result: list[LineageEdge] = []
+    held: set[str] = set()
+    for start in range(0, len(edges), RECORD_BATCH):
+        batch = edges[start : start + RECORD_BATCH]
+        records = target.edge_records([edge.edge_id for edge in batch])
+        if records is None:
+            return list(edges), set()
+        for edge in batch:
+            stored = records.get(edge.edge_id)
+            if stored is not None:
+                held.add(edge.edge_id)
+                edge = _as_held(edge, stored, edge.edge_id in filled, id_only)
+            result.append(edge)
+    return result, held
+
+
 def differing_edge_records(
     edges: Sequence[LineageEdge],
     target: AbstractLineageStore,
@@ -148,9 +249,10 @@ def differing_edge_records(
 
     The queries of :func:`validate_stores` see only which nodes are connected, so a
     record that lost its facets or evidence passes them. *edges* hold one record per
-    ``edge_id`` (:func:`first_per_edge_id`). Keys in *skip* are not compared: the
-    source did not have them. A target that cannot give records back
-    (``edge_records`` is None) yields nothing; the caller reports that instead.
+    ``edge_id`` (:func:`first_per_edge_id`), as :func:`against_target` returned them.
+    Keys in *skip* are not compared: the source did not have them. A target that cannot
+    give records back (``edge_records`` is None) yields nothing; the caller reports that
+    instead.
     """
     keys = sorted(EDGE_RECORD_KEYS - set(skip))
     differences: list[str] = []
@@ -166,11 +268,7 @@ def differing_edge_records(
                 continue
             wanted = edge.as_dict()
             differing = [
-                key for key in keys
-                # The importer keeps an unnamed run empty; a capsule migration fills
-                # it in from the capsule. Neither record disagrees with the other.
-                if not (key == "capsule_run_id" and not stored.get(key))
-                and not _holds(key, stored.get(key), wanted.get(key))
+                key for key in keys if not _holds(key, stored.get(key), wanted.get(key))
             ]
             if differing:
                 differences.append(f"{edge.edge_id}: {', '.join(differing)}")

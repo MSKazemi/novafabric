@@ -177,7 +177,8 @@ def _identity_value(kind: object, node_dict: dict[str, Any]) -> Any:
         return node_dict.get("run_id")
     if kind == "asset":
         return node_dict.get("asset_ref")
-    return (node_dict.get("artifact_ref") or {}).get("path")
+    artifact_ref = node_dict.get("artifact_ref")
+    return artifact_ref.get("path") if isinstance(artifact_ref, dict) else None
 
 
 def require_node_identity(node_dict: dict[str, Any]) -> None:
@@ -185,11 +186,18 @@ def require_node_identity(node_dict: dict[str, Any]) -> None:
 
     Raises:
         EmptyLineageIdentityError: a run, asset or artifact without its id and without
-            a ``ref``; an empty ``ref``; nothing beside the ``kind``; or neither a
-            ``kind`` nor a ``ref``.
+            a ``ref``; an empty ``ref``; an id or ``ref`` that is a list or an object;
+            nothing beside the ``kind``; or neither a ``kind`` nor a ``ref``.
     """
     kind = node_dict.get("kind", "")
     empty = (None, "")
+    ids = [node_dict.get("ref")]
+    if kind in ("run", "asset", "artifact"):
+        ids.append(_identity_value(kind, node_dict))
+    if any(isinstance(value, (dict, list)) for value in ids):
+        raise EmptyLineageIdentityError(
+            f"a lineage edge endpoint of kind {kind!r} has an id that is not text"
+        )
     if kind in ("run", "asset", "artifact"):
         named = (
             _identity_value(kind, node_dict) not in empty or node_dict.get("ref") not in empty
@@ -213,7 +221,10 @@ def with_artifact_run(node_dict: dict[str, Any], capsule_run_id: str) -> dict[st
     """
     if node_dict.get("kind") != "artifact" or not capsule_run_id:
         return node_dict
-    artifact_ref = dict(node_dict.get("artifact_ref") or {})
+    given = node_dict.get("artifact_ref")
+    if given is not None and not isinstance(given, dict):
+        return node_dict  # not an artifact ref: require_node_identity judges it
+    artifact_ref = dict(given or {})
     if artifact_ref.get("capsule_run_id"):
         return node_dict
     artifact_ref["capsule_run_id"] = capsule_run_id
@@ -239,14 +250,17 @@ def node_ref_from_edge_dict(node_dict: dict[str, Any]) -> str:
     if kind == "run":
         return str(node_dict.get("run_id", ""))
     if kind == "asset":
+        registry = node_dict.get("registry")  # an explicit null is not a registry
         return node_ref_for_asset(
-            str(node_dict.get("registry", "local")),
+            "local" if registry is None else str(registry),
             str(node_dict.get("asset_ref", "")),
         )
     if kind == "artifact":
-        artifact_ref = node_dict.get("artifact_ref", {}) or {}
+        artifact_ref = node_dict.get("artifact_ref")
+        if not isinstance(artifact_ref, dict):
+            artifact_ref = {}
         return node_ref_for_artifact(
-            str(artifact_ref.get("capsule_run_id", "")),
+            str(artifact_ref.get("capsule_run_id") or ""),
             str(artifact_ref.get("path", "")),
         )
     return str(node_dict.get("ref", str(node_dict)))
@@ -261,7 +275,7 @@ def node_from_edge_dict(node_dict: dict[str, Any]) -> LineageNode:
         EmptyLineageIdentityError: the endpoint names no node.
     """
     require_node_identity(node_dict)
-    kind = str(node_dict.get("kind", ""))
+    kind = str(node_dict.get("kind") or "")
     ref = node_ref_from_edge_dict(node_dict)
     return LineageNode(
         node_id=node_id_for(kind, ref),
@@ -285,8 +299,19 @@ def endpoint_node_id(node_dict: dict[str, Any]) -> str:
     """The node id of an edge endpoint: its own ``node_id``, else derived."""
     return str(
         node_dict.get("node_id")
-        or node_id_for(str(node_dict.get("kind", "")), endpoint_ref(node_dict))
+        or node_id_for(str(node_dict.get("kind") or ""), endpoint_ref(node_dict))
     )
+
+
+def endpoint_column(node_dict: dict[str, Any]) -> str:
+    """The ``source_run_id`` or ``target_run_id`` column of a Parquet row for an endpoint."""
+    if node_dict.get("kind") == "run":
+        run_id = node_dict.get("run_id")
+        if run_id in (None, ""):
+            run_id = node_dict.get("ref")  # a run endpoint may carry only its ref
+        return "" if run_id is None else str(run_id)
+    ref = node_dict.get("ref")
+    return str(node_dict) if ref is None else str(ref)
 
 
 @dataclass
