@@ -45,6 +45,16 @@ from novafabric._capsule_incomplete import left_out_reason, shown_folder_name
 from novafabric._oneline import one_line
 from novafabric._safe_path import capsule_ref_path
 from novafabric.capture._ulid import new_ulid
+from novafabric.compliance.export._redaction_gate import (
+    RedactionProofError as RedactionProofError,
+)
+from novafabric.compliance.export._redaction_gate import (
+    UnsafeSkipsExportError as UnsafeSkipsExportError,
+)
+from novafabric.compliance.export._redaction_gate import (
+    count_unsafe_skips as _check_unsafe_skips,  # noqa: F401  (registry reads it here)
+)
+from novafabric.compliance.export._redaction_gate import refuse_unredacted
 from novafabric.evidence.intoto import dsse_pae, dsse_sign_payload
 from novafabric.evidence.signing import verify_with_pem
 from novafabric.export_blob.destinations import (
@@ -367,59 +377,6 @@ class ExportResult:
     unlocked: dict[str, str] = field(default_factory=dict)
 
 
-class UnsafeSkipsExportError(RuntimeError):
-    """A batch member's redaction proof records unsafe_skips (export refused)."""
-
-
-class RedactionProofError(UnsafeSkipsExportError):
-    """A batch member has no usable redaction proof, so its redaction is unproven."""
-
-
-def _check_unsafe_skips(capsule_dir: Path) -> int:
-    """Count ``unsafe_skips`` entries in the capsule's redaction proof.
-
-    Fails closed, as the ``nova export-evidence`` gate does (review
-    storage-backup-05): an absent proof (redaction never ran), one that is not
-    valid JSON (a torn write), not an object, or whose ``unsafe_skips`` is not a
-    list raises :class:`RedactionProofError` — it used to read as "0 unsafe
-    skips" (or crash), so an incompletely redacted capsule left quietly.
-
-    Raises:
-        RedactionProofError: no usable redaction proof.
-        CapsuleRequiredFileError: the proof is a link, FIFO or directory.
-    """
-    name = capsule_dir.name
-    text = read_required_capsule_member(
-        capsule_dir / "redaction-proof.json", operation="export-blob"
-    )
-    if text is None:
-        raise RedactionProofError(
-            f"capsule {name} has no redaction-proof.json: its redaction never ran"
-        )
-    try:
-        data = json.loads(text)
-    except ValueError:
-        raise RedactionProofError(
-            f"capsule {name}: redaction-proof.json is not valid JSON (a torn write?)"
-        ) from None
-    if not isinstance(data, dict):
-        raise RedactionProofError(f"capsule {name}: redaction-proof.json is not a JSON object")
-    from novafabric.trust.novaseal.capsule_verify import (  # noqa: PLC0415
-        redaction_proof_not_covered,
-    )
-
-    if redaction_proof_not_covered(capsule_dir):
-        raise RedactionProofError(
-            f"capsule {name}: the seal does not cover redaction-proof.json, so it is not evidence"
-        )
-    skips = data.get("unsafe_skips") or []
-    if not isinstance(skips, list):
-        raise RedactionProofError(
-            f"capsule {name}: redaction-proof.json's unsafe_skips is not a list"
-        )
-    return len(skips)
-
-
 def _seal_coverage_record(
     capsule_dir: Path, excluded: Sequence[dict[str, str]]
 ) -> dict[str, Any] | None:
@@ -625,19 +582,7 @@ def export_batch(
         seal_is_valid_or_refuse(capsule_dir)
         if strict:
             refuse_uncovered(capsule_dir)
-        try:
-            skips = _check_unsafe_skips(capsule_dir)
-        except RedactionProofError as exc:
-            if not allow_unsafe_skips:
-                raise RedactionProofError(
-                    f"{exc}; pass --allow-unsafe-skips to export anyway"
-                ) from None
-            skips = 0
-        if skips and not allow_unsafe_skips:
-            raise UnsafeSkipsExportError(
-                f"capsule {capsule_dir.name} has {skips} unsafe_skips entries in "
-                "redaction-proof.json; pass --allow-unsafe-skips to export anyway"
-            )
+        refuse_unredacted(capsule_dir, allow_unsafe_skips=allow_unsafe_skips)
         # Listed before the seal is compared: a file added after that is not packed.
         listed = _capsule_fs.list_capsule(
             capsule_dir, operation="a blob export", error=CapsulePackLinkError

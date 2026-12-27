@@ -989,6 +989,20 @@ def _extract_score(raw: object) -> float | None:
 #: S3 scale-slice caps: the most evidence bundles / incidents a single list
 #: response will materialise, so response cost stays bounded regardless of how
 #: much is on disk. Callers see ``truncated=True`` + a ``total`` when exceeded.
+#: The 409 of a server export whose redaction gate refused (RO-Crate, audit bundle, BagIt).
+_UNREDACTED_REFUSAL = (
+    "the capsule records unsafe_skips or has no usable redaction proof; "
+    "set allow_unsafe_skips to export it"
+)
+
+
+def _waiver_flag(call: Mapping[str, Any]) -> str | None:
+    """``--allow-unsafe-skips`` for a recorded command whose request asked for it."""
+    body = call.get("body")
+    asked = isinstance(body, Mapping) and body.get("allow_unsafe_skips") is True
+    return "--allow-unsafe-skips" if asked else None
+
+
 _EVIDENCE_LIST_MAX = 500
 #: Bound on any one archive member the evidence detail route reads whole (the run
 #: envelope, its certificate); manifest.json has its own bound in bundle_verify.
@@ -8246,7 +8260,10 @@ def create_app(
     @record_call(
         "export_examiner",
         lambda call: (
-            {**named(call, "format"), **named(call.get("body"), "run_id", "baseline_run_id")},
+            {
+                **named(call, "format"),
+                **named(call.get("body"), "run_id", "baseline_run_id", "allow_unsafe_skips"),
+            },
             _examiner_argv(call),
         ),
     )
@@ -8264,6 +8281,7 @@ def create_app(
             )
 
         try:
+            from novafabric.compliance.export._redaction_gate import UnsafeSkipsExportError
             from novafabric.compliance.export._seal_guard import CapsuleSealInvalidError
             from novafabric.compliance.export.examiner import (
                 BagItExporter,
@@ -8277,7 +8295,9 @@ def create_app(
                 detail=client_error_text(exc, where="POST /api/compliance/examiner/{format}"),
             ) from exc
 
-        require_types(body, strings=("baseline_run_id",))
+        require_types(
+            body, strings=("baseline_run_id",), booleans=("allow_unsafe_skips",)
+        )
         run_id = body.get("run_id", "")
         if not run_id:
             raise HTTPException(status_code=422, detail="run_id is required")
@@ -8288,12 +8308,16 @@ def create_app(
         try:
             if format == "bagit":
                 await _hold_files_to_limits(
-                    capsule_path, request, ["capsule.yaml", "capsule-manifest.json"]
+                    capsule_path,
+                    request,
+                    ["capsule.yaml", "capsule-manifest.json", "redaction-proof.json"],
                 )
                 with tempfile.TemporaryDirectory() as tmp:
                     bagit_exp = BagItExporter(capsule_id=run_id, data_dir=capsule_path)
                     out = await off_loop.one_at_a_time(
-                        bagit_exp.export, output_dir=Path(tmp)
+                        bagit_exp.export,
+                        output_dir=Path(tmp),
+                        allow_unsafe_skips=bool(body.get("allow_unsafe_skips")),
                     )
                     size = out.stat().st_size
                 return {
@@ -8383,6 +8407,11 @@ def create_app(
 
         except HTTPException:
             raise
+        except UnsafeSkipsExportError as exc:
+            detail = client_error_text(
+                exc, where="examiner export", run_id=run_id, message=_UNREDACTED_REFUSAL
+            )
+            raise HTTPException(status_code=409, detail=detail) from exc
         except CapsuleIndexTooLargeError as exc:
             over = whole_file_detail("bytes", exc.limit, "the list of runs in the period")
             raise HTTPException(status_code=413, detail=f"Not done: {over}") from exc
@@ -12270,10 +12299,13 @@ def create_app(
     @record_call(
         "export_audit_bundle",
         lambda call: (
-            named(call.get("body"), "profile"),
+            named(call.get("body"), "profile", "allow_unsafe_skips"),
             nova_argv(
                 "nova audit bundle",
-                options=[("--profile", sent(call, "profile") or "nist-ai-rmf")],
+                options=[
+                    ("--profile", sent(call, "profile") or "nist-ai-rmf"),
+                    _waiver_flag(call),
+                ],
             ),
         ),
     )
@@ -12297,7 +12329,7 @@ def create_app(
                 status_code=501,
                 detail=client_error_text(exc, where="POST /api/compliance/audit/bundle"),
             ) from exc
-        require_types(body, strings=("profile",))
+        require_types(body, strings=("profile",), booleans=("allow_unsafe_skips",))
         profile = body.get("profile", "nist-ai-rmf")
         try:
             ctrl_profile = load_profile_confined(_profile_arg(profile), capsule_dir=capsule_dir)
@@ -12319,6 +12351,7 @@ def create_app(
 
         # What `nova audit bundle` would hand over, or its refusal.
         from novafabric._capsule_fs import CapsuleEntryError
+        from novafabric.compliance.export._redaction_gate import UnsafeSkipsExportError
         from novafabric.compliance.export._seal_guard import CapsuleSealInvalidError
 
         try:
@@ -12326,8 +12359,17 @@ def create_app(
             bounds = read_bounds(diff_configured, shared=diff_shared, headers=request.headers)
             hidden: dict[str, int] | None = None if full_paths(request) else {}
             evidence = collect_evidence(
-                capsule_dir, report, max_bytes=_byte_limit(bounds), hidden_left_out=hidden
+                capsule_dir,
+                report,
+                max_bytes=_byte_limit(bounds),
+                hidden_left_out=hidden,
+                allow_unsafe_skips=bool(body.get("allow_unsafe_skips")),
             )
+        except UnsafeSkipsExportError as exc:
+            detail = client_error_text(
+                exc, where="POST /api/compliance/audit/bundle", message=_UNREDACTED_REFUSAL
+            )
+            raise HTTPException(status_code=409, detail=detail) from exc
         except AuditBundleTooLargeError as exc:
             detail = audit_bundle_too_large_detail(exc.limit, exc.found)
             raise HTTPException(status_code=413, detail=detail) from exc
@@ -12831,7 +12873,17 @@ def create_app(
             ) from exc
 
     @app.post("/api/compliance/export/rocrate", dependencies=[Depends(verify_token)])
-    @record_call("export_rocrate", _of_run("nova export-rocrate"))
+    @record_call(
+        "export_rocrate",
+        lambda call: (
+            named(call.get("body"), "run_id", "allow_unsafe_skips"),
+            nova_argv(
+                "nova export-rocrate",
+                _folder_of(sent(call, "run_id")),
+                options=[_waiver_flag(call)],
+            ),
+        ),
+    )
     async def compliance_export_rocrate_endpoint(
         request: Request,
         body: dict[str, Any] = Body(...),
@@ -12839,10 +12891,14 @@ def create_app(
         """Export a capsule as W3C RO-Crate v1.1 ZIP (base64-encoded)."""
         import tempfile  # noqa: PLC0415
 
+        require_types(body, booleans=("allow_unsafe_skips",))
         run_id: str = body.get("run_id", "")
         if not run_id:
             raise HTTPException(status_code=422, detail="run_id is required")
         try:
+            from novafabric.compliance.export._redaction_gate import (  # noqa: PLC0415
+                UnsafeSkipsExportError,
+            )
             from novafabric.compliance.export._seal_guard import (  # noqa: PLC0415
                 CapsuleSealInvalidError,
             )
@@ -12874,6 +12930,7 @@ def create_app(
                     zip_path,
                     shown_manifest=functools.partial(shown_manifest_text, full=full),
                     leave_out_hidden=not full,
+                    allow_unsafe_skips=bool(body.get("allow_unsafe_skips")),
                 )
                 zip_bytes = zip_path.read_bytes()
             return base64.b64encode(zip_bytes).decode(), len(zip_bytes)
@@ -12912,6 +12969,14 @@ def create_app(
                 detail=f"capsule {cap_dir.name}: seal does not verify ({exc.reason}); "
                 "not exported",
             ) from exc
+        except UnsafeSkipsExportError as exc:
+            detail = client_error_text(
+                exc,
+                where="RO-Crate export",
+                run_id=run_id,
+                message=_UNREDACTED_REFUSAL,
+            )
+            raise HTTPException(status_code=409, detail=detail) from exc
         except Exception as exc:  # noqa: BLE001
             raise HTTPException(
                 status_code=500,
@@ -16119,7 +16184,11 @@ def _examiner_argv(call: Mapping[str, Any]) -> list[str]:
     """The command for an examiner export; none for a format there is no command for."""
     line = _EXAMINER_LINES.get(str(call["format"]))
     run = or_gap(sent(call, "run_id"), "run_id")
-    return line(run, sent(call, "baseline_run_id") or run) if line else []
+    if not line:
+        return []
+    words = line(run, sent(call, "baseline_run_id") or run)
+    waiver = _waiver_flag(call) if call["format"] == "bagit" else None
+    return [*words, waiver] if waiver else words
 
 
 def _shown_db_path(public: dict[str, Any], *, full: bool) -> dict[str, Any]:

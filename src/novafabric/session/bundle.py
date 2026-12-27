@@ -24,7 +24,9 @@ Guarantees:
 
 - **Export refuses rather than ships a hole** — an empty session, a
   ``missing``/``tampered`` member, a symlink inside a capsule, or a non-ULID
-  ``run_id`` (it becomes a path) is a :class:`SessionBundleError`.
+  ``run_id`` (it becomes a path) is a :class:`SessionBundleError`. So is a
+  member ``nova export-blob`` would refuse for its redaction (``unsafe_skips``,
+  or no usable ``redaction-proof.json``), unless ``allow_unsafe_skips``.
 - **Deterministic bytes** — entries sorted by archive path, pinned
   timestamps (1980-01-01) and permissions, no wall-clock field in the index:
   the same session + capsules produce a byte-identical archive.
@@ -242,6 +244,27 @@ def _capsule_files(capsule_dir: Path) -> list[tuple[str, Path | None]]:
     return sorted(found, key=lambda item: item[0])
 
 
+def _refuse_unredacted_members(
+    members: list[tuple[BundleMember, Path]], allow_unsafe_skips: bool
+) -> None:
+    """The export-blob redaction gate, for every member before anything is written."""
+    from novafabric._capsule_fs import CapsuleEntryError
+    from novafabric.compliance.export._redaction_gate import (
+        UnsafeSkipsExportError,
+        refuse_unredacted,
+    )
+
+    for _member, capsule_dir in members:
+        try:
+            refuse_unredacted(
+                capsule_dir,
+                allow_unsafe_skips=allow_unsafe_skips,
+                operation="session export",
+            )
+        except (UnsafeSkipsExportError, CapsuleEntryError) as exc:
+            raise SessionBundleError(str(exc)) from exc
+
+
 def _plan_entries(
     manifest: SessionManifest, root: Path | None, capsule_base: Path | None
 ) -> tuple[list[tuple[str, Path | None]], list[tuple[BundleMember, Path]]]:
@@ -361,6 +384,7 @@ def export_session_bundle(
     root: Path | None = None,
     capsule_base: Path | None = None,
     limits: BundleLimits | None = None,
+    allow_unsafe_skips: bool = False,
 ) -> SessionBundleExport:
     """Write *session_id* and all its member capsules as one verifiable ZIP.
 
@@ -370,8 +394,10 @@ def export_session_bundle(
         SessionNotFoundError: No manifest exists for *session_id*.
         SessionIntegrityError: The manifest is malformed.
         SessionBundleError: The session is empty, a member is missing or
-            tampered (or changes during export), a capsule holds a symlink, or
-            a resource ceiling is exceeded. No partial archive is left behind.
+            tampered (or changes during export), a capsule holds a symlink, a
+            member's redaction is skipped or unproven and *allow_unsafe_skips*
+            is not set, or a resource ceiling is exceeded. No partial archive is
+            left behind.
     """
     from novafabric.capsule._manifest_write import check_export_target  # noqa: PLC0415
 
@@ -386,6 +412,7 @@ def export_session_bundle(
     manifest_file = sessions_root(root) / session_id / SESSION_MANIFEST_FILENAME
     manifest_bytes = manifest_file.read_bytes()
     entries, members = _plan_entries(manifest, root, capsule_base)
+    _refuse_unredacted_members(members, allow_unsafe_skips)
     if len(entries) + 2 > limits.max_entries:
         raise SessionBundleError(
             f"session {session_id} needs {len(entries) + 2} archive entries, over "

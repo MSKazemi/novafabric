@@ -90,6 +90,7 @@ def client(tmp_path: Path) -> TestClient:
     for name, run_id in ((RUN_ID, RUN_ID), ("renamed-run", OTHER_RUN_ID)):
         (runs / name).mkdir(parents=True)
         (runs / name / "capsule.yaml").write_text(manifest_text(run_id))
+        (runs / name / "redaction-proof.json").write_text("{}")
     app = create_app(
         token=TOKEN, capsule_dir=runs, db_path=tmp_path / "r.db", topology_enabled=True
     )

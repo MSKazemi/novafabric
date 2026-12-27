@@ -938,7 +938,7 @@ Subcommands:
   rebuildable cache — the manifests stay authoritative; `new`/`add`/`import`
   refresh an existing index row write-through but never create an index.
   WAL journal + busy timeout; safe to run concurrently.
-- `nova session export <session_id> -o PATH [--capsule-dir PATH] [--json]` —
+- `nova session export <session_id> -o PATH [--capsule-dir PATH] [--allow-unsafe-skips] [--json]` —
   **experimental (ADR-0122 P4).** Write the session and every member capsule
   as one ZIP: `session.json` byte-for-byte, `capsules/<run_id>/…`, and a
   digest index `session-bundle.json` (`artifacts[]` sha256 list +
@@ -947,7 +947,9 @@ Subcommands:
   entries, pinned timestamps/permissions, no wall-clock field — the same
   session gives byte-identical archives. Refuses an empty session, a
   `missing`/`tampered` member, a symlink inside a capsule (re-checked when
-  each file is opened), or a non-ULID `run_id`; writes atomically (no partial file). **Unsigned** — for signed
+  each file is opened), or a non-ULID `run_id`; writes atomically (no partial file). It also refuses
+  a member that the [redaction gate](#redaction-gate-of-the-capsule-exports) refuses, unless
+  `--allow-unsafe-skips`. **Unsigned** — for signed
   evidence run `nova export-evidence` on each member capsule.
 - `nova session verify-bundle <bundle.zip> [--json]` — **experimental
   (ADR-0122 P4).** Offline verification: every listed digest recomputed,
@@ -8253,6 +8255,8 @@ answers `409`). An unsealed capsule exports as before.
 
 Options:
 - `--output, -o PATH` — output ZIP file path (default: `<capsule_dir>.rocrate.zip` next to the capsule dir)
+- `--allow-unsafe-skips` — export a capsule the
+  [redaction gate](#redaction-gate-of-the-capsule-exports) refuses (otherwise exit `1`, no archive)
 
 A capsule holding a symbolic link anywhere is refused (exit 1, no archive written); the export
 never follows a link. See [Concepts](concepts.md#links-inside-a-capsule-are-never-followed-works-today).
@@ -8286,8 +8290,10 @@ Options:
 - `--profile process-run-crate|workflow-run-crate` — default: `workflow-run-crate` when the receipt declares a `workflow_digest`, else `process-run-crate`. `provenance-run-crate` is **planned**.
 - `--doi TEXT`, `--orcid TEXT` (repeatable), `--ror TEXT` (repeatable) — persistent-identifier references (ORCIDs become `contributor`, never `author`)
 - `--json` — print the `fair_binding` record
+- `--allow-unsafe-skips` — export a capsule the
+  [redaction gate](#redaction-gate-of-the-capsule-exports) refuses
 
-Exit codes: `0` exported; `1` refused — no `science_provenance` facet, a tampered receipt, a
+Exit codes: `0` exported; `1` refused — a redaction gate refusal, no `science_provenance` facet, a tampered receipt, a
 workflow profile with no declared workflow, a malformed DAG, or a capsule entry the
 `export-rocrate` carrier refuses (a symbolic link); `2` usage error.
 Every output carries the in-mission-boundary line: NovaFabric records and exports provenance;
@@ -14723,7 +14729,7 @@ Start the experimental local dashboard. Read-only browsing of capsules, registry
 |---|---|
 | `GET /api/compliance/euaiact/status` | EU AI Act Art.12 configuration — `high_risk`, `provider_mode`, `retention_months` (retention applied), `log_retention_floor_months` (6, Art. 19(1)/26(6)), `documentation_retention_months` (120 in provider mode, Art. 18(1), else `null`), `deadline` (the Art. 50 date, 2026-08-02; not the Art. 12 high-risk date). Mirrors `nova euaiact status`. Dashboard: **GovernanceTab → EU AI Act Art.12 Status**. |
 | `POST /api/compliance/euaiact/export` | Art.12 structured log export. Body: `{from_date?, to_date?}` (ISO 8601). Both bounds are inclusive; a bare date covers its whole UTC day, a UTC offset is converted, and a time without one is read as UTC. Returns `{ok, records[], count, retention_months, log_retention_floor_months, documentation_retention_months, mode}`, plus `incomplete_records` and `skipped_directories` when there are any. Mirrors `nova euaiact export`. Dashboard: **GovernanceTab → EU AI Act Export**. |
-| `POST /api/compliance/export/rocrate` | RO-Crate v1.1 ZIP export for a run ID. Body: `{run_id}`. Returns `{ok, filename, zip_base64, size_bytes, note}`. Mirrors `nova export-rocrate`. Dashboard: **ComplianceTab → RO-Crate Export** (one-click browser download). |
+| `POST /api/compliance/export/rocrate` | RO-Crate v1.1 ZIP export for a run ID. Body: `{run_id, allow_unsafe_skips?}` (409 from the [redaction gate](#redaction-gate-of-the-capsule-exports)). Returns `{ok, filename, zip_base64, size_bytes, note}`. Mirrors `nova export-rocrate`. Dashboard: **ComplianceTab → RO-Crate Export** (one-click browser download). |
 | `POST /api/lineage/export-prov` | W3C PROV-JSON lineage document for a run ID. Body: `{run_id}`. Returns `{ok, run_id, document, skipped_lines, note}`. Mirrors `nova lineage export-prov`. Dashboard: **LineageTab → PROV-JSON Export**. |
 | `POST /api/compliance/export/c2pa` | C2PA v2.3 manifest for a run ID. Body: `{run_id, include_training_mining?}`. Returns `{ok, run_id, manifest, note}`. Mirrors `nova export-c2pa`. Dashboard: **ComplianceTab → C2PA Export**. |
 | `POST /api/compliance/export/ropa` | GDPR Art.30 RoPA entry for a run ID. Body: `{run_id, controller_name?, controller_contact?}`. Returns `{ok, run_id, document, completeness, missing_fields, note}`. Mirrors `nova export-ropa`. A capsule whose `.seal` fails verification is refused: HTTP 409, `detail` = a message that names the run id and `nova verify`, never a server path, no document (the CLI exits `2`); an unsealed capsule still exports, unsigned. Dashboard: **ComplianceTab → GDPR Art.30 RoPA Export**. |
@@ -15410,6 +15416,25 @@ nova audit verify report.json
 
 For a coverage threshold gate, use `nova audit coverage --threshold`.
 
+### Redaction gate of the capsule exports
+
+Exporting copies a capsule's files to someone else, so `nova export-blob`, `nova session export`,
+`nova export-rocrate`, `nova export-rocrate-science`, `nova audit bundle` and
+`nova export-examiner bagit` refuse a capsule whose redaction is skipped or unproven, and write
+nothing:
+
+- `redaction-proof.json` records `unsafe_skips`;
+- there is no `redaction-proof.json`, or it cannot be read as a proof;
+- the capsule is sealed and the seal does not cover `redaction-proof.json`.
+
+`--allow-unsafe-skips` exports it anyway. It never waives a seal that does not verify. In
+`session export` and `audit bundle`, one refused capsule refuses the whole archive.
+
+The HTTP routes `POST /api/compliance/export/rocrate`, `POST /api/compliance/audit/bundle` and
+`POST /api/compliance/examiner/bagit` answer **409** for such a capsule; the body field
+`"allow_unsafe_skips": true` (a boolean) is the waiver. The dashboard panels do not send it: use
+the CLI. `nova export-evidence` has its own, [stricter gate](#nova-export-evidence-capsule---output-bundlezip).
+
 ### nova audit bundle
 
 Export the audit report and every contributing capsule evidence file as a ZIP archive.
@@ -15419,6 +15444,8 @@ nova audit bundle --profile eu-ai-act-high-risk --output audit.zip
 ```
 
 **Options:** `--output PATH` / `-o` — output ZIP (default: `audit-bundle.zip`).
+`--allow-unsafe-skips` — include capsules the
+[redaction gate](#redaction-gate-of-the-capsule-exports) refuses.
 
 The bundle also holds the files of capsules that are not scored because seals are required; the
 report inside names them in `integrity_not_established_capsule_ids`.
@@ -15466,6 +15493,8 @@ nova export-examiner bagit 01HXAY7M5JZ8R7K4P9DPBYK2WX \
 - `--output-dir DIR` / `-o` (required) — directory that receives `<capsule-id>-bag.zip`
 - `--contact-email TEXT` — written to `bag-info.txt`
 - `--no-audit-report` — leave `audit-report.json` out of the payload even if present
+- `--allow-unsafe-skips` — bag a capsule the
+  [redaction gate](#redaction-gate-of-the-capsule-exports) refuses (otherwise exit `1`, no bag)
 
 A capsule directory holding a symbolic link is refused (exit 1, no bag written).
 

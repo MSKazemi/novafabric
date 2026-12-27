@@ -12,6 +12,13 @@ from novafabric.cli.main import app
 from novafabric.compliance.export.ro_crate import export_ro_crate
 
 
+@pytest.fixture
+def minimal_capsule_dir(minimal_capsule_dir: Path) -> Path:
+    """The shared capsule with a redaction proof, without which no export takes it."""
+    (minimal_capsule_dir / "redaction-proof.json").write_text("{}")
+    return minimal_capsule_dir
+
+
 class TestRoCrateIdentifierIsTheRunId:
     """`identifier` must come from the manifest, not the directory name (ADR-0256).
 
@@ -58,6 +65,7 @@ class TestRoCrateIdentifierIsTheRunId:
         bare = tmp_path / "bare-capsule"
         bare.mkdir()
         (bare / "trace.jsonl").touch()
+        (bare / "redaction-proof.json").write_text("{}")
         out = tmp_path / "bare.rocrate.zip"
         export_ro_crate(bare, out)
         assert self._root(out)["identifier"] == "bare-capsule"

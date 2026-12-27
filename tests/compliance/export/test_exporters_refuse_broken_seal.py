@@ -6,6 +6,7 @@ Each refusal has a control: the same export of the intact capsule succeeds.
 from __future__ import annotations
 
 import base64
+import functools
 import hashlib
 import json
 from collections.abc import Callable
@@ -72,7 +73,11 @@ def test_cat_trail_refuses_a_seal_that_does_not_verify(tmp_path: Path) -> None:
         collect_trail_facts(cap)
 
 
-@pytest.mark.parametrize("export", [export_c2pa, export_ro_crate], ids=["c2pa", "ro-crate"])
+@pytest.mark.parametrize(
+    "export",
+    [export_c2pa, functools.partial(export_ro_crate, allow_unsafe_skips=True)],
+    ids=["c2pa", "ro-crate"],
+)
 def test_provenance_export_refuses_a_seal_that_does_not_verify(
     tmp_path: Path, export: Callable[[Path, Path], object]
 ) -> None:
@@ -160,11 +165,13 @@ def test_serve_export_answers_409_for_a_seal_that_does_not_verify(
     )
     headers = {"host": "127.0.0.1:4321", "Authorization": "Bearer test-token-1234567890abcdef"}
     url = f"/api/compliance/export/{route}"
+    # No redaction proof in this capsule; only the crate route reads the waiver.
+    body = {"run_id": cap.name, "allow_unsafe_skips": True}
     with client:
-        intact = client.post(url, json={"run_id": cap.name}, headers=headers)
+        intact = client.post(url, json=body, headers=headers)
         assert intact.status_code == 200, intact.text
         _break_signature(cap)
-        refused = client.post(url, json={"run_id": cap.name}, headers=headers)
+        refused = client.post(url, json=body, headers=headers)
     assert refused.status_code == 409, refused.text
     assert str(tmp_path) not in refused.text
 
@@ -173,7 +180,10 @@ _EXPORTS: dict[str, Callable[[Path], object]] = {
     "adverse-action": collect_capsule_facts,
     "cat": collect_trail_facts,
     "c2pa": lambda cap: export_c2pa(cap, cap.parent / "out.c2pa"),
-    "ro-crate": lambda cap: export_ro_crate(cap, cap.parent / "out.zip"),
+    # These capsules hold no redaction proof; the seal is what is under test.
+    "ro-crate": lambda cap: export_ro_crate(
+        cap, cap.parent / "out.zip", allow_unsafe_skips=True
+    ),
 }
 _REFUSALS = (CapsuleSealInvalidError, CorruptCapsuleError)
 

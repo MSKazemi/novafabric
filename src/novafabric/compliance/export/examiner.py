@@ -52,6 +52,7 @@ from novafabric._capsule_manifest import MANIFEST_NAMES
 from novafabric._hashutil import sha256_file_hex, sha256_hex
 from novafabric.registry.runs_cache import run_id_of
 
+from ._redaction_gate import refuse_unredacted
 from ._seal_guard import (
     all_seals_valid_or_refuse,
     files_outside_seal,
@@ -193,6 +194,7 @@ class BagItExporter:
         output_dir: Path,
         include_audit_report: bool = True,
         contact_email: str = "",
+        allow_unsafe_skips: bool = False,
     ) -> Path:
         """Create a BagIt-format ZIP at ``output_dir/{capsule_id}-bag.zip``.
 
@@ -201,6 +203,7 @@ class BagItExporter:
             include_audit_report: If True and ``audit-report.json`` exists in
                                   data_dir, include it in the bag payload.
             contact_email:       Optional contact email written to bag-info.txt.
+            allow_unsafe_skips:  Bag a capsule whose redaction is skipped or unproven.
 
         Returns:
             Path to the written ZIP file.
@@ -211,6 +214,9 @@ class BagItExporter:
                 verification. Nothing is written.
             ValueError: ``data_dir`` is not the capsule *capsule_id*. Nothing is
                 written.
+            UnsafeSkipsExportError: ``redaction-proof.json`` records
+                ``unsafe_skips`` or is not usable, and *allow_unsafe_skips* is not
+                set. Nothing is written.
         """
         from novafabric.capsule._held import check_held_output  # noqa: PLC0415
         from novafabric.capsule._manifest_write import check_export_directory  # noqa: PLC0415
@@ -262,6 +268,9 @@ class BagItExporter:
                     hasher.update(chunk)
                     size += len(chunk)
             payload[rel] = (hasher.hexdigest(), size)
+        refuse_unredacted(
+            self.data_dir, allow_unsafe_skips=allow_unsafe_skips, operation=_OPERATION
+        )
         output_dir.mkdir(parents=True, exist_ok=True)
 
         # Compute checksums

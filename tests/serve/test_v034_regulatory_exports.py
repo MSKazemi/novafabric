@@ -59,6 +59,7 @@ def capsule_dir(tmp_path: Path) -> Path:
     )
     (cdir / "model-calls.jsonl").write_text("")
     (cdir / "tool-calls.jsonl").write_text("")
+    (cdir / "redaction-proof.json").write_text("{}")
     return base
 
 

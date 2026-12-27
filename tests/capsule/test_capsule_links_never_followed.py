@@ -147,6 +147,8 @@ def _run_rocrate(cap: Path, work: Path) -> bytes:
     from novafabric.compliance.export.ro_crate import export_ro_crate
 
     out = work / "crate.zip"
+    if not os.path.lexists(cap / "redaction-proof.json"):  # the export needs one
+        (cap / "redaction-proof.json").write_text("{}")
     try:
         export_ro_crate(cap, out)
     except CapsuleLinkError:

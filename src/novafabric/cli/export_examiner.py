@@ -80,13 +80,23 @@ def export_bagit(
         "--no-audit-report",
         help="Exclude audit-report.json from the bag payload even if present.",
     ),
+    allow_unsafe_skips: bool = typer.Option(
+        False,
+        "--allow-unsafe-skips",
+        help=(
+            "Permit export when redaction-proof.json records unsafe_skips or is not "
+            "usable (as nova export-blob)."
+        ),
+    ),
 ) -> None:
     """Export a BagIt-packaged evidence archive from a capsule.
 
     BagIt (RFC 8493) is a standard for digital preservation and evidence
     exchange used by forensic examiners and archivists. A capsule holding a
     symbolic link is refused (exit 1, nothing written), and so is a capsule whose
-    .seal fails verification (exit 2, nothing written).
+    .seal fails verification (exit 2, nothing written). A capsule whose
+    redaction-proof.json is missing, unusable or records unsafe_skips is refused
+    (exit 1) unless --allow-unsafe-skips.
 
     Scope: single capsule.
 
@@ -110,6 +120,7 @@ def export_bagit(
             output_dir=output_dir,
             include_audit_report=not no_audit_report,
             contact_email=contact_email,
+            allow_unsafe_skips=allow_unsafe_skips,
         )
     except CapsuleSealInvalidError as exc:
         # A seal that exists but fails is evidence of tampering: exit 2, no bag written.

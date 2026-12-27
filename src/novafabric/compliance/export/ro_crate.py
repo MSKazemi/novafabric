@@ -23,6 +23,7 @@ No external RO-Crate SDK is required — JSON-LD is hand-crafted.
 
 from __future__ import annotations
 
+import functools
 import json
 import zipfile
 from collections.abc import Callable, Sequence
@@ -33,6 +34,7 @@ from typing import Any
 from novafabric import _capsule_fs
 from novafabric._capsule_fs import read_capsule_file, read_required_capsule_member
 from novafabric.compliance.export._left_out import SEAL_ENVELOPE, is_hidden, left_out_lines
+from novafabric.compliance.export._redaction_gate import refuse_unredacted
 from novafabric.compliance.export._seal_guard import (
     ExcludedFile,
     files_outside_seal,
@@ -157,6 +159,7 @@ def export_ro_crate(
     *,
     shown_manifest: Callable[[str], str] | None = None,
     leave_out_hidden: bool = False,
+    allow_unsafe_skips: bool = False,
 ) -> Path:
     """Export a Run Capsule as an RO-Crate v1.1 ZIP archive.
 
@@ -168,6 +171,7 @@ def export_ro_crate(
             for a caller who may not see all of it. The capsule is not changed. Where
             it changes the text, the seal envelope, which holds the manifest, is left out.
         leave_out_hidden: Pack and name no file hidden by its name (``.seal/`` stays).
+        allow_unsafe_skips: Export although the redaction is skipped or unproven.
 
     What is left out for the caller is said in the root entity, ``novafabric:leftOut``.
 
@@ -181,11 +185,25 @@ def export_ro_crate(
         RoCrateReservedNameError: The capsule holds a top-level
             ``ro-crate-metadata.json``. No archive is written.
         CapsuleSealInvalidError: a sealed file was edited after sealing.
+        UnsafeSkipsExportError: ``redaction-proof.json`` records ``unsafe_skips``
+            or is not usable, and *allow_unsafe_skips* is not set.
     """
+    # On the capsule itself, not the view, which lacks an uncovered proof.
+    refuse = functools.partial(
+        refuse_unredacted,
+        capsule_dir,
+        allow_unsafe_skips=allow_unsafe_skips,
+        operation=_OPERATION,
+    )
     # Files the seal does not cover are listed in the metadata, never packed.
     with sealed_view(capsule_dir) as view:
         return _write_crate(
-            view, output_path, files_outside_seal(capsule_dir), shown_manifest, leave_out_hidden
+            view,
+            output_path,
+            files_outside_seal(capsule_dir),
+            shown_manifest,
+            leave_out_hidden,
+            refuse,
         )
 
 
@@ -195,6 +213,7 @@ def _write_crate(
     outside: Sequence[ExcludedFile],
     shown_manifest: Callable[[str], str] | None,
     leave_out_hidden: bool,
+    refuse: Callable[[], None],
 ) -> Path:
     from novafabric.capsule._manifest_write import check_export_target  # noqa: PLC0415
 
@@ -288,6 +307,8 @@ def _write_crate(
     if lines:
         root["novafabric:leftOut"] = ["This crate is not complete.", *lines]
     metadata_bytes = json.dumps(metadata, indent=2, ensure_ascii=False).encode("utf-8")
+
+    refuse()
 
     # Write ZIP
     output_path.parent.mkdir(parents=True, exist_ok=True)

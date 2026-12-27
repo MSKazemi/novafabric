@@ -79,6 +79,7 @@ def _run(tmp_path: Path, *, events: str, output: int = 10) -> Path:
     cdir = tmp_path / "runs" / "run-a"
     (cdir / "outputs").mkdir(parents=True)
     (cdir / "capsule.yaml").write_text("run_id: run-a\nexit_code: 0\n", encoding="utf-8")
+    (cdir / "redaction-proof.json").write_text("{}")
     (cdir / EVENTS).write_text(events, encoding="utf-8")
     (cdir / "outputs" / OUTPUT).write_text("x" * output, encoding="utf-8")
     return cdir

@@ -57,6 +57,8 @@ def _examiner_post(client: TestClient, fmt: str, run_id: str) -> Any:
     body: dict[str, Any] = {"run_id": run_id}
     if fmt == "iso42001":
         body["period"] = "2023-01-01/2025-12-31"  # the fixture capsules are dated 2024
+    if fmt == "bagit":
+        body["allow_unsafe_skips"] = True  # no redaction proof; the seal is under test
     return client.post(f"/api/compliance/examiner/{fmt}", headers={**HOST, "Authorization": f"Bearer {TOKEN}"}, json=body)
 
 

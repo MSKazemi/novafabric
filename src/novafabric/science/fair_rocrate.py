@@ -52,12 +52,13 @@ Honest limitations (**experimental**):
 
 from __future__ import annotations
 
+import functools
 import io
 import json
 import re
 import tempfile
 import zipfile
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from typing import Any, Literal
 
@@ -76,7 +77,8 @@ from novafabric._safe_path import (
     safe_child,
 )
 from novafabric.capsule._held import check_held_output
-from novafabric.compliance.export._seal_guard import sealed_export
+from novafabric.compliance.export._redaction_gate import refuse_unredacted
+from novafabric.compliance.export._seal_guard import sealed_view
 from novafabric.science.provenance import (
     ScienceNode,
     ScienceProvenanceError,
@@ -640,18 +642,22 @@ def _carrier_members(capsule_dir: Path) -> dict[str, bytes]:
     from novafabric.compliance.export.ro_crate import export_ro_crate  # noqa: PLC0415
 
     with tempfile.TemporaryDirectory(prefix="nova-rocrate-science-") as tmp:
-        carrier_zip = export_ro_crate(capsule_dir, Path(tmp) / "carrier.zip")
+        # The carrier stays in this temporary folder; the caller refuses an
+        # unredacted capsule before anything is written for the user.
+        carrier_zip = export_ro_crate(
+            capsule_dir, Path(tmp) / "carrier.zip", allow_unsafe_skips=True
+        )
         with zipfile.ZipFile(carrier_zip) as zf:
             return {name: zf.read(name) for name in zf.namelist()}
 
 
-@sealed_export()
 def export_science_rocrate(
     capsule_dir: Path,
     out_dir: Path,
     *,
     profile: RocrateProfile | None = None,
     pids: PersistentIdentifiers | None = None,
+    allow_unsafe_skips: bool = False,
 ) -> ScienceCrateExport:
     """Export a capsule as a Workflow-Run-RO-Crate science profile.
 
@@ -666,7 +672,27 @@ def export_science_rocrate(
         UnsupportedProfileError: see :func:`select_profile`.
         CrateCarrierError: the manifest or carrier output is unusable.
         ScienceProvenanceError: the declared DAG is malformed.
+        UnsafeSkipsExportError: ``redaction-proof.json`` records ``unsafe_skips``
+            or is not usable, and *allow_unsafe_skips* is not set.
     """
+    # On the capsule itself, not the view, which lacks an uncovered proof.
+    refuse = functools.partial(
+        refuse_unredacted,
+        capsule_dir,
+        allow_unsafe_skips=allow_unsafe_skips,
+        operation="FAIR RO-Crate",
+    )
+    with sealed_view(capsule_dir) as view:
+        return _export_science_view(view, out_dir, profile, pids, refuse)
+
+
+def _export_science_view(
+    capsule_dir: Path,
+    out_dir: Path,
+    profile: RocrateProfile | None,
+    pids: PersistentIdentifiers | None,
+    refuse: Callable[[], None],
+) -> ScienceCrateExport:
     from novafabric.capsule._manifest_write import check_export_directory  # noqa: PLC0415
 
     check_export_directory(out_dir)
@@ -711,6 +737,7 @@ def export_science_rocrate(
     crate_path = _confined_output(out_dir, run_id, ".science.rocrate.zip")
     binding_path = _confined_output(out_dir, run_id, BINDING_SUFFIX)
     check_held_output(crate_path, binding_path)
+    refuse()
     _write_deterministic_zip(crate_path, members)
 
     unbound: list[str] = []

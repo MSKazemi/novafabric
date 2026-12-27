@@ -15,7 +15,11 @@ DAMAGED = "run_id: [unclosed\n  :::\n"
 
 #: command -> (arguments, exit code on refusal)
 COMMANDS: dict[str, tuple[list[str], int]] = {
-    "export-rocrate": (["export-rocrate", "{cap}", "-o", "{out}"], 1),
+    # A minimal capsule holds no redaction proof, so the crate needs the waiver.
+    "export-rocrate": (
+        ["export-rocrate", "{cap}", "-o", "{out}", "--allow-unsafe-skips"],
+        1,
+    ),
     "export-aibom": (["export-aibom", "{cap}"], 1),
     "export-nis2": (["export-nis2", "{cap}", "-o", "{out}", "--incident-id", "i"], 1),
     "export-nist-rmf": (["export-nist-rmf", "{cap}", "-o", "{out}"], 1),

@@ -46,6 +46,7 @@ def capsule_dir(tmp_path: Path) -> Path:
     }
     (d / "capsule.yaml").write_text(yaml.dump(manifest))
     (d / "capsule-manifest.json").write_bytes(json.dumps(manifest).encode())
+    (d / "redaction-proof.json").write_text("{}")
     return d
 
 
@@ -460,6 +461,7 @@ def test_bagit_accepts_the_run_id_or_the_directory_name(
     cap = tmp_path / dir_name
     cap.mkdir()
     (cap / "capsule.yaml").write_text("run_id: run-a\n")
+    (cap / "redaction-proof.json").write_text("{}")
 
     assert BagItExporter(capsule_id, cap).export(tmp_path / "bags").exists()
 
@@ -784,6 +786,7 @@ def test_the_bag_never_contains_itself(tmp_path: Path) -> None:
     cap = tmp_path / "cap-self"
     cap.mkdir()
     (cap / "capsule.yaml").write_text("run_id: cap-self\n")
+    (cap / "redaction-proof.json").write_text("{}")
     bag = BagItExporter(capsule_id="cap-self", data_dir=cap).export(output_dir=cap)
     with zipfile.ZipFile(bag) as zf:
         assert not [n for n in zf.namelist() if n.endswith("-bag.zip")]

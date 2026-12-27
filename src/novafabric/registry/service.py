@@ -1012,7 +1012,9 @@ def _recorded_unsafe_skips(
     recorded, one is not in the capsule directory, or its redaction proof cannot
     be read. Never 0 for lack of evidence.
     """
-    from novafabric.export_blob.service import _check_unsafe_skips  # noqa: PLC0415
+    from novafabric.compliance.export._redaction_gate import (  # noqa: PLC0415
+        count_unsafe_skips,
+    )
     from novafabric.lineage._store import LineageStore  # noqa: PLC0415
 
     try:
@@ -1030,7 +1032,7 @@ def _recorded_unsafe_skips(
         if not run_ids:
             return None, "no capsule is recorded as consuming this asset version"
         base = default_capsule_dir()
-        return sum(_check_unsafe_skips(base / run_id) for run_id in run_ids), ""
+        return sum(count_unsafe_skips(base / run_id) for run_id in run_ids), ""
     except Exception as exc:  # any failure to read the evidence is "unknown"
         return None, str(exc)
 

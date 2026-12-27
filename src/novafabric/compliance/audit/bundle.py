@@ -19,6 +19,7 @@ from novafabric._capsule_fs import (
 from novafabric._safe_path import is_reserved_store_name
 from novafabric.compliance.audit.models import AuditReport
 from novafabric.compliance.export._left_out import is_hidden
+from novafabric.compliance.export._redaction_gate import refuse_unredacted
 from novafabric.compliance.export._seal_guard import (
     all_seals_valid_or_refuse,
     files_outside_seal,
@@ -53,6 +54,7 @@ def collect_evidence(
     *,
     max_bytes: int | None = None,
     hidden_left_out: dict[str, int] | None = None,
+    allow_unsafe_skips: bool = False,
 ) -> list[tuple[str, bytes]]:
     """``(archive name, bytes)`` of every file the bundle carries.
 
@@ -63,6 +65,7 @@ def collect_evidence(
         hidden_left_out: given, files hidden by their name are left out too, and their
             number is added here under the capsule's id. For a caller who may not read
             the whole capsule; ``nova audit bundle`` never passes it.
+        allow_unsafe_skips: carry capsules whose redaction is skipped or unproven.
 
     Raises:
         CapsuleSealInvalidError: the report reads every capsule, so one whose ``.seal``
@@ -71,6 +74,8 @@ def collect_evidence(
             entry that is not read.
         AuditBundleTooLargeError: the files are over *max_bytes* together; from their
             sizes, before any is read.
+        UnsafeSkipsExportError: a contributing capsule's redaction is skipped or
+            unproven, and *allow_unsafe_skips* is not set.
     """
     if not capsules_root.is_dir():
         return []
@@ -79,7 +84,9 @@ def collect_evidence(
     with capsule_roots_held(
         *(d for d in sorted(capsules_root.iterdir()) if d.name in wanted and d.is_dir())
     ):
-        evidence = _read_evidence(capsules_root, wanted, max_bytes, hidden_left_out)
+        evidence = _read_evidence(
+            capsules_root, wanted, max_bytes, hidden_left_out, allow_unsafe_skips
+        )
         check_capsule_root_pins(operation=_OPERATION)
     return evidence
 
@@ -89,14 +96,17 @@ def _read_evidence(
     wanted: set[str],
     max_bytes: int | None,
     hidden_left_out: dict[str, int] | None,
+    allow_unsafe_skips: bool,
 ) -> list[tuple[str, bytes]]:
     all_seals_valid_or_refuse(sorted(
         d for d in capsules_root.iterdir() if d.is_dir() and not is_reserved_store_name(d.name)
     ))
     carried: list[tuple[str, Path, str]] = []  # archive name, capsule root, file
+    contributing: list[Path] = []
     for capsule_dir in sorted(capsules_root.iterdir()):
         if capsule_dir.name not in wanted or not capsule_dir.is_dir():
             continue
+        contributing.append(capsule_dir)
         outside = files_outside_seal(capsule_dir)
         note_seal_limits(capsule_dir, outside, run=capsule_dir.name)
         listing = list_capsule(capsule_dir, operation=_OPERATION)
@@ -110,6 +120,10 @@ def _read_evidence(
         found = sum(os.lstat(root / rel).st_size for _, root, rel in carried)
         if found > max_bytes:
             raise AuditBundleTooLargeError(max_bytes, found)
+    for capsule_dir in contributing:  # after the size check: it reads each proof whole
+        refuse_unredacted(
+            capsule_dir, allow_unsafe_skips=allow_unsafe_skips, operation=_OPERATION
+        )
     evidence: list[tuple[str, bytes]] = []
     left = max_bytes
     for name, root, rel in carried:

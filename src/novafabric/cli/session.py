@@ -311,6 +311,16 @@ def export_cmd(
             ),
         ),
     ] = None,
+    allow_unsafe_skips: Annotated[
+        bool,
+        typer.Option(
+            "--allow-unsafe-skips",
+            help=(
+                "Permit export of member capsules whose redaction-proof.json records "
+                "unsafe_skips, or that have no usable proof (as nova export-blob)."
+            ),
+        ),
+    ] = False,
     json_output: Annotated[
         bool, typer.Option("--json", help="Emit the export report as JSON.")
     ] = False,
@@ -319,8 +329,10 @@ def export_cmd(
 
     Deterministic (sorted entries, pinned timestamps): the same session and
     capsules give byte-identical bundles. Refuses an empty session, a missing
-    or tampered member, or a capsule containing a symlink. Unsigned — for
-    signed evidence, run `nova export-evidence` on each member capsule.
+    or tampered member, a capsule containing a symlink, or a member whose
+    redaction-proof.json is unusable or records unsafe_skips (see
+    --allow-unsafe-skips). Unsigned — for signed evidence, run
+    `nova export-evidence` on each member capsule.
     """
     require_local_path(capsule_dir, "--capsule-dir")
     require_local_path(session_dir, "--session-dir")
@@ -330,7 +342,11 @@ def export_cmd(
         capsule_dir = default_capsule_dir()
     try:
         report = export_session_bundle(
-            session_id, output, root=session_dir, capsule_base=capsule_dir
+            session_id,
+            output,
+            root=session_dir,
+            capsule_base=capsule_dir,
+            allow_unsafe_skips=allow_unsafe_skips,
         )
     except SessionError as exc:
         console.print(f"[red]Session bundle error:[/red] {escape(str(exc))}")

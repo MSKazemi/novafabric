@@ -89,6 +89,7 @@ def _bagit_cli(cap: Path, out_dir: Path) -> Any:
             str(cap),
             "--output-dir",
             str(out_dir),
+            "--allow-unsafe-skips",  # no redaction proof here; the seal is under test
         ],
     )
 
@@ -111,13 +112,17 @@ _BAGIT_DAMAGES = [d for d in DAMAGES if d not in _LINKED]
 
 def test_bagit_valid_seal_still_bags_the_capsule(tmp_path: Path) -> None:
     cap = _sealed_capsule(tmp_path)
-    bag = examiner.BagItExporter(cap.name, cap).export(tmp_path / "out")
+    bag = examiner.BagItExporter(cap.name, cap).export(
+        tmp_path / "out", allow_unsafe_skips=True
+    )
     assert any(n.endswith("/data/.seal/manifest.dsse") for n in _bag_names(bag))
 
 
 def test_bagit_absent_seal_still_bags_the_capsule(tmp_path: Path) -> None:
     cap = _unsealed_capsule(tmp_path)
-    bag = examiner.BagItExporter(cap.name, cap).export(tmp_path / "out")
+    bag = examiner.BagItExporter(cap.name, cap).export(
+        tmp_path / "out", allow_unsafe_skips=True
+    )
     assert any(n.endswith("/data/capsule.yaml") for n in _bag_names(bag))
 
 

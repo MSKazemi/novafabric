@@ -189,6 +189,7 @@ class TestSlowRoutesLeaveTheLoopFree:
         capsule = tmp_path / "runs" / "run-a"
         capsule.mkdir()
         (capsule / "capsule.yaml").write_text("run_id: run-a\n", encoding="utf-8")
+        (capsule / "redaction-proof.json").write_text("{}")
         entered, release = threading.Event(), threading.Event()
         monkeypatch.setattr(
             ro_crate,

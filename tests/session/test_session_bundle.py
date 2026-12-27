@@ -64,6 +64,7 @@ def make_capsule(base: Path, run_id: str) -> Path:
         )
     )
     (capsule_dir / "model-calls.jsonl").write_text('{"call": 1}\n')
+    (capsule_dir / "redaction-proof.json").write_text("{}")
     (capsule_dir / "outputs" / "answer.txt").write_text(f"answer from {run_id}\n")
     return capsule_dir
 

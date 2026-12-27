@@ -55,6 +55,7 @@ def _capsule(directory: Path, run_id: str, note: str) -> Path:
     }
     (directory / "capsule.yaml").write_text(json.dumps(manifest), encoding="utf-8")
     (directory / "model-calls.jsonl").write_text(json.dumps(call) + "\n", encoding="utf-8")
+    (directory / "redaction-proof.json").write_text("{}")
     return directory
 
 

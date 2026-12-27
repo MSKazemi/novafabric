@@ -431,6 +431,7 @@ def test_audit_bundle_creates_zip(tmp_path: Path) -> None:
     import zipfile
 
     data_dir = make_test_capsule(tmp_path)
+    ((data_dir / "capsules" / "test-run-001") / "redaction-proof.json").write_text("{}")
     out_zip = tmp_path / "bundle.zip"
     result = runner.invoke(
         app,

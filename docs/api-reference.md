@@ -399,6 +399,11 @@ verify a seal whose envelope was left out. An `admin` token and the CLI (`nova a
 No route returns the target of a symbolic link planted in a capsule.
 `GET /api/runs/{run_id}/file/{path}` answers **404** for a link or a special file; a capsule
 with a link at its top level is refused with **403** by every `/api/runs/{run_id}/...` route;
+`POST /api/compliance/export/rocrate`, `POST /api/compliance/audit/bundle` and
+`POST /api/compliance/examiner/bagit` answer **409** for a capsule whose redaction is skipped or
+unproven, unless the body holds `"allow_unsafe_skips": true` (see
+[the redaction gate](cli-reference.md#redaction-gate-of-the-capsule-exports)).
+
 `POST /api/compliance/export/rocrate` answers **422** for a capsule holding any link. See
 [Concepts: links inside a capsule](concepts.md#links-inside-a-capsule-are-never-followed-works-today).
 

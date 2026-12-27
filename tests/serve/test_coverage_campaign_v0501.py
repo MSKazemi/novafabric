@@ -280,7 +280,8 @@ class TestComplianceAudit:
         self, stack: tuple[TestClient, Path]
     ) -> None:
         client, capsule_dir = stack
-        _mk_capsule(capsule_dir)
+        c = _mk_capsule(capsule_dir)
+        (c / "redaction-proof.json").write_text("{}")
         bundle = client.post(
             "/api/compliance/audit/bundle",
             headers=AUTH_HEADERS,
@@ -310,6 +311,7 @@ class TestComplianceAudit:
     ) -> None:
         client, capsule_dir = stack
         c = _mk_capsule(capsule_dir)
+        (c / "redaction-proof.json").write_text("{}")
         resp = client.post(
             "/api/compliance/examiner/bagit",
             headers=AUTH_HEADERS,

@@ -448,12 +448,23 @@ def audit_bundle(
         typer.Option("--output", "-o", help="Output ZIP path"),
     ] = Path("audit-bundle.zip"),
     require_seal: _RequireSealArg = False,
+    allow_unsafe_skips: Annotated[
+        bool,
+        typer.Option(
+            "--allow-unsafe-skips",
+            help=(
+                "Include capsules whose redaction-proof.json records unsafe_skips or "
+                "is not usable (as nova export-blob)."
+            ),
+        ),
+    ] = False,
 ) -> None:
     """Export audit evidence as a ZIP archive for a compliance profile.
 
     Includes the audit report and all contributing capsule evidence files.
     A contributing capsule holding a symbolic link refuses the bundle (exit 1,
-    nothing written).
+    nothing written), and so does one whose redaction-proof.json is missing,
+    unusable or records unsafe_skips, unless --allow-unsafe-skips.
 
     Scope: all capsules (default: where `nova capture` writes; or
     <data-dir>/capsules).
@@ -471,11 +482,16 @@ def audit_bundle(
         collect_evidence,
         contributing_capsules,
     )
+    from novafabric.compliance.export._redaction_gate import (  # noqa: PLC0415
+        UnsafeSkipsExportError,
+    )
 
     contributing_ids = contributing_capsules(report)
     try:
-        evidence = collect_evidence(engine.capsules_dir, report)
-    except CapsuleEntryError as exc:
+        evidence = collect_evidence(
+            engine.capsules_dir, report, allow_unsafe_skips=allow_unsafe_skips
+        )
+    except (CapsuleEntryError, UnsafeSkipsExportError) as exc:
         console.print(f"[red]Error:[/red] {safe(exc)}")
         raise typer.Exit(code=1) from exc
 
