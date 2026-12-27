@@ -8,11 +8,14 @@ from __future__ import annotations
 
 import os
 import stat
+import subprocess
+import sys
 from collections.abc import Callable
 from pathlib import Path
 
 import pytest
 
+from novafabric.runners import _docker as _docker_runner
 from novafabric.runners import _poll
 from novafabric.runners._docker import DockerRunner
 from novafabric.runners._lsf import LSFRunner
@@ -413,3 +416,25 @@ def test_an_lsf_job_that_lsf_never_started_is_reported_as_not_run(
     assert (result.exit_code, result.runner_status) == (127, "failed_setup")
     assert "was not run" in (result.runner_error or "")
     assert reason in (result.runner_error or "")
+
+
+def test_a_termination_after_the_docker_client_exited_is_deferred(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """With the default action, a SIGTERM there lost the output and left no capsule.yaml."""
+    deferred: list[bool] = []
+    monkeypatch.setattr(
+        "novafabric.capture._finalise_guard.defer_signals", lambda: deferred.append(True)
+    )
+
+    _docker_runner._run_bounded(
+        [sys.executable, "-c", "pass"], timeout=20, env=dict(os.environ)
+    )
+    assert deferred == [True]
+
+    with pytest.raises(subprocess.TimeoutExpired):
+        _docker_runner._run_bounded(
+            [sys.executable, "-c", "import time; time.sleep(30)"],
+            timeout=0.2, env=dict(os.environ),
+        )
+    assert deferred == [True]  # a deadline is not the client's own end

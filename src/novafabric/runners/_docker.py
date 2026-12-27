@@ -96,6 +96,11 @@ def _run_bounded(
         except BaseException:
             proc.kill()
             raise
+        # The workload is over and its output is only in memory: from here a first
+        # termination signal waits until the capsule is written.
+        from novafabric.capture._finalise_guard import defer_signals  # noqa: PLC0415
+
+        defer_signals()
         stdout, stderr, truncated = _collect(drains, _DRAIN_TIMEOUT_S)
     return subprocess.CompletedProcess(argv, proc.returncode, stdout, stderr), truncated
 
