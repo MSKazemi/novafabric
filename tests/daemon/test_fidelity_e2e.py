@@ -12,6 +12,7 @@ import shutil
 import signal
 import stat
 import subprocess
+import sys
 import tempfile
 import time
 from pathlib import Path
@@ -236,3 +237,31 @@ def test_the_callers_umask_and_messages_are_those_of_a_direct_capture(tmp_path: 
         assert said["daemon"] == said["direct"]
         assert modes["daemon"] == modes["direct"]
         assert made["daemon"] == made["direct"] == 0o600
+
+
+@pytest.mark.skipif(not _HAVE_CLI, reason="nova/novacap console scripts not installed")
+@pytest.mark.parametrize("closed", [0, 1, 2])
+@pytest.mark.parametrize("daemon_closed", [False, True], ids=["caller", "daemon"])
+def test_a_closed_stream_of_the_caller_or_the_daemon(
+    tmp_path: Path, closed: int, daemon_closed: bool
+) -> None:
+    (tmp_path / "work.py").write_text(
+        "import sys\nif sys.stdin: sys.stdin.read()\nopen('ran', 'a').write('x')\n"
+    )
+    with _short_home() as home:
+        env = {**os.environ, "NOVAFABRIC_HOME": home}
+        env.pop("NOVAFABRIC_CAPTURE_SOCKET", None)
+        options = {"preexec_fn": lambda: os.close(closed)} if daemon_closed else {}
+        daemon, _ = _start_daemon(env, tmp_path, **options)
+        try:
+            done = subprocess.run(
+                ["novacap", sys.executable, "work.py"], env=env, cwd=str(tmp_path),
+                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL, timeout=60,
+                preexec_fn=None if daemon_closed else lambda: os.close(closed),
+            )
+            assert done.returncode == 0
+            assert daemon.poll() is None
+        finally:
+            _stop_daemon(daemon)
+        assert (tmp_path / "ran").read_text() == "x"

@@ -246,7 +246,8 @@ class CaptureDaemon:
         for stream in (sys.stdout, sys.stderr):
             # Text still buffered here would be written again by the worker, to its caller.
             try:
-                stream.flush()
+                if stream is not None:  # the daemon was started with it closed
+                    stream.flush()
             except (OSError, ValueError):
                 pass
         pid = os.fork()

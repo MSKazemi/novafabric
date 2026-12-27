@@ -1403,7 +1403,8 @@ the daemon's goes direct.
 If no daemon is reachable, the daemon refuses the run (`busy`, `bad-op`,
 `uid-denied`), or it does not say within 10 seconds that it is ready, `novacap` falls
 back to `nova capture --no-daemon` with a one-line stderr warning. The workload starts
-only after `novacap` has that answer, so it never runs twice. A daemon lost after the
+only after `novacap` has that answer, so it never runs twice. A run with stdin, stdout
+or stderr closed goes direct without a warning. A daemon lost after the
 run started exits 1 without re-running the workload. Ctrl-C, or `novacap`
 itself being killed or disconnected, cancels the run: the daemon worker passes
 the signal to the workload, which gets 10 s to exit before SIGKILL, and the

@@ -13,6 +13,7 @@ import os
 import signal
 import socket
 import threading
+import time
 
 import pytest
 
@@ -154,7 +155,7 @@ def test_ctrl_c_while_waiting_runs_nothing(monkeypatch):
     client_sock, daemon_sock = socket.socketpair()
     monkeypatch.setattr(client, "try_connect", lambda: client_sock)
 
-    def interrupted(_sock: socket.socket) -> None:
+    def interrupted(*_args: object) -> None:
         raise KeyboardInterrupt
 
     def never(*_args: object) -> None:
@@ -202,7 +203,7 @@ def test_stdio_that_cannot_be_passed_runs_direct_without_a_start(monkeypatch, ca
     client_sock, daemon_sock = socket.socketpair()
     monkeypatch.setattr(client, "try_connect", lambda: client_sock)
     monkeypatch.setattr(client.socket, "send_fds", closed)
-    monkeypatch.setattr(client, "_await_ready", lambda _sock: None)
+    monkeypatch.setattr(client, "_await_ready", lambda *_args: None)
 
     def fake_execvp(file: str, args: list[str]) -> None:
         raise _ExecSentinel
@@ -228,7 +229,7 @@ def test_a_leading_double_dash_is_not_the_program(monkeypatch, argv, sent):
     monkeypatch.setattr(client, "try_connect", lambda: client_sock)
     seen: list[list[str]] = []
 
-    def refuse(_sock: socket.socket) -> None:
+    def refuse(*_args: object) -> None:
         raise client.DaemonRefused("busy")
 
     def fake_execvp(file: str, args: list[str]) -> None:
@@ -248,3 +249,41 @@ def test_a_leading_double_dash_is_not_the_program(monkeypatch, argv, sent):
 def test_a_double_dash_alone_is_a_usage_error(capsys):
     assert client.main(["--"]) == 2
     assert "usage" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("closed", [0, 1, 2])
+def test_a_closed_stream_goes_direct_before_there_is_a_socket(monkeypatch, closed):
+    def fstat(fd: int) -> None:
+        if fd == closed:
+            raise OSError(errno.EBADF, "Bad file descriptor")
+
+    def no_socket() -> None:
+        raise AssertionError("a socket would take the closed number")
+
+    def fake_execvp(file: str, args: list[str]) -> None:
+        assert args == ["nova", "capture", "--no-daemon", "true"]
+        raise _ExecSentinel
+
+    monkeypatch.setattr(client.os, "fstat", fstat)
+    monkeypatch.setattr(client, "try_connect", no_socket)
+    monkeypatch.setattr(client.os, "execvp", fake_execvp)
+    with pytest.raises(_ExecSentinel):
+        client.main(["true"])
+
+
+def test_one_time_limit_covers_a_large_request_and_the_answer(monkeypatch, capsys):
+    """A stopped daemon reads nothing: a send that fills the buffer must not add time."""
+    client_sock, daemon_sock = socket.socketpair()
+    monkeypatch.setattr(client, "try_connect", lambda: client_sock)
+    monkeypatch.setattr(client, "READY_TIMEOUT_S", 0.5)
+    monkeypatch.setenv("BIG_FOR_TEST", "v" * 8_000_000)
+
+    def fake_execvp(file: str, args: list[str]) -> None:
+        raise _ExecSentinel
+
+    monkeypatch.setattr(client.os, "execvp", fake_execvp)
+    started = time.monotonic()
+    with daemon_sock, pytest.raises(_ExecSentinel):
+        client.main(["true"])
+    assert time.monotonic() - started < 5
+    assert "did not answer" in capsys.readouterr().err

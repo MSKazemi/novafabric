@@ -7,7 +7,9 @@ carries its own copies of the frame helpers. Console-script entry point:
 
 A directory with a ``.novafabric/masking.yaml`` is never sent to the daemon: the
 client runs it through ``nova capture --no-daemon``, which applies the maskers
-(ADR-0135).
+(ADR-0135). So does a run whose stdin, stdout or stderr is closed, decided before
+a socket exists: the socket would take the free number and be passed to the
+workload as that stream.
 
 Never-block contract (ADR-0092): whenever the daemon cannot take a run — no
 socket, unreachable, silent, or it *refuses* the run (``busy``, ``bad-op``,
@@ -41,6 +43,7 @@ import signal
 import socket
 import struct
 import sys
+import time
 from typing import Any
 
 PROTO_VERSION = 2
@@ -98,6 +101,16 @@ def has_project_masking_config() -> bool:
             os.stat(entry)
     except OSError:
         return True
+    return True
+
+
+def _stdio_is_open() -> bool:
+    """Whether descriptors 0, 1 and 2 are all open."""
+    try:
+        for fd in (0, 1, 2):
+            os.fstat(fd)
+    except OSError:
+        return False
     return True
 
 
@@ -275,15 +288,30 @@ def _send_request(sock: socket.socket, command: list[str]) -> None:
     _write_frame(sock, request)
 
 
-def _await_ready(sock: socket.socket) -> None:
-    """Wait for the worker to say that it can run the request.
+def _request_run(sock: socket.socket, command: list[str]) -> None:
+    """Send the request and wait for the worker's ``ready``, within one time limit.
+
+    Raises :class:`DaemonRefused` when the time passes or the daemon will not run it.
+    """
+    deadline = time.monotonic() + READY_TIMEOUT_S
+    try:
+        # With a timeout, `sendall` limits the whole send, however large the environment.
+        sock.settimeout(READY_TIMEOUT_S)
+        _send_request(sock, command)
+    except TimeoutError:
+        raise DaemonRefused(_NO_ANSWER) from None
+    _await_ready(sock, deadline)
+
+
+def _await_ready(sock: socket.socket, deadline: float) -> None:
+    """Wait until *deadline* for the worker to say that it can run the request.
 
     Nothing has run yet, so every other outcome raises :class:`DaemonRefused` and the
     caller may run the workload itself. SIGINT and SIGTERM act as usual here: a
     client that ends closes the connection, and the worker then runs nothing.
     """
     try:
-        sock.settimeout(READY_TIMEOUT_S)
+        sock.settimeout(max(deadline - time.monotonic(), 0.1))
         msg = _read_frame(sock)
         sock.settimeout(None)
     except TimeoutError:
@@ -299,8 +327,8 @@ def _await_ready(sock: socket.socket) -> None:
 def _await_exit(sock: socket.socket) -> int:
     """Give a ready worker stdin/stdout/stderr, tell it to start, wait for the exit code.
 
-    Raises :class:`DaemonRefused` when the descriptors cannot be sent (one is closed):
-    ``start`` has not gone out, so nothing runs there. Returns 1 (and never re-runs)
+    Raises :class:`DaemonRefused` when the descriptors cannot be sent: ``start`` has
+    not gone out, so nothing runs there. Returns 1 (and never re-runs)
     when the daemon goes away from ``start`` on.
     """
 
@@ -349,8 +377,7 @@ def _await_exit(sock: socket.socket) -> int:
 
 
 def _run_via_daemon(sock: socket.socket, command: list[str]) -> int:
-    _send_request(sock, command)
-    _await_ready(sock)
+    _request_run(sock, command)
     return _await_exit(sock)
 
 
@@ -369,7 +396,7 @@ def main(argv: list[str] | None = None) -> int:
     if not words:
         sys.stderr.write("novacap: usage: novacap <command> [args...]\n")
         return 2
-    if has_project_masking_config():
+    if has_project_masking_config() or not _stdio_is_open():
         os.execvp("nova", build_fallback_argv(command))
     sock: socket.socket | None = None
     try:
@@ -384,8 +411,7 @@ def main(argv: list[str] | None = None) -> int:
             _close_quietly(sock)
             os.execvp("nova", build_fallback_argv(command))
         try:
-            _send_request(sock, words)
-            _await_ready(sock)
+            _request_run(sock, words)
         except DaemonRefused as refused:
             _warn(_refusal_message(refused.reason))
             _close_quietly(sock)

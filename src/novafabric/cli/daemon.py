@@ -60,6 +60,17 @@ def _listener_pid() -> int | None:
     return max(int(pid), 0)
 
 
+def _hold_standard_descriptors() -> None:
+    """Open ``/dev/null`` on a closed stdin, stdout or stderr.
+
+    Otherwise a socket takes the free number, and a worker writes its caller's
+    stream over it.
+    """
+    while (fd := os.open(os.devnull, os.O_RDWR)) <= 2:
+        os.set_inheritable(fd, True)
+    os.close(fd)
+
+
 def _warm_up() -> None:
     """Import every command's module now, so that no forked worker has to.
 
@@ -82,6 +93,7 @@ def start(
     Use a process supervisor (systemd, a Slurm Prolog, or a K8s DaemonSet) to
     keep it running. Invoke ``novacap <cmd>`` to capture via the warm daemon.
     """
+    _hold_standard_descriptors()
     try:
         alive = _socket_alive()
     except BlockingIOError:

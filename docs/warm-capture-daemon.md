@@ -178,7 +178,8 @@ forces an in-process run, and the daemon worker does not enable fast-emit. See [
   cannot enter (`working-directory-unavailable`), before the workload starts.
 - **Never blocks the workload.** Socket missing or unreachable, or no answer within
   10 seconds (a stopped or hung daemon) → the client falls back to a direct
-  `nova capture --no-daemon` run. If the daemon **refuses** the
+  `nova capture --no-daemon` run. A run started with stdin, stdout or stderr closed
+  (`>&-`) goes direct too, without contacting the daemon. If the daemon **refuses** the
   run — at the concurrency cap (`busy`), an unknown request (`bad-op`), or a
   socket owned by another user (`uid-denied`) — `novacap` prints a one-line
   `novacap: capture daemon refused the run (<reason>) …` warning on stderr and
