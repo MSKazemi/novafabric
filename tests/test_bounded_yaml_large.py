@@ -66,6 +66,7 @@ LEFT = [
     "﻿a: 1\n",
     "a: [b?]\n",
     "a: {b:c}\n",
+    "z: [? , : ]\n",  # empty in [], which PyYAML refuses and libyaml reads
     "? [a]\n: 1\n",
     "%YAML 1.1\n---\na: 1\n",
     "a: 1\n---\nb: 2\n",
@@ -128,7 +129,7 @@ def test_a_large_document_left_to_the_loader_loads(tail: str) -> None:
 
 @pytest.mark.parametrize(
     "tail",
-    ["a: [1\n", "a: b: c\n", "a: *nowhere\n", "a: 2026-13-45\n", "a: 1\n---\nb: 2\n",
+    ["a: [1\n", "z: [? , : ]\n", "a: b: c\n", "a: *nowhere\n", "a: 2026-13-45\n", "a: 1\n---\nb: 2\n",
      "a: " + "[" * MAX_DEPTH + "]" * MAX_DEPTH + "\n"],
 )
 def test_a_large_document_is_refused_as_before(tail: str) -> None:

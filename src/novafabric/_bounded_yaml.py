@@ -291,8 +291,8 @@ def _build(text: str, loader: Any) -> Any:
 
     Iterative, so nesting costs no stack. Nothing that PyYAML's parser and libyaml may
     read differently is taken: anchors, aliases, tags, directives, block scalars, a
-    ``?`` in an unquoted scalar, a ``:`` or ``#`` in an unquoted one inside ``[]``/``{}``,
-    a merge or value key, a collection as a key, a second document.
+    ``?`` in an unquoted scalar, an unquoted one inside ``[]``/``{}`` that is empty or holds
+    ``:`` or ``#``, a merge or value key, a collection as a key, a second document.
     """
     constructors = loader.yaml_constructors
     plain: dict[str, Any] = {}  # immutable values of unquoted scalars already built
@@ -308,7 +308,7 @@ def _build(text: str, loader: Any) -> Any:
                 raise _Unalike
             value = event.value
             if not event.style:
-                if "?" in value or (flow and (":" in value or "#" in value)):
+                if "?" in value or (flow and (not value or ":" in value or "#" in value)):
                     raise _Unalike
                 built = plain.get(value, _NOT_READ)
                 if built is _NOT_READ:
