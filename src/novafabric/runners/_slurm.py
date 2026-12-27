@@ -618,17 +618,19 @@ class SlurmRunner:
                     break
                 jittered_sleep(poll_interval)
         except (KeyboardInterrupt, SystemExit) as exc:
+            interrupted: dict[str, Any] = {
+                "job_id": jobid, "partition": partition, "final_state": last_state,
+            }
             cancel_on_interrupt(
                 exc, jobid,
                 cancel=lambda j: self.cancel(j, cluster=cluster),
                 query=lambda j: self._query_state(j, cluster=cluster)[0],
                 terminal=_SACCT_TERMINAL_STATES,
                 poll_interval=poll_interval,
-                runner_metadata={
-                    "job_id": jobid, "partition": partition, "final_state": last_state,
-                },
+                runner_metadata=interrupted,
                 read_output=lambda: read_log_pair(
-                    output_dir / f"slurm-{jobid}.out", output_dir / f"slurm-{jobid}.err"
+                    output_dir / f"slurm-{jobid}.out", output_dir / f"slurm-{jobid}.err",
+                    metadata=interrupted,
                 ),
             )
             raise
@@ -654,7 +656,9 @@ class SlurmRunner:
                 stdout_path, stderr_path, poll_interval=poll_interval, metadata=log_metadata
             )
         else:
-            stdout_bytes, stderr_bytes = read_log_pair(stdout_path, stderr_path)
+            stdout_bytes, stderr_bytes = read_log_pair(
+                stdout_path, stderr_path, metadata=log_metadata
+            )
 
         runner_metadata: dict[str, Any] = {
             "job_id": jobid,

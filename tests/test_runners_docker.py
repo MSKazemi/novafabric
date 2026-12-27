@@ -29,6 +29,7 @@ from novafabric.runners import (
 
 # Bound at import, so these tests use the real function, not the conftest route.
 from novafabric.runners._docker import _coerce_str_dict, _coerce_str_list, _run_bounded
+from novafabric.runners._types import interrupted_result
 
 
 def _spec(
@@ -566,13 +567,69 @@ class TestDockerClientOutputAndCleanup:
         )
         assert proc.returncode == 0
         assert proc.stdout.startswith(b"x" * 10 + b"\n[novafabric] 91 byte(s) of stdout")
-        assert truncated == {"stdout_truncated_bytes": 91}
+        assert truncated == {
+            "stdout_truncated_bytes": 91,
+            "output_capture": "incomplete",
+            "incomplete_streams": ["stdout"],
+        }
 
     def test_a_deadline_kills_the_client_and_keeps_what_it_wrote(self) -> None:
         code = "import time; print('early', flush=True); time.sleep(60)"
         with pytest.raises(subprocess.TimeoutExpired) as exc_info:
             _run_bounded([sys.executable, "-c", code], timeout=10, env=dict(os.environ))
         assert b"early" in exc_info.value.stdout
+
+    def test_a_deadline_keeps_the_record_of_what_was_not_kept(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        docker = tmp_path / "docker"
+        docker.write_text(
+            '#!/bin/sh\n[ "$1" = run ] || exit 0\nyes word | head -c 5000\nexec sleep 60\n'
+        )
+        docker.chmod(0o755)
+        monkeypatch.setattr(_local, "OUTPUT_CAP_BYTES", 100)
+        result = DockerRunner(docker_bin=str(docker)).run(RunnerJobSpec(
+            run_id="01RUN", command=["true"], capsule_dir=tmp_path, env={},
+            runner_options={"image": "img:1"}, timeout_s=3,
+        ))
+        assert result.runner_status == "timeout"
+        assert result.runner_metadata["incomplete_streams"] == ["stdout"]
+        assert result.runner_metadata["stdout_truncated_bytes"] == 4900
+
+    def test_an_interrupted_run_stores_no_output_and_says_so(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        def stopped(argv: list[str], **_kw: object) -> subprocess.CompletedProcess[bytes]:
+            if argv[1] == "run":
+                raise KeyboardInterrupt
+            return subprocess.CompletedProcess(argv, 0, b"24.0.7\n", b"")
+
+        docker = tmp_path / "docker"
+        docker.write_text("#!/bin/sh\n")
+        docker.chmod(0o755)
+        monkeypatch.setattr(_docker, "_run_bounded", stopped)
+        with pytest.raises(KeyboardInterrupt) as exc_info:
+            DockerRunner(docker_bin=str(docker)).run(RunnerJobSpec(
+                run_id="01RUN", command=["true"], capsule_dir=tmp_path, env={},
+                runner_options={"image": "img:1"}, timeout_s=3,
+            ))
+        result = interrupted_result(exc_info.value)
+        assert result is not None
+        assert (result.stdout, result.stderr) == (b"", b"")
+        assert result.runner_metadata["incomplete_streams"] == ["stdout", "stderr"]
+
+    def test_an_eval_result_is_returned_when_a_held_pipe_drops_nothing(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        docker = tmp_path / "docker"
+        docker.write_text('#!/bin/sh\n[ "$1" = run ] || exit 0\necho done; setsid sleep 3 &\n')
+        docker.chmod(0o755)
+        monkeypatch.setattr(_docker, "_DRAIN_TIMEOUT_S", 0.5)
+        result = DockerRunner(docker_bin=str(docker)).run_eval_container(
+            image_ref="ghcr.io/org/eval:v1", digest=_VALID_DIGEST,
+            capsule_path=tmp_path, command=["run"],
+        )
+        assert result[:2] == (0, b"done\n")
 
     @pytest.mark.parametrize(
         "stop", [subprocess.TimeoutExpired(cmd=["docker"], timeout=1), KeyboardInterrupt()]

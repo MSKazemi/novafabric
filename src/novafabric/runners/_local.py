@@ -87,6 +87,9 @@ class _Drain:
         self._fd = os.dup(pipe.fileno())
         self._buf = bytearray()
         self.dropped = 0
+        #: Set by :meth:`collect`: a process still held the pipe.
+        self.held = False
+        self.failed = False
         self._lock = threading.Lock()
         self._thread = threading.Thread(target=self._run, name=f"nf-drain-{name}", daemon=True)
         self._thread.start()
@@ -102,7 +105,7 @@ class _Drain:
                     self._buf += chunk[:keep]
                     self.dropped += len(chunk) - min(keep, len(chunk))
         except OSError:
-            return
+            self.failed = True
         finally:
             os.close(self._fd)
 
@@ -122,6 +125,7 @@ class _Drain:
             self._thread.join(min(remaining, _SIGNAL_POLL_S))
             if check is not None:
                 check()
+        self.held = self._thread.is_alive()  # read first: what follows is its output
         with self._lock:
             data = bytes(self._buf)
             if self.dropped:
@@ -132,10 +136,21 @@ class _Drain:
         return data, not self._thread.is_alive()
 
 
+def _incomplete(*streams: str) -> dict[str, Any]:
+    """``runner_metadata`` saying that *streams* may lack output; empty for none."""
+    if not streams:
+        return {}
+    return {"output_capture": "incomplete", "incomplete_streams": list(streams)}
+
+
 def _collect(
     drains: tuple[_Drain, _Drain], grace: float, check: Callable[[], None] | None = None
 ) -> tuple[bytes, bytes, dict[str, Any]]:
-    """Both streams, a note when output may be incomplete, and truncation counts."""
+    """Both streams, a note when output may be incomplete, and what was lost.
+
+    The last item is ``runner_metadata``: the truncation counts, and
+    :func:`_incomplete` for a stream that was capped, still held or not read to its end.
+    """
     stdout, out_done = drains[0].collect(grace, check)
     stderr, err_done = drains[1].collect(grace if out_done else 0.0, check)
     if not (out_done and err_done):
@@ -146,6 +161,7 @@ def _collect(
     metadata: dict[str, Any] = {
         f"{d.name}_truncated_bytes": d.dropped for d in drains if d.dropped
     }
+    metadata.update(_incomplete(*(d.name for d in drains if d.dropped or d.held or d.failed)))
     return stdout, stderr, metadata
 
 #: Signals that end ``nova capture`` and are forwarded to the workload's process group.
@@ -216,7 +232,7 @@ def _interrupted(
         stdout, stderr, metadata = _collect(drains, _DRAIN_TIMEOUT_S, target.check_escape)
     except (Exception, KeyboardInterrupt):
         # A repeated Ctrl-C here is the same request as the first: stop.
-        stdout, stderr, metadata = b"", b"", {}
+        stdout, stderr, metadata = b"", b"", _incomplete("stdout", "stderr")
     return interrupted_job_result(exc, stdout=stdout, stderr=stderr, runner_metadata=metadata)
 
 
@@ -403,6 +419,7 @@ class LocalRunner:
                 runner_status="killed",
                 stderr=f"[novafabric] {reason}".encode(),
                 runner_error=reason,
+                runner_metadata=_incomplete("stdout", "stderr"),
             )
         try:
             target.attach(pgid)  # delivers a signal that arrived during the spawn

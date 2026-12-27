@@ -24,6 +24,7 @@ from novafabric.eval.experiment_runner import (
     run_experiment,
 )
 from novafabric.eval.scores import SCORES_FILENAME, Score, ScoreSource, ScoreValueType, read_scores
+from novafabric.runners import _local
 
 _TARGET = ExperimentTarget(kind=TargetKind.AGENT, ref="stub-agent@1.0.0")
 _ECHO = [sys.executable, "-c", "print('{input}')"]
@@ -298,3 +299,29 @@ def test_compute_aggregates_rejects_mixed_types() -> None:
     ]
     with pytest.raises(ExperimentError, match="mixes"):
         compute_aggregates(scores)
+
+
+def test_an_item_with_incomplete_output_is_an_error_not_a_mismatch(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(_local, "OUTPUT_CAP_BYTES", 8)
+    ds = load_dataset(_dataset(
+        tmp_path, [{"item_id": "a", "input": "one two three", "expected": "one two three"}]
+    ))
+    experiment = run_experiment(ds, _ECHO, target=_TARGET, runs_dir=tmp_path / "runs")
+
+    (run,) = experiment.runs
+    assert (run.status.value, run.score_ids) == ("error", [])
+
+
+def test_an_item_whose_stderr_alone_is_incomplete_is_still_scored(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(_local, "OUTPUT_CAP_BYTES", 64)
+    ds = load_dataset(_dataset(tmp_path, [{"item_id": "a", "input": "42", "expected": "42"}]))
+    noisy = ["sh", "-c", 'yes warning | head -c 500 >&2; echo "$1"', "sh", "{input}"]
+    experiment = run_experiment(ds, noisy, target=_TARGET, runs_dir=tmp_path / "runs")
+
+    (run,) = experiment.runs
+    assert run.status.value != "error"
+    assert len(run.score_ids) == 1

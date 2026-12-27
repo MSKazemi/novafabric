@@ -344,6 +344,22 @@ def run_experiment(
                 )
             )
             continue
+        if item.expected is not None and result.stdout_incomplete:
+            # Part of the scored stream is not in the capsule: comparing what is left with
+            # the expected text would report a mismatch the program did not make.
+            _log.warning(
+                "experiment item %s not scored: its recorded stdout is incomplete",
+                item.item_id,
+            )
+            runs.append(
+                ItemRun(
+                    item_id=item.item_id,
+                    capsule_ref=str(result.capsule_dir),
+                    score_ids=[],
+                    status=ItemRunStatus.ERROR,
+                )
+            )
+            continue
         if item.expected is not None:
             try:
                 score = _score_exact_match(result.capsule_dir, result.run_id, item, metric)

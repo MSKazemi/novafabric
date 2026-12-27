@@ -50,6 +50,7 @@ def test_job_logs_are_capped_and_say_so(
             runner_options={"partition": "p"},
         ))
 
+    assert result.runner_metadata["incomplete_streams"] == ["stdout"]
     assert result.stdout == (
         b"01234567\n[novafabric] 5 byte(s) of stdout not kept "
         b"(capture keeps the first 8)\n"

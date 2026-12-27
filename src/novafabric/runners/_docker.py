@@ -42,7 +42,7 @@ from novafabric.runners._image import (
     parse_docker_inspect,
     resolve_docker_image,
 )
-from novafabric.runners._local import _DRAIN_TIMEOUT_S, _collect, _Drain
+from novafabric.runners._local import _DRAIN_TIMEOUT_S, _collect, _Drain, _incomplete
 from novafabric.runners._options import coerce_str_dict, coerce_str_list
 from novafabric.runners._sitecustomize import HOOK_LOADER as _HOOK_LOADER
 from novafabric.runners._types import (
@@ -62,13 +62,20 @@ _coerce_str_dict = coerce_str_dict
 _coerce_str_list = coerce_str_list
 
 
+class _ClientTimeout(subprocess.TimeoutExpired):
+    """The deadline passed; :attr:`lost` is the ``runner_metadata`` of what was not kept."""
+
+    lost: dict[str, Any]
+
+
 def _run_bounded(
     argv: list[str], *, timeout: float, env: dict[str, str]
 ) -> tuple[subprocess.CompletedProcess[bytes], dict[str, Any]]:
     """``subprocess.run(capture_output=True)`` with each stream capped in memory.
 
-    Keeps the same first bytes the local runner keeps and returns its truncation
-    counts, which are empty when everything was kept.
+    Keeps the same first bytes the local runner keeps and returns its
+    ``runner_metadata``, which is empty when everything was kept. A timeout raises
+    :class:`_ClientTimeout`.
     """
     with subprocess.Popen(  # noqa: S603 — argv is built by the runner
         argv, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env
@@ -79,8 +86,10 @@ def _run_bounded(
         except subprocess.TimeoutExpired:
             proc.kill()
             proc.wait()
-            stdout, stderr, _ = _collect(drains, _DRAIN_TIMEOUT_S)
-            raise subprocess.TimeoutExpired(argv, timeout, stdout, stderr) from None
+            stdout, stderr, lost = _collect(drains, _DRAIN_TIMEOUT_S)
+            expired = _ClientTimeout(argv, timeout, stdout, stderr)
+            expired.lost = lost
+            raise expired from None
         except BaseException:
             proc.kill()
             raise
@@ -385,8 +394,13 @@ class DockerRunner:
             except (KeyboardInterrupt, SystemExit):
                 raise exc from None
             if removed["cancelled"]:
+                # The client's output is not kept, and the record says so.
                 attach_interrupted_result(exc, interrupted_job_result(
-                    exc, runner_metadata={**self._metadata(image, before, ran=True), **removed},
+                    exc,
+                    runner_metadata={
+                        **self._metadata(image, before, ran=True), **removed,
+                        **_incomplete("stdout", "stderr"),
+                    },
                 ))
             raise
         except subprocess.TimeoutExpired as exc:
@@ -394,6 +408,7 @@ class DockerRunner:
             # the capsule is sealed, so it cannot keep writing into the mount.
             metadata = self._metadata(image, before, ran=True)
             metadata.update(self._remove_container(container, client_env))
+            metadata.update(getattr(exc, "lost", {}))
             return RunnerJobResult(
                 exit_code=124,
                 runner_status="timeout",
@@ -532,10 +547,11 @@ class DockerRunner:
         except (FileNotFoundError, OSError) as exc:
             raise ContainerEvalError(f"could not launch Docker: {exc}") from exc
 
-        if truncated:
+        dropped = {k: v for k, v in truncated.items() if k.endswith("_truncated_bytes")}
+        if dropped:
             # A result read from part of the output is not the container's result.
             raise ContainerEvalError(
-                f"eval container output was cut off ({truncated}); no result was read"
+                f"eval container output was cut off ({dropped}); no result was read"
             )
 
         if proc.returncode == 125:

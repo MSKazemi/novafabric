@@ -696,7 +696,7 @@ tested with a faked `kubectl`, not against a live cluster.
 > | `metadata.wire_capture: unavailable` | no capture hooks ran in the pod; a `model_call_count` or `tool_call_count` of `0` does not mean that no call was made |
 > | `metadata.wire_capture_reason` | the same, in words |
 > | `metadata.in_pod_capsule_sync: failed` | nothing was copied back from the pod, so anything written there is not in this capsule |
-> | `metadata.workload_output: incomplete` | `kubectl logs` failed, or no pod was found: `outputs/` does not hold the workload's whole output. The SLURM, PBS and LSF runners set the same key when a finished job's log file never appears |
+> | `metadata.workload_output: incomplete` | `kubectl logs` failed, or no pod was found: `outputs/` does not hold the workload's whole output. The other runners set the same key when output is missing, for example a job log that never appears or output over the 64 MiB cap ([what else](cli-reference.md#nova-capture-cmd)) |
 >
 > **Planned:** hooks that the runner itself puts into the pod. It is not implemented.
 >

@@ -15,7 +15,10 @@ import time
 from pathlib import Path
 
 import pytest
+import yaml
+from typer.testing import CliRunner
 
+from novafabric.cli.main import app
 from novafabric.runners import LocalRunner, RunnerJobSpec, _local
 
 
@@ -44,6 +47,7 @@ def test_a_detached_child_holding_stdout_does_not_turn_success_into_a_timeout(
     assert (result.exit_code, result.runner_status) == (0, "completed")
     assert result.stdout.startswith(b"started\n")
     assert b"still holds" in result.stderr  # says why output may be incomplete
+    assert result.runner_metadata["output_capture"] == "incomplete"
     assert elapsed < 15, f"took {elapsed:.1f}s: waited for the detached child"
 
 
@@ -63,9 +67,39 @@ def test_output_beyond_the_cap_is_counted_not_kept(
     assert result.stdout[:1000] == (b"aaaaaaaaa\n" * 100)
     assert b"4000 byte(s) of stdout not kept" in result.stdout
     assert result.runner_metadata["stdout_truncated_bytes"] == 4000
+    assert result.runner_metadata["incomplete_streams"] == ["stdout"]
 
 
 def test_ordinary_output_is_unchanged(tmp_path: Path) -> None:
     result = LocalRunner().run(_spec(tmp_path, "echo out; echo err >&2; exit 3"))
     assert (result.exit_code, result.stdout, result.stderr) == (3, b"out\n", b"err\n")
     assert "stdout_truncated_bytes" not in result.runner_metadata
+    assert "output_capture" not in result.runner_metadata
+
+
+@pytest.mark.parametrize(
+    ("redirect", "streams"), [("", "stdout,stderr"), (">/dev/null", "stderr")],
+    ids=["both-held", "stderr-held"],
+)
+def test_the_capsule_and_the_cli_say_which_streams_are_incomplete(
+    tmp_path: Path, redirect: str, streams: str
+) -> None:
+    pidfile = tmp_path / "daemon.pid"
+    script = f"setsid sh -c 'echo $$ > {pidfile}; exec sleep 30' {redirect} & echo ok"
+    try:
+        out = CliRunner().invoke(
+            app, ["capture", "-o", str(tmp_path / "runs"), "--", "sh", "-c", script]
+        )
+    finally:
+        if pidfile.exists():
+            try:
+                os.kill(int(pidfile.read_text()), 15)
+            except (ProcessLookupError, ValueError):
+                pass
+    assert out.exit_code == 0, out.output
+    assert "Output is incomplete" in out.output
+    (path,) = (tmp_path / "runs").glob("*/capsule.yaml")
+    metadata = yaml.safe_load(path.read_text())["metadata"]
+    assert (metadata["workload_output"], metadata["incomplete_streams"]) == (
+        "incomplete", streams,
+    )

@@ -641,6 +641,14 @@ def capture_cmd(
             soft_wrap=True,
         )
 
+    if result.output_incomplete:
+        console.print(
+            "[yellow]![/yellow] Output is incomplete: part of the command's "
+            f"{' and '.join(result.incomplete_streams)} may not be in the capsule "
+            "(metadata.workload_output: incomplete)",
+            soft_wrap=True,
+        )
+
     # Replayability at capture: what a strict mocked replay would do with it.
     replay_line, fully_replayable = _replayability_line(result.replayability)
     console.print(replay_line, soft_wrap=True)

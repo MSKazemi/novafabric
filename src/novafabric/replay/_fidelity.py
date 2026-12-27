@@ -56,8 +56,8 @@ comparing the replay with what the capsule recorded:
 Only ``stdout_normalized_sha256`` is normalised, and only by the versioned rule
 set the result names in ``normalization``; a timestamp the workload prints still
 makes its replay ``diverged``. A check that cannot be computed -- the capsule
-never recorded the data -- is ``equal: null``, and a verdict is never
-``faithful`` by default.
+never recorded the data, or recorded the output as incomplete -- is
+``equal: null``, and a verdict is never ``faithful`` by default.
 
 Pure functions over data the engine already holds, plus capsule reads that never
 follow a link (``novafabric._capsule_fs``); no import-time IO.
@@ -431,6 +431,15 @@ def recorded_stream(
     mode = manifest.get("capture_mode")
     if mode != _OUTPUT_CAPTURE_MODE:
         return StreamDigest(None, f"capture_mode {mode!r} does not record the process output")
+    metadata = manifest.get("metadata")
+    if isinstance(metadata, dict) and metadata.get("workload_output") == "incomplete":
+        # A partial stream equals nothing the replay prints, or equals it only up to
+        # where it was cut.
+        return StreamDigest(
+            None,
+            "capture recorded this run's output as incomplete "
+            "(metadata.workload_output), so the streams are not compared",
+        )
     data, problem, present = _stored(capsule_dir, rel)
     digest = _sha(data) if data is not None else None
     if problem is not None:

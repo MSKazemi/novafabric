@@ -115,6 +115,13 @@ def _event_stream_refs(capsule_dir: Path) -> dict[str, str]:
     return refs
 
 
+def _incomplete_streams(metadata: dict[str, Any]) -> list[str]:
+    """The streams that may lack output; a runner that names none means both."""
+    if metadata.get("output_capture") != "incomplete":
+        return []
+    return list(metadata.get("incomplete_streams", ("stdout", "stderr")))
+
+
 def _build_host_info() -> dict[str, Any]:
     return host_info()
 
@@ -164,6 +171,7 @@ def _capture_surface(
         gaps["in_pod_capsule_sync"] = "failed"
     if metadata.get("output_capture") == "incomplete":
         gaps["workload_output"] = "incomplete"
+        gaps["incomplete_streams"] = ",".join(_incomplete_streams(metadata))
     return gaps
 
 
@@ -203,6 +211,16 @@ class CaptureResult:
     #: ``False`` when the capsule directory was replaced or removed while the workload
     #: ran: no manifest was written into it.
     capsule_written: bool = True
+    #: The streams that may lack output (``metadata.incomplete_streams``).
+    incomplete_streams: tuple[str, ...] = ()
+
+    @property
+    def output_incomplete(self) -> bool:
+        return bool(self.incomplete_streams)
+
+    @property
+    def stdout_incomplete(self) -> bool:
+        return "stdout" in self.incomplete_streams
 
 
 class AssetStatusCheckError(Exception):
@@ -1170,6 +1188,7 @@ class CaptureOrchestrator:
             replayability=finalized.replayability,
             otel_genai_span_count=otel_span_count,
             otel_genai_skipped_lines=sum(otel_skipped.values()),
+            incomplete_streams=tuple(_incomplete_streams(runner_result.runner_metadata)),
         )
 
 

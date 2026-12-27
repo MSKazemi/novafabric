@@ -590,11 +590,11 @@ class LSFRunner:
         _mask_job_report(
             output_dir / f"stdout.{job_id}.log", secrets, poll_interval, metadata
         )
-        stdout, stderr = self._read_log_files(output_dir, job_id)
+        stdout, stderr = self._read_log_files(output_dir, job_id, metadata)
         return _masked_report(stdout, secrets), stderr
 
     def _read_log_files(
-        self, output_dir: Path, job_id: str
+        self, output_dir: Path, job_id: str, metadata: dict[str, Any] | None = None
     ) -> tuple[bytes, bytes]:
         """Read this job's ``stdout.<jobid>.log`` / ``stderr.<jobid>.log`` (``%J``).
 
@@ -603,7 +603,8 @@ class LSFRunner:
         ``output_dir`` — into this run's capsule (review capture-runners-18).
         """
         return read_log_pair(
-            output_dir / f"stdout.{job_id}.log", output_dir / f"stderr.{job_id}.log"
+            output_dir / f"stdout.{job_id}.log", output_dir / f"stderr.{job_id}.log",
+            metadata={} if metadata is None else metadata,
         )
 
 

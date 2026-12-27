@@ -376,15 +376,18 @@ class PBSRunner:
                     break
                 jittered_sleep(poll_interval)
         except (KeyboardInterrupt, SystemExit) as exc:
+            interrupted: dict[str, Any] = {
+                "job_id": job_id, "queue": queue, "final_state": last_state,
+            }
             cancel_on_interrupt(
                 exc, job_id,
                 cancel=self.cancel,
                 query=lambda j: self._query_state(j)[0],
                 terminal=_PBS_TERMINAL_STATES,
                 poll_interval=poll_interval,
-                runner_metadata={"job_id": job_id, "queue": queue, "final_state": last_state},
+                runner_metadata=interrupted,
                 read_output=lambda: read_log_pair(
-                    *_log_paths(output_dir, spec.run_id)
+                    *_log_paths(output_dir, spec.run_id), metadata=interrupted
                 ),
             )
             raise
@@ -410,7 +413,9 @@ class PBSRunner:
                 poll_interval=poll_interval, metadata=log_metadata,
             )
         else:
-            stdout_bytes, stderr_bytes = read_log_pair(*_log_paths(output_dir, spec.run_id))
+            stdout_bytes, stderr_bytes = read_log_pair(
+                *_log_paths(output_dir, spec.run_id), metadata=log_metadata
+            )
 
         # The server forgot the job, and its exit status with it: use the one the job
         # script recorded. A job that was killed or deleted recorded none, and the file

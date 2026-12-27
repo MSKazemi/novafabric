@@ -22,6 +22,9 @@ any output stream is refused: two silent runs with the same exit code are not ev
 anything. Anything a capsule does not record (side effects outside the recorded files,
 network traffic not captured) is outside the comparison.
 
+A capsule whose ``metadata.workload_output`` is ``incomplete`` is refused: equal parts of
+two streams do not show that the streams were equal.
+
 Seals: each capsule's seal is read (ADR-0332) and a capsule whose seal does not verify is
 refused; ``BIT_EXACT`` needs both seals to verify. The seal's signer is self-asserted, so
 a holder of a signing key can still seal a capsule it wrote; the seal shows that the
@@ -128,6 +131,12 @@ def _facets(capsule_dir: Path, manifest: dict[str, Any], role: str) -> dict[str,
     if isinstance(exit_code, bool) or not isinstance(exit_code, int):
         raise UnsupportedEquivalenceError(
             f"the {role} capsule records no integer exit_code, so its outcome cannot be measured"
+        )
+    metadata = manifest.get("metadata")
+    if isinstance(metadata, dict) and metadata.get("workload_output") == "incomplete":
+        raise UnsupportedEquivalenceError(
+            f"the {role} capsule records its output as incomplete, so its outcome "
+            "cannot be measured"
         )
     return {
         "exit_code": exit_code,

@@ -1617,7 +1617,9 @@ file it holds, so an absent stream there was empty; in an older capsule an
 absent file cannot be told apart from an unrecorded one, and the check is
 `null` (`not_compared`). A stream that no longer matches its evidence digest,
 one operator maskers (ADR-0135) changed at capture or in the replay capsule, or one the secret scanner redacted
-under a different rule pack than the replay's is not compared either. The
+under a different rule pack than the replay's is not compared either. Neither
+stream of a capsule whose `metadata.workload_output` is `incomplete` is compared
+(experimental): part of what the run printed is not in it. The
 replayed streams go through the same built-in secret scanner before they are
 stored, so a secret the scanner redacted at capture compares equal.
 

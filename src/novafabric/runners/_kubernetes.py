@@ -37,6 +37,7 @@ from novafabric.runners._image import (
     image_block,
     parse_kubernetes_image_id,
 )
+from novafabric.runners._local import _incomplete
 from novafabric.runners._options import coerce_json_object, coerce_str_dict
 from novafabric.runners._poll import jittered_sleep
 from novafabric.runners._secret_env import SecretKeyRef, parse_secret_env
@@ -480,6 +481,7 @@ class KubernetesRunner:
             if deleted["cancelled"]:
                 attach_interrupted_result(exc, interrupted_job_result(exc, runner_metadata={
                     "image": image, "namespace": namespace, "job_name": job_name, **deleted,
+                    **_incomplete("stdout", "stderr"),  # no output was read
                 }))
             else:
                 _log.warning(
@@ -580,6 +582,7 @@ class KubernetesRunner:
                 attach_interrupted_result(exc, interrupted_job_result(exc, runner_metadata={
                     "image": image, "namespace": namespace, "job_name": job_name, **deleted,
                     "capsule_sync": "failed",  # nothing was copied back
+                    **_incomplete("stdout", "stderr"),  # no output was read
                 }))
             raise
 

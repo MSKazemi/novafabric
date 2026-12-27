@@ -234,24 +234,34 @@ def cancel_on_interrupt(
     except (KeyboardInterrupt, SystemExit):
         return
     stdout = stderr = b""
+    lost = read_output is None
     if read_output is not None:
         try:
             stdout, stderr = read_output()
         except (Exception, KeyboardInterrupt):  # noqa: BLE001 — the job is stopped; logs are best-effort
-            pass
+            lost = True
+    if lost:
+        _mark_incomplete(runner_metadata, "stdout", "stderr")
     attach_interrupted_result(exc, interrupted_job_result(
         exc, stdout=stdout, stderr=stderr, runner_metadata={**runner_metadata, **outcome},
     ))
 
 
-def _read_log(path: Path, stream: str) -> bytes:
-    """The first :data:`~novafabric.runners._local.OUTPUT_CAP_BYTES` of a job log.
+def _mark_incomplete(metadata: dict[str, Any], *streams: str) -> None:
+    """Add *streams* to the ones *metadata* says are incomplete."""
+    named = dict.fromkeys((*metadata.get("incomplete_streams", ()), *streams))
+    metadata.update(_local._incomplete(*named))
+
+
+def _read_log(path: Path, stream: str) -> tuple[bytes, bool]:
+    """The first :data:`~novafabric.runners._local.OUTPUT_CAP_BYTES` of a job log, and
+    whether that left something out.
 
     A job writes as much as it likes to the shared filesystem; the same bound as
     the local runner's applies to what is read into memory and the capsule.
     """
     if not path.exists():
-        return b""
+        return b"", False
     cap = _local.OUTPUT_CAP_BYTES
     with path.open("rb") as log:
         data = log.read(cap)
@@ -261,7 +271,7 @@ def _read_log(path: Path, stream: str) -> bytes:
             f"\n[novafabric] {dropped} byte(s) of {stream} not kept "
             f"(capture keeps the first {cap})\n"
         ).encode()
-    return data
+    return data, dropped > 0
 
 
 #: Waits for a finished job's log files to show up on the submit host (an NFS
@@ -287,10 +297,13 @@ def read_finished_logs(
         if all(p.exists() for p in expected):
             break
         jittered_sleep(min(poll_interval, 1.0))
-    stdout, stderr = read_log_pair(stdout_path, stderr_path)
+    stdout, stderr = read_log_pair(stdout_path, stderr_path, metadata=metadata)
     missing = [str(p) for p in expected if not p.exists()]
     if missing:
-        metadata["output_capture"] = "incomplete"
+        _mark_incomplete(
+            metadata,
+            *("stdout" if p == str(stdout_path) else "stderr" for p in missing),
+        )
         stderr += (
             f"\n[novafabric] WARNING: job log not found, output not captured: "
             f"{', '.join(missing)}\n"
@@ -298,6 +311,16 @@ def read_finished_logs(
     return stdout, stderr
 
 
-def read_log_pair(stdout_path: Path, stderr_path: Path) -> tuple[bytes, bytes]:
-    """A job's stdout and stderr logs, capped; empty for one that is absent."""
-    return _read_log(stdout_path, "stdout"), _read_log(stderr_path, "stderr")
+def read_log_pair(
+    stdout_path: Path, stderr_path: Path, *, metadata: dict[str, Any]
+) -> tuple[bytes, bytes]:
+    """A job's stdout and stderr logs, capped; empty for one that is absent.
+
+    *metadata* is told which logs did not fit the cap.
+    """
+    stdout, out_cut = _read_log(stdout_path, "stdout")
+    stderr, err_cut = _read_log(stderr_path, "stderr")
+    _mark_incomplete(
+        metadata, *(name for name, cut in (("stdout", out_cut), ("stderr", err_cut)) if cut)
+    )
+    return stdout, stderr
