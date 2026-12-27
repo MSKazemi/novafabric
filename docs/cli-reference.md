@@ -17383,8 +17383,10 @@ raised, or reported an error event, is `failure`. A run that did not finish is `
 Stopping at the final response of an `LlmAgent` that has only `LlmAgent` around it is `success`. In a
 `SequentialAgent`, `LoopAgent`, `ParallelAgent`, custom agent or `Workflow`, or at the answer of a `task`
 or `single_turn` sub-agent, more may have been due, so the run is `partial`: read the events to the end
-to record a `success`. A `Workflow` cancelled while none of its agents is running is closed only when
-your task ends. `capture_mode` is `sdk-decorator` and `command` is an `@google-adk:…` label, so `nova replay --mode mocked` refuses the capsule (`CapsuleNotReplayable`) unless it is re-run only from the process invocation the adapter also records, when every replay guard passes (experimental, ADR-0306 Q7; see *Replaying an adapter capsule* below).
+to record a `success`. A run stopped with `abort_signal` is `partial` with `cancelled`. Closing before the
+cancellation reaches your code relies on the abort event ADK writes (checked with `google-adk` 2.16); with
+an ADK that writes none, only a cancellation that unwinds the run's first agent is closed at once, and any
+other when your task ends. `capture_mode` is `sdk-decorator` and `command` is an `@google-adk:…` label, so `nova replay --mode mocked` refuses the capsule (`CapsuleNotReplayable`) unless it is re-run only from the process invocation the adapter also records, when every replay guard passes (experimental, ADR-0306 Q7; see *Replaying an adapter capsule* below).
 
 Top-level alias: `from novafabric.adapters import make_google_adk_plugin`
 

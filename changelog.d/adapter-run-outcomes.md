@@ -12,5 +12,6 @@ section: Fixed
   has only `LlmAgent` around it is still `success`.
 - **Google ADK adapter: a run cancelled by `asyncio.timeout` in your own task is closed at once.** Its
   capsule is written (`partial`, `partial_reason: cancelled`) and the capture hooks are released before
-  your code goes on; before, the run stayed open and later HTTP calls were recorded in it. A `Workflow`
-  cancelled while none of its agents is running is still closed only when your task ends.
+  your code goes on; before, the run stayed open and later HTTP calls were recorded in it.
+- **Google ADK adapter: ADK's own abort event no longer makes a cancelled run a `failure`.** A run
+  stopped with `abort_signal`, or cancelled after a transfer to another agent, is `partial`.

@@ -24,6 +24,7 @@ from google.adk.events import Event  # noqa: E402
 from google.adk.models import BaseLlm, LlmResponse  # noqa: E402
 from google.adk.runners import Runner  # noqa: E402
 from google.adk.sessions import InMemorySessionService  # noqa: E402
+from google.adk.tools import FunctionTool  # noqa: E402
 from google.genai import types  # noqa: E402
 
 from novafabric.adapters.google_adk import make_plugin  # noqa: E402
@@ -93,17 +94,77 @@ class _AnsweringModel(BaseLlm):
 
 
 class _ToolCallingModel(BaseLlm):
+    tool: str = "lookup"
+
     async def generate_content_async(
         self, llm_request: Any, stream: bool = False
     ) -> AsyncGenerator[LlmResponse, None]:
         yield LlmResponse(content=_content(
-            types.Part(function_call=types.FunctionCall(name="lookup", args={}))
+            types.Part(function_call=types.FunctionCall(name=self.tool, args={}))
         ))
 
 
 def lookup() -> str:
     """Look something up."""
     return "found"  # pragma: no cover
+
+
+class _Cancel:
+    """Cancels the run from the point inside it that the test means to interrupt."""
+
+    def __init__(self) -> None:
+        self.now: Any = None
+
+    async def hang(self) -> None:
+        self.now()
+        await asyncio.sleep(60)
+
+
+class _HangingModel(BaseLlm):
+    cancel: Any
+
+    async def generate_content_async(
+        self, llm_request: Any, stream: bool = False
+    ) -> AsyncGenerator[LlmResponse, None]:
+        await self.cancel.hang()
+        yield LlmResponse(content=_text("late"))  # pragma: no cover
+
+
+class _TransferringModel(BaseLlm):
+    async def generate_content_async(
+        self, llm_request: Any, stream: bool = False
+    ) -> AsyncGenerator[LlmResponse, None]:
+        yield LlmResponse(content=_content(types.Part(
+            function_call=types.FunctionCall(name="transfer_to_agent", args={"agent_name": "c"})
+        )))
+
+
+def _transfer_to_a_slow_model(cancel: _Cancel) -> LlmAgent:
+    child = LlmAgent(name="c", model=_HangingModel(model="fake", cancel=cancel))
+    return LlmAgent(name="r", model=_TransferringModel(model="fake"), sub_agents=[child])
+
+
+def _transfer_to_a_slow_tool(cancel: _Cancel) -> LlmAgent:
+    async def wait() -> str:
+        """Wait."""
+        await cancel.hang()
+        return "done"  # pragma: no cover
+
+    child = LlmAgent(
+        name="c",
+        model=_ToolCallingModel(model="fake", tool="wait"),
+        tools=[FunctionTool(wait)],
+    )
+    return LlmAgent(name="r", model=_TransferringModel(model="fake"), sub_agents=[child])
+
+
+def _slow_before_agent(cancel: _Cancel) -> LlmAgent:
+    async def before(callback_context: Any) -> None:
+        await cancel.hang()
+
+    return LlmAgent(
+        name="one", model=_AnsweringModel(model="fake"), before_agent_callback=before
+    )
 
 
 def _drive(
@@ -120,10 +181,11 @@ def _drive(
             plugins=[make_plugin(data_dir=tmp_path)],
         )
 
-        def _events() -> Any:
+        def _events(**kwargs: Any) -> Any:
             return runner.run_async(
                 user_id="u", session_id=session.id,
                 new_message=types.Content(role="user", parts=[types.Part(text="hi")]),
+                **kwargs,
             )
 
         await consume(_events)
@@ -262,6 +324,61 @@ def test_a_timeout_in_the_callers_task_closes_the_run_at_once(
 
     assert seen == ["partial"]
     assert manifest["metadata"]["partial_reason"] == "cancelled"
+    assert released == ["own:test"]
+
+
+@pytest.mark.parametrize("how", ["timeout", "task_cancel"])
+@pytest.mark.parametrize(
+    "build", [_transfer_to_a_slow_model, _transfer_to_a_slow_tool, _slow_before_agent]
+)
+def test_a_cancellation_outside_the_first_agent_is_partial_and_at_once(
+    tmp_path: Path, build: Any, how: str
+) -> None:
+    """A transfer target is not nested in the first agent; a ``before_agent_callback``
+    runs before ADK will report that agent's end. Neither is an error of the run."""
+    cancel = _Cancel()
+    seen: list[str] = []
+
+    def _capsule_now() -> None:
+        (path,) = tmp_path.glob("*/capsule.yaml")
+        seen.append(yaml.safe_load(path.read_text())["status"])
+
+    async def _consume(events: Any) -> None:
+        if how == "timeout":
+            with pytest.raises(TimeoutError):
+                async with asyncio.timeout(None) as deadline:
+                    cancel.now = lambda: deadline.reschedule(0)
+                    await _read_all(events)
+        else:
+            consumer = asyncio.create_task(_read_all(events))
+            cancel.now = consumer.cancel
+            with pytest.raises(asyncio.CancelledError):
+                await consumer
+        _capsule_now()
+
+    manifest, released = _drive(tmp_path, build(cancel), _consume)
+
+    assert seen == ["partial"]
+    assert manifest["metadata"]["partial_reason"] == "cancelled"
+    assert "error" not in manifest
+    assert released == ["own:test"]
+
+
+def test_a_run_stopped_with_abort_signal_is_partial_not_a_failure(tmp_path: Path) -> None:
+    cancel = _Cancel()
+    abort: list[asyncio.Event] = []
+
+    async def _consume(events: Any) -> None:
+        abort.append(asyncio.Event())
+        cancel.now = abort[0].set
+        async for _ in events(abort_signal=abort[0]):
+            pass
+
+    manifest, released = _drive(tmp_path, _transfer_to_a_slow_model(cancel), _consume)
+
+    assert manifest["status"] == "partial"
+    assert manifest["metadata"]["partial_reason"] == "cancelled"
+    assert "error" not in manifest
     assert released == ["own:test"]
 
 

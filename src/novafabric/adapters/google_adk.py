@@ -56,6 +56,9 @@ _MAX_LIVE_INVOCATIONS = 64
 #: a close, not a cancellation (``after_run`` follows).
 _CALLER_CLOSED_EARLY = "adk-runner-caller-closed-early"
 
+#: Code of the event ADK itself writes to seal a cancelled or aborted run.
+_ABORT_EVENT_CODE = "INVOCATION_ABORTED"
+
 
 class InvocationLimitReached(RuntimeError):
     """An invocation ran uncaptured: too many were already in flight."""
@@ -106,6 +109,13 @@ def _pick(ctx: Any, invocation_context: Any) -> Any:
 def _invocation_key(ctx: Any) -> str:
     inv = getattr(ctx, "invocation_id", None)
     return str(inv) if inv is not None else f"ctx-{id(ctx)}"
+
+
+def _is_cancellation(unwinding: BaseException | None) -> bool:
+    return (
+        isinstance(unwinding, asyncio.CancelledError)
+        and unwinding.args[:1] != (_CALLER_CLOSED_EARLY,)
+    )
 
 
 def _answers_the_run(context: Any, event: Any) -> bool:
@@ -305,22 +315,19 @@ class NovaAdkPlugin:
     async def after_agent_callback(
         self, *, agent: Any = None, callback_context: Any = None, **kwargs: Any
     ) -> None:
-        """Close a run the caller is cancelling.
+        """Close a run the caller is cancelling, as its agent unwinds.
 
-        ADK reports no end of run then, but it does call this as the run's agent
-        unwinds, before the cancellation reaches the caller. Closing here
-        releases the wire hooks even when the caller's task goes on, as it does
-        after ``asyncio.timeout``. A cancellation the run survives (a sibling
-        branch, a timeout inside an agent) is left alone.
+        ADK reports no end of run then. :meth:`on_event_callback` sees its abort
+        event; this covers an ADK that writes none. A cancellation the run
+        survives (a sibling branch, a timeout inside an agent) is left alone.
         """
-        unwinding = sys.exception()
-        if not isinstance(unwinding, asyncio.CancelledError):
+        if not _is_cancellation(sys.exception()):
             return
         try:
             key = _invocation_key(callback_context)
             with self._lock:
                 run = self._runs.get(key)
-            if run is None or run.caller is None or unwinding.args[:1] == (_CALLER_CLOSED_EARLY,):
+            if run is None or run.caller is None:
                 return
             from google.adk.agents import BaseAgent
 
@@ -478,14 +485,26 @@ class NovaAdkPlugin:
         self, ctx: Any = None, event: Any = None, *, invocation_context: Any = None,
         **kwargs: Any,
     ) -> None:
-        """Note an error event; wire hooks capture model/tool events themselves."""
+        """Note an error event; wire hooks capture model/tool events themselves.
+
+        ADK's abort event is not an error of the run. It arrives here while the
+        cancellation is still unwinding, before the caller sees it, wherever the
+        run was: closing on it releases the wire hooks even when the caller's
+        task goes on, as it does after ``asyncio.timeout``. A run stopped with
+        ``abort_signal`` unwinds nothing and ends in ``after_run``.
+        """
         try:
+            key = _invocation_key(_pick(ctx, invocation_context))
             with self._lock:
-                run = self._runs.get(_invocation_key(_pick(ctx, invocation_context)))
+                run = self._runs.get(key)
             if run is None:
                 return
             author = str(getattr(event, "author", "") or "")
             code = getattr(event, "error_code", None)
+            if str(getattr(code, "value", code)) == _ABORT_EVENT_CODE:
+                if _is_cancellation(sys.exception()):
+                    self._close(key, None, partial=CANCELLED)
+                return
             if code:
                 run.answered = False
                 run.event_errors[author] = (
