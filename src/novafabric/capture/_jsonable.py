@@ -64,36 +64,45 @@ def _model_dump(value: Any) -> tuple[bool, Any]:
     return False, None
 
 
-def to_jsonable(value: Any, _depth: int = 0) -> Any:
+def to_jsonable(value: Any, _depth: int = 0, *, budget: list[int] | None = None) -> Any:
     """Return a JSON-serialisable copy of *value*. Never raises.
 
     Plain JSON values come back as equal values (containers are copied);
     ``tuple``/``set`` become lists; ``datetime``/``date``/``time`` ISO strings;
     ``Path``/``UUID``/``Decimal`` strings; an ``Enum`` its value; ``bytes`` a
     length placeholder; pydantic models and dataclasses their field dict.
+
+    *budget* (one item, the units left, counted down) bounds the work as a whole:
+    :data:`MAX_DEPTH` alone lets a structure that holds itself twice expand
+    exponentially. A value costs one unit, a string one more per 256 characters;
+    once they are spent every further value is a placeholder.
     """
     try:
+        if budget is not None:
+            if budget[0] <= 0:
+                return placeholder(value)
+            budget[0] -= 1 + (len(value) >> 8 if isinstance(value, str) else 0)
         if isinstance(value, _PRIMITIVES):
             return value
         if _depth >= MAX_DEPTH:
             return placeholder(value)
         nxt = _depth + 1
         if isinstance(value, Mapping):
-            return {_key(k): to_jsonable(v, nxt) for k, v in value.items()}
+            return {_key(k): to_jsonable(v, nxt, budget=budget) for k, v in value.items()}
         if isinstance(value, (list, tuple)):
-            return [to_jsonable(v, nxt) for v in value]
+            return [to_jsonable(v, nxt, budget=budget) for v in value]
         if isinstance(value, (set, frozenset)):
-            return [to_jsonable(v, nxt) for v in value]
+            return [to_jsonable(v, nxt, budget=budget) for v in value]
         is_model, dumped = _model_dump(value)
         if is_model:
-            return to_jsonable(dumped, nxt)
+            return to_jsonable(dumped, nxt, budget=budget)
         if dataclasses.is_dataclass(value) and not isinstance(value, type):
             fields = {f.name: getattr(value, f.name) for f in dataclasses.fields(value)}
-            return to_jsonable(fields, nxt)
+            return to_jsonable(fields, nxt, budget=budget)
         if isinstance(value, (_dt.datetime, _dt.date, _dt.time)):
             return value.isoformat()
         if isinstance(value, enum.Enum):
-            return to_jsonable(value.value, nxt)
+            return to_jsonable(value.value, nxt, budget=budget)
         if isinstance(value, (PurePath, uuid.UUID, Decimal)):
             return str(value)
         if isinstance(value, (bytes, bytearray, memoryview)):

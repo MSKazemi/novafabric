@@ -39,6 +39,9 @@ _DIGEST = re.compile(r"[0-9A-F]{64}")
 #: How :func:`to_jsonable` writes a value it cannot represent. Two different values give
 #: the same text, so it must not be digested.
 _NO_JSON_FORM = ("<unserializable: ", "<bytes: ")
+#: Work allowed per setting (:func:`to_jsonable` units), far above any real tool list.
+#: A structure that holds itself would otherwise stall the caller's thread.
+_MAX_UNITS = 100_000
 
 
 def without_credentials(value: Any) -> Any:
@@ -79,7 +82,7 @@ def _lossy(value: Any) -> bool:
 
 def _digest(key: bytes, name: str, value: Any) -> str | None:
     try:
-        plain = to_jsonable(value)
+        plain = to_jsonable(value, budget=[_MAX_UNITS])
         if _lossy(plain):
             return None
         text = json.dumps(
@@ -96,7 +99,8 @@ def digest_settings(settings: dict[str, Any]) -> dict[str, Any]:
     """``{alg, key_id, digests}`` of *settings*. Never raises.
 
     A digest is ``None`` when there is no usable key, or the value has no faithful JSON
-    form (a generator or a ``dict_values`` view, which is left unconsumed). The setting
+    form (a generator or a ``dict_values`` view, which is left unconsumed), or is too
+    large to read (a structure that holds itself). The setting
     is then known to be set and cannot be compared.
     """
     digests: dict[str, str | None] = dict.fromkeys(settings)
