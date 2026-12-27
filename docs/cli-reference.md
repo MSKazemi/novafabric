@@ -12759,6 +12759,10 @@ Exit codes: `0` = success, `1` = alembic/database failure (registry track),
 
 Start the multi-user REST API server. Per [ADR-0017](./decisions.md) and [ADR-0029](./decisions.md).
 
+**The capture folder must be listable** (works today). When it is a file, or the server's user
+may not read it, the command exits `2` before it starts, instead of starting and listing nothing.
+A folder that does not exist yet is accepted. A NUL byte in the config's `db_path` also exits `2`.
+
 ```bash
 nova server start
 nova server start --backend postgres
@@ -13277,6 +13281,7 @@ Exit codes:
 - `0` — success (report printed; adjustment appended when `--apply`)
 - `1` — refused (a negative adjustment would take `default` below zero) or
   the adjustment committed but its audit entry failed
+- `1` — also when the capsule store is a file or cannot be read: it is not measured as empty
 - `2` — invalid server config
 
 ### nova server usage export (experimental, ADR-0208)
@@ -15298,6 +15303,9 @@ Options: `--registry / -r`, `--capsule-dir`, `--worm-db` and `--json`, as for `a
 ### nova serve --experimental
 
 Start the experimental local dashboard. Read-only browsing of capsules, registry, and lineage; Layer-B compute-only mutations (register, eval, promote, forensic replay, redact, export evidence). Per [ADR-0027](./decisions.md).
+
+When the capture folder is a file, or cannot be read, `nova serve` exits `2` before it starts
+instead of showing no runs (works today). A folder that does not exist yet is accepted.
 
 **v0.11 additions** — the following dashboard capabilities are now available in `nova serve`:
 
