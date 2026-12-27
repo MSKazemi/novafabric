@@ -120,6 +120,31 @@ class ConfiguredLog:
         answers = self._ask(lambda log: log.run_entries(run_id))
         return [entry for entries in answers for entry in entries]
 
+    def has_a_log(self) -> bool:
+        """False when nothing is at any configured log's place. Opens nothing.
+
+        ``True`` for whatever cannot be ruled out: a log in Postgres, a place that cannot
+        be looked at or named, previous logs that are not known.
+
+        Raises:
+            SealConfigError: the current log's place cannot be told.
+        """
+        places, failure = self._known_places()
+        if failure is not None:
+            return True
+        for place in places:
+            try:
+                location = normalize_location(place)
+                if isinstance(location, str):
+                    return True
+                os.stat(location)
+            except (FileNotFoundError, NotADirectoryError):
+                continue
+            except (MerkleError, OSError, ValueError):
+                return True
+            return True
+        return False
+
     def names_a_run(self) -> bool:
         """False when there is no log, or none names a run: no manifest need be read."""
         return bool(self._ask(lambda log: log.names_a_run()))
@@ -354,7 +379,9 @@ def _look_in_log(
         return None, None
     try:
         if shared is None:
-            return _search(capsule_dir, ConfiguredLog(keep=False))
+            own = ConfiguredLog(keep=False)
+            # With no log there is nothing to ask, so a large manifest is not parsed for it.
+            return _search(capsule_dir, own) if own.has_a_log() else (None, None)
         return _search(capsule_dir, shared) if shared.names_a_run() else (None, None)
     except SealConfigError:
         return None, CONFIG_NOT_USABLE

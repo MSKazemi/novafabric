@@ -17,7 +17,7 @@ from typer.testing import CliRunner
 
 from novafabric.capsule._unseal import UnsealEvent, UnsealRecord
 from novafabric.cli.main import app
-from novafabric.trust.novaseal import KeyConfig, NovaSeal
+from novafabric.trust.novaseal import KeyConfig, NovaSeal, removed_seal
 from novafabric.trust.novaseal.merkle import MerkleLog
 
 from ._x509_pki import make_pki
@@ -151,3 +151,43 @@ def test_run_entries_matches_the_run_id_exactly(home: Path) -> None:
         assert log.run_entries("") == []
     finally:
         log.close()
+
+
+# ── the manifest is read only when there is a log to ask about it ────────────
+
+
+@pytest.fixture
+def parsed(monkeypatch: pytest.MonkeyPatch) -> list[int]:
+    """One entry for every manifest the removed-seal check parsed."""
+    seen: list[int] = []
+    real = removed_seal.safe_load
+    monkeypatch.setattr(removed_seal, "safe_load", lambda raw: seen.append(1) or real(raw))
+    return seen
+
+
+def test_with_no_log_the_manifest_is_not_parsed(home: Path, parsed: list[int]) -> None:
+    capsule = _capsule(home, RUN)
+
+    assert removed_seal.removed_seal_finding_here(capsule) is None
+    assert removed_seal.removed_seal_not_checked(capsule) is None
+    assert parsed == []
+
+
+def test_with_a_log_the_manifest_is_parsed(home: Path, parsed: list[int]) -> None:
+    _seal_into_log(home, RUN)
+    capsule = _capsule(home, RUN)
+
+    assert removed_seal.removed_seal_finding_here(capsule) is not None
+    assert parsed == [1]
+
+
+@pytest.mark.parametrize("place", ["postgresql://db.invalid/novaseal", "log-directory"])
+def test_a_log_that_cannot_be_ruled_out_is_still_asked_for(
+    home: Path, monkeypatch: pytest.MonkeyPatch, place: str
+) -> None:
+    (home / "log-directory").mkdir()
+    value = place if "://" in place else str(home / place)
+    monkeypatch.setenv("NOVAFABRIC_SEAL_DB_PATH", value)
+
+    assert removed_seal.ConfiguredLog().has_a_log()
+    assert removed_seal.removed_seal_not_checked(_capsule(home, RUN)) is not None
