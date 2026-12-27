@@ -570,6 +570,14 @@ the name first and nothing but punctuation and spaces between the two fields.
 `{"password": "…"}`, `"db_password": "…"`. The value needs 8 characters or more, with a letter and a digit, and no
 space, quote or backslash; a URL, a path, a digest, a reference and a placeholder are kept, as after a name.
 
+**A password the manifest holds in another shape** (works today, in `capsule.yaml` only, rule
+`password-field`). The sealer also reads the manifest by its structure. Under a key that ends in `password`,
+`passwd` or `passphrase`, or in the plural of one, it masks a value in a list and one under a `value` field. It
+masks the `value` beside a `name` or `key` that ends so (`{"name": "DB_PASSWORD", "value": "…"}`), and a value
+that starts with a space, a quote, a backtick or `{`. What is left without those first characters has to be
+masked as `password: …` would be. Other field names below a password key (`{"password": {"current": "…"}}`) are
+not read.
+
 **Characters past ASCII** (from pack 0.15.5, works today). A value after a name, and one under a password key, goes
 on over a letter or sign that is not ASCII (`é`, `中`), as it stands or written as `\uXXXX` in JSON, also in JSON
 inside a string. So does a character of the value that a writer escapes, such as `\u002b` for `+`, and under a
@@ -607,7 +615,7 @@ it is a placeholder (`https://user:$PASSWORD@host`).
 - under a password key in JSON, a value that has only letters or only digits, is shorter than 8 characters, or
   holds a space, a quote or a backslash, and a number;
 - a value in a `name` / `value` pair (`{"name": "DB_PASSWORD", "value": "…"}`), unless the name is that of an
-  AWS secret access key and comes first;
+  AWS secret access key and comes first, or the pair is in `capsule.yaml` (see the password shapes above);
 - a legacy Pinecone key that is a bare UUID (indistinguishable from a run ID);
 - a 32-character Mistral-shaped token that reads as an exception class name: letters
   only, in CamelCase words, ending in `Error`, `Exception` or `Warning`;

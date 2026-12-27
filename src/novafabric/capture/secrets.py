@@ -1227,6 +1227,53 @@ def _mask_named_lines(
     return out
 
 
+#: A key, or the name beside a ``value``, under which a manifest holds passwords.
+_PASSWORD_HOLDER_RE = re.compile(_PASSWORD_WORD + r"s?\Z")
+#: What a password may be wrapped in, or start with, that keeps the rules from reading it.
+_PASSWORD_WRAPPING = " \t\r\n\"'`{"
+_MASKED_ALREADY_RE = re.compile(_MARKERS + r"""[\s"'`}]*+""")
+
+
+def _is_held_password(text: str) -> bool:
+    """Whether *text*, without its wrapping, is masked when it stands under a password key."""
+    from novafabric import _fast_yaml  # noqa: PLC0415
+
+    core = text.lstrip(_PASSWORD_WRAPPING)
+    if _MASKED_ALREADY_RE.fullmatch(core):
+        return False
+    return bool(_PASSWORD_VALUE_RE.match(core)) or bool(
+        scan_text_rule_ids(_fast_yaml.dump({"password": core}))
+    )
+
+
+def _mask_held_passwords(value: Any, replace: Callable[[str], str], held: bool = False) -> Any:
+    """*value* with the passwords masked that a manifest holds in a shape no rule reads.
+
+    A rule reads one string, or the line ``key: value``. It meets none of: a list or a
+    ``value`` field under a password key, ``{name: DB_PASSWORD, value: …}``, and a value
+    that starts with a space, a quote or ``{``. *held* says that *value* stands there.
+    """
+    if isinstance(value, str):
+        return replace(value) if held and _is_held_password(value) else value
+    if isinstance(value, list):
+        return [_mask_held_passwords(v, replace, held) for v in value]
+    if not isinstance(value, dict):
+        return value
+    named = any(
+        str(key).lower() in ("name", "key")
+        and isinstance(item, str)
+        and _PASSWORD_HOLDER_RE.search(item)
+        for key, item in value.items()
+    )
+    out: dict[Any, Any] = {}
+    for key, item in value.items():
+        under = isinstance(key, str) and bool(
+            _PASSWORD_HOLDER_RE.search(key) or (key.lower() == "value" and (held or named))
+        )
+        out[key] = _mask_held_passwords(item, replace, under)
+    return out
+
+
 def _redact_strings(
     value: Any, *, anchored_only: bool = False, name: str | None = None,
     without: frozenset[str] = frozenset(),
@@ -3617,6 +3664,14 @@ class SecretScannerV0:
             ))
             at += len(marker)
 
+        by_field: list[str] = []
+
+        def _field(key: Any, value: Any) -> Any:
+            masked = _mask_password_field(key, value, self._strategy_for)
+            if masked is not value:
+                by_field.append(value)
+            return masked
+
         def _walk(value: Any, name: Any = None) -> Any:
             if isinstance(value, str):
                 if isinstance(name, str):
@@ -3625,9 +3680,7 @@ class SecretScannerV0:
             if isinstance(value, dict):
                 pairs = list(value.items())
                 return {
-                    _walk(k): _mask_password_field(
-                        k, _walk(v, _naming(k, pairs[i - 1] if i else None)), self._strategy_for
-                    )
+                    _walk(k): _field(k, _walk(v, _naming(k, pairs[i - 1] if i else None)))
                     for i, (k, v) in enumerate(pairs)
                 }
             if isinstance(value, list):
@@ -3635,11 +3688,9 @@ class SecretScannerV0:
             return value
 
         redacted = _walk(manifest)
-        after = _fast_yaml.dump(redacted)
-        if scan_text_rule_ids(after):  # the last gate would refuse this and leave it unsealed
+        if scan_text_rule_ids(_fast_yaml.dump(redacted)):  # the last gate would refuse this
             masked: list[tuple[str, str]] = []
             redacted = _mask_named_lines(redacted, self._strategy_for, masked)
-            after = _fast_yaml.dump(redacted)
             # The text findings above normally name these; without one the digest would stay.
             if not _holds_chosen_value(findings):
                 for rule_id, secret in masked:
@@ -3648,6 +3699,28 @@ class SecretScannerV0:
                         "capsule-yaml", "capsule.yaml", max(before.find(secret), 0), secret,
                         self._strategy_for(rule_id),
                     ))
+
+        def _note_password(secret: str) -> None:
+            rule_id = "password-field"
+            findings.append(self._finding(
+                {"id": rule_id, "severity": rule_severity(rule_id)},
+                "capsule-yaml", "capsule.yaml", max(before.find(secret), 0), secret,
+                self._strategy_for(rule_id),
+            ))
+
+        def _replace_held(secret: str) -> str:
+            _note_password(secret)
+            rule_id = "password-field"
+            return _replacement(rule_id, self._strategy_for(rule_id), secret)
+
+        # The line a text rule reads may not name what the field rule masked: as above.
+        if by_field and not _holds_chosen_value(findings):
+            for secret in by_field:
+                _note_password(secret)
+
+        # After the rules, so that what they mask keeps their name and their marker.
+        redacted = _mask_held_passwords(redacted, _replace_held)
+        after = _fast_yaml.dump(redacted)
         target = self._target(
             "capsule-yaml", "capsule.yaml",
             bytes_scanned=len(before.encode()),
