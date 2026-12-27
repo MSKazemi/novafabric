@@ -410,10 +410,12 @@ def write_registration(
             spec_sha256=spec_digest(spec_json),
         )
         # C-1.3 — record declared dependency lineage edges
-        _record_declared_deps(conn, spec.name, spec.version, spec.dependencies)
+        ignored = _record_declared_deps(conn, spec.name, spec.version, spec.dependencies)
         conn.commit()
         if prepared.notice:
             warn(prepared.notice)
+        if ignored:
+            warn(f"{ignored} empty dependency name(s) of {spec.name}@{spec.version} ignored.")
         row = conn.execute(
             "SELECT * FROM assets WHERE id = ?", (asset_id,)
         ).fetchone()
@@ -427,13 +429,13 @@ def _record_declared_deps(
     asset_name: str,
     asset_version: str,
     dependencies: list[str],
-) -> None:
+) -> int:
     """Write DEPENDS_ON lineage edges for every declared dependency.
 
     Each edge runs: asset(name@version) --[depends_on]--> asset(dep_ref).
     Edges use confidence=``declared`` and a synthetic capsule_run_id so
     ``blast_radius`` traversal works without a real run being present.
-    The caller commits.
+    The caller commits. Returns how many empty names were left out.
     """
     from novafabric.lineage._store import LineageStore
     from novafabric.lineage._types import LineageEdge
@@ -443,9 +445,11 @@ def _record_declared_deps(
     # stable but recognisable as non-run provenance.
     synthetic_run_id = f"reg:{asset_ref}"
 
+    ignored = 0
     for dep_ref in dependencies:
         if not dep_ref:
-            continue  # names no asset, so there is nothing to depend on
+            ignored += 1  # names no asset, so there is nothing to depend on
+            continue
         edge = LineageEdge(
             edge_type="depends_on",
             source={
@@ -463,6 +467,7 @@ def _record_declared_deps(
             facets={"dependency_kind": "declared"},
         )
         LineageStore.insert_edge_uncommitted(conn, edge)
+    return ignored
 
 
 def record_asset_consumption(

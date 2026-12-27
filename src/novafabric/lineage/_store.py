@@ -426,18 +426,30 @@ class LineageStore:
         Additive read surface for ``--with-facets`` (ADR-0090); the payload
         round-trips the full edge dict, including ``facets``.
         """
+        return [json.loads(row["payload"]) for row in self._edges_among("payload", node_ids)]
+
+    def edge_ends_for_nodes(self, node_ids: list[str]) -> list[dict[str, Any]]:
+        """``source_id``, ``target_id``, ``confidence`` and ``created_at`` of those edges.
+
+        The ids as stored. Deriving them again from a payload refuses, or misplaces,
+        an endpoint that an earlier version stored without an id.
+        """
+        columns = "source_id, target_id, confidence, created_at"
+        return [dict(row) for row in self._edges_among(columns, node_ids)]
+
+    def _edges_among(self, columns: str, node_ids: list[str]) -> list[sqlite3.Row]:
+        """*columns* (never caller input) of the edges with both endpoints in *node_ids*."""
         if not node_ids:
             return []
         placeholders = ",".join("?" for _ in node_ids)
-        rows = self._conn.execute(
+        return self._conn.execute(
             f"""
-            SELECT payload FROM lineage_edges
+            SELECT {columns} FROM lineage_edges
             WHERE source_id IN ({placeholders})
               AND target_id IN ({placeholders})
             """,
             (*node_ids, *node_ids),
         ).fetchall()
-        return [json.loads(dict(r)["payload"]) for r in rows]
 
     def all_nodes(self, *, limit: int = 250_000) -> list[dict[str, Any]]:
         """Every lineage node as a dict, ordered by ``node_id`` (ADR-0212).

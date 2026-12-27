@@ -148,8 +148,8 @@ def require_node_identity(node_dict: dict[str, Any]) -> None:
 
     Raises:
         EmptyLineageIdentityError: a run, asset or artifact without its id and without
-            a ``ref``; an empty ``ref``; or nothing beside the ``kind``. A dict with no
-            ``kind`` and no ``ref`` is left as it is.
+            a ``ref``; an empty ``ref``; nothing beside the ``kind``; or neither a
+            ``kind`` nor a ``ref``.
     """
     kind = node_dict.get("kind", "")
     empty = (None, "")
@@ -159,10 +159,9 @@ def require_node_identity(node_dict: dict[str, Any]) -> None:
         )
     elif "ref" in node_dict:
         named = node_dict["ref"] not in empty
-    elif kind:
-        named = any(v not in empty for k, v in node_dict.items() if k != "kind")
     else:
-        named = True
+        # Without a kind, two sourceless lines were both "{}": one node.
+        named = bool(kind) and any(v not in empty for k, v in node_dict.items() if k != "kind")
     if not named:
         raise EmptyLineageIdentityError(f"a lineage edge endpoint of kind {kind!r} has no id")
 

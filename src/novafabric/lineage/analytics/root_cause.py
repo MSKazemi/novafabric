@@ -274,11 +274,10 @@ def rank_root_causes(
     node_ids = [*parsed.keys(), start]
     conf_by_node: dict[str, str] = {}
     edge_times_by_node: dict[str, list[str]] = {nid: [] for nid in parsed}
-    for edge in store.edges_for_nodes(node_ids):
-        confidence = str(edge.get("confidence") or "")
-        created_at = str(edge.get("created_at") or "")
-        for endpoint in (edge.get("source", {}), edge.get("target", {})):
-            nid = store._resolve_node_id(endpoint, [])
+    for edge in store.edge_ends_for_nodes(node_ids):
+        confidence = str(edge["confidence"] or "")
+        created_at = str(edge["created_at"] or "")
+        for nid in (edge["source_id"], edge["target_id"]):
             if nid not in parsed:
                 continue
             if confidence == "inferred":

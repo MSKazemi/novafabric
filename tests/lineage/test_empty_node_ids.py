@@ -24,9 +24,13 @@ from novafabric.lineage._types import (
     EmptyLineageIdentityError,
     LineageEdge,
     node_from_edge_dict,
+    node_id_for,
 )
+from novafabric.lineage.analytics.root_cause import rank_root_causes
 from novafabric.lineage.consumer import LineageConsumer
 from novafabric.lineage.migration import kit
+from novafabric.registry.service import register_asset
+from novafabric.spec.validator import validate_spec
 
 _ABSENT = object()
 
@@ -133,6 +137,9 @@ def test_an_edge_event_with_an_empty_endpoint_is_missing_that_field(field: str) 
         {"kind": "artifact", "artifact_ref": {"capsule_run_id": "r", "path": ""}},
         {"kind": "external"},
         {"kind": "external", "ref": ""},
+        {},
+        {"kind": ""},
+        {"run_id": "r1"},
     ],
 )
 def test_an_endpoint_without_an_id_is_no_node(node: dict[str, Any]) -> None:
@@ -146,6 +153,7 @@ def test_an_endpoint_without_an_id_is_no_node(node: dict[str, Any]) -> None:
         ({"kind": "run", "ref": "r1"}, "r1"),
         ({"kind": "asset", "ref": "local:m@1"}, "local:m@1"),
         ({"kind": "artifact", "ref": "artifact:r1:out.txt"}, "artifact:r1:out.txt"),
+        ({"ref": "x"}, "x"),
     ],
 )
 def test_an_endpoint_named_only_by_its_ref_keeps_it(node: dict[str, Any], ref: str) -> None:
@@ -167,6 +175,64 @@ def test_the_store_writes_nothing_of_an_edge_with_an_empty_endpoint(tmp_path: Pa
     with sqlite3.connect(db) as conn:
         assert conn.execute("SELECT COUNT(*) FROM lineage_nodes").fetchone()[0] == 0
         assert conn.execute("SELECT COUNT(*) FROM lineage_edges").fetchone()[0] == 0
+
+
+@pytest.mark.parametrize(
+    "stored_target",
+    [{"kind": "asset", "asset_ref": ""}, {"kind": "asset", "ref": "local:x@1"}],
+    ids=["empty-id", "ref-only"],
+)
+def test_root_cause_reads_a_row_an_earlier_version_stored_without_an_id(
+    tmp_path: Path, stored_target: dict[str, str]
+) -> None:
+    """Both were keyed on the empty asset ref, and databases still hold them."""
+    db = tmp_path / "registry.db"
+    run, blank = node_id_for("run", "run-a"), node_id_for("asset", "local:")
+    source = {"kind": "run", "run_id": "run-a"}
+    created_at = "2026-01-01T00:00:00Z"
+    payload = json.dumps(
+        {"source": source, "target": stored_target, "confidence": "inferred"}
+    )
+    with LineageStore(db) as store, store._conn as conn:
+        conn.executemany(
+            "INSERT INTO lineage_nodes VALUES (?, ?, ?, NULL, ?)",
+            [
+                (run, "run", "run-a", json.dumps(source)),
+                (blank, "asset", "local:", json.dumps(stored_target)),
+            ],
+        )
+        conn.execute(
+            "INSERT INTO lineage_edges VALUES ('e-1', 'consumed', ?, ?, 'run-a', "
+            "'inferred', ?, ?)",
+            (run, blank, created_at, payload),
+        )
+
+    with LineageStore(db, read=True) as store:
+        [suspect] = rank_root_causes(store, "run-a").suspects
+
+    assert suspect.node_id == blank
+    assert any(signal.startswith("recency") for signal in suspect.signals)
+    assert any("inferred" in signal for signal in suspect.signals)
+
+
+# ── Registry ─────────────────────────────────────────────────────────────
+
+
+def test_an_empty_dependency_name_is_ignored_and_said(tmp_path: Path) -> None:
+    spec = tmp_path / "asset.yaml"
+    spec.write_text(
+        'novafabric_spec_version: "1"\nasset_type: tool\nname: m\nversion: 1.0.0\n'
+        "dependencies: ['', dep@1.0.0]\nspec:\n  entrypoint: /x\n"
+    )
+    db = tmp_path / "registry.db"
+    said: list[str] = []
+
+    register_asset(validate_spec(spec), spec, db_path=db, warn=said.append)
+
+    assert "1 empty dependency name(s) of m@1.0.0 ignored." in said
+    with sqlite3.connect(db) as conn:
+        refs = {row[0] for row in conn.execute("SELECT ref FROM lineage_nodes")}
+    assert refs == {"local:m@1.0.0", "local:dep@1.0.0"}
 
 
 # ── Importer and migration ───────────────────────────────────────────────
@@ -197,6 +263,15 @@ def test_the_importer_refuses_an_edge_with_an_empty_endpoint(tmp_path: Path) -> 
 
     assert result.invalid
     assert "has no id" in str(result.warning)
+
+
+@pytest.mark.parametrize(
+    "source", [{}, {"source": {}}, {"source": {"kind": ""}}], ids=["absent", "empty", "no-kind"]
+)
+def test_migration_keeps_no_line_without_a_source(source: dict[str, Any]) -> None:
+    line = json.dumps({"edge_type": "depends_on", "target": {"kind": "run", "run_id": "b"}, **source})
+
+    assert kit._parse_lineage_jsonl(f"{line}\n{line}\n", "r") == ([], 2)
 
 
 def test_migration_skips_the_line_and_keeps_the_others() -> None:
