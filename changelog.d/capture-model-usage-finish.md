@@ -10,7 +10,8 @@ section: Fixed
   read "contradictory token counts" for such a call made through the OpenAI SDK.
 - **The finish reasons `model_length`, `eos`, `insufficient_system_resource` and `aborted` are
   recorded as a value the schema allows.** The provider's own value is kept beside it, and mocked
-  replay of an OpenAI Chat Completions call still serves that one.
+  replay of an OpenAI Chat Completions call still serves that one. This holds for the SDK hook, raw
+  HTTP and `nova api-proxy`.
 - **A raw HTTP reply with status 200 that states an error is recorded as a failed call** (`status:
   error`). Mocked replay serves the recorded bytes as before. A reply whose body was not recorded
   is judged by its HTTP status alone.

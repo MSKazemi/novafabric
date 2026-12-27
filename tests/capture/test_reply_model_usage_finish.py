@@ -160,6 +160,15 @@ def test_provider_usage_counts_are_named_usage(
     assert "extra" not in block
 
 
+def test_the_reasoning_detail_wins_over_a_top_level_count(writer: CapsuleWriter) -> None:
+    body = {"object": "chat.completion", "model": "m", "choices": [],
+            "usage": {"prompt_tokens": 5, "completion_tokens": 99, "reasoning_tokens": 0,
+                      "completion_tokens_details": {"reasoning_tokens": 90}}}
+    block = _wire(writer, body)["nova.usage"]
+    assert block["reasoning_tokens"] == 90  # SGLang sends 0 at the top by default
+    assert "extra" not in block
+
+
 # ── an error inside an HTTP 200 reply ────────────────────────────────────────
 
 ERROR = {"code": 502, "message": "quoted prompt text"}
@@ -274,6 +283,40 @@ def test_an_unknown_incomplete_reason_records_no_finish_reason(writer: CapsuleWr
 
 def test_reading_a_stored_response_back_counts_no_usage(writer: CapsuleWriter) -> None:
     record = _wire(writer, _response(), url=f"{HOST}/responses/resp_1", method="GET")
+    assert record["gen_ai.response.model"] == "gpt-5-2026-01-01"
+    assert record["nova.usage"] == {}
+    assert measured_tokens(record) == (None, None)
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        _response(output=[{"type": "custom_tool_call", "name": "f", "call_id": "1",
+                           "input": "x"}]),
+        _response(output=[{"type": "computer_call", "call_id": "1"}]),
+        _response("incomplete", incomplete_details={"reason": "max_output_tokens"},
+                  output=[{"type": "function_call", "name": "f", "call_id": "1",
+                           "arguments": "{"}]),
+    ],
+    ids=["custom-tool-call", "computer-call", "cut-function-call"],
+)
+def test_raw_responses_record_the_finish_reason_the_sdk_hook_records(
+    tmp_path: Path, body: dict[str, Any]
+) -> None:
+    records = []
+    for run_id in ("01HXAY7M5JZ8R7K4P9DPBYK2WA", "01HXAY7M5JZ8R7K4P9DPBYK2WB"):
+        w = CapsuleWriter(run_id=run_id, base_dir=tmp_path)
+        w.open()
+        records.append(w)
+    raw = _wire(records[0], body, url=f"{HOST}/responses")
+    hook = OpenAIHook(writer=records[1], parent_span_id="0" * 16)
+    hook._intercept_surface("responses", lambda **kw: ns(body), "", {"model": "m"})
+    sdk = _record(records[1])
+    assert raw["gen_ai.response.finish_reasons"] == sdk["gen_ai.response.finish_reasons"]
+
+
+def test_cancelling_a_stored_response_counts_no_usage(writer: CapsuleWriter) -> None:
+    record = _wire(writer, _response(), url=f"{HOST}/responses/resp_1/cancel")
     assert record["gen_ai.response.model"] == "gpt-5-2026-01-01"
     assert record["nova.usage"] == {}
     assert measured_tokens(record) == (None, None)

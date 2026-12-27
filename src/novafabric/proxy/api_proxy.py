@@ -1150,14 +1150,21 @@ class ApiProxy:
                 note_dropped_tool_calls(record, dropped)
                 if refusals:
                     record["extensions"][REFUSAL_EXT] = refusals
+                raw_finishes: list[str] = []
+                finish_reasons: list[str] = []
+                for c in choices:
+                    finish = c.get("finish_reason")
+                    canonical = canonical_finish_reason("openai", finish)
+                    if isinstance(finish, str) and canonical is not None:
+                        c["finish_reason"] = canonical
+                        raw_finishes.append(finish)
+                        finish_reasons.append(canonical)
                 record["gen_ai.response.choices"] = choices
-                finish_reasons = [
-                    c.get("finish_reason")
-                    for c in choices
-                    if isinstance(c, dict) and isinstance(c.get("finish_reason"), str)
-                ]
                 if finish_reasons:
                     record["gen_ai.response.finish_reasons"] = finish_reasons
+                    # Replay pairs them with the choices by position: all or none.
+                    if len(finish_reasons) == len(choices):
+                        attach_provider_finish_reasons(record, raw_finishes, finish_reasons)
             elif "content" in merged:
                 # Anthropic-shape merged response: synthesize a choices array
                 # in the canonical model-call shape so consumers see one form

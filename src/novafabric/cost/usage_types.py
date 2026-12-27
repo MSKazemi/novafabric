@@ -230,6 +230,10 @@ def usage_from_openai(usage: object) -> dict[str, Any] | None:
             block,
             extra,
         )
+        # The detail wins over a top-level count, which SGLang fills with 0.
+        detail = _as_count(_get(_get(usage, "completion_tokens_details"), "reasoning_tokens"))
+        if detail is not None:
+            block["reasoning_tokens"] = detail
         return _finalize(block, extra)
     except Exception as exc:  # noqa: BLE001 — capture must never fail the workload
         log.debug("nova.usage: OpenAI usage extraction skipped: %s", exc)
