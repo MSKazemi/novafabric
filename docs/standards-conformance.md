@@ -102,7 +102,10 @@ still exports, visibly unsigned, unless its seal was
 run: that is treated as a failed seal (experimental).
 
 **Refused, with nothing written.** No flag waives it, and `nova verify <capsule>` lists the problem;
-the capsule's files stay readable in its directory.
+the capsule's files stay readable in its directory. A file added after sealing is left out of what
+these write, with one exception (works today): `export-system-card` lists the records of a
+`scores.jsonl` added after sealing, each marked
+[`not_covered`](cli-reference.md#nova-export-system-card-capsule_dir).
 
 - `nova export-evidence` and capsule sets, `export-blob`, `export-rocrate`,
   `export-rocrate-science`, `export-adverse-action`, `export-cat`, `export --html`,

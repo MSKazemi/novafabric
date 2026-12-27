@@ -134,6 +134,7 @@ def _write_capsule(cap: Path) -> Path:
         "findings_count": {"total": 0, "by_severity": {}},
     }))
     (cap / "energy-receipts.jsonl").write_text("")
+    (cap / "scores.jsonl").write_text("")
     return cap
 
 
@@ -464,7 +465,9 @@ SITES: dict[str, Site] = {
     "diagnose-attribution": Site(_attribute, ("capsule.yaml", "trace.jsonl", *_STREAMS)),
     "diagnose-causal-graph": Site(_causal, ("capsule.yaml",)),
     "diagnose-claim-audit": Site(_claims, ("capsule.yaml",)),
-    "system-card": Site(_system_card, ("capsule.yaml", "eval_result.json", "lineage.jsonl")),
+    "system-card": Site(
+        _system_card, ("capsule.yaml", "eval_result.json", "lineage.jsonl", "scores.jsonl")
+    ),
     "euaiact-log": Site(_euaiact_log, ("capsule.yaml", *_STREAMS)),
     "euaiact-art12": Site(_art12, ("capsule.yaml",)),
     "prov-json": Site(_prov_json, ("capsule.yaml", "lineage.jsonl")),

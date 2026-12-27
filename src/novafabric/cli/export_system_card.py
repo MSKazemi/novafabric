@@ -81,7 +81,7 @@ def export_system_card_cmd(
 ) -> None:
     """Generate and SEAL an auto-generated system/audit card (ADR-0085).
 
-    Assembles a card from capsule + eval + lineage facts and seals it with the
+    Assembles a card from capsule + eval + score + lineage facts and seals it with the
     existing DSSE/Ed25519 path. The card is generated, never hand-written, so it
     cannot drift from the capsule it describes. The sealed output verifies with
     the same verifier used for Evidence Bundles.

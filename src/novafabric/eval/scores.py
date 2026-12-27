@@ -41,7 +41,7 @@ import re
 from datetime import datetime, timezone
 from enum import Enum
 from pathlib import Path
-from typing import Any, Hashable, Iterable, Iterator, Literal
+from typing import Any, Container, Hashable, Iterable, Iterator, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
@@ -374,7 +374,15 @@ def effective_scores(scores: Iterable[Score]) -> list[Score]:
     """
     records = list(scores)
     superseded = {s.supersedes for s in records if s.supersedes is not None}
-    return [s for s in records if s.score_id not in superseded and not s.withdrawn]
+    return [s for s in records if score_stands(s, superseded)]
+
+
+def score_stands(score: Score, superseded: Container[str]) -> bool:
+    """The rule of :func:`effective_scores` for one record, for a streaming reader.
+
+    *superseded* is every ``supersedes`` of every record of the same capsule.
+    """
+    return score.score_id not in superseded and not score.withdrawn
 
 
 def boolean_metric_outcomes(scores: Iterable[Score], metric: str) -> list[int]:

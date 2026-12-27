@@ -5229,7 +5229,8 @@ server-mode store is planned.
   not show the finding yet.
 - **Readers** see both the capsule's `scores.jsonl` and the store: `nova query`, `nova
   experiment compare`, `nova diff --significance`, `nova eval score list`, the inter-rater,
-  suite-chain and Inspect export commands, the promotion gate and the capsule HTML view.
+  suite-chain and Inspect export commands, the promotion gate, the capsule HTML view and the
+  [signed system card](#nova-export-system-card-capsule_dir).
 - **Removal and backup:** deleting or purging a capsule removes its stored scores, and
   `nova backup` carries them.
 - **Limits** (the store is experimental):
@@ -8921,8 +8922,8 @@ exporters; NF-094 (Art. 50 dual-layer receipt) composes with `nova export-c2pa`.
 #### nova export-system-card \<capsule_dir\>
 
 Generate and **seal** an auto-generated system/audit card (ADR-0085). The card is
-assembled from capsule + eval + lineage facts (`capsule.yaml`, `eval_result.json`,
-`lineage.jsonl`) and sealed by reusing the existing DSSE/Ed25519 signing path — no
+assembled from capsule + eval + score + lineage facts (`capsule.yaml`, `eval_result.json`,
+`scores.jsonl` and the [score store](#score-store-experimental), `lineage.jsonl`) and sealed by reusing the existing DSSE/Ed25519 signing path — no
 new crypto. It is **generated, never hand-written**, so it cannot drift from the
 capsule it describes. The sealed output is a DSSE envelope (predicate type
 `https://novafabric.io/system-card/v0`) that verifies with the same verifier used
@@ -8950,9 +8951,44 @@ An operator runs `nova export-system-card --show-key-id` on that host, with the 
 `NOVAFABRIC_HOME`, and publishes the id separately from the downloads. A recipient passes it to
 [`nova verify-envelope --expected-key-id`](#nova-verify-envelope-envelopejson---key-pem).
 
-An absent `eval_result.json` gives `"evaluation": null`. A corrupt one (not JSON, or not a
-JSON object), a `capsule.yaml` that is not a YAML mapping, or a `model-calls.jsonl` line that
-is not a JSON object, exits 1 and signs nothing.
+An absent `eval_result.json` gives `"evaluation": null`, also when the run has scores: those are
+in `scores`. A corrupt `eval_result.json` (not JSON, or not a JSON object), a `capsule.yaml`
+that is not a YAML mapping, a `model-calls.jsonl` line that is not a JSON object, or a score log
+line that is not a score, exits 1 and signs nothing.
+
+**The `scores` field** holds the capsule's `scores.jsonl` and the run's entries in the score
+store. Superseded and withdrawn records do not count, as in every other score reader. It is
+`null` when no score was recorded. When every record was withdrawn, it is there with
+`effective: 0`. A card signed before this field existed has no `scores` key, which says nothing
+about whether the run had scores.
+
+| Key | What it holds |
+|---|---|
+| `effective`, `set_aside` | records that count; superseded and withdrawal records that do not |
+| `partial_records_skipped` | unfinished last lines, left by an append that was cut short |
+| `capsule_log` | what covers `scores.jsonl` (below), or `absent`, or `missing` (listed, not there) |
+| `coverage` | number of counted records per coverage |
+| `imported_human` | `human` scores imported from another tool; nothing shows that a person gave them |
+| `by_name` | per score name and value type: `count`, `coverage`, then `true`/`false`, `min`/`max`, or `values`/`other_values` |
+| `entries` | the records, each with `value`, `evaluator_id`, `source`, `subject`, `origin` (`capsule` or `score_store`), `coverage` and `imported` |
+| `not_listed`, `not_summarized` | counted records left out of `entries`, and of `by_name` |
+
+Coverage is `sealed` only for a `scores.jsonl` whose bytes the capsule's seal names.
+`listed_digest` means the file matches the `evidence_digests` of an unsealed `capsule.yaml`,
+which nothing signs, and `digest_mismatch` that it does not match. Everything else is
+`not_covered`: every score store record, a score file added after sealing, and a file of an
+unsealed capsule that lists no digest. Only `sealed` records are covered by a seal, and even
+that does not say who wrote them; the card's signature says only that this is what was read.
+A sealed `scores.jsonl` that was edited fails the seal, and the export is refused.
+
+Values, score names and evaluator ids are copied as recorded, so treat a card as holding them.
+
+**Size limits.** The logs are read a line at a time, so a large log is not held in memory. The
+card lists the last 200 counted records (capsule log first, then the store) and summarises the
+first 100 name and value type pairs, with 20 distinct values for a categorical name; `by_name`
+counts records that `entries` leaves out. A string over 256 characters is cut and followed by
+the start of its SHA-256. The export is refused for a score line over 16 MiB, or for more than
+100,000 corrected or withdrawn records.
 
 Related: eval results now also pin the **asset version** and an optional
 **dataset version** (`nova eval`-driven `run_evals`, ADR-0085) so a stored eval

@@ -365,19 +365,22 @@ def _run_name(capsule_dir: Path) -> str:
 
 
 @contextmanager
-def sealed_view(capsule_dir: Path) -> Iterator[Path]:
+def sealed_view(capsule_dir: Path, *, read_apart: Collection[str] = ()) -> Iterator[Path]:
     """The capsule as its seal covers it: refuse a broken seal, hide what it omits.
 
     Yields *capsule_dir* itself when the seal omits nothing, else a temporary copy
     without the omitted files, also when *capsule_dir* is a link to a capsule. A path that
     is no directory is yielded unchanged for the exporter to refuse in its own words.
+    A file of *read_apart* is hidden too, but not reported as not exported: the caller
+    reads it from *capsule_dir* itself and says what covers it.
     """
     if not capsule_dir.is_dir():
         yield capsule_dir
         return
     seal_is_valid_or_refuse(capsule_dir)
     excluded = files_outside_seal(capsule_dir)
-    note_seal_limits(capsule_dir, excluded, run=_run_name(capsule_dir))
+    noted = [item for item in excluded if item.path not in read_apart]
+    note_seal_limits(capsule_dir, noted, run=_run_name(capsule_dir))
     with _without(capsule_dir, [item.path for item in excluded]) as view:
         yield view
 
