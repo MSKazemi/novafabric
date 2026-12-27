@@ -53,7 +53,7 @@ from pydantic import BaseModel, Field
 from novafabric import _bounded_yaml
 from novafabric._capsule_fs import is_capsule_regular_file, read_required_capsule_member
 from novafabric.compliance._retention import longest_span_days
-from novafabric.compliance.audit.engine import _has_record
+from novafabric.compliance.audit.engine import _has_record, _records
 
 from ._seal_guard import (
     CapsuleSealInvalidError,
@@ -78,6 +78,19 @@ LOG_RETENTION_FLOOR_DAYS: int = longest_span_days(6)
 #: A free-text operator reference is shown in a row's reason on one line, at most
 #: this many characters.
 _REFERENCE_MAX_CHARS: int = 200
+
+#: The spans NovaFabric writes about its own capture or import. Each wraps or groups
+#: a run's records and is no event of the system, so alone it is no log. Spans that
+#: producers and adapters write for agents, models and tools
+#: (``novafabric.agent.*``, ``novafabric.adapter.*``) are events and do count.
+_OWN_SPAN_NAMES: frozenset[str] = frozenset({
+    "novafabric.capture",
+    "novafabric.otlp_ingest",
+    "novafabric.otlp_ingest.trace",
+    "novafabric.otlp_ingest.shared_span_id",
+    "novafabric.temporal_import",
+    "novafabric.test_report_import",
+})
 
 ART12_STANDARD = (
     "EU AI Act Art. 12 — Record-keeping, with the related log provisions of "
@@ -272,6 +285,11 @@ def _one_line(text: str, limit: int = _REFERENCE_MAX_CHARS) -> str:
     return cleaned
 
 
+def _is_own_span(record: dict[str, Any]) -> bool:
+    name = record.get("name")  # untrusted: not necessarily a string
+    return isinstance(name, str) and name in _OWN_SPAN_NAMES
+
+
 def _cv_or_unv(present: bool, capsule_ref: Any) -> EvidenceSource:
     """capsule_verified when present with a re-performable ref, else unverifiable."""
     if present and capsule_ref is not None:
@@ -412,6 +430,12 @@ def _render_art12(
         # only when it holds a record, as for the audit engine.
         return any(n and _has_stream(n) and _has_record(view, n) for n in names)
 
+    def _has_system_span(*names: str) -> bool:
+        return any(
+            n and _has_stream(n) and any(not _is_own_span(r) for r in _records(view, n))
+            for n in names
+        )
+
     def _not_read(*names: str) -> str:
         """The note for a row one of whose files is in the capsule but not in *view*."""
         left_out = any(
@@ -430,10 +454,26 @@ def _render_art12(
 
     entries: list[CompletenessSummaryEntry] = []
 
+    # NovaFabric's own span is the root that recorded calls hang from; with no call
+    # and no other span, the trace shows nothing the system did.
+    has_calls = _recorded("model-calls.jsonl", "tool-calls.jsonl")
+    traced = _recorded("trace.jsonl", _ref("trace_ref"))
+    has_trace = _has_system_span("trace.jsonl", _ref("trace_ref")) or (
+        traced
+        and (has_calls or _recorded(_ref("model_calls_ref"), _ref("tool_calls_ref")))
+    )
+    own_span_only = (
+        "; NovaFabric's own capture or import span is not counted"
+        if traced and not has_trace
+        else ""
+    )
+
     # Automatic event recording — the capsule's event streams are the record. The row
     # is about the system's lifetime; one run's capsule shows that events were
     # recorded in that run, so the row is at most partial.
-    has_events = _recorded("model-calls.jsonl", "tool-calls.jsonl", "trace.jsonl")
+    has_events = has_calls or _has_system_span("trace.jsonl")
+    # The added-file note stays last, where the other reports put it.
+    events_note = own_span_only + events_not_read
     if has_events and capsule_ref is not None:
         entries.append(_entry(
             "automatic_event_recording",
@@ -445,7 +485,7 @@ def _render_art12(
     else:
         entries.append(_entry(
             "automatic_event_recording",
-            f"no automatically-recorded events found in the capsule{events_not_read}",
+            f"no automatically-recorded events found in the capsule{events_note}",
             complete=False, source=EvidenceSource.unverifiable,
         ))
 
@@ -462,12 +502,11 @@ def _render_art12(
     ))
 
     # Traceability — a trace stream / trace_ref.
-    has_trace = _recorded("trace.jsonl", _ref("trace_ref"))
     entries.append(_entry(
         "traceability",
         "capsule carries an execution trace enabling traceability"
         if has_trace
-        else f"no execution trace found for traceability{trace_not_read}",
+        else f"no execution trace found for traceability{own_span_only}{trace_not_read}",
         complete=has_trace,
         source=_cv_or_unv(has_trace, capsule_ref),
         ref=capsule_ref,
@@ -540,17 +579,17 @@ def _render_art12(
     entries.append(_purpose_entry(
         "risk_situation_events",
         "identifying risk situations (Art. 79(1)) and substantial modifications",
-        has_events=has_events, capsule_ref=capsule_ref, not_read=events_not_read,
+        has_events=has_events, capsule_ref=capsule_ref, not_read=events_note,
     ))
     entries.append(_purpose_entry(
         "post_market_monitoring_events",
         "post-market monitoring (Art. 72)",
-        has_events=has_events, capsule_ref=capsule_ref, not_read=events_not_read,
+        has_events=has_events, capsule_ref=capsule_ref, not_read=events_note,
     ))
     entries.append(_purpose_entry(
         "deployer_monitoring_events",
         "monitoring the system's operation (Art. 26(5))",
-        has_events=has_events, capsule_ref=capsule_ref, not_read=events_not_read,
+        has_events=has_events, capsule_ref=capsule_ref, not_read=events_note,
     ))
 
     # Art. 13(3)(f) — the instructions for use; an operator document.
@@ -599,7 +638,7 @@ def _render_art12(
         entries.append(_entry(
             "authority_log_access",
             "no automatically-recorded events found that could be given to an "
-            f"authority{events_not_read}",
+            f"authority{events_note}",
             complete=False, source=EvidenceSource.unverifiable,
         ))
 

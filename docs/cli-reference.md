@@ -7322,8 +7322,15 @@ capsule metadata are populated automatically; operator-declared fields are stubs
 (`OPERATOR_DECLARED_REQUIRED`) with `missing_fields` markers. A capsule records no processing
 purpose, legal basis or data-subject category, and this command takes only the controller
 name and contact, so its entry is always `partial`: complete the rest in your register.
-`personal_data_categories` is also listed as missing when the capsule has no readable
-redaction manifest; an empty list then says nothing about personal data.
+`personal_data_categories` is listed as missing unless the operator declared it (Python API:
+`operator_config["personal_data_categories"]`), so this command and the HTTP route always list
+it. Without a declaration the list holds what redaction detected in this run, which may not be
+all the personal data processed. `personal_data_categories_source` says which it is
+(`operator_declared`, `detected_only`, or `not_examined` when there is no readable redaction
+manifest, where an empty list says nothing about personal data), and
+`detected_personal_data_categories` keeps the detected list beside a declared one. In the
+exported JSON-LD these are `nova:personalDataCategoriesSource` and
+`nova:detectedPersonalDataCategories`.
 `third_country_transfers` is always an empty list from this command and from
 `POST /api/compliance/export/ropa`: neither takes transfer details, a capsule does not establish
 where data was sent, stored or processed, and the field is not listed in `missing_fields`. The
@@ -8635,6 +8642,10 @@ Then it is written into the file:
 **works today** — Export a HIPAA Safe Harbor (§164.514(b)) de-identification
 proof artifact for a capsule, documenting which of the 18 identifier categories
 were **redacted** (a redaction manifest records it) and which are **not assessable**.
+**`redacted` means that at least one detected instance was masked, not every instance:** other
+names, numbers or dates of the same category may remain in clear text, because the captured
+content is not checked for what detection missed. The proof says so in `legal_disclaimer` and
+`limitations`.
 The exporter reads the capsule's redaction-evidence files, never its captured content, so
 it never states that an identifier is absent: `not_present` (and `present_unredacted`) are
 reserved for a scan of the content (**planned**). Releases up to v0.107.0 reported every
@@ -8642,10 +8653,10 @@ category without redaction evidence as `not_present` — including for a capsule
 prompts held a name, an SSN and an email.
 A redaction-evidence file that is present but cannot be used (a link, a special or over-size
 file, not UTF-8, not JSON, not an object, or a section that is not a list) is listed in the
-proof's `unreadable_files` and sets `evidence_status` to `incomplete`; with every file read it
-is `complete`, unless the capsule's capture did not finish (then `incomplete`, said in
-`limitations`). `evidence_status` says whether the evidence was read, never whether Safe Harbor
-is met.
+proof's `unreadable_files`. `evidence_status` is always `incomplete`, because detection records
+are the only evidence the exporter reads; `complete` is reserved. To learn whether every
+redaction file was read, check that `unreadable_files` is empty; a capture that did not finish
+is said in `limitations`. Nothing in the proof says whether Safe Harbor is met.
 
 The proof is written over a capsule whose `.seal` fails verification too (exit `0`, with a
 warning): `seal_status` and `seal_reason` sit at its top, and every identifier carries
@@ -9367,6 +9378,13 @@ recorded, but which events are relevant is set by the provider's risk management
 file inside the capsule; the manifest key alone, a link or a directory does not count.
 A stream also has to hold a record: capture creates the streams empty for every run, so for
 a run that recorded no events the rows read from them are `missing`.
+A span NovaFabric writes about its own capture or import (`novafabric.capture`,
+`novafabric.otlp_ingest` and its grouping spans, `novafabric.temporal_import`,
+`novafabric.test_report_import`) is not an event. A run whose trace holds only such a span, with
+no model or tool call, has no recorded events and no traceability, and the reason says so. The
+span still counts as the root of recorded calls, and the agent, step and tool spans that the SDK
+and the adapters write (`novafabric.agent.*`, `novafabric.adapter.*` and others) count on their
+own.
 
 ---
 

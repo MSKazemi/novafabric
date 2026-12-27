@@ -68,6 +68,7 @@ class TestGDPRRoPAExporter:
                 "processing_purposes": ["support"],
                 "legal_basis": "contract",
                 "data_subject_categories": ["customers"],
+                "personal_data_categories": ["contact details"],
             }
         )
         entry = exporter.build_ropa_entry(capsule_dir_with_redaction)
@@ -77,11 +78,12 @@ class TestGDPRRoPAExporter:
         assert entry.completeness == "complete"
         assert entry.missing_fields == []
 
-        # With no PII record, personal data was not examined: never "complete".
+        # A declared list does not depend on there being a PII record.
         (capsule_dir_with_redaction / "redaction_manifest.json").unlink()
         unexamined = exporter.build_ropa_entry(capsule_dir_with_redaction)
-        assert unexamined.completeness == "partial"
-        assert unexamined.missing_fields == ["personal_data_categories"]
+        assert unexamined.completeness == "complete"
+        assert unexamined.personal_data_categories == ["contact details"]
+        assert unexamined.detected_personal_data_categories == []
 
     def test_an_unsealed_capsule_claims_no_signing(self, capsule_dir: Path) -> None:
         """Review compliance-privacy-12: DSSE signing was listed for every capsule."""
@@ -128,6 +130,55 @@ class TestGDPRRoPAExporter:
         entry = GDPRRoPAExporter().build_ropa_entry(capsule_dir_with_redaction)
         assert "email" in entry.personal_data_categories
         assert "phone" in entry.personal_data_categories
+
+    def test_a_detected_list_is_marked_detected_only_and_unconfirmed(
+        self, capsule_dir_with_redaction: Path, tmp_path: Path
+    ) -> None:
+        from novafabric.compliance.export.gdpr_ropa import GDPRRoPAExporter
+
+        exporter = GDPRRoPAExporter(
+            operator_config={
+                "controller_name": "Acme",
+                "controller_contact": "dpo@acme.com",
+                "processing_purposes": ["support"],
+                "legal_basis": "contract",
+                "data_subject_categories": ["customers"],
+            }
+        )
+        document = exporter.build_ropa_document([capsule_dir_with_redaction])
+        entry = document.entries[0]
+        assert entry.personal_data_categories == ["email", "phone"]
+        assert entry.personal_data_categories_source == "detected_only"
+        assert entry.missing_fields == ["personal_data_categories"]
+        assert entry.completeness == "partial"
+
+        out = tmp_path / "ropa.jsonld"
+        exporter.export_json(document, out)
+        activity = json.loads(out.read_text())["gdpr:hasProcessingActivity"][0]
+        assert activity["nova:personalDataCategoriesSource"] == "detected_only"
+        assert activity["nova:detectedPersonalDataCategories"] == ["email", "phone"]
+        assert activity["nova:missingFields"] == ["personal_data_categories"]
+
+    def test_a_declared_list_is_used_and_the_detected_one_kept(
+        self, capsule_dir_with_redaction: Path
+    ) -> None:
+        from novafabric.compliance.export.gdpr_ropa import GDPRRoPAExporter
+
+        entry = GDPRRoPAExporter(
+            operator_config={"personal_data_categories": ["health data"]}
+        ).build_ropa_entry(capsule_dir_with_redaction)
+        assert entry.personal_data_categories == ["health data"]
+        assert entry.personal_data_categories_source == "operator_declared"
+        assert entry.detected_personal_data_categories == ["email", "phone"]
+        assert "personal_data_categories" not in entry.missing_fields
+
+    def test_no_manifest_and_no_declaration_is_not_examined(self, capsule_dir: Path) -> None:
+        from novafabric.compliance.export.gdpr_ropa import GDPRRoPAExporter
+
+        entry = GDPRRoPAExporter().build_ropa_entry(capsule_dir)
+        assert entry.personal_data_categories == []
+        assert entry.personal_data_categories_source == "not_examined"
+        assert "personal_data_categories" in entry.missing_fields
 
     def test_build_ropa_document_multiple_capsules(
         self, tmp_path: Path, capsule_dir: Path

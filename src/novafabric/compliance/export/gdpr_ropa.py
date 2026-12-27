@@ -26,7 +26,7 @@ from __future__ import annotations
 import json
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import BaseModel, Field
 
@@ -66,6 +66,14 @@ class RoPAEntry(BaseModel):
     data_subject_categories: list[str]
     # Art.30(1)(d)
     personal_data_categories: list[str]
+    #: ``operator_declared``: the operator's list. ``detected_only``: what redaction
+    #: found in this run, which may not be all of it. ``not_examined``: no readable
+    #: redaction manifest, so an empty list says nothing.
+    personal_data_categories_source: Literal[
+        "operator_declared", "detected_only", "not_examined"
+    ] = "detected_only"
+    #: What redaction found, kept beside a declared list so neither hides the other.
+    detected_personal_data_categories: list[str] = Field(default_factory=list)
     # Art.30(1)(e)
     recipient_categories: list[str] = Field(default_factory=list)
     third_country_transfers: list[RoPATransfer] = Field(default_factory=list)
@@ -103,8 +111,11 @@ class GDPRRoPAExporter:
 
     Fields directly derivable from the capsule are populated automatically.
     Fields requiring operator configuration (controller name, DPO contact,
-    purposes, legal basis, data-subject categories) are populated from
-    *operator_config* or left as stubs with an explicit ``missing_fields`` marker.
+    purposes, legal basis, data-subject categories, personal data categories) are
+    populated from *operator_config* or left with an explicit ``missing_fields``
+    marker. Without a declared ``personal_data_categories`` the entry lists what
+    redaction detected and still marks the field missing: detection cannot show
+    which categories were processed.
 
     ``third_country_transfers`` comes from *operator_config* only and has no such
     marker: an empty list means none were supplied, not that none happened. A
@@ -141,8 +152,8 @@ class GDPRRoPAExporter:
         run_id = run_id_of(manifest, capsule_dir.name, absent="unknown")
         asset_id = manifest.get("asset_id")
 
-        # Derive personal data categories from redaction manifest if present.
-        pdc = self._derive_personal_data_categories(capsule_dir)
+        # What redaction detected, if a manifest records it.
+        detected = self._derive_personal_data_categories(capsule_dir)
 
         # Security measures: only what this capsule shows (review
         # compliance-privacy-12). Signing was listed "always", and a "seal.json"
@@ -176,8 +187,15 @@ class GDPRRoPAExporter:
         ):
             if not value:
                 missing.append(name)
-        # No readable PII record is "not examined", not "no personal data".
-        if pdc is None:
+        # A detected list is not the register's list: what detection missed was
+        # processed too. No readable record is "not examined", not "no personal data".
+        declared = self._cfg.get("personal_data_categories")
+        source: Literal["operator_declared", "detected_only", "not_examined"]
+        if declared:
+            categories, source = declared, "operator_declared"
+        else:
+            categories = detected or []
+            source = "not_examined" if detected is None else "detected_only"
             missing.append("personal_data_categories")
 
         incomplete = record_incomplete_reason(capsule_dir)
@@ -196,7 +214,9 @@ class GDPRRoPAExporter:
             processing_purposes=purposes or [_REQUIRED],
             legal_basis=legal_basis or _REQUIRED,
             data_subject_categories=subjects or [_REQUIRED],
-            personal_data_categories=pdc or [],
+            personal_data_categories=categories,
+            personal_data_categories_source=source,
+            detected_personal_data_categories=detected or [],
             recipient_categories=self._cfg.get("recipient_categories", []),
             third_country_transfers=third_country,
             retention_period=self._cfg.get("retention_period", "until_capsule_deletion"),
@@ -321,6 +341,8 @@ class GDPRRoPAExporter:
             "gdpr:hasLegalBasis": entry.legal_basis,
             "gdpr:hasDataSubjectCategory": entry.data_subject_categories,
             "gdpr:hasPersonalDataCategory": entry.personal_data_categories,
+            "nova:personalDataCategoriesSource": entry.personal_data_categories_source,
+            "nova:detectedPersonalDataCategories": entry.detected_personal_data_categories,
             "gdpr:hasRetentionPeriod": entry.retention_period,
             "gdpr:hasTechnicalMeasure": entry.security_measures,
             "nova:completeness": entry.completeness,

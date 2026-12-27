@@ -60,9 +60,11 @@ def test_ropa_is_complete_when_declared_and_read(tmp_path: Path) -> None:
     (capsule / "redaction_manifest.json").write_text(
         json.dumps({"entries": [{"detection_rule_id": "EMAIL"}]})
     )
-    entry = GDPRRoPAExporter(_DECLARED).build_ropa_entry(capsule)
+    declared = {**_DECLARED, "personal_data_categories": ["contact details"]}
+    entry = GDPRRoPAExporter(declared).build_ropa_entry(capsule)
     assert entry.completeness == "complete"
-    assert entry.personal_data_categories == ["email"]
+    assert entry.personal_data_categories == ["contact details"]
+    assert entry.detected_personal_data_categories == ["email"]
     assert entry.legal_basis == "contract"
 
 

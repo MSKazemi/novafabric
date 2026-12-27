@@ -3,13 +3,16 @@
 ``traceability`` and ``input_output_records`` are marked from the stream file
 (``trace.jsonl``, ``model-calls.jsonl``, or the file a ``*_ref`` key names), read
 as a regular file inside the capsule; a link or a directory does not count, and
-neither does an empty file (capture creates the streams empty for every run).
+neither does an empty file (capture creates the streams empty for every run). A span
+NovaFabric writes about its own capture or import is no event of the system.
 """
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
+import pytest
 import yaml
 
 from novafabric.compliance.export.euaiact_art12 import build_art12_report
@@ -100,3 +103,88 @@ def test_a_trace_stream_that_is_a_directory_does_not_count(minimal_capsule_dir: 
     (minimal_capsule_dir / "trace.jsonl").unlink()
     (minimal_capsule_dir / "trace.jsonl").mkdir()
     assert _row(minimal_capsule_dir, "traceability").status == "missing"
+
+
+#: Every row that says something was recorded on the strength of a span.
+EVENT_ROWS = (
+    "automatic_event_recording",
+    "traceability",
+    "risk_situation_events",
+    "post_market_monitoring_events",
+    "deployer_monitoring_events",
+    "authority_log_access",
+)
+NOT_COUNTED = "NovaFabric's own capture or import span is not counted"
+
+
+def _write_spans(capsule_dir: Path, *names: object) -> None:
+    (capsule_dir / "trace.jsonl").write_text(
+        "".join(json.dumps({"span_id": f"s{i}", "name": n}) + "\n" for i, n in enumerate(names))
+    )
+
+
+def _empty_call_streams(capsule_dir: Path) -> None:
+    for name in ("model-calls.jsonl", "tool-calls.jsonl"):
+        (capsule_dir / name).write_text("")
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "novafabric.capture",
+        "novafabric.otlp_ingest",
+        "novafabric.otlp_ingest.trace",
+        "novafabric.otlp_ingest.shared_span_id",
+        "novafabric.temporal_import",
+        "novafabric.test_report_import",
+    ],
+)
+def test_novafabrics_own_span_alone_is_no_event(minimal_capsule_dir: Path, name: str) -> None:
+    _empty_call_streams(minimal_capsule_dir)
+    _write_spans(minimal_capsule_dir, name)
+    for key in EVENT_ROWS:
+        row = _row(minimal_capsule_dir, key)
+        assert row.status == "missing", key
+        assert row.evidence_source is EvidenceSource.unverifiable, key
+        assert NOT_COUNTED in row.reason, key
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "novafabric.agent.triage",
+        "novafabric.adapter.langgraph.graph",
+        "smolagents.step.action",
+        "search",
+        ["novafabric.capture"],
+    ],
+    ids=["sdk-agent", "adapter", "step", "tool", "name-not-a-string"],
+)
+def test_a_span_of_the_system_is_an_event(minimal_capsule_dir: Path, name: object) -> None:
+    _empty_call_streams(minimal_capsule_dir)
+    _write_spans(minimal_capsule_dir, "novafabric.capture", name)
+    assert _row(minimal_capsule_dir, "traceability").status == "complete"
+    recording = _row(minimal_capsule_dir, "automatic_event_recording")
+    assert recording.status == "partial"
+    assert recording.evidence_source is EvidenceSource.capsule_verified
+
+
+@pytest.mark.parametrize("stream", ["model-calls.jsonl", "tool-calls.jsonl"])
+def test_recorded_calls_under_the_capture_span_are_a_trace(
+    minimal_capsule_dir: Path, stream: str
+) -> None:
+    _empty_call_streams(minimal_capsule_dir)
+    (minimal_capsule_dir / stream).write_text('{"parent_span_id": "s0"}\n')
+    _write_spans(minimal_capsule_dir, "novafabric.capture")
+    assert _row(minimal_capsule_dir, "traceability").status == "complete"
+    assert _row(minimal_capsule_dir, "automatic_event_recording").status == "partial"
+
+
+def test_a_real_capture_with_no_calls_records_no_event(tmp_path: Path) -> None:
+    # Ties the excluded name to the one `nova capture` actually writes.
+    from novafabric.capture.orchestrator import CaptureOrchestrator  # noqa: PLC0415
+
+    capsule = CaptureOrchestrator(base_dir=tmp_path / "runs").run(command=["true"]).capsule_dir
+    assert (capsule / "trace.jsonl").read_text().strip()
+    for key in EVENT_ROWS:
+        assert _row(capsule, key).status == "missing", key

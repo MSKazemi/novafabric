@@ -1097,7 +1097,9 @@ def export_hipaa_proof_cmd(
     )
     console.print(
         f"[green]✓[/green] HIPAA Safe Harbor proof written: {escape(written)} "
-        f"({escape(written.stat().st_size)} bytes, {escape(redacted_count)}/18 categories redacted)"
+        f"({escape(written.stat().st_size)} bytes, {escape(redacted_count)}/18 categories with "
+        f"at least one detected instance redacted, "
+        f"evidence_status={escape(proof.evidence_status)})"
     )
 
 
