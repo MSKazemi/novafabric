@@ -1844,6 +1844,9 @@ nova lineage import ~/.novafabric/capsules/01HX.../    # single capsule
 nova lineage import ~/.novafabric/capsules/            # all capsules in the directory
 ```
 
+A folder that holds capsule records and no `capsule.yaml` is named and not indexed, and the
+command exits 1. A capture that still runs is named and does not change the exit code.
+
 The graph is fully derivable from `lineage.jsonl` files in the capsule
 directories — losing the SQLite index is not data loss.
 

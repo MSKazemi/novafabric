@@ -41,6 +41,8 @@ from cryptography.hazmat.primitives import serialization
 
 from novafabric import _bounded_yaml, _capsule_fs
 from novafabric._capsule_fs import CapsuleRequiredFileError, read_required_capsule_member
+from novafabric._capsule_incomplete import left_out_reason, shown_folder_name
+from novafabric._oneline import one_line
 from novafabric._safe_path import capsule_ref_path
 from novafabric.capture._ulid import new_ulid
 from novafabric.evidence.intoto import dsse_pae, dsse_sign_payload
@@ -58,6 +60,7 @@ from novafabric.export_blob.digest import (
     sort_members,
 )
 from novafabric.export_blob.models import (
+    LEFT_OUT_EXTENSION,
     MANIFEST_FILENAME,
     MANIFEST_PAYLOAD_TYPE,
     SCHEMA_VERSION,
@@ -160,6 +163,8 @@ class CapsuleSelection:
     query_resolved_at: str
     #: Capsules a filter could not be applied to, so left out of the batch.
     unusable: tuple[str, ...] = ()
+    #: ``(folder, reason)`` of each folder a scan could not take for a capsule.
+    left_out: tuple[tuple[str, str], ...] = ()
 
 
 def _run_ids_matching_query(
@@ -270,6 +275,7 @@ def select_capsules(
         )
 
     dirs = []
+    left_out: list[tuple[str, str]] = []
     if resolved_root.is_dir():
         for child in sorted(resolved_root.iterdir()):
             # A scan never lists a linked entry (novafabric._capsule_fs). A
@@ -278,6 +284,9 @@ def select_capsules(
             if child.is_symlink() or not child.is_dir():
                 continue
             if not os.path.lexists(child / "capsule.yaml"):
+                # No created_at to filter by, so it is named whatever the window.
+                if reason := left_out_reason(child):
+                    left_out.append((shown_folder_name(child.name), reason))
                 continue
             if not (child / "capsule.yaml").is_file() or (child / "capsule.yaml").is_symlink():
                 raise ExportSelectionError(
@@ -331,7 +340,11 @@ def select_capsules(
             first_ids(unusable),
         )
     return CapsuleSelection(
-        dirs, query=provenance, query_resolved_at=resolved_at, unusable=tuple(unusable)
+        dirs,
+        query=provenance,
+        query_resolved_at=resolved_at,
+        unusable=tuple(unusable),
+        left_out=tuple(left_out),
     )
 
 
@@ -660,6 +673,10 @@ def export_batch(
         extensions[SEAL_COVERAGE_EXTENSION] = [coverage[key] for key in sorted(coverage)]
     if trust:
         extensions[TRUST_FLAGS_EXTENSION] = [trust[key] for key in sorted(trust)]
+    if selection.left_out:
+        extensions[LEFT_OUT_EXTENSION] = [
+            {"directory": name, "reason": reason} for name, reason in selection.left_out
+        ]
     manifest = ExportManifest(
         export_id=export_id,
         created_at=_now_rfc3339(),
@@ -742,6 +759,19 @@ class VerifyReport:
     #: Verified members that carry no seal: their bytes are the signed batch's, but
     #: nothing checked them against what was captured.
     unsealed: int = 0
+    #: Folders the export says it left out of the batch. From the unsigned extensions,
+    #: so it is said and changes no verdict.
+    left_out: list[str] = field(default_factory=list)
+
+
+def _left_out(extensions: dict[str, Any] | None) -> list[str]:
+    records = (extensions or {}).get(LEFT_OUT_EXTENSION)
+    # The manifest is untrusted input: neither field may start a line of its own.
+    return [
+        f"{one_line(r.get('directory'), 255)} ({one_line(r.get('reason'))})"
+        for r in (records if isinstance(records, list) else [])
+        if isinstance(r, dict)
+    ]
 
 
 def verify_export_manifest(
@@ -883,6 +913,7 @@ def verify_export_manifest(
         notes=notes,
         flags=flags,
         unsealed=unsealed,
+        left_out=_left_out(manifest.extensions),
     )
 
 

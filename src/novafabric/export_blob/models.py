@@ -44,6 +44,9 @@ SEAL_COVERAGE_EXTENSION: Final = "dev.novafabric.seal_coverage"
 #: and ``capture_tampered``, as read at export. Unsigned like every extension;
 #: ``nova verify`` reads the flags from the member itself.
 TRUST_FLAGS_EXTENSION: Final = "dev.novafabric.trust_flags"
+#: ``extensions`` key listing the folders a scan found capsule records in and left out
+#: of the batch, ``{directory, reason}`` each. Unsigned like every extension.
+LEFT_OUT_EXTENSION: Final = "dev.novafabric.left_out"
 
 
 class ExportMember(BaseModel):

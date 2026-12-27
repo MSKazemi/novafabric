@@ -110,6 +110,69 @@ def capsule_streams_present(capsule_dir: Path) -> bool:
     return any(os.path.lexists(capsule_dir / name) for name in CAPSULE_STREAM_FILES)
 
 
+#: Why a scan of many capsules leaves a folder out. Only a running capture is no fault.
+NO_MANIFEST = "no capsule.yaml"
+UNREADABLE = "cannot be read"
+RUNNING = "capture running"
+
+
+def left_out_reason(folder: Path) -> str | None:
+    """Why a scan leaves *folder* out without a manifest to pick it by; None if it need not say.
+
+    A scan picks capsules by their ``capsule.yaml``. It names a folder that holds capsule
+    records or a seal and none, or that cannot be read, rather than leaving it out unsaid.
+    A dot-named folder is staging and ``lost+found`` belongs to the file system.
+    """
+    if folder.name.startswith(".") or folder.name == "lost+found":
+        return None
+    try:
+        os.lstat(folder / "capsule.yaml")
+        return None
+    except FileNotFoundError:
+        marks = (*CAPSULE_STREAM_FILES, *STRICT_STREAM_FILES, ".seal")
+        if not any(os.path.lexists(folder / name) for name in marks):
+            return None
+        reason = NO_MANIFEST
+    except PermissionError:
+        reason = UNREADABLE
+    except OSError:
+        return None
+    # A capture that finished between the two looks has a manifest by now.
+    if _capture_running(folder) or os.path.lexists(folder / "capsule.yaml"):
+        return RUNNING
+    return reason
+
+
+def _capture_running(folder: Path) -> bool:
+    """True while the capture of *folder* holds its run lock. A sealed capsule runs no more."""
+    from novafabric.capture import _run_lock  # noqa: PLC0415
+
+    lock = _run_lock.lock_path(folder.parent, folder.name)
+    return (
+        _run_lock.supported()
+        and not os.path.lexists(folder / ".seal")
+        and os.path.isfile(lock)
+        and _run_lock.is_held(lock)
+    )
+
+
+def folders_without_manifest(root: Path) -> dict[str, str]:
+    """``name -> reason`` of the folders directly under *root* with a :func:`left_out_reason`.
+
+    A linked entry is not listed: a scan never follows one.
+    """
+    return {
+        child.name: reason
+        for child in sorted(root.iterdir())
+        if not child.is_symlink() and child.is_dir() and (reason := left_out_reason(child))
+    }
+
+
+def shown_folder_name(name: str) -> str:
+    """*name* for text or JSON: a byte that is not UTF-8 is spelled, as ``\\xff``."""
+    return os.fsencode(name).decode("utf-8", "backslashreplace")
+
+
 def manifest_marks_incomplete(capsule_dir: Path, *, prefilter: bool = False) -> bool:
     """True when ``capsule.yaml`` in *capsule_dir* carries the in-progress marker.
 

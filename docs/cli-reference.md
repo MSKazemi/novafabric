@@ -383,7 +383,8 @@ not read, and a `note:` on stderr names it (works today).
 `lineage emit-openlineage` also refuses a manifest with no `run_id`, and checks every capsule of a
 `runs/` directory before it emits any. `lineage import` indexes the other capsules of a `runs/`
 directory and exits 1. Both still exit 0 on a directory that holds no capsule, unless it holds a
-`lineage.jsonl` with no `capsule.yaml`.
+`lineage.jsonl` with no `capsule.yaml`, or, for `lineage import`, a folder that holds capsule
+records and no `capsule.yaml`.
 
 **A URL where a local path is expected** (works today). An option that names a capsule store, a
 NovaFabric home, another local store or a database file refuses a URL: exit `2`, no part of the
@@ -4076,6 +4077,12 @@ as skipped, the others are still indexed, and the command exits `1`. A capsule w
 `lineage.jsonl` is skipped without failing. A capsule with a
 [damaged `capsule.yaml`](#empty-or-damaged-capsules-works-today) is refused and not indexed; the
 command exits `1`.
+
+In a `runs/` directory, a folder that holds capsule records (a record stream such as
+`lineage.jsonl`, or `.seal/`) and no `capsule.yaml` is not indexed: it is named on stderr and the
+command exits `1` (works today). A capture that still holds its run lock is named as running and
+does not change the exit code; Windows has no run lock, so there it exits `1` like a stopped one.
+Empty folders, folders of other files and dot-named folders are ignored.
 
 ### nova lineage metrics
 
@@ -8565,6 +8572,19 @@ listed twice with identical bytes is imported and counted once.
 With `--query`, `--since` or `--until`, a capsule the filter cannot be applied to (no parsable
 `created_at`, or with `--query` an unreadable manifest or record) is left out of the batch, and
 `export-blob` names it on stderr. The signed manifest does not record it.
+
+A scan of the capsule root (any run without `--capsule`) also names each folder that holds capsule
+records (a record stream, or `.seal/`) and no `capsule.yaml`, or that cannot be read, whatever the
+time window, because it has no `created_at` to filter by (experimental). The batch is written without
+it, the folder is listed on stderr and in `extensions["dev.novafabric.left_out"]` (`directory`,
+`reason`), and the exit code is `1`. A folder whose capture still holds its run lock is listed with
+the reason `capture running` and does not change the exit code; Windows has no run lock, so there it
+exits `1` like a stopped one. A stopped capture keeps giving exit `1`, also after
+`nova doctor --recover`, which writes no `capsule.yaml`: the folder is evidence, so keep it, and
+export the finished capsules with `-c` or move the folder out of the capsule root. `nova verify`
+prints the listed folders; like every extension the list is not signed, so it does not change the
+verdict or the exit code. Empty folders, folders of other files, dot-named folders and `lost+found`
+are ignored.
 
 `--dest` takes a local directory, `file:///path` or `file://localhost/path` (the absolute
 path, percent-decoded), or `s3://bucket[/prefix]`. A `file:` URI naming another host or a

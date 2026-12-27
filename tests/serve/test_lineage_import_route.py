@@ -6,12 +6,15 @@ imported 0 edges and answered ``ok: true``.
 """
 from __future__ import annotations
 
+import os
+import shutil
 import sys
 from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
 
+from novafabric.capture import _run_lock
 from novafabric.capture.orchestrator import CaptureOrchestrator
 from novafabric.serve.app import create_app
 
@@ -76,3 +79,53 @@ def test_a_directory_with_no_capsule_is_not_ok(stack: tuple[TestClient, Path]) -
                        json={"capsule_path": "empty"})
     body = resp.json()
     assert body["ok"] is False and body["imported"] == 0, body
+
+
+@pytest.mark.parametrize("good", [1, 0])
+def test_a_capsule_that_lost_its_manifest_is_named(
+    stack: tuple[TestClient, Path], good: int
+) -> None:
+    client, store = stack
+    for _ in range(good):
+        _capture(store)
+    lost = _capture(store)
+    (lost / "capsule.yaml").unlink()
+    body = client.post("/api/lineage/import", headers=AUTH_HEADERS,
+                       json={"capsule_path": str(store)}).json()
+    assert body["ok"] is False, body
+    assert body["folders_without_capsule_yaml"] == [lost.name]
+    assert "capsule.yaml" in body["note"]
+    assert (body["imported"] >= 1) is bool(good)
+
+
+@pytest.mark.skipif(not _run_lock.supported(), reason="needs the capture run lock")
+def test_a_running_capture_does_not_make_the_import_not_ok(
+    stack: tuple[TestClient, Path]
+) -> None:
+    client, store = stack
+    _capture(store)
+    live = _capture(store)
+    (live / "capsule.yaml").unlink()
+    shutil.rmtree(live / ".seal", ignore_errors=True)  # a running capture is not sealed
+    held = _run_lock.take(store, live.name)
+    try:
+        body = client.post("/api/lineage/import", headers=AUTH_HEADERS,
+                           json={"capsule_path": str(store)}).json()
+    finally:
+        _run_lock.release(store, live.name, held)
+    assert body["ok"] is True, body
+    assert body["folders_with_running_capture"] == [live.name]
+    assert "folders_without_capsule_yaml" not in body
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="a file name that is not UTF-8")
+def test_a_folder_name_that_is_not_utf8_is_spelled_out(stack: tuple[TestClient, Path]) -> None:
+    client, store = stack
+    _capture(store)
+    lost = store / os.fsdecode(b"bad\xff")
+    lost.mkdir()
+    (lost / "trace.jsonl").write_text("")
+    resp = client.post("/api/lineage/import", headers=AUTH_HEADERS,
+                       json={"capsule_path": str(store)})
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["folders_without_capsule_yaml"] == ["bad\\xff"]

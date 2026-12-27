@@ -4881,6 +4881,13 @@ def create_app(
         # a path confined to the read roots (serve.paths).
         cap_dir = _capsule_target(str(capsule_path_str), require_manifest=False)
         try:
+            from novafabric._capsule_incomplete import (  # noqa: PLC0415
+                NO_MANIFEST,
+                RUNNING,
+                UNREADABLE,
+                folders_without_manifest,
+                shown_folder_name,
+            )
             from novafabric.lineage._importer import (  # noqa: PLC0415
                 import_capsule_dir,
                 index_capsule_lineage,
@@ -4892,6 +4899,21 @@ def create_app(
                 results = [index_capsule_lineage(cap_dir)]
             else:
                 results = import_capsule_dir(cap_dir)
+            single = (cap_dir / "capsule.yaml").is_file()
+            # Folders the scan of a runs directory cannot take for capsules.
+            lost = {} if single else folders_without_manifest(cap_dir)
+            lost_fields: dict[str, list[str]] = {}
+            lost_note = ""
+            for reason, key, said in (
+                (NO_MANIFEST, "folders_without_capsule_yaml",
+                 "hold capsule records but no capsule.yaml and were not imported"),
+                (UNREADABLE, "folders_unreadable", "cannot be read and were not imported"),
+                (RUNNING, "folders_with_running_capture",
+                 "have a capture running and were not imported"),
+            ):
+                if names := [shown_folder_name(n) for n, why in lost.items() if why == reason]:
+                    lost_fields[key] = names
+                    lost_note += f"; {len(names)} folder(s) {said}"
             if not results:
                 return {
                     "ok": False,
@@ -4899,11 +4921,12 @@ def create_app(
                     "imported": 0,
                     "skipped": 0,
                     "file_count": 0,
-                    "note": "no capsule found: neither a capsule nor a directory of capsules",
+                    "note": "no capsule found: neither a capsule nor a directory of capsules"
+                    + lost_note,
+                    **lost_fields,
                 }
             # The lineage store is a derived index, so a broken seal is named, not
             # refused (as `/api/kg/ingest` does).
-            single = (cap_dir / "capsule.yaml").is_file()
             invalid = await _seal_invalid_dirs(
                 cap_dir if single else cap_dir / r.folder for r in results
             )
@@ -4914,16 +4937,18 @@ def create_app(
             note = f"Imported {imported} lineage event(s) from {len(results)} capsule(s)"
             if bad:
                 note += f"; {len(bad)} capsule(s) have lineage that could not be imported"
+            note += lost_note
             return {
-                "ok": not bad,
+                "ok": not bad and not set(lost.values()) - {RUNNING},
                 "capsule_path": capsule_path_str,
                 "imported": imported,
                 "skipped": skipped,
                 "file_count": len(results),
                 "note": note,
-                **({"invalid_runs": bad} if bad else {}),
+                **({"invalid_runs": [shown_folder_name(b) for b in bad]} if bad else {}),
+                **lost_fields,
                 **(
-                    {"seal_invalid_runs": sorted(Path(d).name for d in invalid)}
+                    {"seal_invalid_runs": sorted(shown_folder_name(Path(d).name) for d in invalid)}
                     if invalid
                     else {}
                 ),

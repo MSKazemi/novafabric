@@ -11,7 +11,14 @@ import typer
 from rich.console import Console
 from rich.tree import Tree
 
-from novafabric._oneline import printable
+from novafabric._capsule_incomplete import (
+    NO_MANIFEST,
+    RUNNING,
+    UNREADABLE,
+    folders_without_manifest,
+    shown_folder_name,
+)
+from novafabric._oneline import one_line, printable
 from novafabric.capsule._manifest_write import sealed_capsule_containing
 from novafabric.cli._capsule_check import (
     capsule_problem,
@@ -382,8 +389,10 @@ def import_cmd(
     The folder name is used only when capsule.yaml names no run_id.
 
     Exits 1 when a capsule's capsule.yaml or lineage.jsonl is damaged: nothing
-    is indexed for that capsule (the others are still indexed). A capsule with
-    no lineage.jsonl is skipped and is not a failure.
+    is indexed for that capsule (the others are still indexed). So does a folder
+    that holds capsule records or a seal and no capsule.yaml; it is named. A
+    capture that still runs is named and is not a failure, and neither is a
+    capsule with no lineage.jsonl, which is skipped.
 
     Scope: one or more capsules.
 
@@ -412,10 +421,12 @@ def import_cmd(
     capsule_dirs = sorted(
         p for p in path.iterdir() if p.is_dir() and (p / "capsule.yaml").exists()
     )
+    lost = folders_without_manifest(path)
     if not capsule_dirs:
         _refuse_capsule_without_manifest(path, "nova lineage import")
-        console.print("[yellow]![/yellow] No capsule directories found.")
-        return
+        if not lost:
+            console.print("[yellow]![/yellow] No capsule directories found.")
+            return
     from novafabric.trust.novaseal.removed_seal import ConfiguredLog  # noqa: PLC0415
 
     seal_log = ConfiguredLog()
@@ -430,7 +441,14 @@ def import_cmd(
         result = index_capsule_lineage(capsule_dir)
         _print_import_result(result)
         failed = failed or result.invalid
-    if failed:
+    said = {
+        RUNNING: "note: {}: capture running; not imported",
+        NO_MANIFEST: "error: {} holds capsule records but no capsule.yaml; it was not indexed",
+        UNREADABLE: "error: {} cannot be read; it was not indexed",
+    }
+    for name, reason in lost.items():
+        typer.echo(said[reason].format(one_line(shown_folder_name(name), 255)), err=True)
+    if failed or set(lost.values()) - {RUNNING}:
         raise typer.Exit(code=1)
 
 
@@ -441,28 +459,32 @@ def _refuse_capsule_without_manifest(path: Path, command: str) -> None:
 
 
 def _print_import_result(r: ImportResult) -> None:
-    where = f" from {r.folder}" if r.folder != r.capsule_run_id else ""
+    # A folder name can hold a newline: neither name may start a line of its own.
+    folder = one_line(shown_folder_name(r.folder), 255)
+    # The run id is manifest text, not a file name: it can hold what no file name can.
+    run_id = folder if r.capsule_run_id == r.folder else one_line(r.capsule_run_id, 255)
+    where = f" from {folder}" if r.folder != r.capsule_run_id else ""
     if r.skipped:
         msg = r.warning or "no lineage.jsonl"
         console.print(
-            f"[yellow]![/yellow] skipped {safe(r.capsule_run_id)}{safe(where)} ({escape(msg)})",
+            f"[yellow]![/yellow] skipped {safe(run_id)}{safe(where)} ({escape(msg)})",
             soft_wrap=True,
         )
         return
     console.print(
-        f"[green]ok[/green] indexed {safe(r.capsule_run_id)}{safe(where)} "
+        f"[green]ok[/green] indexed {safe(run_id)}{safe(where)} "
         f"({r.edges_indexed} edges, {r.nodes_indexed} nodes)",
         soft_wrap=True,
     )
     if r.edges_dropped:
         typer.echo(
             f"Warning: {r.edges_dropped} edge(s) that the index had for "
-            f"{printable(r.capsule_run_id)} are not in this capsule and were removed.",
+            f"{run_id} are not in this capsule and were removed.",
             err=True,
         )
     if r.run_id_from_folder:
         typer.echo(
-            f"Note: the capsule.yaml of {printable(r.folder)} names no run_id; "
+            f"Note: the capsule.yaml of {folder} names no run_id; "
             "its folder name is used as the run id.",
             err=True,
         )

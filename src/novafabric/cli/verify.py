@@ -1420,6 +1420,11 @@ def _verify_export_manifest_cli(
         console.print(f"  [red]✗[/red] {escape(problem)}")
     for note in [*report.notes, *report.flags]:
         console.print(f"  [yellow]![/yellow] {escape(note)}", soft_wrap=True)
+    for folder in report.left_out:
+        console.print(
+            f"  [yellow]![/yellow] not in this batch, left out by the export: {escape(folder)}",
+            soft_wrap=True,
+        )
     if report.unsealed:
         console.print(
             f"  [yellow]![/yellow] {safe(report.unsealed)} of {safe(report.members_total)} "
