@@ -514,7 +514,7 @@ def _say_copies_left(copies_left: list[str], *, redacted: bool) -> None:
         return
     subject = "the capsule is redacted, but its" if redacted else "the capsule's"
     err_console.print(
-        f"[red]✗[/red] {subject} earlier text may remain in "
+        f"[red]✗[/red] {escape(subject)} earlier text may remain in "
         f"{escape(', '.join(copies_left))}. Stop what is using it (`nova serve`) and "
         "run `nova redact` again.",
         soft_wrap=True,
@@ -579,7 +579,9 @@ def _say_accepted(
     for name in names:
         console.print(f"    {escape(name)}", highlight=False, soft_wrap=True)
     dropped = " (dropped by --clear-unsafe-skips)" if total and skips_dropped else ""
-    console.print(f"  unsafe_skips in that proof: {total}{dropped}", highlight=False)
+    console.print(
+        f"  unsafe_skips in that proof: {escape(total)}{escape(dropped)}", highlight=False
+    )
     for skip in skips:
         console.print(
             f"    finding {escape(skip['finding_id'])} rule {escape(skip['rule_id'])} "
@@ -589,7 +591,7 @@ def _say_accepted(
             soft_wrap=True,
         )
     if total > len(skips):
-        console.print(f"    (+{total - len(skips)} more in redaction-proof.json)")
+        console.print(f"    (+{escape(total - len(skips))} more in redaction-proof.json)")
 
 
 def _relist_and_say(

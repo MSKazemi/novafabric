@@ -644,7 +644,7 @@ def capture_cmd(
     if result.output_incomplete:
         console.print(
             "[yellow]![/yellow] Output is incomplete: part of the command's "
-            f"{' and '.join(result.incomplete_streams)} may not be in the capsule "
+            f"{escape(' and '.join(result.incomplete_streams))} may not be in the capsule "
             "(metadata.workload_output: incomplete)",
             soft_wrap=True,
         )

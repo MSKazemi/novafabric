@@ -696,8 +696,8 @@ def replay_cmd(
         )
     if result.divergence_reason:
         colour = "red" if result.status == "failure" else "yellow"
-        said = escape(visible(result.divergence_reason))
-        console.print(f"  [{colour}]divergence: {said}[/{colour}]")
+        said = visible(result.divergence_reason)
+        console.print(f"  [{colour}]divergence: {escape(said)}[/{colour}]")
     if permissive and result.mode == "mocked":
         contract = result.replay_contract or {}
         _print_model_calls(

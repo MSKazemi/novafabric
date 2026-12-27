@@ -106,10 +106,10 @@ def _bypass_signed_when(bundle: Path) -> bool:
 def _say_missing_log(source: str, path: Path) -> None:
     """Say that no log is there; exit 3 when the audit log must have existed."""
     record = _record_that_needed_the_audit_log() if source == "audit" else None
-    where = escape(str(path))
+    where = str(path)
     if record is not None:
         err_console.print(
-            f"[red]✗[/red] no audit log at {where}, but this host holds {escape(record)}, "
+            f"[red]✗[/red] no audit log at {escape(where)}, but this host holds {escape(record)}, "
             "which was written only after an entry in one: the log was moved or deleted, "
             "or is named differently here (NOVAFABRIC_AUDIT_LOG_PATH, XDG_DATA_HOME). "
             "No entry was exported.",
@@ -125,7 +125,8 @@ def _say_missing_log(source: str, path: Path) -> None:
         else ""
     )
     err_console.print(
-        f"[yellow]![/yellow] no {name} log at {where}: there was nothing to export.{hint}",
+        f"[yellow]![/yellow] no {escape(name)} log at {escape(where)}: "
+        f"there was nothing to export.{escape(hint)}",
         highlight=False,
         soft_wrap=True,
     )
