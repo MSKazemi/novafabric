@@ -128,6 +128,9 @@ class BundleSignatureReport:
     #: What verified run statements record their capsule's seal not to cover. A note
     #: does not fail the bundle; a reader must not take the run as fully sealed.
     seal_notes: list[str] = field(default_factory=list)
+    #: The predicates those notes were written from, for a reader that may not be
+    #: told every file name in them.
+    run_predicates: list[dict[str, Any]] = field(default_factory=list)
     #: The capsule copies a verified run statement signs: ``run-capsule/``, or
     #: ``run-capsule/<run_id>/`` for each member of a capsule set.
     capsule_copies: list[str] = field(default_factory=list)
@@ -500,6 +503,7 @@ def verify_bundle_signatures(
                 if "members_statement" in predicate:
                     report.members_statement_promised = True
                 report.seal_notes.extend(seal_notes_of(predicate))
+                report.run_predicates.append(predicate)
                 if trusted:
                     claims, misplaced = _carried_claims(predicate, covered_copies[-1])
                     report.carried.update(claims)

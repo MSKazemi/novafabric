@@ -747,6 +747,9 @@ class EvidenceBundleBuilder:
         #: What the exported capsules' seals do not cover, one line each, for the caller
         #: to print. The same facts are signed into each run statement's predicate.
         self.seal_notes: list[str] = []
+        #: The predicates those notes were written from, for a caller that may not be
+        #: told every file name in them.
+        self.run_predicates: list[dict[str, Any]] = []
         #: Staged capsule copy -> the files left out of it as not covered by the seal.
         self._excluded: dict[Path, list[dict[str, str]]] = {}
         #: Resolved capsules that carried a valid seal when validated.
@@ -1142,6 +1145,7 @@ class EvidenceBundleBuilder:
             if unreadable_lines:
                 run_predicate["energy_receipts_unreadable_lines"] = unreadable_lines
         self.seal_notes.extend(seal_notes_of(run_predicate))
+        self.run_predicates.append(run_predicate)
         lineage_predicate = {
             "run_id": run_id,
             "lineage_subgraph_hash": lineage_hash,

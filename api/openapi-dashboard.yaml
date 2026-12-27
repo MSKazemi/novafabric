@@ -6397,7 +6397,14 @@ paths:
 
         then fails ``valid``. A legacy bundle without one can be ``valid`` with
 
-        ``members_signed: false``: ``unsigned_members`` names what no signature covers.'
+        ``members_signed: false``: ``unsigned_members`` names what no signature covers.
+
+
+        Below ``admin``, ``seal_notes`` and ``unsigned_members`` write a file hidden by
+
+        its name (``.seal/`` aside) as "(hidden file N)", and an ``errors`` line that
+
+        names one keeps only which check failed.'
       parameters:
       - in: path
         name: bundle_id
@@ -12458,7 +12465,9 @@ paths:
         \ — signer trust level (ADR-0301)\n  not_covered_by_seal — files the seal says nothing about (they\
         \ never fail valid);\n    null when the per-file check did not run\n  sealed_manifest_digest,\
         \ sealed_manifest_digest_status — the signed manifest this\n    answer is about, or why there\
-        \ is none, as in `nova verify --json`; both are\n    absent when the check did not run"
+        \ is none, as in `nova verify --json`; both are\n    absent when the check did not run\n\nBelow\
+        \ `admin`, a file hidden by its name (`.seal/` aside) is written as\n\"(hidden file N)\" under\
+        \ the folders above it, in every field that names it."
       parameters:
       - in: path
         name: run_id
