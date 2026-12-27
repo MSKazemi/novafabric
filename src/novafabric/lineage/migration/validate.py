@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+import json
+from collections.abc import Collection, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
+from novafabric.lineage._types import EDGE_RECORD_KEYS, LineageEdge, node_from_edge_dict
 from novafabric.lineage.store import AbstractLineageStore
 
 
@@ -74,3 +77,46 @@ def validate_stores(
                 )
 
     return reports
+
+
+#: Endpoints are compared as node identities: a backend or the importer may hold more
+#: keys in an endpoint than the record that named it, and it is still the same node.
+_ENDPOINTS = frozenset({"source", "target"})
+
+
+def _comparable(key: str, value: Any) -> str:
+    if key in _ENDPOINTS:
+        return node_from_edge_dict(value).node_id if isinstance(value, dict) else ""
+    return json.dumps(value, sort_keys=True, default=str)
+
+
+def differing_edge_records(
+    edges: Sequence[LineageEdge],
+    target: AbstractLineageStore,
+    skip: Collection[str] = (),
+) -> list[str]:
+    """One line for each of *edges* that *target* does not hold as it is.
+
+    The queries of :func:`validate_stores` see only which nodes are connected, so a
+    record that lost its facets or evidence passes them. Keys in *skip* are not
+    compared: the source did not have them. A target that cannot give records back
+    (``edge_records`` is None) yields nothing; the caller reports that instead.
+    """
+    records = target.edge_records(list(dict.fromkeys(e.edge_id for e in edges)))
+    if records is None:
+        return []
+    keys = sorted(EDGE_RECORD_KEYS - set(skip))
+    differences = []
+    for edge in edges:
+        stored = records.get(edge.edge_id)
+        if stored is None:
+            differences.append(f"{edge.edge_id}: missing")
+            continue
+        wanted = edge.as_dict()
+        differing = [
+            key for key in keys
+            if _comparable(key, wanted.get(key)) != _comparable(key, stored.get(key))
+        ]
+        if differing:
+            differences.append(f"{edge.edge_id}: {', '.join(differing)}")
+    return differences

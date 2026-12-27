@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import abc
+from collections.abc import Sequence
 from typing import Any
 
 from novafabric.lineage._types import LineageEdge
@@ -33,6 +34,15 @@ class AbstractLineageStore(abc.ABC):
     @abc.abstractmethod
     def replay_chain(self, run_id: str) -> list[NodeRow]:
         """Return ordered replay-chain nodes anchored at *run_id*."""
+
+    def edge_records(self, edge_ids: Sequence[str]) -> dict[str, dict[str, Any]] | None:
+        """The stored record of each of *edge_ids* that the store holds.
+
+        A record is what :meth:`~novafabric.lineage._types.LineageEdge.as_dict` returned.
+        ``None``: this backend cannot give records back, so a migration into it reports
+        every field beyond the graph itself as not carried.
+        """
+        return None
 
     def replay_chain_cut(self, run_id: str) -> bool:
         """Might :meth:`replay_chain` have stopped at its 100-step bound?

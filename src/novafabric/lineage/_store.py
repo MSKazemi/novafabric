@@ -4,7 +4,7 @@ from __future__ import annotations
 import json
 import re
 import sqlite3
-from collections.abc import Collection
+from collections.abc import Collection, Sequence
 from datetime import datetime, timezone
 from pathlib import Path
 from types import TracebackType
@@ -13,6 +13,7 @@ from typing import Any
 from novafabric.lineage._types import (
     LineageEdge,
     LineageNode,
+    edge_record_from_payload,
     node_from_edge_dict,
     node_ref_for_asset,
 )
@@ -450,6 +451,19 @@ class LineageStore:
             """,
             (*node_ids, *node_ids),
         ).fetchall()
+
+    def edge_records(self, edge_ids: Sequence[str]) -> dict[str, dict[str, Any]]:
+        """The stored record of each of *edge_ids* that is in the store."""
+        records: dict[str, dict[str, Any]] = {}
+        for start in range(0, len(edge_ids), 500):  # under SQLite's parameter limit
+            chunk = list(edge_ids[start : start + 500])
+            placeholders = ",".join("?" * len(chunk))
+            for edge_id, payload in self._conn.execute(
+                f"SELECT edge_id, payload FROM lineage_edges WHERE edge_id IN ({placeholders})",
+                chunk,
+            ):
+                records[edge_id] = edge_record_from_payload(payload)
+        return records
 
     def all_nodes(self, *, limit: int = 250_000) -> list[dict[str, Any]]:
         """Every lineage node as a dict, ordered by ``node_id`` (ADR-0212).

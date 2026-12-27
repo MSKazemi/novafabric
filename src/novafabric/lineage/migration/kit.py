@@ -10,8 +10,9 @@ Two migration sources are supported:
      data is derived from the ObjectCapsuleStore manifest chain, not from an
      external Parquet dump.
 
-Both functions share the same validate-queries divergence check and
-``--commit`` / dry-run semantics.
+Both functions share the same divergence check and ``--commit`` / dry-run
+semantics, and both name in ``not_carried`` the edge fields that did not reach, or
+cannot be confirmed in, the target.
 """
 
 from __future__ import annotations
@@ -35,13 +36,20 @@ from novafabric.diff._shape import (
 )
 from novafabric.evidence.bundle_verify import open_member
 from novafabric.lineage._types import (
+    EDGE_RECORD_KEYS,
     EmptyLineageIdentityError,
     LineageEdge,
     require_node_identity,
     unique_consumed,
+    unknown_emitter,
     with_artifact_run,
 )
-from novafabric.lineage.migration.validate import validate_stores
+from novafabric.lineage.migration.parquet_replay import JSON_COLUMNS, uncarried_keys
+from novafabric.lineage.migration.validate import (
+    MAX_LISTED,
+    differing_edge_records,
+    validate_stores,
+)
 from novafabric.lineage.store import AbstractLineageStore
 
 if TYPE_CHECKING:
@@ -80,6 +88,23 @@ class MigrationTooLargeError(Exception):
 #: A row without one of these names no edge, or no endpoint.
 _REQUIRED_PARQUET_COLUMNS = ("edge_id", "edge_type", "source_run_id", "target_run_id")
 
+#: Record key -> the Parquet column that holds it, for the columns a file may lack.
+_OPTIONAL_PARQUET_COLUMNS = {
+    "source": "source_node",
+    "target": "target_node",
+    "direction": "direction",
+    "emitter": "emitter",
+    "facets": "facets",
+    "evidence_refs": "evidence_refs",
+}
+
+#: What a target that cannot give records back is not known to hold.
+_BEYOND_THE_GRAPH = EDGE_RECORD_KEYS - {"edge_id", "edge_type", "source", "target"}
+
+
+def _keeps_records(target: AbstractLineageStore) -> bool:
+    return target.edge_records([]) is not None
+
 
 def _parquet_endpoint(row: dict[str, Any], side: str) -> dict[str, Any]:
     """The ``source`` or ``target`` node of a Parquet row.
@@ -102,9 +127,43 @@ def _parquet_endpoint(row: dict[str, Any], side: str) -> dict[str, Any]:
     return node
 
 
+def _parquet_json(row: dict[str, Any], column: str) -> Any:
+    """The decoded value of a JSON column; None when the file or the row has none.
+
+    Raises:
+        ValueError: the column holds something other than its JSON type.
+    """
+    raw = row.get(column)
+    if not raw:
+        return None
+    try:
+        value = json.loads(str(raw))
+    except (ValueError, RecursionError):
+        value = None
+    if not isinstance(value, JSON_COLUMNS[column]):
+        kind = JSON_COLUMNS[column].__name__
+        raise ValueError(f"{column} is not a JSON {kind} (nothing was written)")
+    return value
+
+
+def _parquet_uncarried(row: dict[str, Any]) -> list[str]:
+    """The record keys the writer of this row could not put in the file."""
+    raw = row.get("uncarried")
+    if not raw:
+        return []
+    try:
+        names = json.loads(str(raw))
+    except (ValueError, RecursionError):
+        names = None
+    if not isinstance(names, list) or not all(isinstance(n, str) for n in names):
+        raise ValueError("uncarried is not a JSON list of names (nothing was written)")
+    return names
+
+
 def _parquet_row_to_edge(row: dict[str, Any]) -> LineageEdge:
     """Reconstruct a LineageEdge from a Parquet row dict."""
     capsule_run_id = str(row.get("capsule_run_id") or "")
+    emitter = _parquet_json(row, "emitter")
     return LineageEdge(
         edge_id=str(row.get("edge_id", "")),
         edge_type=str(row.get("edge_type", "")),
@@ -114,6 +173,10 @@ def _parquet_row_to_edge(row: dict[str, Any]) -> LineageEdge:
         capsule_run_id=str(row.get("capsule_run_id", "")),
         schema_version=str(row.get("schema_version", "0.1.0")),
         created_at=str(row.get("created_at", "")),
+        direction=str(row.get("direction") or "source_to_target"),
+        emitter=unknown_emitter() if emitter is None else emitter,
+        facets=_parquet_json(row, "facets"),
+        evidence_refs=_parquet_json(row, "evidence_refs"),
     )
 
 
@@ -136,7 +199,10 @@ def _edges_from_lineage_jsonl(data: str | bytes, capsule_run_id: str) -> list[Li
 
 
 def _parse_lineage_jsonl(
-    data: str | bytes, capsule_run_id: str, usage: dict[str, int] | None = None
+    data: str | bytes,
+    capsule_run_id: str,
+    usage: dict[str, int] | None = None,
+    not_carried: set[str] | None = None,
 ) -> tuple[list[LineageEdge], int]:
     """``(edges, skipped)`` for one ``lineage.jsonl``; *skipped* counts unusable lines.
 
@@ -145,7 +211,8 @@ def _parse_lineage_jsonl(
     ``AttributeError`` out of the loop and lose the capsule's other edges too.
 
     *usage*, when given, receives the ``values`` scanned and the lines ``skipped``,
-    also when the file is refused: the work was done either way.
+    also when the file is refused: the work was done either way. *not_carried*
+    receives the name of each field of a kept line that its edge does not hold.
 
     Raises:
         ValueError: the lines together hold more than :data:`MAX_LINEAGE_VALUES`.
@@ -201,9 +268,8 @@ def _parse_lineage_jsonl(
                     # status_at_consumption is part of what makes a consumption one fact.
                     facets=facets if isinstance(facets, dict) else None,
                     evidence_refs=evidence_refs if isinstance(evidence_refs, list) else None,
+                    emitter=emitter if isinstance(emitter, dict) else unknown_emitter(),
                 )
-                if isinstance(emitter, dict):
-                    edge.emitter = emitter
                 # Refused here, or the store refuses it with other edges already written.
                 require_node_identity(edge.source)
                 require_node_identity(edge.target)
@@ -211,6 +277,12 @@ def _parse_lineage_jsonl(
                 # handler: one that cannot be resolved costs this line only.
                 unique_consumed([edge])
                 edges.append(edge)
+                if not_carried is not None:
+                    not_carried.update(uncarried_keys(record))
+                    not_carried.update(
+                        key for key, kind in JSON_COLUMNS.items()
+                        if record.get(key) is not None and not isinstance(record[key], kind)
+                    )
             except (
                 AttributeError, ValueError, KeyError, TypeError, RecursionError,
                 TooManyValuesError, TooDeepError, UnbalancedError,
@@ -247,7 +319,10 @@ def _edges_from_capsule_bytes(capsule_bytes: bytes, capsule_run_id: str) -> list
 
 
 def _read_capsule_lineage(
-    capsule_bytes: bytes, capsule_run_id: str, usage: dict[str, int] | None = None
+    capsule_bytes: bytes,
+    capsule_run_id: str,
+    usage: dict[str, int] | None = None,
+    not_carried: set[str] | None = None,
 ) -> tuple[list[LineageEdge], int, bool]:
     """``(edges, skipped_lines, readable)`` for one capsule archive.
 
@@ -255,6 +330,7 @@ def _read_capsule_lineage(
     read — not the same as a capsule that has no lineage, which is readable with
     no edges. *usage*, when given, receives the ``bytes`` read, the ``values``
     scanned and the lines ``skipped``, also for a capsule that is then refused.
+    *not_carried* is filled as in :func:`_parse_lineage_jsonl`.
     """
     try:
         with zipfile.ZipFile(io.BytesIO(capsule_bytes)) as zf:
@@ -273,7 +349,7 @@ def _read_capsule_lineage(
             raise ValueError(f"lineage.jsonl is larger than {MAX_LINEAGE_BYTES} bytes")
         if raw.count(b"\n") > MAX_LINEAGE_EDGES:
             raise ValueError(f"lineage.jsonl holds more than {MAX_LINEAGE_EDGES} lines")
-        edges, skipped = _parse_lineage_jsonl(raw, capsule_run_id, usage)
+        edges, skipped = _parse_lineage_jsonl(raw, capsule_run_id, usage, not_carried)
     except zipfile.BadZipFile:
         log.warning(
             "Capsule %r is not a valid ZIP archive — skipping lineage extraction",
@@ -294,14 +370,16 @@ def _run_divergence_check(
     target: AbstractLineageStore,
     run_ids_sample: list[str] | None,
     run_id_set: set[str],
+    skip: set[str] | None = None,
 ) -> int:
-    """Run the validate-queries divergence check.
+    """Run the divergence check.
 
     Builds a temporary SQLite store from *edges* and compares provenance /
-    blast_radius / replay_chain query results against *target*.
+    blast_radius / replay_chain query results against *target*, then each edge
+    record against the one *target* holds, leaving out the keys in *skip*.
 
-    Returns the number of diverged query results.  Raises
-    ``MigrationDivergenceError`` if diverged > 0.
+    Returns the number of differences.  Raises
+    ``MigrationDivergenceError`` if there is one.
     """
     import tempfile
 
@@ -314,11 +392,13 @@ def _run_divergence_check(
         source_store.insert(edge)
 
     reports = validate_stores(source_store, target, sample, max_depth=5)
-    diverged = len(reports)
+    records = differing_edge_records(edges, target, skip or ())
+    diverged = len(reports) + len(records)
     if diverged > 0:
         raise MigrationDivergenceError(
-            f"Migration divergence detected: {diverged} query result(s) differ "
-            f"between source and target. Reports: {reports}"
+            f"Migration divergence detected: {len(reports)} query result(s) and "
+            f"{len(records)} edge record(s) differ between source and target. "
+            f"Edge records: {records[:MAX_LISTED]}. Reports: {reports}"
         )
     return diverged
 
@@ -371,7 +451,10 @@ def migrate_from_ocs(
 
     Returns:
         ``{"loaded": int, "diverged": int, "committed": bool, "capsules_scanned": int,
-        "skipped_lines": int, "capsules_unreadable": list[str]}``. ``skipped_lines``
+        "skipped_lines": int, "capsules_unreadable": list[str], "not_carried":
+        list[str]}``. ``not_carried`` names the edge fields that did not reach
+        *dest_store* or cannot be read back from it; the migration is complete only
+        when it is empty. ``skipped_lines``
         counts ``lineage.jsonl`` lines that held no usable edge, and
         ``capsules_unreadable`` names (``run_id:uri``) each capsule whose archive or
         ``lineage.jsonl`` could not be read, so its edges are missing from
@@ -403,6 +486,7 @@ def migrate_from_ocs(
             "capsules_scanned": 0,
             "skipped_lines": 0,
             "capsules_unreadable": [],
+            "not_carried": [],
         }
 
     all_edges: list[LineageEdge] = []
@@ -410,6 +494,8 @@ def migrate_from_ocs(
     capsules_scanned = 0
     skipped_lines = 0
     capsules_unreadable: list[str] = []
+    not_carried: set[str] = set()
+    keeps_records = _keeps_records(dest_store)
     loaded = kept_bytes = kept_values = 0
 
     for run_id in run_ids:
@@ -419,7 +505,7 @@ def migrate_from_ocs(
             capsule_bytes = ocs.get_capsule(tenant=tenant, run_id=run_id, capsule_uri=uri)
             usage: dict[str, int] = {}
             edges, skipped, readable = _read_capsule_lineage(
-                capsule_bytes, capsule_run_id=run_id, usage=usage
+                capsule_bytes, capsule_run_id=run_id, usage=usage, not_carried=not_carried
             )
             # A refused capsule returns no count; its usage still holds one.
             skipped_lines += usage.get("skipped", skipped)
@@ -450,6 +536,9 @@ def migrate_from_ocs(
                     if tgt_run_id:
                         run_id_set.add(tgt_run_id)
 
+    if loaded and not keeps_records:
+        not_carried |= _BEYOND_THE_GRAPH
+
     if not commit:
         return {
             "loaded": loaded,
@@ -458,6 +547,7 @@ def migrate_from_ocs(
             "capsules_scanned": capsules_scanned,
             "skipped_lines": skipped_lines,
             "capsules_unreadable": capsules_unreadable,
+            "not_carried": sorted(not_carried),
         }
 
     for edge in all_edges:
@@ -474,6 +564,7 @@ def migrate_from_ocs(
         "capsules_scanned": capsules_scanned,
         "skipped_lines": skipped_lines,
         "capsules_unreadable": capsules_unreadable,
+        "not_carried": sorted(not_carried),
     }
 
 
@@ -497,10 +588,14 @@ def migrate(
         ObjectCapsuleStore manifest chain (ADR-0022).  This function will be
         removed in a future release.
 
-    Returns ``{"loaded": int, "diverged": int, "committed": bool}``.
+    Returns ``{"loaded": int, "diverged": int, "committed": bool, "not_carried":
+    list[str]}``. ``not_carried`` names the edge fields that the file does not hold
+    (an older file has no columns for them) or that *target* cannot give back; the
+    migration is complete only when it is empty.
 
     Raises:
-        ValueError: a row lacks an edge id, type or endpoint; nothing is written.
+        ValueError: a row lacks an edge id, type or endpoint, or holds an unreadable
+                    value; nothing is written.
     """
     warnings.warn(
         "migrate() reads lineage from a Parquet file, which is not the "
@@ -514,6 +609,14 @@ def migrate(
     table = pq.read_table(str(source_parquet))
     edges: list[LineageEdge] = []
     run_id_set: set[str] = set()
+    absent_keys = {
+        key for key, column in _OPTIONAL_PARQUET_COLUMNS.items()
+        if column not in table.column_names
+    }
+    # Named by column for the endpoints: the ids are there, the node kinds are not.
+    not_carried = {
+        _OPTIONAL_PARQUET_COLUMNS[k] if k in ("source", "target") else k for k in absent_keys
+    }
 
     for batch in table.to_batches():
         for i in range(batch.num_rows):
@@ -533,13 +636,21 @@ def migrate(
             except EmptyLineageIdentityError as exc:
                 raise ValueError(f"row {len(edges) + 1}: {exc} (nothing was written)") from exc
             edges.append(edge)
+            not_carried.update(_parquet_uncarried(row))
             run_id_set.add(str(row.get("source_run_id", "")))
             run_id_set.add(str(row.get("target_run_id", "")))
 
     loaded = len(edges)
+    if loaded and not _keeps_records(target):
+        not_carried |= _BEYOND_THE_GRAPH
 
     if not commit:
-        return {"loaded": loaded, "diverged": 0, "committed": False}
+        return {
+            "loaded": loaded,
+            "diverged": 0,
+            "committed": False,
+            "not_carried": sorted(not_carried),
+        }
 
     # Write all edges to the target store.
     for edge in edges:
@@ -547,6 +658,13 @@ def migrate(
 
     diverged = 0
     if validate:
-        diverged = _run_divergence_check(edges, target, run_ids_sample, run_id_set)
+        diverged = _run_divergence_check(
+            edges, target, run_ids_sample, run_id_set, skip=absent_keys
+        )
 
-    return {"loaded": loaded, "diverged": diverged, "committed": True}
+    return {
+        "loaded": loaded,
+        "diverged": diverged,
+        "committed": True,
+        "not_carried": sorted(not_carried),
+    }

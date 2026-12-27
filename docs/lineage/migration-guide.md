@@ -79,7 +79,14 @@ Adding `--commit`:
 
 - Writes the edges into the SQLite store at `--db`.
 - Runs a post-load divergence check (unless `--no-validate` is passed) and exits 2 if a
-  `MigrationDivergenceError` is detected.
+  `MigrationDivergenceError` is detected. The check compares the graph queries and each
+  edge record.
+
+**Check the first word of the result.** `ok` means every field of each edge was carried.
+`incomplete` means something was not, and the `not carried:` line under it names the fields.
+A Parquet file written by an earlier release has no columns for `direction`, `emitter`,
+`facets` or `evidence_refs`: regenerate it from the JSONL, and migrate into a new `--db`
+file, because a store keeps the first record it holds for an `edge_id`.
 
 **works today** (deprecated path) — the target is the `SqliteLineageStore`; the Parquet
 argument routes through the deprecated `migrate()` (`lineage/migration/kit.py`, emits a
@@ -97,8 +104,11 @@ with exit 1**, says that `--ocs-data-dir` was not read, and creates no target st
 Python function `novafabric.lineage.migration.kit.migrate_from_ocs()` still works against an
 `ObjectCapsuleStore` you construct yourself over a real WORM adapter. Its result reports
 `skipped_lines` (lineage lines that held no usable edge) and `capsules_unreadable` (each
-`run_id:uri` whose archive could not be read); the divergence check cannot see either, so
-check both are empty before treating a migration as complete. A committing call also has
+`run_id:uri` whose archive could not be read); the divergence check cannot see either. It
+also reports `not_carried`, the edge fields that did not reach the target or cannot be read
+back from it. Check all three are empty before treating a migration as complete. Only the
+SQLite and Postgres backends give edge records back; into KuzuDB, Apache AGE or JanusGraph,
+which store the graph and not the whole record, `not_carried` lists every field beyond it. A committing call also has
 limits on the lineage it reads, and capsules it refuses count toward the byte and value
 limits; over a limit it raises `MigrationTooLargeError` and writes nothing *(works today)*. `--ocs-tenant`,
 `--ocs-run-ids` and `--ocs-data-dir` are kept so existing scripts fail loudly rather than

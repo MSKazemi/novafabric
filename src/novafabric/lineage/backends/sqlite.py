@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import threading
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
@@ -43,6 +44,10 @@ class SqliteLineageStore(AbstractLineageStore):
     def insert(self, edge: LineageEdge) -> None:
         """Persist *edge* (and implied nodes) idempotently."""
         self._delegate.insert_edge(edge)
+
+    def edge_records(self, edge_ids: Sequence[str]) -> dict[str, dict[str, Any]]:
+        """The stored record of each of *edge_ids* that is in the store."""
+        return self._delegate.edge_records(edge_ids)
 
     def provenance(self, run_id: str, depth: int) -> list[NodeRow]:
         """Return nodes reachable forward from *run_id* up to *depth* hops."""

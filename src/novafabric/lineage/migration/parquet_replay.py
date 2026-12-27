@@ -10,6 +10,8 @@ from typing import Any
 import pyarrow as pa
 import pyarrow.parquet as pq
 
+from novafabric.lineage._types import EDGE_RECORD_KEYS
+
 log = logging.getLogger(__name__)
 
 # Canonical schema for the lineage edge Parquet table.
@@ -27,8 +29,39 @@ _EDGE_SCHEMA = pa.schema(
         # node an endpoint is, so without these every node reads back as a run.
         pa.field("source_node", pa.string()),
         pa.field("target_node", pa.string()),
+        # The rest of the record; the last three as JSON, null when the line has none.
+        pa.field("direction", pa.string()),
+        pa.field("emitter", pa.string()),
+        pa.field("facets", pa.string()),
+        pa.field("evidence_refs", pa.string()),
+        # JSON list of the keys of the line that no column holds.
+        pa.field("uncarried", pa.string()),
     ]
 )
+
+#: Columns added after the first format, with the JSON type of each value.
+JSON_COLUMNS: dict[str, type] = {"emitter": dict, "facets": dict, "evidence_refs": list}
+
+#: Keys named per record; a line can hold any number of them.
+_MAX_UNCARRIED = 20
+
+
+def uncarried_keys(record: dict[str, Any]) -> list[str]:
+    """The keys of *record* with a value that a lineage edge has no place for."""
+    names = sorted(
+        str(key)[:64] for key, value in record.items()
+        if key not in EDGE_RECORD_KEYS and value is not None
+    )
+    return names[:_MAX_UNCARRIED]
+
+
+def _json_or_null(record: dict[str, Any], key: str) -> str | None:
+    value = record.get(key)
+    if value is None:
+        return None
+    if not isinstance(value, JSON_COLUMNS[key]):
+        raise ValueError(f"{key} has the wrong type")
+    return json.dumps(value)
 
 
 def _extract_run_id(node: dict[str, Any]) -> str:
@@ -61,6 +94,8 @@ def edges_from_jsonl(path: Path, *, bad_lines: list[int] | None = None) -> pa.Ta
                 if not isinstance(source, dict) or not isinstance(target, dict):
                     raise ValueError("source or target is not an object")
                 source_node, target_node = json.dumps(source), json.dumps(target)
+                details = {key: _json_or_null(obj, key) for key in JSON_COLUMNS}
+                extra = uncarried_keys(obj)
             except (ValueError, RecursionError):
                 log.warning("lineage JSONL: line %d is not an edge record; left out", lineno)
                 if bad_lines is not None:
@@ -76,6 +111,10 @@ def edges_from_jsonl(path: Path, *, bad_lines: list[int] | None = None) -> pa.Ta
             rows["created_at"].append(str(obj.get("created_at", "")))
             rows["source_node"].append(source_node)
             rows["target_node"].append(target_node)
+            rows["direction"].append(str(obj.get("direction", "")))
+            for key, encoded in details.items():
+                rows[key].append(encoded)
+            rows["uncarried"].append(json.dumps(extra) if extra else None)
 
     arrays = [pa.array(rows[field.name], type=field.type) for field in _EDGE_SCHEMA]
     return pa.table(arrays, schema=_EDGE_SCHEMA)

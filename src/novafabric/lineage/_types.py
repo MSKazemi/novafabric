@@ -47,6 +47,39 @@ def default_emitter() -> dict[str, str]:
     return {"name": "novafabric", "version": __version__}
 
 
+#: The keys of a ``lineage.jsonl`` record that a :class:`LineageEdge` holds.
+EDGE_RECORD_KEYS: frozenset[str] = frozenset(
+    {
+        "capsule_run_id",
+        "confidence",
+        "created_at",
+        "direction",
+        "edge_id",
+        "edge_type",
+        "emitter",
+        "evidence_refs",
+        "facets",
+        "schema_version",
+        "source",
+        "target",
+    }
+)
+
+
+def unknown_emitter() -> dict[str, str]:
+    """The emitter of a record that names none: this version did not write it."""
+    return {"name": "novafabric", "version": "unknown"}
+
+
+def edge_record_from_payload(payload: str) -> dict[str, Any]:
+    """A stored edge payload as a record; empty when it cannot be read."""
+    try:
+        record = json.loads(payload)
+    except (ValueError, RecursionError):
+        return {}
+    return record if isinstance(record, dict) else {}
+
+
 def node_id_for(kind: str, ref: str) -> str:
     return hashlib.sha256(f"{kind}:{ref}".encode()).hexdigest()[:26]
 
