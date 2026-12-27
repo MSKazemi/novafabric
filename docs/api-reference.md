@@ -1387,6 +1387,12 @@ was found, and `complete` says whether that is conclusive. It is `false` exactly
 `report.approximate_alignment` is then an empty list. See
 [`nova diff`](cli-reference.md#nova-diff-capsule-a-capsule-b).
 
+**What was not compared** *(works today)*. `GET /api/diff` adds these keys only when they apply:
+`records_not_captured` (per side `a` and `b`, the model and tool calls that `capture-health.json` says were
+not recorded), `request_settings_not_compared` (settings one side did not record in comparable form) and
+`request_settings_other_key` (digests made under different content-digest keys). The last two are notes: they
+do not change `complete`.
+
 **Seal and capture flags** *(works today)*. When either run's capsule fails its seal check, or
 records `capture_incomplete` or `capture_tampered`, `GET /api/diff` still answers 200 and adds
 `trust` (`a` and `b`, each with `seal_check`, `seal_reason`, `capture_incomplete` and
@@ -1799,7 +1805,7 @@ the generic `{kind}` route is registered last so it never shadows them
 | `GET` | `/api/policy/explain` | Look up a past policy decision from the audit log (nova policy explain). **`audit` scope.** `decision_id` is matched **exactly** against an entry's audit id or recorded decision id (no prefixes); an empty or wildcard id is **422**. Bounded O(page) tail read, **newest-first**; `limit` (default 100, max 1000) + byte-offset `cursor`; adds `next_cursor`/`truncated` (ADR-0199 B2). |
 | `GET` | `/api/policy/list` | List Rego bundle files and signed promotion policies — nova policy list. |
 | `GET` | `/api/policy/recent-decisions` | Return recent decision IDs from the audit log for autocomplete. Bounded O(page) tail read; byte-offset `cursor`; adds `next_cursor`/`truncated` (ADR-0199 B2). |
-| `POST` | `/api/policy/sign` | Sign and store a new promotion policy — nova policy sign. |
+| `POST` | `/api/policy/sign` | Sign and store a new promotion policy — nova policy sign. 400, and nothing is stored, when the key does not match the certificate or the certificate is expired or not yet valid. |
 | `POST` | `/api/policy/test` | Run the Rego test suite for the policy bundle (nova policy test). `read` for the packaged bundle; a `bundle_path` needs `admin` and is confined to the read roots. `opa test` runs sandboxed. |
 
 ## Sealing & trust  (10)

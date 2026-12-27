@@ -1037,7 +1037,7 @@ Subcommands:
 
   **Fidelity per turn** (experimental). Each `mocked` turn that ran carries `fidelity`
   (`faithful`, `diverged`, `failed` or `not_compared`, the verdict of
-  [`nova replay`](#nova-replay-capsule_dir-or-run_id)), in the record and, when it is not
+  [`nova replay`](#nova-replay-capsule)), in the record and, when it is not
   `faithful`, under the table. It changes no status, verdict or exit code.
   `--require-faithful` (`mocked` only; a `--mode` or `--turn-mode` of another kind exits 1
   before anything runs) gates on it: exit `4` unless every selected turn was replayed and

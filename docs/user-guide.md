@@ -1493,8 +1493,10 @@ nova replay ~/.novafabric/capsules/01HX.../ --mode semantic
 ```
 
 Computes pairwise text similarity across model call responses using
-`difflib.SequenceMatcher`. Returns a `similarity_score` (0.0–1.0). No
-subprocess, no network. Useful for checking whether a run's responses are
+`difflib.SequenceMatcher`. Returns a `similarity_score` (0.0–1.0). There is no
+score with fewer than two responses or none with text (tool-call-only turns), and
+none past a [comparison limit](cli-reference.md#nova-replay-capsule), which
+exits 1. No subprocess, no network. Useful for checking whether a run's responses are
 internally consistent or vary significantly across calls — the pragmatic answer
 when the upstream LLM is remote and non-deterministic.
 
