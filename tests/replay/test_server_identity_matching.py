@@ -5,7 +5,6 @@ from __future__ import annotations
 
 import asyncio
 import json
-import random
 import sys
 from pathlib import Path
 from typing import Any
@@ -26,8 +25,6 @@ from novafabric.replay._contract import (
     summarize,
 )
 from novafabric.replay._dispatcher import MockToolDispatcher
-from novafabric.replay._fidelity import _served_identity_check
-from novafabric.replay._order import overlapping_different
 
 _runner = CliRunner()
 
@@ -65,7 +62,6 @@ def test_a_call_gets_its_own_servers_record_when_they_finished_out_of_call_order
     staging = matcher.match(None, "status", {}, server="staging")
     assert (_text(prod), _text(staging)) == ("of prod", "of staging")
     for match in (prod, staging):
-        assert not match.ambiguous
         assert not match.server_unchecked
 
 
@@ -89,47 +85,16 @@ def test_a_record_that_names_no_server_still_replays_and_says_it_was_not_checked
     assert (_text(first), _text(second)) == ("one", "two")
     for match in (first, second):
         assert match.server_unchecked
-        assert not match.ambiguous
 
 
-@pytest.mark.parametrize("live", ["twin", None])
-def test_calls_in_flight_together_that_identity_cannot_separate_are_ambiguous(
-    live: str | None,
-) -> None:
-    name = "twin" if live else None
-    matcher = ToolCallMatcher([
-        _record(name, "second", ident="b", start=0.1, end=0.2),
-        _record(name, "first", ident="a", start=0.0, end=0.5),
-    ])
-    assert matcher.match(None, "status", {}, server=live).ambiguous
-    assert matcher.match(None, "status", {}, server=live).ambiguous
-
-
-def test_repeated_calls_made_one_after_another_are_not_ambiguous() -> None:
-    matcher = ToolCallMatcher(
-        [_record("prod", f"poll {i}", ident=str(i), start=i, end=i + 0.5) for i in range(5)]
-    )
-    assert not any(
-        matcher.match(None, "status", {}, server="prod").ambiguous for _ in range(5)
-    )
-
-
-def test_calls_in_flight_together_with_one_answer_are_not_ambiguous() -> None:
-    matcher = ToolCallMatcher(
-        [_record("prod", "same", ident=str(i), start=0, end=1) for i in range(3)]
-    )
-    assert not any(
-        matcher.match(None, "status", {}, server="prod").ambiguous for _ in range(3)
-    )
-
-
-def test_without_a_live_name_two_servers_that_answered_differently_are_ambiguous() -> None:
+def test_without_a_live_name_any_servers_record_is_served_and_says_so() -> None:
     matcher = ToolCallMatcher([
         _record("prod", "of prod", ident="p", start=0, end=1),
         _record("staging", "of staging", ident="s", start=2, end=3),
     ])
     match = matcher.match(None, "status", {})
-    assert match.server_unchecked and match.ambiguous
+    assert _text(match) == "of prod"
+    assert match.server_unchecked
 
 
 def test_a_proxy_record_of_another_server_is_not_a_twin() -> None:
@@ -141,27 +106,7 @@ def test_a_proxy_record_of_another_server_is_not_a_twin() -> None:
     assert len(interceptable_tool_calls([hook, proxy])) == 1
 
 
-def test_overlapping_different_matches_the_pairwise_definition() -> None:
-    rng = random.Random(7)
-    for _ in range(300):
-        spans, answers = [], []
-        for _ in range(rng.randint(0, 8)):
-            start = rng.randint(0, 20)
-            spans.append((_at(start), _at(start + rng.randint(1, 6))))
-            answers.append(rng.choice("abc"))
-        expected = {
-            i
-            for i, (a, b) in enumerate(spans)
-            for j, (c, d) in enumerate(spans)
-            if answers[i] != answers[j] and a < d and c < b
-        }
-        assert overlapping_different(spans, answers) == expected, (spans, answers)
-
-
-# ── what the result says ─────────────────────────────────────────────────────
-
-
-def test_the_dispatcher_reports_unchecked_and_ambiguous_served_calls(tmp_path: Path) -> None:
+def test_the_dispatcher_reports_unchecked_served_calls(tmp_path: Path) -> None:
     pytest.importorskip("mcp")
     from mcp.client.session import ClientSession
 
@@ -183,9 +128,6 @@ def test_the_dispatcher_reports_unchecked_and_ambiguous_served_calls(tmp_path: P
         [], records, events, divergence_policy="fail", substitute_tools=True
     ).as_dict()
     assert report["tool_calls_server_unchecked"] == 2
-    check = _served_identity_check(events)
-    assert check is not None and check.equal is None
-    assert check.name == "served_call_identity"
 
 
 def test_two_live_servers_with_one_tool_name_each_get_their_own_result() -> None:
@@ -223,7 +165,7 @@ from mcp.shared.memory import create_connected_server_and_client_session as conn
 
 
 def server(name, delay):
-    s = FastMCP(os.environ.get("ONE_NAME") or name)
+    s = FastMCP(name)
 
     @s.tool()
     async def status() -> str:
@@ -239,30 +181,20 @@ async def main():
             prod.call_tool("status", {}), staging.call_tool("status", {}))
         # The same bytes whichever call got which: only the matching can tell.
         print("".join(sorted([a.content[0].text, b.content[0].text])))
-        if not os.environ.get("ONE_NAME"):
-            with open("per-server.txt", "w") as out:
-                out.write(f"{a.content[0].text}|{b.content[0].text}")
+        with open("per-server.txt", "w") as out:
+            out.write(f"{a.content[0].text}|{b.content[0].text}")
 
 
 asyncio.run(main())
 '''
 
 
-@pytest.mark.parametrize(
-    ("one_name", "exit_code", "verdict"),
-    [(None, 0, "faithful"), ("twin", 4, "not_compared")],
-)
 def test_captured_parallel_calls_to_two_servers(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, one_name: str | None,
-    exit_code: int, verdict: str,
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     pytest.importorskip("mcp")
     monkeypatch.chdir(tmp_path)
     monkeypatch.delenv("NOVA_CAPTURE_LEVEL", raising=False)
-    if one_name:
-        monkeypatch.setenv("ONE_NAME", one_name)
-    else:
-        monkeypatch.delenv("ONE_NAME", raising=False)
     agent = tmp_path / "agent.py"
     agent.write_text(_AGENT)
     runs, replays = tmp_path / "runs", tmp_path / "replays"
@@ -283,12 +215,9 @@ def test_captured_parallel_calls_to_two_servers(
 
     (made,) = list(replays.iterdir())
     report = yaml.safe_load((made / "replay_result.yaml").read_text())
-    assert result.exit_code == exit_code, (result.output, report)
-    assert report["fidelity"]["verdict"] == verdict, report["fidelity"]
-    if one_name is None:
-        assert (tmp_path / "per-server.txt").read_text() == "status of prod|status of staging"
-    else:
-        assert "served_call_identity" in result.output
+    assert result.exit_code == 0, (result.output, report)
+    assert report["fidelity"]["verdict"] == "faithful", report["fidelity"]
+    assert (tmp_path / "per-server.txt").read_text() == "status of prod|status of staging"
 
 
 _GATEWAY = {"protocolVersion": "2025-06-18", "serverInfo": {"name": "gateway"}}

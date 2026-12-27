@@ -2308,31 +2308,20 @@ class MockModelDispatcher:
         except Exception:  # noqa: BLE001 -- a request check never breaks a replay
             fields = None
         outcome = "not_checked" if fields is None else "mismatched" if fields else "matched"
-        another = ambiguous = False
+        swapped = False
         try:
-            # A request that fails the replay when changed needs no second check when
-            # it cannot be compared: the verdict already says so.
-            if fields is not None or not self._request_changes_diverge:
+            if fields:
                 recorded = self._recorded_requests.get(queue)
                 if recorded is None:
                     recorded = RecordedRequests(self._queues[queue], queue)
                     self._recorded_requests[queue] = recorded
-                own = fields == []  # the request says this record is its own
-                if own:
-                    ambiguous = recorded.indistinct(idx, recorded.matched(idx), request)
-                elif fields:
-                    equal, alike = recorded.lookup(request)
-                    # The exact content of a record this call could have been handed
-                    # outranks "only the clock moved".
-                    another = recorded.answered_differently_alongside(idx, equal)
-                    ambiguous = another
-                    if not another and differs_only_in_time(record, request, queue, fields):
-                        outcome = TIME_ONLY_OUTCOME
-                        own = True
-                        ambiguous = recorded.indistinct(idx, alike, request)
-                if not own and not self._request_changes_diverge:
-                    # Changed requests are allowed, a swapped answer is not.
-                    ambiguous = ambiguous or recorded.indistinct(idx, recorded.EVERY, request)
+                swapped = recorded.swapped(idx, request)
+        except Exception:  # noqa: BLE001 -- no evidence of a swap
+            pass
+        try:
+            # The exact request of another record outranks "only the clock moved".
+            if fields and not swapped and differs_only_in_time(record, request, queue, fields):
+                outcome = TIME_ONLY_OUTCOME
         except Exception:  # noqa: BLE001 -- then it stays a mismatch
             pass
         self._events.emit(
@@ -2340,24 +2329,25 @@ class MockModelDispatcher:
             call_index=idx, model_call_id=record.get("model_call_id"),
             **({"fields": fields} if fields else {}),
             **({"reason": reason} if reason else {}),
-            **({"ambiguous": True} if ambiguous else {}),
+            **({"swapped": True} if swapped else {}),
         )
         if fields and outcome == "mismatched" and self._request_changes_diverge:
-            self._report_request_change(queue, idx, record, request, fields, another)
+            self._report_request_change(queue, idx, record, request, fields, swapped)
 
     def _report_request_change(
         self, queue: str, idx: int, record: dict[str, Any], request: dict[str, Any],
-        fields: list[str], another: bool = False,
+        fields: list[str], swapped: bool,
     ) -> None:
         surface = MODEL_SURFACES[queue]
         try:
             detail = describe_difference(record, request, queue, fields)
         except Exception:  # noqa: BLE001 -- the divergence is reported without detail
             detail = f"{', '.join(fields)} differ"
-        if another:
+        if swapped:
             detail += (
-                "; the request equals another recorded one, made alongside this one "
-                "and answered differently"
+                "; the request is exactly that of another recorded call, and the two "
+                "finished in the other order than they were made, so their replies "
+                "appear swapped"
             )
         error = ReplayModelRequestMismatchError(
             f"call #{idx + 1} to {surface} differs from the recorded request: {detail}; "
@@ -3379,7 +3369,6 @@ class MockToolDispatcher:
                 record_id=match.record.get("tool_call_id"),
                 how=match.how,
                 **({"server_unchecked": True} if match.server_unchecked else {}),
-                **({"ambiguous": True} if match.ambiguous else {}),
             )
             return _mcp_result_from_record(match.record)
         live = decide_intercepted(

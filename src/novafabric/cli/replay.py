@@ -376,9 +376,9 @@ def replay_cmd(
     model_request_mismatch (the response is still served; the replay ends
     failed), and one that cannot be compared gives not_compared. Messages that
     differ only in dates or times of day are noted, not failed (a heuristic),
-    unless the request is exactly another recorded one, made in parallel and
-    answered differently. Where calls in flight together cannot be told apart, the
-    served_call_identity check is null and the verdict is not faithful.
+    unless parallel replies appear swapped: the request is exactly another recorded
+    call's, the two finished in the other order than made, and their replies differ.
+    Other swaps (for example, all dates moved) are not detected.
     --allow-request-changes reports changes without failing or changing the
     verdict. The replay directory holds a replay capsule:
     `nova diff <capsule> <replay-dir>` compares the two runs.

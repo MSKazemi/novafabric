@@ -784,9 +784,9 @@ Inside the re-spawned process:
   `mcp.ClientSession.call_tool`, one recorded result per call (matched by MCP
   server name, tool name and arguments, repeated identical calls in recorded
   order). A call with no recorded result is **refused** — the live tool does not
-  run. Where a name or the order cannot say which of two different results a call
-  was given, the `served_call_identity` check is `null` and the verdict is not
-  `faithful` (experimental; [how calls are matched](architecture/replay-modes.md#the-mocked-replay-contract-adr-0300-adr-0304)).
+  run. Parallel identical calls to servers that share a name or give none can
+  receive each other's results, which is not detected (experimental;
+  [how calls are matched](architecture/replay-modes.md#the-mocked-replay-contract-adr-0300-adr-0304)).
 - **Experimental (ADR-0306 slice 1, since v0.105.0):** it also serves functions the
   workload declared with `novafabric.capture.record.tool`, before the function
   body runs, matched by name and signature-bound arguments. Records are servable

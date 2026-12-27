@@ -11,12 +11,8 @@ Nothing returned here holds a message value.
 
 A heuristic, not a proof: a request whose messages differ only in text written
 like a date or a time of day is told apart (:func:`differs_only_in_time`), since
-replay does not substitute the clock. The heuristic yields to the exact content
-(:class:`RecordedRequests`): among calls made in parallel, a request that equals
-*another* record with a different answer is a changed one, and among records that
-differ only in their times it is not known which one a call belongs to. The same holds
-for records that asked the same and were in flight together, and, where changed
-requests are allowed, for any request that does not say which record is its own.
+replay does not substitute the clock. The heuristic yields to positive evidence
+that two replies were swapped (:meth:`RecordedRequests.swapped`).
 
 What differs only because of replay is not a difference. An earlier reply that
 the workload sends back is compared on what replay serves of it: text and tool
@@ -30,8 +26,7 @@ workload was handed something other than what it received at capture.
 A ``system`` argument is compared only when the record holds it as a leading
 ``system`` message. Not compared: any other system prompt passed outside
 ``messages`` (Responses ``instructions`` and Ollama ``system`` are compared),
-tool definitions and sampling parameters (parameters are only used to tell apart
-calls that asked the same).
+tool definitions and sampling parameters.
 """
 
 from __future__ import annotations
@@ -39,7 +34,7 @@ from __future__ import annotations
 import hashlib
 import json
 import re
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
 from typing import Any
 
 from novafabric._lines import split_lines
@@ -48,15 +43,11 @@ from novafabric.capture._tool_codec import redact_for_digest
 from novafabric.capture.hooks._ollama import OLLAMA_GENERATE_SURFACE
 from novafabric.capture.hooks._ollama import request_body as ollama_request_body
 from novafabric.capture.hooks._otel_genai import (
-    _REQUEST_FIELD_MAP,
-    _extract_choice_count,
-    _extract_stop_sequences,
     _responses_messages,
     _with_system,
 )
 from novafabric.capture.hooks._tool_call_refs import parse_tool_arguments
 from novafabric.pii.envelope import TOKEN_RE
-from novafabric.replay._order import overlapping_different, runs_of, span_of
 from novafabric.replay._recorded_pack import pack_of
 from novafabric.replay._served_answer import served_answer
 
@@ -346,154 +337,62 @@ def differs_only_in_time(
     return _digest(recorded) == _digest(sent)
 
 
-def _sent_params(queue: str, request: Mapping[str, Any]) -> dict[str, Any]:
-    """The sampling parameters of *request*, as capture would have recorded them."""
-    params = {
-        name: request[key] for key, name, kind in _REQUEST_FIELD_MAP
-        if isinstance(request.get(key), kind)
-    }
-    body = dict(request)
-    if queue == "openai.responses" and isinstance(body.get("max_output_tokens"), int):
-        params["gen_ai.request.max_tokens"] = body["max_output_tokens"]
-    stops = _extract_stop_sequences(body)
-    if stops is not None:
-        params["gen_ai.request.stop_sequences"] = stops
-    choices = _extract_choice_count(body)
-    if choices is not None:
-        params["gen_ai.request.choice.count"] = choices
-    return params
-
-
-def _recorded_params(record: Mapping[str, Any]) -> dict[str, Any]:
-    names = [name for _, name, _ in _REQUEST_FIELD_MAP]
-    names += ["gen_ai.request.stop_sequences", "gen_ai.request.choice.count"]
-    return {name: record[name] for name in names if name in record}
-
-
-def _params_key(params: Mapping[str, Any]) -> str:
-    return json.dumps(params, sort_keys=True, default=str)
-
-
-#: One group of positions a request is weighed against: ``("=", system message, digest,
-#: model)`` records that asked exactly this, ``("~", ...)`` the same once dates and times
-#: are left out (a ``None`` model: any model). Several keys name their union.
-_Key = tuple[Any, ...]
-Group = tuple[_Key, ...]
-
-
 class RecordedRequests:
-    """One queue's recorded requests, to ask which of them a sent request could be.
+    """One queue's recorded requests, to ask whether two replies were swapped.
 
-    A position in a queue names the call that *finished* there; a call made in parallel
-    may reach it with another call's request, or with one that reads the same: tool
-    definitions are not recorded. Built once per queue; every question is answered per
-    group once, so a long run costs no more than sorting it.
+    A queue answers by position, and a position names the call that *finished* there.
+    Calls in flight together may finish in another order than they were made, and are
+    then handed each other's replies. Overlapping in time is not evidence of that:
+    calls that overlap and finish in the order they were made keep their replies.
     """
-
-    #: Every position, for a request that does not say which record is its own.
-    EVERY: Group = (("*",),)
 
     def __init__(self, records: list[dict[str, Any]], queue: str) -> None:
         self._records = records
         self._queue = queue
         self._pack = next((p for r in records if (p := pack_of(r)) is not None), None)
-        self._groups: dict[_Key, list[int]] = {self.EVERY[0]: list(range(len(records)))}
-        self._matched: dict[int, Group] = {}
-        self._members: dict[Group, list[int]] = {}
-        self._by_params: dict[Group, dict[str, list[int]]] = {}
-        #: ``(group, parameters or None)`` -> positions in flight with another answer.
-        self._mixed: dict[tuple[Group, str | None], set[int]] = {}
-        self._run = runs_of([span_of(r) for r in records])
-        #: Group -> run of overlapping calls -> the answers its records hold there.
-        self._run_answers: dict[Group, dict[int, set[str]]] = {}
+        #: ``(starts with a system message, digest of the messages)`` -> positions.
+        self._exact: dict[tuple[bool, str], list[int]] = {}
         self._answers: dict[int, str] = {}
-        self._params: dict[int, str] = {}
         for index, record in enumerate(records):
             recorded = _recorded_messages(record, queue)
             if recorded is None or rewritten_at_capture(record)[0]:
                 continue
-            viewed = _view(queue, recorded, self._pack)
-            system = _holds_system(recorded)
-            exact, alike = _digest(viewed), _digest(_without_time_values(viewed))
-            model = str(record.get("gen_ai.request.model"))
-            self._matched[index] = (("=", system, exact, model),)
-            for of_model in (model, None):
-                self._groups.setdefault(("=", system, exact, of_model), []).append(index)
-                self._groups.setdefault(("~", system, alike, of_model), []).append(index)
+            key = (_holds_system(recorded), _digest(_view(queue, recorded, self._pack)))
+            self._exact.setdefault(key, []).append(index)
 
-    def matched(self, index: int) -> Group:
-        """The records that asked exactly what the one at *index* asked."""
-        return self._matched.get(index, ())
-
-    def lookup(self, request: Mapping[str, Any]) -> tuple[Group, Group]:
-        """``(equal, alike)``: the records whose recorded request is *request*, and
-        those equal to it once dates and times are left out."""
-        equal: list[_Key] = []
-        alike: list[_Key] = []
+    def _equal(self, request: Mapping[str, Any]) -> Iterator[int]:
+        """The positions whose recorded model and messages are those of *request*."""
         model = request.get("model")
-        of_model = None if model is None else str(model)
         for system in (False, True):
             live = _sent_beside(system, request, self._queue)
             if live is None:
                 continue
-            viewed = _view(self._queue, live, self._pack)
-            for found, key in (
-                (equal, ("=", system, _digest(viewed), of_model)),
-                (alike, ("~", system, _digest(_without_time_values(viewed)), of_model)),
-            ):
-                if key in self._groups:
-                    found.append(key)
-        return tuple(equal), tuple(alike)
-
-    def members(self, group: Group) -> list[int]:
-        if group not in self._members:
-            self._members[group] = [i for key in group for i in self._groups.get(key, [])]
-        return self._members[group]
+            key = (system, _digest(_view(self._queue, live, self._pack)))
+            for index in self._exact.get(key, []):
+                recorded = self._records[index].get("gen_ai.request.model")
+                if model is None or str(model) == recorded:
+                    yield index
 
     def _answer(self, index: int) -> str:
         if index not in self._answers:
             self._answers[index] = served_answer(self._records[index])
         return self._answers[index]
 
-    def _parameters(self, index: int) -> str:
-        if index not in self._params:
-            self._params[index] = _params_key(_recorded_params(self._records[index]))
-        return self._params[index]
-
-    def answered_differently_alongside(self, index: int, group: Group) -> bool:
-        """Whether a record of *group* that the call at *index* could have been handed
-        instead holds another answer: one in the same run of overlapping calls. Calls
-        made one after another kept their order."""
-        if group not in self._run_answers:
-            found: dict[int, set[str]] = {}
-            for i in self.members(group):
-                found.setdefault(self._run[i], set()).add(self._answer(i))
-            self._run_answers[group] = found
-        answers = self._run_answers[group].get(self._run[index], set())
-        return len(answers) > 1 or bool(answers) and self._answer(index) not in answers
-
-    def indistinct(self, index: int, group: Group, request: Mapping[str, Any]) -> bool:
-        """Whether the record at *index* may hold the answer to another call of *group*:
-        one in flight with it and answered differently, that no recorded sampling
-        parameter rules out. A request with exactly this record's parameters is weighed
-        only against records that have them too."""
-        mine = self._parameters(index)
-        only = mine if _params_key(_sent_params(self._queue, request)) == mine else None
-        if (group, only) not in self._mixed:
-            positions = self.members(group)
-            if only is not None:
-                if group not in self._by_params:
-                    split: dict[str, list[int]] = {}
-                    for i in positions:
-                        split.setdefault(self._parameters(i), []).append(i)
-                    self._by_params[group] = split
-                positions = self._by_params[group].get(only, [])
-            found = overlapping_different(
-                [span_of(self._records[i]) for i in positions],
-                [self._answer(i) for i in positions],
-            )
-            self._mixed[group, only] = {positions[p] for p in found}
-        return index in self._mixed[group, only]
+    def swapped(self, index: int, request: Mapping[str, Any]) -> bool:
+        """Whether *request*, which differs from the record at *index*, is exactly that
+        of a record with another answer whose call and the one at *index* finished in
+        the other order than they were made."""
+        own = self._records[index].get("started_at")
+        if not isinstance(own, str):
+            return False
+        for other in self._equal(request):
+            # Capture writes one fixed-width UTC form, so text order is time order.
+            started = self._records[other].get("started_at")
+            if (isinstance(started, str) and started != own
+                    and (started < own) != (other < index)
+                    and self._answer(other) != self._answer(index)):
+                return True
+        return False
 
 
 def _label(value: Any) -> str:

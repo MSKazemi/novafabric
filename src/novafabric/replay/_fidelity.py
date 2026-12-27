@@ -167,7 +167,7 @@ REQUIRED_CHECKS: tuple[str, ...] = (
 #: ``stream_bytes``, when a streamed call was served from the capsule;
 #: ``network_coverage``, when the replay cannot say that it saw every connection attempt;
 #: ``recorded_calls_read``, when lines of a recorded call stream could not be read;
-#: ``served_call_identity``, when a served record could have been another call's.
+#: ``served_call_identity``, when served replies appear swapped between calls.
 REQUIRED_WHEN_PRESENT: tuple[str, ...] = (
     "stream_bytes", "network_coverage", "recorded_calls_read", "served_call_identity",
 )
@@ -1384,30 +1384,27 @@ def _records_read_check(unreadable: Mapping[str, int] | None) -> FidelityCheck |
 
 
 def _served_identity_check(events: list[dict[str, Any]]) -> FidelityCheck | None:
-    """``None`` unless a served record could not be told apart from another one.
+    """``None`` unless a served reply appears to be another recorded call's.
 
-    Nothing shows the workload got the wrong answer, and nothing shows it got the right
-    one, so the check is ``null``, never unequal and never true.
+    Where changed requests are allowed this is no divergence, so the check is ``null``:
+    the verdict is not ``faithful``, and nothing is reported unequal.
     """
-    unsure = [
-        ev for ev in events
-        if ev.get("event") in ("tool_mocked", "model_request") and ev.get("ambiguous")
+    swapped = [
+        ev for ev in events if ev.get("event") == "model_request" and ev.get("swapped")
     ]
-    if not unsure:
+    if not swapped:
         return None
     listed = ", ".join(
-        str(ev.get("tool_name") or ev.get("surface")) + ":"
-        + str(ev.get("record_id") or ev.get("model_call_id"))
-        for ev in unsure[:5]
+        f"{ev.get('surface')}:{ev.get('model_call_id')}" for ev in swapped[:5]
     )
-    if len(unsure) > 5:
-        listed += f" (+{len(unsure) - 5} more)"
+    if len(swapped) > 5:
+        listed += f" (+{len(swapped) - 5} more)"
     return FidelityCheck(
         "served_call_identity", None,
         note=(
-            f"{len(unsure)} served call(s) may have been given another call's recorded "
-            "answer (calls in flight together at capture, servers replay cannot tell "
-            f"apart, or another record's request), so it is not known: {listed}"
+            f"{len(swapped)} served call(s) sent exactly another recorded call's request, "
+            "and the two calls finished in the other order than they were made, so their "
+            f"replies appear swapped: {listed}"
         ),
     )
 

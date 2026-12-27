@@ -998,13 +998,12 @@ unmatched too. Two limits:
 - **No name to compare** (the record says `unknown`, or the live session gave none): the
   call is matched on tool name and arguments, any server's record being a candidate, and
   `replay_contract.tool_calls_server_unchecked` counts these calls.
-- **Calls that cannot be told apart.** Records are written as calls finish and served as
-  calls are made. When the record served and another candidate with a different result were
-  in flight together at capture (same server name or none, same arguments), or the live
-  session gives no name and two named servers answered differently, it is not known that
-  each call got its own result: the `served_call_identity` check is `null` and the verdict
-  is not `faithful`. Two servers that share one name and are called one after another are
-  served in recorded order.
+- **Order among candidates.** Records are written as calls finish and served as calls are
+  made. Among the records a call may be served (same arguments, and a server name that
+  fits as above) the earliest written one is served, so calls made in parallel to servers
+  that share a name, or give none, can receive each other's results. **This is not
+  detected.** A capsule recorded before this release behind a gateway that names another
+  server in its call results holds that other name, so those calls are unmatched.
 
 **Arguments are compared after secret redaction** (ADR-0306 D12.3; `record.tool`
 since slice 1, MCP since slice 4 — experimental, since v0.106.0). The capsule scanner
@@ -1276,7 +1275,7 @@ what the capsule recorded:
 | `outcome_evidence` (required) | — | `equal: true` when something beyond the exit code was compared: recorded stdout that is not empty, a recorded file with non-empty content that was written again, or a served model or tool call; otherwise `null` |
 | `network_coverage` (only when `network_observation_coverage` is not `complete`) | — | always `null`: a live call may have been made without being counted, so the verdict is not `faithful`; the note names the gap (**experimental**) |
 | `recorded_calls_read` (only when a line of `model-calls.jsonl` or `tool-calls.jsonl` could not be read) | — | always `null`: the replay ran without that line, which may have been a recorded call, so the verdict is not `faithful`; the note names the file and the number of lines (**experimental**) |
-| `served_call_identity` (only when a served record could not be told apart from another one with a different answer, experimental) | — | always `null`: see [how tool calls are matched](#the-mocked-replay-contract-adr-0300-adr-0304) and [changed model requests](#changed-model-requests-experimental), so the verdict is not `faithful`; `note` names the calls |
+| `served_call_identity` (only when served replies appear swapped between parallel model calls, experimental) | — | always `null`: see [changed model requests](#changed-model-requests-experimental), so the verdict is not `faithful`; `note` names the calls |
 | `stream_bytes` (required when present, experimental) | the number of streamed calls served | the number whose content and tool-call argument strings matched the recorded ones, piece by piece; `equal: false` when one differs, `null` when the capsule did not keep the pieces (an earlier version, or more than 20000 fragments) |
 | `model_request_content` (required when a call was served, experimental; advisory under `--allow-request-changes`) | the number of served model requests compared with `gen_ai.request.model` / `gen_ai.request.messages` of the record answering them | the number that matched, including requests that differ in [time values only](#changed-model-requests-experimental); `equal: false` when one differs, `null` when one could not be compared and none differs; `note` names the differing calls and fields, never a message value |
 
@@ -1388,41 +1387,41 @@ prompt yourself is noted the same way. Still changes: epoch numbers, a weekday o
 month on its own, a date inside a hyphenated or underscored name
 (`report-2026-12-19.csv`), a model id, and any other difference next to a date.
 
-**Several calls that differ only in dates** (experimental). The tolerance never
-chooses between records:
+**Swapped replies of parallel calls** (experimental). Records are written as calls
+finish, and a reply is served by that position, so calls made in parallel that
+finished in another order than they were made get each other's replies. Replay
+reports this only on positive evidence. All of these must hold:
 
-- A sent request that equals **another** record of the same queue exactly, where
-  that record was made alongside the one at this position and answered
-  differently, is not "time values only": it is the divergence
-  `model_request_mismatch`, and the `served_call_identity` check is `null`. The
-  response at its position is still the one served. Parallel calls keyed by date
-  that finished out of call order end this way. Where the two answers are the
-  same, the request is noted as time values only.
-- Calls made **one after another** kept their order, so a run that asks for
-  "today, yesterday, the day before" and is replayed a day later is noted as time
-  values only, although some requests now read like an earlier record. "Alongside"
-  means in the same run of calls that overlapped, directly or through a third one.
-  (A workload changed to make such sequential calls in another order is noted the
-  same way.)
-- A sent request that equals no record is noted as time values only. If the
-  record at its position was in flight at capture with another one that differs
-  from the request only in times (their recorded requests may be identical, such
-  as two calls that both say today's date) and was answered differently, the
-  `served_call_identity` check is `null`: the verdict is not `faithful`, because
-  it is not known which answer belongs to this call. Calls made one after another
-  are not affected.
-- Under `--allow-request-changes`, such a request is not a failure, and `served_call_identity` is still `null`.
-  It is `null` too for any other changed request, or one that cannot be compared,
-  whose record was in flight with one answered differently: the change is allowed,
-  but nothing says which answer is this call's.
+- the sent request differs from the recorded request at its position;
+- it is exactly the recorded model and messages of **another** record of the same
+  queue;
+- that call and the one at this position finished in the other order than they were
+  made (by their recorded start times);
+- the two records were answered differently.
 
-**Several calls that asked the same** (experimental). Records that hold the same
-model and messages, were in flight together at capture and were answered
-differently cannot be told apart by their order, so `served_call_identity` is
-`null`. A recorded sampling parameter (such as `temperature`) that the sent request
-matches, and the other record does not, settles it. Tool definitions are not
-recorded, so calls that differ only in the tools offered count as the same. Calls
-served on the generic wire surface are not checked for this.
+It is then the divergence `model_request_mismatch`, also when the difference is in
+dates alone, and the `served_call_identity` check is `null`. The response at the
+position is still the one served. Under `--allow-request-changes` there is no
+divergence, but the check is still `null`, so the verdict is not `faithful`. When
+parallel calls with differing requests and replies are replayed with the same
+requests, made in the same order, and their replies are swapped, at least one of
+them meets these conditions.
+
+Calls that overlap but finish in the order they were made (one after another, a
+stream left open until the next call, a prefetch loop) keep their replies and are
+not reported: a run that asks for "today, yesterday, the day before" and is replayed
+a day later is noted as time values only.
+
+**Not detected.** The replay can read `faithful` although replies were swapped:
+
+- when the request is no other record's exact request, for example when every date
+  or time in the parallel requests moved since capture;
+- when a moved date makes a request read exactly like the record it is given;
+- between calls that sent the same model and messages (tool definitions and
+  sampling parameters are not compared);
+- when the calls finished in the order they were made but the replayed program makes
+  them in another order;
+- when a record holds no start time or was rewritten at capture.
 
 Two records were **answered differently** when anything replay serves from them
 differs: the reply, its refusal, reasoning or other kept blocks, finish reason,
@@ -1487,9 +1486,10 @@ what it launched, and that it compared something:
   report: `exact` is not eligible, with the file and the number of lines in
   `exact_reasons`; `forensic`, `semantic` and `intervention` still run and name them
   in `env_warnings` (a semantic score then covers only the responses that could be read).
-- **Each served record was the call's own, as far as replay can tell**
+- **No served replies appear swapped between parallel model calls**
   (`served_call_identity`, experimental). Otherwise the verdict is `not_compared`,
-  or `diverged` when something differs.
+  or `diverged` when something differs. This is not a proof that each call got its own
+  record: see [swapped replies](#changed-model-requests-experimental).
 - **The network observation coverage is `complete`** (`network_coverage`,
   experimental). When a process of the tree did not report in, or used a
   transport the replay cannot see (`network_observation_gaps`), "no live call
