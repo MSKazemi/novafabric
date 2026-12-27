@@ -15432,8 +15432,10 @@ nothing:
 
 The HTTP routes `POST /api/compliance/export/rocrate`, `POST /api/compliance/audit/bundle` and
 `POST /api/compliance/examiner/bagit` answer **409** for such a capsule; the body field
-`"allow_unsafe_skips": true` (a boolean) is the waiver. The dashboard panels do not send it: use
-the CLI. `nova export-evidence` has its own, [stricter gate](#nova-export-evidence-capsule---output-bundlezip).
+`"allow_unsafe_skips": true` (a boolean) is the waiver, and it needs the `operate` scope: a `read`
+or `audit` token gets **403**. The export without the field stays `read`. The audit bundle's refusal
+names the capsule. The dashboard panels do not send the field: after the refusal they show the CLI
+command. `nova export-evidence` has its own, [stricter gate](#nova-export-evidence-capsule---output-bundlezip).
 
 ### nova audit bundle
 

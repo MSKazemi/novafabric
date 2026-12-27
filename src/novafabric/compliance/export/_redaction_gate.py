@@ -32,6 +32,9 @@ from novafabric._capsule_fs import read_required_capsule_member
 class UnsafeSkipsExportError(RuntimeError):
     """A capsule's redaction proof records unsafe_skips (export refused)."""
 
+    #: Directory name of the refused capsule, as :func:`refuse_unredacted` sets it.
+    capsule_name: str | None = None
+
 
 class RedactionProofError(UnsafeSkipsExportError):
     """A capsule has no usable redaction proof, so its redaction is unproven."""
@@ -100,12 +103,14 @@ def refuse_unredacted(
         skips = count_unsafe_skips(capsule_dir, operation=operation)
     except RedactionProofError as exc:
         if not allow_unsafe_skips:
-            raise RedactionProofError(
-                f"{exc}; pass --allow-unsafe-skips to export anyway"
-            ) from None
+            unproven = RedactionProofError(f"{exc}; pass --allow-unsafe-skips to export anyway")
+            unproven.capsule_name = capsule_dir.name
+            raise unproven from None
         return
     if skips and not allow_unsafe_skips:
-        raise UnsafeSkipsExportError(
+        refusal = UnsafeSkipsExportError(
             f"capsule {capsule_dir.name} has {skips} unsafe_skips entries in "
             "redaction-proof.json; pass --allow-unsafe-skips to export anyway"
         )
+        refusal.capsule_name = capsule_dir.name
+        raise refusal

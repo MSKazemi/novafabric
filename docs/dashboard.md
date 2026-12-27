@@ -2235,6 +2235,8 @@ A short list, for completeness — the dashboard is not strictly a subset:
 
   **An export is never weaker than the report it exports.** `GET /api/reports/{report_id}/export` takes the scope of the report itself: a `read` token that is refused `dashboard-audit` is refused its HTML/PDF export too.
 
+  **Waiving the redaction check needs `operate`.** The RO-Crate, Audit Bundle and BagIt exports are `read`, but a request body that sets `allow_unsafe_skips` is refused with 403 to `read` and `audit` tokens (see [the redaction gate](cli-reference.md#redaction-gate-of-the-capsule-exports)). The dashboard never sends the field: when the check refuses an export, these panels and the run row's evidence export show the server's reason and the CLI command that exports anyway.
+
   **Your own Rego needs `admin`.** The Policy tab's Rego textarea (`policy_source`) and a custom `bundle_path` for the Rego test suite are refused with 403 to `read`, `operate` and `audit` tokens; they can still check and test the packaged policies. Whatever the scope, `opa` runs sandboxed: no server environment (so no `NOVAFABRIC_SERVE_TOKEN`), and no `opa.runtime`, `http.send` or `net.lookup_ip_addr`. A policy that calls one of them is a DENY whose reason names the undefined function.
 
   **A route with no classification is denied to everyone**, including the server token and a caller that sends no credential. That is deliberate: a forgotten classification then breaks a feature loudly instead of disclosing evidence quietly. A CI guard fails on the first unclassified route, so you should never meet this in a release.

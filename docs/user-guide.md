@@ -2024,7 +2024,8 @@ nova redact <capsule> --clear-unsafe-skips
 The same refusal, with the same `--allow-unsafe-skips`, applies to `nova session export`,
 `nova export-rocrate`, `nova export-rocrate-science`, `nova audit bundle` and
 `nova export-examiner bagit`: see
-[the redaction gate](cli-reference.md#redaction-gate-of-the-capsule-exports).
+[the redaction gate](cli-reference.md#redaction-gate-of-the-capsule-exports). The dashboard cannot
+override it: after the refusal it shows the command to run.
 
 A `redaction-proof.json` that the capsule's seal does not cover is not evidence: `nova export-evidence`
 and `nova export-blob` refuse the capsule unless you pass `--allow-unsafe-skips`, and

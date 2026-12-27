@@ -992,8 +992,24 @@ def _extract_score(raw: object) -> float | None:
 #: The 409 of a server export whose redaction gate refused (RO-Crate, audit bundle, BagIt).
 _UNREDACTED_REFUSAL = (
     "the capsule records unsafe_skips or has no usable redaction proof; "
-    "set allow_unsafe_skips to export it"
+    "set allow_unsafe_skips (needs scope 'operate') to export it"
 )
+
+
+def _require_waiver_scope(request: Request, body: Mapping[str, Any]) -> None:
+    """403 below ``operate`` for a body that waives the redaction check.
+
+    The export routes themselves are ``read``: they hand out what the caller may
+    already read. The waiver lets out a capsule that redaction did not clear.
+    """
+    if body.get("allow_unsafe_skips") is True:
+        from novafabric.serve.authz import Scope, require_held_scope  # noqa: PLC0415
+
+        require_held_scope(
+            request,
+            Scope.operate,
+            capability="waive the redaction check (allow_unsafe_skips)",
+        )
 
 
 def _waiver_flag(call: Mapping[str, Any]) -> str | None:
@@ -8298,6 +8314,8 @@ def create_app(
         require_types(
             body, strings=("baseline_run_id",), booleans=("allow_unsafe_skips",)
         )
+        if format == "bagit":  # the one format that reads the waiver
+            _require_waiver_scope(request, body)
         run_id = body.get("run_id", "")
         if not run_id:
             raise HTTPException(status_code=422, detail="run_id is required")
@@ -12330,6 +12348,7 @@ def create_app(
                 detail=client_error_text(exc, where="POST /api/compliance/audit/bundle"),
             ) from exc
         require_types(body, strings=("profile",), booleans=("allow_unsafe_skips",))
+        _require_waiver_scope(request, body)
         profile = body.get("profile", "nist-ai-rmf")
         try:
             ctrl_profile = load_profile_confined(_profile_arg(profile), capsule_dir=capsule_dir)
@@ -12367,7 +12386,10 @@ def create_app(
             )
         except UnsafeSkipsExportError as exc:
             detail = client_error_text(
-                exc, where="POST /api/compliance/audit/bundle", message=_UNREDACTED_REFUSAL
+                exc,
+                where="POST /api/compliance/audit/bundle",
+                run_id=exc.capsule_name,  # the caller named no run: say which one
+                message=_UNREDACTED_REFUSAL,
             )
             raise HTTPException(status_code=409, detail=detail) from exc
         except AuditBundleTooLargeError as exc:
@@ -12892,6 +12914,7 @@ def create_app(
         import tempfile  # noqa: PLC0415
 
         require_types(body, booleans=("allow_unsafe_skips",))
+        _require_waiver_scope(request, body)
         run_id: str = body.get("run_id", "")
         if not run_id:
             raise HTTPException(status_code=422, detail="run_id is required")

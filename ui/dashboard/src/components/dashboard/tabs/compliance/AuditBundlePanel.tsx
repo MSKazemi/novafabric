@@ -7,6 +7,8 @@ import { useCallback, useState } from 'react';
 import { api } from '../../../../lib/api';
 import { useMutation } from '../../../../lib/useMutation';
 import PanelScaffold from '../../PanelScaffold';
+import RedactionRefusalHelp from '../../RedactionRefusalHelp';
+import { isRedactionRefusal } from '../../../../lib/redactionRefusal';
 import { Button } from '../../../ui/primitives';
 import { AUDIT_PROFILE_IDS, DEFAULT_AUDIT_PROFILE } from './auditProfiles';
 import { FIELD_EDGE } from '../../../../lib/fieldClass';
@@ -21,6 +23,7 @@ export default function AuditBundlePanel() {
     { silentSuccess: true, silentError: true },
   );
   const result = bundle.result;
+  const command = novaCommand('nova audit bundle', { options: [['--profile', profile], ['--output', 'audit-bundle.zip']] });
 
   const download = useCallback(() => {
     if (!result) return;
@@ -43,7 +46,7 @@ export default function AuditBundlePanel() {
           Package audit report + evidence into a ZIP — <code className="font-mono">nova audit bundle</code>
         </>
       }
-      cli={novaCommand('nova audit bundle', { options: [['--profile', profile], ['--output', 'audit-bundle.zip']] })}
+      cli={command}
       form={
         <label className="block space-y-1">
           <span className="text-[10px] font-mono uppercase tracking-wider text-[var(--color-text-faint)]">Profile</span>
@@ -61,6 +64,13 @@ export default function AuditBundlePanel() {
       pending={bundle.pending}
       error={bundle.error}
     >
+      {isRedactionRefusal(bundle.error) && (
+        <RedactionRefusalHelp
+          command={novaCommand('nova audit bundle', {
+            options: [['--profile', profile], ['--output', 'audit-bundle.zip'], '--allow-unsafe-skips'],
+          })}
+        />
+      )}
       {result && (
         <div className="flex items-center gap-3 rounded border border-[var(--color-status-success)] bg-[color-mix(in_oklab,var(--color-status-success)_5%,transparent)] px-3 py-2">
           <span className="text-[var(--color-status-success)] text-sm">↓</span>
