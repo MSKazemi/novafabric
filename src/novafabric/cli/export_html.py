@@ -85,7 +85,9 @@ def export_cmd(
         named = Path(os.path.abspath(capsule_dir))
         out_path = named.parent / f"{named.name}.html"
     try:
-        written, warnings = export_capsule_html(capsule_dir, out_path, title=title)
+        written, warnings = export_capsule_html(
+            capsule_dir, out_path, title=title, chosen=bool(output)
+        )
     except (OSError, CapsuleViewError) as exc:
         console.print(f"[red]x[/red] {escape(str(exc))}")
         raise typer.Exit(code=1) from exc

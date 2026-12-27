@@ -31,7 +31,6 @@ No CycloneDX SDK dependency — the format is plain JSON per the ECMA-424 2nd Ed
 from __future__ import annotations
 
 import json
-import os
 import re
 import reprlib
 import uuid
@@ -52,6 +51,7 @@ from novafabric._capsule_fs import (
     read_required_capsule_member,
 )
 from novafabric._lines import parse_jsonl_text
+from novafabric._safe_path import publish_bytes
 from novafabric._skipped_lines import count_skipped_lines
 from novafabric.capture.record_roles import logical_model_calls
 from novafabric.compliance.export._aibom_datasets import (
@@ -598,8 +598,13 @@ class AIBOMExporter:
             "components": [self._component_to_cdx(c) for c in document.components],
         }
 
-    def export_json(self, document: AIBOMDocument, output_path: Path) -> Path:
+    def export_json(
+        self, document: AIBOMDocument, output_path: Path, *, chosen: bool = True
+    ) -> Path:
         """Write the CycloneDX ML-BOM to *output_path* as JSON.
+
+        *chosen* is ``False`` for the default ``<capsule>/aibom.json``: a file there
+        with a second name is replaced by a new one, not written into.
 
         Never writes through a symlink at *output_path*: the default target is
         ``<capsule>/aibom.json``, and a link planted there (dangling or not)
@@ -612,27 +617,30 @@ class AIBOMExporter:
         from novafabric.capsule._manifest_write import check_export_target  # noqa: PLC0415
 
         check_export_target(output_path)
+        # Rendered before anything is opened: a failure here leaves the earlier file.
+        data = json.dumps(self.to_payload(document), indent=2, default=str).encode("utf-8")
         if capsule_root_is_pinned(output_path.parent):
             # Written into the pinned directory, or not at all: a name that means
             # another capsule by now gets nothing.
             with open_capsule_file_for_write(
                 output_path.parent, output_path.name, mode="w", operation="nova aibom generate"
             ) as out:
-                out.write(json.dumps(self.to_payload(document), indent=2, default=str).encode())
+                out.write(data)
             return output_path
-        output_path.parent.mkdir(parents=True, exist_ok=True)
-        flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_NOFOLLOW", 0)
+        linked = CapsuleLinkError(
+            f"{output_path} is a symlink; an AI-BOM is never written through one",
+            links=(output_path.name,),
+        )
+        if output_path.is_symlink():
+            raise linked
         try:
-            fd = os.open(output_path, flags, 0o644)
+            publish_bytes(
+                output_path, data, chosen=chosen, follow_links=False, new_mode=0o644
+            )
         except OSError as exc:
             if output_path.is_symlink():
-                raise CapsuleLinkError(
-                    f"{output_path} is a symlink; an AI-BOM is never written through one",
-                    links=(output_path.name,),
-                ) from exc
+                raise linked from exc
             raise
-        with os.fdopen(fd, "w", encoding="utf-8") as fh:
-            json.dump(self.to_payload(document), fh, indent=2, default=str)
         return output_path
 
     def _written_size(self, component: AIBOMComponent) -> int:

@@ -39,7 +39,7 @@ from urllib.parse import quote
 
 from novafabric import _capsule_fs
 from novafabric._capsule_fs import read_capsule_file, read_required_capsule_member
-from novafabric._safe_path import replacing_file
+from novafabric._safe_path import publishing_file
 from novafabric.compliance.export._left_out import (
     SEAL_ENVELOPE,
     is_hidden,
@@ -204,6 +204,7 @@ def export_ro_crate(
     leave_out_hidden: bool = False,
     allow_unsafe_skips: bool = False,
     max_bytes: int | None = None,
+    chosen: bool = True,
 ) -> Path:
     """Export a Run Capsule as an RO-Crate v1.1 ZIP archive.
 
@@ -217,11 +218,15 @@ def export_ro_crate(
         leave_out_hidden: Pack and name no file hidden by its name (``.seal/`` stays).
         allow_unsafe_skips: Export although the redaction is skipped or unproven.
         max_bytes: Most bytes of capsule files to pack; None for no limit.
+        chosen: ``False`` for a default *output_path*: nothing is written through a
+            link or a hard link there.
 
     Every regular file of the capsule is packed, as it is: the export redacts nothing.
     What is left out is said in the root entity (``novafabric:leftOut``, and
     ``novafabric:notCoveredBySeal`` for files added after sealing). Files are
-    streamed, never held whole in memory, and a failed export leaves no archive.
+    streamed, never held whole in memory. The archive is built in a temporary file and
+    then written into *output_path* (:func:`~novafabric._safe_path.publishing_file`), so
+    a failed export leaves the earlier archive as it was.
 
     Returns:
         ``output_path`` (the written ZIP file).
@@ -255,6 +260,7 @@ def export_ro_crate(
             leave_out_hidden,
             refuse,
             max_bytes,
+            chosen,
         )
 
 
@@ -277,6 +283,7 @@ def _write_crate(
     leave_out_hidden: bool,
     refuse: Callable[[], None],
     max_bytes: int | None = None,
+    chosen: bool = True,
 ) -> Path:
     from novafabric.capsule._manifest_write import check_export_target  # noqa: PLC0415
 
@@ -324,7 +331,10 @@ def _write_crate(
     listing = _capsule_fs.list_capsule(capsule_dir, operation=_OPERATION)
 
     # An archive written inside its capsule never packs itself.
-    output_resolved = output_path.resolve()
+    # A link at a default name is replaced, so what it points to is packed like any file.
+    output_resolved = (
+        output_path.resolve() if chosen else output_path.parent.resolve() / output_path.name
+    )
     selected = [
         rel for rel in listing.files if (listing.root / rel).resolve() != output_resolved
     ]
@@ -375,9 +385,11 @@ def _write_crate(
 
     refuse()
 
-    output_path.parent.mkdir(parents=True, exist_ok=True)
-    # A failed export leaves what was at the path, and never a partial archive.
-    with replacing_file(output_path) as out, zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as zf:
+    # The path is opened only for a complete archive: a failed export leaves it as it was.
+    with (
+        publishing_file(output_path, chosen=chosen) as out,
+        zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as zf,
+    ):
         file_entities: list[dict[str, Any]] = []
         total = 0
         for rel in packed:

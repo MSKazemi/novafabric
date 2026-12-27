@@ -40,6 +40,18 @@ file beside it, ``fsync`` it and rename it into place:
   library then opens itself — a SQLite database of key material, an append-only
   log — so it is never created at the umask mode.
 
+The exporters do not replace their output, so that the file a user keeps stays
+the same file (owner, group, ACL, mode, hard links). :func:`publish_bytes`, and
+:func:`publishing_file` for content a library streams, build the whole output
+first and only then write it into the target. Unlike the writers above, that is
+not atomic: a failure while writing (a full disk) can leave a partial file.
+
+* A path the user typed (``chosen=True``) is opened as ``open(path, "w")`` opens
+  it: a link is followed, a read-only file is refused.
+* A default or derived name (``chosen=False``) is written in place only when it
+  is a regular file with no other name; anything else there is removed and a new
+  file created, so nothing is written through a link or a hard link.
+
 The mode is set on the open file descriptor before any byte is written, so a
 secret is never readable by others, not even for an instant.
 
@@ -60,14 +72,16 @@ No import-time IO, no module state.
 from __future__ import annotations
 
 import errno
+import io
 import os
+import shutil
 import stat
 import tempfile
 import unicodedata
 from collections.abc import Iterator
 from contextlib import contextmanager, suppress
 from pathlib import Path, PurePath
-from typing import BinaryIO, Final
+from typing import IO, BinaryIO, Final
 
 __all__ = [
     "MAX_SEGMENT_BYTES",
@@ -81,6 +95,8 @@ __all__ = [
     "fsync_tree",
     "is_safe_path_segment",
     "is_windows_path_syntax",
+    "publish_bytes",
+    "publishing_file",
     "replacing_file",
     "require_path_segment",
     "resolve_inside",
@@ -96,6 +112,8 @@ _CLOEXEC: Final[int] = getattr(os, "O_CLOEXEC", 0)
 #: Opening a FIFO for reading blocks until a writer appears; with this flag the
 #: open returns at once, so the "not a regular file" check can refuse it.
 _NONBLOCK: Final[int] = getattr(os, "O_NONBLOCK", 0)
+#: Without it Windows opens a descriptor in text mode and rewrites line ends.
+_BINARY: Final[int] = getattr(os, "O_BINARY", 0)
 
 
 class UnsafePathSegmentError(ValueError):
@@ -379,6 +397,96 @@ def replacing_file(path: Path) -> Iterator[BinaryIO]:
         tmp.unlink(missing_ok=True)
         raise
     fsync_dir(path.parent)
+
+
+def _open_unshared(path: Path, new_mode: int) -> int:
+    """A descriptor to write the default or derived name *path*, never through a link.
+
+    The regular file there, emptied, when this is its only name. Else the name is
+    removed and a new file created, no wider than the umask, *new_mode* or what
+    was there. A read-only file and a directory raise, as ``open()`` does.
+    """
+    mode = new_mode
+    if not _NOFOLLOW and os.path.islink(path):  # Windows: no flag refuses one
+        path.unlink()
+    try:
+        # O_NONBLOCK: a pipe nobody reads must not hang the export.
+        # O_CREAT: without it Linux does not apply fs.protected_regular, which refuses
+        # another user's file in a shared sticky folder. No O_TRUNC: the checks come first.
+        flags = os.O_WRONLY | os.O_CREAT | _NOFOLLOW | _NONBLOCK | _CLOEXEC | _BINARY
+        fd = os.open(path, flags, mode)
+    except OSError as exc:
+        if exc.errno not in (errno.ELOOP, errno.EMLINK, errno.ENXIO):
+            raise
+        path.unlink()
+    else:
+        try:
+            old = os.fstat(fd)
+            if stat.S_ISREG(old.st_mode) and old.st_nlink == 1:
+                os.ftruncate(fd, 0)
+                return fd
+        except BaseException:
+            os.close(fd)
+            raise
+        os.close(fd)
+        mode &= stat.S_IMODE(old.st_mode)
+        path.unlink()
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | _NOFOLLOW | _CLOEXEC | _BINARY
+    return os.open(path, flags, mode)
+
+
+def _scratch_file(path: Path) -> IO[bytes]:
+    """A ``0600`` temporary file with no lasting name, to build the output for *path* in.
+
+    Beside *path*, where there is room for the output itself; in the system's
+    temporary folder when that folder takes no new file or *path* is a device.
+    """
+    if not path.exists() or path.is_file():
+        with suppress(OSError):
+            return tempfile.TemporaryFile(dir=path.parent)
+    return tempfile.TemporaryFile()
+
+
+def _publish(
+    path: Path, source: IO[bytes], *, chosen: bool, follow_links: bool, new_mode: int
+) -> None:
+    """Write the complete output *source* into *path*: the only step that touches it."""
+    if chosen:
+        flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC | _CLOEXEC | _BINARY
+        fd = os.open(path, flags if follow_links else flags | _NOFOLLOW, new_mode)
+    else:
+        fd = _open_unshared(path, new_mode)
+    with open(fd, "wb") as target:
+        shutil.copyfileobj(source, target)
+
+
+@contextmanager
+def publishing_file(path: Path, *, chosen: bool) -> Iterator[IO[bytes]]:
+    """A file to build an export in; written into *path* when the block ends without an error.
+
+    Until then *path* is not touched. *chosen* says the user typed *path* (see the
+    module docstring). A new file has the mode ``open()`` would give it.
+    """
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with _scratch_file(path) as out:
+        yield out
+        out.seek(0)
+        _publish(path, out, chosen=chosen, follow_links=True, new_mode=0o666)
+
+
+def publish_bytes(
+    path: Path, data: bytes, *, chosen: bool, follow_links: bool = True, new_mode: int = 0o666
+) -> Path:
+    """:func:`publishing_file` for output already in memory. Returns *path*.
+
+    ``follow_links=False`` refuses a link at a typed *path* too. *new_mode*,
+    filtered by the umask, is the mode of a file that did not exist.
+    """
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    _publish(path, io.BytesIO(data), chosen=chosen, follow_links=follow_links, new_mode=new_mode)
+    return path
 
 
 def write_private_file(path: Path, data: bytes, *, exclusive: bool = False) -> Path:

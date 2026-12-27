@@ -265,7 +265,7 @@ def aibom_generate_cmd(
         )
         echo_skipped_lines(cap, doc.left_out, "the AI-SBOM")
         echo_components_left_out(cap, doc.datasets_left_out, doc.components_left_out)
-        exporter.export_json(doc, out_path)
+        exporter.export_json(doc, out_path, chosen=False)
         return True
 
     if all_capsules:

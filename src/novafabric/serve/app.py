@@ -14115,7 +14115,7 @@ def create_app(
                 instead="Export it with POST /api/compliance/export/aibom.",
             )
             doc = exporter.build_aibom(cap)
-            exporter.export_json(doc, out_path)
+            exporter.export_json(doc, out_path, chosen=False)
             skipped_lines += sum(doc.left_out.values())
             datasets_left_out += doc.datasets_left_out
             components_left_out += doc.components_left_out

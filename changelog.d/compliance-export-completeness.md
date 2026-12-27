@@ -19,5 +19,4 @@ section: Fixed
   manifest, a changed, missing or unlisted file, and a symbolic link. It checks that the bag agrees
   with its own manifests, not who made it: the bag is not signed.
 - **A failed RO-Crate or BagIt export no longer removes or truncates the archive already at the path.**
-  Both are written beside it and replace it only when complete. A new archive is created with mode
-  `0600`, as Evidence Bundles are.
+  The archive is built in a temporary file and written to the path only when complete.

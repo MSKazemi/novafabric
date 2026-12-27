@@ -980,7 +980,7 @@ def export_aibom_cmd(
     echo_skipped_lines(capsule_dir, doc.left_out, "the AI-SBOM")
     echo_components_left_out(capsule_dir, doc.datasets_left_out, doc.components_left_out)
 
-    written = exporter.export_json(doc, out_path)
+    written = exporter.export_json(doc, out_path, chosen=output is not None)
     console.print(
         f"[green]✓[/green] AI-SBOM (CycloneDX 1.7) written: {escape(written)} "
         f"({len(doc.components)} components)"
@@ -1070,7 +1070,7 @@ def export_hipaa_proof_cmd(
         raise typer.Exit(code=1) from exc
 
     try:
-        written = exporter.export_json(proof, out_path)
+        written = exporter.export_json(proof, out_path, chosen=output is not None)
     except Exception as exc:
         console.print(f"[red]✗[/red] Failed to write proof to {escape(out_path)}: {escape(exc)}")
         raise typer.Exit(code=1) from exc

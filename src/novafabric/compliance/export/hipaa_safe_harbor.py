@@ -43,6 +43,7 @@ from novafabric._capsule_fs import (
     read_required_capsule_member,
     read_required_capsule_text,
 )
+from novafabric._safe_path import publish_bytes
 from novafabric.compliance.export._seal_guard import (
     ReportSeal,
     capture_incomplete_reason,
@@ -428,12 +429,16 @@ class HIPAASafeHarborExporter:
         proof.proof_digest = self._compute_digest(proof)
         return proof
 
-    def export_json(self, proof: HIPAASafeHarborProof, output_path: Path) -> Path:
-        """Write *proof* as JSON to *output_path*.
+    def export_json(
+        self, proof: HIPAASafeHarborProof, output_path: Path, *, chosen: bool = True
+    ) -> Path:
+        """Write *proof* as JSON to *output_path*, once it is rendered.
 
         Args:
             proof: The proof artifact to write.
             output_path: Destination path.
+            chosen: ``False`` for a default name inside a capsule: nothing is
+                written through a link or a hard link there.
 
         Returns:
             The path written.
@@ -441,9 +446,8 @@ class HIPAASafeHarborExporter:
         from novafabric.capsule._manifest_write import check_export_target  # noqa: PLC0415
 
         check_export_target(output_path)
-        output_path.parent.mkdir(parents=True, exist_ok=True)
-        output_path.write_text(proof.model_dump_json(indent=2), encoding="utf-8")
-        return output_path
+        data = proof.model_dump_json(indent=2).encode("utf-8")
+        return publish_bytes(output_path, data, chosen=chosen)
 
     # ------------------------------------------------------------------
     # Private helpers

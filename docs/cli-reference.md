@@ -5445,7 +5445,8 @@ nova export --html ~/.novafabric/capsules/01HX.../ -o run.html --title "Nightly 
 
 Options:
 - `--html` — select the single-file HTML renderer (required; the only renderer in v0)
-- `--output, -o PATH` — output HTML file path (default: `<capsule_dir>.html` next to the capsule dir)
+- `--output, -o PATH` — output HTML file path (default: `<capsule_dir>.html` next to the capsule dir);
+  [how the file is written](#how-an-export-writes-its-output-file)
 - `--title STR` — optional page title override
 
 A link, FIFO or device inside the capsule is never followed. A section file that is one
@@ -8525,6 +8526,8 @@ Export a W3C PROV provenance graph from a capsule's `lineage.jsonl`, as PROV-JSO
 NovaFabric's own test reads it; no outside PROV-N parser was run
 ([standards evidence matrix](standards-evidence-matrix.md#matrix)). The `prov` prefix is predeclared in
 PROV-N, so the document does not declare it, and the time of a `wasGeneratedBy` or `used` line is `-`.
+A command argument or name that is not UTF-8 is written as the text `\udXXX`, as PROV-JSON escapes it.
+Text that already reads that way gets its backslashes doubled, so the two stay distinct.
 
 ```bash
 nova lineage export-prov ~/.novafabric/capsules/01HX.../
@@ -8536,6 +8539,32 @@ Options:
 - `--format, -f {prov-json,prov-n}` — serialization (default `prov-json`)
 - `--output, -o PATH` — output path (default: `<capsule_dir>/prov.json` or `prov.provn`;
   a sealed capsule needs a path outside it)
+
+[How the output file is written](#how-an-export-writes-its-output-file).
+
+#### How an export writes its output file
+
+**works today** — for `nova lineage export-prov`, `export-system-card`, `export-hipaa-proof`,
+`export-aibom`, `aibom generate` (and `POST /api/aibom/generate`), `export --html`,
+`export-rocrate` and `export-examiner bagit`.
+
+The whole output is built first, so a failure while building it leaves the earlier file as it was.
+Then it is written into the file:
+
+- **`--output` you give.** As any program writes a file: a symbolic link is followed, a pipe or
+  `/dev/stdout` is written to, a read-only file is refused, and an existing file stays the same
+  file, with its owner, group, permissions, ACL and hard links. `export-aibom` refuses a symbolic
+  link, `/dev/stdout` included.
+- **Default name, and the bag's name in `--output-dir`.** The file there is written into only when
+  it is a regular file with no other name. A link or a hard link is removed and a new file made, no
+  wider than your umask or the file that was there, so what it pointed to is not written.
+  `export-aibom` and `aibom generate` refuse a symbolic link instead.
+- **Limit: the write itself is not atomic.** A failure while the file is being written, such as a
+  full disk, can leave it partial or empty. An archive is built in a temporary file first, so it
+  needs free space for both.
+- **`export --html`** replaces a regular file only when the new page is complete, by putting a new
+  file at the name. That needs a writable folder, also replaces a read-only page, keeps the
+  permission bits but not the owner, group or ACL, and leaves a hard link with the earlier page.
 
 #### nova export-hipaa-proof \<capsule_dir\>
 
@@ -8571,6 +8600,8 @@ Options:
 - `--output, -o PATH` — path to write the proof JSON (default: `<capsule_dir>/hipaa-proof.json`;
   a sealed capsule needs a path outside it)
 
+[How the output file is written](#how-an-export-writes-its-output-file).
+
 #### nova export-aibom \<capsule_dir\>
 
 Export an AI Bill of Materials (AIBOM) using CycloneDX ML-BOM 1.7 (ECMA-424 2nd Edition). It can be an
@@ -8595,6 +8626,9 @@ nova aibom generate <cap> --no-include-datasets --force # suppress type:data com
 nova aibom validate <cap>/aibom.json                   # structural + binding check (exit 1 on error)
 ```
 
+How `nova aibom generate` writes `aibom.json`, for one capsule and with `--all`, is in
+[How an export writes its output file](#how-an-export-writes-its-output-file).
+
 Schema conformance: the BOM follows the official CycloneDX 1.7 JSON schema, with or without
 `--citations` (works today). `nova aibom validate` checks required fields and NovaFabric bindings, not the full
 upstream schema.
@@ -8617,6 +8651,8 @@ missing one is [added](#what-a-hold-keeps).
 Options (`nova export-aibom`):
 - `--output, -o PATH` — path to write the AIBOM JSON (default: `<capsule_dir>/aibom.json`;
   a sealed capsule needs a path outside it)
+
+[How the output file is written](#how-an-export-writes-its-output-file).
 
 Options (`nova aibom status`):
 - `--capsules-dir PATH` — root directory to scan for capsules (default: `$NOVAFABRIC_CAPSULE_DIR` or `$NOVAFABRIC_HOME/capsules`). A path that is not a directory exits `1`, as `nova aibom generate --all` does.
@@ -8841,7 +8877,8 @@ nova export-system-card ~/.novafabric/capsules/01HX.../ -o card.intoto.json --ke
 
 Options:
 - `--output, -o PATH` — output DSSE JSON (default: `<capsule_dir>/system-card.intoto.json`;
-  a sealed capsule needs a path outside it)
+  a sealed capsule needs a path outside it);
+  [how the file is written](#how-an-export-writes-its-output-file)
 - `--key PATH` — PEM-encoded ed25519 private key to seal with. If omitted, a local
   key under `$NOVAFABRIC_HOME/keys/` is created/loaded.
 - `--show-key-id` — print the id of the signing key (`--key`, or the local key) and exit. It

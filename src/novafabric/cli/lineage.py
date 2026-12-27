@@ -20,6 +20,7 @@ from novafabric._capsule_incomplete import (
     shown_folder_name,
 )
 from novafabric._oneline import one_line, printable, visible
+from novafabric._safe_path import publish_bytes
 from novafabric.capsule._manifest_write import sealed_capsule_containing
 from novafabric.cli._capsule_check import (
     capsule_problem,
@@ -577,8 +578,8 @@ def export_prov_cmd(
     out_path = Path(output) if output else capsule_dir / default_name
     if not output:  # a named --output is checked for every command
         refuse_default_output(capsule_dir, default_name)
-    out_path.parent.mkdir(parents=True, exist_ok=True)
-    out_path.write_text(rendered, encoding="utf-8")
+    # Encoded before the file is opened: a failure here leaves the earlier one.
+    publish_bytes(out_path, rendered.encode("utf-8"), chosen=bool(output))
     label = "PROV-N" if fmt_norm == "prov-n" else "PROV-JSON"
     console.print(f"[green]✓[/green] {label} written to {out_path}")
 

@@ -68,7 +68,10 @@ def export_rocrate_cmd(
     require_readable_capsule(capsule_dir, "nova export-rocrate", seal_checked=True)
     try:
         written = export_ro_crate(
-            capsule_dir, out_path, allow_unsafe_skips=allow_unsafe_skips
+            capsule_dir,
+            out_path,
+            allow_unsafe_skips=allow_unsafe_skips,
+            chosen=bool(output),
         )
     except (
         FileNotFoundError,

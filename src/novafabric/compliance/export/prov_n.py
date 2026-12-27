@@ -44,6 +44,10 @@ _DATETIME_RE = re.compile(
     r"T([01]\d|2[0-3]):[0-5]\d:[0-5]\d(\.\d+)?(Z|[+-]((0\d|1[0-3]):[0-5]\d|14:00))?",
     re.ASCII,
 )
+# Half a surrogate pair (a command argument or a name that is not UTF-8), or text spelled
+# like its escape, with the backslashes before it. The lookbehind starts a match only at
+# the head of a run of backslashes, so a long run is scanned once.
+_SURROGATE_RE = re.compile(r"(?<!\\)(\\*)(?:([\ud800-\udfff])|(?=ud[89a-f][0-9a-f]{2}))")
 # PROV-N predeclares these; a document must not declare them (section 3.7.4).
 _PREDECLARED = frozenset({"prov", "xsd"})
 
@@ -65,9 +69,21 @@ def export_prov_n(capsule_dir: Path) -> str:
 
 
 def _escape_string(value: str) -> str:
-    """Escape a PROV-N string literal: backslash, double-quote and line breaks."""
+    """Escape a PROV-N string literal: backslash, double-quote and line breaks.
+
+    A surrogate has no UTF-8 form and PROV-N has no escape for one, so it is spelled
+    as the text ``\\udXXX``, as PROV-JSON and the HTML export spell it. Backslashes that
+    are in *value* before such text are doubled, so an odd number of them means a
+    surrogate and an even number means text that was already there.
+    """
+    value = _SURROGATE_RE.sub(_spell_surrogate, value)
     value = value.replace("\\", "\\\\").replace('"', '\\"')
     return value.replace("\n", "\\n").replace("\r", "\\r")
+
+
+def _spell_surrogate(match: re.Match[str]) -> str:
+    backslashes, half = match.groups()
+    return backslashes * 2 + (f"\\u{ord(half):04x}" if half else "")
 
 
 def _qname(name: str) -> str:

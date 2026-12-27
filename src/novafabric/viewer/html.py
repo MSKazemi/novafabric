@@ -18,6 +18,7 @@ Evidence Bundle. Uses Jinja2 (existing Tier-A runtime dependency; ADR-0024).
 from __future__ import annotations
 
 import json
+import os
 import stat
 from collections.abc import Collection
 from pathlib import Path
@@ -26,7 +27,7 @@ from typing import Any
 from jinja2 import Environment
 from markupsafe import Markup
 
-from novafabric._safe_path import atomic_write_bytes
+from novafabric._safe_path import atomic_write_bytes, publish_bytes
 from novafabric.compliance.export._seal_guard import sealed_export
 from novafabric.viewer.view import build_capsule_view
 
@@ -171,8 +172,12 @@ def export_capsule_html(
     output: str | Path,
     *,
     title: str | None = None,
+    chosen: bool = True,
 ) -> tuple[Path, list[str]]:
     """Project *capsule_dir* and write the single self-contained HTML file.
+
+    *chosen* is ``False`` for a default *output*: nothing is written through a
+    link or a hard link there.
 
     Returns ``(written_path, warnings)``; read-only on the capsule, never
     blocks on partially readable sections (ADR-0140 D6).
@@ -181,11 +186,11 @@ def export_capsule_html(
     out_path = Path(output)
     out_path.parent.mkdir(parents=True, exist_ok=True)
     page = render_capsule_view_html(result.view, skipped=result.skipped)
-    _write_page(out_path, page)
+    _write_page(out_path, page, chosen=chosen)
     return out_path, result.warnings
 
 
-def _write_page(out_path: Path, page: str) -> None:
+def _write_page(out_path: Path, page: str, *, chosen: bool = True) -> None:
     """Write *page*, leaving an earlier export as it was when the write fails.
 
     A lone surrogate (half an emoji in captured text, or an argument that is not
@@ -196,9 +201,16 @@ def _write_page(out_path: Path, page: str) -> None:
 
     check_export_target(out_path)
     data = page.encode("utf-8", errors="backslashreplace")
-    # A link, pipe or /dev/stdout is written through, not replaced by a file.
-    if out_path.is_symlink() or (out_path.exists() and not out_path.is_file()):
-        out_path.write_bytes(data)
-        return
+    if chosen:
+        # A link, pipe or /dev/stdout is written through, not replaced by a file.
+        if out_path.is_symlink() or (out_path.exists() and not out_path.is_file()):
+            out_path.write_bytes(data)
+            return
+    elif os.path.lexists(out_path):
+        old = out_path.lstat()
+        # A link or a hard link at the default name: nothing is written through it.
+        if not (stat.S_ISREG(old.st_mode) and old.st_nlink == 1):
+            publish_bytes(out_path, data, chosen=False)
+            return
     mode = stat.S_IMODE(out_path.stat().st_mode) if out_path.exists() else None
     atomic_write_bytes(out_path, data, mode=mode)
