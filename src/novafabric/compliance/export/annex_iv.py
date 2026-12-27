@@ -353,7 +353,8 @@ class AnnexIVExporter:
             unbound = False
             if records and method == POPULATION_CAPSULE and completeness == COMPLETENESS_MISSING:
                 completeness = COMPLETENESS_PARTIAL  # never more: a record is not the element
-                unbound = not any(_listed(manifest, capsule_dir, name) for name in records)
+                # One listed file does not vouch for another.
+                unbound = not all(_listed(manifest, capsule_dir, name) for name in records)
             operator_overridden = elem_id in overrides
 
             if operator_overridden:
