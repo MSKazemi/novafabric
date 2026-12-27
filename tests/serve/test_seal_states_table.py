@@ -74,8 +74,10 @@ def _isolated(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.delenv(name, raising=False)
 
 
-def _log_holds(monkeypatch: pytest.MonkeyPatch, *runs: str) -> None:
-    monkeypatch.setattr(seal_config, "resolve_merkle_db_uri", lambda *a, **k: "/nonexistent")
+def _log_holds(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *runs: str) -> None:
+    place = tmp_path / "merkle.db"
+    place.touch()  # nothing is opened at a place where there is nothing
+    monkeypatch.setattr(seal_config, "resolve_merkle_db_uri", lambda *a, **k: str(place))
     monkeypatch.setattr(merkle, "open_existing_merkle_log", lambda *a, **k: _Log(list(runs)))
 
 
@@ -101,7 +103,7 @@ def _build(state: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     if state == "removal-not-checked":
         monkeypatch.setenv("NOVAFABRIC_SEAL_DB_PATH", "postgresql://db.invalid/seals")
     else:
-        _log_holds(monkeypatch, RUN_ID if finding else "another-run")
+        _log_holds(tmp_path, monkeypatch, RUN_ID if finding else "another-run")
     if state == "cannot-tell":
         monkeypatch.setattr(manifest_digest, "removed_seal_detail", lambda _: CANNOT_TELL_SEALED)
     elif state == "removed-on-purpose":
