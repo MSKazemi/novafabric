@@ -391,8 +391,8 @@ timestamp the ingest time is only the importing machine's clock.
 [`tool-call.schema.json`](../src/novafabric/schemas/tool-call.schema.json)), because the source span
 does not give every required field and ingest does not invent one. A model record can lack its times,
 provider, request or response model, token counts, and its messages and choices (withheld by default).
-A tool record lacks `arguments`, `result`, `transport` and `mutates`, also at `forensic`, and can lack
-its times. An operation name that the schema does not list, such as `general` or `self_check_input`
+A tool record lacks `transport` and `mutates`, and can lack its times. It has `arguments` and `result`
+only at `forensic`/`air_gapped`, and only when the span reports them as objects. An operation name that the schema does not list, such as `general` or `self_check_input`
 from NeMo Guardrails, is kept as sent. This holds for every trace sent this way, from MLflow, Langfuse,
 NeMo Guardrails or another producer. A tool that validates each record against these schemas rejects
 such records.
@@ -592,10 +592,17 @@ by brackets and commas); messages past that stay only in the attributes. The def
 makes neither field. Neither field is added when the record line
 would then pass 15 MiB, because some readers skip lines over 16 MiB; the attributes stay.
 
+**Tool arguments and result in the record's own fields** (experimental). At
+`forensic`/`air_gapped`, a tool call that reports `gen_ai.tool.call.arguments` or `.result`
+also gets `arguments` or `result` when the value is an object, or the JSON text of one. Plain
+text, a list or a number is not wrapped into an object and stays only in the attribute. The
+element limit and the 15 MiB line limit above apply here too.
+
 **The record schemas.** An imported record often does not pass
 `model-call.schema.json` or `tool-call.schema.json` in full: a required field that the span
 does not report is left out, never filled with a guess. Tool records always lack
-`arguments`, `result`, `transport` and `mutates`; model records lack
+`transport` and `mutates`, and lack `arguments` and `result` unless made as described above;
+model records lack
 `gen_ai.request.messages` and `gen_ai.response.choices` in the default content mode, and in
 `full` mode when the messages do not convert as described above. An
 operation name the schema does not list (`general`, say) is kept as sent. The schema lists

@@ -1933,14 +1933,13 @@ def _listed(spans: list[dict[str, Any]], key: str) -> int:
 _LINE_ROOM_BYTES = 1024 * 1024
 
 
-def _messages_that_fit(
-    event: dict[str, Any], unmapped: dict[str, Any], messages: MessageFields
+def _fields_that_fit(
+    fields: dict[str, Any], event: dict[str, Any], unmapped: dict[str, Any]
 ) -> dict[str, Any]:
-    """The record's message fields, or none when the line would pass what readers take.
+    """*fields* made for the record, or none when the line would pass what readers take.
 
-    The fields repeat what the attributes already hold, so a large record is left as sent.
+    They repeat what the attributes already hold, so a large record is left as sent.
     """
-    fields = messages.of(event)
     if not fields:
         return fields
     line = json.dumps({**event, **fields, "otlp.unmapped": unmapped})
@@ -2085,8 +2084,9 @@ def _map_spans(
             if not _FIELD_TYPES[key](event[key]):
                 _carry(key, event.pop(key), unmapped, gate, result)
         _keep_finish_reasons(event, unmapped, gate, result)
-        if kind == "model" and not gate.withhold:
-            event.update(_messages_that_fit(event, unmapped, messages))
+        if not gate.withhold:
+            made = messages.of(event) if kind == "model" else messages.of_tool(unmapped)
+            event.update(_fields_that_fit(made, event, unmapped))
         if airflow:
             fields = _AIRFLOW_NAMES | {k: name for k, (name, _) in _AIRFLOW_NUMBERS.items()}
             event.setdefault("extensions", {})[AIRFLOW_EXTENSION_KEY] = {

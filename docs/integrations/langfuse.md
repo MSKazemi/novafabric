@@ -270,7 +270,8 @@ Langfuse prompt movie-critic, version 3 (stated by the source, not checked)
 
 The model and tool records of an import of Langfuse spans are **partial** and do not pass the full
 record schemas: the spans do not give every required field (for example the response model), content
-is withheld by default, and a tool record has no `arguments`, `result`, `transport` or `mutates`. See
+is withheld by default, and a tool record has no `transport` or `mutates`, and no `arguments` or `result`
+unless content is stored and the value is an object. See
 [imported records](../user-guide.md#seal-an-otlp-trace-export-as-evidence-experimental).
 
 ## Read an exported score file
