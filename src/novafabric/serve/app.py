@@ -13789,6 +13789,7 @@ def create_app(
         from novafabric.promote.policy_store import PolicyStore  # noqa: PLC0415
         from novafabric.promote.predicates import (  # noqa: PLC0415
             POLICY_PAYLOAD_TYPE,
+            UnusableSigningPairError,
             build_policy_predicate,
             sign_promote_envelope,
             validate_predicate,
@@ -13845,8 +13846,20 @@ def create_app(
         payload = json.dumps(predicate).encode()
         try:
             envelope = sign_promote_envelope(
-                payload, POLICY_PAYLOAD_TYPE, key_path, cert_path
+                payload,
+                POLICY_PAYLOAD_TYPE,
+                key_path,
+                cert_path,
+                require_usable_pair=True,
             )
+        except UnusableSigningPairError as exc:
+            detail = client_error_text(
+                exc,
+                where="policy sign",
+                message="the key does not match the certificate, or the certificate "
+                "is expired or not yet valid",
+            )
+            raise HTTPException(status_code=400, detail=detail) from exc
         except Exception as exc:  # noqa: BLE001
             raise HTTPException(
                 status_code=400, detail=client_error_text(exc, where="signing")

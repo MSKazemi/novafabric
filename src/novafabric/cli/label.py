@@ -376,7 +376,8 @@ def label_protect_cmd(
         typer.Option(
             "--policy-ref",
             help=(
-                "Path of a Rego policy (ADR-0019) that must allow the move. "
+                "Path of a Rego policy (ADR-0019) that must allow the move. A "
+                "relative path is stored as absolute; an empty value is refused. "
                 "Absent = built-in default (distinct-approver invariants)."
             ),
         ),

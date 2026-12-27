@@ -49,7 +49,8 @@ def test_policy_at_the_bound_is_read(tmp_path: Path) -> None:
 def test_unusable_policy_fails_closed(tmp_path: Path, make: Any, fragment: str) -> None:
     rego = tmp_path / "bad.rego"
     make(rego)
-    allow, reason = _policy_gate(_record(rego), "bob")
+    decision = _policy_gate(_record(rego), "bob")
+    allow, reason = decision.allow, decision.reason
     assert allow is False
     assert "fail-closed" in reason and fragment in reason
 
@@ -58,7 +59,8 @@ def test_unusable_policy_fails_closed(tmp_path: Path, make: Any, fragment: str) 
 def test_fifo_policy_fails_closed_without_blocking(tmp_path: Path) -> None:
     fifo = tmp_path / "policy.rego"
     os.mkfifo(fifo)
-    allow, reason = _policy_gate(_record(fifo), "bob")
+    decision = _policy_gate(_record(fifo), "bob")
+    allow, reason = decision.allow, decision.reason
     assert allow is False
     assert "not a regular file" in reason
 
@@ -66,6 +68,7 @@ def test_fifo_policy_fails_closed_without_blocking(tmp_path: Path) -> None:
 @pytest.mark.skipif(not Path("/dev/zero").exists() or sys.platform == "win32",
                     reason="needs /dev/zero")
 def test_device_policy_is_not_read(tmp_path: Path) -> None:
-    allow, reason = _policy_gate(_record(Path("/dev/zero")), "bob")
+    decision = _policy_gate(_record(Path("/dev/zero")), "bob")
+    allow, reason = decision.allow, decision.reason
     assert allow is False
     assert "not a regular file" in reason

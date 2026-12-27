@@ -9392,7 +9392,7 @@ Distinct from `nova promote propose/approve` (ADR-0058), which enforces two-acto
 
 ### nova policy sign
 
-Sign and version a promotion policy document. The policy defines which certificate subjects are allowed as proposers and approvers. Stored in the NovaSeal Merkle log with a monotonically increasing version number.
+Sign and version a promotion policy document. The policy defines which certificate subjects are allowed as proposers and approvers. Stored in the NovaSeal Merkle log with a monotonically increasing version number. Nothing is stored, and the command exits 1, when `--key` does not match `--cert` or the certificate is expired or not yet valid.
 
 ```bash
 nova policy sign \
@@ -11172,6 +11172,17 @@ its `move_id`. Free (unprotected) labels are completely unchanged. Fully offline
 optional `--policy-ref` Rego gate (ADR-0019) fails closed if the policy file is unreadable: it
 must be a regular file (not a FIFO or device) of at most 1 MiB of UTF-8 text, or the move stays
 pending with the approval recorded.
+
+A relative `--policy-ref` is stored as an absolute path, anchored at the directory where it was
+given, so every checker reads the same file. An empty or blank value is refused (exit 1). A
+protection stored by an earlier release with a relative or blank value refuses every move: reject
+the pending move, run `nova label protect` with the absolute path of the policy (a protection
+change that needs approval), then propose the move again.
+
+Every decision of the gate, including the built-in default allow, is written to the
+[audit log](#nova-policy-explain-decision-id) with the approver as actor; a refusal prints its
+`decision_id` for `nova policy explain`. If the entry cannot be written, `approve-move` exits 1
+and neither the approval nor the move is stored.
 
 **The version a protected label points at is pinned.** `nova unregister` refuses it, with or
 without `--force`, and `nova register` refuses to register that version again if it is already

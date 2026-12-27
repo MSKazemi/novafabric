@@ -193,6 +193,8 @@ def policy_sign(
     Creates a versioned ECDSA-signed policy predicate controlling who can
     propose and who can approve promotions in the maker-checker workflow.
     The bypass validity window limits how long an emergency bypass is valid.
+    Nothing is stored (exit 1) when the key does not match the certificate, or
+    the certificate is expired or not yet valid.
 
     Scope: policy store.
 
@@ -241,8 +243,10 @@ def policy_sign(
 
     payload = json.dumps(predicate).encode()
     try:
-        envelope = sign_promote_envelope(payload, POLICY_PAYLOAD_TYPE, key, cert)
-    except Exception as exc:  # pragma: no cover
+        envelope = sign_promote_envelope(
+            payload, POLICY_PAYLOAD_TYPE, key, cert, require_usable_pair=True
+        )
+    except Exception as exc:
         err_console.print(f"[red]Signing error:[/red] {escape(str(exc))}")
         raise typer.Exit(code=1)
 
