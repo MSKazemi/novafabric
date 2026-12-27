@@ -2129,7 +2129,7 @@ working directory) remains connectable.
 |---|---|---|
 | `nova replay --dry-run` | Shows what would run, with the policy decision for each recorded tool call | works today |
 | `nova replay-equivalence` | Compares two tool-call trajectories (`set`, `ordered` or `edit` match) and labels each divergence `dropped`, `added` or `changed` (`replay/equivalence/`) | experimental |
-| `nova session replay` | Replays the members of a session in sequence | experimental |
+| `nova session replay` | Replays the members of a session in sequence. A turn's `reproduced` status does not compare its output; a `mocked` turn also reports a `fidelity` verdict, and `--require-faithful` gates on it | experimental |
 | `nova evidence attest-replay` | Replays the run and writes a signed re-performance attestation | experimental |
 
 ## Read next

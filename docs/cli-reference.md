@@ -987,7 +987,7 @@ Subcommands:
 - `nova session replay <session_id> [--mode forensic|mocked|semantic|exact]
   [--on-divergence stop|continue] [--continue-past-refusal] [--json]
   [--output-dir PATH] [--capsule-dir PATH] [--from SEQ] [--to SEQ]
-  [--turn-mode SEQ=MODE]... [--dry-run]` — **experimental,
+  [--turn-mode SEQ=MODE]... [--require-faithful] [--dry-run]` — **experimental,
   [ADR-0123](./decisions.md) P1 + P5.** Replay every member
   capsule in ascending `sequence` order by invoking the **existing**
   single-capsule replay engine (the four ADR-0005 `--mode` values: replay mode
@@ -1014,7 +1014,7 @@ Subcommands:
   turn refused or diverged, and the record's `notes` says why; a `semantic`
   turn with any score, even `0.0`, is `reproduced` (no threshold is applied); a session with sequence gaps, or an empty
   session, refuses outright. Exit code is 0 only when the whole-session verdict is
-  `reproduced`. **P5 (experimental):** `--from`/`--to` (inclusive; one bound
+  `reproduced` (`--require-faithful`, below, gates on fidelity instead). **P5 (experimental):** `--from`/`--to` (inclusive; one bound
   extends to the session edge) replay one contiguous slice, recorded as the
   optional `range` field so the verdict is read as covering a slice;
   `--turn-mode SEQ=MODE` (repeatable) pins a per-turn mode (ADR-0123 D6),
@@ -1025,6 +1025,25 @@ Subcommands:
   recorded tool calls classified by the inherited per-capsule policy:
   mock/allow/deny/live counts and how many are mutating) and executes and writes
   nothing (`exact`-mode preconditions are only checked on execution).
+
+  **What `reproduced` checks, and what it does not** (works today). For a `mocked` turn:
+  the command exited 0 and replay found no failing divergence. The status does **not**
+  compare the turn's output or the files it wrote, so a turn that printed something else
+  is still `reproduced`. `forensic`, `exact` and `semantic` turns run nothing and compare
+  no output with the recorded run: `reproduced` says the capsule was read (`forensic`),
+  is eligible for exact replay (`exact`), or got a similarity score (`semantic`).
+
+  **Fidelity per turn** (experimental). Each `mocked` turn that ran carries `fidelity`
+  (`faithful`, `diverged`, `failed` or `not_compared`, the verdict of
+  [`nova replay`](#nova-replay-capsule_dir-or-run_id)), in the record and, when it is not
+  `faithful`, under the table. It changes no status, verdict or exit code.
+  `--require-faithful` (`mocked` only; a `--mode` or `--turn-mode` of another kind exits 1
+  before anything runs) gates on it: exit `4` unless every selected turn was replayed and
+  is `faithful`, and exit `0` when it is, even if a turn's recorded command failed. A turn
+  whose command exits non-zero still halts the session under `--on-divergence stop`, and
+  the turns left out fail the gate; `--on-divergence continue` replays them. A refused
+  turn keeps exit `1`. With `--dry-run` nothing runs and nothing is gated.
+
   *Still future design (planned): content-addressed state-seam verification
   between turns (P2 — so a slice's first turn replays from its captured
   inputs), the composed session attestation + `--attest` (P4), and the

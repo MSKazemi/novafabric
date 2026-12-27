@@ -27,13 +27,16 @@ import typer
 from rich.console import Console
 from rich.table import Table
 
+from novafabric._oneline import visible
 from novafabric.cli._markup import safe as escape
 from novafabric.cli._output import emit_json
 from novafabric.cli._path_arg import require_directory, require_local_path
+from novafabric.cli.replay import EXIT_NOT_FAITHFUL
 from novafabric.session import (
     SessionError,
     SessionReplayMode,
     SessionReplayPlan,
+    SessionReplayResult,
     add_member,
     export_session_bundle,
     import_session_bundle,
@@ -666,6 +669,21 @@ def replay_cmd(
             ),
         ),
     ] = None,
+    require_faithful: Annotated[
+        bool,
+        typer.Option(
+            "--require-faithful",
+            help=(
+                "mocked turns only, experimental (ADR-0321): exit 4 unless every "
+                "selected turn was replayed and its fidelity verdict is `faithful`, "
+                "with the same meaning as on `nova replay` -- and exit 0 when it is, "
+                "even for a faithful replay of a run that failed. Turns left out "
+                "after a halt fail it; --on-divergence continue replays them. A "
+                "refused turn keeps exit 1. Turn statuses and the session verdict "
+                "do not change."
+            ),
+        ),
+    ] = False,
     dry_run: Annotated[
         bool,
         typer.Option(
@@ -691,7 +709,15 @@ def replay_cmd(
     --turn-mode pins a mode per turn (recorded as `turn_mode_policy`, and in
     each turn's effective_mode); --dry-run prints the plan and exits 0.
 
-    Exit code is 0 only when the whole-session verdict is 'reproduced'.
+    What 'reproduced' checks: a mocked turn's command exited 0 and replay
+    found no failing divergence. That status does not compare its output or
+    the files it wrote; the turn's `fidelity` verdict does, and is printed
+    when it is not `faithful`. forensic, exact and semantic turns run nothing
+    and compare no output with the recorded run: they say the capsule was
+    read, is eligible for exact replay, or got a similarity score.
+
+    Exit code is 0 only when the whole-session verdict is 'reproduced';
+    --require-faithful gates on the fidelity verdicts instead.
     """
     require_local_path(capsule_dir, "--capsule-dir")
     require_local_path(session_dir, "--session-dir")
@@ -701,6 +727,9 @@ def replay_cmd(
     if capsule_dir is None:
         capsule_dir = default_capsule_dir()
     pins = _parse_turn_modes(turn_mode or [])
+    if require_faithful and any(m != "mocked" for m in (mode.value, *pins.values())):
+        console.print("[red]--require-faithful only applies to --mode mocked[/red]")
+        raise typer.Exit(code=1)
     base = output_dir or default_replays_dir()
     try:
         if dry_run:
@@ -761,25 +790,25 @@ def replay_cmd(
                 escape(str((turn.divergence or {}).get("detail", "-"))),
             )
         console.print(table)
+        for turn in result.turns:
+            if turn.fidelity not in (None, "faithful"):
+                why = f" — {turn.fidelity_reason}" if turn.fidelity_reason else ""
+                console.print(
+                    visible(f"turn {turn.sequence} fidelity: {turn.fidelity}{why}"),
+                    style="yellow", markup=False, highlight=False, soft_wrap=True,
+                )
         if result.notes:
             console.print(escape(result.notes), style="yellow", highlight=False)
-        replayed = len(result.turns)
-        total = None
         if result.range is not None:
-            total = result.range[1] - result.range[0] + 1
             console.print(
                 f"[dim]Sub-range: turns {result.range[0]}..{result.range[1]} "
                 "(verdict covers this slice only)[/dim]"
             )
-        else:
-            try:
-                total = len(load_session(session_id, root=session_dir).member_runs)
-            except SessionError:  # pragma: no cover - session read a moment ago
-                pass
-        if total is not None and replayed < total:
+        not_replayed = result.turns_selected - len(result.turns)
+        if not_replayed:
             console.print(
                 f"[yellow]Halted after turn {result.turns[-1].sequence}: "
-                f"{total - replayed} later turn(s) not replayed.[/yellow]"
+                f"{not_replayed} later turn(s) not replayed.[/yellow]"
             )
         verdict_style = {
             "reproduced": "green",
@@ -795,5 +824,27 @@ def replay_cmd(
             f"[dim]Session replay result written: {escape(str(result_path))}[/dim]", soft_wrap=True
         )
 
+    # A refused turn keeps the refusal exit code, as on `nova replay`.
+    if require_faithful and result.whole_session_verdict != "refused":
+        _require_faithful(result)
+        return
     if result.whole_session_verdict != "reproduced":
         raise typer.Exit(code=1)
+
+
+def _require_faithful(result: SessionReplayResult) -> None:
+    """Exit 4 unless every selected turn was replayed and is ``faithful``."""
+    short = [
+        f"turn {turn.sequence} is {turn.fidelity or 'without a verdict'}"
+        for turn in result.turns
+        if turn.fidelity != "faithful"
+    ]
+    not_replayed = result.turns_selected - len(result.turns)
+    if not_replayed:
+        short.append(f"{not_replayed} selected turn(s) not replayed")
+    if short:
+        # stderr: --json output on stdout stays one JSON document.
+        typer.echo(
+            f"--require-faithful: {'; '.join(short)} (exit {EXIT_NOT_FAITHFUL})", err=True
+        )
+        raise typer.Exit(code=EXIT_NOT_FAITHFUL)

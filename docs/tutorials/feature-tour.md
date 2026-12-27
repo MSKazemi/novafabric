@@ -2156,6 +2156,9 @@ capsule, ADR-0321). The session gets one `SessionReplayResult` with ordered per-
 verdicts plus a whole-session verdict. Exit code is `0` only when the whole session
 is `reproduced`; `--on-divergence continue` records drift and keeps going, and a
 missing or tampered member is an honest per-turn **refusal**, never a silent skip.
+`reproduced` does not compare a turn's output. In `mocked` mode each turn also reports
+a `fidelity` verdict (experimental), and `--require-faithful` exits `4` unless every
+selected turn is `faithful`.
 State-seam verification *between* turns (ADR-0123 P2) is **future design** — not
 implemented.
 
