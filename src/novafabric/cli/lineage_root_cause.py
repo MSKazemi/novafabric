@@ -10,6 +10,7 @@ import typer
 from rich.console import Console
 from rich.table import Table
 
+from novafabric._oneline import visible
 from novafabric.cli._markup import safe
 from novafabric.cli._path_arg import require_local_path
 from novafabric.lineage._store import LineageStore
@@ -72,7 +73,7 @@ def root_cause_cmd(
             store, run_id, depth=depth, capsule_dir=capsule_dir
         )
     except UnknownLineageRunError:
-        console.print(f"[red]x[/red] Unknown run: {safe(run_id)}")
+        console.print(f"[red]x[/red] Unknown run: {safe(visible(run_id))}")
         raise typer.Exit(code=1) from None
 
     if output == RootCauseOutputFormat.json:
@@ -80,37 +81,39 @@ def root_cause_cmd(
         return
 
     if not report.suspects:
-        console.print(f"[dim]No upstream provenance for {safe(run_id)}[/dim]")
+        console.print(f"[dim]No upstream provenance for {safe(visible(run_id))}[/dim]")
         for note in report.notes:
-            console.print(f"[dim]{safe(note)}[/dim]")
+            console.print(f"[dim]{safe(visible(note))}[/dim]")
         return
 
     if report.responsible is None and report.unchecked_runs:
         console.print(
             f"[yellow]![/yellow] {len(report.unchecked_runs)} run(s) upstream of "
-            f"{safe(run_id)} were not checked for errors — no responsible node."
+            f"{safe(visible(run_id))} were not checked for errors — no responsible node."
         )
     elif report.responsible is None:
         console.print(
-            f"[yellow]![/yellow] No error signal upstream of {safe(run_id)} — "
+            f"[yellow]![/yellow] No error signal upstream of {safe(visible(run_id))} — "
             "no responsible node."
         )
     else:
         console.print(
             f"[bold]Most likely root cause:[/bold] "
-            f"[cyan]{safe(report.responsible.kind)}[/cyan]:"
-            f"[yellow]{safe(report.responsible.ref)}[/yellow] "
-            f"(taxonomy: {safe(report.taxonomy.value)})"
+            f"[cyan]{safe(visible(report.responsible.kind))}[/cyan]:"
+            f"[yellow]{safe(visible(report.responsible.ref))}[/yellow] "
+            f"(taxonomy: {safe(report.taxonomy.value)})",
+            soft_wrap=True,
         )
-    table = Table(title=f"Ranked suspects upstream of {safe(run_id)}")
+    table = Table(title=f"Ranked suspects upstream of {safe(visible(run_id))}")
     table.add_column("kind", style="cyan")
     table.add_column("ref", style="yellow")
     table.add_column("score", justify="right")
     table.add_column("signals")
     for s in report.suspects:
+        signals = "; ".join(s.signals) or "-"
         table.add_row(
-            safe(s.kind), safe(s.ref), f"{s.score:.4f}", safe("; ".join(s.signals) or "-")
+            safe(visible(s.kind)), safe(visible(s.ref)), f"{s.score:.4f}", safe(visible(signals))
         )
     console.print(table)
     for note in report.notes:
-        console.print(f"[dim]{safe(note)}[/dim]")
+        console.print(f"[dim]{safe(visible(note))}[/dim]")

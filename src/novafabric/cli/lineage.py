@@ -19,7 +19,7 @@ from novafabric._capsule_incomplete import (
     left_out_message,
     shown_folder_name,
 )
-from novafabric._oneline import one_line, printable
+from novafabric._oneline import one_line, printable, visible
 from novafabric.capsule._manifest_write import sealed_capsule_containing
 from novafabric.cli._capsule_check import (
     capsule_problem,
@@ -169,11 +169,12 @@ def _exit_unknown_ref(ref: str) -> None:
 
 def _render_nodes_text(nodes: list[dict[str, Any]], title: str) -> None:
     if not nodes:
-        console.print(f"[dim]No results for {safe(title)}[/dim]")
+        console.print(f"[dim]No results for {safe(visible(title))}[/dim]")
         return
-    tree = Tree(f"[bold]{safe(title)}[/bold]")
+    tree = Tree(f"[bold]{safe(visible(title))}[/bold]")
     for n in nodes:
-        tree.add(f"[cyan]{safe(n['kind'])}[/cyan]:[yellow]{safe(n['ref'])}[/yellow]")
+        ref = safe(visible(n["ref"]))
+        tree.add(f"[cyan]{safe(visible(n['kind']))}[/cyan]:[yellow]{ref}[/yellow]")
     console.print(tree)
 
 
@@ -304,7 +305,7 @@ def replay_chain_cmd(
     results = rows[:MAX_CHAIN_ROWS]
     if not results and not store.has_node(run_id, "run"):
         # "No chain" about a run the graph never saw is not an answer about it.
-        typer.echo(f"Warning: {run_id} is not a run in the lineage graph.", err=True)
+        typer.echo(f"Warning: {visible(run_id)} is not a run in the lineage graph.", err=True)
     if len(rows) > MAX_CHAIN_ROWS:
         typer.echo(
             f"Warning: partial result, only the nearest {MAX_CHAIN_ROWS} rows are shown.",
@@ -316,14 +317,15 @@ def replay_chain_cmd(
         typer.echo(json.dumps(results, indent=2))
     else:
         if not results:
-            console.print(f"[dim]No replay chain found for {safe(run_id)}[/dim]")
+            console.print(f"[dim]No replay chain found for {safe(visible(run_id))}[/dim]")
         else:
-            tree = Tree(f"[bold]Replay chain from {safe(run_id)}[/bold]")
+            tree = Tree(f"[bold]Replay chain from {safe(visible(run_id))}[/bold]")
             for n in results:
                 step = n.get("step", "?")
                 label = (
                     f"[dim]step {safe(step)}[/dim] "
-                    f"[cyan]{safe(n['kind'])}[/cyan]:[yellow]{safe(n['ref'])}[/yellow]"
+                    f"[cyan]{safe(visible(n['kind']))}[/cyan]:"
+                    f"[yellow]{safe(visible(n['ref']))}[/yellow]"
                 )
                 tree.add(label)
             console.print(tree)
@@ -370,15 +372,20 @@ def time_travel_cmd(
         typer.echo(json.dumps(results, indent=2))
     else:
         if not results:
-            console.print(f"[dim]No lineage edges for {safe(ref)} as of {safe(asof)}[/dim]")
+            console.print(
+                f"[dim]No lineage edges for {safe(visible(ref))} as of {safe(visible(asof))}[/dim]"
+            )
         else:
-            console.print(f"[bold]Lineage snapshot for {safe(ref)} as of {safe(asof)}:[/bold]")
+            console.print(
+                f"[bold]Lineage snapshot for {safe(visible(ref))} "
+                f"as of {safe(visible(asof))}:[/bold]"
+            )
             for row in results:
                 console.print(
-                    f"  [cyan]{safe(row['edge_type'])}[/cyan]  "
-                    f"{safe(row['source_kind'])}:{safe(row['source_ref'])}  ->  "
-                    f"{safe(row['target_kind'])}:{safe(row['target_ref'])}"
-                    f"  [dim]{safe(row['created_at'])}[/dim]"
+                    f"  [cyan]{safe(visible(row['edge_type']))}[/cyan]  "
+                    f"{safe(visible(row['source_kind']))}:{safe(visible(row['source_ref']))}  ->  "
+                    f"{safe(visible(row['target_kind']))}:{safe(visible(row['target_ref']))}"
+                    f"  [dim]{safe(visible(row['created_at']))}[/dim]"
                 )
 
 
