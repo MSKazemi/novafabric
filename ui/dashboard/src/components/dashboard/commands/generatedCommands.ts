@@ -176,6 +176,7 @@ const COMPACT: readonly CompactCommand[] = [
     ["--profile", "Compliance profile ID: nist-ai-rmf, eu-ai-act-high-risk, gdpr, soc2-type2, iso42001, scientific-reproducibility. Or a path to a custom profile YAML.", {"defaultValue": "nist-ai-rmf"}],
     ["--output", "Output ZIP path"],
     ["--require-seal", "Score only files a verifying seal covers, also where sealing is not configured (it is always so where it is)", {"type": "toggle"}],
+    ["--allow-unsafe-skips", "Include capsules whose redaction-proof.json records unsafe_skips or is not usable (as nova export-blob).", {"type": "toggle"}],
   ]],
   ["audit coverage", "audit", "Show regulatory control coverage for a data directory (CI gate).", [
     ["--data-dir", "Data root holding a capsules/ directory. Default: the capsules `nova capture` writes ($NOVAFABRIC_CAPSULE_DIR, else $NOVAFABRIC_HOME/capsules)."],
@@ -1018,6 +1019,7 @@ const COMPACT: readonly CompactCommand[] = [
     ["--data-dir", "Capsule data directory containing capsule.yaml and payload files.", {"required": true}],
     ["--contact-email", "Optional contact email written to bag-info.txt.", {"defaultValue": ""}],
     ["--no-audit-report", "Exclude audit-report.json from the bag payload even if present.", {"type": "toggle"}],
+    ["--allow-unsafe-skips", "Permit export when redaction-proof.json records unsafe_skips or is not usable (as nova export-blob).", {"type": "toggle"}],
   ]],
   ["export-examiner iso42001", "audit", "Export an ISO/IEC 42001 AI Management System evidence package.", [
     ["--output", "Output path for the ISO 42001 evidence package ZIP.", {"required": true}],
@@ -1093,6 +1095,7 @@ const COMPACT: readonly CompactCommand[] = [
   ["export-rocrate", "audit", "Export a capsule as an RO-Crate v1.1 ZIP archive.", [
     ["capsule-dir", "", {"required": true}],
     ["--output", "Output ZIP file path (default: <capsule_dir>.rocrate.zip)"],
+    ["--allow-unsafe-skips", "Permit export when redaction-proof.json records unsafe_skips or is not usable (as nova export-blob).", {"type": "toggle"}],
   ]],
   ["export-rocrate-science", "audit", "Export a science capsule as a Workflow-Run-RO-Crate science profile (NF-324).", [
     ["--capsule", "Capsule directory or run id.", {"required": true}],
@@ -1101,6 +1104,7 @@ const COMPACT: readonly CompactCommand[] = [
     ["--doi", "DOI of the research object."],
     ["--orcid", "Contributor ORCID iD (repeatable). Recorded as reference. (repeatable — add more in your terminal)"],
     ["--ror", "Organisation ROR id (repeatable). (repeatable — add more in your terminal)"],
+    ["--allow-unsafe-skips", "Permit export when redaction-proof.json records unsafe_skips or is not usable (as nova export-blob).", {"type": "toggle"}],
     ["--json", "Print the fair_binding record as JSON.", {"type": "toggle"}],
   ]],
   ["export-ropa", "audit", "Export a GDPR Art.30 Records of Processing Activities entry from a capsule.", [
@@ -1505,7 +1509,7 @@ const COMPACT: readonly CompactCommand[] = [
   ["lineage root-cause", "audit", "Rank upstream lineage nodes by root-cause likelihood for a failed run.", [
     ["run-id", "", {"required": true}],
     ["--depth", "Max provenance depth.", {"type": "number", "defaultValue": "5"}],
-    ["--capsule-dir", "Capsule storage dir for ADR-0084 step-level taxonomy (defaults to none: lineage payload cues only)."],
+    ["--capsule-dir", "Capsule storage dir: run status and error for the ranking, and ADR-0084 step-level taxonomy (defaults to none: lineage payload cues only)."],
     ["--output", "Output format.", {"type": "select", "defaultValue": "text", "options": ["", "text", "json"]}],
   ]],
   ["lineage time-travel", "audit", "Show lineage edges as they existed at a specific UTC timestamp.", [
@@ -1571,7 +1575,8 @@ const COMPACT: readonly CompactCommand[] = [
     ["--capsule-dir", "Active capsule directory. Falls back to $NOVAFABRIC_CAPSULE_DIR."],
     ["--span-id", "Parent OTel span id (16 hex chars). Falls back to $NOVAFABRIC_SPAN_ID, then to '0'*16."],
     ["--listen", "HTTP mode: bind a TCP listener at host:port (e.g. 127.0.0.1:8765). When set, --upstream-url is required and the trailing COMMAND is ignored."],
-    ["--upstream-url", "HTTP mode: upstream MCP server URL (e.g. http://localhost:9000/mcp). Required with --listen."],
+    ["--upstream-url", "HTTP mode: upstream MCP server URL, requested exactly as given (e.g. http://localhost:9000/mcp). Required with --listen."],
+    ["--upstream-timeout", "HTTP mode: timeout in seconds for each upstream read, not the whole call (default: 3600). Connecting gives up after at most 5s per address; a message that expects no reply waits at most 60s.", {"type": "number"}],
     ["--allowed-host", "HTTP mode: also answer requests addressed to this host name (no port). Loopback names and the --listen host are always answered. Repeatable. (repeatable — add more in your terminal)"],
   ]],
   ["media list", "debug", "List every content-addressed media part recorded on the capsule's model calls.", [
@@ -1936,7 +1941,7 @@ const COMPACT: readonly CompactCommand[] = [
     ["--output-dir", "Base dir for replay output (default: $NOVAFABRIC_HOME/replays)"],
     ["--intervention-file", "InterventionSpec YAML for --mode intervention (experimental, ADR-0086)"],
     ["--environment", "Experimental (ADR-0126): only replay a capsule that recorded this deployment_environment (e.g. staging). Exit 2, before anything runs, if it recorded another value or none."],
-    ["--permissive", "mocked mode (ADR-0300): do NOT fail on divergence. A model call with no recorded response gets an empty reply, unsupported model surfaces and unanswered model requests run LIVE (printed and counted), an unmatched intercepted tool call runs live only if an --allow-* flag permits its mutation class (MCP: --allow-unknown-mutation; record.tool, Google ADK, OpenAI Agents, LangChain and Pydantic AI tools: their declared class, LangChain and Agents tools not passed through wrap_tools: unknown), never if replay.yaml says `allow: false`, and unconsumed recordings are only reported. Default is fail-closed.", {"type": "toggle"}],
+    ["--permissive", "mocked mode (ADR-0300): do NOT fail on divergence. A model call with no recorded response gets an empty reply, unsupported model surfaces and unanswered model requests run LIVE (printed and counted), an unmatched intercepted tool call runs live only if an --allow-* flag permits its mutation class (MCP: --allow-unknown-mutation; record.tool, Google ADK, OpenAI Agents, LangChain and Pydantic AI tools: their declared class, LangChain and Agents tools not passed through wrap_tools: unknown), never if replay.yaml says `allow: false`, and unconsumed recordings are only reported. Default is fail-closed. intervention mode: send a model request with no recorded answer, and start although replay.yaml says `allow: false` (that mode intercepts no tool).", {"type": "toggle"}],
     ["--allow-request-changes", "mocked mode only: a replayed model request whose model or messages differ from the recorded one is only reported (advisory model_request_content check), instead of failing the replay. Use it when you changed a prompt or model on purpose.", {"type": "toggle"}],
     ["--require-faithful", "mocked mode only, experimental (ADR-0321): exit 4 unless the replay's fidelity verdict is `faithful` -- the replay reproduced the recorded exit code, stdout (UUIDs masked), every file it wrote, renamed or removed, and the call sequence, with no divergence and no live call that replay can observe, in a launched Python process it observed, with something beyond the exit code compared. Anything required that was not compared or not observed (a file a served tool wrote, a capsule with no file record) is `not_compared`, exit 4 -- and exit 0 when it is, even for a faithful replay of a run that failed. Network observation coverage that is not complete (for example a request made through grpc or uvloop) is `not_compared` too, exit 4. A replay refused before it ran keeps its refusal code.", {"type": "toggle"}],
     ["--hermetic", "mocked mode only, experimental, Linux (ADR-0322): run the replayed process tree in a sandbox -- no network beyond its own loopback (host services included), host filesystem read-only except a private copy of the working directory (discarded afterwards, the directory itself is not written) and a temporary directory of the replay; served model/tool calls still work. Uses bubblewrap (host socket dirs masked) or, where user namespaces are restricted (stock Ubuntu 24.04), Landlock + seccomp (no TCP at all, loopback included; no UDP or Unix sockets; permissions and timestamps can still be changed there); the result names the mechanism and what it enforces. Refused with exit 5 (error.type HermeticUnavailable), before anything runs, if no backend can be set up here; never run un-isolated.", {"type": "toggle"}],
@@ -2323,6 +2328,7 @@ const COMPACT: readonly CompactCommand[] = [
     ["--output", "Path of the bundle ZIP to write.", {"required": true}],
     ["--session-dir", "Root directory holding session manifests. Defaults to $NOVAFABRIC_SESSION_DIR, then $NOVAFABRIC_HOME/sessions."],
     ["--capsule-dir", "Extra base directory searched as <capsule-dir>/<run_id> for members whose recorded path no longer resolves. Defaults to the default capsule directory."],
+    ["--allow-unsafe-skips", "Permit export of member capsules whose redaction-proof.json records unsafe_skips, or that have no usable proof (as nova export-blob).", {"type": "toggle"}],
     ["--json", "Emit the export report as JSON.", {"type": "toggle"}],
   ]],
   ["session import", "debug", "Verify a session bundle, then add it to the local sessions root.", [
@@ -2355,6 +2361,7 @@ const COMPACT: readonly CompactCommand[] = [
     ["--from", "First turn (sequence, inclusive) of a contiguous sub-range.", {"type": "number"}],
     ["--to", "Last turn (sequence, inclusive) of a contiguous sub-range.", {"type": "number"}],
     ["--turn-mode", "Pin one turn's mode as SEQ=MODE (repeatable), e.g. --turn-mode 2=forensic. Other turns use --mode. (repeatable — add more in your terminal)"],
+    ["--require-faithful", "mocked turns only, experimental (ADR-0321): exit 4 unless every selected turn was replayed and its fidelity verdict is `faithful`, with the same meaning as on `nova replay` -- and exit 0 when it is, even for a faithful replay of a run that failed. Turns left out after a halt fail it; --on-divergence continue replays them. A refused turn keeps exit 1. Turn statuses and the session verdict do not change.", {"type": "toggle"}],
     ["--dry-run", "Print the plan (turn order, per-turn effective mode, member integrity, mutating-tool exposure) without executing or writing anything.", {"type": "toggle"}],
   ]],
   ["session show", "debug", "Show the ordered turns of a session, with aggregate stats.", [
