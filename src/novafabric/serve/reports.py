@@ -143,6 +143,7 @@ def _cache_conn(db_path: Path) -> Any | None:
     try:
         con = sqlite3.connect(str(db_path))
         con.row_factory = sqlite3.Row
+        con.execute("PRAGMA secure_delete=ON")  # zero what is deleted
         widen_page_cache(con)
         ensure_runs_cache(con)
         if not has_cached_runs(con):

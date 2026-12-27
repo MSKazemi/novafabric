@@ -571,14 +571,36 @@ def _cannot_be_listed(capsule_dir: Path) -> bool:
     return False
 
 
+def _listed_manifest(capsule_dir: Path) -> dict[str, Any] | None:
+    """The manifest of one run of a list, or ``None`` for a run the list leaves out.
+
+    One that the file system will not give is listed with status ``unreadable``,
+    rather than fail the whole list or vanish from it.
+    """
+    try:
+        return load_capsule_manifest(capsule_dir)
+    except (FileNotFoundError, yaml.YAMLError):
+        return None
+    except OSError as exc:
+        _log.warning(
+            "run list: capsule %s listed as unreadable: %s",
+            capsule_dir.name, type(exc).__name__,
+        )
+        return {
+            "status": UNREADABLE_STATUS,
+            "model_call_count": None,
+            "tool_call_count": None,
+            "mutating_tool_count": None,
+        }
+
+
 def _summaries_of(dirs: list[Path]) -> list[dict[str, Any]]:
     summaries: list[dict[str, Any]] = []
     for d in dirs:
         if _cannot_be_listed(d):
             continue
-        try:
-            m = load_capsule_manifest(d)
-        except (FileNotFoundError, yaml.YAMLError):
+        m = _listed_manifest(d)
+        if m is None:
             continue
         summaries.append(summarize_manifest(d, m))
     # Newest first
@@ -601,9 +623,8 @@ def run_summaries_for(base: Path, run_ids: list[str]) -> list[dict[str, Any]]:
             break
         if _cannot_be_listed(d):
             continue
-        try:
-            m = load_capsule_manifest(d)
-        except (FileNotFoundError, yaml.YAMLError):
+        m = _listed_manifest(d)
+        if m is None:
             continue
         rid = (manifest_run_id(m, d.name) if m.get("run_id") else None) or d.name
         if rid in wanted and rid not in found:

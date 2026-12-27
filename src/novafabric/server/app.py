@@ -11,6 +11,7 @@ Usage:
 
 from __future__ import annotations
 
+import asyncio
 import importlib.metadata as importlib_metadata
 import logging
 from contextlib import asynccontextmanager
@@ -19,6 +20,7 @@ from typing import Any, AsyncGenerator
 from fastapi import Depends, FastAPI
 
 from novafabric._paths import default_capsule_dir
+from novafabric.retention.deferred_scrub import DeferredScrub
 from novafabric.retention.holds import HoldLocations
 from novafabric.serve.csp import NO_SCRIPT_POLICY
 from novafabric.serve.off_loop import ManifestReadsBusy
@@ -326,9 +328,11 @@ def create_app(config: ServerConfig) -> FastAPI:
             )
             dispatcher.start()
             app.state.webhook_dispatcher = dispatcher
+        app.state.deferred_scrub.request_if_pending(db_path)  # left by an earlier process
         # Reads must go on when the volume fills up.
         with registry_held_open(db_path):
             yield
+        await asyncio.to_thread(app.state.deferred_scrub.drain, 30.0)
         # Shutdown: stop the webhook dispatcher (if any); nothing for SQLite.
         if dispatcher is not None:
             dispatcher.stop()
@@ -361,6 +365,9 @@ def create_app(config: ServerConfig) -> FastAPI:
     # One per app, for every route that checks holds before it deletes: storage
     # that was there at the start or at an earlier request and is gone refuses.
     app.state.hold_locations = HoldLocations(default_capsule_dir())
+
+    # Rewrites the databases after deletes, off the request and once for many.
+    app.state.deferred_scrub = DeferredScrub()
 
     # ADR-0184: insecure opt-out must be loud — anonymous admin on every request.
     if config.insecure_no_auth and not config.oidc.enabled:

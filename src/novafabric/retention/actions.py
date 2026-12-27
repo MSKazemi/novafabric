@@ -60,6 +60,7 @@ from novafabric.retention.derived import (
     graph_entry,
     not_erased,
     scrub,
+    scrub_pending,
 )
 from novafabric.retention.external import ExternalStores
 from novafabric.retention.holds import HoldLocations
@@ -425,9 +426,13 @@ class SweepExecutor:
                 if not self._gone or len(waiting) >= group:
                     self._finish(waiting, records, dry_run=dry_run)
         finally:  # Ctrl-C too: what was purged is purged, and must be on record
-            self._finish(waiting, records, dry_run=dry_run)
-        if self._purged:
-            self.scrub_failures = scrub()
+            try:
+                self._finish(waiting, records, dry_run=dry_run)
+            finally:
+                # Here too, so an interrupted pass rewrites the databases. A pass
+                # that was killed, or could not, leaves it pending for this one.
+                if not dry_run and (self._purged or scrub_pending()):
+                    self.scrub_failures = scrub()
         return records
 
     def _finish(

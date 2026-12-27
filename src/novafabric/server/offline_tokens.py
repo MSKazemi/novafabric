@@ -171,6 +171,7 @@ def _get_conn(db_path: Path) -> sqlite3.Connection:
     with naming_database(db_path):
         conn = sqlite3.connect(str(db_path))
         conn.row_factory = sqlite3.Row
+        conn.execute("PRAGMA secure_delete=ON")  # zero what is deleted
         conn.execute(_DDL)
         conn.commit()
     return conn

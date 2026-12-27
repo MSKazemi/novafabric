@@ -1449,6 +1449,11 @@ def create_app(
 
     _db_path = db_path  # capture for lifespan closure
 
+    from novafabric.retention.deferred_scrub import DeferredScrub  # noqa: PLC0415
+
+    # Rewrites the databases after deletes, off the request and once for many.
+    deferred_scrub = DeferredScrub()
+
     # Per-app instance state. Both of these were module-level singletons, which
     # made every app in a process share one bus and one stats cache: an SSE
     # subscriber on app A received app B's runs, and /api/stats could serve app
@@ -1539,6 +1544,8 @@ def create_app(
         except Exception as _exc:  # noqa: BLE001
             logger.debug("runs index: startup build failed (non-fatal): %s", _exc)
 
+        deferred_scrub.request_if_pending(_db_path)  # a server stopped before its scrub
+
         # Auto-seed topology from existing capsules on disk (if enabled).
         if _topo_hooks["seed_fn"] is not None:
             try:
@@ -1605,6 +1612,7 @@ def create_app(
                     except Exception:  # noqa: BLE001
                         pass
             # A running KG worker finishes its capsule and closes the store.
+            await asyncio.to_thread(deferred_scrub.drain, 30.0)
             await asyncio.to_thread(_kg.stop)
             await asyncio.to_thread(_spkg.stop)
             _bg_tasks = [_kg_task, _cost_task]
@@ -1657,6 +1665,7 @@ def create_app(
     )
     # Read by the HTTP guard below and by every WebSocket route (TV-5 included).
     app.state.allowed_hosts = hosts
+    app.state.deferred_scrub = deferred_scrub
 
     # The bodies in hand together (default: on a shared server only). Added before
     # the per-request cap, so that the cap wraps it: a body over the cap is a 413,
@@ -6982,6 +6991,9 @@ def create_app(
                 _run_id_for_capsule,
                 _write_proof,
             )
+            from novafabric.registry.redaction_purge import (  # noqa: PLC0415
+                forget_redacted_text,
+            )
         except ImportError as e:
             raise HTTPException(
                 status_code=501,
@@ -7066,6 +7078,9 @@ def create_app(
         class _WritesUnfinishedError(Exception):
             """The writes after the scan stopped: the run may be partly redacted."""
 
+        #: Databases that may still hold the text the redaction took out.
+        copies_left: list[str] = []
+
         def _redact_and_write() -> tuple[dict[str, Any], dict[str, Any]]:
             """The new proof, and what was accepted on the earlier proof's word."""
             # A prior proof is read before the scan: if it cannot be used, nothing is
@@ -7106,6 +7121,12 @@ def create_app(
                         _write_proof(proof_path, proof)
                     except Exception as e:
                         raise _WritesUnfinishedError(type(e).__name__) from e
+                    finally:
+                        # Also when the writes stop part way: what was rewritten is taken
+                        # out of the search index and cache entries too.
+                        copies_left.extend(
+                            forget_redacted_text(cdir, proof_run_id, registry_path=db_path)
+                        )
                     try:
                         relist(cdir, listed | accepted)
                     except RelistError as e:
@@ -7251,6 +7272,7 @@ def create_app(
             actor_token_fp=actor_fp,
             extra={
                 "findings_count": findings,
+                "derived_copies_cleared": not copies_left,
                 **{k: v for k, v in accepted_answer.items() if k == "accepted_through_proof"},
             },
         )
@@ -7259,6 +7281,10 @@ def create_app(
             "findings_count": findings,
             "proof_path": str(proof_path),
             **accepted_answer,
+            # False: the run is redacted, but its copies could not be rewritten;
+            # redact it again once nothing else uses the databases. True does not
+            # promise that no byte of the earlier text is left in their files.
+            "derived_copies_cleared": not copies_left,
         }
 
     # ---------- Layer B: Validate capsule ----------
@@ -11974,6 +12000,8 @@ def create_app(
             if left:
                 detail += f"; these stores may still hold the run: {', '.join(left)}"
             raise HTTPException(status_code=500, detail=detail) from lost
+        finally:  # in the background: a scrub takes as long as the search index is big
+            deferred_scrub.request(_db_path)
         return {"ok": True, "run_id": run_id, "note": note, **partly}
 
     # ---------- v0.20.0: unregister, doctor, policy test/explain, audit extensions ----------

@@ -45,7 +45,8 @@ work through the lists below.
 Stop every server, capture, proxy and retention sweep, install the new release, start one server, check `/readyz`
 and reload open dashboard pages. An older process does not take the new delete lock, so do not run both releases
 on one store. There is no database migration to run; `dek.db` gets one table, `dek_last_used`, the first time the
-new release opens it. The dashboard API contract is now 1.12.
+new release opens it, and the content-search index gains one column and one small table, which earlier releases
+ignore. The dashboard API contract is now 1.12.
 
 ### After (to v0.128.0)
 
@@ -83,6 +84,7 @@ new release opens it. The dashboard API contract is now 1.12.
 | These commands now print `Registry: <path> (from <source>)` on stderr. stdout and `--json` output are unchanged. | a script that reads `2>&1` must skip that line |
 | `nova serve --db-path`: the dashboard role list, assign and revoke now use that file. Before, they used the default registry, so a revoke answered 200 while the named file still held the role. | open the role list, and revoke again what should be gone |
 | Rotating an expired API key is refused (exit 1, or a 400). Before, it returned a key that never worked. | create a new key with `nova server api-key create` |
+| **Text that `nova redact` removed could stay in the content-search index** of earlier releases. The first ingest or `nova search --reindex` reads every indexed capsule once more. | run `nova redact <capsule>` again on each capsule you redacted with an earlier release; then, with every server, capture and sweep stopped, run `nova search --reindex --all`; then delete old backups of `registry.db`. The first rewrites the run's entries in the search index, runs list, lineage and `nova query` cache even when it finds nothing new (`nova search --reindex --all` alone keeps the old lineage rows). The second rebuilds the search index, so that removed text is gone from it, also that of deleted runs, and compacts the local databases. A sealed capsule is refused with the command to use, which removes its seal. [What it does not reach](../cli-reference.md#nova-redact-capsule) |
 
 Then run the general checks in [§8](#8-post-upgrade-verification).
 

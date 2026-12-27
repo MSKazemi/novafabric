@@ -58,6 +58,7 @@ from novafabric._capsule_manifest import (
     CapsuleManifestError,
     read_capsule_manifest,
 )
+from novafabric._utf8 import encodable
 from novafabric.capture.record_roles import logical_model_calls
 from novafabric.cost.pricing_catalog import measured_tokens, usage_incomplete
 from novafabric.eval.score_store import capsule_scores
@@ -301,7 +302,9 @@ def run_dates_of(capsule_dir: Path, stamp: ManifestStamp) -> RunDates | None:
 
 def _opt_str(value: Any) -> str | None:
     if isinstance(value, str) and value:
-        return value
+        # A lone surrogate, which JSON and YAML can spell, cannot be bound by
+        # SQLite: one such value would fail the query over the whole store.
+        return str(encodable(value))
     return None
 
 
@@ -461,7 +464,8 @@ def _score_rows(capsule_dir: Path, dims: dict[str, Any]) -> list[ScoreRow]:
             continue
         rows.append(
             ScoreRow(**dims, log_level=None, model=None, model_id=None,
-                     name=score.name, value=value, subject=score.subject,
+                     name=str(encodable(score.name)), value=value,
+                     subject=str(encodable(score.subject)),
                      imported_human=score.imported and score.source is ScoreSource.HUMAN)
         )
     return rows
@@ -480,7 +484,7 @@ def scan_capsule(capsule_dir: Path) -> tuple[list[CallRow], list[ScoreRow]] | No
         return None
     metadata_raw = manifest.get("metadata")
     metadata: dict[str, Any] = metadata_raw if isinstance(metadata_raw, dict) else {}
-    run_id = _opt_str(manifest.get("run_id")) or capsule_dir.name
+    run_id = _opt_str(manifest.get("run_id")) or str(encodable(capsule_dir.name))
     dims: dict[str, Any] = {
         "run_id": run_id,
         "created_at": _to_epoch(manifest.get("created_at"), source=capsule_dir),

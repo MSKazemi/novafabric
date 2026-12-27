@@ -269,6 +269,7 @@ class LineageStore:
         capsule_run_id: str,
         *,
         folder: str | None = None,
+        rewrite_nodes: bool = False,
     ) -> int:
         """Replace the edges indexed under *capsule_run_id*, in one transaction.
 
@@ -278,6 +279,9 @@ class LineageStore:
         *folder* is the capsule's directory name, given when the run id was read from its
         manifest. What an earlier import stored under a folder name is then replaced too.
 
+        With *rewrite_nodes*, for a redacted capsule, the nodes the run introduced are
+        written again as well: otherwise a node keeps what it was first stored with.
+
         Raises:
             LineageRunHeldError: *folder* is not the run id, and the run holds an edge
                 that this capsule does not have. It is a trimmed copy or another capsule
@@ -286,9 +290,21 @@ class LineageStore:
         dropped = 0
         with self._conn:
             stale: set[str] = set()
-            if folder is not None:
+            owned: set[str] = set()
+            if rewrite_nodes or folder is not None:
                 # Read and write under one lock, so that no import lands in between.
                 self._conn.execute("BEGIN IMMEDIATE")
+            if rewrite_nodes:
+                owned = {
+                    row[0]
+                    for row in self._conn.execute(
+                        "SELECT node_id FROM lineage_nodes WHERE first_seen_capsule_run_id = ?",
+                        (capsule_run_id,),
+                    )
+                }
+                # Unused nodes go; one that another run uses stays, to be rewritten.
+                remove_run_lineage(self._conn, capsule_run_id)
+            if folder is not None:
                 edge_ids = {edge.edge_id for edge in edges}
                 held = {
                     row[0]
@@ -323,6 +339,17 @@ class LineageStore:
                         json.dumps(node.payload),
                     ),
                 )
+                if node.node_id in owned:
+                    self._conn.execute(
+                        "UPDATE lineage_nodes SET ref = ?, payload = ?, "
+                        "first_seen_capsule_run_id = ? WHERE node_id = ?",
+                        (
+                            node.ref,
+                            json.dumps(node.payload),
+                            node.first_seen_capsule_run_id,
+                            node.node_id,
+                        ),
+                    )
             for edge in edges:
                 src_node_id = self._resolve_node_id(edge.source, nodes)
                 tgt_node_id = self._resolve_node_id(edge.target, nodes)

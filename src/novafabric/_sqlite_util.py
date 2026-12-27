@@ -156,7 +156,11 @@ def connect_sqlite(
     check_same_thread: bool = True,
     busy_timeout_ms: int = DEFAULT_BUSY_TIMEOUT_MS,
 ) -> sqlite3.Connection:
-    """Open a SQLite connection with ``busy_timeout`` set.
+    """Open a SQLite connection with ``busy_timeout`` and ``secure_delete`` set.
+
+    ``secure_delete`` zeroes what a write frees, so less deleted text stays in the
+    file; copies SQLite made while moving rows can remain. It covers only the
+    connections that have it, so every writer sets it.
 
     Args mirror ``sqlite3.connect`` for the options we use; callers remain free
     to set journal mode / synchronous afterwards.
@@ -165,6 +169,7 @@ def connect_sqlite(
     with naming_database(db_path):
         conn = sqlite3.connect(str(db_path), check_same_thread=check_same_thread)
     conn.execute(f"PRAGMA busy_timeout={int(busy_timeout_ms)}")
+    conn.execute("PRAGMA secure_delete=ON")
     return conn
 
 

@@ -2354,7 +2354,7 @@ export const api = {
   exactReplay: (run_id: string, confirmed = true) =>
     postReplay(`/api/runs/${encodeURIComponent(run_id)}/replay/exact`, confirmed),
   redact: (run_id: string, confirmed = true) =>
-    accepted(postJson<{ ok: boolean; findings_count: number; proof_path: string }>(
+    accepted(postJson<{ ok: boolean; findings_count: number; proof_path: string; derived_copies_cleared?: boolean }>(
       `/api/runs/${encodeURIComponent(run_id)}/redact`,
       { confirmed },
     )),

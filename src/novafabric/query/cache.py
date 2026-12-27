@@ -57,6 +57,7 @@ from pathlib import Path
 
 from novafabric._paths import nova_home
 from novafabric._sqlite_util import refuse_database_in_sealed_capsule
+from novafabric._utf8 import encodable
 from novafabric.capsule._manifest_write import SealedCapsuleError
 from novafabric.eval.score_store import ScoreKey, score_store, stored_score_keys
 from novafabric.query.errors import QueryExecutionError, QueryIndexError, QueryNotReadyError
@@ -120,7 +121,10 @@ CACHE_SCHEMA_VERSION = 1
 #:
 #: ``8``: a score row carries its subject and whether it is an imported human score. A
 #: version-7 cache would report no disagreement and no import.
-INDEXER_SCHEMA_VERSION = 8
+#:
+#: ``9``: a lone surrogate in a text value is indexed as U+FFFD. A version-8
+#: cache may hold the surrogate, which the in-memory index cannot take.
+INDEXER_SCHEMA_VERSION = 9
 
 #: Files whose content the indexer reads. Any change to one of these changes the
 #: rows a capsule contributes, so each is part of the signature.
@@ -163,9 +167,19 @@ def cache_db_path() -> Path:
     return nova_home() / "query-index.db"
 
 
+def _storable(key: str) -> bool:
+    """Whether SQLite can hold *key*: a path that is not UTF-8 arrives with surrogates.
+
+    Such a capsule is read every time, and nothing of it is ever cached.
+    """
+    return str(encodable(key)) == key
+
+
 def forget_capsule(conn: sqlite3.Connection, capsule_dir: Path) -> None:
     """Drop one capsule's cached rows (a purge). No commit."""
     key = f"{capsule_dir.parent.resolve()}/{capsule_dir.name}"
+    if not _storable(key):
+        return
     for table in ("capsules", "run_dates"):
         if conn.execute("SELECT 1 FROM sqlite_master WHERE name = ?", (table,)).fetchone():
             conn.execute(f"DELETE FROM {table} WHERE capsule_key = ?", (key,))  # noqa: S608
@@ -273,6 +287,7 @@ def _open(path: Path, *, write: bool, wait_s: float = 0.0) -> sqlite3.Connection
         conn = sqlite3.connect(
             path, timeout=wait_s if write else 5.0, isolation_level=None
         )
+        conn.execute("PRAGMA secure_delete=ON")  # zero what is deleted
         conn.execute("PRAGMA journal_mode=WAL")
         conn.executescript(_SCHEMA)
         if write:
@@ -438,7 +453,7 @@ class RunDateStore:
 
 
 def _load_dates(path: Path, base: str) -> dict[str, tuple[str, RunDates]]:
-    conn = _open(path, write=False)
+    conn = _open(path, write=False) if _storable(base) else None
     if conn is None:
         return {}
     try:
@@ -464,11 +479,17 @@ def _save_dates(path: Path, fresh: dict[str, tuple[str, RunDates]], gone: list[s
     if conn is None:
         return
     try:
-        conn.executemany("DELETE FROM run_dates WHERE capsule_key = ?", [(k,) for k in gone])
+        conn.executemany(
+            "DELETE FROM run_dates WHERE capsule_key = ?", [(k,) for k in gone if _storable(k)]
+        )
         conn.executemany(
             "INSERT OR REPLACE INTO run_dates VALUES (?, ?, ?, ?)",
             # Under the write lock: a run purged meanwhile must not come back.
-            [(k, stamp, *dates) for k, (stamp, dates) in fresh.items() if os.path.isdir(k)],
+            [
+                (k, stamp, *dates)
+                for k, (stamp, dates) in fresh.items()
+                if _storable(k) and os.path.isdir(k)
+            ],
         )
         conn.commit()
     except sqlite3.Error as exc:
@@ -720,6 +741,8 @@ def _is_capsule(key: str) -> bool:
 
 
 def _is_cached(conn: sqlite3.Connection | None, key: str, signature: str) -> bool:
+    if not _storable(key):
+        return True  # there is nothing a filling scan could add for it
     if conn is None:
         return False
     try:
@@ -734,7 +757,7 @@ def _cached_rows(
     conn: sqlite3.Connection | None, key: str, signature: str
 ) -> tuple[list[CallRow], list[ScoreRow]] | None:
     """The stored rows of an unchanged capsule; ``None`` means it has to be scanned."""
-    if conn is None:
+    if conn is None or not _storable(key):
         return None
     try:
         found = conn.execute(
@@ -845,9 +868,10 @@ def _write_back(
         try:
             # A purge moves the capsule away before it forgets the row, so a
             # scan that began earlier must not write it back. Under the write lock.
+            refreshed = {key: v for key, v in refreshed.items() if _storable(key)}
             gone = [key for key in refreshed if not Path(key).is_dir()]
             refreshed = {key: v for key, v in refreshed.items() if key not in gone}
-            stale = stale.union(gone)
+            stale = {key for key in stale.union(gone) if _storable(key)}
             if rebuilt is not None:
                 base, keep = rebuilt
                 stored = [

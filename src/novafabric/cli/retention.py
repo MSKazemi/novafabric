@@ -1028,7 +1028,9 @@ def apply_cmd(
 
     A purge also removes the run's search, lineage, metadata and query-cache
     rows, then VACUUMs those SQLite databases once. That takes time and free disk
-    in proportion to their size; a database in use is reported on stderr.
+    in proportion to their size; a database in use is reported on stderr. Words
+    of purged runs can stay in the search index; only `nova search --reindex
+    --all` removes them.
 
     Capture capsules (capsule.yaml, written by `nova capture` and the adapters)
     are acted on only when retention-policy.yaml sets
@@ -1223,10 +1225,12 @@ def apply_cmd(
             + _leftover_advice(resolved_dir, tomb, registry, capsule_dir),
             err=True,
         )
+    from novafabric.retention.derived import scrub_advice  # noqa: PLC0415
+
     for failure in executor.scrub_failures:
         typer.echo(
-            f"Warning: purged, but deleted text may remain in {failure}. "
-            "Stop what is using the database and run VACUUM on it.",
+            f"Warning: deleted text may remain in {failure}. "
+            f"Stop what is using the database, then {scrub_advice(failure)}.",
             err=True,
         )
     excluded = sweep.preview(registry, sweep.excluded, retention_months)

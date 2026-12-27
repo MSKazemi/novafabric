@@ -60,6 +60,7 @@ from novafabric._utf8 import encodable
 from novafabric.eval.score_submission import (
     ScoreSubmissionRequest as _ScoreSubmissionRequest,
 )
+from novafabric.retention.deferred_scrub import DeferredScrub
 from novafabric.retention.derived import (
     GraphEntry,
     RunIdDirs,
@@ -161,6 +162,14 @@ def _unpack_slot(request: Request, limits: Any) -> AbstractAsyncContextManager[A
 
 # Matches OrphanManager.pending_parent_timeout_s default (FR-14).
 _ORPHAN_TIMEOUT_S: float = 86_400.0
+
+
+def _deferred_scrub(request: Request) -> DeferredScrub:
+    """The app's scrubber, which reduces what deletes leave of their text."""
+    scrubber = getattr(request.app.state, "deferred_scrub", None)
+    if scrubber is None:
+        scrubber = request.app.state.deferred_scrub = DeferredScrub()
+    return scrubber
 
 
 def _notify_webhooks_capsule_created(request: Request, run_id: str) -> None:
@@ -978,6 +987,8 @@ def _delete_one(
             f"the capsule was deleted, but its audit entry was not written: {reason}",
             {"run_id": run_id, **partly},
         )
+    finally:  # in the background: a scrub takes as long as the search index is big
+        _deferred_scrub(request).request(db_path)
     return {"ok": True, "run_id": run_id, "audit": {"action": "capsule_delete"}, **partly}
 
 
@@ -1340,6 +1351,8 @@ def _bulk_delete(
             set_ingest_tracked(batch, False)
         except Exception:  # noqa: BLE001 — the deletes are done; report them
             logger.warning("bulk delete: ingest tracker rows not removed", exc_info=True)
+        if gone:  # once for the batch, to leave less of the deleted text behind
+            _deferred_scrub(request).request(db_path)
 
     if refusals:
         # One chained refusal entry per request (spec: keep the log bounded).

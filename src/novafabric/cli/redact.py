@@ -826,6 +826,8 @@ def redact_cmd(
         return
 
     # Re-scan path: run scanner with optional overrides; carry over unsafe_skips.
+    from novafabric.registry.redaction_purge import forget_redacted_text  # noqa: PLC0415
+
     run_id = _run_id_for_capsule(capsule_dir)
     prior_unsafe_skips: list[dict[str, Any]] = []
     prior_proof_id = None
@@ -895,8 +897,14 @@ def redact_cmd(
                             capsule_dir, [*staged.refs, proof_path.name]
                         )
                         accepted = explained_by_redaction(capsule_dir, earlier_proof)
-                        staged.commit(operation="nova redact")
-                        _write_proof(proof_path, proof)
+                        try:
+                            staged.commit(operation="nova redact")
+                            _write_proof(proof_path, proof)
+                        finally:
+                            # Also when the writes stop part way: what was rewritten
+                            # is taken out of the search index and cache entries too.
+                            copies_left = forget_redacted_text(capsule_dir, run_id)
+                            entry["derived_copies_cleared"] = not copies_left
                     _relist_and_say(capsule_dir, listed | accepted, entry)
                     _say_accepted(
                         accepted, earlier_proof, entry, skips_dropped=clear_unsafe_skips
@@ -933,3 +941,11 @@ def redact_cmd(
         f"[green]✓[/green] re-redacted {escape(capsule_dir.name)}: "
         f"{total} findings, {skip_count} unsafe_skips"
     )
+    if copies_left:
+        err_console.print(
+            "[red]✗[/red] the capsule is redacted, but its earlier text may remain in "
+            f"{escape(', '.join(copies_left))}. Stop what is using it (`nova serve`) and "
+            "run `nova redact` again.",
+            soft_wrap=True,
+        )
+        raise typer.Exit(code=1)

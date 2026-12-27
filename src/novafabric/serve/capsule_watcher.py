@@ -134,6 +134,17 @@ def resolve_watcher_settings(
 # ── helpers ───────────────────────────────────────────────────────────────
 
 
+def _note_unreadable(conn: sqlite3.Connection, capsule_path: Path, exc: Exception) -> None:
+    """A capsule whose manifest cannot be read: not listed, and searches say so."""
+    from novafabric.query.content_index import note_unreadable_capsule  # noqa: PLC0415
+
+    logger.warning(
+        "capsule watcher: skipped capsule %s: capsule.yaml unreadable: %s",
+        capsule_path.name, type(exc).__name__,
+    )
+    note_unreadable_capsule(conn, capsule_path)
+
+
 def _manifest_to_summary(capsule_path: Path, m: dict[str, Any]) -> dict[str, Any]:
     """Convert a capsule.yaml dict to a runs_cache-compatible summary dict."""
     from novafabric.registry.runs_cache import manifest_run_id  # noqa: PLC0415
@@ -305,16 +316,6 @@ class WatchdogBackend:
         if not self._scheduled and capsule_dir.exists():
             self._schedule()
 
-        import yaml  # noqa: PLC0415
-
-        from novafabric.registry.runs_cache import (  # noqa: PLC0415
-            _warn_conflict,
-            drop_if_capsule_gone,
-            rival_holder,
-            upsert_run,
-        )
-        from novafabric.serve.capsule_loader import load_manifest_for_index  # noqa: PLC0415
-
         inserted = 0
         if self._overflowed.is_set():
             # The bounded queue overflowed since the last poll: events were
@@ -333,7 +334,11 @@ class WatchdogBackend:
                 self.QUEUE_MAX,
                 capsule_dir,
             )
-            inserted += build_runs_index(capsule_dir, conn, incremental=True)
+            try:
+                inserted += build_runs_index(capsule_dir, conn, incremental=True)
+            except sqlite3.Error:
+                self._overflowed.set()  # still to be done
+                raise
         # Directories still waiting for their manifest are re-checked first.
         candidates: list[Path] = sorted(self._pending)
         self._pending.clear()
@@ -343,37 +348,20 @@ class WatchdogBackend:
             except queue.Empty:
                 break
         # One directory can be both pending and queued again; visit it once.
-        for p in dict.fromkeys(candidates):
-            if self._awaiting_manifest(p):
-                # A capture still running: its capsule.yaml is written at
-                # finalize. Look again next poll rather than lose the run.
-                self._keep_pending(p)
-                continue
-            # A watch event for a link (to a directory anywhere) is not a
-            # capsule this server lists: iter_capsule_dirs' rule, per event.
-            if p.is_symlink() or not is_capsule_regular_file(p, "capsule.yaml"):
-                continue
+        todo = list(dict.fromkeys(candidates))
+        for done, p in enumerate(todo):
             try:
-                m = load_manifest_for_index(p)
-            except FileNotFoundError:
-                if self._awaiting_manifest(p):
-                    self._keep_pending(p)
-                continue
-            except yaml.YAMLError:
-                continue
-            summary = _manifest_to_summary(p, m)
-            run_id = summary["run_id"]
-            holder = rival_holder(conn, run_id, p)
-            if holder is not None:
-                _warn_conflict(run_id, holder.name, p.name)
-                continue
-            upsert_run(conn, summary)
-            if drop_if_capsule_gone(conn, run_id, p):
-                continue
-            # ADR-0204 (experimental): fail-open content indexing on ingest.
-            from novafabric.query.content_index import maybe_index_capsule  # noqa: PLC0415
-            maybe_index_capsule(conn, p, run_id)
-            inserted += 1
+                inserted += self._ingest_candidate(conn, p)
+                conn.commit()
+            except sqlite3.Error as exc:
+                conn.rollback()
+                logger.warning(
+                    "capsule watcher: the registry did not take %s, trying again: %s",
+                    p.name, exc,
+                )
+                for left in todo[done:]:
+                    self._keep_pending(left)
+                break
         if self._refused and len(self._pending) < self.PENDING_MAX:
             # Room again after a refusal. The refused directory may still be
             # running: the rescans while saturated found no manifest, and once
@@ -388,6 +376,53 @@ class WatchdogBackend:
             # behaviour) until there is room; its manifest is found when written.
             self._overflowed.set()
         return inserted
+
+    def _ingest_candidate(self, conn: sqlite3.Connection, p: Path) -> int:
+        """List and index one directory; 1 once both are written, else 0."""
+        import yaml  # noqa: PLC0415
+
+        from novafabric.query.content_index import maybe_index_capsule  # noqa: PLC0415
+        from novafabric.registry.runs_cache import (  # noqa: PLC0415
+            _warn_conflict,
+            drop_if_capsule_gone,
+            rival_holder,
+            upsert_run,
+        )
+        from novafabric.serve.capsule_loader import load_manifest_for_index  # noqa: PLC0415
+
+        if self._awaiting_manifest(p):
+            # A capture still running: its capsule.yaml is written at
+            # finalize. Look again next poll rather than lose the run.
+            self._keep_pending(p)
+            return 0
+        # A watch event for a link (to a directory anywhere) is not a
+        # capsule this server lists: iter_capsule_dirs' rule, per event.
+        if p.is_symlink() or not is_capsule_regular_file(p, "capsule.yaml"):
+            return 0
+        try:
+            m = load_manifest_for_index(p)
+        except FileNotFoundError:
+            if self._awaiting_manifest(p):
+                self._keep_pending(p)
+            return 0
+        except (OSError, ValueError, RecursionError, yaml.YAMLError) as exc:
+            _note_unreadable(conn, p, exc)
+            return 0
+        summary = _manifest_to_summary(p, m)
+        run_id = summary["run_id"]
+        holder = rival_holder(conn, run_id, p)
+        if holder is not None:
+            _warn_conflict(run_id, holder.name, p.name)
+            return 0
+        upsert_run(conn, summary)
+        if drop_if_capsule_gone(conn, run_id, p):
+            return 0
+        conn.commit()  # listed, whatever becomes of its text
+        # ADR-0204 (experimental): fail-open content indexing on ingest.
+        if not maybe_index_capsule(conn, p, run_id):
+            self._keep_pending(p)
+            return 0
+        return 1
 
     def close(self) -> None:
         if self._observer.is_alive():
@@ -531,7 +566,15 @@ class CapsuleWatcher:
             return False, False
         try:
             m = load_manifest_for_index(p)
-        except (FileNotFoundError, yaml.YAMLError):
+        except FileNotFoundError:
+            return False, False
+        except (OSError, ValueError, RecursionError, yaml.YAMLError) as exc:
+            conn = self._open_conn()
+            try:
+                _note_unreadable(conn, p, exc)
+                conn.commit()
+            finally:
+                conn.close()
             return False, False
 
         conn = self._open_conn()

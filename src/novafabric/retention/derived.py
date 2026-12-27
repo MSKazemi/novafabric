@@ -29,12 +29,15 @@ delete did not clear.
 
 from __future__ import annotations
 
+import contextlib
 import logging
 import os
 import re
+import shlex
 import shutil
 import sqlite3
 import time
+import uuid
 import zipfile
 from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass, field, replace
@@ -64,6 +67,7 @@ from novafabric.lineage._store import remove_run_lineage
 from novafabric.metadata_store.sqlite import remove_run_rows
 from novafabric.otel.logs_ingest import ENV_LOG_DIR, default_log_store_dir, run_log_path
 from novafabric.query.cache import cache_db_path, forget_capsule
+from novafabric.query.content_index import scrub_database
 from novafabric.registry.runs_cache import ensure_runs_cache
 from novafabric.retention.external import (
     JANUSGRAPH_LINEAGE,
@@ -812,6 +816,10 @@ def drop_derived_rows(
     may have the run id, or when the manifest names another run than the directory:
     that run may be a capsule kept elsewhere.
 
+    The caller scrubs the databases once for all its runs (:func:`scrub`, or a
+    server's background scrub). Deleted text can stay in them, above all until
+    then, while :func:`scrub_pending` is true.
+
     Raises on any other failure, so the caller keeps the capsule and can retry. The
     graph is purged first, before any database is write-locked, because that call
     can wait many seconds. No SQLite delete is committed until every database has
@@ -906,8 +914,12 @@ def drop_derived_rows(
                 OTLP_LOG_STORE,
                 why,
             )
+        if opened:
+            _note_scrub_pending()  # before the commits: it outlives a kill
         for conn in opened.values():
             conn.commit()
+        if opened:
+            _note_scrub_pending()  # again: a scrub that ran meanwhile saw the rows
         if remains:
             unclear = {name for names in doubt.values() for name in names}
             if unsure:
@@ -985,7 +997,7 @@ def drop_index_rows(
             conn.commit()
         finally:
             conn.close()
-        _scrub_one(path)
+        _scrub_one(path, vacuum=True)
     return remains, sorted({name for names in doubt.values() for name in names})
 
 
@@ -1000,39 +1012,149 @@ def _lists_another(conn: sqlite3.Connection, run_id: str) -> bool:
     return bool(row and row[0]) and Path(row[0]).name != run_id
 
 
-def _scrub_one(path: Path) -> None:
+def _vacuum_database(conn: sqlite3.Connection) -> None:
+    """Optimize the search index, ``VACUUM`` the database and empty its log.
+
+    The scrub of a delete or a sweep. ``VACUUM`` leaves out free space, where
+    zeroing alone leaves copies of rows that SQLite has moved. The search index
+    can still hold words of deleted runs: only its rebuild removes them.
+    """
+    conn.execute("PRAGMA secure_delete=ON")
+    if conn.execute("SELECT 1 FROM sqlite_master WHERE name = 'capsule_fts'").fetchone():
+        # FTS5 only marks a term deleted until its segments are merged.
+        conn.execute("INSERT INTO capsule_fts(capsule_fts) VALUES('optimize')")
+        conn.commit()
+    conn.execute("VACUUM")
+    if conn.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()[0]:
+        raise sqlite3.OperationalError("write-ahead log still in use by a reader")
+
+
+def _scrub_one(path: Path, *, vacuum: bool = False, rewrite: bool = False) -> None:
     conn = connect_sqlite(path)
     try:
-        conn.execute("PRAGMA secure_delete=ON")
-        if conn.execute(
-            "SELECT 1 FROM sqlite_master WHERE name = 'capsule_fts'"
-        ).fetchone():
-            # FTS5 only marks a term deleted until its segments are merged.
-            conn.execute("INSERT INTO capsule_fts(capsule_fts) VALUES('optimize')")
-            conn.commit()
-        conn.execute("VACUUM")
-        busy = conn.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()[0]
-        if busy:
-            raise sqlite3.OperationalError("write-ahead log still in use by a reader")
+        if vacuum:
+            _vacuum_database(conn)
+        else:
+            scrub_database(conn, rewrite=rewrite)  # the index is merged only if rows left it
     finally:
         conn.close()
 
 
-def scrub() -> list[str]:
-    """Rewrite each derived database so deleted text does not stay in it.
+#: A file beside the registry, there from before a purge commits until every
+#: database has been ``VACUUM``ed. An interrupted or failed delete or sweep leaves
+#: it, and so does a server's delete, whose background scrub does not ``VACUUM``.
+_SCRUB_PENDING = "scrub-pending"
+
+
+def _scrub_marker() -> Path:
+    return registry_db_path().with_name(_SCRUB_PENDING)
+
+
+def scrub_pending() -> bool:
+    """Whether rows were purged and no ``VACUUM`` of the databases has succeeded since."""
+    return os.path.lexists(_scrub_marker())
+
+
+def _note_scrub_pending() -> None:
+    """Best effort: a delete on a full volume has to go through.
+
+    Each note is new, so that a scrub can tell one made while it ran.
+    """
+    try:
+        _scrub_marker().write_text(uuid.uuid4().hex, encoding="ascii")
+    except OSError as exc:
+        log.warning("retention: could not note that a scrub is due: %s", exc)
+
+
+@dataclass(frozen=True)
+class ScrubJob:
+    """What one :func:`scrub` covers, resolved when it was asked for."""
+
+    databases: tuple[Path, ...]
+    marker: Path
+    #: ``VACUUM`` each database, as a delete and a sweep do. It holds the write
+    #: lock while it copies the file, so a server's background scrub does not.
+    vacuum: bool = False
+    #: Rebuild the search index too (:func:`rewrite_beside`).
+    rewrite: bool = False
+
+    def _note(self) -> bytes | None:
+        try:
+            return self.marker.read_bytes()
+        except OSError:
+            return None
+
+    def _settle(self, noted: bytes | None) -> None:
+        """Remove the note that was read as *noted*, unless another was made since.
+
+        A note made meanwhile is of rows the caller may not have covered.
+        """
+        if noted is not None and self._note() == noted:
+            with contextlib.suppress(OSError):
+                self.marker.unlink()
+
+    def run(self) -> list[str]:
+        """Scrub the databases; one message for each that failed. Never raises."""
+        noted = self._note()
+        failures: list[str] = []
+        for path in self.databases:
+            try:
+                if path.exists():
+                    _scrub_one(path, vacuum=self.vacuum, rewrite=self.rewrite)
+            except Exception as exc:  # noqa: BLE001 -- the purge already happened
+                log.warning("retention: could not scrub %s: %s", path, exc)
+                failures.append(f"{path}: {exc}")
+        if self.vacuum and not failures:  # only a VACUUM settles the note
+            self._settle(noted)
+        return failures
+
+
+def scrub_job(registry_path: Path | None = None) -> ScrubJob:
+    """The databases a scrub covers. *registry_path* is another server registry."""
+    paths = [registry_db_path(), metadata_db_path(), cache_db_path(), default_jobs_db_path()]
+    if registry_path is not None and registry_path.resolve() != paths[0].resolve():
+        paths.insert(0, registry_path)
+    return ScrubJob(tuple(paths), _scrub_marker())
+
+
+def scrub_advice(failure: str) -> str:
+    """What clears the database of *failure*, one of :func:`scrub`'s messages."""
+    path = Path(failure.partition(": ")[0])
+    known = (registry_db_path(), metadata_db_path(), cache_db_path(), default_jobs_db_path())
+    named = "" if path in known else f" --db-path {shlex.quote(str(path))}"
+    return f"run `nova search --reindex --all{named}`"
+
+
+def scrub_note() -> bytes | None:
+    """The note that a scrub is due, to give to :func:`rewrite_beside`."""
+    return scrub_job()._note()
+
+
+def rewrite_beside(registry_path: Path, *, noted: bytes | None = None) -> list[str]:
+    """Compact the databases other than *registry_path*, for the offline repair step.
+
+    ``nova search --reindex --all`` rewrites the registry itself. Returns one
+    message per database that could not be rewritten; never raises.
+
+    Pass *noted*, the :func:`scrub_note` read before that rewrite, only when the
+    registry was compacted: the note is then removed if every database here is.
+    """
+    job = scrub_job(registry_path)
+    others = tuple(p for p in job.databases if p.resolve() != registry_path.resolve())
+    failures = replace(job, databases=others, rewrite=True).run()
+    if not failures:
+        job._settle(noted)
+    return failures
+
+
+def scrub(registry_path: Path | None = None) -> list[str]:
+    """Rewrite each derived database after a delete or a sweep.
 
     ``VACUUM`` copies the whole file: the time grows with the database size, it
     needs that much free disk again, and writers wait while it runs. It is
-    therefore run once per sweep, not once per capsule. Returns one message per
-    database that could not be scrubbed; never raises.
+    therefore run once per sweep, not once per capsule. It reduces what is left
+    of deleted text: words can stay in the search index until
+    ``nova search --reindex --all``. Returns one message per database that could
+    not be scrubbed; never raises.
     """
-    failures: list[str] = []
-    for path in (registry_db_path(), metadata_db_path(), cache_db_path(), default_jobs_db_path()):
-        if not path.exists():
-            continue
-        try:
-            _scrub_one(path)
-        except Exception as exc:  # noqa: BLE001 -- the purge already happened
-            log.warning("retention: could not scrub %s: %s", path, exc)
-            failures.append(f"{path}: {exc}")
-    return failures
+    return replace(scrub_job(registry_path), vacuum=True).run()

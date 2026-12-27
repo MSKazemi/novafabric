@@ -551,18 +551,31 @@ class TestIngestWiring:
             conn.close()
 
     def test_maybe_index_skips_already_indexed_run(
-        self, tmp_path: Path, conn: sqlite3.Connection
+        self, tmp_path: Path, conn: sqlite3.Connection,
+        monkeypatch: pytest.MonkeyPatch,
     ) -> None:
         cap = make_capsule(tmp_path, "r1")
         maybe_index_capsule(conn, cap, "r1")
         assert search_content(conn, "invoice")
-        # Mutate the capsule; a repeat ingest hook must NOT re-extract
-        # (capsules are immutable post-capture; --reindex --all forces it).
+
+        def boom(*a: object, **k: object) -> None:
+            raise AssertionError("an unchanged capsule was read again")
+
+        monkeypatch.setattr(ci, "index_capsule", boom)
+        maybe_index_capsule(conn, cap, "r1")
+        assert search_content(conn, "invoice")
+
+    def test_maybe_index_reads_a_rewritten_capsule_again(
+        self, tmp_path: Path, conn: sqlite3.Connection
+    ) -> None:
+        cap = make_capsule(tmp_path, "r1")
+        maybe_index_capsule(conn, cap, "r1")
         (cap / "trace.jsonl").write_text(
-            json.dumps({"name": "mutated-after-capture"}) + "\n"
+            json.dumps({"name": "rewritten-after-capture"}) + "\n"
         )
         maybe_index_capsule(conn, cap, "r1")
-        assert search_content(conn, "mutated-after-capture") == []
+        assert search_content(conn, "rewritten-after-capture")
+        assert search_content(conn, "429") == []
 
     def test_maybe_index_is_fail_open(
         self, tmp_path: Path, conn: sqlite3.Connection,

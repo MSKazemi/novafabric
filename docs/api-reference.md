@@ -453,6 +453,12 @@ another JSON type: text for a boolean (`"false"`), a string for a list, a number
 absent or `null` optional field and a key the route does not read are accepted. A path field that
 is checked against the allowed roots keeps its **400**.
 
+`POST /api/runs/{run_id}/redact` also rewrites the copies of the run's text in the server's registry
+and query cache, as [`nova redact`](cli-reference.md#nova-redact-capsule) does, and answers
+`derived_copies_cleared`. `false` means that step failed for one of those databases: redact the run
+again when nothing else uses them. `true` means it ran; it does not promise that no byte of the
+earlier text is left in their files.
+
 `POST /api/runs/{run_id}/redact` answers **409** and writes nothing when the capsule already holds a
 `redaction-proof.json` that is not a regular file holding a redaction proof with a findings list.
 
@@ -1676,7 +1682,9 @@ Both content scopes also return `incomplete` and
 `partly_indexed: {"total", "run_ids"}` (at most 20 ids). `incomplete` is `true`
 when a run within the `since`, `until` and `status` filters is only partly in the
 index, over a [limit on one run](user-guide.md#environment-variables), with a
-record cut at the document limit or with one that could not be read: an empty
+record cut at the document limit or with one that could not be read, or when a
+capsule could not be indexed at all (when its `capsule.yaml` could not be read,
+its date and status are unknown, so no filter leaves it out): an empty
 `items` then does not mean the text is absent. A run whose `capsule.yaml` is over
 the byte limit has `status: "unreadable"` in the run lists and is reported under
 any filter.

@@ -112,6 +112,7 @@ def index_capsule_lineage(
     db_path: Path | None = None,
     *,
     run_id: str | None = None,
+    rewrite_nodes: bool = False,
 ) -> ImportResult:
     """Index *capsule_dir*'s ``lineage.jsonl`` into the lineage store.
 
@@ -119,6 +120,8 @@ def index_capsule_lineage(
     ``capsule.yaml``, and by the directory name only when the manifest names none
     (``run_id_from_folder``). A directory can be renamed, copied or unpacked under
     another name; its run stays the same.
+
+    *rewrite_nodes* replaces what the run's nodes hold too, for a redacted capsule.
     """
     folder = capsule_dir.name
     from_folder = False
@@ -145,7 +148,7 @@ def index_capsule_lineage(
     else:
         earlier = None  # captured just now: nothing was imported from it before
     try:
-        result = _index(capsule_dir, run_id or folder, earlier, db_path)
+        result = _index(capsule_dir, run_id or folder, earlier, db_path, rewrite_nodes)
     except UnicodeEncodeError:
         # A lone surrogate, which YAML and JSON can spell and SQLite cannot store. Only
         # this capsule is refused: an import goes on with the others.
@@ -157,7 +160,11 @@ def index_capsule_lineage(
 
 
 def _index(
-    capsule_dir: Path, capsule_run_id: str, folder: str | None, db_path: Path | None
+    capsule_dir: Path,
+    capsule_run_id: str,
+    folder: str | None,
+    db_path: Path | None,
+    rewrite_nodes: bool,
 ) -> ImportResult:
     """Index as *capsule_run_id*, replacing what an import by *folder* name stored."""
     lineage_path = capsule_dir / "lineage.jsonl"
@@ -230,7 +237,11 @@ def _index(
     store = LineageStore(db_path=db_path)
     try:
         dropped = store.replace_capsule_lineage(
-            nodes=nodes, edges=edges, capsule_run_id=capsule_run_id, folder=folder
+            nodes=nodes,
+            edges=edges,
+            capsule_run_id=capsule_run_id,
+            folder=folder,
+            rewrite_nodes=rewrite_nodes,
         )
     except LineageRunHeldError as exc:
         return ImportResult(

@@ -109,7 +109,9 @@ def capsule_delete(
     core as the server delete routes, and reports success only once the capsule
     is gone. It also removes the run's lineage, local metadata-store and
     query-cache rows, then VACUUMs those SQLite databases, which takes time and
-    free disk in proportion to their size. Deletion is refused when: any legal
+    free disk in proportion to their size. Words of the run can stay in the search
+    index; only `nova search --reindex --all` removes them.
+    Deletion is refused when: any legal
     hold is active (holds are registry-global, and --force never overrides one);
     a retention binding with legal_hold: true matches the capsule, or cannot be
     read (experimental, --force never overrides it either);
@@ -151,6 +153,7 @@ def capsule_delete(
         graph_entry,
         not_erased,
         scrub,
+        scrub_advice,
     )
     from novafabric.retention.external import ExternalStores
     from novafabric.retention.holds import InvalidRegistryNameError, validate_registry_name
@@ -322,7 +325,7 @@ def capsule_delete(
     for failure in scrub():
         typer.echo(
             f"Warning: deleted, but deleted text may remain in {failure}. "
-            "Stop what is using the database and run VACUUM on it.",
+            f"Stop what is using the database, then {scrub_advice(failure)}.",
             err=True,
         )
 

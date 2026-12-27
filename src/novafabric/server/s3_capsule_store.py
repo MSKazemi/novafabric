@@ -427,7 +427,8 @@ class S3CapsuleStore:
         }
         commits = self._commits()
         stored = self._sizes(f"{self._prefix}blobs/")
-        for run_id in listed.keys() - commits.keys():
+        gone = listed.keys() - commits.keys()
+        for run_id in gone:
             capsule_index.remove_run(conn, run_id)
         conn.executemany(
             "DELETE FROM capsule_files WHERE run_id = ?",

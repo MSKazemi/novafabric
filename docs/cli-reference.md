@@ -3195,7 +3195,7 @@ nova search "rm -rf"                           # operators match literally
 nova search "inv*"                             # trailing * = prefix search
 nova search "429" --status failure --json      # filter + machine output
 nova search "timeout" --stream trace           # restrict to one stream
-nova search --reindex                          # backfill/repair the index
+nova search --reindex                          # add new and rewritten capsules
 nova search --reindex --all                    # force full re-extraction
 ```
 
@@ -3203,16 +3203,46 @@ Options:
 - `--limit N` (default 20, max 200) — max runs returned. When more runs match,
   the output says so (`truncated` with `--json`).
 - `--json` — emit results as JSON (same item shape as the API `matches`).
-- `--since` / `--until` / `--status` — filter on the run metadata index.
+- `--since` / `--until` / `--status` — filter on the run metadata index, which
+  `--reindex` fills as well. They apply to the notice of incomplete results too,
+  except that a run whose `capsule.yaml` could not be read has no date or status,
+  so it stays in the notice under any filter.
 - `--stream {model-call-messages|tool-call-arguments|trace|capsule-yaml}` —
   restrict to one source stream.
-- `--reindex [--all]` — idempotent backfill/repair from the capsule directory;
-  also garbage-collects rows for deleted capsules. `--all` forces
-  re-extraction of already-indexed capsules. A capsule directory that does
+- `--reindex [--all]` — idempotent backfill/repair from the capsule directory:
+  indexes new capsules, reads rewritten ones again (redacted, say) and
+  garbage-collects the search and run-list rows of deleted ones (run-list rows
+  of other capsule directories stay). `--all` reads every capsule again.
+  Words of text that left the index are merged out of it, also when the text left
+  during an ingest, a delete or a `--reindex` that was stopped; this may not
+  remove all of them. With `--all` the index is rebuilt, so that removed text is
+  gone from it, and the local databases are compacted (`VACUUM`): stop every
+  server, capture and sweep first, because this holds the write lock throughout
+  and needs free disk about the size of each database. A warning means that this
+  was not done. A capsule directory that does
   not exist or cannot be listed exits `2` and changes nothing, rather than
   reading as "every capsule was deleted" and emptying the index.
 - `--capsule-dir` / `--db-path` — override the standard locations. Both take a local path:
   a URL (`postgresql://…`) exits `2` without printing it or creating anything.
+
+**What a delete or a redaction leaves** (works today). Both remove the rows and
+then reduce what is left of their words in the database files. Neither promises
+that nothing is left. Only `nova search --reindex --all`, run with every server,
+capture and sweep stopped, rebuilds the search index so that removed text is gone
+from it.
+
+- NovaFabric deletes with SQLite's `secure_delete`, which overwrites a deleted
+  row with zeros.
+- `nova capsule delete` and `nova retention apply` with something to purge also
+  optimize the search index, `VACUUM` the local databases and empty the
+  write-ahead logs.
+- `nova redact`, `--reindex` and the server delete routes instead merge the
+  search index in short steps, with a pause after each, and empty the write-ahead
+  logs. Other writers go on; the time grows with the size of the index.
+
+A capsule rewritten or removed by other means is only marked until then. An older
+release that writes to the same database does not overwrite what it deletes, so
+do not run two releases on one store.
 
 Guarantees (ADR-0204): only **post-redaction** capsule bytes are indexed, and
 the corpus is a strict subset of the secret scanner's targets
@@ -3225,6 +3255,14 @@ One run is indexed in part when it is over the
 such a run says its results are incomplete (`incomplete` and `partly_indexed`
 with `--json`), and `--reindex` names these runs; only `--reindex --all` reads
 them again.
+
+One capsule that cannot be indexed (an unreadable or broken `capsule.yaml`, for
+example) does not stop `--reindex` or ingest: it is named, by `--reindex` as a
+warning on stderr, its results are reported as incomplete, and the next pass
+tries it again. A lone surrogate in a text is indexed as U+FFFD. A capsule whose
+`run_id` another capsule in the directory holds is not indexed either, and is
+named by its directory: the holder is the directory named after the run, else
+the one the runs index saw first.
 
 Exit codes: `0` (success, even with no matches), `1` (FTS5 unavailable in
 this Python's SQLite, or runtime error), `2` (usage error / empty query /
@@ -4916,6 +4954,28 @@ audit log: the capsule, the number of findings, the files that were redacted (th
 the count), the id of the proof that was replaced, and where a removed seal was moved. `completed` is
 `false` when the command stopped part way. When the log cannot take the entry, nothing is changed
 (exit `1`). When the log fails after the change, the record is printed (exit `1`): keep it.
+
+**Copies outside the capsule** (works today). A re-scan also replaces what the local databases copied
+from the capsule, whatever this re-scan found, so running it again finishes what an earlier one could
+not. In `registry.db` the run is read again for
+[content search](#nova-search-experimental-adr-0204), its row in the runs list is rewritten, and its
+lineage rows are replaced by what `lineage.jsonl` now holds (they are removed when that file can no
+longer be imported). Its rows in the `nova query` cache are removed. Deleted rows are overwritten,
+the search index is merged and the write-ahead logs are emptied. This reduces what is left of the
+earlier text in both databases and may not remove all of it: to have it gone from the search index,
+run `nova search --reindex --all` with every server stopped. [The merge](#nova-search-experimental-adr-0204)
+takes time in proportion to the size of the index. When another program holds a database, or the
+volume is full, the capsule is redacted, the command names the file and exits `1`: fix that and run
+`nova redact` again.
+
+When the redacted capsule is a **copy** of a run that another capsule holds, search and lineage are
+read again from that one. The holder is the capsule the runs list shows, else a directory named
+after the run in the default capsule directory or beside the copy; an original kept anywhere else
+and never listed is not found.
+
+Not reached: a registry named elsewhere with `--db-path` (run
+`nova search --reindex --db-path <file>`), the index of `nova server`, backups, exports, replays of
+the run, and the knowledge graph.
 
 **Time limit** (works today). A re-scan takes time in proportion to the size of the run: expect
 [1 to 6 seconds of CPU per MB](benchmarks.md#redacting-a-run-of-tiny-values) on a laptop, most when
@@ -14342,7 +14402,8 @@ capsule store that is a symbolic link is refused. The dashboard delete route and
 `nova retention apply` purge keep to the checked directory the same way.
 
 The command also removes the run's lineage, local metadata-store and query-cache rows, then
-runs `VACUUM` on those SQLite databases so deleted text does not stay on free pages.
+runs `VACUUM` on those SQLite databases so deleted text does not stay on free pages. Words of the
+run can stay in the search index; only `nova search --reindex --all` removes them.
 
 Those rows are found by the manifest's `run_id` as well as the directory name. While another
 capsule in the same store has that `run_id`, its lineage and metadata-store rows stay; a
@@ -14567,9 +14628,17 @@ AGE has no setting at all), a KuzuDB file named with `--kuzu-path`, a spool dire
 NATS server given only as an option, or a server configured on another host cannot be seen
 from this command's environment.
 
-The server and dashboard delete routes remove the same local rows. They do not run `VACUUM`,
-so deleted text can remain on free pages of those databases. Their responses carry the same
-names in an optional `not_erased` list (experimental): `DELETE /v0/capsules/{run_id}`,
+The server and dashboard delete routes remove the same local rows and answer. Deleted rows are
+overwritten at once; the search index is then merged and the write-ahead logs emptied **in the
+background**: about two seconds after the delete, once for all deletes that arrive meanwhile, and at
+most about once a minute. These routes do not run `VACUUM`, so deleted text can remain in those
+databases; only `nova search --reindex --all` removes it from the search index. Requests and
+commands that write go on while this runs; its time grows with the size of the search index. A
+server that stops waits up to 30 seconds for it; after a kill, the next start does it. When a
+database is in use or the volume is full, it is tried three more times and named in the server log;
+the delete still stands, and the next delete or server start tries again. The next
+`nova retention apply` runs `VACUUM` after such a delete, also with nothing to purge. A KuzuDB, PostgreSQL or JanusGraph store is not scrubbed.
+Their responses carry the same names in an optional `not_erased` list (experimental): `DELETE /v0/capsules/{run_id}`,
 `POST /v0/capsules/bulk-delete` (top level, over the items deleted) and the dashboard's
 `DELETE /api/runs/{id}`. The field is absent when no such store or record is found and on a bulk
 `dry_run`. `postgresql-metadata-store` is also left out when a server delete removed the caller
@@ -14911,7 +14980,13 @@ it; any matching binding with `legal_hold: true` holds the item, whatever its or
 purge removes the capsule's runs-cache, content-search, lineage, local metadata-store and
 query-cache rows before its files (if that fails, the capsule is kept and recorded `error`), then
 runs `VACUUM` once on those SQLite databases so deleted text does not stay on free pages (time and
-free disk grow with their size; a database that cannot be scrubbed is named on stderr; a
+free disk grow with their size; words of purged runs can stay in the search index until
+`nova search --reindex --all`; a database that cannot be scrubbed is named on stderr with the
+command that clears it; a
+pass that is interrupted still runs it, and after one that was killed, or could not finish it,
+or after a server's delete, the next `apply` runs it even with nothing to purge, going by the
+`scrub-pending` file beside the registry database, which `nova search --reindex --all` also removes
+once it has compacted them all; a
 PostgreSQL metadata store and a KuzuDB, PostgreSQL or JanusGraph lineage store are cleared under
 conditions, and Apache AGE is not, see
 [what is not erased](#nova-capsule-delete-capsule-id), and with one left uncleared
