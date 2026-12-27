@@ -121,6 +121,37 @@ def test_an_end_the_scan_rewrote_is_cut_to_the_line_break(
     assert b"password" not in text
 
 
+@pytest.mark.parametrize("newline", ["\n", "\r\n"], ids=["lf", "crlf"])
+@pytest.mark.parametrize("stop", ["kill -9 $$", "exec sleep 30", "cap"], ids=["killed", "timeout", "cap"])
+def test_a_key_collapsed_to_one_marker_takes_no_earlier_line_with_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, stop: str, newline: str
+) -> None:
+    # The unfinished end is many lines as written and one marker as redacted, and an
+    # earlier secret means the file cannot be compared with what was written.
+    key_id = "AK" + "IA" + "Q3EGDMVNHT7XKP2Z"
+    long_record = '{"text": "' + "word " * 200 + '"}'
+    records = [f"row {i} ok" for i in range(40)] + [long_record] * 30
+    before = newline.join(
+        [*records, "id " + key_id, *records, "-----BEGIN " + "PRIVATE KEY-----", ""]
+    )
+    body = "".join(f"MIIEvQIBADANBgkqhkiG9w0BAQEFAASC{i:032d}{newline}" for i in range(51))
+    data = (before + body).encode()
+    if stop == "cap":
+        cap = len(before) + 40 * (len(body) // 51) + 20
+        _lower_the_cap(monkeypatch, cap)
+        result = _capture(tmp_path, data)
+    else:
+        result = _capture(tmp_path, data, end=stop)
+
+    text = _stored(result)
+    assert key_id.encode() not in text and b"MIIE" not in text
+    lines = text.split(newline.encode())
+    written = before.encode().split(newline.encode())[:-1]
+    assert len([line for line in lines[: len(written)] if line in written]) == len(written) - 1
+    note = _cap_line(len(data) - len(before), cap) if stop == "cap" else b""
+    assert text.endswith(b"PRIVATE KEY-----" + newline.encode() + note)
+
+
 @pytest.mark.parametrize(
     ("args", "extra_env"),
     [(("--password", "my own phrase here"), {}), ((), {"X": "my own phrase here"})],

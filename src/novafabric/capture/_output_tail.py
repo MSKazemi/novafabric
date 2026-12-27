@@ -10,7 +10,7 @@ it is until they have all run:
 2. Every stage runs unchanged.
 3. Before the proof and the digests are written, that end is removed
    (:func:`remove_partial_tails`). Where a stage rewrote part of it, the file is cut back
-   to the previous line break. Bytes are only removed.
+   to where its line began, found by an unchanged line before it. Bytes are only removed.
 
 Operator maskers see one line at a time and cannot say what they would match, so with
 maskers or ``--pii-subject`` the noted end is the whole unfinished line.
@@ -46,6 +46,13 @@ _SPACE = b" \t\r\n\f\v"
 _OPERATION = "the removal of an unfinished output end"
 _COPY_BYTES = 1 << 20
 _NOTE_MARK = b"[novafabric] "
+#: Lines before the unfinished one tried as the unchanged text a cut is found by.
+_ANCHOR_LINES = 64
+#: How far before the end of a rewritten file that text is looked for.
+_ANCHOR_SEARCH_BYTES = 4 << 20
+_LINE_BREAK = re.compile(rb"\r\n|\r|\n")
+#: The markers that can stand for several lines; every other rewrite stays on its line.
+_SPANNING_MARKS = (b"[REDACTED:private-key", b"[REDACTED:scan-limit")
 
 
 @dataclass(frozen=True)
@@ -247,6 +254,78 @@ def _same_prefix(kept: mmap.mmap, stored: bytes, length: int) -> bool:
     )
 
 
+def _collapses(data: bytes, after: int = 0) -> bool:
+    """Whether a built-in rule replaces something spanning lines that ends past *after*."""
+    return any(
+        stop > after and _LINE_BREAK.search(data[begin:stop].rstrip(b"\r\n"))
+        for begin, stop, _ in _secret_spans(data)
+    )
+
+
+def _line_after(kept: mmap.mmap, at: int, text: bytes) -> int | None:
+    """The end of the last line of ``kept[:at]`` that is *text*, as it was written or as a
+    stage that decoded the file wrote it back."""
+    floor = max(0, at - _ANCHOR_SEARCH_BYTES)
+    for form in (text, text.decode("utf-8", "replace").encode("utf-8")):
+        stop = at
+        while (found := kept.rfind(form, floor, stop)) >= 0:
+            if not found or kept[found - 1] in b"\r\n":
+                return found + len(form)
+            stop = found + len(form) - 1
+    return None
+
+
+def _anchored_cut(
+    kept: mmap.mmap, at: int, stored: bytes, line: int, end: int
+) -> tuple[int, int] | None:
+    """``(cut, removed)`` found by an unchanged line before ``stored[line:end]``, which
+    holds whatever the stages turned lines into before or after it; None without one."""
+    floor = max(0, line - _WINDOW_BYTES)
+    before = stored[floor:line].splitlines(keepends=True)
+    if floor:
+        del before[:1]  # may be half a line
+    # Such a line must not be one of the removed ones, or it could be found among them.
+    unfinished = set(stored[line:end].splitlines())
+    stop = line
+    for between, text in enumerate(reversed(before[-_ANCHOR_LINES:])):
+        start = stop - len(text)
+        if text.strip() and text.rstrip(b"\r\n") not in unfinished:
+            cut = _line_after(kept, at, text)
+            if cut is not None:
+                # The rewritten lines after it go too only if they cannot be counted.
+                if between and _collapses(stored[start:line]):
+                    return cut, end - stop
+                for _ in range(between):
+                    following = _LINE_BREAK.search(kept, cut, at)
+                    cut = following.end() if following else cut
+                return cut, end - line
+        stop = start
+    return None
+
+
+def _line_start(data: mmap.mmap, at: int) -> int:
+    """Where the last line of ``data[:at]`` starts; its own line break is part of it."""
+    for byte in b"\n\r":
+        if at and data[at - 1] == byte:
+            at -= 1
+    return _after_break(data, 0, at)
+
+
+def _cut_marked(kept: mmap.mmap, at: int, unfinished: set[bytes]) -> int:
+    """The least to remove when no line before the cut survived: the last line, and before
+    it only removed lines and the markers that stand for several."""
+    cut = _line_start(kept, at)
+    while cut:
+        start = _line_start(kept, cut)
+        text = kept[start:cut].rstrip(b"\r\n")
+        if not (text.strip() and text in unfinished) and not any(
+            mark in text for mark in _SPANNING_MARKS
+        ):
+            break
+        cut = start
+    return cut
+
+
 def _cut_point(
     kept: mmap.mmap, at: int, stored: bytes, end: int, length: int
 ) -> tuple[int, int]:
@@ -257,12 +336,19 @@ def _cut_point(
     for form in (tail, tail.decode("utf-8", "replace").encode("utf-8")):
         if at >= len(form) and kept[at - len(form) : at] == form:
             return at - len(form), length
-    # A stage rewrote part of it: back to the line break before it.
+    # A stage rewrote part of it: back to where its line began. Lines of the rewritten
+    # file are not counted unless each is still one line: a key becomes one marker.
     line = _after_break(stored, 0, end - length)
     if line <= at and _same_prefix(kept, stored, line):
         return line, end - line
+    anchored = _anchored_cut(kept, at, stored, line, end)
+    if anchored is not None:
+        return anchored
+    window = max(0, end - 2 * _WINDOW_BYTES)
+    if _collapses(stored[window:end], line - window):
+        return _cut_marked(kept, at, set(stored[line:end].splitlines())), end - line
     lines = tail.count(b"\n") + tail.count(b"\r") + 1
-    return _lines_back(kept, at, lines), end - _lines_back(stored, end, lines)
+    return _lines_back(kept, at, lines), end - line
 
 
 def _recounted(own: bytes, stream: str, removed: int) -> bytes:
