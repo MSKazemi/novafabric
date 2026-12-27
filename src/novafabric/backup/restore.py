@@ -95,8 +95,10 @@ from novafabric.backup.coverage import (
     ERASURE_QUEUE_DB,
     HOME_CAPSULE_TREES,
     LEGACY_HOLDS,
+    PREVIOUS_LOGS,
     RECORD_PATHS,
     REGISTRIES_DIR,
+    SEAL_CONFIG_ENV,
     capsule_stores,
     default_audit_log_path,
     resolve_origin_root,
@@ -123,6 +125,12 @@ from novafabric.backup.models import (
     RestoreResult,
     RestoreStepResult,
     VerifyResult,
+)
+from novafabric.backup.seal_restore import (
+    PackedSealConfig,
+    key_destinations,
+    read_packed_seal_config,
+    seal_problems,
 )
 from novafabric.backup.verify import BackupVerifyError, read_manifest, verify_backup
 from novafabric.capsule._manifest_write import SealedCapsuleError, check_export_directory
@@ -263,6 +271,65 @@ def _left_out_holds_notice(manifest: BackupManifest, home: Path) -> Optional[str
     )
 
 
+def _left_out_logs_notice(manifest: BackupManifest) -> Optional[str]:
+    """Said when the set's own coverage names earlier seal logs it did not take along."""
+    found = [
+        printable(row.detail or "no detail given")
+        for row in manifest.coverage
+        if row.component == PREVIOUS_LOGS and row.status == "skipped"
+    ]
+    if not found:
+        return None
+    return f"This backup does not hold every seal log: {'; '.join(found)}."
+
+
+def _left_out_keys_notice(manifest: BackupManifest) -> Optional[str]:
+    """Said when keys are restored and the set says that it left some out."""
+    mark = "NOT in this set"
+    found = [
+        printable(detail[detail.index(mark) :])
+        for row in manifest.coverage
+        if row.component == "keys" and mark in (detail := row.detail or "")
+    ]
+    if not found:
+        return None
+    return f"This backup does not hold every key file: {'; '.join(found)}."
+
+
+def _seal_config_step(
+    seal: PackedSealConfig,
+    home: Path,
+    members: list[BackupMember],
+    roots: dict[str, Optional[Path]],
+    *,
+    default_location: bool,
+) -> RestoreStepResult:
+    """Whether the restored seal configuration finds the keys that came with it."""
+    named = os.environ.get(SEAL_CONFIG_ENV)
+    read_by_capture = Path(named) if named else home / "novaseal.yaml"
+    problems = seal_problems(
+        seal,
+        home,
+        {m.path: _dest_for(m, home, roots) for m in members if m.origin == "seal-config"},
+        config_read_by_capture=read_by_capture if default_location else None,
+    )
+    if not problems:
+        return RestoreStepResult(
+            name="seal-config",
+            ok=True,
+            detail="novaseal.yaml names the restored key and certificate",
+        )
+    return RestoreStepResult(
+        name="seal-config",
+        ok=False,
+        detail=(
+            f"{'; '.join(problems)}. Until that is fixed, new capsules are not sealed as "
+            "before: move the files to the paths novaseal.yaml names, or change the paths "
+            "in it"
+        ),
+    )
+
+
 def restore_backup(
     set_path: Path,
     *,
@@ -366,7 +433,12 @@ def restore_backup(
         )
 
     manifest = read_manifest(set_path)
-    said = (_uncovered_holds_notice(manifest, home), _left_out_holds_notice(manifest, home))
+    said = (
+        _uncovered_holds_notice(manifest, home),
+        _left_out_holds_notice(manifest, home),
+        _left_out_logs_notice(manifest),
+        _left_out_keys_notice(manifest) if restore_keys else None,
+    )
     notices = [notice for notice in said if notice]
 
     # Pg pre-flight runs BEFORE anything is touched (ADR-0217 D4).
@@ -423,6 +495,13 @@ def restore_backup(
         (m for m in restorable if is_pg and m.path == _PG_DUMP_MEMBER), None
     )
     restorable = [m for m in restorable if m is not pg_dump_member]
+    # A key goes where the set's novaseal.yaml names it, which is where capture looks.
+    seal = read_packed_seal_config(set_path, restorable)  # None without --restore-keys
+    if seal is not None:
+        taken = {
+            _dest_for(m, home, roots).resolve() for m in restorable if m.origin != "seal-config"
+        }
+        roots.update(key_destinations(seal, home, taken))
     # What is moved aside follows the whole set; an erased capsule is only never
     # written, so a live file under its id stays where it is.
     set_members = restorable
@@ -634,6 +713,13 @@ def restore_backup(
         # --- 6. ratchet epoch-regression handling (ADR-0216 D5) -----------------
         steps.append(_ratchet_advance(home, audit_log_path or default_audit_log_path()))
 
+        if seal is not None:
+            steps.append(
+                _seal_config_step(
+                    seal, home, restorable, roots, default_location=seal_config_dir is None
+                )
+            )
+
         # --- 7. verification chain (restore complete ONLY when this passes) -----
         if is_pg:
             steps.append(_verify_pg_counts(resolved_dsn or "", manifest))
@@ -807,7 +893,12 @@ def _write_member_bytes(fh: IO[bytes], dst: Path, *, mode: int = 0o644) -> None:
 def _dest_for(
     member: BackupMember, home: Path, roots: dict[str, Optional[Path]]
 ) -> Path:
-    """Destination path for a member, honoring its origin (ADR-0216 D1)."""
+    """Destination path for a member, honoring its origin (ADR-0216 D1).
+
+    *roots* also holds, under its member path, the destination of a single key file.
+    """
+    if member.origin == "seal-config" and (named := roots.get(member.path)) is not None:
+        return named
     if member.origin == "audit" and member.path == AUDIT_ARC:
         # The configured log file itself, not the archive's name in its directory:
         # NOVAFABRIC_AUDIT_LOG_PATH may name any file, and the shred replay reads it.
@@ -1347,10 +1438,17 @@ def _extract_members(
                 # (review storage-backup-16).
                 ratchet_dir.parent.mkdir(parents=True, exist_ok=True)
                 ratchet_dir.mkdir(mode=0o700)
-            dst.parent.mkdir(parents=True, exist_ok=True)
+            dst.parent.mkdir(
+                parents=True,
+                exist_ok=True,
+                mode=0o700 if member.kind == "key_material" else 0o777,
+            )
             with fh:
-                # The registry can hold webhook signing secrets; no set marks it sensitive.
-                private = member.sensitive or member.kind == "registry"
+                # The registry can hold webhook signing secrets and the audit log is
+                # created private; no set marks either sensitive.
+                private = (
+                    member.sensitive or member.kind == "registry" or member.origin == "audit"
+                )
                 _write_member_bytes(fh, dst, mode=0o600 if private else 0o644)
             count += 1
     ratchet_dir = home / "seal" / "ratchet"

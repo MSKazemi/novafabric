@@ -646,7 +646,9 @@ that reason, never `absent`),
 `dashboard.duckdb` (DuckDB-native snapshot; skipped honestly when a live
 `nova serve` holds the writer lock), `dashboard-audit.jsonl`, `spool/`, `scores/`
 (scores of sealed capsules), the
-hash-chained audit log, and a secret-redacted config. The signed manifest
+hash-chained audit log (restored 0600), and a secret-redacted config. Earlier seal logs that
+`novaseal.yaml` lists in `previous_merkle_dbs` are **not** taken: the `seal-previous-logs`
+coverage row names them and `nova restore` repeats it, so back them up yourself. The signed manifest
 carries a **coverage table** — absences and skips are recorded evidence,
 never silence. `dek-row-backups/`, the copies of key rows that
 [`nova pii dek-rows`](../cli-reference.md#nova-pii-dek-rows) makes (experimental), is left out on purpose: the files hold keys. `restore --force` moves a database's `-wal`/`-shm`/`-journal`
@@ -829,6 +831,15 @@ stored and restored with a `cert_path-` prefix. It does **not** take other files
 under `<home>/keys`, such as the evidence-signing key; the `keys` coverage row
 names them, and is `skipped` when a configured key or certificate file is not
 there. A manifest-only set holds no keys. Read the row before you rely on a set.
+
+Where `--restore-keys` puts them (experimental): a `key_path` or `cert_path` that the
+restored `novaseal.yaml` names inside the target home is written there (`--force` moves a
+file already there aside). Nothing is written outside the home; such a file lands in the home
+root. The `seal-config` step then fails the restore when `novaseal.yaml` names a file that is
+not there or is not the one backed up, or names a missing `merkle_db`, or when capture reads
+another configuration (`NOVAFABRIC_SEAL_CONFIG`). That is usual for a restore into a home at
+another path: change the paths in `novaseal.yaml`, or move the files. The local CA of
+`nova seal init` (`ca.crt.pem`, `ca.key.pem`) is not in a set; the restore says so.
 
 **Automated pg restore (ADR-0217 — works today):** `nova restore` now
 restores `pg-dump` sets: a non-empty target DB is refused without `--force`
