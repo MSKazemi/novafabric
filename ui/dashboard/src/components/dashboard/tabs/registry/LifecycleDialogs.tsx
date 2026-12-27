@@ -254,7 +254,7 @@ export function RollbackDialog({
       open={!!target}
       title="Roll back asset"
       description={target ? `Archive the current production version of ${target.name} and restore ${toVersion ? `version ${toVersion}` : versions.length > 0 ? 'the version you choose' : 'the most recent previous production version'}. This action is recorded in the audit trail.` : ''}
-      cliEquivalent={target ? novaCommand('nova rollback', { args: [target.name], options: [toVersion ? ['--to', toVersion] : null] }) : ''}
+      cliEquivalent={target ? novaCommand('nova rollback', { args: [target.name], options: [toVersion ? ['--to', toVersion] : null, target.asset_type ? ['--type', target.asset_type] : null] }) : ''}
       details={target && (
         <div className="mt-2 space-y-2">
           {error && (

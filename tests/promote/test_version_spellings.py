@@ -134,6 +134,19 @@ def test_a_short_prerelease_finds_the_full_one(db: Path) -> None:
     assert get_asset(NAME, "1.0-rc1", db_path=db)["version"] == "1.0.0-rc1"
 
 
+def test_a_short_prerelease_keeps_the_version_it_found_before(db: Path) -> None:
+    _register(db, "1.0.0-rc1")
+    _register(db, "1.0-rc1.0")
+
+    assert get_asset(NAME, "1.0-rc1", db_path=db)["version"] == "1.0-rc1.0"
+
+
+def test_a_short_prerelease_still_finds_the_padded_suffix(db: Path) -> None:
+    _register(db, "1.0-rc1.0")
+
+    assert get_asset(NAME, "1.0-rc1", db_path=db)["version"] == "1.0-rc1.0"
+
+
 def test_a_prompt_number_skips_a_version_spelled_another_way(db: Path) -> None:
     _register(db, "1.0.0")  # `t@1` finds this one
 

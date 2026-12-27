@@ -18,7 +18,7 @@ import { RollbackDialog } from '@/components/dashboard/tabs/registry/LifecycleDi
 import { useRegistryActions } from '@/components/dashboard/tabs/registry/useRegistryActions';
 import type { AssetSummary } from '@/lib/api';
 
-const asset = { id: 'a-1', name: 'my-agent', version: '3.0.0' } as unknown as AssetSummary;
+const asset = { id: 'a-1', name: 'my-agent', version: '3.0.0', asset_type: 'agent' } as unknown as AssetSummary;
 const noop = () => {};
 const refresh = vi.fn(() => Promise.resolve());
 
@@ -71,7 +71,7 @@ describe('rollback dialog', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Roll back' }));
 
     const select = await screen.findByLabelText('Version to restore');
-    expect(rollbackAsset).toHaveBeenLastCalledWith('my-agent', '', undefined);
+    expect(rollbackAsset).toHaveBeenLastCalledWith('my-agent', '', undefined, 'agent');
     expect(screen.getByRole('alert')).toHaveTextContent('No previous production version found');
     expect(select).toHaveAccessibleDescription('No previous production version found');
     expect(select).toHaveFocus();
@@ -82,11 +82,11 @@ describe('rollback dialog', () => {
     expect(screen.queryByText(/An operator archived/)).toBeNull();
     fireEvent.change(select, { target: { value: '2.0.0' } });
     expect(screen.getByText(/An operator archived 2\.0\.0/)).toHaveAttribute('role', 'alert');
-    expect(screen.getByText(/nova rollback my-agent --to 2\.0\.0/)).toBeInTheDocument();
+    expect(screen.getByText(/nova rollback my-agent --to 2\.0\.0 --type agent/)).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole('button', { name: 'Roll back to 2.0.0' }));
     await waitFor(() => expect(refresh).toHaveBeenCalled());
-    expect(rollbackAsset).toHaveBeenLastCalledWith('my-agent', '', '2.0.0');
+    expect(rollbackAsset).toHaveBeenLastCalledWith('my-agent', '', '2.0.0', 'agent');
     expect(screen.queryByRole('dialog')).toBeNull();
   });
 });

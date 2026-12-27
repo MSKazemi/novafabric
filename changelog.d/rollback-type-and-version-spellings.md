@@ -12,5 +12,6 @@ section: Fixed
   when `1.0.0` is registered or was ever in production, so a production version is not reused and
   `name@1.0` does not come to mean other content. Build metadata (`+…`) still names a separate
   version. Versions already stored under two spellings stay as they are, each found by its exact
-  text. A new managed prompt version skips such a number. `name@1.0-rc1` now finds `1.0.0-rc1`
-  (it looked for `1.0-rc1.0`).
+  text. A new managed prompt version skips such a number. `name@1.0-rc1` now also finds
+  `1.0.0-rc1`; a stored `1.0-rc1.0` is still found first. The dashboard's rollback sends the type
+  of the chosen asset.

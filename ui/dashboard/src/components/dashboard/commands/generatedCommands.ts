@@ -314,10 +314,10 @@ const COMPACT: readonly CompactCommand[] = [
     ["--report", "Write the RebuildReport JSON here"],
   ]],
   ["comment add", "debug", "Append an immutable comment to a capsule's comments.jsonl (experimental).", [
-    ["--subject", "Annotated object: a capsule directory path or a sha256:<hex> digest.", {"required": true}],
+    ["--subject", "Annotated object: a capsule directory path, a sha256:<hex> digest, or asset://<type>/<name>@<version> of a registered asset.", {"required": true}],
     ["--body", "Free-text comment body (secret-scanned).", {"required": true}],
     ["--author", "Author identity (default: local username)."],
-    ["--kind", "What the subject addresses: capsule | span | run | score | asset.", {"type": "select", "defaultValue": "capsule", "options": ["", "capsule", "span", "run", "score", "asset"]}],
+    ["--kind", "What the subject addresses: capsule | span | run | score | asset. Default: asset for an asset:// subject, else capsule.", {"type": "select", "defaultValue": "", "options": ["", "capsule", "span", "run", "score", "asset"]}],
     ["--reply-to", "comment_id this comment replies to (or supersedes)."],
     ["--tag", "Optional label; repeatable. (repeatable — add more in your terminal)"],
     ["--tombstone", "Retract the comment named by --reply-to (append-only delete).", {"type": "toggle"}],
@@ -2010,6 +2010,7 @@ const COMPACT: readonly CompactCommand[] = [
   ["rollback", "govern", "Roll back an asset to its most recent production version.", [
     ["asset-name", "", {"required": true}],
     ["--to", "Explicit target version to restore (e.g. v1.8.0). If omitted, the most recent previous production version is used, skipping any that an earlier rollback withdrew or an operator archived. A version the registry never recorded in production needs an explicit 'promote_direct' policy allow, like `nova promote direct` (ADR-0312)."],
+    ["--type", "Asset type to roll back. Needed only when the name has a version in production in more than one type and --to is not given.", {"type": "select", "defaultValue": "", "options": ["", "model", "agent", "prompt", "tool", "dataset", "evaluation", "deployment"]}],
     ["--actor", "Identity of the operator performing the rollback (for audit trail).", {"defaultValue": "cli-user"}],
     ["--db", "Override the registry DB path (default: NOVAFABRIC_DB_PATH, else $NOVAFABRIC_HOME/registry.db)"],
   ]],

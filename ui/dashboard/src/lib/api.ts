@@ -2515,10 +2515,15 @@ export const api = {
   // ---------- rollback (DD-3) ----------
   // Without `toVersion` the server chooses. A 409 body then carries `versions`
   // (RollbackVersion[]): what can be named instead.
-  rollbackAsset: (name: string, reason = '', toVersion?: string) =>
+  rollbackAsset: (name: string, reason = '', toVersion?: string, assetType?: string) =>
     postJson<{ ok: boolean; result: { archived_version: string; restored_version: string; rollback_id: string; skipped_archived: boolean } }>(
       `/api/assets/${encodeURIComponent(name)}/rollback`,
-      { reason, actor: 'dashboard', confirmed: true, ...(toVersion ? { to_version: toVersion } : {}) },
+      {
+        reason, actor: 'dashboard', confirmed: true,
+        ...(toVersion ? { to_version: toVersion } : {}),
+        // A name can be in production as several types; this is the one the user clicked.
+        ...(assetType ? { asset_type: assetType } : {}),
+      },
     ),
 
   // ---------- approvals (DD-4) ----------

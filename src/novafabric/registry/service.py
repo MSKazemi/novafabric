@@ -717,15 +717,26 @@ def list_assets_keyset(
 
 
 def _normalize_version(version: str) -> str:
-    """Normalize a semver string: v1 → v1.0.0, 1.0 → 1.0.0, 1.0-rc1 → 1.0.0-rc1."""
+    """Normalize a semver string: v1 → v1.0.0, 1.0 → 1.0.0."""
     prefix = "v" if version.startswith("v") else ""
-    # A pre-release or build part is not padded: 1.0-rc1 is 1.0.0-rc1, not 1.0-rc1.0.
-    core = re.split(r"[-+]", version.lstrip("v"), maxsplit=1)[0]
-    suffix = version.lstrip("v")[len(core):]
-    parts = core.split(".")
+    bare = version.lstrip("v")
+    parts = bare.split(".")
     while len(parts) < 3:
         parts.append("0")
-    return f"{prefix}{'.'.join(parts)}{suffix}"
+    return f"{prefix}{'.'.join(parts)}"
+
+
+def _lookup_forms(version: str) -> tuple[str, ...]:
+    """The texts to look a version up by, in order.
+
+    :func:`_normalize_version` pads a pre-release or build part as if it were part of
+    the number (``1.0-rc1`` → ``1.0-rc1.0``). It stays first, so a reference keeps
+    naming what it named before; the number alone is padded after it
+    (``1.0.0-rc1``).
+    """
+    number = re.split(r"[-+]", version, maxsplit=1)[0]
+    number_padded = _normalize_version(number) + version[len(number) :]
+    return tuple(dict.fromkeys((version, _normalize_version(version), number_padded)))
 
 
 def get_asset(
@@ -749,12 +760,11 @@ def get_asset(
         # "latest" and None both mean newest.
         effective_version = version if version and version != "latest" else None
         if effective_version:
-            row = _asset_row(conn, name, effective_version)
-            # Retry with normalized semver if exact match fails (e.g. v1 → v1.0.0).
-            if not row:
-                normalized = _normalize_version(effective_version)
-                if normalized != effective_version:
-                    row = _asset_row(conn, name, normalized)
+            # The exact text first, then as normalized semver (e.g. v1 → v1.0.0).
+            row = None
+            for form in _lookup_forms(effective_version):
+                if row := _asset_row(conn, name, form):
+                    break
         else:
             with reading_stored_text("a stored asset", f"{name}@latest"):
                 row = conn.execute(
