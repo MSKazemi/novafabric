@@ -19,7 +19,7 @@ from novafabric import _bounded_yaml
 from novafabric import _paths as _nf_paths
 from novafabric._bounded_read import read_regular_text
 from novafabric._safe_path import replacing_file
-from novafabric.cli._capsule_check import require_readable_capsule, warn_skipped_lines
+from novafabric.cli._capsule_check import echo_skipped_lines, require_readable_capsule
 from novafabric.cli._markup import safe
 from novafabric.cli._markup import safe as escape
 from novafabric.cli._sealed_output import (
@@ -942,6 +942,13 @@ def export_aibom_cmd(
     (CRA) SBOM work (duties apply from 2027-12-11); it covers one run, not a
     product, and does not by itself establish compliance.
 
+    Datasets are those the run recorded (assets.jsonl, and consumed edges in
+    lineage.jsonl), each once. A reference that did not resolve is marked
+    unresolved and has no version or hash. A consumption record names no
+    type, so such an asset is listed with nova:asset_type=not-recorded. No
+    model call means no model component. Records that cannot be read are
+    counted in the file and warned about.
+
     Scope: single capsule.
 
     \b
@@ -949,7 +956,7 @@ def export_aibom_cmd(
       nova export-aibom path/to/my-capsule/
       nova export-aibom path/to/my-capsule/ --output aibom.json
     """
-    from novafabric.compliance.export.aibom import BOM_STREAMS, AIBOMExporter
+    from novafabric.compliance.export.aibom import AIBOMExporter
 
     require_readable_capsule(capsule_dir, "nova export-aibom", seal_checked=True)
     out_path = output if output is not None else capsule_dir / "aibom.json"
@@ -962,7 +969,7 @@ def export_aibom_cmd(
     except Exception as exc:
         console.print(f"[red]✗[/red] AI-SBOM export failed: {escape(exc)}")
         raise typer.Exit(code=1) from exc
-    warn_skipped_lines(capsule_dir, BOM_STREAMS, "the AI-SBOM")
+    echo_skipped_lines(capsule_dir, doc.left_out, "the AI-SBOM")
 
     written = exporter.export_json(doc, out_path)
     console.print(

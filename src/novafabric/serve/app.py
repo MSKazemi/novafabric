@@ -13305,10 +13305,7 @@ def create_app(
         if not run_id:
             raise HTTPException(status_code=422, detail="run_id is required")
         try:
-            from novafabric.compliance.export.aibom import (  # noqa: PLC0415
-                BOM_STREAMS,
-                AIBOMExporter,
-            )
+            from novafabric.compliance.export.aibom import AIBOMExporter  # noqa: PLC0415
         except ImportError as exc:
             raise HTTPException(
                 status_code=501,
@@ -13319,14 +13316,13 @@ def create_app(
         try:
             exporter = AIBOMExporter()
             doc = await off_loop.one_at_a_time(exporter.build_aibom, cap_dir)
-            skipped = await off_loop.in_thread(count_skipped_lines, cap_dir, *BOM_STREAMS)
             return encodable_answer({
                 "ok": True,
                 "run_id": run_id,
                 "bom_format": doc.bom_format,
                 "serial_number": doc.serial_number,
                 "component_count": len(doc.components),
-                "skipped_lines": sum(skipped.values()),
+                "skipped_lines": sum(doc.left_out.values()),
                 "components": [
                     {
                         "type": c.type,
@@ -14072,10 +14068,7 @@ def create_app(
     ) -> dict[str, Any]:
         """Generate CycloneDX AI-BOM(s) for one or all capsules — nova aibom generate."""
         from novafabric.cli._sealed_output import sealed_default_refusal  # noqa: PLC0415
-        from novafabric.compliance.export.aibom import (  # noqa: PLC0415
-            BOM_STREAMS,
-            AIBOMExporter,
-        )
+        from novafabric.compliance.export.aibom import AIBOMExporter  # noqa: PLC0415
 
         require_types(body, strings=("run_id",), booleans=("all", "force"))
         run_id = body.get("run_id") or None
@@ -14107,7 +14100,7 @@ def create_app(
             )
             doc = exporter.build_aibom(cap)
             exporter.export_json(doc, out_path)
-            skipped_lines += sum(count_skipped_lines(cap, *BOM_STREAMS).values())
+            skipped_lines += sum(doc.left_out.values())
             return True
 
         if all_capsules:

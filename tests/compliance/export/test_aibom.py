@@ -116,14 +116,14 @@ class TestAIBOMExporter:
         refs = [c.bom_ref for c in doc.components]
         assert len(refs) == len(set(refs))
 
-    def test_empty_capsule_dir_returns_unknown_model(self, tmp_path: Path) -> None:
+    def test_empty_capsule_dir_names_no_model(self, tmp_path: Path) -> None:
         from novafabric.compliance.export.aibom import AIBOMExporter
 
         empty = tmp_path / "empty"
         empty.mkdir()
         doc = AIBOMExporter().build_aibom(empty)
-        model = next(c for c in doc.components if c.type == "machine-learning-model")
-        assert model.name == "unknown-model"
+        assert doc.components == []
+        assert [p["name"] for p in doc.metadata["properties"]] == ["nova:models"]
 
     def test_provider_in_properties(self, capsule_dir: Path) -> None:
         from novafabric.compliance.export.aibom import AIBOMExporter
@@ -238,16 +238,15 @@ class TestAIBOMFromEvidenceFiles:
         models = [c for c in doc.components if c.type == "machine-learning-model"]
         assert [m.name for m in models] == ["good-model"]
 
-    def test_no_model_calls_still_yields_a_model_component(self, tmp_path: Path) -> None:
-        """CycloneDX requires at least one; the placeholder path is retained."""
+    def test_no_model_calls_yields_no_model_component(self, tmp_path: Path) -> None:
+        """A placeholder would read as a model that was captured."""
         capsule_dir = tmp_path / "cap"
         capsule_dir.mkdir()
         (capsule_dir / "capsule.yaml").write_text("run_id: R1\n")
         from novafabric.compliance.export.aibom import AIBOMExporter
 
         doc = AIBOMExporter().build_aibom(capsule_dir)
-        models = [c for c in doc.components if c.type == "machine-learning-model"]
-        assert [m.name for m in models] == ["unknown-model"]
+        assert not [c for c in doc.components if c.type == "machine-learning-model"]
 
 
 class TestExportAibomCli:

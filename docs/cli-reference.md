@@ -478,7 +478,7 @@ Stdout, `--json` output and the exit code are the same as without the warning.
 | `cost estimate`, `media list` | `model-calls.jsonl` |
 | `eval export-inspect` | `model-calls.jsonl`, unless the capsule holds an imported Inspect log |
 | `graph agent` | `model-calls.jsonl`, `tool-calls.jsonl`, `trace.jsonl` |
-| `export-aibom`, `aibom generate` | `model-calls.jsonl`, `tool-calls.jsonl` |
+| `export-aibom`, `aibom generate` | `model-calls.jsonl`, `tool-calls.jsonl`, and unless `--no-include-datasets`, `assets.jsonl`, `lineage.jsonl` |
 | `energy attest` | `model-calls.jsonl`, `tool-calls.jsonl`, `energy-samples.jsonl` |
 | `lineage export-prov`, `lineage emit-openlineage` | `lineage.jsonl` |
 
@@ -8626,11 +8626,41 @@ Options (`nova aibom generate`) — **per-deployment automation (CRA)**:
 - `--citations` — **(NF-056, [ADR-0105](./decisions.md))** bind each model/dataset component to its source capsule/evidence digest (+ ADR-0097 inclusion proof when the manifest records one). Each binding is an `externalReferences` entry of type `evidence`: `url` is `capsule://<run_id>/...`, `hashes` holds the dataset's recorded SHA-256 or else the capsule digest, and `properties` holds `nova:log`, `nova:log_tree_size` and `nova:log_proof`. A recorded digest that is not a SHA-256 is kept in the component property `nova:recorded_model_digest` or `nova:recorded_digest`. Default off (byte-stable output).
 - `--tlp TLP:CLEAR|GREEN|AMBER|AMBER+STRICT|RED` — TLP 2.0 distribution marker in `metadata.properties` (`novafabric:tlp`). Default: none.
 - `--model-card auto|<path>` — add a `model-card` externalReference to each model component (`auto` derives a `registry://` URI). Default: none.
-- `--include-datasets / --no-include-datasets` — emit `type:data` dataset components from lineage (default on).
+- `--include-datasets / --no-include-datasets` — emit `type:data` components for the [datasets the run recorded](#datasets-and-models-in-the-ai-bom) (default on).
 
-A damaged line in `model-calls.jsonl` or `tool-calls.jsonl` (not JSON, an integer too long to
-parse, nesting deeper than the parser follows) is skipped and the rest of the BOM is built; a
-stream that is present but not a readable regular file fails the generation.
+A damaged line in `model-calls.jsonl`, `tool-calls.jsonl`, `assets.jsonl` or `lineage.jsonl`
+(not JSON, an integer too long to parse, nesting deeper than the parser follows) is skipped and
+the rest of the BOM is built; a file that is present but not a readable regular file fails the
+generation. A record of `assets.jsonl` or `lineage.jsonl` that names no asset counts as such a
+line. The command warns about each file, and the BOM says it too: one `metadata.properties` entry
+`nova:records_left_out` per file, as `<file>: <count>`.
+
+##### Datasets and models in the AI-BOM
+
+*Works today; `nova export-aibom` and `nova aibom generate` read the same way.*
+
+Capture does not detect which datasets a run used. It lists what your code recorded:
+`record.asset("dataset:<name>@<label-or-version>")` or `record_asset_consumption()`, which write
+`assets.jsonl`, and the `consumed` edges of `lineage.jsonl`. Each asset is one `type:data`
+component, also when both files name it. A manifest's `lineage_datasets` list is read as well.
+
+| Property | Values |
+|---|---|
+| `nova:asset_type` | `dataset`, or `not-recorded` when no record says the type |
+| `nova:dataset_resolution` | `resolved` (from the registry), `reported` (the version your code gave) or `unresolved` (no version, no hash) |
+| `nova:recorded_in` | `assets.jsonl`, `lineage.jsonl`, or both |
+| `nova:requested_ref`, `nova:status_at_consumption`, `nova:registry` | as recorded, where present |
+
+A `record_asset_consumption()` record holds `name@version` and no type, so a prompt or a tool
+recorded that way is listed too, with `nova:asset_type` `not-recorded`. An asset that the capsule
+says is something other than a dataset is left out. A content hash appears only with `--citations`
+and only when the capsule records one. Names are written as the capsule holds them, after the
+built-in secret masking has run over them again.
+
+One `machine-learning-model` component is written per model named in `model-calls.jsonl` (or by
+the manifest). Calls that name no model share one component, `unknown-model`, marked
+`nova:model_name` `not-recorded`. A run with no model call has no model component, and
+`metadata.properties` says so (`nova:models`).
 
 Options (`nova aibom validate <bom.json>`) — **NF-056**: structural CycloneDX 1.7 + NovaFabric-binding check (specVersion/bomFormat/serialNumber, TLP marker validity, per-component name/bom-ref/hash-alg, and a digest on every `capsule://` evidence reference). Exit `0` valid, `1` on validation errors, `2` on a missing/malformed file. `--json` emits `{valid, errors}`. At most 100 errors are given, with a last line
 that counts the others, and a long value of the document is cut.

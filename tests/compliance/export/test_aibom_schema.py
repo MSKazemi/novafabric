@@ -55,6 +55,26 @@ def test_export_validates_against_the_cyclonedx_1_7_schema(tmp_path: Path) -> No
     assert card["considerations"]["technicalLimitations"] == ["English only"]
 
 
+def test_recorded_datasets_validate_against_the_cyclonedx_1_7_schema(tmp_path: Path) -> None:
+    capsule = tmp_path / "recorded"
+    capsule.mkdir()
+    (capsule / "capsule.yaml").write_text('{"run_id": "run 1"}', encoding="utf-8")
+    records = [
+        {"asset_ref": "eval set@2", "registry": "remote"},
+        {"requested_ref": "dataset:ghost@production", "resolved_version": "unknown"},
+    ]
+    (capsule / "assets.jsonl").write_text(
+        "".join(f"{json.dumps(r)}\n" for r in records) + "{torn\n", encoding="utf-8"
+    )
+    exporter = AIBOMExporter()
+
+    payload = exporter.to_payload(exporter.build_aibom(capsule, citations=True, tlp="TLP:GREEN"))
+
+    assert [e.message for e in _validator().iter_errors(payload)] == []
+    assert [c["type"] for c in payload["components"]] == ["data", "data"]
+    assert exporter.validate(payload) == []
+
+
 def _cited_payload(tmp_path: Path, **extra: Any) -> dict[str, Any]:
     capsule = tmp_path / "cited"
     capsule.mkdir()
