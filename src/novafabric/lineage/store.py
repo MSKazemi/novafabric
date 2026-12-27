@@ -10,6 +10,10 @@ from novafabric.lineage._types import LineageEdge
 # NodeRow is the common dict shape returned by all query methods.
 NodeRow = dict[str, Any]  # must contain: node_id (str), kind (str), ref (str)
 
+#: Most replay-chain rows one answer of the CLI or a shard holds: a run replayed from
+#: several runs has a row per path, so a small graph can have millions of them.
+MAX_CHAIN_ROWS = 10_000
+
 
 class AbstractLineageStore(abc.ABC):
     """ABC for lineage storage backends; subclass and implement all methods."""
@@ -36,3 +40,11 @@ class AbstractLineageStore(abc.ABC):
         A backend that can tell a cut chain from one of exactly 100 overrides this.
         """
         return len(self.replay_chain(run_id)) >= 100
+
+    def replay_chain_bounded(self, run_id: str, limit: int) -> tuple[list[NodeRow], bool]:
+        """At most *limit* rows of :meth:`replay_chain`, and whether any were left out.
+
+        This default slices a whole chain; a backend that can stop its walk overrides it.
+        """
+        rows = self.replay_chain(run_id)
+        return rows[:limit], len(rows) > limit or self.replay_chain_cut(run_id)

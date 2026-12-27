@@ -12,7 +12,7 @@ from typing import Any, Literal
 from fastapi import APIRouter, FastAPI
 from pydantic import BaseModel, Field
 
-from novafabric.lineage.store import AbstractLineageStore
+from novafabric.lineage.store import MAX_CHAIN_ROWS, AbstractLineageStore
 
 #: Deepest traversal a federated query may ask for: the bound ``/api/lineage``
 #: already applies. The recursive traversals enumerate paths, so their cost
@@ -66,8 +66,7 @@ def _build_router(store: AbstractLineageStore, site_id: str) -> APIRouter:
                 )
                 partial = len(beyond) > len(raw)
             else:
-                raw = _store.replay_chain(run_id=req.root_run_id)
-                partial = _store.replay_chain_cut(req.root_run_id)
+                raw, partial = _store.replay_chain_bounded(req.root_run_id, MAX_CHAIN_ROWS)
             rows = [_to_node_row(r) for r in raw]
         except Exception:  # noqa: BLE001
             partial = True

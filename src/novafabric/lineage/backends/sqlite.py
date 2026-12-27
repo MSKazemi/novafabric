@@ -60,6 +60,12 @@ class SqliteLineageStore(AbstractLineageStore):
         """Does :meth:`replay_chain` stop before the end of the chain?"""
         return self._delegate.replay_chain_cut(run_id)
 
+    def replay_chain_bounded(self, run_id: str, limit: int) -> tuple[list[NodeRow], bool]:
+        """The nearest *limit* rows of the chain, walking no further than that."""
+        rows = self._delegate.replay_chain(run_id=run_id, limit=limit + 1)
+        cut = len(rows) > limit or self._delegate.replay_chain_cut(run_id, limit=limit + 1)
+        return rows[:limit], cut
+
     # ------------------------------------------------------------------
     # Passthrough helpers
     # ------------------------------------------------------------------

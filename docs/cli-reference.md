@@ -4046,7 +4046,9 @@ nova lineage replay-chain <run-id> [--output text|json]
 ```
 
 Show the replay chain back to the original captured run. A run id the lineage graph does not hold
-is warned about on stderr; the exit code stays `0` (works today).
+is warned about on stderr; the exit code stays `0` (works today). A run replayed from several runs
+has one row per path. The output holds at most the nearest 10000 rows and 100 steps; a warning on
+stderr says when the result is partial (works today).
 
 ### nova lineage time-travel
 

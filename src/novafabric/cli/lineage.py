@@ -39,6 +39,7 @@ from novafabric.lineage._importer import (
 )
 from novafabric.lineage._store import LineageStore
 from novafabric.lineage._types import LINEAGE_EDGE_TYPES, node_ref_for_asset
+from novafabric.lineage.store import MAX_CHAIN_ROWS
 
 console = Console(emoji=False)
 
@@ -299,11 +300,17 @@ def replay_chain_cmd(
       nova lineage replay-chain 01HX... --output json
     """
     store = _get_store()
-    results = store.replay_chain(run_id=run_id)
+    rows = store.replay_chain(run_id=run_id, limit=MAX_CHAIN_ROWS + 1)
+    results = rows[:MAX_CHAIN_ROWS]
     if not results and not store.has_node(run_id, "run"):
         # "No chain" about a run the graph never saw is not an answer about it.
         typer.echo(f"Warning: {run_id} is not a run in the lineage graph.", err=True)
-    if store.replay_chain_cut(run_id):
+    if len(rows) > MAX_CHAIN_ROWS:
+        typer.echo(
+            f"Warning: partial result, only the nearest {MAX_CHAIN_ROWS} rows are shown.",
+            err=True,
+        )
+    elif store.replay_chain_cut(run_id, limit=MAX_CHAIN_ROWS + 1):
         typer.echo("Warning: partial result, the chain goes on beyond 100 steps.", err=True)
     if output == "json":
         typer.echo(json.dumps(results, indent=2))
