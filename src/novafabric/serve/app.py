@@ -15536,9 +15536,12 @@ def create_app(
         except HTTPException as exc:
             # Our own refusal (unknown run, invalid id, a linked capsule).
             return {"ok": False, "run_id": run_id, "error": str(exc.detail)}
-        # The other evidence files are hashed a piece at a time.
+        # The other evidence files are hashed a piece at a time, and the records that are
+        # parsed are held to the byte limit one by one, as the audit routes hold them.
         await _hold_files_to_limits(cap, request, ["capsule.yaml", "redaction_manifest.json"])
+        bounds = read_bounds(diff_configured, shared=diff_shared, headers=request.headers)
         try:
+            from novafabric.compliance.audit.engine import AuditRecordTooLargeError
             from novafabric.compliance.audit.loader import load_profile_confined
             from novafabric.evidence.binding import build_bindings
 
@@ -15546,9 +15549,17 @@ def create_app(
                 load_profile_confined, profile, capsule_dir=capsule_dir
             )
             # Blocking capsule IO stays off the event loop (review trust-evidence-05).
-            bindings = await asyncio.to_thread(build_bindings, cap, ctrl_profile)
+            try:
+                bindings = await asyncio.to_thread(
+                    build_bindings, cap, ctrl_profile, max_record_bytes=_byte_limit(bounds)
+                )
+            except AuditRecordTooLargeError as exc:
+                over = whole_file_detail("bytes", exc.limit, f"a record of {exc.name}")
+                raise HTTPException(status_code=413, detail=f"Not done: {over}") from exc
             return {"ok": True, "run_id": run_id, "profile": profile,
                     "count": len(bindings), "bindings": [_dump(b) for b in bindings]}
+        except HTTPException:
+            raise
         except Exception as exc:  # noqa: BLE001
             return {
                 "ok": False, "run_id": run_id,

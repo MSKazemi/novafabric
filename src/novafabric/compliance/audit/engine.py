@@ -31,7 +31,11 @@ from novafabric._capsule_fs import (
     open_capsule_member_or_none,
 )
 from novafabric._capsule_incomplete import CAPTURE_INCOMPLETE_REASON, incomplete_capsule_kind
-from novafabric.capture.record_roles import classify_model_calls, role_projection
+from novafabric.capture.record_roles import (
+    classify_model_calls,
+    counts_whatever_else,
+    role_projection,
+)
 from novafabric.compliance.capture_coverage import evidence_is_uncaptured, not_captured_note
 from novafabric.trust.novaseal.capsule_verify import PRE_DIGEST_SEAL_NOTE
 from novafabric.trust.novaseal.removed_seal import CANNOT_TELL_SEALED
@@ -109,28 +113,42 @@ def _check_model_calls(capsule_dir: Path, max_record_bytes: int | None = None) -
 _FAILED_CALL_STATUSES = frozenset({"error", "timeout", "denied"})
 
 
+def _call_answered(record: dict[str, Any]) -> bool:
+    return str(record.get("status")) not in _FAILED_CALL_STATUSES and not record.get("error")
+
+
 def _check_answered_model_calls(capsule_dir: Path, max_record_bytes: int | None = None) -> bool:
     """At least one model call that did not fail.
 
     One SDK call leaves its own record and one per HTTP attempt. Only the record that
     counts as the call decides: an HTTP 200 under a call whose stream then broke is
-    not an answer.
+    not an answer. The stream is read up to the first record that settles it.
     """
+    answered_any = failed_any = False
+    for record in _records(capsule_dir, "model-calls.jsonl", max_record_bytes):
+        if not _call_answered(record):
+            failed_any = True
+        elif counts_whatever_else(record):
+            return True
+        else:
+            answered_any = True
+    if not (answered_any and failed_any):
+        return answered_any
+    # Answered records that may be attempts of a failed call: every record decides.
     roles_read: list[dict[str, Any]] = []
     answered: list[bool] = []
     for record in _records(capsule_dir, "model-calls.jsonl", max_record_bytes):
         roles_read.append(role_projection(record))
-        answered.append(
-            str(record.get("status")) not in _FAILED_CALL_STATUSES and not record.get("error")
-        )
-    if all(answered) or not any(answered):
-        return any(answered)
+        answered.append(_call_answered(record))
     roles = classify_model_calls(roles_read)
     return any(ok and role.counts for ok, role in zip(answered, roles, strict=True))
 
 
 def _has_score(capsule_dir: Path, max_record_bytes: int | None = None) -> bool:
-    """A score in the capsule's own ``scores.jsonl`` that was not withdrawn or replaced."""
+    """A score in the capsule's own ``scores.jsonl`` that no record there withdraws or replaces.
+
+    The score store is not read: it is outside the seal.
+    """
     from novafabric.eval.scores import SCORES_FILENAME, Score  # noqa: PLC0415
 
     live: set[str] = set()
@@ -485,7 +503,9 @@ class AuditEngine:
         #: Scanned capsules whose capture stopped part way; filled by :meth:`scan`.
         self._incomplete: frozenset[Path] = frozenset()
         self._broken: frozenset[Path] = frozenset()
-        #: Evaluation files each capsule holds, counted or not; read once per scan.
+        #: What :meth:`scan` has read so far: each capsule's evidence is read once per
+        #: scan, however many controls ask for it. Emptied when the next scan starts.
+        self._held: dict[tuple[Path, str], bool] = {}
         self._evaluations: dict[Path, list[str]] = {}
         #: Whether only sealed files are scored; decided by :meth:`scan`.
         self._seal_required = require_seal
@@ -512,6 +532,7 @@ class AuditEngine:
         )
 
         capsule_dirs = self._find_capsules()
+        self._held = {}
         self._evaluations = {}
         # What a stopped capture left out is unknown, so what it holds meets no control.
         self._incomplete = frozenset(
@@ -556,9 +577,7 @@ class AuditEngine:
         else:
             overall_score = 0.0
 
-        seal_verified = any(
-            _has_evidence(cd, "seal_signature") for cd in capsule_dirs
-        )
+        seal_verified = any(self._holds(cd, "seal_signature") for cd in capsule_dirs)
         # Only a "bound" seal is counted: an "unbound" one verifies but cannot show
         # edits to some evidence stream, and is never reported as verified.
         findings = _findings_from_verdicts(verdicts)
@@ -618,6 +637,13 @@ class AuditEngine:
         )
         return dirs
 
+    def _holds(self, capsule_dir: Path, evidence_type: str) -> bool:
+        """:func:`_has_evidence`, asked of the files once per scan."""
+        key = (capsule_dir, evidence_type)
+        if key not in self._held:
+            self._held[key] = _has_evidence(capsule_dir, evidence_type, self._max_record_bytes)
+        return self._held[key]
+
     def _check_evidence(self, capsule_dir: Path, req: EvidenceRequirement) -> bool:
         """Check whether *capsule_dir* satisfies *req*.
 
@@ -635,7 +661,7 @@ class AuditEngine:
             or source in self._uncovered.get(capsule_dir, frozenset())
         ):
             return False
-        return _has_evidence(capsule_dir, req.evidence_type, self._max_record_bytes)
+        return self._holds(capsule_dir, req.evidence_type)
 
     def _sealed_evidence(self, capsule_dir: Path, req: EvidenceRequirement) -> bool:
         """*req* is met by a file that a verifying seal covers."""
@@ -651,14 +677,14 @@ class AuditEngine:
             cd
             for cd in capsule_dirs
             if cd not in self._incomplete
-            and _has_evidence(cd, req.evidence_type, self._max_record_bytes)
+            and self._holds(cd, req.evidence_type)
             and not self._sealed_evidence(cd, req)
         ]
 
     def _held_by_incomplete(self, req: EvidenceRequirement, capsule_dirs: list[Path]) -> bool:
         """An incomplete capsule holds *req*'s evidence, which is therefore not counted."""
         return any(
-            _has_evidence(cd, req.evidence_type, self._max_record_bytes)
+            self._holds(cd, req.evidence_type)
             for cd in capsule_dirs
             if cd in self._incomplete
         )
@@ -709,9 +735,7 @@ class AuditEngine:
                     if req.evidence_type in held:
                         continue
                     try:
-                        held[req.evidence_type] = _has_evidence(
-                            cd, req.evidence_type, self._max_record_bytes
-                        )
+                        held[req.evidence_type] = self._holds(cd, req.evidence_type)
                     except AuditRecordTooLargeError:
                         # A notice must not fail a scan; the unread record may be evidence.
                         held[req.evidence_type] = True

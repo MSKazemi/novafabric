@@ -291,6 +291,17 @@ def legacy_link_pairs(records: Sequence[Any]) -> int:
     return sum(count * other[key] for key, count in wire.items())
 
 
+def counts_whatever_else(record: Mapping[str, Any]) -> bool:
+    """True when :func:`classify_model_calls` counts *record* in any stream.
+
+    For a reader that looks for one call and can then stop. A record marked
+    transport, and an unmarked one shaped like the old wire duplicate, depend on
+    the other records.
+    """
+    role = marked_role(record)
+    return role == ROLE_LOGICAL or (role is None and not _is_wire_shaped(record))
+
+
 def classify_model_calls(records: Sequence[Any]) -> list[RecordRole]:
     """The role of every record, in order (see :class:`RecordRole`).
 

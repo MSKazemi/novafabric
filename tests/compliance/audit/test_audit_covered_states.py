@@ -23,6 +23,7 @@ from novafabric.capture.record_roles import (
 )
 from novafabric.cli.audit import app as audit_app
 from novafabric.compliance.audit import AuditEngine, load_profile
+from novafabric.compliance.audit import engine as engine_mod
 from novafabric.compliance.audit.loader import BUILT_IN_PROFILES
 from novafabric.compliance.audit.models import COVERED_MEANING, AuditReport, ControlCoverage
 from novafabric.compliance.pii.manifest import RedactionManifest
@@ -228,3 +229,25 @@ def test_bindings_follow_the_audit(tmp_path: Path) -> None:
     assert binding(manifest, "gdpr", "GDPR-ART17-ERASURE") == (
         "partial", ["redaction_manifest.json"],
     )
+
+
+@pytest.mark.parametrize("profile", sorted(BUILT_IN_PROFILES))
+def test_a_scan_asks_each_capsule_for_each_evidence_type_once(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, profile: str
+) -> None:
+    _capsule(tmp_path, calls=(_FAILED, _ANSWERED), pii=True)
+    asked: list[str] = []
+    real = engine_mod._has_evidence
+
+    def counting(capsule_dir: Path, evidence_type: str, *args: Any) -> bool:
+        asked.append(evidence_type)
+        return real(capsule_dir, evidence_type, *args)
+
+    monkeypatch.setattr(engine_mod, "_has_evidence", counting)
+    engine = AuditEngine(tmp_path, load_profile(profile))
+    engine.scan()
+
+    assert sorted(asked) == sorted(set(asked))
+    first = len(asked)
+    engine.scan()  # nothing is kept for the next scan
+    assert len(asked) == 2 * first

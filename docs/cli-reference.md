@@ -15751,8 +15751,13 @@ cannot show what is asked, and a profile marks them with `asks_about`:
 
 | `asks_about` | Built-in controls | Rule |
 |---|---|---|
-| `evaluation` | NIST AI RMF `MAP-2.1`, `MAP-3.1`, `MEASURE-1.1`, `MEASURE-2.1`, `MEASURE-2.5`, `MANAGE-3.1`; EU AI Act `AIA-ART15-ACCURACY`; ISO/IEC 42001 `ISO42-9.1-MONITORING-EVAL`, `ISO42-10.1-CONTINUAL-IMPROVEMENT` | A model call that failed (`status` `error`, `timeout` or `denied`, or an `error` block) does not count. Without evaluation evidence the control is at most `partial`, scored at most 50%. Evaluation evidence is a score in the capsule's `scores.jsonl` that is not withdrawn or replaced, or a JSON object in `eval-results/*.json`; with it and no successful call the control is `partial`. The seal rules below apply to these files too, and scores added after sealing are not counted |
+| `evaluation` | NIST AI RMF `MAP-2.1`, `MAP-3.1`, `MEASURE-1.1`, `MEASURE-2.1`, `MEASURE-2.5`, `MANAGE-3.1`; EU AI Act `AIA-ART15-ACCURACY`; ISO/IEC 42001 `ISO42-9.1-MONITORING-EVAL`, `ISO42-10.1-CONTINUAL-IMPROVEMENT` | A model call that failed (`status` `error`, `timeout` or `denied`, or an `error` block) does not count. Without evaluation evidence the control is at most `partial`, scored at most 50%. Evaluation evidence is a score in the capsule's `scores.jsonl` that no record in that file withdraws or replaces, or a JSON object in `eval-results/*.json`; with it and no successful call the control is `partial`. The seal rules below apply to these files too. **Only what is in the capsule counts** (see below) |
 | `data_outcome` | GDPR `GDPR-ART5-DATA-MIN`, `GDPR-ART5-ACCURACY`, `GDPR-ART17-ERASURE` | At most `partial`, scored at most 50%: a redaction manifest does not show that the data was minimised, is accurate or was erased |
+
+**A score added after sealing is not counted.** It goes to the
+[score store](#score-store-experimental), which `nova audit` and `nova evidence bind` do not read.
+The same holds for a later correction or withdrawal: a score withdrawn only in the score store
+still counts here; `nova eval score list --capsule` lists those later records.
 
 The reason is listed in `evidence_missing`. Earlier releases reported these controls `covered`
 from any model call record, or from a redaction manifest alone, so scores and exit codes change
