@@ -105,3 +105,35 @@ def test_a_refused_spec_is_still_answered_with_why(client: TestClient) -> None:
 
     assert answer.status_code == 422, answer.text
     assert "spec validation failed: YAML parse error" in answer.text
+
+
+def test_a_promotion_made_during_a_registration_waits_for_it(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # A spec may declare any number of dependencies, and they are written in one
+    # transaction. A promotion that ran beside it on the event loop waited for SQLite's
+    # busy timeout of 5 s, with every other request, and failed with "database is locked".
+    first = _register(client, "first-prompt").json()
+    url = f"/v0/assets/{first['id']}/promote"
+    # A first promotion imports what one needs, which can outlast the wait for the lock.
+    assert client.put(url, json={"to_status": "validated"}).status_code == 200
+    real = service._record_declared_deps
+    writing, answered = threading.Event(), threading.Event()
+
+    def slow(*args: Any) -> None:
+        writing.set()
+        answered.wait(8)  # longer than the busy timeout, unless the promotion is answered
+        real(*args)
+
+    monkeypatch.setattr(service, "_record_declared_deps", slow)
+
+    with ThreadPoolExecutor(1) as pool:
+        registration = pool.submit(_register, client, "second-prompt")
+        assert writing.wait(30)
+        try:
+            promotion = client.put(url, json={"to_status": "staging"})
+        finally:
+            answered.set()
+
+    assert registration.result().status_code == 201
+    assert promotion.status_code == 200, promotion.text

@@ -140,6 +140,46 @@ def test_the_spec_is_registered_off_the_event_loop(
     assert seen == [False]
 
 
+@pytest.mark.parametrize("route", ["register", "register-from-yaml"])
+def test_a_promotion_made_during_a_registration_waits_for_it(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch, route: str
+) -> None:
+    # A spec may declare any number of dependencies, and they are written in one
+    # transaction. A promotion that ran beside it on the event loop waited for SQLite's
+    # busy timeout of 5 s, with every other request, and failed with "database is locked".
+    assert _post(client, "register", "first-prompt").json()["ok"] is True
+
+    def promote(to_status: str) -> Any:
+        return client.post(
+            "/api/assets/first-prompt/1.0.0/promote",
+            headers=HEADERS,
+            json={"to_status": to_status, "actor": "tester", "confirmed": True},
+        )
+
+    # A first promotion imports what one needs, which can outlast the wait for the lock.
+    assert promote("validated").status_code == 200
+    real = service._record_declared_deps
+    writing, answered = threading.Event(), threading.Event()
+
+    def slow(*args: Any) -> None:
+        writing.set()
+        answered.wait(8)  # longer than the busy timeout, unless the promotion is answered
+        real(*args)
+
+    monkeypatch.setattr(service, "_record_declared_deps", slow)
+
+    with ThreadPoolExecutor(1) as pool:
+        registration = pool.submit(_post, client, route, "second-prompt")
+        assert writing.wait(30)
+        try:
+            promotion = promote("staging")
+        finally:
+            answered.set()
+
+    assert registration.result().json()["ok"] is True
+    assert promotion.status_code == 200, promotion.text
+
+
 @pytest.mark.parametrize(
     "q", ["select: [count()]", '{"select": ["count()"]}'], ids=["yaml", "json"]
 )
