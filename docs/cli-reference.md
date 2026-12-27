@@ -4088,7 +4088,8 @@ In a `runs/` directory, a folder that holds capsule records (a record stream suc
 command exits `1` (works today). A capture that still holds its run lock is named as running and
 does not change the exit code; Windows has no run lock, so there it exits `1` like a stopped one.
 Empty folders, folders of other files and dot-named folders are ignored, and so is a distributed
-capsule (`capsule.json`, no `.seal/`).
+capsule (`capsule.json`, no `.seal/` and none of the capture streams `trace.jsonl`,
+`model-calls.jsonl`, `tool-calls.jsonl`, `assets.jsonl`).
 
 ### nova lineage metrics
 
@@ -8621,7 +8622,7 @@ exits `1` like a stopped one. A stopped capture keeps giving exit `1`, also afte
 export the finished capsules with `-c` or move the folder out of the capsule root. `nova verify`
 prints the listed folders; like every extension the list is not signed, so it does not change the
 verdict or the exit code. Empty folders, folders of other files, distributed capsules
-(`capsule.json`, no `.seal/`), dot-named folders and `lost+found`
+(`capsule.json`, no `.seal/` and no capture streams), dot-named folders and `lost+found`
 are ignored.
 
 `--dest` takes a local directory, `file:///path` or `file://localhost/path` (the absolute
