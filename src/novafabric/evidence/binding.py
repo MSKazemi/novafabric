@@ -24,8 +24,8 @@ from novafabric._capsule_fs import (
     sha256_required_capsule_file,
 )
 from novafabric.compliance.audit.engine import (
+    _EVIDENCE_CHECKERS,
     SEAL_UNBOUND_MESSAGE,
-    _has_evidence,
     evaluation_record_files,
     seal_verdict_of_evidence,
 )
@@ -171,8 +171,10 @@ def build_bindings(
     resolved = (
         load_profile(profile) if isinstance(profile, str) else profile
     )
+    # The checker itself, not ``_has_evidence``: a log that cannot be read fails the
+    # bind, as a lower status in a signed record would not show why.
     held = functools.cache(
-        lambda evidence_type: _has_evidence(capsule_dir, evidence_type, max_record_bytes)
+        lambda evidence_type: _EVIDENCE_CHECKERS[evidence_type](capsule_dir, max_record_bytes)
     )
     ref_for = functools.cache(lambda rel_path: _ref_for(capsule_dir, rel_path))
     evaluation_files = functools.cache(
