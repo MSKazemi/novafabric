@@ -18,6 +18,7 @@ from novafabric.lineage._types import (
     node_id_for,
     node_ref_for_run,
     unique_consumed,
+    with_artifact_run,
 )
 
 _SCHEMA_PATH = Path(__file__).parent.parent / "schemas" / "lineage-edge.schema.json"
@@ -77,25 +78,6 @@ def _edge_from_dict(record: dict[str, Any]) -> LineageEdge:
         facets=record.get("facets"),
         evidence_refs=record.get("evidence_refs"),
     )
-
-
-def _with_artifact_run(node_dict: dict[str, Any], capsule_run_id: str) -> dict[str, Any]:
-    """*node_dict*, an artifact endpoint stamped with the capsule it belongs to.
-
-    An artifact ref without its own ``capsule_run_id`` belongs to the capsule being
-    imported. It is written into the endpoint itself, so the node row and the
-    edge's endpoint ids — both derived by :func:`node_from_edge_dict`, the one
-    definition of node identity — agree. (The importer used to fall back to the
-    capsule run while the store fell back to ``""``: the edge referenced a node
-    that did not exist and failed the foreign key.)
-    """
-    if node_dict.get("kind") != "artifact":
-        return node_dict
-    artifact_ref = dict(node_dict.get("artifact_ref") or {})
-    if artifact_ref.get("capsule_run_id"):
-        return node_dict
-    artifact_ref["capsule_run_id"] = capsule_run_id
-    return {**node_dict, "artifact_ref": artifact_ref}
 
 
 def _node_from_node_dict(node_dict: dict[str, Any], capsule_run_id: str) -> LineageNode:
@@ -202,11 +184,11 @@ def _index(
                 continue
             record: dict[str, Any] = json.loads(line)
             _require_valid_edge(record)
-            run_id_for_node = record.get("capsule_run_id", capsule_run_id)
+            run_id_for_node = record.get("capsule_run_id") or capsule_run_id
             record = {
                 **record,
-                "source": _with_artifact_run(record["source"], run_id_for_node),
-                "target": _with_artifact_run(record["target"], run_id_for_node),
+                "source": with_artifact_run(record["source"], run_id_for_node),
+                "target": with_artifact_run(record["target"], run_id_for_node),
             }
             edge = _edge_from_dict(record)
             edges.append(edge)

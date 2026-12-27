@@ -34,7 +34,13 @@ from novafabric.diff._shape import (
     scan_json_line,
 )
 from novafabric.evidence.bundle_verify import open_member
-from novafabric.lineage._types import LineageEdge, unique_consumed
+from novafabric.lineage._types import (
+    EmptyLineageIdentityError,
+    LineageEdge,
+    require_node_identity,
+    unique_consumed,
+    with_artifact_run,
+)
 from novafabric.lineage.migration.validate import validate_stores
 from novafabric.lineage.store import AbstractLineageStore
 
@@ -98,11 +104,12 @@ def _parquet_endpoint(row: dict[str, Any], side: str) -> dict[str, Any]:
 
 def _parquet_row_to_edge(row: dict[str, Any]) -> LineageEdge:
     """Reconstruct a LineageEdge from a Parquet row dict."""
+    capsule_run_id = str(row.get("capsule_run_id") or "")
     return LineageEdge(
         edge_id=str(row.get("edge_id", "")),
         edge_type=str(row.get("edge_type", "")),
-        source=_parquet_endpoint(row, "source"),
-        target=_parquet_endpoint(row, "target"),
+        source=with_artifact_run(_parquet_endpoint(row, "source"), capsule_run_id),
+        target=with_artifact_run(_parquet_endpoint(row, "target"), capsule_run_id),
         confidence=str(row.get("confidence", "medium")),
         capsule_run_id=str(row.get("capsule_run_id", "")),
         schema_version=str(row.get("schema_version", "0.1.0")),
@@ -176,6 +183,7 @@ def _parse_lineage_jsonl(
                 facets = record.get("facets")
                 emitter = record.get("emitter")
                 evidence_refs = record.get("evidence_refs")
+                edge_run_id = str(record.get("capsule_run_id") or capsule_run_id)
                 edge = LineageEdge(
                     # Every backend deduplicates on edge_id: a line without one
                     # gets its own, or all but the first of them would be lost.
@@ -183,10 +191,10 @@ def _parse_lineage_jsonl(
                         record.get("edge_id") or hashlib.sha256(raw_line.strip()).hexdigest()[:26]
                     ),
                     edge_type=str(record.get("edge_type", "")),
-                    source=record.get("source", {}),
-                    target=record.get("target", {}),
+                    source=with_artifact_run(record.get("source", {}), edge_run_id),
+                    target=with_artifact_run(record.get("target", {}), edge_run_id),
                     confidence=str(record.get("confidence", "medium")),
-                    capsule_run_id=str(record.get("capsule_run_id", capsule_run_id)),
+                    capsule_run_id=edge_run_id,
                     schema_version=str(record.get("schema_version", "0.1.0")),
                     created_at=str(record.get("created_at", "")),
                     direction=str(record.get("direction", "source_to_target")),
@@ -196,6 +204,9 @@ def _parse_lineage_jsonl(
                 )
                 if isinstance(emitter, dict):
                     edge.emitter = emitter
+                # Refused here, or the store refuses it with other edges already written.
+                require_node_identity(edge.source)
+                require_node_identity(edge.target)
                 # A consumed edge's endpoints are resolved again below, outside this
                 # handler: one that cannot be resolved costs this line only.
                 unique_consumed([edge])
@@ -516,6 +527,11 @@ def migrate(
                     "edge file (nothing was written)"
                 )
             edge = _parquet_row_to_edge(row)
+            try:
+                require_node_identity(edge.source)
+                require_node_identity(edge.target)
+            except EmptyLineageIdentityError as exc:
+                raise ValueError(f"row {len(edges) + 1}: {exc} (nothing was written)") from exc
             edges.append(edge)
             run_id_set.add(str(row.get("source_run_id", "")))
             run_id_set.add(str(row.get("target_run_id", "")))

@@ -444,6 +444,8 @@ def _record_declared_deps(
     synthetic_run_id = f"reg:{asset_ref}"
 
     for dep_ref in dependencies:
+        if not dep_ref:
+            continue  # names no asset, so there is nothing to depend on
         edge = LineageEdge(
             edge_type="depends_on",
             source={

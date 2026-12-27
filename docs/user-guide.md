@@ -1962,8 +1962,10 @@ flush leaves it for redelivery — see the
 [CLI reference](cli-reference.md#nova-lineage-consume-experimental-cluster-scale)
 for the full flag list and delivery-semantics detail. An event whose `event_id` is
 present but not a string, or whose edge endpoint (`run_id`, `parent_run_id` or
-`artifact_id`) is not a string, is skipped, logged and counted as malformed; the
-rest of its batch is kept.
+`artifact_id`) is missing, empty or not a string, is skipped, logged and counted as
+malformed; the rest of its batch is kept. A `RunStarted` event whose
+`parent_run_id` is `null` or left out is a root run: it yields no edge and is not
+malformed.
 
 ## Trust layer
 

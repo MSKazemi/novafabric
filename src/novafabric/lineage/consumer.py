@@ -181,7 +181,8 @@ class LineageConsumer:
         edges: list[dict[str, Any]] = []
         event_type = event.get("event_type", "")
 
-        if event_type == "RunStarted" and event.get("parent_run_id"):
+        # A root run says parent_run_id null or leaves it out: no edge, not malformed.
+        if event_type == "RunStarted" and event.get("parent_run_id") is not None:
             edges.append(
                 {
                     "src": event["parent_run_id"],
@@ -194,7 +195,7 @@ class LineageConsumer:
             edges.append(
                 {
                     "src": event["run_id"],
-                    "dst": event.get("artifact_id", ""),
+                    "dst": event["artifact_id"],
                     "edge_type": "PRODUCED",
                     "source_event_id": event.get("event_id"),
                 }
@@ -202,7 +203,7 @@ class LineageConsumer:
         elif event_type == "ArtifactConsumed":
             edges.append(
                 {
-                    "src": event.get("artifact_id", ""),
+                    "src": event["artifact_id"],
                     "dst": event["run_id"],
                     "edge_type": "CONSUMED_BY",
                     "source_event_id": event.get("event_id"),
@@ -229,6 +230,9 @@ class LineageConsumer:
                     raise ValueError(
                         f"{event_type} {key} is not text that can be stored (UTF-8)"
                     ) from None
+                # Every "" endpoint is the same graph node, which joins unrelated runs.
+                if key != "source_event_id" and not value:
+                    raise ValueError(f"{event_type} {key} is an empty id")
         return edges
 
     async def run_once(
@@ -262,6 +266,8 @@ class LineageConsumer:
                     type(event_id).__name__,
                 )
                 continue
+            # "" names no event: deduplicating on it dropped every one after the first.
+            event_id = event_id or None
             digest = _event_digest(event) if event_id is not None else None
             if event_id is not None and event_id in self._seen_event_ids:
                 first = self._seen_event_ids[event_id]
@@ -521,7 +527,7 @@ class LineageConsumer:
                     await msg.ack()
                     continue
                 event_id = event.get("event_id") if isinstance(event, dict) else None
-                if not isinstance(event_id, str):
+                if not isinstance(event_id, str) or not event_id:
                     event_id = None
                 edges = await self.run_once([event])
                 if edges:

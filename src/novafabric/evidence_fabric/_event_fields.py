@@ -27,6 +27,9 @@ from novafabric.cost.pricing_catalog import usage_incomplete
 #: ``ingest_*`` call it is batched into, so the consumers check this first.
 EDGE_REQUIRED_FIELDS: tuple[str, ...] = ("from_ref", "to_ref", "edge_type")
 CAPSULE_EVENT_REQUIRED_FIELDS: tuple[str, ...] = ("run_id", "event_type")
+#: Of the edge fields, those that name a graph node. "" is not one: every edge with it
+#: would share that node, which joins unrelated refs in a traversal.
+_EDGE_ENDPOINT_FIELDS: tuple[str, ...] = ("from_ref", "to_ref")
 
 #: The tenant under which a row is stored when its event does not say whose it is. Kept
 #: apart, so that no tenant's usage or cost contains it. The brackets keep it from being
@@ -46,6 +49,8 @@ TOOL_CALL_EVENT_TYPES: tuple[str, ...] = ("tool_call", "ToolCallCompleted", "Too
 def missing_required_fields(event: Mapping[str, Any]) -> list[str]:
     """The required fields *event* lacks or holds as a non-string, for its kind.
 
+    An edge's ``from_ref`` and ``to_ref`` must also not be empty.
+
     The kind is the consumers' routing rule: ``event_type == "lineage_edge"`` is an
     edge, anything else a capsule event. An empty list means the event can be ingested.
     """
@@ -54,7 +59,12 @@ def missing_required_fields(event: Mapping[str, Any]) -> list[str]:
         if event.get("event_type") == "lineage_edge"
         else CAPSULE_EVENT_REQUIRED_FIELDS
     )
-    return [key for key in required if not isinstance(event.get(key), str)]
+    return [
+        key
+        for key in required
+        if not isinstance(event.get(key), str)
+        or (key in _EDGE_ENDPOINT_FIELDS and not event[key])
+    ]
 
 
 def event_label(event: Any) -> str:

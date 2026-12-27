@@ -126,6 +126,64 @@ class LineageNode:
     payload: dict[str, Any]
 
 
+class EmptyLineageIdentityError(ValueError):
+    """An edge endpoint names no node, so no store may write it.
+
+    Nodes are keyed on ``(kind, ref)``: all endpoints with an empty ref are one node,
+    and a traversal walks through it from one run to unrelated ones.
+    """
+
+
+def _identity_value(kind: object, node_dict: dict[str, Any]) -> Any:
+    """The field that names a ``run``, ``asset`` or ``artifact`` endpoint."""
+    if kind == "run":
+        return node_dict.get("run_id")
+    if kind == "asset":
+        return node_dict.get("asset_ref")
+    return (node_dict.get("artifact_ref") or {}).get("path")
+
+
+def require_node_identity(node_dict: dict[str, Any]) -> None:
+    """Refuse an endpoint that names no node.
+
+    Raises:
+        EmptyLineageIdentityError: a run, asset or artifact without its id and without
+            a ``ref``; an empty ``ref``; or nothing beside the ``kind``. A dict with no
+            ``kind`` and no ``ref`` is left as it is.
+    """
+    kind = node_dict.get("kind", "")
+    empty = (None, "")
+    if kind in ("run", "asset", "artifact"):
+        named = (
+            _identity_value(kind, node_dict) not in empty or node_dict.get("ref") not in empty
+        )
+    elif "ref" in node_dict:
+        named = node_dict["ref"] not in empty
+    elif kind:
+        named = any(v not in empty for k, v in node_dict.items() if k != "kind")
+    else:
+        named = True
+    if not named:
+        raise EmptyLineageIdentityError(f"a lineage edge endpoint of kind {kind!r} has no id")
+
+
+def with_artifact_run(node_dict: dict[str, Any], capsule_run_id: str) -> dict[str, Any]:
+    """*node_dict*, an artifact endpoint stamped with the capsule it belongs to.
+
+    An artifact ref without its own ``capsule_run_id`` belongs to the capsule being
+    read. It is written into the endpoint itself, so the node row and the edge's
+    endpoint ids — both derived by :func:`node_from_edge_dict`, the one definition of
+    node identity — agree, and equal paths of two runs stay two nodes.
+    """
+    if node_dict.get("kind") != "artifact" or not capsule_run_id:
+        return node_dict
+    artifact_ref = dict(node_dict.get("artifact_ref") or {})
+    if artifact_ref.get("capsule_run_id"):
+        return node_dict
+    artifact_ref["capsule_run_id"] = capsule_run_id
+    return {**node_dict, "artifact_ref": artifact_ref}
+
+
 def node_ref_from_edge_dict(node_dict: dict[str, Any]) -> str:
     """Return the canonical ``ref`` for a raw edge endpoint dict.
 
@@ -135,6 +193,13 @@ def node_ref_from_edge_dict(node_dict: dict[str, Any]) -> str:
     to store an asset as a run with an empty ref (see ADR 0266).
     """
     kind = node_dict.get("kind", "")
+    # An endpoint written with only its own ``ref`` is that node, not the empty one.
+    if (
+        kind in ("run", "asset", "artifact")
+        and _identity_value(kind, node_dict) in (None, "")
+        and node_dict.get("ref") not in (None, "")
+    ):
+        return str(node_dict["ref"])
     if kind == "run":
         return str(node_dict.get("run_id", ""))
     if kind == "asset":
@@ -155,7 +220,11 @@ def node_from_edge_dict(node_dict: dict[str, Any]) -> LineageNode:
     """Resolve a raw edge endpoint dict into a :class:`LineageNode`.
 
     The single definition of node identity shared by every backend.
+
+    Raises:
+        EmptyLineageIdentityError: the endpoint names no node.
     """
+    require_node_identity(node_dict)
     kind = str(node_dict.get("kind", ""))
     ref = node_ref_from_edge_dict(node_dict)
     return LineageNode(
