@@ -76,8 +76,10 @@ bundle downloads as before. A run statement that records a hidden file as not co
 as not checked. `GET /api/evidence/{bundle_id}` leaves hidden files out below `admin` and counts them.
 Below `admin`, `POST …/evidence/{bundle_id}/verify`, `POST /api/runs/{run_id}/verify` and the
 `seal_notes` of `POST /api/evidence/{run_id}` write a hidden file as `(hidden file N)` under the folders
-above it, so lists keep their length; a bundle `errors` line that names one keeps only which check
-failed *(experimental)*. An `admin` token gets any bundle, and so does reading the file in the
+above it, so the run's lists and `seal_notes` keep their length; a bundle `errors` line that names one
+keeps only which check failed, and equal lines are given once *(experimental)*. A file added after
+sealing counts too: a bundle of a sealed run that `nova ledger anchor` wrote `.ledger/` into afterwards
+is refused with 403 below `admin`, also for `operate`. An `admin` token gets any bundle, and so does reading the file in the
 server's evidence folder on its host *(experimental)*.
 
 Whoever asks, every `opa` that `nova serve` (or the CLI) starts is **sandboxed**: it gets no environment from the server except a fixed `PATH`, and runs with an OPA capabilities file derived from the installed binary minus `opa.runtime`, `http.send` and `net.lookup_ip_addr`, with no network allowed. Rego that calls one of those fails to compile and the decision is a deny whose `reason` names the undefined function. If the capabilities cannot be derived (an `opa` too old for `opa capabilities --current`), nothing is evaluated and the decision is a deny. Request-path evaluations run in a worker thread with a 10 s timeout per `opa` call.

@@ -22,8 +22,10 @@ from __future__ import annotations
 
 import re
 from collections.abc import Collection, Iterable, Mapping, Sequence
+from dataclasses import replace
 from typing import Any, Final
 
+from novafabric.capsule._unseal import UnsealState
 from novafabric.compliance.export._left_out import is_hidden
 from novafabric.evidence.bundle import seal_notes_of
 from novafabric.evidence.bundle_verify import BundleSignatureReport
@@ -38,12 +40,21 @@ __all__ = [
     "bundle_verify_below_admin",
     "cut_line",
     "run_verify_below_admin",
+    "seal_finding_below_admin",
+    "unseal_state_below_admin",
 ]
 
-#: A name that starts with a dot, inside free text. ``.seal`` alone is not one, and
-#: neither is the dot that ends a sentence.
-_HIDDEN_IN_TEXT: Final = re.compile(
-    r"""(?:^|(?<=[\s/'"`(\[{=:,]))\.(?!seal(?![\w.\-]))(?!\.?(?:[\s'"`),:;\]]|$))"""
+#: A name that starts with a dot, inside free text. A dot after a word ends a sentence
+#: or starts a suffix; ``./`` and ``../`` are no names.
+_HIDDEN_IN_TEXT: Final = re.compile(r"""(?:^|(?<=[\s/'"`(\[{=:,]))\.(?!\.?(?:/|$))""")
+#: The folder NovaFabric renames a seal to (``capsule/_unseal.py``).
+_KEPT_SEAL: Final = r"\.seal\.unsealed-\d{8}T\d{6}Z(?:-\d+)?"
+#: What NovaFabric itself writes with a leading dot, where a name begins: the seal
+#: folder, a seal it renamed away, and two messages about the seal folder. Any other
+#: ``.seal…`` name, or one further down a path, is hidden like the rest.
+_OWN_IN_TEXT: Final = re.compile(
+    r"""(?<![^\s'"(])(?:\.seal/|\.seal (?=is not a directory|holds no manifest\.dsse)"""
+    rf"""|{_KEPT_SEAL}(?=/?(?:[\s,'"]|$)))"""
 )
 #: What a failed check starts with; kept when the rest of its line is cut.
 _CHECKS: Final = frozenset(
@@ -59,16 +70,23 @@ _CHECKS: Final = frozenset(
         "unsigned attestation",
     }
 )
-_TAMPER_NOTE: Final = "The recorded note names a hidden file, shown to admin only."
+_NOTE_CUT: Final = "The recorded note names a hidden file, shown to admin only."
 
 
-def cut_line(line: str) -> str:
+def cut_line(line: str, capsules: Iterable[str] = ()) -> str:
     """*line* as it is, or without its detail when that names a hidden file.
 
     For text whose file names are not known: a name may hold spaces or commas, so no
-    part of the detail is kept.
+    part of the detail is kept. *capsules* are the capsule folders of a bundle, whose
+    own ``.seal/`` is not hidden.
     """
-    if not _HIDDEN_IN_TEXT.search(line):
+    # ``'.'`` is how a message writes the capsule folder itself.
+    rest = line.replace("'.'", "")
+    for capsule in capsules:
+        if capsule:
+            rest = rest.replace(f"{capsule}.seal/", capsule)
+    rest = _OWN_IN_TEXT.sub(lambda m: "seal/" if m.group().endswith("/") else "seal", rest)
+    if not _HIDDEN_IN_TEXT.search(rest):
         return line
     check, separator, _ = line.partition(": ")
     if separator and check in _CHECKS:
@@ -103,8 +121,14 @@ class HiddenNames:
         # The longest first: one hidden name can be the start of another.
         for name in sorted(names, key=len, reverse=True):
             if is_hidden(name):
-                line = line.replace(name, self.capsule_file(name))
+                line = self._replace(line, name)
         return cut_line(line)
+
+    def _replace(self, line: str, name: str) -> str:
+        # Only where a name begins: ".env" is also the end of "prod.env".
+        return re.sub(
+            rf"""(?<![^\s'"]){re.escape(name)}""", lambda _: self.capsule_file(name), line
+        )
 
     def seal_notes(self, predicates: Sequence[Mapping[str, Any]]) -> list[str]:
         """The notes of the run statements *predicates*, hidden files unnamed."""
@@ -136,6 +160,32 @@ def bundle_verify_below_admin(
             for name in fields["unsigned_members"]
         ],
     }
+
+
+def unseal_state_below_admin(state: UnsealState) -> UnsealState:
+    """*state* without a hidden file's name in its kept seals, reason or command."""
+    hidden = HiddenNames()
+    unexplained = tuple(
+        name if re.fullmatch(_KEPT_SEAL, name) else hidden.capsule_file(name)
+        for name in state.unexplained
+    )
+    event = state.event
+    if event is not None:
+        event = event.model_copy(
+            update={
+                key: _NOTE_CUT
+                for key, value in (("reason", event.reason), ("command", event.command))
+                if cut_line(value) != value
+            }
+        )
+    return replace(state, event=event, unexplained=unexplained)
+
+
+def seal_finding_below_admin(finding: str, kept: Collection[str]) -> str:
+    """The removed-seal *finding* of a capsule whose kept seal folders are *kept*."""
+    return HiddenNames().line(
+        finding, [name for name in kept if not re.fullmatch(_KEPT_SEAL, name)]
+    )
 
 
 def run_verify_below_admin(
@@ -171,7 +221,7 @@ def run_verify_below_admin(
     tamper = report.capture_tampered
     rewrite = {line: hidden.line(line, names) for line in of_capsule}
     if tamper is not None and cut_line(tamper) != tamper:
-        shown["capture_tampered"] = _TAMPER_NOTE
+        shown["capture_tampered"] = _NOTE_CUT
         rewrite[capture_tampered_error(tamper)] = capture_tampered_error(None)
     for key in ("errors", "binding_errors"):
         shown[key] = [rewrite.get(line, line) for line in shown[key]]

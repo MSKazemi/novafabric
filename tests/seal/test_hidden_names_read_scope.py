@@ -54,12 +54,48 @@ def test_a_line_naming_a_hidden_file_keeps_no_detail(line: str) -> None:
     [
         "artifact modified: run-capsule/outputs/result.txt",
         "artifact modified: run-capsule/.seal/manifest.dsse",
+        "artifact modified: run-capsule/r1/.seal/manifest.dsse",
         "No .seal/ directory. Nothing was checked.",
+        ".seal is not a directory",
+        ".seal holds no manifest.dsse",
+        "cannot list the directory '.': files added to it were not checked",
+        "capsule is not sealed, .seal.unsealed-20261227T000000Z/ is a kept seal",
         "the bundle lists no attestations.",
     ],
 )
 def test_other_lines_are_as_they_were(line: str) -> None:
-    assert cut_line(line) == line
+    assert cut_line(line, ["run-capsule/", "run-capsule/r1/", ""]) == line
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "run-capsule/inputs/.seal/planted.txt",
+        "run-capsule/.seal/.planted",
+        ".seal~planted",
+        ".seal planted.txt",
+        ". planted",
+        ".seal.unsealed-planted",
+        ".seal.unsealed-20261227T000000Z/planted.txt",
+    ],
+)
+def test_only_the_seal_folder_itself_is_not_hidden(name: str) -> None:
+    line = cut_line(f"artifact modified: {name}", ["run-capsule/"])
+
+    assert line == "artifact modified: details name a hidden file, shown to admin only"
+
+
+@pytest.mark.parametrize(
+    ("line", "shown"),
+    [
+        ("evidence file missing: inputs/prod.env", "evidence file missing: inputs/prod.env"),
+        ("evidence file missing: .env", "evidence file missing: (hidden file 1)"),
+        (".env is inside the capsule", "(hidden file 1) is inside the capsule"),
+        ("cannot read '.env'", "cannot read '(hidden file 1)'"),
+    ],
+)
+def test_a_name_is_replaced_only_where_it_begins(line: str, shown: str) -> None:
+    assert HiddenNames().line(line, [".env"]) == shown
 
 
 def test_a_placeholder_keeps_the_folders_above_and_is_the_same_for_one_file() -> None:
@@ -173,3 +209,61 @@ def test_the_export_answer_names_hidden_files_to_admin_only(
     notes = json.dumps(body["seal_notes"])
     assert (".planted-added" in notes) is (scope == "admin")
     assert (f"inputs/{PLACEHOLDER}" in notes) is (scope != "admin")
+
+
+def _unsealed(tmp_path: Path, kept: str, record: str | None = None) -> str:
+    """A sealed capsule whose seal was renamed to *kept*, with this unseal record."""
+    capsule = _capsule(tmp_path)
+    _seal(capsule, tmp_path)
+    (capsule / ".seal").rename(capsule / kept)
+    if record is not None:
+        (capsule / "unseal-record.json").write_text(record)
+    return f"/api/runs/{capsule.name}/verify"
+
+
+@pytest.mark.parametrize("record", [None, "not json"], ids=["no-record", "unusable-record"])
+@pytest.mark.parametrize("scope", BELOW_ADMIN)
+def test_an_unsealed_answer_names_no_hidden_kept_folder(
+    tmp_path: Path, scope: str, record: str | None
+) -> None:
+    url = _unsealed(tmp_path, ".seal.unsealed-planted", record)
+    client = _client(tmp_path)
+
+    whole = _post(client, url, "admin")
+    shown = _post(client, url, scope)
+
+    assert "unsealed-planted" in json.dumps(whole)
+    assert "planted" not in json.dumps(shown)
+    assert PLACEHOLDER in shown["message"]
+
+
+def test_the_folder_novafabric_renames_a_seal_to_keeps_its_name(tmp_path: Path) -> None:
+    kept = ".seal.unsealed-20261227T000000Z"
+    url = _unsealed(tmp_path, kept)
+
+    shown = _post(_client(tmp_path), url, "read")
+
+    assert shown["kept_seals"] == [kept]
+    assert kept in shown["message"]
+
+
+def test_the_recorded_reason_of_an_unseal_names_no_hidden_file(tmp_path: Path) -> None:
+    kept = ".seal.unsealed-20261227T000000Z"
+    event = {
+        "unsealed_at": "2026-12-27T00:00:00Z",
+        "unsealed_by": "operator",
+        "reason": "rotated because .planted-secret leaked",
+        "command": "nova redact",
+        "seal_moved_to": kept,
+        "seal_verified_before_removal": True,
+    }
+    url = _unsealed(tmp_path, kept, json.dumps({"schema_version": "1", "events": [event]}))
+    client = _client(tmp_path)
+
+    whole = _post(client, url, "admin")
+    shown = _post(client, url, "read")
+
+    assert whole["unseal"]["reason"] == event["reason"]
+    assert "planted" not in json.dumps(shown)
+    assert shown["unseal"]["command"] == "nova redact"
+    assert shown["unseal"]["seal_moved_to"] == kept

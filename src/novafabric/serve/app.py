@@ -207,6 +207,8 @@ from novafabric.serve.hidden_names import (
     bundle_verify_below_admin,
     cut_line,
     run_verify_below_admin,
+    seal_finding_below_admin,
+    unseal_state_below_admin,
 )
 from novafabric.serve.http_cache import conditional_json
 from novafabric.serve.inflight_bodies import install_body_budget
@@ -3644,14 +3646,19 @@ def create_app(
             absent when the check did not run
 
         Below `admin`, a file hidden by its name (`.seal/` aside) is written as
-        "(hidden file N)" under the folders above it, in every field that names it.
+        "(hidden file N)" under the folders above it, in every field that names it. The
+        seal folder NovaFabric renames on unseal keeps its name.
         """
         import json as _json
 
         cdir = _resolve_sealed_capsule(run_id, capsule_dir)
         seal_dir = cdir / ".seal"
         if not os.path.lexists(seal_dir):
-            from novafabric.capsule._unseal import UnsealError, unseal_state
+            from novafabric.capsule._unseal import (
+                UnsealError,
+                kept_seal_names,
+                unseal_state,
+            )
             from novafabric.trust.novaseal.manifest_digest import (
                 no_seal_digest_fields,
                 removed_seal_detail,
@@ -3662,6 +3669,9 @@ def create_app(
             digest = await asyncio.to_thread(
                 no_seal_digest_fields, cdir, removed=removed is not None
             )
+            full = full_paths(request)
+            if removed is not None and not full:
+                removed = seal_finding_below_admin(removed, kept_seal_names(cdir))
             try:
                 state = unseal_state(cdir)
             except UnsealError as exc:
@@ -3680,6 +3690,8 @@ def create_app(
                     "message": unusable if removed is None else f"{unusable} {removed}",
                     "not_covered_by_seal": None,
                 }
+            if state is not None and not full:
+                state = unseal_state_below_admin(state)
             if state is None:
                 from novafabric.trust.novaseal.removed_seal import (
                     CANNOT_TELL_SEALED,
@@ -4614,7 +4626,8 @@ def create_app(
         problems = check.outcome.problems()
         if not full_paths(request):
             fields = bundle_verify_below_admin(fields, check.outcome.signatures)
-            problems = list(dict.fromkeys(map(cut_line, problems)))
+            copies = check.outcome.signatures.capsule_copies
+            problems = list(dict.fromkeys(cut_line(p, copies) for p in problems))
         errors = problems + check.timestamp_errors
         # Only runs a verified run statement signs are reported or looked up
         # locally: manifest.json (and the bundle's file name) are unsigned.

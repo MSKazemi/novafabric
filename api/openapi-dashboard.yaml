@@ -12467,7 +12467,8 @@ paths:
         \ sealed_manifest_digest_status — the signed manifest this\n    answer is about, or why there\
         \ is none, as in `nova verify --json`; both are\n    absent when the check did not run\n\nBelow\
         \ `admin`, a file hidden by its name (`.seal/` aside) is written as\n\"(hidden file N)\" under\
-        \ the folders above it, in every field that names it."
+        \ the folders above it, in every field that names it. The\nseal folder NovaFabric renames on unseal\
+        \ keeps its name."
       parameters:
       - in: path
         name: run_id
