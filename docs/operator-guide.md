@@ -862,11 +862,13 @@ Arguments are single-quoted in both scripts, so the job
 sees them verbatim. For `slurm`, `pbs` and `lsf`, an `output_dir` that cannot be created
 is a setup failure and nothing is submitted.
 
-**Submit directory (works today, tested against stand-in scheduler commands).** A `slurm`,
-`lsf` or `pbs` job changes to the directory `nova capture` was run in before it runs the
-command. When the compute node cannot (the directory is not mounted there, for example),
-the command is **not** run: the job ends with status 127, its stderr names the directory,
-and the run is recorded as a failure with `error.type: WorkloadNotStarted`.
+**Submit directory (works today, tested against stand-in scheduler commands).** A `slurm`
+or `pbs` job changes to the directory `nova capture` was run in before it runs the command.
+When the compute node cannot (the directory is not mounted there, for example), the command
+is **not** run, even if it uses only absolute paths: the job ends with status 127, its
+stderr names the directory, and the run is recorded as a failure with
+`error.type: WorkloadNotStarted`. The `lsf` runner does not check this: LSF chooses the
+job's directory itself, so make sure the submit directory is available on the compute hosts.
 
 **Job logs.** The runners read a log only if it is a regular file. A symbolic link, a FIFO,
 a directory or an unreadable file at the log's path is not read: stderr in the capsule says
@@ -1160,18 +1162,20 @@ filesystem; check the capsule directory directly.
 
 `docker run` uses exit code 125 for its own failures, which include image pull errors.
 A workload can also exit with 125, so the runner reports a setup failure ("Workload never
-started") only when something shows that Docker failed, in this order (works today,
-tested against a stand-in `docker`):
+started") only when something shows that Docker failed (works today, tested against a
+stand-in `docker`):
 
-1. The daemon's event log has a `start` event for the container (`docker events`): the
+1. If the daemon's event log has a `start` event for the container (`docker events`), the
    status is the workload's, whatever its stderr says.
-2. Otherwise, `--cidfile` holds no container ID: no container was created.
-3. Otherwise, stderr has a line that starts with `docker: ` or
-   `Error response from daemon: ` (a workload can print such a line too).
+2. Without one, it is a setup failure when stderr has the client's own error line: one that
+   starts with `docker: `, `Error response from daemon: `, `See 'docker run --help'` or a
+   daemon connection error, or with `Error: ` when `docker --version` says it is Podman.
+3. Otherwise the run is recorded as a workload that exited with 125.
 
-With none of these the run is recorded as a workload that exited with 125. The daemon keeps
-a limited number of events, so on a busy host the start event can be gone when it is read;
-a workload that then both exits 125 and prints such a line is reported as a setup failure.
+A workload can print such a line too. The daemon keeps a limited number of events, so on a
+busy host the start event can be gone when it is read; a workload that then both exits 125
+and prints such a line is reported as a setup failure. The event query adds up to a few
+seconds to a run that exits 125.
 
 To check an image pull:
 

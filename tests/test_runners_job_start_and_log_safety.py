@@ -15,10 +15,9 @@ import pytest
 
 from novafabric.runners import _poll
 from novafabric.runners._docker import DockerRunner
-from novafabric.runners._lsf import LSFRunner
 from novafabric.runners._pbs import PBSRunner
 from novafabric.runners._slurm import SlurmRunner
-from novafabric.runners._types import RunnerJobResult, RunnerJobSpec
+from novafabric.runners._types import RunnerJobResult, RunnerJobSpec, interrupted_result
 
 RUN_ID = "01ABCDEFGHJKMNPQRSTVWXYZ12"
 Stub = Callable[[str, str], str]
@@ -67,7 +66,7 @@ def _run_without_submit_dir(
         "err=$(sed -n 's/^#{p} -e //p' <<<\"$script\")\n"
     )
     options: dict[str, object] = {}
-    runner: PBSRunner | LSFRunner | SlurmRunner
+    runner: PBSRunner | SlurmRunner
     if runner_name == "pbs":
         runner = PBSRunner(
             qsub_bin=stub("qsub", "#!/bin/bash\n" + directives.format(p="PBS") + (
@@ -76,19 +75,6 @@ def _run_without_submit_dir(
             )),
             qstat_bin=stub("qstat", (
                 f"#!/bin/sh\nprintf 'job_state = C\\nexit_status = %s\\n' \"$(cat {rc})\"\n"
-            )),
-        )
-    elif runner_name == "lsf":
-        runner = LSFRunner(
-            bsub_bin=stub("bsub", "#!/bin/bash\n" + directives.format(p="BSUB") + (
-                f"{lose}cd /; LS_SUBCWD={submit} bash <<<\"$script\" "
-                ">\"${out//%J/9}\" 2>\"${err//%J/9}\"\n"
-                f"echo $? > {rc}; echo 'Job <9> is submitted'\n"
-            )),
-            bjobs_bin=stub("bjobs", (
-                f"#!/bin/sh\nrc=$(cat {rc})\ncase \"$*\" in\n"
-                "*exit_code*) echo $rc ;;\n*exit_reason*) echo - ;;\n"
-                "*) s=DONE; [ \"$rc\" = 0 ] || s=EXIT; echo \"9 u $s q h h n t\" ;;\nesac\n"
             )),
         )
     else:
@@ -111,7 +97,7 @@ def _run_without_submit_dir(
     return runner.run(spec), spec.capsule_dir
 
 
-@pytest.mark.parametrize("runner_name", ["pbs", "lsf", "slurm"])
+@pytest.mark.parametrize("runner_name", ["pbs", "slurm"])
 def test_a_job_that_cannot_enter_the_submit_directory_does_not_run_the_command(
     runner_name: str, stub: Stub, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -128,7 +114,7 @@ def test_a_job_that_cannot_enter_the_submit_directory_does_not_run_the_command(
     assert not (capsule / _poll._NOT_RUN_MARKER).exists()
 
 
-@pytest.mark.parametrize("runner_name", ["pbs", "lsf", "slurm"])
+@pytest.mark.parametrize("runner_name", ["pbs", "slurm"])
 def test_a_job_that_finds_the_submit_directory_runs_the_command_in_it(
     runner_name: str, stub: Stub, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -157,58 +143,88 @@ DOCKER_LINE = "docker: Error response from daemon: port is already allocated"
 STARTED = "echo '2026-01-01T00:00:00Z container start abc123'"
 
 
-def _docker(stub: Stub, *, created: bool, events: str, stderr: str) -> DockerRunner:
-    cidfile = 'c=""; p=""; for a in "$@"; do [ "$p" = --cidfile ] && c=$a; p=$a; done\n'
-    write = "echo abc123 > \"$c\"\n" if created else ""
+def _docker(
+    stub: Stub, *, events: str, stderr: str, version: str = "Docker version 29.0.0"
+) -> DockerRunner:
     return DockerRunner(docker_bin=stub("docker", (
-        "#!/bin/sh\ncase $1 in\nimage) exit 1 ;;\n"
+        "#!/bin/sh\ncase $1 in\n"
+        f"--version) echo '{version}' ;;\n"
+        "image) exit 1 ;;\n"
         f"events) {events} ;;\n"
-        f"run) {cidfile}{write}echo '{stderr}' >&2; exit 125 ;;\nesac\n"
+        f"run) echo out; echo \"{stderr}\" >&2; exit 125 ;;\nesac\n"
     )))
 
 
+PODMAN = "podman version 5.0.0"
+PODMAN_LINE = "Error: initializing source docker://x: manifest unknown"
+
+
 @pytest.mark.parametrize(
-    ("created", "events", "stderr", "status", "evidence"),
+    ("version", "events", "stderr", "status"),
     [
-        (True, STARTED, "boom", "completed", None),
+        ("Docker", STARTED, "boom", "completed"),
         # The workload printed docker's words; the daemon's record says it started.
-        (True, STARTED, DOCKER_LINE, "completed", None),
-        (False, ":", DOCKER_LINE, "failed_setup", "no container was created"),
-        (True, ":", DOCKER_LINE, "failed_setup", "shows no start"),
+        ("Docker", STARTED, DOCKER_LINE, "completed"),
+        ("Docker", ":", DOCKER_LINE, "failed_setup"),
+        ("Docker", ":", "See 'docker run --help'.", "failed_setup"),
         # Nothing shows that docker failed.
-        (True, "exit 1", "boom", "completed", None),
+        ("Docker", "exit 1", "boom", "completed"),
+        ("Docker", ":", PODMAN_LINE, "completed"),
+        (PODMAN, ":", PODMAN_LINE, "failed_setup"),
+        (PODMAN, "exit 125", PODMAN_LINE, "failed_setup"),
+        (PODMAN, STARTED, PODMAN_LINE, "completed"),
     ],
-    ids=["workload", "workload-prints-docker-line", "no-container", "not-started",
-         "no-evidence"],
+    ids=["workload", "workload-prints-docker-line", "docker-not-started", "docker-usage",
+         "no-evidence", "error-line-under-docker", "podman-not-started",
+         "podman-no-events", "podman-workload"],
 )
 def test_exit_125_is_a_setup_failure_only_with_evidence(
-    stub: Stub, tmp_path: Path, created: bool, events: str, stderr: str, status: str,
-    evidence: str | None,
+    stub: Stub, tmp_path: Path, version: str, events: str, stderr: str, status: str
 ) -> None:
-    runner = _docker(stub, created=created, events=events, stderr=stderr)
+    runner = _docker(stub, events=events, stderr=stderr, version=version)
 
     result = runner.run(_spec(tmp_path, ["x"], image="i"))
 
     assert (result.exit_code, result.runner_status) == (125, status)
-    if evidence is None:
-        assert result.runner_error is None
-    else:
-        assert evidence in (result.runner_error or "")
+    assert (result.runner_error is None) == (status == "completed")
 
 
-def test_the_cidfile_is_outside_the_capsule_and_removed(stub: Stub, tmp_path: Path) -> None:
-    seen = tmp_path / "cidfile-path"
+def test_a_client_that_cannot_write_host_files_still_runs_the_workload_once(
+    stub: Stub, tmp_path: Path
+) -> None:
+    """A confined ``docker`` does not see the host's ``/tmp``: it must not be asked to."""
+    runs = tmp_path / "runs"
     runner = DockerRunner(docker_bin=stub("docker", (
         "#!/bin/sh\n[ \"$1\" = run ] || exit 0\n"
-        f"p=\"\"; for a in \"$@\"; do [ \"$p\" = --cidfile ] && echo \"$a\" > {seen}; p=$a; done\n"
+        f"echo run >> {runs}\n"
+        "for a in \"$@\"; do [ \"$a\" = --cidfile ] && "
+        "{ echo 'failed to create the container ID file' >&2; exit 127; }; done\n"
+        "echo ran\n"
     )))
-    spec = _spec(tmp_path, ["x"], image="i")
 
-    runner.run(spec)
+    result = runner.run(_spec(tmp_path, ["x"], image="i"))
 
-    cidfile = Path(seen.read_text().strip())
-    assert spec.capsule_dir not in cidfile.parents
-    assert not cidfile.parent.exists()
+    assert (result.exit_code, result.runner_status, result.stdout) == (0, "completed", b"ran\n")
+    assert runs.read_text() == "run\n"
+
+
+@pytest.mark.parametrize("stop", [KeyboardInterrupt(), SystemExit(143)], ids=["int", "term"])
+def test_an_interrupt_after_the_workload_keeps_its_output(
+    stub: Stub, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, stop: BaseException
+) -> None:
+    def interrupted(*_args: object) -> bool:
+        raise stop
+
+    runner = _docker(stub, events=":", stderr="boom")
+    monkeypatch.setattr(runner, "_daemon_recorded_start", interrupted)
+
+    with pytest.raises(type(stop)):
+        runner.run(_spec(tmp_path, ["x"], image="i"))
+
+    result = interrupted_result(stop)
+    assert result is not None
+    assert (result.stdout, result.stderr) == (b"out\n", b"boom\n")
+    assert "after the workload had exited with status 125" in (result.runner_error or "")
 
 
 # --- job logs ---------------------------------------------------------------
