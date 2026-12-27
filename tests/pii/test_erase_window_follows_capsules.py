@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import os
+import sqlite3
 from collections.abc import Callable, Iterator
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -18,9 +19,12 @@ from typer.testing import CliRunner
 
 from novafabric.cli.main import app
 from novafabric.compliance._retention import retention_ends
+from novafabric.pii.dek import store as store_module
+from novafabric.pii.dek import window
 from novafabric.pii.dek.store import (
     DEKStore,
     ErasureDeferredReceipt,
+    ErasureHeldReceipt,
     ErasureReceipt,
     read_keys_without_writing,
 )
@@ -80,6 +84,24 @@ def _without_use_record(store: DEKStore) -> None:
     """A key of a release that recorded no use."""
     with store._conn:
         store._conn.execute("DELETE FROM dek_last_used")
+
+
+def _after_the_first_check(
+    monkeypatch: pytest.MonkeyPatch, meanwhile: Callable[[], object]
+) -> None:
+    """Run *meanwhile* once, when the key store is cleared: after the first look."""
+    clear = store_module.drop_old_key_copies
+
+    def clear_then(conn: sqlite3.Connection) -> None:
+        clear(conn)
+        monkeypatch.setattr(store_module, "drop_old_key_copies", clear)
+        meanwhile()
+
+    monkeypatch.setattr(store_module, "drop_old_key_copies", clear_then)
+
+
+def _never(_: ErasureReceipt) -> None:
+    raise AssertionError("asked for a key that stays")
 
 
 def _deferred(store: DEKStore, *ids: str, months: int = 6) -> ErasureDeferredReceipt:
@@ -201,15 +223,14 @@ def test_a_new_capsule_below_another_keeps_the_key(home: Path, store: DEKStore) 
 
 
 def test_a_capsule_that_arrives_deeper_down_keeps_the_key(
-    home: Path, store: DEKStore
+    home: Path, store: DEKStore, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     _capsule(home, "group/run-old", OLD)
-
-    def meanwhile(_: ErasureReceipt) -> tuple[str, str]:
-        _capsule(home, "group/run-late", datetime.now(timezone.utc))
-        return "note-1", "{}"
-
-    receipt = store.erase_subject(SUBJECT, [], 6, before_destroy=meanwhile)
+    _after_the_first_check(
+        monkeypatch,
+        lambda: _capsule(home, "group/run-late", datetime.now(timezone.utc)),
+    )
+    receipt = store.erase_subject(SUBJECT, [], 6, before_destroy=_never)
     assert isinstance(receipt, ErasureDeferredReceipt)
 
 
@@ -340,21 +361,132 @@ def test_no_window_asks_nothing(home: Path, store: DEKStore) -> None:
 
 @pytest.mark.parametrize("arrives", ["capsule", "capture"])
 def test_what_arrives_after_the_first_check_keeps_the_key(
-    home: Path, store: DEKStore, arrives: str
+    home: Path, store: DEKStore, monkeypatch: pytest.MonkeyPatch, arrives: str
 ) -> None:
-    def meanwhile(_: ErasureReceipt) -> tuple[str, str]:
+    def meanwhile() -> None:
         if arrives == "capsule":
             _capsule(home, "run-late", datetime.now(timezone.utc))
         else:
             other = DEKStore(home / "dek.db")
             other.get_or_create_dek(SUBJECT)
             other.close()
-        return "note-1", "{}"
 
-    receipt = store.erase_subject(SUBJECT, [], 6, before_destroy=meanwhile)
+    _after_the_first_check(monkeypatch, meanwhile)
+    receipt = store.erase_subject(SUBJECT, [], 6, before_destroy=_never)
     assert isinstance(receipt, ErasureDeferredReceipt)
     assert store.get_dek(SUBJECT) is not None
     assert store.unrecorded_erasures() == []
+
+
+def _place_hold() -> None:
+    from novafabric.retention.holds import place_hold
+
+    place_hold("reg", "litigation", actor="counsel")
+
+
+def test_a_hold_placed_while_the_stores_are_walked_wins(
+    home: Path, store: DEKStore, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _capsule(home, "run-old", OLD)
+    walk = window.look_again
+
+    def held_meanwhile(seen: window.Looked) -> window.Looked:
+        _place_hold()
+        return walk(seen)
+
+    monkeypatch.setattr(window, "look_again", held_meanwhile)
+    receipt = store.erase_subject(SUBJECT, [], 6, before_destroy=_never)
+    assert isinstance(receipt, ErasureHeldReceipt)
+    assert store.get_dek(SUBJECT) is not None
+
+
+@pytest.mark.parametrize(
+    ("arrives", "kept_as"),
+    [("hold", ErasureHeldReceipt), ("capture", ErasureDeferredReceipt)],
+)
+def test_what_arrives_after_the_last_reading_of_the_holds_keeps_the_key(
+    home: Path,
+    store: DEKStore,
+    monkeypatch: pytest.MonkeyPatch,
+    arrives: str,
+    kept_as: type,
+) -> None:
+    """While the write lock is waited for, say."""
+    _capsule(home, "run-old", OLD)
+    walk, read = window.look_again, store_module.active_erasure_holds
+    walked: list[bool] = []
+
+    def walk_and_note(seen: window.Looked) -> window.Looked:
+        walked.append(True)
+        return walk(seen)
+
+    def read_then_arrive(*args: object, **kwargs: object) -> object:
+        found = read(*args, **kwargs)  # type: ignore[arg-type]
+        if walked:
+            walked.clear()
+            if arrives == "hold":
+                _place_hold()
+            else:
+                other = DEKStore(home / "dek.db")
+                other.get_or_create_dek(SUBJECT)
+                other.close()
+        return found
+
+    monkeypatch.setattr(window, "look_again", walk_and_note)
+    monkeypatch.setattr(store_module, "active_erasure_holds", read_then_arrive)
+    receipt = store.erase_subject(SUBJECT, [], 6, before_destroy=_never)
+    assert isinstance(receipt, kept_as)
+    assert store.get_dek(SUBJECT) is not None
+
+
+def test_the_last_checks_of_a_caller_come_after_the_walk_and_under_the_write_lock(
+    home: Path, store: DEKStore, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _capsule(home, "run-old", OLD)
+    walk = window.look_again
+    done: list[str] = []
+
+    def walk_and_note(seen: window.Looked) -> window.Looked:
+        done.append("walk")
+        return walk(seen)
+
+    def check(_: ErasureReceipt) -> None:
+        done.append("check")
+        other = sqlite3.connect(home / "dek.db", timeout=0)
+        try:
+            with pytest.raises(sqlite3.OperationalError, match="locked"):
+                other.execute("BEGIN IMMEDIATE")
+        finally:
+            other.close()
+
+    monkeypatch.setattr(window, "look_again", walk_and_note)
+    receipt = store.erase_subject(SUBJECT, [], 6, before_destroy=check)
+    assert isinstance(receipt, ErasureReceipt)
+    assert done == ["walk", "check"]
+
+
+@pytest.mark.parametrize(
+    "damage",
+    [
+        lambda path: path.write_text("not json"),
+        lambda path: os.mkfifo(path),
+        lambda path: path.symlink_to(path.parent / "nowhere"),
+    ],
+    ids=["corrupt", "fifo", "link"],
+)
+def test_a_damaged_manifest_that_is_in_no_capsule_keeps_the_key(
+    home: Path, store: DEKStore, damage: Callable[[Path], object]
+) -> None:
+    capsule = _capsule(home, "run-old", OLD)
+    (capsule / "outputs").mkdir()
+    damage(capsule / "outputs" / "redaction_manifest.json")  # the capsule's own data
+    unfinished = home / "capsules" / "group" / "unfinished"
+    unfinished.mkdir(parents=True)
+    damage(unfinished / "redaction_manifest.json")
+    said = f"the redaction_manifest.json of {unfinished} cannot be read"
+    assert said in _deferred(store).reason
+    (unfinished / "redaction_manifest.json").unlink()
+    assert isinstance(store.erase_subject(SUBJECT, ["run-old"], 6), ErasureReceipt)
 
 
 def test_the_keys_of_a_preview_carry_their_last_use(home: Path) -> None:

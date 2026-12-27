@@ -8100,7 +8100,8 @@ captured today. The newest of these decides:
 The erasure is also deferred when the age cannot be established: a capsule in a searched store
 cannot be read or has no date (whose it is cannot be told either, so it defers every subject), a
 folder cannot be listed (the `lost+found` of a file system is left out), a `redaction_manifest.json`
-that names the subject is in no capsule folder and has no capsule manifest beside it, a capsule named in the request is not in a searched store, or the record of the key's use
+that names the subject, or cannot be read, is in no capsule folder and has no capsule manifest
+beside it, a capsule named in the request is not in a searched store, or the record of the key's use
 cannot be read. A key made by an earlier
 release has no such record, so it is deferred too when no capsule of the subject is found, when a
 store that should be there is not, or when `NOVA_PII_PEPPER` is not set; **capsules of such a key
@@ -8114,7 +8115,8 @@ date that decides (and, for what cannot be read, its store), and `earliest_erasu
 waiting does not repair an unreadable capsule. The capsules are looked at again right before the
 key is destroyed, so one that arrives meanwhile defers the erasure. A large store takes a while to
 walk; that happens before the write lock of `dek.db` is taken, so captures do not wait for it, and
-one that takes the key meanwhile is seen by the record of its use. `--retention-months 0` means
+one that takes the key meanwhile is seen by the record of its use. The legal holds are read again
+after the walk, so one placed during it keeps the key. `--retention-months 0` means
 that no window applies, and none of this is checked.
 
 **Legal holds win (GDPR Art.17(3)(e)).** While any legal hold is active

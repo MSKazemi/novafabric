@@ -14,7 +14,8 @@ section: Fixed
   `deferred`, as `apply` records it, and `retention status` counts it as one apply would not do.
   Capsules are found at any depth of a store, and the files below a capsule folder count as that
   capsule's data. The stores are walked before the write lock of `dek.db` is taken, so captures do
-  not wait for a large one. `GET /api/compliance/erasure/status` shortens the server paths in a
+  not wait for a large one, and the legal holds are read after that walk, so one placed during it
+  keeps the key. `GET /api/compliance/erasure/status` shortens the server paths in a
   receipt for a credential below `admin`. `nova pii dek-rows remove` uses the same window, and
   the console shows why an erasure was deferred.
   **Upgrade:** a key made by an earlier release has no record of its use. Its erasure is deferred

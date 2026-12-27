@@ -187,7 +187,8 @@ def walk_store(store: Path, denied: list[Path] | None = None) -> Walk:
                 )
                 if not tombstones:
                     todo.append((entry.path, inside))
-            if entry.name == REDACTION_MANIFEST and not is_dir:
+            # A link is one too, whatever it leads to: it is not followed, so it cannot be read.
+            if entry.name == REDACTION_MANIFEST and (entry.is_symlink() or not is_dir):
                 manifests.append((Path(entry.path), None if above is None else Path(above)))
     return Walk(sorted(manifests, key=lambda found: found[0]), sorted(links))
 
@@ -390,6 +391,11 @@ def judge(
             if listed & known_as or may_carry(manifest.nested):
                 seen |= known_as
                 date(manifest.nested, _shown(folder))
+            continue
+        if manifest.outer is None and declaration(manifest.path) is None:
+            # Whose it is cannot be told: damaged, a link or not a file.
+            seen |= known_as
+            unknown.append(f"the redaction_manifest.json of {_shown(folder)} cannot be read")
             continue
         refs = list(manifest.says[1])
         if not (
