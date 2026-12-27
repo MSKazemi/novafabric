@@ -111,7 +111,7 @@ def lookup_run(
 
     With neither, the answer is ``not_checked``. A failure is reported in
     ``status``, never raised. A Databricks address is not asked: the answer is
-    ``unavailable``. Timeouts and retries are MLflow's own settings
+    ``unavailable``. No redirect is followed. Timeouts and retries are MLflow's own settings
     (``MLFLOW_HTTP_REQUEST_TIMEOUT``, ``MLFLOW_HTTP_REQUEST_MAX_RETRIES``).
     """
     if client is None and tracking_uri is None:
@@ -121,6 +121,9 @@ def lookup_run(
     if reaches_databricks(client, tracking_uri):
         _log.warning("mlflow_run_lookup_refused", extra={"reason": "databricks"})
         return RunLookup("unavailable")
+    # Here, not at the top: mlflow_link imports this module.
+    from novafabric.interop.mlflow_link import _quiet_mlflow  # noqa: PLC0415
+
     try:
         if client is None:
             assert tracking_uri is not None
@@ -132,7 +135,8 @@ def lookup_run(
             except ImportError:
                 return RunLookup("client_missing")
             client = tracking.MlflowClient(tracking_uri=tracking_uri)
-        returned = client.get_run(run_id).info.run_id
+        with _quiet_mlflow(redirects=False):
+            returned = client.get_run(run_id).info.run_id
     except Exception as exc:  # noqa: BLE001 — third-party client; classified, not raised
         status = _classify(exc)
         # The exception text can hold the tracking URI with its credentials.

@@ -1,20 +1,29 @@
-"""``compare_run``, the registry, score, feedback and run lookup calls refuse a Databricks address.
+"""The calls that only read follow no redirect and refuse a Databricks address.
 
-MLflow sends a Databricks request with the Databricks SDK, which follows redirects whatever
+They are ``compare_run`` and the registry, score, feedback and run lookup calls. MLflow sends a Databricks request with the Databricks SDK, which follows redirects whatever
 ``MLFLOW_ALLOW_HTTP_REDIRECTS`` says, so "no redirect is followed" cannot be kept there.
 """
 
 from __future__ import annotations
 
+import os
 import sys
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
+from urllib.parse import urlsplit
 
 import pytest
 
 from interop.test_mlflow_sync import _capsule
-from interop.test_mlflow_sync_redirects import DATABRICKS, ENDPOINTS, TOKEN, servers
+from interop.test_mlflow_sync_redirects import (
+    DATABRICKS,
+    ENDPOINTS,
+    REDIRECTS,
+    TOKEN,
+    TRACE_ID,
+    servers,
+)
 from novafabric.adapters.mlflow import lookup_run
 from novafabric.interop.mlflow_compare import compare_run
 from novafabric.interop.mlflow_feedback import import_feedback
@@ -199,3 +208,118 @@ def test_a_run_lookup_with_a_databricks_client_asks_nothing() -> None:
 
     assert lookup_run(RUN_ID, client=client).status == "unavailable"
     assert client.asked == []
+
+
+# ── No redirect is followed ──────────────────────────────────────────────────
+
+
+class SettingReader:
+    """Records the redirect setting MLflow would read in each call."""
+
+    def __init__(self) -> None:
+        self.held: list[str | None] = []
+
+    def get_run(self, run_id: str) -> Any:
+        self.held.append(os.environ.get(REDIRECTS))
+        return SimpleNamespace(info=SimpleNamespace(run_id=run_id))
+
+    def get_trace(self, trace_id: str) -> Any:
+        self.held.append(os.environ.get(REDIRECTS))
+        return SimpleNamespace(info=SimpleNamespace(assessments=[]))
+
+
+def _lookup(capsule: Path, uri: str | None, client: Any = None) -> Any:
+    return lookup_run(RUN_ID, tracking_uri=uri, client=client)
+
+
+TRACE_READS = [_import, _score, _check_scores]
+
+
+def _read_trace(act: Any, capsule: Path, uri: str) -> Any:
+    if act is _import:
+        return import_feedback(capsule, TRACE_ID, tracking_uri=uri)
+    if act is _score:
+        return score_receipt(capsule, TRACE_ID, tracking_uri=uri)
+    empty = score_receipt(capsule, TRACE_ID, client=SettingReader())  # type: ignore[arg-type]
+    return check_score_receipt(empty, tracking_uri=uri)
+
+
+@pytest.mark.parametrize("before", [None, "true"])
+@pytest.mark.parametrize("act", [_lookup, *TRACE_READS])
+def test_a_read_may_follow_no_redirect(
+    capsule: Path, monkeypatch: pytest.MonkeyPatch, act: Any, before: str | None
+) -> None:
+    monkeypatch.delenv(REDIRECTS, raising=False)
+    if before is not None:
+        monkeypatch.setenv(REDIRECTS, before)
+    client = SettingReader()
+
+    act(capsule, None, client)
+
+    assert client.held == ["false"]
+    assert os.environ.get(REDIRECTS) == before
+
+
+@pytest.mark.parametrize("code", [301, 302, 303, 307, 308])
+def test_a_redirected_lookup_sends_nothing_on_against_a_real_local_mlflow(
+    servers: tuple[Any, Any], code: int
+) -> None:
+    pytest.importorskip("mlflow.tracking")
+    tracking, target = servers
+    tracking.redirect, tracking.code = ENDPOINTS["get_run"], code
+
+    result = lookup_run(RUN_ID, tracking_uri=tracking.uri)
+
+    assert target.requests == []
+    # The target's answer is not the tracking server's, so the run is not reported found.
+    assert (result.status, result.exists) == ("unavailable", None)
+    method, path, auth, _ = tracking.requests[-1]
+    assert urlsplit(path).path == ENDPOINTS["get_run"], method
+    assert auth == f"Bearer {TOKEN}"
+
+
+@pytest.mark.parametrize("code", [302, 307])
+@pytest.mark.parametrize("request_name", ["trace_info", "trace"])
+@pytest.mark.parametrize("act", TRACE_READS)
+def test_a_redirected_trace_read_sends_nothing_on_against_a_real_local_mlflow(
+    capsule: Path, servers: tuple[Any, Any], act: Any, request_name: str, code: int
+) -> None:
+    pytest.importorskip("mlflow.tracking")
+    tracking, target = servers
+    tracking.redirect, tracking.code = ENDPOINTS[request_name], code
+
+    refused: MlflowLinkError | None = None
+    try:
+        _read_trace(act, capsule, tracking.uri)
+    except MlflowLinkError as exc:
+        refused = exc
+
+    assert target.requests == []
+    assert "cannot read the trace" in str(refused)
+    method, path, auth, _ = tracking.requests[-1]
+    assert urlsplit(path).path == ENDPOINTS[request_name], method
+    assert auth == f"Bearer {TOKEN}"
+
+
+@pytest.mark.parametrize("act", TRACE_READS)
+def test_a_trace_read_without_redirects_works_against_a_real_local_mlflow(
+    capsule: Path, servers: tuple[Any, Any], act: Any
+) -> None:
+    pytest.importorskip("mlflow.tracking")
+    tracking, target = servers
+
+    _read_trace(act, capsule, tracking.uri)
+
+    assert [urlsplit(path).path for _, path, _, _ in tracking.requests] == [
+        ENDPOINTS["trace_info"],
+        ENDPOINTS["trace"],
+    ]
+    assert target.requests == []
+
+
+def test_a_lookup_without_redirects_works_against_a_real_local_mlflow(
+    servers: tuple[Any, Any],
+) -> None:
+    pytest.importorskip("mlflow.tracking")
+
+    assert lookup_run(RUN_ID, tracking_uri=servers[0].uri).status == "found"

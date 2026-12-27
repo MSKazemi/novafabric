@@ -47,6 +47,7 @@ from novafabric.interop.mlflow_link import (
     MlflowLinkError,
     _capsule_identity,
     _default_client,
+    _quiet_mlflow,
     _refuse_databricks,
 )
 from novafabric.replay._result_content import ResultContent
@@ -141,7 +142,8 @@ def _read_feedback(
         client = _default_client(tracking_uri)  # type: ignore[assignment]
     assert client is not None
     try:
-        assessments = list(client.get_trace(trace_id).info.assessments)
+        with _quiet_mlflow(redirects=False):
+            assessments = list(client.get_trace(trace_id).info.assessments)
     except Exception as exc:  # noqa: BLE001 — third-party client
         # The exception text can hold the tracking URI with its credentials.
         _log.warning("mlflow_get_trace_failed", extra={"error_type": type(exc).__name__})
