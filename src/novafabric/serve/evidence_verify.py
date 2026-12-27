@@ -53,6 +53,7 @@ __all__ = [
     "BundleVerdict",
     "BundleVerdictCache",
     "MAX_SNAPSHOT_BYTES",
+    "bundle_output_refusal",
     "evidence_trust_anchors",
     "iter_file_chunks",
     "open_bundle",
@@ -166,6 +167,45 @@ def open_bundle(
         CapsuleEntryError: the bundle path is a link or not a regular file.
     """
     return open_capsule_file(evidence_dir, f"{bundle_id}.zip", operation=operation)
+
+
+def bundle_output_refusal(target: Path, run_id: str, evidence_dir: Path) -> str | None:
+    """Why an export of *run_id* must not write *target*, or None when it may.
+
+    The routes above find a bundle by its file name in *evidence_dir*, so a name there
+    belongs to one run: writing another run to it replaces that run's bundle, held or
+    not, or makes one for a run that has none. A folder named like a bundle would keep
+    that run's export from being written. Outside the folder any name may be written.
+    *target* must be resolved, as ``serve.paths.confine`` returns it.
+    """
+    below = _below(target, evidence_dir.resolve())
+    if below is None:
+        return None
+    if below[-1] == f"{run_id}.zip" and not any(
+        part.casefold().endswith(".zip") for part in below[:-1]
+    ):
+        return None
+    return (
+        "In the evidence folder, the export of a run writes only <run_id>.zip, and into "
+        "no folder whose name ends in .zip. Nothing was written. Use that name, or a "
+        "path outside the evidence folder."
+    )
+
+
+def _below(target: Path, folder: Path) -> tuple[str, ...] | None:
+    """The names that lead from *folder* down to *target*, or None when it is not inside.
+
+    Compared as text, for a folder that does not exist yet, and as the same directory on
+    disk, for a file system on which two spellings name one folder.
+    """
+    for parent in target.parents:
+        try:
+            same = parent == folder or parent.samefile(folder)
+        except OSError:  # one of the two is not there
+            same = False
+        if same:
+            return target.relative_to(parent).parts
+    return None
 
 
 def iter_file_chunks(

@@ -2161,6 +2161,16 @@ def create_app(
             _refuse_held_file(target, instead="Name a path outside the capsule.")
         return target
 
+    def _confine_bundle(candidate: str, run_id: str) -> Path:
+        """Where a request may write the bundle of *run_id*; 409 on another bundle's name."""
+        from novafabric.serve.evidence_verify import bundle_output_refusal  # noqa: PLC0415
+
+        target = _confine_write(candidate)
+        refusal = bundle_output_refusal(target, run_id, _nf_paths.evidence_dir())
+        if refusal is not None:
+            raise HTTPException(status_code=409, detail=refusal)
+        return target
+
     def _folder_of(run: str) -> str:
         """The directory of run *run*, for a recorded command that takes one; else a gap."""
         if run:
@@ -6094,7 +6104,7 @@ def create_app(
         key_path = _confine_key(body.key_path) if body.key_path else key_pem_default
         out_default = _nf_paths.evidence_dir() / f"{run_id}.zip"
         output_path = (
-            await off_loop.one_at_a_time(_confine_write, body.output_path)
+            await off_loop.one_at_a_time(_confine_bundle, body.output_path, run_id)
             if body.output_path
             else out_default
         )
