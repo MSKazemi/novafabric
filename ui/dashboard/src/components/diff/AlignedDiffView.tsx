@@ -740,11 +740,17 @@ export default function AlignedDiffView({
 
       <div role="status">
         <OverallVerdict c={comparison} />
+        {comparison.notCaptured.map(line => (
+          <p key={line} className="text-sm text-[var(--color-status-pending)]" data-testid="records-not-captured">{line}</p>
+        ))}
         {comparison.notComparedCount > 0 && (
           <p className="text-sm text-[var(--color-status-pending)]" data-testid="content-not-compared">
             {notComparedNotice(uncompared.map(r => r.notCompared ?? ''), comparison.notComparedCount)}
           </p>
         )}
+        {comparison.requestSettings.map(line => (
+          <p key={line} className="text-sm text-[var(--color-status-pending)]" data-testid="request-settings-note">{line}</p>
+        ))}
         {comparison.approximateStreams.length > 0 && (
           <p className="text-sm text-[var(--color-status-pending)]" data-testid="approximate-alignment">
             {approximateNotice(comparison.approximateStreams)}

@@ -1,7 +1,7 @@
 import { useState, useRef } from 'react';
 import { clsx } from 'clsx';
 import { diffReport as fixtureDiffReport, capsules, type DiffReport } from '../../lib/fixtures';
-import { approximateNotice, approximateStreamsOf, notComparedNotice } from '../diff/alignedComparison';
+import { approximateNotice, approximateStreamsOf, notCapturedNotices, notComparedNotice, requestSettingNotices } from '../diff/alignedComparison';
 import { diffWords, type WordSegment } from '../../lib/wordDiff';
 import { shortId } from '../../lib/shortId';
 import EmptyState from '../ui/EmptyState';
@@ -337,6 +337,8 @@ export function DiffSection({ report }: { report?: DiffReport } = {}) {
     ...d.sections.model_calls.pairs.flatMap(p => (p.not_compared ? [p.not_compared] : [])),
     ...d.sections.tool_calls.pairs.flatMap(p => (p.content_not_comparable ? [p.content_not_comparable] : [])),
   ], d.not_compared_total);
+  const notCaptured = notCapturedNotices(d.records_not_captured, d.run_a_id, d.run_b_id);
+  const requestSettings = requestSettingNotices(d.request_settings_not_compared, d.request_settings_other_key);
   return (
     <div>
       <header className="flex flex-wrap items-center justify-between gap-2 mb-4">
@@ -359,7 +361,13 @@ export function DiffSection({ report }: { report?: DiffReport } = {}) {
           {approximate}
         </p>
       )}
+      {notCaptured.map(line => (
+        <p key={line} className="mb-3 text-xs text-[var(--color-status-pending)]" data-testid="records-not-captured">{line}</p>
+      ))}
       {uncompared && <p className="mb-3 text-xs text-[var(--color-status-pending)]">{uncompared}</p>}
+      {requestSettings.map(line => (
+        <p key={line} className="mb-3 text-xs text-[var(--color-status-pending)]" data-testid="request-settings-note">{line}</p>
+      ))}
 
       <div className="space-y-3">
         <DiffPanel title="Environment" change_count={d.sections.environment.changes.length}>
