@@ -31,6 +31,7 @@ import subprocess
 import time
 from typing import Any
 
+from novafabric.capture._output_tail import note_stream
 from novafabric.runners._env import forwardable_env, scrub_client_output
 from novafabric.runners._image import (
     IMAGE_PROVENANCE_KEY,
@@ -624,8 +625,10 @@ class KubernetesRunner:
                     capture_output=True, timeout=30,
                 )
                 stdout_bytes = logs.stdout
+                note_stream("stdout", stdout_bytes, failed=logs.returncode != 0)
                 if logs.returncode == 0:
                     stderr_bytes, logs_error = logs.stderr, None
+                    note_stream("stderr", stderr_bytes)
                 else:  # its stderr is kubectl's own error, not the workload's
                     tail = (logs.stderr or b"").decode(errors="replace").strip()[-300:]
                     logs_error = tail or f"kubectl logs exit {logs.returncode}"

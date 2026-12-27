@@ -24,6 +24,7 @@ from collections.abc import Callable, Collection
 from pathlib import Path
 from typing import Any
 
+from novafabric.capture._output_tail import LOOKAHEAD_BYTES, note_stream
 from novafabric.runners import _local
 from novafabric.runners._types import attach_interrupted_result, interrupted_job_result
 
@@ -281,11 +282,13 @@ def _read_log(path: Path, stream: str) -> tuple[bytes, bool, str | None]:
             return b"", False, "it is not a regular file"
         with open(fd, "rb", closefd=False) as log:
             data = log.read(cap)
-        dropped = os.fstat(fd).st_size - len(data)
+            dropped = os.fstat(fd).st_size - len(data)
+            ahead = log.read(LOOKAHEAD_BYTES) if dropped > 0 else b""
     except OSError as exc:  # e.g. a stale handle on a shared filesystem
         return b"", False, str(exc.strerror)
     finally:
         os.close(fd)
+    note_stream(stream, data, ahead, capped=dropped > 0)
     if dropped > 0:
         data += (
             f"\n[novafabric] {dropped} byte(s) of {stream} not kept "

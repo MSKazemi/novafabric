@@ -25,6 +25,7 @@ from pathlib import Path
 from types import FrameType
 from typing import Any
 
+from novafabric.capture._output_tail import LOOKAHEAD_BYTES, note_stream
 from novafabric.capture._run_lock import record_group
 from novafabric.runners._sitecustomize import HOOK_LOADER as _HOOK_LOADER
 from novafabric.runners._types import (
@@ -86,6 +87,8 @@ class _Drain:
         # closes it at EOF.
         self._fd = os.dup(pipe.fileno())
         self._buf = bytearray()
+        #: What followed the cap; never stored (``capture/_output_tail.py``).
+        self._ahead = bytearray()
         self.dropped = 0
         #: Set by :meth:`collect`: a process still held the pipe.
         self.held = False
@@ -104,6 +107,8 @@ class _Drain:
                     keep = max(0, OUTPUT_CAP_BYTES - len(self._buf))
                     self._buf += chunk[:keep]
                     self.dropped += len(chunk) - min(keep, len(chunk))
+                    if keep < len(chunk):
+                        self._ahead += chunk[keep : keep + LOOKAHEAD_BYTES - len(self._ahead)]
         except OSError:
             self.failed = True
         finally:
@@ -128,6 +133,8 @@ class _Drain:
         self.held = self._thread.is_alive()  # read first: what follows is its output
         with self._lock:
             data = bytes(self._buf)
+            note_stream(self.name, data, bytes(self._ahead), capped=self.dropped > 0,
+                        failed=self.failed)
             if self.dropped:
                 data += (
                     f"\n[novafabric] {self.dropped} byte(s) of {self.name} not kept "

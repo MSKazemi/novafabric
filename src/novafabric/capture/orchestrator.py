@@ -33,6 +33,7 @@ from novafabric.capture._finalise_guard import (
     defer_signals,
     guard_finalisation,
 )
+from novafabric.capture._output_tail import remove_partial_tails, watch_output
 from novafabric.capture._ulid import new_span_id, new_ulid
 from novafabric.capture.capsule import CapsuleWriter
 from novafabric.capture.deployment_env import (
@@ -76,6 +77,7 @@ from novafabric.capture.workload_hooks import collect_active_hooks, wire_capture
 from novafabric.cost.usage_types import usage_totals_from_model_calls
 from novafabric.mcp.exchanges import count_tool_call_lines
 from novafabric.runners import LocalRunner, RunnerJobSpec, RunnerSpec
+from novafabric.runners._options import RunnerOptionError, coerce_str_dict
 from novafabric.runners._types import interrupted_result
 
 logger = logging.getLogger(__name__)
@@ -120,6 +122,22 @@ def _incomplete_streams(metadata: dict[str, Any]) -> list[str]:
     if metadata.get("output_capture") != "incomplete":
         return []
     return list(metadata.get("incomplete_streams", ("stdout", "stderr")))
+
+
+def _extra_env(runner_options: dict[str, Any] | None) -> dict[str, str]:
+    """``runner_options["extra_env"]``; empty when the runner will refuse it anyway."""
+    try:
+        return coerce_str_dict((runner_options or {}).get("extra_env"), name="extra_env")
+    except RunnerOptionError:
+        return {}
+
+
+def _record_removed_tail(metadata: dict[str, Any], stream: str, length: int) -> None:
+    """*metadata* of a run whose *stream* loses its last *length* bytes."""
+    key = f"{stream}_truncated_bytes"
+    metadata[key] = metadata.get(key, 0) + length
+    streams = list(dict.fromkeys((*_incomplete_streams(metadata), stream)))
+    metadata.update(output_capture="incomplete", incomplete_streams=streams)
 
 
 def _build_host_info() -> dict[str, Any]:
@@ -712,22 +730,27 @@ class CaptureOrchestrator:
         # the capsule is then finalised as ``aborted`` on the normal path below,
         # and the same interruption is re-raised at the end.
         interruption: BaseException | None = None
-        try:
-            runner_result = self._runner.run(RunnerJobSpec(
-                run_id=run_id,
-                command=command,
-                capsule_dir=capsule_dir,
-                env=runner_env,
-                runner_options=runner_options,
-                timeout_s=timeout_s,
-                inherit_fds=(writer.lock_fd,) if writer.lock_fd is not None else (),
-            ))
-        except (KeyboardInterrupt, SystemExit) as exc:
-            stopped = interrupted_result(exc)
-            if stopped is None:  # the workload may still be running: do not finalise
-                env_executor.shutdown(wait=False)
-                raise
-            runner_result, interruption = stopped, exc
+        # The runner notes here how each output stream ends (capture/_output_tail.py).
+        with watch_output(
+            command, _extra_env(runner_options),
+            whole_lines=self._masking_pipeline is not None,
+        ) as output_watch:
+            try:
+                runner_result = self._runner.run(RunnerJobSpec(
+                    run_id=run_id,
+                    command=command,
+                    capsule_dir=capsule_dir,
+                    env=runner_env,
+                    runner_options=runner_options,
+                    timeout_s=timeout_s,
+                    inherit_fds=(writer.lock_fd,) if writer.lock_fd is not None else (),
+                ))
+            except (KeyboardInterrupt, SystemExit) as exc:
+                stopped = interrupted_result(exc)
+                if stopped is None:  # the workload may still be running: do not finalise
+                    env_executor.shutdown(wait=False)
+                    raise
+                runner_result, interruption = stopped, exc
         defer_signals()
         exit_code = runner_result.exit_code
         stdout_bytes = runner_result.stdout
@@ -746,6 +769,16 @@ class CaptureOrchestrator:
             status = "aborted"
         else:
             status = "success" if exit_code == 0 else "failure"
+
+        # Part of a value at the end of a stream matches no rule. It is noted now and
+        # removed after every stage has seen the stream as it was. 137 and 143 are how
+        # a shell or ``docker run`` says a signal ended the workload.
+        outputs = {"stdout": stdout_bytes, "stderr": stderr_bytes}
+        partial_tails = output_watch.partial_tails(
+            outputs, stopped=status == "aborted" or exit_code in (137, 143)
+        )
+        for stream, (_end, length) in partial_tails.items():
+            _record_removed_tail(runner_result.runner_metadata, stream, length)
 
         # The workload has run, so the capsule directory is untrusted input from
         # here on (a container runner bind-mounts it). Before any host-side read
@@ -1086,6 +1119,9 @@ class CaptureOrchestrator:
             capsule_dir, manifest, run_id=run_id, writer=writer, scanner=scanner,
             proof=proof, masking_pipeline=self._masking_pipeline,
             before_residual=_write_late_evidence,
+            after_residual=lambda done: remove_partial_tails(
+                capsule_dir, done, outputs, partial_tails
+            ),
             digests=_evidence_digests, seal=_seal_capsule,
         )
         manifest = finalized.manifest
