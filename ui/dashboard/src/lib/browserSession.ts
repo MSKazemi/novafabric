@@ -42,6 +42,24 @@ const OPENING = cookieSession('new');
 /** How long the exchange of a token may take before the token is only held. */
 export const SESSION_DEADLINE_MS = 10_000;
 
+/** The longest a sign-in waits for a sign-out this page sent and has no answer to. */
+export const SIGN_OUT_WAIT_MS = 5_000;
+
+/** The sign-outs this page has sent, or `null` when it has sent none. */
+let signOuts: Promise<unknown> | null = null;
+
+/**
+ * The answer to a sign-out removes the session cookie, and a browser may hold it back
+ * while it empties its cache. A session opened meanwhile would lose its cookie when it
+ * arrives. Bounded, so that a slow answer keeps nobody out.
+ */
+async function afterSignOut(): Promise<void> {
+  if (!signOuts) return;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  await Promise.race([signOuts, new Promise((done) => { timer = setTimeout(done, SIGN_OUT_WAIT_MS); })]);
+  clearTimeout(timer);
+}
+
 /**
  * Take every credential out of the address bar, in the query and the fragment, under
  * each name a share link drops (`CREDENTIAL_PARAMS`); the rest of the address stays.
@@ -106,6 +124,7 @@ function isOwnOrigin(base: string): boolean {
  */
 export async function signInWithToken(base: string, token: string, held = ''): Promise<string> {
   if (!isOwnOrigin(base)) return token;
+  await afterSignOut();
   const abort = new AbortController();
   const timer = setTimeout(() => abort.abort(), SESSION_DEADLINE_MS);
   try {
@@ -123,7 +142,13 @@ export async function signInWithToken(base: string, token: string, held = ''): P
 }
 
 /** End the cookie session; a failure leaves the cookie to expire on its own. */
-export async function endBrowserSession(base: string, token: string): Promise<void> {
+export function endBrowserSession(base: string, token: string): Promise<void> {
+  const ended = sendSignOut(base, token);
+  signOuts = Promise.all([signOuts, ended]);
+  return ended;
+}
+
+async function sendSignOut(base: string, token: string): Promise<void> {
   try {
     await fetch(`${base}/api/session`, withBearer(token, { method: 'DELETE' }));
   } catch {
