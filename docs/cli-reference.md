@@ -7372,7 +7372,7 @@ reported but is in no score.
 
 
 `risk_level` = `low|medium|high|critical` based on overall score and non-compliant metric count.
-It is never `low` when MEASURE has no value (no eval or regression result was read).
+It is `low` only when MAP, MEASURE and MANAGE all have a value and the capture is not marked incomplete.
 `completeness` = `complete|partial` based on whether all expected evidence files are present
 and readable. A source that is present but unreadable is listed in `missing_evidence` as
 `<file>:parse_error` (for MS-2.6, `regression_report.json:parse_error`; an absent

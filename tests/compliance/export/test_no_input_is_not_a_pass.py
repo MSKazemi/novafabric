@@ -79,7 +79,13 @@ def test_nist_risk_is_not_low_when_nothing_was_measured(
     assert report.risk_level == "medium"
 
     (capsule / "eval_result.json").write_text(json.dumps({"metrics": [{"value": 0.9}]}))
-    assert NISTAIRMFReporter().build_report(capsule).risk_level == "low"
+    # With no lifecycle stage recorded MANAGE has no score, so the best rating is medium.
+    assert NISTAIRMFReporter().build_report(capsule).risk_level == "medium"
+    manifest = capsule / "capsule.yaml"
+    manifest.write_text(manifest.read_text() + "\ndeployment_environment: production\n")
+    report = NISTAIRMFReporter().build_report(capsule)
+    assert report.map_score is not None
+    assert report.risk_level == "low"
 
 
 def test_completeness_assertion_backs_only_its_own_run_with_events(

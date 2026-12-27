@@ -213,7 +213,10 @@ class NISTAIRMFReporter:
         overall = sum(all_scores) / len(all_scores) if all_scores else None
 
         risk_level = self._derive_risk_level(
-            overall, metrics, measured=measure_score is not None and not incomplete
+            overall,
+            metrics,
+            every_function_scored=not incomplete
+            and None not in (map_score, measure_score, manage_score),
         )
         completeness = "complete" if not missing else "partial"
 
@@ -574,7 +577,11 @@ class NISTAIRMFReporter:
         return metrics, missing
 
     def _derive_risk_level(
-        self, overall: float | None, metrics: list[RMFMetric], *, measured: bool
+        self,
+        overall: float | None,
+        metrics: list[RMFMetric],
+        *,
+        every_function_scored: bool,
     ) -> Literal["low", "medium", "high", "critical"]:
         if overall is None:
             return "high"
@@ -582,8 +589,9 @@ class NISTAIRMFReporter:
             1 for m in metrics if m.compliant is False
         )
         # The average skips a function with no evidence, so without this a run
-        # that was never evaluated rates "low" on its seal and capture settings.
-        if overall >= 0.8 and non_compliant == 0 and measured:
+        # that was never evaluated, or records no lifecycle stage, rates "low" on
+        # what is left. GOVERN is always scored.
+        if overall >= 0.8 and non_compliant == 0 and every_function_scored:
             return "low"
         if overall >= 0.6 and non_compliant <= 1:
             return "medium"
