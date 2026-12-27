@@ -420,7 +420,8 @@ def import_cmd(
 
     # Parent runs dir: iterate children
     capsule_dirs = sorted(
-        p for p in path.iterdir() if p.is_dir() and (p / "capsule.yaml").exists()
+        # os.path: Path.exists raises on an unreadable folder before Python 3.14.
+        p for p in path.iterdir() if p.is_dir() and os.path.exists(p / "capsule.yaml")
     )
     lost = folders_without_manifest(path)
     if not capsule_dirs:
@@ -466,7 +467,8 @@ def _print_import_result(r: ImportResult) -> None:
     run_id = folder if r.capsule_run_id == r.folder else one_line(r.capsule_run_id, 255)
     where = f" from {folder}" if r.folder != r.capsule_run_id else ""
     if r.skipped:
-        msg = r.warning or "no lineage.jsonl"
+        # A warning can quote a run_id or a folder name; the cap is above a whole message.
+        msg = one_line(r.warning, 1000) if r.warning else "no lineage.jsonl"
         console.print(
             f"[yellow]![/yellow] skipped {safe(run_id)}{safe(where)} ({escape(msg)})",
             soft_wrap=True,

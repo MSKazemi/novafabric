@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import functools
 import json
+import os
 import sqlite3
 from dataclasses import dataclass
 from pathlib import Path
@@ -286,6 +287,7 @@ def import_capsule_dir(
     """
     results: list[ImportResult] = []
     for entry in sorted(runs_dir.iterdir()):
-        if entry.is_dir() and (entry / "capsule.yaml").exists():
+        # os.path: Path.exists raises on an unreadable folder before Python 3.14.
+        if entry.is_dir() and os.path.exists(entry / "capsule.yaml"):
             results.append(index_capsule_lineage(entry, db_path=db_path))
     return results

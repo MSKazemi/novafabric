@@ -9,6 +9,7 @@ capture still holds the run lock.
 from __future__ import annotations
 
 import json
+import os
 from collections.abc import Iterator
 from pathlib import Path
 
@@ -230,3 +231,81 @@ def test_emit_openlineage_names_a_running_capture_and_succeeds(
     # Events go to stdout by default: the notice must not be among them.
     piped = runner.invoke(app, ["lineage", "emit-openlineage", str(runs), "--output", "-"])
     assert LIVE not in piped.stdout
+
+
+# -- capsule.json and unreadable folders --------------------------------------
+
+
+def _distributed(root: Path, *, sealed: bool = False) -> None:
+    """What ``capsule/writer.py`` commits: capsule.json and lineage.jsonl, no capsule.yaml."""
+    capsule = root / LOST
+    capsule.mkdir(parents=True)
+    (capsule / "capsule.json").write_text(json.dumps({"run_id": LOST}))
+    (capsule / "lineage.jsonl").write_text("")
+    if sealed:  # capsule.yaml of a sealed capsule, renamed
+        (capsule / ".seal").mkdir()
+
+
+def test_a_distributed_capsule_is_not_damage(root: Path, tmp_path: Path) -> None:
+    _generate_all(root)
+    _distributed(root)
+    for result in (
+        runner.invoke(app, ["lineage", "import", str(root)]),
+        _emit(root, tmp_path / "events.ndjson"),
+        _generate_all(root),
+    ):
+        assert result.exit_code == 0, result.output
+        assert LOST not in result.output
+    assert "1/1 (complete)" in _status(root)
+
+
+def test_a_sealed_folder_with_only_capsule_json_is_named(root: Path, tmp_path: Path) -> None:
+    _distributed(root, sealed=True)
+    for result in (
+        runner.invoke(app, ["lineage", "import", str(root)]),
+        _emit(root, tmp_path / "events.ndjson"),
+        _generate_all(root),
+    ):
+        assert result.exit_code == 1, result.output
+        assert LOST in result.output
+    assert "(complete)" not in _status(root)
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX permissions")
+@pytest.mark.parametrize("command", ["import", "emit-openlineage"])
+def test_an_unreadable_folder_is_named_and_the_rest_is_handled(
+    root: Path, tmp_path: Path, command: str
+) -> None:
+    locked = root / LOST
+    locked.mkdir()
+    (locked / "trace.jsonl").write_text("")
+    locked.chmod(0o600)  # listed, but nothing inside can be looked at
+    try:
+        if os.access(locked / "trace.jsonl", os.F_OK):
+            pytest.skip("this user can look into any folder")
+        args = ["lineage", command, str(root)]
+        if command == "emit-openlineage":
+            args += ["--output", str(tmp_path / "events.ndjson")]
+        result = runner.invoke(app, args)
+    finally:
+        locked.chmod(0o700)
+    assert result.exit_code == 1, result.output
+    assert f"{LOST} cannot be read" in result.stderr
+    if command == "import":
+        assert f"indexed {GOOD}" in result.output
+    else:
+        assert (tmp_path / "events.ndjson").is_file()
+
+
+def test_a_run_id_cannot_forge_a_line_of_the_copy_warning(tmp_path: Path) -> None:
+    forged = "a\nok indexed FAKE"
+    runs = tmp_path / "runs"
+    for folder in (forged, "zcopy"):
+        capsule = runs / folder
+        capsule.mkdir(parents=True)
+        (capsule / "capsule.yaml").write_text(yaml.dump({"run_id": forged}))
+        (capsule / "lineage.jsonl").write_text("")
+    result = runner.invoke(app, ["lineage", "import", str(runs)])
+    assert not any(line.startswith("ok indexed FAKE") for line in result.output.splitlines())
+    # The whole warning, past the 80 characters a short value is cut at.
+    assert "which is in the same directory" in " ".join(result.output.split())

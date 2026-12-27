@@ -187,6 +187,11 @@ def aibom_generate_cmd(
     refresh the AI-SBOM across a whole capsule store in one pass instead of
     invoking ``nova export-aibom`` per capsule.
 
+    With --all, a folder that holds capsule records or a seal and no
+    capsule.yaml, or cannot be read, is named and counted as failed (exit 1);
+    the other capsules are still written. A capture that still runs is named
+    and does not change the exit code.
+
     Scope: single capsule (positional) or batch (--all).
 
     \b

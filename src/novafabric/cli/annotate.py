@@ -563,6 +563,11 @@ def queue_populate(
     Idempotent — a subject already on the queue is skipped, so re-running
     after new capsules land adds only the new ones. Safe to schedule.
 
+    Exits 1 when a folder of the capsule root holds capsule records or a seal
+    and no capsule.yaml, or cannot be read; it is named and the other capsules
+    are still enqueued. A capture that still runs is named and does not change
+    the exit code.
+
     A `sample` fraction in the selector is applied **deterministically**, so
     repeat runs choose the same subjects: an auditor asking "why was this run
     reviewed and that one not?" gets a stable answer rather than "chance".

@@ -4083,7 +4083,8 @@ In a `runs/` directory, a folder that holds capsule records (a record stream suc
 `lineage.jsonl`, or `.seal/`) and no `capsule.yaml` is not indexed: it is named on stderr and the
 command exits `1` (works today). A capture that still holds its run lock is named as running and
 does not change the exit code; Windows has no run lock, so there it exits `1` like a stopped one.
-Empty folders, folders of other files and dot-named folders are ignored.
+Empty folders, folders of other files and dot-named folders are ignored, and so is a distributed
+capsule (`capsule.json`, no `.seal/`).
 
 ### nova lineage metrics
 
@@ -4181,7 +4182,8 @@ many lines it left out of which capsule, sends the rest, and exits `0`. A consum
 `aibom generate --all`, `aibom status`, `annotate queue populate` and a `runs/` directory given to
 `lineage emit-openlineage` pick capsules by their `capsule.yaml`. As `lineage import` does, they name
 a folder that holds capsule records (a record stream, or `.seal/`) and has none, or that cannot be
-read (experimental):
+read (experimental). A folder with `capsule.json` and no `.seal/` is a distributed capsule, not a
+damaged one, and none of these commands, `lineage import` or `export-blob` names or counts it:
 
 | Command | Stopped capture, lost or unreadable manifest | Capture still running |
 |---|---|---|
@@ -8606,7 +8608,8 @@ exits `1` like a stopped one. A stopped capture keeps giving exit `1`, also afte
 `nova doctor --recover`, which writes no `capsule.yaml`: the folder is evidence, so keep it, and
 export the finished capsules with `-c` or move the folder out of the capsule root. `nova verify`
 prints the listed folders; like every extension the list is not signed, so it does not change the
-verdict or the exit code. Empty folders, folders of other files, dot-named folders and `lost+found`
+verdict or the exit code. Empty folders, folders of other files, distributed capsules
+(`capsule.json`, no `.seal/`), dot-named folders and `lost+found`
 are ignored.
 
 `--dest` takes a local directory, `file:///path` or `file://localhost/path` (the absolute
