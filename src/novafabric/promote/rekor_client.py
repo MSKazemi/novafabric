@@ -159,11 +159,8 @@ def maybe_publish(envelope_bytes: bytes, *, timeout_s: float = 10.0) -> str | No
                 log_uuid = next(iter(data.keys()))
                 logger.info("Rekor entry published: %s", log_uuid)
                 return log_uuid
-        logger.warning(
-            "Rekor push rejected: HTTP %s — %s",
-            resp.status_code,
-            resp.text[:200],
-        )
+        # Not the body: the server chooses it, and it may echo the request URL.
+        logger.warning("Rekor push rejected: HTTP %s", resp.status_code)
     except Exception as exc:  # noqa: BLE001
         logger.warning("Rekor push error: %s", error_without_url(exc, rekor_url))
     return None

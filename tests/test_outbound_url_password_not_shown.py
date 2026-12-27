@@ -21,9 +21,11 @@ _SECRET = "s3cr" + "et-pw"
 class _Refuse(BaseHTTPRequestHandler):
     def do_POST(self) -> None:  # noqa: N802
         self.rfile.read(int(self.headers.get("content-length", 0)))
+        body = self.path.encode()  # a server that quotes the request back
         self.send_response(401)
-        self.send_header("content-length", "0")
+        self.send_header("content-length", str(len(body)))
         self.end_headers()
+        self.wfile.write(body)
 
     def log_message(self, *args: object) -> None:
         pass
@@ -88,6 +90,19 @@ def test_rekor_failure_names_the_host_not_the_password(
     url: str, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
     monkeypatch.setenv("NOVA_REKOR_URL", url)
+
+    with caplog.at_level(logging.DEBUG):
+        assert maybe_publish(b'{"payload": "", "signatures": []}') is None
+
+    assert "401" in caplog.text
+    assert _SECRET not in caplog.text
+
+
+def test_rekor_rejection_does_not_quote_a_reply_that_echoes_a_query_key(
+    url: str, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    host = url.rsplit("@", 1)[1]
+    monkeypatch.setenv("NOVA_REKOR_URL", f"http://{host}?key={_SECRET}")
 
     with caplog.at_level(logging.DEBUG):
         assert maybe_publish(b'{"payload": "", "signatures": []}') is None
