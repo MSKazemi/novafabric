@@ -31,24 +31,32 @@ from novafabric.runners._local import INTERRUPT_GRACE_S
 #: supervising it (review capture-runners-03).
 _GRACE_KILL_S = INTERRUPT_GRACE_S + 5.0
 
-#: How long a ready worker waits for the client's ``start``, which follows at once.
+#: How long a ready worker waits for the client's stdio and ``start``, which follow at once.
 START_TIMEOUT_S = 30.0
 
 
-def _await_start(conn: socket.socket) -> bool:
-    """Say ``ready`` and wait for ``start``; False means the workload must not run.
+def _await_start(conn: socket.socket) -> list[int] | None:
+    """Say ``ready``; return the caller's stdin/stdout/stderr once ``start`` follows.
 
-    A client that stopped waiting (a stalled daemon) has closed the connection and
-    runs the command itself, so running it here would run it twice.
+    ``None`` means the workload must not run: a client that stopped waiting (a stalled
+    daemon) has closed the connection and runs the command itself, so running it here
+    would run it twice.
     """
+    fds: list[int] = []
     try:
         conn.settimeout(START_TIMEOUT_S)
         write_frame(conn, {"event": "ready"})
-        msg = read_frame(conn)
-        conn.settimeout(None)
+        fds = recv_fds(conn, 3)
+        if len(fds) == 3:
+            msg = read_frame(conn)
+            conn.settimeout(None)
+            if isinstance(msg, dict) and msg.get("op") == "start":
+                return fds
     except (OSError, ValueError, RecursionError):
-        return False
-    return isinstance(msg, dict) and msg.get("op") == "start"
+        pass
+    for fd in fds:
+        os.close(fd)
+    return None
 
 
 def _adopt_signals(ignored: object) -> None:
@@ -219,13 +227,6 @@ def run_worker(conn: socket.socket, request: dict[str, Any]) -> int:  # pragma: 
     if env is None:  # an empty environment is the caller's, and stays empty
         env = dict(os.environ)
 
-    fds = recv_fds(conn, 3)
-    if len(fds) != 3:
-        # The client gave up before it had sent everything, and runs the command itself:
-        # running it here too would run it twice.
-        return 1
-    _adopt_stdio(fds)
-
     _apply_env(env)
     _adopt_signals(request.get("ignored_signals"))
     try:
@@ -239,8 +240,10 @@ def run_worker(conn: socket.socket, request: dict[str, Any]) -> int:  # pragma: 
         write_frame(conn, {"event": "error", "reason": refusal})
         return 1
     os.umask(request["umask"])  # before the first file of the run
-    if not _await_start(conn):
+    fds = _await_start(conn)
+    if fds is None:
         return 1
+    _adopt_stdio(fds)
     os.setpgrp()  # isolate the workload's process group for clean cancellation
 
     done = threading.Event()

@@ -8,6 +8,7 @@ different: the workload may be running, so the client must not start a second co
 
 from __future__ import annotations
 
+import errno
 import os
 import signal
 import socket
@@ -30,9 +31,10 @@ def _serve_once(
 
     def _run() -> None:
         read_frame(daemon_sock)
-        recv_fds(daemon_sock, 3)
         if ready:
             write_frame(daemon_sock, {"event": "ready"})
+            for fd in recv_fds(daemon_sock, 3):
+                os.close(fd)
             assert read_frame(daemon_sock) == {"op": "start"}
         if reply is not None:
             write_frame(daemon_sock, reply)
@@ -140,11 +142,11 @@ def test_a_silent_daemon_is_passed_over_and_never_told_to_start(monkeypatch, cap
     with daemon_sock:
         with pytest.raises(_ExecSentinel):
             client.main(["python", "agent.py"])
-        # The daemon wakes up: it finds the request, then a closed connection, no `start`.
+        # The daemon wakes up: it finds the request, then a closed connection. No
+        # descriptor of the caller's was ever queued for it.
         assert read_frame(daemon_sock) is not None
-        for fd in recv_fds(daemon_sock, 3):
-            os.close(fd)
-        assert read_frame(daemon_sock) is None
+        _msg, fds, _flags, _addr = socket.recv_fds(daemon_sock, 1, 3)
+        assert (_msg, fds) == (b"", [])
     assert "did not answer" in capsys.readouterr().err
 
 
@@ -171,9 +173,9 @@ def test_an_ignored_signal_is_reported_and_not_forwarded(monkeypatch):
 
     def serve() -> None:
         seen["request"] = read_frame(daemon_sock)
+        write_frame(daemon_sock, {"event": "ready"})
         for fd in recv_fds(daemon_sock, 3):
             os.close(fd)
-        write_frame(daemon_sock, {"event": "ready"})
         read_frame(daemon_sock)
         seen["handler"] = signal.getsignal(signal.SIGINT)
         write_frame(daemon_sock, {"event": "exit", "code": 0})
@@ -191,3 +193,58 @@ def test_an_ignored_signal_is_reported_and_not_forwarded(monkeypatch):
     request = seen["request"]
     assert isinstance(request, dict) and int(signal.SIGINT) in request["ignored_signals"]
     assert seen["handler"] is signal.SIG_IGN
+
+
+def test_stdio_that_cannot_be_passed_runs_direct_without_a_start(monkeypatch, capsys):
+    def closed(*_args: object) -> None:
+        raise OSError(errno.EBADF, "Bad file descriptor")
+
+    client_sock, daemon_sock = socket.socketpair()
+    monkeypatch.setattr(client, "try_connect", lambda: client_sock)
+    monkeypatch.setattr(client.socket, "send_fds", closed)
+    monkeypatch.setattr(client, "_await_ready", lambda _sock: None)
+
+    def fake_execvp(file: str, args: list[str]) -> None:
+        raise _ExecSentinel
+
+    monkeypatch.setattr(client.os, "execvp", fake_execvp)
+    with daemon_sock:
+        with pytest.raises(_ExecSentinel):
+            client.main(["python", "agent.py"])
+        assert read_frame(daemon_sock) is not None  # the request
+        assert read_frame(daemon_sock) is None  # and no `start`
+    assert "cannot pass it stdin" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(
+    ("argv", "sent"),
+    [
+        (["--", "echo", "hi"], ["echo", "hi"]),
+        (["echo", "--", "hi"], ["echo", "--", "hi"]),
+    ],
+)
+def test_a_leading_double_dash_is_not_the_program(monkeypatch, argv, sent):
+    client_sock, daemon_sock = socket.socketpair()
+    monkeypatch.setattr(client, "try_connect", lambda: client_sock)
+    seen: list[list[str]] = []
+
+    def refuse(_sock: socket.socket) -> None:
+        raise client.DaemonRefused("busy")
+
+    def fake_execvp(file: str, args: list[str]) -> None:
+        seen.append(args)
+        raise _ExecSentinel
+
+    monkeypatch.setattr(client, "_await_ready", refuse)
+    monkeypatch.setattr(client.os, "execvp", fake_execvp)
+    with daemon_sock:
+        with pytest.raises(_ExecSentinel):
+            client.main(argv)
+        request = read_frame(daemon_sock)
+    assert request is not None and request["argv"] == sent
+    assert seen == [["nova", "capture", "--no-daemon", *argv]]
+
+
+def test_a_double_dash_alone_is_a_usage_error(capsys):
+    assert client.main(["--"]) == 2
+    assert "usage" in capsys.readouterr().err

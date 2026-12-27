@@ -171,21 +171,25 @@ def test_a_daemon_that_ignores_sigint_still_lets_the_run_be_interrupted(tmp_path
 
 
 @pytest.mark.skipif(not _HAVE_CLI, reason="nova/novacap console scripts not installed")
-def test_a_stopped_daemon_neither_holds_nor_repeats_the_workload(tmp_path: Path) -> None:
+@pytest.mark.parametrize("client_argv", [["novacap"], ["nova", "capture"]], ids=["novacap", "nova"])
+def test_a_stopped_daemon_neither_holds_nor_repeats_the_workload(
+    tmp_path: Path, client_argv: list[str]
+) -> None:
     with _short_home() as home:
         env = {**os.environ, "NOVAFABRIC_HOME": home}
         env.pop("NOVAFABRIC_CAPTURE_SOCKET", None)
         daemon, _ = _start_daemon(env, tmp_path)
         try:
             daemon.send_signal(signal.SIGSTOP)
-            # Files, not pipes: the stopped daemon holds the descriptors in its queue.
-            with (tmp_path / "client.log").open("wb") as log:
-                done = subprocess.run(
-                    ["novacap", "sh", "-c", "echo x >> ran"], env=env, cwd=str(tmp_path),
-                    stdout=log, stderr=log, timeout=90,
-                )
-            assert done.returncode == 0
-            assert "did not answer" in (tmp_path / "client.log").read_text()
+            # Pipes on purpose: the run returns only once every holder of them has
+            # closed them, so a stopped daemon that was handed them times out here.
+            done = subprocess.run(
+                [*client_argv, "sh", "-c", "echo x >> ran"], env=env, cwd=str(tmp_path),
+                stdin=subprocess.PIPE, capture_output=True, text=True, timeout=90,
+            )
+            assert done.returncode == 0, done.stderr
+            assert "Capsule written" in done.stdout
+            assert "did not answer" in done.stderr
             daemon.send_signal(signal.SIGCONT)  # it now reads the abandoned request
             time.sleep(3)
         finally:

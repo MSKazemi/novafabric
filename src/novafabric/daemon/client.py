@@ -15,14 +15,19 @@ socket, unreachable, silent, or it *refuses* the run (``busy``, ``bad-op``,
 ``nova capture --no-daemon``.
 
 A run starts in two steps, so that this can never start a second copy of the
-workload: the worker answers ``ready`` and runs nothing until the client sends
-``start``. A client that gives up before that runs the command itself, and the
-daemon, even one that wakes up later, finds the connection closed. A daemon that
-disappears *after* ``start`` is reported as a failure (exit 1) and the workload is
-not re-run, because it may already have side effects.
+workload: the worker answers ``ready``, the client then sends its
+stdin/stdout/stderr and ``start``, and the worker runs nothing before that. A
+client that gives up earlier runs the command itself, and the daemon, even one
+that wakes up later, finds the connection closed. A daemon that disappears *after*
+``start`` is reported as a failure (exit 1) and the workload is not re-run, because
+it may already have side effects.
+
+The descriptors are not part of the request: a daemon that is not answering would
+keep them in its socket queue, and whoever reads the caller's pipe would wait for
+an end of file until that daemon woke up or died.
 
 The client checks who it is talking to before it sends anything: the request
-carries the caller's whole environment and its stdin/stdout/stderr. A socket
+carries the caller's whole environment, and its stdin/stdout/stderr follow. A socket
 served by another user's process (a shared ``NOVAFABRIC_HOME``, a
 ``NOVAFABRIC_CAPTURE_SOCKET`` in a shared directory) — or one whose owner cannot
 be read — gets nothing, and the run goes direct as for a refusal.
@@ -268,7 +273,6 @@ def _send_request(sock: socket.socket, command: list[str]) -> None:
         "ignored_signals": _ignored_signals(),
     }
     _write_frame(sock, request)
-    socket.send_fds(sock, [b"\x00"], [0, 1, 2])  # stdin/stdout/stderr
 
 
 def _await_ready(sock: socket.socket) -> None:
@@ -293,9 +297,11 @@ def _await_ready(sock: socket.socket) -> None:
 
 
 def _await_exit(sock: socket.socket) -> int:
-    """Tell a ready worker to start, then wait for the exit code of the run.
+    """Give a ready worker stdin/stdout/stderr, tell it to start, wait for the exit code.
 
-    Returns 1 (and never re-runs) when the daemon goes away from here on.
+    Raises :class:`DaemonRefused` when the descriptors cannot be sent (one is closed):
+    ``start`` has not gone out, so nothing runs there. Returns 1 (and never re-runs)
+    when the daemon goes away from ``start`` on.
     """
 
     def _forward(signum: int, _frame: object) -> None:
@@ -310,15 +316,20 @@ def _await_exit(sock: socket.socket) -> int:
     ]
     previous: dict[signal.Signals, Any] = {}
     try:
-        # Held back until `start` is sent: a signal frame must not arrive in its place.
+        # Held back until `start` is sent: a signal frame must not arrive before it.
         mask = signal.pthread_sigmask(signal.SIG_BLOCK, forwarded)
         try:
             for sig in forwarded:
                 previous[sig] = signal.signal(sig, _forward)
-            _write_frame(sock, {"op": "start"})
-        except OSError as exc:
-            _warn(f"lost the capture daemon as the run started ({exc}); not re-running it")
-            return 1
+            try:
+                socket.send_fds(sock, [b"\x00"], [0, 1, 2])  # stdin/stdout/stderr
+            except OSError as exc:
+                raise DaemonRefused(f"cannot pass it stdin/stdout/stderr: {exc}") from None
+            try:
+                _write_frame(sock, {"op": "start"})
+            except OSError as exc:
+                _warn(f"lost the capture daemon as the run started ({exc}); not re-running it")
+                return 1
         finally:
             signal.pthread_sigmask(signal.SIG_SETMASK, mask)
         while True:
@@ -352,7 +363,10 @@ def _close_quietly(sock: socket.socket) -> None:
 
 def main(argv: list[str] | None = None) -> int:
     command = list(sys.argv[1:] if argv is None else argv)
-    if not command:
+    # A leading `--` only ends the options. The fallback's command line reads it so;
+    # the daemon takes the words as they are and would run `--` as the program.
+    words = command[1:] if command[:1] == ["--"] else command
+    if not words:
         sys.stderr.write("novacap: usage: novacap <command> [args...]\n")
         return 2
     if has_project_masking_config():
@@ -370,7 +384,7 @@ def main(argv: list[str] | None = None) -> int:
             _close_quietly(sock)
             os.execvp("nova", build_fallback_argv(command))
         try:
-            _send_request(sock, command)
+            _send_request(sock, words)
             _await_ready(sock)
         except DaemonRefused as refused:
             _warn(_refusal_message(refused.reason))
@@ -383,11 +397,17 @@ def main(argv: list[str] | None = None) -> int:
             )
             _close_quietly(sock)
             os.execvp("nova", build_fallback_argv(command))
+        try:
+            return _await_exit(sock)
+        except DaemonRefused as refused:  # raised only before `start` is sent
+            _warn(_refusal_message(refused.reason))
+            _close_quietly(sock)
+            os.execvp("nova", build_fallback_argv(command))
     except KeyboardInterrupt:  # Ctrl-C before the run started: nothing ran
         if sock is not None:
             _close_quietly(sock)
         return 130
-    return _await_exit(sock)
+    raise AssertionError("unreachable: os.execvp never returns")  # pragma: no cover
 
 
 if __name__ == "__main__":

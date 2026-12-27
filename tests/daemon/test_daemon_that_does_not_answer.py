@@ -84,20 +84,29 @@ def test_a_request_the_daemon_does_not_read_is_given_up(
             client._send_request(sock, ["x" * 4_000_000])
 
 
-def test_a_worker_without_the_clients_streams_does_not_run_the_command(
+def test_a_worker_whose_client_has_gone_does_not_run_the_command(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The client gave up before it sent them, and runs the command itself."""
+    """The client gave up before `ready`, and runs the command itself."""
 
     def never(*_args: Any, **_kwargs: Any) -> Any:
         raise AssertionError("the workload must not start")
 
     monkeypatch.setattr(worker, "_run_capture", never)
-    monkeypatch.setattr(worker, "_apply_env", never)
+    monkeypatch.setattr(worker, "_adopt_stdio", never)
+    # The worker is meant for a forked child: keep its changes off this process.
+    monkeypatch.setattr(worker, "_apply_env", lambda env: None)
+    monkeypatch.setattr(worker, "_adopt_signals", lambda ignored: None)
+    monkeypatch.setattr(worker.os, "umask", lambda mask: 0)
     ours, theirs = socket.socketpair()
     with theirs:
         ours.close()
-        assert worker.run_worker(theirs, {"argv": ["true"], "cwd": str(tmp_path)}) == 1
+        request = {
+            "argv": ["true"], "cwd": str(tmp_path),
+            "umask": 0o022, "gid": os.getegid(), "groups": sorted(os.getgroups()),
+        }
+        monkeypatch.setattr(worker.os, "chdir", lambda path: None)
+        assert worker.run_worker(theirs, request) == 1
 
 
 def test_nova_capture_runs_the_command_itself(

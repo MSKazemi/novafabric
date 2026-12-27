@@ -80,9 +80,9 @@ def test_same_user_daemon_still_gets_the_run(monkeypatch: pytest.MonkeyPatch) ->
 
     def _serve() -> None:
         seen["request"] = read_frame(daemon_sock)
+        write_frame(daemon_sock, {"event": "ready"})
         for fd in recv_fds(daemon_sock, 3):
             os.close(fd)
-        write_frame(daemon_sock, {"event": "ready"})
         read_frame(daemon_sock)  # start
         write_frame(daemon_sock, {"event": "exit", "code": 7})
         daemon_sock.close()

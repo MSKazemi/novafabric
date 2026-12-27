@@ -2152,10 +2152,12 @@ Hard rules when editing here:
   request or the run is refused. `tests/daemon/test_fidelity_e2e.py` enforces this —
   keep it green.
 
-The frames of one run, in order: the client's request (`op` is `CAPTURE_OP`) and the
-three stdio descriptors; the worker's `ready` (or `error`, and it exits); the
-client's `start`; any `signal` frames; the worker's `exit`. The worker must run
-nothing before `start`: the client's direct fallback depends on it. A change to what
+The frames of one run, in order: the client's request (`op` is `CAPTURE_OP`); the
+worker's `ready` (or `error`, and it exits); the client's three stdio descriptors and
+`start`; any `signal` frames; the worker's `exit`. The worker must run nothing before
+`start`: the client's direct fallback depends on it. The descriptors must not go out
+before `ready`: a stalled daemon would keep them, and the caller's pipe would stay
+open after the fallback. A change to what
 the request means needs a new `CAPTURE_OP`, so that a daemon of another version
 refuses the run instead of half-honouring it.
 

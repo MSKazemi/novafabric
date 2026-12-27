@@ -7,7 +7,7 @@ import time
 import pytest
 
 from novafabric.daemon import worker as worker_mod
-from novafabric.daemon.protocol import write_frame
+from novafabric.daemon.protocol import send_fds, write_frame
 
 _JOIN_S = 30.0
 """Generous on purpose: `join` returns the moment the thread ends, so a large
@@ -98,12 +98,11 @@ def _run_worker_in_process(monkeypatch, request):
     request = {
         "umask": 0o022, "gid": os.getegid(), "groups": sorted(os.getgroups()), **request
     }
-    monkeypatch.setattr(worker_mod, "recv_fds", lambda *a: [0, 1, 2])
     monkeypatch.setattr(worker_mod, "_adopt_stdio", lambda fds: None)
     monkeypatch.setattr(worker_mod.os, "umask", lambda mask: 0)
     monkeypatch.setattr(worker_mod, "_apply_env", lambda env: applied.update(env=env))
     monkeypatch.setattr(worker_mod, "_adopt_signals", lambda ignored: None)
-    monkeypatch.setattr(worker_mod, "_await_start", lambda conn: True)
+    monkeypatch.setattr(worker_mod, "_await_start", lambda conn: [0, 1, 2])
     monkeypatch.setattr(worker_mod, "_start_cancel_watcher", lambda *a: None)
     monkeypatch.setattr(worker_mod, "_run_capture", lambda command: 0)
     monkeypatch.setattr(worker_mod, "write_frame", lambda *a: None)
@@ -172,19 +171,28 @@ def test_only_a_second_signal_frame_kills_during_finalisation(
 @pytest.mark.parametrize("reply", [{"op": "start"}, None, {"op": "signal", "signum": 2}])
 def test_only_start_lets_the_run_begin(reply):
     ours, theirs = socket.socketpair()
+    devnull = os.open(os.devnull, os.O_RDWR)
     with ours, theirs:
+        send_fds(ours, [devnull, devnull, devnull])
         if reply is None:
             ours.shutdown(socket.SHUT_WR)  # the client stopped waiting
         else:
             write_frame(ours, reply)
-        assert worker_mod._await_start(theirs) is (reply == {"op": "start"})
+        fds = worker_mod._await_start(theirs)
+    os.close(devnull)
+    if reply == {"op": "start"}:
+        assert fds is not None and len(fds) == 3
+        for fd in fds:
+            os.close(fd)
+    else:
+        assert fds is None
 
 
 def test_a_client_that_has_gone_starts_nothing():
     ours, theirs = socket.socketpair()
     ours.close()
     with theirs:
-        assert worker_mod._await_start(theirs) is False
+        assert worker_mod._await_start(theirs) is None
 
 
 @pytest.fixture

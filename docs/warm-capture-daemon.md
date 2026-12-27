@@ -35,9 +35,10 @@ per workload.
 │  • listens on  $NOVAFABRIC_HOME/run/capture.sock  (AF_UNIX, 0600)          │
 └───────────────┬────────────────────────────────────────────────────────────┘
                 │  per run:
-   novacap  ───►│  1. send {argv, cwd, env}   2. pass stdin/stdout/stderr (SCM_RIGHTS)
- (thin client)  │  3. parent os.fork()  ──►  worker (copy-on-write WARM, ~0 import)
+   novacap  ───►│  1. send {argv, cwd, env}
+ (thin client)  │  2. parent os.fork()  ──►  worker (copy-on-write WARM, ~0 import)
                 │◄─────────────────────────── ready
+                │  3. pass stdin/stdout/stderr (SCM_RIGHTS)
                 │  4. start ─────────────────► (nothing runs before this)
                 │                              • take your stdio and umask
                 │                              • run nova capture --no-daemon
@@ -188,9 +189,15 @@ forces an in-process run, and the daemon worker does not enable fast-emit. See [
 - **Never runs the workload twice.** A run starts in two steps: the worker answers
   `ready` and runs nothing until `novacap` sends `start`. Every fallback happens
   before `start`, and a daemon that wakes up later finds the connection closed.
+  `novacap` passes your stdin/stdout/stderr only after `ready`, so a daemon that
+  does not answer holds none of your pipes: `novacap … | next-command` and
+  `$(novacap …)` end when the direct run ends.
 - **Old and new versions do not mix.** After an upgrade, a daemon that is still
   running the previous version refuses the new client's request (`bad-op`) and the
   run goes direct. Restart the daemon to get the warm start back.
+  **Before a downgrade to a release older than v0.107.0, stop the daemon**
+  (`nova daemon stop`): those clients take the newer daemon's `bad-op` answer as the
+  result and exit `1` without running the workload.
 - **No silent re-runs.** If the daemon or its worker disappears *after* `start`, `novacap` exits 1 with a `lost the capture daemon mid-run` warning and
   does **not** re-run the workload — it may already have had side effects.
   Re-run it yourself if that is safe.
