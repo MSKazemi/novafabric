@@ -70,6 +70,10 @@ on one store. There is no database migration. The dashboard API contract is now 
 | `nova eval import-inspect` names the scores of a scorer with several entries apart, such as `match[max]/accuracy`. `nova suggest-register` counts calls across capsules, so it can list more tools. `nova export-blob` fails if a capsule changes while it runs. | programs that match these names; run an export again |
 | More `nova serve` and `nova server` reads run one at a time off the event loop, and registry writes wait for them. | client time limits |
 | Object-store library (experimental): capsules that a storage outage dead-lettered before stay so. | call `requeue_dead_lettered()`, then `drain_wal()`, once on your `ObjectCapsuleStore` |
+| **The role and API key commands of `nova server` use the config's `db_path`** (`--config`, the default `server.yaml`, or `NOVAFABRIC_SERVER_DB_PATH`). Before, they used the default registry unless `--db-path` was given. Rows written there stay there and the server does not read them; `revoke-role` and `api-key list`, `revoke` and `rotate` exit 2 when the configured file is missing. | `nova server api-key list --db-path "$NOVAFABRIC_HOME/registry.db"` and compare with the list without `--db-path`; repeat any revoke that went to the other file |
+| These commands now print `Registry: <path> (from <source>)` on stderr. stdout and `--json` output are unchanged. | a script that reads `2>&1` must skip that line |
+| `nova serve --db-path`: the dashboard role list, assign and revoke now use that file. Before, they used the default registry, so a revoke answered 200 while the named file still held the role. | open the role list, and revoke again what should be gone |
+| Rotating an expired API key is refused (exit 1, or a 400). Before, it returned a key that never worked. | create a new key with `nova server api-key create` |
 
 Then run the general checks in [§8](#8-post-upgrade-verification).
 
@@ -89,10 +93,6 @@ nova label propose-move prompt:triage production --to 8 --identity alice
 ```
 
 A named policy needs `opa` on `PATH`, as before.
-| **The role and API key commands of `nova server` use the config's `db_path`** (`--config`, the default `server.yaml`, or `NOVAFABRIC_SERVER_DB_PATH`). Before, they used the default registry unless `--db-path` was given. Rows written there stay there and the server does not read them; `revoke-role` and `api-key list`, `revoke` and `rotate` exit 2 when the configured file is missing. | `nova server api-key list --db-path "$NOVAFABRIC_HOME/registry.db"` and compare with the list without `--db-path`; repeat any revoke that went to the other file |
-| These commands now print `Registry: <path> (from <source>)` on stderr. stdout and `--json` output are unchanged. | a script that reads `2>&1` must skip that line |
-| `nova serve --db-path`: the dashboard role list, assign and revoke now use that file. Before, they used the default registry, so a revoke answered 200 while the named file still held the role. | open the role list, and revoke again what should be gone |
-| Rotating an expired API key is refused (exit 1, or a 400). Before, it returned a key that never worked. | create a new key with `nova server api-key create` |
 
 
 ### Going back (to v0.128.0)

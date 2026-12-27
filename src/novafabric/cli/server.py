@@ -181,8 +181,11 @@ def _server_registry(
     except pydantic.ValidationError as exc:
         raise _exit_on_invalid_config(exc) from exc
     except Exception as exc:  # noqa: BLE001 — its text can quote the file, secrets included
+        from novafabric.server.config import default_config_path  # noqa: PLC0415
+
+        named = (config or default_config_path()).absolute()
         typer.echo(
-            f"Error: the server config could not be read ({type(exc).__name__}). "
+            f"Error: the server config {named} could not be read ({type(exc).__name__}). "
             "Fix it, or name the registry with --db-path and no --config.",
             err=True,
         )
