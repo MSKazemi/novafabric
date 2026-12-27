@@ -16,6 +16,95 @@ when you need to go back. Labels follow the
 
 ---
 
+## Next release: v0.127.0 to v0.128.0
+
+**Status: planned.** v0.128.0 is not released yet. Until it is, the current release is v0.127.0 and
+[This release](#this-release-before-during-after-going-back) applies. This section describes what is in the
+source tree for v0.128.0 and can still change. From v0.127.0 this list is enough; from an older release, also
+work through the lists below.
+
+### Before (to v0.128.0)
+
+`<store>` is your capsule store, `$NOVAFABRIC_HOME/capsules` unless `NOVAFABRIC_CAPSULE_DIR` names another.
+
+| Do this | Check |
+|---|---|
+| Take a backup with the **old** release. | `nova backup create -o pre-upgrade.tar.gz` (server mode: add `--profile pg`) exits 0 |
+| Find protected labels whose stored policy path is relative or blank. They refuse every move after the upgrade; [the repair](#repair-a-protected-label-v01280) is below. | `nova label status <asset> --json`: each `policy_ref` under `protections`, and of a move in state `pending`, is `null` or an absolute path |
+| Scripts that export capsules (`session export`, `export-rocrate`, `export-rocrate-science`, `audit bundle`, `export-examiner bagit`, and the RO-Crate, audit-bundle and BagIt routes): these now refuse a capsule without a clean redaction proof. | `find <store> -mindepth 1 -maxdepth 1 -type d ! -exec test -f '{}/redaction-proof.json' \; -print` lists capsules without a proof; `grep -l '"unsafe_skips": \[$' <store>/*/redaction-proof.json` lists proofs that record skips |
+| Scripts that walk the whole capsule store (`export-blob`, `lineage import`, `lineage emit-openlineage`, `aibom generate --all`, `annotate queue populate`): a folder without `capsule.yaml` now makes them exit 1. Keep such a folder, it is evidence: move it out of the store. | `find <store> -mindepth 1 -maxdepth 1 -type d ! -exec test -f '{}/capsule.yaml' \; -print` lists the folders to look at |
+| Jobs that pass a config, token, key or dataset through a pipe or `<(…)`: write it to a file first. Pipes, sockets and devices are refused. A dataset may be at most 256 MiB, each of the other files 4 MiB. | search the jobs for `<(` and `/dev/` |
+| Scripts that run `nova rollback` on a name that is in production under several asset types: add `--type`. | `nova list --status production` shows the name once per type |
+| CI gates on `nova diff --assert-no-regressions`: [give every job the key of the baseline](../cli-reference.md#nova-diff-capsule-a-capsule-b) ("Comparing request settings in CI"), and plan to capture the baseline again with the new release. | run the gate once on a known good pair |
+
+### During (to v0.128.0)
+
+Stop every server, capture, proxy and retention sweep, install the new release, start one server, check `/readyz`
+and reload open dashboard pages. An older process does not take the new delete lock, so do not run both releases
+on one store. There is no database migration. The dashboard API contract is now 1.12.
+
+### After (to v0.128.0)
+
+| What is different | Check |
+|---|---|
+| **A protected label with a relative or blank stored `--policy-ref` refuses every move.** A new blank value is refused; a relative one is stored as absolute. `nova label approve-move` still exits 0 for a refused move and leaves it `pending`. | [repair](#repair-a-protected-label-v01280); scripts read the state, not only the exit code |
+| Every allow and deny of `nova label approve-move` is written to the audit log. When it cannot be written, the command exits 1 and changes nothing. `nova policy sign` (exit 1) and `POST /api/policy/sign` store nothing for a key that does not match the certificate, or for an expired or not yet valid certificate. | the audit log can be written; signing certificates are current |
+| **Exports refuse a capsule** whose `redaction-proof.json` is missing, unusable, records `unsafe_skips`, or is not covered by its seal. Nothing is written; commands exit 1, routes answer 409. For an unsealed capsule with no proof, `nova redact <store>/<run_id>` writes one. Otherwise pass `--allow-unsafe-skips` (`"allow_unsafe_skips": true`) if the capsule may leave as it is. Over `nova serve` that field needs the `operate` scope (403 for `read` or `audit`). The console cannot send it. | run each export job once |
+| **`nova serve` answers by scope** (experimental). Below `admin`, the download of an Evidence Bundle that holds hidden files or a recorded reason for a missing seal, or that cannot be looked into, answers 403, and so does its download ticket. The bundle detail, audit bundle and RO-Crate leave hidden files out and say so. | jobs that need the full files use an `admin` token or the CLI |
+| `nova rollback` changes one asset type only. When the name is in production under several, it writes nothing and exits 1 (HTTP 409): pass `--type`, or `asset_type` in the body. | `nova rollback <name> --type model` |
+| Another spelling of a registered or ever-production version (`v1.0.0` or `1.0` for `1.0.0`) cannot be registered. Versions already stored twice stay. | register the content as a new version |
+| **`nova replay --mode intervention` refuses to start** (exit 3) when `replay.yaml` says `allow: false`; before, the call ran. An override that cannot be read exits 2. `--permissive` starts anyway, and the tool runs. | `grep -l 'allow: false' <store>/*/replay.yaml` |
+| **`nova replay --mode semantic` can give no `similarity_score`.** With no response text it was `1.0`. Past 50,000 pairs or 180 s, or with a response over 10,000 characters, it fails (exit 1). `nova session replay` marks a turn without a score `skipped`, so the session is `partial` (exit 1). | gates that read `similarity_score` |
+| **`nova diff` finds more.** Changed request settings, refusal texts and custom tool calls are differences. When capture lost a call, or a tool call was not recorded, and nothing else differs, `--assert-no-regressions` exits 2. A baseline with an OpenAI custom tool or legacy `function_call` can exit 1 or 2 against an identical run: capture it again. | the gate run from "Before" |
+| A scan of the capsule store names folders without `capsule.yaml` or that cannot be read, and exits 1. `POST /api/lineage/import` answers `"ok": false` and lists them. `aibom status` no longer says `complete`. | the `find` command from "Before" |
+| A recorded score that is not a finite number counts as 0.0 in the promote gate, and never toward a pass elsewhere. `nova validate --schemas --fail-on-schema-violation` exits 1 for a recorded violation it cannot check again. | run each gate once on known good input |
+| `nova serve` and `nova server start` exit 2, and `nova server usage reconcile` exits 1, when the capture folder cannot be listed. A NUL byte in `db_path` exits 2. | the service starts |
+| `nova list` exits 2 for an unknown `--type` or `--status`. `nova comment add` on `asset://…` exits 2 for an asset that is not registered with that type. | run the scripts once |
+| **Delete and hold placement lock each other.** New files `.delete.lock` and `.delete-gate.lock` appear beside the holds. A delete that cannot take the lock removes nothing; a hold that cannot fails (CLI exit 1, API 503) and the message names the file. `nova hold create` can now wait for a delete. | every user that deletes or places holds can open the lock files |
+| Deleting or purging a run also removes its linked OTLP log records; if a file cannot be removed, the capsule stays. Files of runs deleted before remain. | remove them by hand from `$NOVAFABRIC_HOME/otlp-logs/runs` (or `$NOVAFABRIC_OTLP_LOG_DIR/runs`) |
+| **A timestamp authority URL with a password or key may be in an old Evidence Bundle.** New bundles leave it out; old ones are not changed. | if `timestamp_tsa_url` in a bundle's `manifest.json` holds a credential, rotate it and export again |
+| `nova server` (experimental) writes membership, service-account and offline-token changes to the hash-chained audit log, and names the whole subject, not 8 characters. A grant or new service account answers 503 when the log cannot be written. | update SIEM filters for `membership.*`, `service_account.*`, `offline_token.revoke` and the longer actor; review `GET /v0/service-accounts` and `GET /v0/api-keys` for leftovers of failed calls |
+| `nova lineage-store migrate` can print `incomplete` (exit 0) instead of `ok`, and exits 2 when the target holds another record under the same `edge_id`. | migrate into a new `--db` file |
+| Lineage refuses an edge with an empty endpoint id; `nova lineage import` skips that capsule with a warning. `replay-chain` returns at most 10,000 rows and says when it cut. | jobs that read the warnings or the row count |
+| `nova mcp-proxy` requests `--upstream-url` with its trailing `/` kept, and waits one hour, not 60 seconds, on a silent upstream (`--upstream-timeout`). | if the server answers only without the `/`, remove it |
+| `nova eval import-inspect` names the scores of a scorer with several entries apart, such as `match[max]/accuracy`. `nova suggest-register` counts calls across capsules, so it can list more tools. `nova export-blob` fails if a capsule changes while it runs. | programs that match these names; run an export again |
+| More `nova serve` and `nova server` reads run one at a time off the event loop, and registry writes wait for them. | client time limits |
+| Object-store library (experimental): capsules that a storage outage dead-lettered before stay so. | call `requeue_dead_lettered()`, then `drain_wal()`, once on your `ObjectCapsuleStore` |
+
+Then run the general checks in [§8](#8-post-upgrade-verification).
+
+#### Repair a protected label (v0.128.0)
+
+Reject the pending move if there is one, propose the absolute path, have another identity approve it, then propose the move
+again. Keep `--required-approvals` at its current number: left out, it proposes 1. A change that needs several
+approvals needs each of them.
+
+```bash
+nova label status prompt:triage --label production --json
+nova label approve-move prompt:triage production <move-id> --reject --identity bob
+nova label protect prompt:triage production \
+  --policy-ref /etc/nova/policies/triage.rego --required-approvals 1 --identity alice
+nova label approve-move prompt:triage production <change-id> --identity bob
+nova label propose-move prompt:triage production --to 8 --identity alice
+```
+
+A named policy needs `opa` on `PATH`, as before.
+
+### Going back (to v0.128.0)
+
+No database migration has to be undone. Install v0.127.0 again. A repaired protection keeps working. These
+differences remain:
+
+| What to know | Check |
+|---|---|
+| It cannot read the new audit event types: its audit queries report those lines as unreadable, although the chain verifies, and it then treats its record of past erasures as incomplete (experimental). | keep this release to query such a log |
+| Its `nova backup create` reports `legacy-holds: skipped` for a `registries/` folder that holds only the two new lock files. | the folder holds nothing but `.delete.lock` and `.delete-gate.lock` |
+| It exports capsules without a redaction proof, runs tools that `replay.yaml` denies in an intervention, scores a run with no response text `1.0`, and passes a `nova diff` gate on lost or uncompared calls. | do not rely on those gates |
+| It accepts a second spelling of a version, a blank `--policy-ref`, and reads a relative one from the approver's directory. | protected labels and versions added after you went back |
+| It takes no delete lock. | stop every process of this release first |
+
+---
+
 ## This release: before, during, after, going back
 
 **Status: works today** for the upgrade itself; a feature marked experimental elsewhere stays experimental. This release
@@ -41,6 +130,7 @@ number:
 | v0.125.0 | 1.10 |
 | v0.126.0 | 1.10 |
 | v0.127.0 | 1.11 |
+| v0.128.0 (not released yet) | 1.12 |
 
 No `nova` command prints the contract; `GET /api/version` returns it as `api_contract`. The contract
 says what the dashboard can expect of this API. It does not promise that a dashboard of one release
