@@ -13674,10 +13674,18 @@ hold placement out until the capsule is gone. So a hold reported as placed is no
 removal of a capsule it covers: a delete that had not reached that point is refused, and
 `nova hold create` and `POST /api/holds` wait for one that had. The command then warns that what
 was removed is not covered, and the `hold.create` audit entry carries `waited_for_delete`. A delete
-that cannot take the lock removes nothing. The lock files, `.delete.lock` and `.delete-gate.lock` in
-`$NOVAFABRIC_HOME/registries`, need to be openable by every user that deletes or places holds there.
+that cannot take a lock removes nothing.
 
-Limits: there is no lock on Windows; on shared storage, `flock` must be enforced between the hosts;
+A placement locks the registries of its own `NOVAFABRIC_HOME`. A delete locks every place it reads
+holds from: its own `$NOVAFABRIC_HOME/registries`, `./.novafabric/registries` and
+`<capsule store>/../registries`, so a process with another home waits too. The lock files,
+`.delete.lock` and `.delete-gate.lock`, need to be openable by every user that deletes or places
+holds there. A delete makes them, and the `registries` directory, only in directories of its own
+user, and never inside the capsule store.
+
+Limits: a hold placed through another home is not kept out when the delete could not lock that
+place, because it has no lock files and its directory is missing its parent, read-only or another
+user's; there is no lock on Windows; on shared storage, `flock` must be enforced between the hosts;
 processes of an earlier release do not take the lock, so stop them when you upgrade. A hold placed
 by editing a retention policy (`legal_hold: true`) takes no lock. A crypto-shred
 (`nova pii erase`, the erasure routes, `nova retention apply`), tenant key revocation, and the
@@ -13829,7 +13837,11 @@ keeps the capsule. A replay that is still running stops being a job and is named
 (`$NOVAFABRIC_OTLP_LOG_DIR`, default `$NOVAFABRIC_HOME/otlp-logs`), with any body text stored
 there. A refused delete keeps the file. A file that cannot be removed keeps the capsule; a failure
 at a later step can keep the capsule with its records already removed. While another capsule in the
-same store has that run id, the file stays. Run the delete or sweep with the same
+same store has that run id, the file stays. When the manifest names another run than the capsule's
+directory, as in a copied or renamed capsule, no log file is removed and `otlp-logs` is named: the
+run's own capsule may be in a store that cannot be searched. A copy that keeps the run id as its
+directory name is not recognised, so **where several capsule stores share one log store, deleting
+a copied capsule can remove the records of the original**. Run the delete or sweep with the same
 `NOVAFABRIC_OTLP_LOG_DIR` as the server that receives the logs, or its records are not found.
 Left in place: records filed by trace id (`traces/`) or by day (`unlinked/`), which name no run,
 and records that arrive after the delete, which start a new file for that run id.
@@ -13987,7 +13999,7 @@ run's data. It is detected from:
 | `kuzudb-lineage` | a file at `./.nova/kg/lineage.kuzu`, or `NOVA_KUZU_PATH`, `NOVA_KUZU_DB_PATH` or `NOVA_LINEAGE_BACKEND=kuzudb` set, unless the delete cleared the run from the file. Not named does not mean that no other capsule store used the removed rows |
 | `janusgraph-lineage` | `NOVA_LINEAGE_BACKEND=janusgraph` or `NOVA_JANUSGRAPH_URL` set, unless the delete cleared the run from the graph. Not named does not mean that no other capsule store used the removed rows |
 | `non-sqlite-lineage` | any other value of `NOVA_LINEAGE_BACKEND` except `sqlite` |
-| `otlp-logs` | linked log records kept because a manifest does not say which run it has; or `NOVAFABRIC_OTLP_LOG_DIR` names a directory that is not on this host; or the log store is behind a link that does not resolve |
+| `otlp-logs` | linked log records kept because a manifest does not say which run it has, or names another run than its directory, or this user cannot look into the log store; or `NOVAFABRIC_OTLP_LOG_DIR` names a directory that is not on this host; or the log store is behind a link that does not resolve |
 | `nats-jetstream` | `NOVA_NATS_URL`, `NOVA_NATS_STREAM` or `NOVAFABRIC_SPOOL_STREAM` set |
 | `openlineage-file` | `OPENLINEAGE_FILE` set |
 | `openlineage-endpoint` | `OPENLINEAGE_URL` set |

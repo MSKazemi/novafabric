@@ -49,7 +49,7 @@ from uuid import UUID
 from novafabric.audit import AuditEventType, AuditLog, resolve_audit_log_path
 from novafabric.metadata_store.interface import MetadataStore
 from novafabric.retention.binding_holds import holds_on_removed_capsule
-from novafabric.retention.holds import deletion_guard
+from novafabric.retention.holds import capsule_base_holds_roots, deletion_guard
 from novafabric.server.capsule_delete import (
     DeleteBlockedError,
     active_hold_ids,
@@ -200,7 +200,8 @@ def delete_runs(
     requested = [str(r) for r in ids]
 
     # From the look at the holds to the removal of the rows, no hold can be placed.
-    with nullcontext() if dry_run else deletion_guard():
+    beside = capsule_base_holds_roots(capsule_dir)
+    with nullcontext() if dry_run else deletion_guard(beside, store=capsule_dir):
         refusals = check_runs_deletable(ids, capsule_dir=capsule_dir, allow_sealed=allow_sealed)
         if not refusals and not dry_run:
             deleted, absent = _delete_rows(store, tenant_id, ids)

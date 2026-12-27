@@ -127,7 +127,8 @@ Neither route ever writes into an existing capsule:
 So `nova verify` on a sealed capsule gives the same answer before and after any
 number of log exports for that run. Deleting or purging a run removes its
 `runs/<run_id>.jsonl` from the sidecar store (**experimental**; see
-[`nova capsule delete`](../cli-reference.md#nova-capsule-delete-capsule-id) for what stays). Every logs response says
+[`nova capsule delete`](../cli-reference.md#nova-capsule-delete-capsule-id) for what stays).
+Capsule stores that share one log store can lose records when a copied capsule is deleted. Every logs response says
 `"capsule_amended": false` and
 `"storage": "otlp-log-sidecar (not sealed evidence; ADR-0293)"`, and lists the
 linked runs that were sealed under `sealed_runs`.

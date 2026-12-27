@@ -641,6 +641,16 @@ def _collect_registries(
     )
 
 
+def _holds_more_than_locks(root: Path) -> bool:
+    """True when *root* is a directory with more than the lock files of deletes in it."""
+    if not root.is_dir():
+        return False
+    try:
+        return any(name not in DELETE_LOCK_FILENAMES for name in os.listdir(root))
+    except OSError:  # it cannot be listed, so it cannot be called empty
+        return True
+
+
 def _report_legacy_holds(home: Path) -> CollectedComponent:
     """Name hold ledgers in pre-unification places: read as holds, never archived.
 
@@ -664,7 +674,7 @@ def _report_legacy_holds(home: Path) -> CollectedComponent:
             if reason == NO_WORKING_DIRECTORY_REASON:
                 raise CoverageError(f"legal holds at {path} {reason}")
             unreachable.append(f"{path} {reason}")
-        elif root.is_dir() and root.resolve() != canonical:
+        elif _holds_more_than_locks(root) and root.resolve() != canonical:
             found.append(str(root))
     notes = []
     if found:

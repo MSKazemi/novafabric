@@ -7,12 +7,14 @@ right after.
 Pinned here, for ``nova capsule delete``, a retention purge and the delete routes:
 
 * a hold placed after the checks and before the removal starts is honoured;
-* a placement made while the removal runs returns only after it, and says so;
+* a placement made while the removal runs returns only after it, and says so, also
+  from a process with another home whose registries are beside the capsule store;
 * when the lock cannot be taken, nothing is deleted and no hold is placed.
 """
 
 from __future__ import annotations
 
+import os
 import threading
 from collections.abc import Callable
 from datetime import datetime, timedelta, timezone
@@ -33,6 +35,7 @@ from novafabric.retention.holds import (
     WAITED_FOR_DELETE,
     active_hold_ids,
     canonical_holds_root,
+    capsule_base_holds_roots,
     deletion_guard,
     place_hold,
 )
@@ -73,7 +76,8 @@ def _capsule(home: Path) -> Path:
 class _Placement:
     """``place_hold`` in another thread; its lock is a file lock, as for a process."""
 
-    def __init__(self) -> None:
+    def __init__(self, home: Path | None = None) -> None:
+        self.home = home
         self.warnings: list[str] = []
         self.error: BaseException | None = None
         self.done = threading.Event()
@@ -81,6 +85,8 @@ class _Placement:
         self._thread = threading.Thread(target=self._place, daemon=True)
 
     def _place(self) -> None:
+        if self.home is not None:
+            _elsewhere.registries = self.home / "registries"
         try:
             place_hold("prod", "litigation", actor="legal", warn=self.warnings.append)
         except BaseException as exc:  # noqa: BLE001 — reported by the test
@@ -97,9 +103,19 @@ class _Placement:
         assert self.error is None, self.error
 
 
-def _place_during_the_removal(monkeypatch: pytest.MonkeyPatch) -> _Placement:
-    """Place a hold just before the capsule is moved aside."""
-    placement = _Placement()
+_elsewhere = threading.local()
+
+
+def _place_during_the_removal(
+    monkeypatch: pytest.MonkeyPatch, home: Path | None = None
+) -> _Placement:
+    """Place a hold just before the capsule is moved aside, from *home* if given."""
+    placement = _Placement(home)
+    own_root = holds.canonical_holds_root
+    # One process has one environment, so the other process's home is set per thread.
+    monkeypatch.setattr(
+        holds, "canonical_holds_root", lambda: getattr(_elsewhere, "registries", own_root())
+    )
     real = capsule_delete._move_to_tombstone
 
     def move(*args: Any, **kwargs: Any) -> Any:
@@ -365,3 +381,82 @@ def test_the_backup_leaves_the_delete_locks_out(home: Path, tmp_path: Path) -> N
 
     assert "registries/prod/holds.jsonl" in names
     assert not [n for n in names if ".delete" in n]
+
+
+def test_a_hold_from_another_home_waits_for_the_removal(
+    home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Its ledger beside the store is read by the delete, so it must not be passed by."""
+    other = tmp_path / "other-home"
+    cap = _capsule(other)  # its registries do not exist yet
+    placement = _place_during_the_removal(monkeypatch, other)
+
+    record = _purge(cap)
+    placement.finish()
+
+    assert record.outcome is SweepOutcome.APPLIED, record.reason
+    assert not placement.returned_early, "the hold was accepted for a capsule then removed"
+    assert WAITED_FOR_DELETE in placement.warnings
+
+
+@pytest.mark.skipif(
+    not hasattr(os, "geteuid") or os.geteuid() == 0, reason="needs permissions that stop us"
+)
+def test_a_read_only_directory_beside_the_store_does_not_stop_a_delete(
+    home: Path, tmp_path: Path
+) -> None:
+    mount = tmp_path / "mount"
+    cap = _capsule(mount)
+    mount.chmod(0o500)
+
+    try:
+        record = _purge(cap)
+    finally:
+        mount.chmod(0o700)
+
+    assert record.outcome is SweepOutcome.APPLIED, record.reason
+    assert not (mount / "registries").exists()
+
+
+def test_a_delete_makes_nothing_in_another_users_directory(
+    home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    store = tmp_path / "theirs" / "capsules"
+    store.mkdir(parents=True)
+    someone_else = os.geteuid() + 1
+    monkeypatch.setattr(os, "geteuid", lambda: someone_else)
+
+    with deletion_guard(capsule_base_holds_roots(store), store=store):
+        pass
+
+    assert not (store.parent / "registries").exists()
+
+
+def test_a_delete_makes_nothing_inside_the_capsule_store(
+    home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    store = tmp_path / "srv" / "capsules"
+    store.mkdir(parents=True)
+    monkeypatch.chdir(store)  # written as ".", "beside" as written is the store itself
+
+    with deletion_guard(capsule_base_holds_roots(Path(".")), store=Path(".")):
+        pass
+
+    assert not (store / "registries").exists()
+    assert (store.parent / "registries" / ".delete.lock").is_file()
+
+
+def test_the_backup_does_not_take_delete_locks_for_a_ledger(
+    home: Path, tmp_path: Path
+) -> None:
+    from novafabric.backup import create_backup
+
+    (Path.cwd() / ".novafabric").mkdir()
+    with deletion_guard():
+        pass
+    assert (Path.cwd() / ".novafabric" / "registries" / ".delete.lock").is_file()
+
+    result = create_backup(tmp_path / "set.tar.gz", home=home)
+
+    rows = {c.component: c.status for c in result.manifest.coverage}
+    assert rows["legacy-holds"] == "absent"

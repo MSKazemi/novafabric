@@ -1325,7 +1325,9 @@ def _unheld(capsule_dir: Path, run_id: str, locations: HoldLocations | None) -> 
 
     with ExitStack() as held:
         try:
-            held.enter_context(deletion_guard())
+            held.enter_context(
+                deletion_guard(_hold_roots(capsule_dir, locations), store=capsule_dir)
+            )
             refuse_held(capsule_dir, run_id, locations=locations)
         except (OSError, ManifestWriteError) as exc:
             raise DeleteFailedError(

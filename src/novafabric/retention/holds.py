@@ -37,9 +37,12 @@ stamp ``released_at``.
 
 **Deletes and placements take turns.** Each delete or purge of a capsule holds
 :func:`deletion_guard` (shared) from its last read of the holds until the capsule is
-gone, and :func:`place_hold` takes the same lock exclusively. So a hold that was
-reported as placed is seen by every delete that has not finished, and a placement made
-while one runs returns only after it.
+gone, and :func:`place_hold` takes the same lock exclusively. A placement locks the
+registries of its own ``NOVAFABRIC_HOME``; a delete locks every location it reads
+holds from, because another process's home can be one of them. So a hold that was
+reported as placed there is seen by every delete that has not finished, and a placement
+made while one runs returns only after it. Not locked: a location that does not exist
+and that the delete may not make (:func:`deletion_guard`).
 
 **Fail closed.** A ledger line that cannot be parsed, or a ledger that cannot be read,
 is reported as an active hold with id ``__corrupt__:<registry>`` — "we could not read
@@ -79,13 +82,17 @@ logger = logging.getLogger(__name__)
 HOLDS_FILENAME = "holds.jsonl"
 _LOCK_FILENAME = ".holds.lock"
 CORRUPT_HOLD_PREFIX = "__corrupt__:"
-#: Lock files directly in the canonical root, shared with whoever shares its ledgers.
+#: Lock files directly in a hold root, shared with whoever shares its ledgers.
 #: A delete holds the first from its last look at the holds until the capsule is gone.
 #: Everyone passes the second to take the first, so that a hold placement which waits
 #: is not overtaken by a stream of new deletes.
 _DELETE_LOCK_FILENAME = ".delete.lock"
 _DELETE_GATE_FILENAME = ".delete-gate.lock"
 DELETE_LOCK_FILENAMES = (_DELETE_LOCK_FILENAME, _DELETE_GATE_FILENAME)
+#: A location that cannot take a lock file for one of these cannot take a ledger either.
+_CANNOT_CREATE = frozenset(
+    {errno.ENOENT, errno.ENOTDIR, errno.EACCES, errno.EPERM, errno.EROFS, errno.ENOSPC}
+)
 _MAX_REGISTRY_LEN = 255
 
 
@@ -875,11 +882,12 @@ def _ledger_lock(reg_dir: Path) -> Iterator[None]:
             fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
 
 
-def _open_lock(path: Path) -> int:
-    """Open the lock file *path*, creating it; read-only where it cannot be written."""
-    flags = getattr(os, "O_NONBLOCK", 0)  # a pipe planted at the name must not hang
+def _open_lock(path: Path, *, create: bool = True) -> int:
+    """Open the lock file *path*; read-only where it cannot be written."""
+    # A pipe planted at the name must not hang, nor a link choose what gets created.
+    flags = getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_NOFOLLOW", 0)
     try:
-        return os.open(path, os.O_RDWR | os.O_CREAT | flags, 0o666)
+        return os.open(path, os.O_RDWR | (os.O_CREAT if create else 0) | flags, 0o666)
     except OSError as exc:
         if exc.errno not in (errno.EACCES, errno.EPERM, errno.EROFS):
             raise
@@ -890,59 +898,161 @@ def _open_lock(path: Path) -> int:
 
 
 @contextlib.contextmanager
-def _flocked(filename: str, *, exclusive: bool) -> Iterator[bool]:
-    """Hold ``flock`` on *filename* in the canonical root; yield whether it had to wait.
+def _flocked(fd: int, *, exclusive: bool) -> Iterator[bool]:
+    """Hold ``flock`` on *fd*; yield whether it had to wait."""
+    import fcntl
 
-    Without ``fcntl`` (Windows) there is no lock, as for the ledgers.
+    mode = fcntl.LOCK_EX if exclusive else fcntl.LOCK_SH
+    waited = False
+    try:
+        fcntl.flock(fd, mode | fcntl.LOCK_NB)
+    except BlockingIOError:
+        waited = True
+        fcntl.flock(fd, mode)
+    try:
+        yield waited
+    finally:
+        fcntl.flock(fd, fcntl.LOCK_UN)  # also for a forked child that has the file
 
-    Raises:
-        OSError: the lock cannot be taken.
-    """
+
+def _can_lock() -> bool:
+    """False without ``fcntl`` (Windows): there is no lock then, as for the ledgers."""
+    try:
+        import fcntl  # noqa: F401
+    except ImportError:  # pragma: no cover - non-POSIX
+        return False
+    return True
+
+
+def _own_lock_root() -> Path:
+    """This process's hold root, made if it is not there yet."""
     from novafabric.capsule._manifest_write import check_export_directory  # noqa: PLC0415
 
     root = canonical_holds_root()
     check_export_directory(root)
-    try:
-        import fcntl
-    except ImportError:  # pragma: no cover - non-POSIX
-        yield False
-        return
-    root.mkdir(parents=True, exist_ok=True)
-    fd = _open_lock(root / filename)
-    try:
-        mode = fcntl.LOCK_EX if exclusive else fcntl.LOCK_SH
-        waited = False
+    if _can_lock():
+        root.mkdir(parents=True, exist_ok=True)
+    return root
+
+
+def _lock_files(root: Path, opened: contextlib.ExitStack, *, own: bool, create: bool) -> (
+    tuple[int, int] | None
+):
+    """``(gate, lock)`` of *root*, closed with *opened*; ``None``: it cannot be locked.
+
+    Only the *own* root must be lockable.
+    """
+    fds: list[int] = []
+    for name in (_DELETE_GATE_FILENAME, _DELETE_LOCK_FILENAME):
+        path = root / name
         try:
-            fcntl.flock(fd, mode | fcntl.LOCK_NB)
-        except BlockingIOError:
-            waited = True
-            fcntl.flock(fd, mode)
-        try:
-            yield waited
-        finally:
-            fcntl.flock(fd, fcntl.LOCK_UN)  # also for a forked child that has the file
-    finally:
-        os.close(fd)
+            fd = _open_lock(path, create=create)
+        except OSError as exc:
+            # A lock file that is there and does not open may be in use: refuse.
+            if own or exc.errno not in _CANNOT_CREATE or os.path.lexists(path):
+                raise
+            return None
+        opened.callback(os.close, fd)
+        fds.append(fd)
+    return fds[0], fds[1]
+
+
+def _ours_to_write(directory: Path, store: Path | None) -> bool:
+    """True when a delete may make an entry in *directory*.
+
+    Not in another user's directory: the entry would be this user's, and could keep
+    its owner from placing holds. Not inside the capsule *store* or a sealed capsule.
+    """
+    from novafabric.capsule._manifest_write import (  # noqa: PLC0415
+        ManifestWriteError,
+        check_export_directory,
+    )
+
+    try:
+        if os.stat(directory).st_uid != os.geteuid():
+            return False
+        check_export_directory(directory)
+    except (OSError, ManifestWriteError):
+        return False
+    if store is None:
+        return True
+    return not Path(os.path.realpath(directory)).is_relative_to(os.path.realpath(store))
+
+
+def _ready_to_lock(root: Path, store: Path | None) -> bool:
+    """Make another hold root if a hold could be placed there, so that one meets the lock.
+
+    Without the directory, the first hold placed with it as home would not wait. Its
+    parent is never made.
+    """
+    if _unlocatable(root):
+        return False  # the hold readers refuse it
+    if os.path.isdir(root):
+        return True
+    if os.path.lexists(root) or not _ours_to_write(root.parent, store):
+        return False
+    try:
+        root.mkdir(exist_ok=True)
+    except OSError as exc:
+        if exc.errno not in _CANNOT_CREATE:
+            raise
+        return False
+    return True
+
+
+def _delete_locks(
+    extra_roots: Iterable[Path], store: Path | None, opened: contextlib.ExitStack
+) -> list[tuple[int, int]]:
+    """``(gate, lock)`` of every location a delete locks, in the order all deletes use."""
+    own_root = _own_lock_root()
+    if not _can_lock():
+        return []
+    # One entry per directory: locked twice, it deadlocks with a placement that waits.
+    roots: dict[tuple[int, int], Path] = {}
+    for root in hold_roots(extra_roots):  # this process's own root first
+        if root == own_root or _ready_to_lock(root, store):
+            info = os.stat(root)
+            roots.setdefault((info.st_ino, info.st_dev), root)
+    locks = []
+    for _, root in sorted(roots.items()):
+        own = root == own_root
+        files = _lock_files(
+            root, opened, own=own, create=own or _ours_to_write(root, store)
+        )
+        if files is not None:
+            locks.append(files)
+    return locks
 
 
 _guarded = threading.local()
 
 
 @contextlib.contextmanager
-def deletion_guard() -> Iterator[None]:
+def deletion_guard(
+    extra_roots: Iterable[Path] = (), *, store: Path | None = None
+) -> Iterator[None]:
     """Keep hold placement out while a capsule is deleted.
 
     Read the holds **inside** the block, then delete. Deletes do not exclude each other.
 
+    Every location of :func:`hold_roots` (*extra_roots*) is locked, one after the
+    other in an order common to all deletes, so that two of them cannot wait for each
+    other through two placements. Nothing is made inside the capsule *store*.
+
+    A location other than this process's own is left unlocked when it does not exist,
+    or has no lock files, and the delete may not make them: its parent is missing,
+    read-only or another user's.
+
     Raises:
-        OSError: the lock cannot be taken, so nothing may be deleted.
+        OSError: a lock cannot be taken, so nothing may be deleted.
     """
     if getattr(_guarded, "held", False):
         yield  # a second pass of the gate would wait behind a placement that waits for us
         return
     with contextlib.ExitStack() as held:
-        with _flocked(_DELETE_GATE_FILENAME, exclusive=True):
-            held.enter_context(_flocked(_DELETE_LOCK_FILENAME, exclusive=False))
+        for gate, lock in _delete_locks(extra_roots, store, held):
+            with _flocked(gate, exclusive=True):
+                held.enter_context(_flocked(lock, exclusive=False))
         _guarded.held = True
         try:
             yield
@@ -953,11 +1063,16 @@ def deletion_guard() -> Iterator[None]:
 @contextlib.contextmanager
 def _no_delete_running() -> Iterator[bool]:
     """Wait for the running deletes and keep new ones out; yield whether one ran."""
-    with (
-        _flocked(_DELETE_GATE_FILENAME, exclusive=True),
-        _flocked(_DELETE_LOCK_FILENAME, exclusive=True) as waited,
-    ):
-        yield waited
+    root = _own_lock_root()
+    with contextlib.ExitStack() as held:
+        if not _can_lock():
+            yield False
+            return
+        files = _lock_files(root, held, own=True, create=True)
+        assert files is not None  # an own root raises instead
+        gate, lock = files
+        with _flocked(gate, exclusive=True), _flocked(lock, exclusive=True) as waited:
+            yield waited
 
 
 #: What a placement that had to wait says.

@@ -11,6 +11,7 @@ a store that may still hold records is named.
 from __future__ import annotations
 
 import json
+import os
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
@@ -110,13 +111,45 @@ def test_purge_removes_the_runs_log_records(home: Path) -> None:
     assert OTLP_LOG_STORE not in (record.not_erased or [])
 
 
-def test_delete_removes_records_filed_under_the_manifest_run_id(home: Path) -> None:
+def test_a_manifest_that_names_another_run_keeps_that_runs_log_records(home: Path) -> None:
+    """The capsule may be a copy, and the run's own capsule may be in another store."""
+    cap = _capsule(home, run_id="run-in-manifest")
+    theirs = _log("run-in-manifest")
+
+    result = _cli_delete()
+
+    assert result.exit_code == 4, result.output
+    assert OTLP_LOG_STORE in result.output
+    assert TEXT in theirs.read_text()
+    assert not cap.exists()
+
+
+def test_a_manifest_that_names_another_run_without_records_names_no_log_store(
+    home: Path,
+) -> None:
     _capsule(home, run_id="run-in-manifest")
-    mine = _log("run-in-manifest")
+    _log(OTHER)
 
-    assert _cli_delete().exit_code == 0
+    assert OTLP_LOG_STORE not in _cli_delete().output
 
-    assert not mine.exists()
+
+@pytest.mark.skipif(
+    not hasattr(os, "geteuid") or os.geteuid() == 0, reason="needs permissions that stop us"
+)
+def test_a_log_store_this_user_cannot_look_into_is_named(home: Path) -> None:
+    """Another user's ``runs`` directory must not make every delete fail."""
+    cap = _capsule(home)
+    runs = _log(OTHER).parent
+    runs.chmod(0)
+
+    try:
+        result = _cli_delete()
+    finally:
+        runs.chmod(0o700)
+
+    assert result.exit_code == 4, result.output
+    assert OTLP_LOG_STORE in result.output
+    assert not cap.exists()
 
 
 @pytest.mark.parametrize("route", ["dashboard", "v0", "bulk"])

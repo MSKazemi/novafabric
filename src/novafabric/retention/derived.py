@@ -5,7 +5,8 @@ A capsule's run is indexed in three local SQLite files: the registry database
 row cache; also in the local knowledge graph and its ingest tracker, if present.
 The server's replay jobs of the capsule go from the jobs database, with the report
 files a job wrote. So do the OTLP log records linked to the run (``runs/<run_id>.jsonl``
-in the log store, ADR-0293). Replay capsules, other replay output, Evidence Bundles, the copy an
+in the log store, ADR-0293), unless the manifest names another run than the directory: the
+capsule may be a copy. Replay capsules, other replay output, Evidence Bundles, the copy an
 export has staged and seal proposals are kept and named: some are signed.
 A ``DELETE`` alone leaves the deleted bytes on free pages, in old
 full-text index segments and in the write-ahead log, so a sweep that purged
@@ -705,23 +706,66 @@ def _kept_records(run_ids: Iterable[str], known: RunIdDirs) -> list[str]:
 
 
 def _has_run_logs(log_store: Path) -> bool:
-    """Whether the log store has a ``runs`` directory.
-
-    Raises ``OSError`` when that cannot be told, so that the capsule is kept.
-    """
+    """False when *log_store* has never filed a record under a run."""
     try:
         os.stat(log_store / "runs")
     except (FileNotFoundError, NotADirectoryError):
         return False
+    except PermissionError:
+        pass  # it cannot be looked into, which is not "no records"
     return True
 
 
-def _logs_may_remain(log_store: Path, doubt: Iterable[str], unsure: bool) -> bool:
-    """As :func:`_search_index_keeps`, for the log files: call it after the removal."""
-    if unsure:
-        return any((log_store / "runs").glob("*.jsonl"))
-    paths = (run_log_path(log_store, i) for i in doubt)
-    return any(path is not None and os.path.lexists(path) for path in paths)
+def _any_run_log(log_store: Path) -> bool:
+    """True when some run has records, or when that cannot be seen."""
+    try:
+        return any(name.endswith(".jsonl") for name in os.listdir(log_store / "runs"))
+    except (FileNotFoundError, NotADirectoryError):
+        return False
+    except PermissionError:
+        return True
+
+
+def _drop_run_logs(
+    log_store: Path,
+    ids: list[str],
+    kept: set[str],
+    doubt: dict[str, list[str]],
+    unsure: bool,
+) -> str:
+    """Remove the log files of *ids*; say why records may remain, else ``""``.
+
+    Raises:
+        OSError: a file that is there cannot be removed.
+    """
+    # A manifest that names another run than its directory may be a copy, and the
+    # capsule of that run may be in a store that cannot be searched from here.
+    mismatch = len(ids) > 1
+    hidden = named = unclear = False
+    for i in ids:
+        log_file = run_log_path(log_store, i)
+        if log_file is None:
+            continue
+        try:
+            os.lstat(log_file)
+        except (FileNotFoundError, NotADirectoryError):
+            continue
+        except PermissionError:
+            hidden = True
+            continue
+        if mismatch:
+            named = True
+        elif i not in kept:
+            log_file.unlink(missing_ok=True)
+        elif i in doubt:
+            unclear = True
+    if hidden:
+        return "this user cannot look into the log store"
+    if named:
+        return "the manifest names another run than the directory"
+    if unclear or (unsure and _any_run_log(log_store)):
+        return "a manifest does not say which run it has"
+    return ""
 
 
 def drop_derived_rows(
@@ -775,7 +819,10 @@ def drop_derived_rows(
     graph has lost the run by then, and ingest adds the kept capsule again.
 
     A log file cannot be put back, so it is removed last, before the commits. One
-    that cannot be removed raises.
+    that cannot be removed raises. None is removed when the manifest names another
+    run than the directory, because only this capsule store can be searched for the
+    run's own capsule; ``otlp-logs`` is named instead. A copy that kept its run id
+    as directory name, in another store that shares the log store, is not seen.
     """
     paths = (registry_path or registry_db_path(), metadata_db_path(), cache_db_path())
     opened: dict[Path, sqlite3.Connection] = {}  # one per file, or we block ourselves
@@ -851,13 +898,14 @@ def drop_derived_rows(
             records = _kept_records({run_id, graph.run_id, graph.capsule_path.name}, known)
             if running and "replay-outputs" not in records:
                 records.insert(0, "replay-outputs")
-        if has_logs:
-            for i in ids:
-                log_file = run_log_path(log_store, i)
-                if i not in kept and log_file is not None:
-                    log_file.unlink(missing_ok=True)
-            if _logs_may_remain(log_store, doubt, unsure):
-                remains.append(OTLP_LOG_STORE)
+        if has_logs and (why := _drop_run_logs(log_store, ids, kept, doubt, unsure)):
+            records.append(OTLP_LOG_STORE)
+            log.warning(
+                "capsule %s: log records of its run may be kept in %s, because %s",
+                graph.capsule_path.name,
+                OTLP_LOG_STORE,
+                why,
+            )
         for conn in opened.values():
             conn.commit()
         if remains:
