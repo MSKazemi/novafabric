@@ -487,6 +487,53 @@ def test_a_linked_seal_folder_is_not_measured(
     _ok(_client(store), name)  # a 413 would tell the size of a file outside the capsule
 
 
+def _linked_manifest(home: Path, run: Path, manifest: str) -> None:
+    """Put *manifest* of *run* outside the store, and a link to it in its place."""
+    outside = home / "elsewhere"
+    outside.mkdir()
+    value = "value-outside" + "-" * 200  # over the limit the test sets
+    entry = {"subject_id_hmac": "sha256:" + "0" * 64, "note": value}
+    text = {
+        "capsule.yaml": (run / "capsule.yaml").read_text(encoding="utf-8") + f"note: {value}\n",
+        "capsule.json": json.dumps(
+            {
+                "run_id": run.name,
+                "created_at": "2026-01-01T00:00:00Z",
+                "metadata": {"pii_subject_id": value},
+            }
+        ),
+        "redaction_manifest.json": json.dumps({"entries": [entry]}),
+    }[manifest]
+    (outside / manifest).write_text(text, encoding="utf-8")
+    (run / manifest).unlink(missing_ok=True)
+    (run / manifest).symlink_to(outside / manifest)
+
+
+@pytest.mark.parametrize("manifest", ["capsule.yaml", "capsule.json", "redaction_manifest.json"])
+@pytest.mark.parametrize("name", ALL)
+def test_a_linked_manifest_file_is_refused(
+    store: Path, home: Path, monkeypatch: pytest.MonkeyPatch, name: str, manifest: str
+) -> None:
+    _linked_manifest(home, store / RUNS[0], manifest)
+    # A 413 would tell the size of the file outside the capsule.
+    monkeypatch.setattr(reads, "MAX_CAPSULE_FILE_BYTES", 150)
+    client = _client(store)
+
+    response = _post(client, name)
+
+    assert "value-outside" not in response.text
+    refused = manifest != "redaction_manifest.json"
+    if name == "explain" and refused:
+        assert response.status_code == 422, response.text
+        assert "retention.explain: this capsule cannot be read;" in response.json()["detail"]
+        return
+    assert response.status_code == 200, response.text
+    if name != "explain":
+        unknown = response.json()["result"]["unknown_subjects"]
+        key = "unreadable_capsules" if refused else "redaction_manifest_unreadable"
+        assert unknown[key] == [RUNS[0]]
+
+
 # ---------------------------------------------------------------------------
 # Who sees which runs share a subject
 # ---------------------------------------------------------------------------

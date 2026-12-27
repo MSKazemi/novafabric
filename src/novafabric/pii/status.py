@@ -354,17 +354,18 @@ def report_of(
     if dek_store_present and pepper is not None:
         records, damaged = (read_subjects or _stored_subjects)(dek_db_path)
         active_by_hmac = {_hmac_subject(pepper, r.subject_id): r for r in records}
-    manifest_hmacs = {f.subject_id_hmac for f in fields}
+    by_subject: dict[str, list[PIIFieldStatus]] = {}
+    for field in fields:
+        by_subject.setdefault(field.subject_id_hmac, []).append(field)
     # Review compliance-privacy-09: live DEKs exist, yet none matches any subject
     # of this manifest — the pepper is wrong (rotated, mistyped, another
     # deployment's) as likely as every subject being erased. Absence of a match
     # then proves nothing: report "unknown", never an erasure confirmation. One
     # match proves the pepper, and an unmatched subject really is erased.
-    pepper_unproven = bool(active_by_hmac) and not (manifest_hmacs & active_by_hmac.keys())
+    pepper_unproven = bool(active_by_hmac) and not (by_subject.keys() & active_by_hmac.keys())
 
     subjects: list[SubjectDEKStatus] = []
-    for subject_hmac in sorted(manifest_hmacs):
-        subject_fields = [f for f in fields if f.subject_id_hmac == subject_hmac]
+    for subject_hmac, subject_fields in sorted(by_subject.items()):
         record = active_by_hmac.get(subject_hmac)
         state: Literal["active", "erased", "unknown"]
         if record is not None:

@@ -1519,24 +1519,20 @@ def _ledger_status(stores: ReadStores, params: RunParams, most: int) -> Answer:
         ledger_status_row,
         ledger_status_streams,
     )
-    from novafabric.trust.ledger._chain import (  # noqa: PLC0415
-        chain_path_for,
-        jsonl_path_for,
-    )
 
     directory = _run_directory(stores, params.run_id)
     streams = ledger_status_streams(directory)
     shown = streams[:most]
-    # The verifier holds a whole stream in memory: the sizes are looked at first.
-    size = sum(
-        path(directory, stream).lstat().st_size
-        for stream in shown
-        for path in (jsonl_path_for, chain_path_for)
-    )
-    if size > _MAX_LEDGER_BYTES:
-        raise StreamsLimitError
+    # A chain is built whole, an object for each record: every stream is held to the
+    # limits of ``ledger verify`` before the first one is built.
+    budget = _LedgerBudget(stores, directory)
+    for stream in shown:
+        budget.take(stream)
+    rows = []
     try:
-        rows = [ledger_status_row(directory, stream) for stream in shown]
+        for stream in shown:
+            _check_time(stores)
+            rows.append(ledger_status_row(directory, stream))
     except CapsuleEntryError as exc:  # a link or special file below the top level
         raise ValueError("a ledger file cannot be used") from exc
     answer = _cut_lists({"streams": rows}, most, "streams")
@@ -3821,6 +3817,7 @@ OPERATIONS: Final[dict[str, ReadOperation]] = operation_index(
             params=RunParams,
             scope=Scope.read,
             stores=("capsule_dir",),
+            for_reader=_for_reader,
             run=_ledger_status,
         ),
         # admin: who has a key, since when and in which tenant is about people.

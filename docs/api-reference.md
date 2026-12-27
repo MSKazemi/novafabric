@@ -805,7 +805,9 @@ The body is a JSON object with the parameters, `{}` when there are none, of at m
 - **What three of them answer for a run.** `preservation reseal verify` and `preservation ltv verify` check the
   run's `facets.preservation`: a run without one is **404**, and a stored record that cannot be parsed is **422**
   (the command says what is wrong with it). `ledger status` lists the streams that have a sidecar chain, `[]` when
-  there is none; it checks no signature, and a run whose streams and chains are together over 64 MiB is **413**.
+  there is none; it checks no signature. A run whose streams and chains are together over 64 MiB or 200,000 records
+  is **413**, the limits of `ledger verify`, and the read stops at its time limit between streams. Below `admin`,
+  stream file names are cleaned as in other console reads.
 - **`pii status` needs `admin`.** It tells which subject HMACs of a run have a key, since when and in which tenant.
   It reads the server's `dek.db` and `NOVA_PII_PEPPER`. It makes no copy of the key store: when only a copy could
   read it (a write-ahead log left without its index) the answer is **503**.
