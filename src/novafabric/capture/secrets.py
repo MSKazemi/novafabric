@@ -1852,9 +1852,9 @@ def _utf8_length(text: str, start: int, end: int) -> int:
 def _pieces(text: str) -> Iterator[tuple[int, int, bool]]:
     """``(start, end, over_limit)`` pieces that tile *text*.
 
-    A cut follows whitespace, moved on past any match that starts before it (a key
-    name stays with its value), so a rule sees what it sees in the whole text. What
-    follows a key name after a gap too long to match is a piece of its own, refused.
+    A cut follows whitespace and falls inside no match (a key name stays with its
+    value), so a rule sees what it sees in the whole text. What follows a key name
+    after a gap too long to match is a piece of its own, refused.
     """
     pos = 0
     try:
@@ -1885,14 +1885,12 @@ def _cut(text: str, lo: int, hi: int) -> Iterator[tuple[int, int, bool]]:
         else:
             limit = stop if budget is None else budget
             found = max(text.rfind(c, pos, limit) for c in _CUT_CHARS)
+            end = pos
             if found >= pos:
-                end = _extend_cut(text, found + 1, hi, _SCAN_OVERLAP_CHARS)
-                if end > found + 1:
-                    space = _WHITESPACE_RE.search(text, end, hi)
-                    end = space.end() if space else hi
-            else:  # a run without whitespace: it ends at the next
-                space = _WHITESPACE_RE.search(text, limit, hi)
-                end = space.end() if space else hi
+                end = _last_clean_cut(text, pos, found + 1, _SCAN_OVERLAP_CHARS, _RULES)
+            if end == pos:  # a run without a clean cut: it ends at the next one
+                after = found + 1 if found >= pos else limit
+                end = _first_clean_cut(text, after, hi, _SCAN_OVERLAP_CHARS, _RULES)
         # A long piece is only a run of non-whitespace (or the rest of a text with
         # none): it may hold no sequence at all, since each one costs memory.
         allowed = 0 if end - pos > _SCAN_RUN_CHARS else _SCAN_SEQUENCE_HARD
@@ -3128,44 +3126,176 @@ def _byte_windows(fh: BinaryIO, digest: Any) -> Iterator[tuple[int, bytes, bool]
         carry = window[len(window) - keep:]
 
 
-def _extend_cut(text: str, safe: int, stop: int, overlap: int) -> int:
-    """*safe*, or the end of the last match that starts before it.
+#: What a rule may read after its match: the closing quote and the bracket behind a field's
+#: value, or the END line behind a key. A cut in there would lose the match.
+_MATCH_TAIL_RE = re.compile(
+    r"""(?:\\*+["'])?+(?:\s|\\++[rnt]){0,64}+(?:[,}\]]|-----END )?+"""
+)
 
-    Only a match starting within one overlap of *safe* can cross it (the overlap
-    bounds the match length); *stop* ends the search, so the work is bounded by the
-    overlap, not by the text. A compiled pattern given *pos* still sees the text
-    before it for look-behinds and word boundaries.
+
+#: A part that began right behind one of these would lose what says that the ``token`` there
+#: marks a place in a list (:data:`_PAGING_WORDS`), and mask it.
+_PAGING_BEHIND_RE = re.compile("(?:" + "|".join(_PAGING_WORDS) + r")[ _-]\Z")
+_PAGING_BEHIND_CHARS = max(len(word) for word in _PAGING_WORDS) + 1
+
+
+def _match_spans(
+    text: str, start: int, stop: int, rules: list[dict[str, Any]]
+) -> Iterator[tuple[int, int]]:
+    """The span of every match of *rules* in ``text[start:stop]``, as offsets of *text*.
+
+    A compiled pattern given *start* still sees the text before it for look-behinds
+    and word boundaries. A rule's ``body`` is read where it has one, the pattern
+    without its boundaries: a value with another key right behind it is matched only
+    once that key is replaced, and a cut must not have separated it from its name.
     """
-    cut = safe
-    lookback = max(0, safe - overlap)
-    region_end = min(stop, safe + overlap)
-    for rule in _RULES:
-        for m in rule["pattern"].finditer(text, lookback, region_end):
-            if m.start() >= safe:
-                break
-            if m.end() > cut:
-                cut = m.end()
+    for rule in rules:
+        checkpoint()
+        for m in rule.get("body", rule["pattern"]).finditer(text, start, stop):
+            yield m.span()
+    part = text[start:stop]
     # The same without control sequences. The whole match counts, not just
     # the secret: an anchoring key name must stay with its value.
-    for view in views(text[lookback:region_end]):
-        for rule in _RULES:
-            for m in rule["pattern"].finditer(view.text):
-                start, end = view.span(*m.span())
-                if lookback + start < safe:
-                    cut = max(cut, lookback + end)
-    return cut
+    for view in views(part):
+        for rule in rules:
+            checkpoint()
+            for m in rule.get("body", rule["pattern"]).finditer(view.text):
+                first, last = view.span(*m.span())
+                yield start + first, start + last
+    # A name with a gap too long to match is refused, not matched: it counts too.
+    try:
+        for m in _long_gaps(part):
+            yield start + m.start(), start + m.end()
+    except RecursionError:  # as in :func:`_pieces`, which then refuses the whole text
+        return
+
+
+def _protected_spans(
+    text: str, lo: int, hi: int, overlap: int, rules: list[dict[str, Any]],
+    between_strays: bool = False,
+) -> list[tuple[int, int]]:
+    """The stretches that a cut in ``(lo, hi]`` must not fall inside, merged and ascending.
+
+    A match of at most *overlap* characters that crosses such a cut lies whole within
+    one overlap of the range, so only that much is read. With *between_strays* the
+    text is matched as :meth:`SecretScannerV0._mask_named_in_text` matches it.
+    """
+    start, stop = max(0, lo - overlap), min(len(text), hi + overlap)
+    if not between_strays:
+        found = list(_match_spans(text, start, stop, rules))
+    else:
+        found = []
+        for first, last in _between_stray_bytes(text[start:stop]):
+            if last - first >= _SHORTEST_NAMED:
+                piece = text[start + first : start + last]
+                found += (
+                    (start + first + a, start + first + b)
+                    for a, b in _match_spans(piece, 0, len(piece), rules)
+                )
+    merged: list[tuple[int, int]] = []
+    for first, last in sorted(found):
+        tail = _MATCH_TAIL_RE.match(text, last)
+        last = tail.end() if tail else last
+        # Matches that only touch leave a place to cut between them.
+        if merged and first < merged[-1][1]:
+            merged[-1] = (merged[-1][0], max(merged[-1][1], last))
+        else:
+            merged.append((first, last))
+    return merged
+
+
+def _clean_cuts(
+    text: str, lo: int, hi: int, overlap: int, rules: list[dict[str, Any]],
+    between_strays: bool, *, backwards: bool,
+) -> Iterator[int]:
+    """The positions in ``(lo, hi]`` that follow whitespace and split no match.
+
+    Cuts follow whitespace because rules anchor on word boundaries and look-behinds:
+    a cut inside a run of word characters would give the next part a different
+    context than the whole text has.
+    """
+    after_space = [m.end() for m in _WHITESPACE_RE.finditer(text, lo, hi)]
+    if not after_space:
+        return
+    spans = _protected_spans(text, lo, hi, overlap, rules, between_strays)
+    starts = [start for start, _end in spans]
+    for position in reversed(after_space) if backwards else after_space:
+        before = bisect.bisect_left(starts, position)
+        if (not before or spans[before - 1][1] <= position) and not _PAGING_BEHIND_RE.search(
+            text, max(0, position - _PAGING_BEHIND_CHARS), position
+        ):
+            yield position
+
+
+#: How many overlaps are read at once when the first one held no clean cut. Each read
+#: takes one overlap more on both sides, so longer ones cost less per character.
+_CUT_SEARCH_GROWTH = 8
+
+
+def _last_clean_cut(
+    text: str, floor: int, upto: int, overlap: int, rules: list[dict[str, Any]],
+    between_strays: bool = False,
+) -> int:
+    """The last clean cut in ``(floor, upto]``, or *floor* if there is none."""
+    hi, step = upto, max(1, overlap)
+    while hi > floor:
+        lo = max(floor, hi - step)
+        cuts = _clean_cuts(text, lo, hi, overlap, rules, between_strays, backwards=True)
+        cut = next(cuts, None)
+        if cut is not None:
+            return cut
+        hi, step = lo, max(1, overlap) * _CUT_SEARCH_GROWTH
+    return floor
+
+
+def _first_clean_cut(
+    text: str, after: int, stop: int, overlap: int, rules: list[dict[str, Any]]
+) -> int:
+    """The first clean cut in ``(after, stop]``, or *stop* if there is none."""
+    lo, step = after, max(1, overlap)
+    while lo < stop:
+        hi = min(stop, lo + step)
+        cut = next(_clean_cuts(text, lo, hi, overlap, rules, False, backwards=False), None)
+        if cut is not None:
+            return cut
+        lo, step = hi, max(1, overlap) * _CUT_SEARCH_GROWTH
+    return stop
+
+
+def _forced_cut(
+    text: str, safe: int, overlap: int, limit: int, rules: list[dict[str, Any]],
+    between_strays: bool,
+) -> int:
+    """Where to cut a text of *limit* characters or more that has no clean cut.
+
+    *safe*, or an edge of the match around it: its start, or, where that would carry
+    too much, its end if the match was read to one. Documented residual: a match
+    longer than the overlap, or matches that run into one another over the whole
+    text, can be split.
+    """
+    for start, end in _protected_spans(text, safe, safe, overlap, rules, between_strays):
+        if start < safe < end:
+            if start and len(text) - start < limit:
+                return start
+            return end if end < len(text) else safe
+    return safe
 
 
 def _text_segments(fh: BinaryIO, digest: Any, errors: str = "replace") -> Iterator[str]:
     """Decoded text of *fh* as consecutive segments that tile it exactly.
 
     Each segment ends at least :data:`_STREAM_OVERLAP_BYTES` before the decoded
-    window's end, extended to the end of any match that starts before that point,
-    so a match up to the overlap's length is never split. *digest*, if given, is
-    updated with the raw bytes.
+    window's end, after whitespace and inside no match (:func:`_last_clean_cut`),
+    so a match up to the overlap's length is never split. What follows is carried
+    into the next read, at most :data:`_STREAM_MAX_CARRY_WINDOWS` windows of it.
+    *digest*, if given, is updated with the raw bytes. ``surrogateescape`` is read
+    for :meth:`SecretScannerV0._mask_named_in_text`, so by its rules.
     """
     decoder = codecs.getincrementaldecoder("utf-8")(errors=errors)
+    named_only = errors == "surrogateescape"
+    rules = _NAME_RULES if named_only else _RULES
     carry = ""
+    searched = 0  # up to here the carried text has no clean cut: more text adds none
     while True:
         raw = fh.read(_STREAM_WINDOW_BYTES)
         if digest is not None:
@@ -3177,20 +3307,18 @@ def _text_segments(fh: BinaryIO, digest: Any, errors: str = "replace") -> Iterat
                 yield text
             return
         safe = max(0, len(text) - _STREAM_OVERLAP_BYTES)
-        cut = _extend_cut(text, safe, len(text), _STREAM_OVERLAP_BYTES)
-        # Cut just after whitespace: rules anchor on word boundaries and
-        # look-behinds, so a cut inside a run of word characters would give the
-        # next segment a different context than the whole file has.
-        space = _WHITESPACE_RE.search(text, cut)
-        if space is not None:
-            cut = space.end()
-        elif len(text) < _STREAM_MAX_CARRY_WINDOWS * _STREAM_WINDOW_BYTES:
-            cut = 0  # no clean cut yet: carry the whole window into the next read
-        # else: a whitespace-free run longer than the carry bound is cut where
-        # it is (documented residual: matches at that one point may differ).
+        cut = _last_clean_cut(
+            text, searched, safe, _STREAM_OVERLAP_BYTES, rules, named_only
+        )
+        if cut == searched:
+            cut = 0
+        limit = _STREAM_MAX_CARRY_WINDOWS * _STREAM_WINDOW_BYTES
+        if len(text) - cut >= limit:
+            cut = _forced_cut(text, safe, _STREAM_OVERLAP_BYTES, limit, rules, named_only)
         if cut:
             yield text[:cut]
         carry = text[cut:]
+        searched = max(0, safe - cut)
 
 
 def _stream_hash(fh: BinaryIO) -> str:
