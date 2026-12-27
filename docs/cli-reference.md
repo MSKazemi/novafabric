@@ -8666,9 +8666,9 @@ exceptions below.
   says how many records it stands for (`nova:withheld_records`), and
   `nova:records_with_withheld_name` gives the totals per file.
 - **Masked names.** A name that holds a `[MASKED...]` or `[REDACTED...]` marker may stand for
-  several assets. Its component says so (`nova:name_withheld` `mask`, `nova:withheld_records`)
-  and so does `metadata.properties` (`nova:names_masked`). A custom masker's replacement in any
-  other form cannot be recognised.
+  several assets. `metadata.properties` says so (`nova:names_masked`), and a recorded dataset's
+  component says so too (`nova:name_withheld` `mask`, `nova:withheld_records`). A custom
+  masker's replacement in any other form cannot be recognised.
 - **Size.** The file stays within the 16 MiB the dashboard reads. Components that do not fit are
   left out; recorded datasets go first, in name order, and none is listed when another component
   does not fit. `nova:datasets_left_out` and `nova:components_left_out` give the numbers, the

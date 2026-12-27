@@ -684,7 +684,10 @@ class AIBOMExporter:
             room -= size
             document.components.append(done)
             causes.update(withheld_by(done.name, done.version))
-            if any(PII_MARKER in prop["value"] for prop in done.properties):
+            if any(PII_MARKER in prop["value"] for prop in done.properties) or (
+                done.model_card
+                and PII_MARKER in json.dumps(done.model_card, ensure_ascii=False, default=str)
+            ):
                 causes.add(BY_PII)
 
         def add_datasets(datasets: tuple[Iterator[AIBOMComponent], int]) -> None:
