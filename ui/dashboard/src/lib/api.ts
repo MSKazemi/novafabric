@@ -3166,6 +3166,7 @@ export const api = {
     postJson<{
       ok: boolean; written: number; skipped: number; failed: number;
       errors?: string[]; path?: string;
+      datasets_left_out?: number; components_left_out?: number;
     }>('/api/aibom/generate', args),
 
   // nova ingest-capsule <id> | --all

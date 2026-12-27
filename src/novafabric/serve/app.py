@@ -14080,10 +14080,10 @@ def create_app(
             raise HTTPException(status_code=400, detail="provide run_id or all=true")
 
         exporter = AIBOMExporter()
-        skipped_lines = 0
+        skipped_lines = datasets_left_out = components_left_out = 0
 
         def _generate_one(cap: Path) -> bool:
-            nonlocal skipped_lines
+            nonlocal skipped_lines, datasets_left_out, components_left_out
             out_path = cap / "aibom.json"
             if out_path.exists() and not force:
                 return False
@@ -14103,6 +14103,8 @@ def create_app(
             doc = exporter.build_aibom(cap)
             exporter.export_json(doc, out_path)
             skipped_lines += sum(doc.left_out.values())
+            datasets_left_out += doc.datasets_left_out
+            components_left_out += doc.components_left_out
             return True
 
         if all_capsules:
@@ -14138,6 +14140,8 @@ def create_app(
                 "failed": failed,
                 "errors": errors,
                 "skipped_lines": skipped_lines,
+                "datasets_left_out": datasets_left_out,
+                "components_left_out": components_left_out,
             }
 
         cdir = await off_loop.in_thread(_resolve_capsule, str(run_id), capsule_dir)
@@ -14157,6 +14161,8 @@ def create_app(
             "failed": 0,
             "path": shown_path(cdir / "aibom.json", full=full_paths(request)),
             "skipped_lines": skipped_lines,
+            "datasets_left_out": datasets_left_out,
+            "components_left_out": components_left_out,
         }
 
     @app.post("/api/ingest-capsule", dependencies=[Depends(verify_token)])

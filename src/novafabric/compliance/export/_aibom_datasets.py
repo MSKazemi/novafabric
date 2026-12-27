@@ -53,12 +53,28 @@ _PII = re.compile(
     r"\[NFPII:(?:[^\[\]]|\[[^\[\]]*\])*\]"
     r"|\[REDACTED:sha256:(?:[^\[\]]|\[[^\[\]]*\])*\]"
 )
+# What the maskers and the secret rules leave. It holds no subject data, so it is written,
+# but like PII_MARKER it stands for any number of names.
+_MASK = re.compile(r"\[(?:MASKED|REDACTED)(?=[:\]])(?:[^\[\]]|\[[^\[\]]*\])*\]")
+#: Why a name is not the recorded one: ``--pii-subject``, or a mask.
+BY_PII = "pii-subject"
+BY_MASK = "mask"
 
 
 def publishable(value: str) -> str:
     """*value* as the BOM may hold it: no subject data, and it has a UTF-8 form."""
     text: str = encodable(value)
     return _PII.sub(PII_MARKER, text)
+
+
+def withheld_by(*values: str | None) -> set[str]:
+    """What keeps one of *values* from being the recorded text; empty when nothing does."""
+    found = set()
+    if any(PII_MARKER in (v or "") for v in values):
+        found.add(BY_PII)
+    if any(_MASK.search(v or "") for v in values):
+        found.add(BY_MASK)
+    return found
 
 
 @dataclass
@@ -78,8 +94,8 @@ class _Mention:
     requested: str | None = None
 
     @property
-    def withheld(self) -> bool:
-        return any(PII_MARKER in (v or "") for v in (self.name, self.version, self.requested))
+    def withheld(self) -> set[str]:
+        return withheld_by(self.name, self.version, self.registry, self.requested)
 
 
 @dataclass
@@ -101,6 +117,8 @@ class RecordedDataset:
     bad_digest: bool
     #: Per file, the records whose name is withheld.
     withheld: dict[str, int]
+    #: Of :data:`BY_PII` and :data:`BY_MASK`, what withheld them.
+    withheld_by: list[str]
 
 
 @dataclass
@@ -146,6 +164,8 @@ def _from_asset_record(record: dict[str, Any]) -> _Mention | None:
         name = _text(resolution.get("asset_name"))
         version = _text(resolution.get("resolved_version"))
         if kind and name and version:
+            if withheld_by(kind):
+                kind = None
             # Only a digest is written: anything else here is text nothing has checked.
             digest = resolution.get("resolved_content_hash")
             return _Mention(
@@ -271,6 +291,7 @@ def _dataset(group: _Group) -> RecordedDataset | None:
         requested=sorted({m.requested for m in everything if m.requested}),
         bad_digest=any(m.bad_digest for m in everything),
         withheld=dict(sorted(Counter(m.source for m in everything if m.withheld).items())),
+        withheld_by=sorted({by for m in everything for by in m.withheld}),
     )
 
 

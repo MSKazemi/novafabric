@@ -116,6 +116,13 @@ export default function AibomGeneratePanel({ runIds }: { runIds: string[] }) {
             </div>
           </div>
 
+          {((result.datasets_left_out ?? 0) > 0 || (result.components_left_out ?? 0) > 0) && (
+            <p role="status" className="text-[10px] text-[var(--color-status-warning)]">
+              Not every list is complete. Left out to keep an AI-SBOM within its size limit:{' '}
+              {result.datasets_left_out ?? 0} dataset(s), {result.components_left_out ?? 0} other component(s).
+            </p>
+          )}
+
           {result.path && (
             <p className="text-[10px] font-mono text-[var(--color-text-faint)]">
               path: {result.path}

@@ -427,7 +427,7 @@ def test_a_withheld_name_shared_with_a_prompt_is_still_listed(
 def test_a_large_citation_does_not_take_the_file_over_the_limit(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, datasets: int
 ) -> None:
-    limit = 200 * 1024
+    limit = 300 * 1024
     monkeypatch.setattr("novafabric.compliance.export.aibom.MAX_AIBOM_BYTES", limit)
     capsule = tmp_path / "cap"
     capsule.mkdir()
@@ -447,4 +447,102 @@ def test_a_large_citation_does_not_take_the_file_over_the_limit(
     out = exporter.export_json(document, tmp_path / "aibom.json")
 
     assert out.stat().st_size <= limit
+    assert bool(document.components) == bool(datasets)
     assert len(document.components) + document.datasets_left_out == datasets
+
+
+@pytest.mark.parametrize("where", ["assets", "manifest"])
+def test_a_dataset_that_cannot_fit_is_not_built(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, where: str
+) -> None:
+    monkeypatch.setattr("novafabric.compliance.export.aibom.MAX_AIBOM_BYTES", 500 * 1024)
+    method = "_dataset_component" if where == "assets" else "_manifest_dataset_component"
+    real = getattr(AIBOMExporter, method)
+    built: list[Any] = []
+
+    def counted(self: AIBOMExporter, dataset: Any, run_id: str, **options: Any) -> Any:
+        built.append(dataset)
+        return real(self, dataset, run_id, **options)
+
+    monkeypatch.setattr(AIBOMExporter, method, counted)
+    capsule = tmp_path / "cap"
+    capsule.mkdir()
+    manifest: dict[str, Any] = {"run_id": "R1", "inclusion_proof": {"proof": "p" * 100_000}}
+    names = [f"d{i:03d}" for i in range(400)]
+    if where == "manifest":
+        manifest["lineage_datasets"] = names
+    else:
+        (capsule / "assets.jsonl").write_text(
+            "".join(f"{json.dumps(_consumption(f'dataset:{n}@1'))}\n" for n in names),
+            encoding="utf-8",
+        )
+    (capsule / "capsule.yaml").write_text(json.dumps(manifest), encoding="utf-8")
+
+    document = AIBOMExporter().build_aibom(capsule, citations=True)
+
+    assert 0 < len(built) <= len(document.components) + 1
+    assert len(document.components) + document.datasets_left_out == len(names)
+
+
+def test_no_recorded_dataset_is_listed_when_a_model_does_not_fit(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("novafabric.compliance.export.aibom.MAX_AIBOM_BYTES", 100 * 1024)
+    capsule = _capsule(tmp_path, assets=[_consumption("dataset:corpus@1")])
+    (capsule / "capsule.yaml").write_text(
+        json.dumps({"run_id": "R1", "model": "m" * 200_000}), encoding="utf-8"
+    )
+
+    document = AIBOMExporter().build_aibom(capsule)
+
+    assert document.components == []
+    assert (document.components_left_out, document.datasets_left_out) == (1, 1)
+
+
+@pytest.mark.parametrize("marker", ["[MASKED:email]", "[REDACTED:a-rule]", "[REDACTED]"])
+def test_a_masked_name_drops_no_record_and_says_it_may_be_several(
+    tmp_path: Path, marker: str
+) -> None:
+    capsule = _capsule(
+        tmp_path,
+        assets=[_resolved("prompt", marker, "1"), _consumption(f"{marker}@1")],
+    )
+    (capsule / "capsule.yaml").write_text(
+        json.dumps({"run_id": "R1", "lineage_datasets": [{"name": marker, "version": "1"}]}),
+        encoding="utf-8",
+    )
+
+    document = AIBOMExporter().build_aibom(capsule)
+
+    listed, recorded = (c for c in document.components if c.type == "data")
+    assert listed.name == recorded.name == marker
+    said = {(prop["name"], prop["value"]) for prop in recorded.properties}
+    assert ("nova:name_withheld", "mask") in said
+    assert ("nova:withheld_records", "assets.jsonl: 1") in said
+    assert "nova:names_masked" in {p["name"] for p in document.metadata["properties"]}
+
+
+def test_the_generate_route_counts_what_did_not_fit(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from fastapi.testclient import TestClient
+
+    from novafabric.serve.app import create_app
+
+    monkeypatch.setattr("novafabric.compliance.export.aibom.MAX_AIBOM_BYTES", 40_000)
+    monkeypatch.setenv("NOVAFABRIC_HOME", str(tmp_path / "nf"))
+    runs = tmp_path / "runs"
+    runs.mkdir()
+    _capsule(runs, assets=[_consumption(f"dataset:d{i:03d}@1") for i in range(200)])
+    server = create_app(token="t", capsule_dir=runs, db_path=tmp_path / "registry.db")
+
+    with TestClient(server) as client:
+        answer = client.post(
+            "/api/aibom/generate",
+            headers={"Authorization": "Bearer t"},
+            json={"all": True},
+        ).json()
+
+    assert answer["written"] == 1, answer
+    assert answer["datasets_left_out"] > 0
+    assert answer["components_left_out"] == 0

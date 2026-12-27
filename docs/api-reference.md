@@ -1752,7 +1752,7 @@ An asset name may hold `/`. In a path, percent-encode the whole name (`org/searc
 
 | Method | Path | Summary |
 |---|---|---|
-| `POST` | `/api/aibom/generate` | Generate CycloneDX AI-BOM(s) for one or all capsules — nova aibom generate. A sealed capsule takes no new file: 409, or counted as failed with `"all": true`. The same answer (experimental) when `force` would replace the `aibom.json` of a capsule under a legal hold or WORM lock; a missing one is added. `skipped_lines` counts the lines and records of `model-calls.jsonl`, `tool-calls.jsonl`, `assets.jsonl` and `lineage.jsonl` that could not be read and are not in the files written. |
+| `POST` | `/api/aibom/generate` | Generate CycloneDX AI-BOM(s) for one or all capsules — nova aibom generate. A sealed capsule takes no new file: 409, or counted as failed with `"all": true`. The same answer (experimental) when `force` would replace the `aibom.json` of a capsule under a legal hold or WORM lock; a missing one is added. `skipped_lines` counts the lines and records of `model-calls.jsonl`, `tool-calls.jsonl`, `assets.jsonl` and `lineage.jsonl` that could not be read and are not in the files written. `datasets_left_out` and `components_left_out` (experimental) count, over the files written, datasets and other components left out to keep each file within 16 MiB. |
 | `GET` | `/api/aibom/status` | Show CRA SBOM compliance status — nova aibom status. One check runs at a time (**429** otherwise) and has 10 seconds (**504**; `nova aibom status` has no limit). |
 | `GET` | `/api/compliance/annex-iv` | Build and return an EU AI Act Annex IV document as JSON-LD. |
 | `POST` | `/api/compliance/audit/bundle` | Export a compliance evidence bundle as base64-encoded ZIP (nova audit bundle). |

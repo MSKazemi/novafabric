@@ -36,7 +36,7 @@ import re
 import reprlib
 import uuid
 from collections import Counter
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Iterator
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -55,11 +55,14 @@ from novafabric._lines import parse_jsonl_text
 from novafabric._skipped_lines import count_skipped_lines
 from novafabric.capture.record_roles import logical_model_calls
 from novafabric.compliance.export._aibom_datasets import (
+    BY_MASK,
+    BY_PII,
     PII_MARKER,
     TYPE_NOT_RECORDED,
     RecordedDataset,
     publishable,
     recorded_datasets,
+    withheld_by,
 )
 from novafabric.compliance.export._seal_guard import sealed_export
 from novafabric.cost.pricing_catalog import measured_tokens, tokens_incomplete
@@ -166,8 +169,8 @@ _MANIFEST_MODEL_KEYS = ("model_version", "provider", "input_tokens", "output_tok
 
 #: The largest ``aibom.json`` the dashboard reads; no larger one is built.
 MAX_AIBOM_BYTES = 16 * 1024 * 1024
-#: Room kept for the properties that say what was left out.
-_NOTES_BYTES = 1024
+#: Room kept for the properties added once the components are known.
+_NOTES_BYTES = 2048
 #: ``maxLength`` of a component ``version`` in the CycloneDX 1.7 schema.
 _MAX_VERSION_CHARS = 1024
 _CUT_MARK = "...[cut]"
@@ -421,59 +424,48 @@ class AIBOMExporter:
             )
 
         left_out = count_skipped_lines(capsule_dir, *_CALL_STREAMS)
+        manifest_datasets: list[Any] = []
         recorded: list[RecordedDataset] = []
 
         # Dataset components (CycloneDX 1.7 type: "data"): a manifest's
         # ``lineage_datasets``, which capture does not write, then what the run recorded.
         if include_datasets:
-            for ds in manifest.get("lineage_datasets", []):
-                ds_name = ds if isinstance(ds, str) else ds.get("name", "unknown-dataset")
-                ds_version = "" if isinstance(ds, str) else str(ds.get("version", ""))
-                ds_type = "" if isinstance(ds, str) else ds.get("type", "")
-                ds_props = [{"name": "nova:dataset_type", "value": ds_type}] if ds_type else []
-                ds_hash = "" if isinstance(ds, str) else str(ds.get("hash", ""))
-                ds_hashes = _sha256_hashes(ds_hash) if citations else []
-                if citations and ds_hash and not ds_hashes:
-                    ds_props.append({"name": "nova:recorded_digest", "value": ds_hash})
-                ds_evidence = self._evidence_refs(
-                    ds_hashes[0]["content"] if ds_hashes else capsule_digest,
-                    run_id,
-                    f"datasets/{ds_name}",
-                    inclusion_proof,
-                )
-                components.append(
-                    AIBOMComponent(
-                        type="data",
-                        name=ds_name,
-                        version=ds_version,
-                        description=f"Dataset referenced in run {run_id}",
-                        properties=ds_props,
-                        hashes=ds_hashes,
-                        external_references=ds_evidence,
-                    )
-                )
-            listed = {(c.name, c.version) for c in components if c.type == "data"}
+            manifest_datasets = list(manifest.get("lineage_datasets", []))
+            listed = {
+                (str(name), version)
+                for name, version in map(self._manifest_dataset_id, manifest_datasets)
+            }
             recorded, unread = recorded_datasets(capsule_dir)
             left_out.update(unread)
+            # A withheld name may be another dataset than the manifest's, so it stays.
             recorded = [
                 d
                 for d in recorded
-                if d.registry != "local" or (d.name, d.version) not in listed
+                if d.registry != "local" or d.withheld or (d.name, d.version) not in listed
             ]
 
-        components = [_finished(c) for c in components]
-        components += [
-            _finished(
-                self._dataset_component(
-                    dataset,
-                    run_id,
-                    citations=citations,
-                    capsule_digest=capsule_digest,
-                    inclusion_proof=inclusion_proof,
-                )
+        # Components are built one at a time, as the file takes them: each cited one holds
+        # its own copy of the inclusion proof.
+        manifest_components = (
+            self._manifest_dataset_component(
+                ds,
+                run_id,
+                citations=citations,
+                capsule_digest=capsule_digest,
+                inclusion_proof=inclusion_proof,
+            )
+            for ds in manifest_datasets
+        )
+        recorded_components = (
+            self._dataset_component(
+                dataset,
+                run_id,
+                citations=citations,
+                capsule_digest=capsule_digest,
+                inclusion_proof=inclusion_proof,
             )
             for dataset in recorded
-        ]
+        )
 
         from importlib.metadata import version as _pkg_version
 
@@ -543,16 +535,6 @@ class AIBOMExporter:
         if not model_specs and model_evidence:
             metadata["component"]["externalReferences"] = model_evidence
         metadata = _publishable_tree(metadata)
-        if withheld or PII_MARKER in json.dumps(
-            [metadata, [c.model_dump() for c in components]], ensure_ascii=False, default=str
-        ):
-            properties.append(
-                {
-                    "name": "nova:pii_withheld",
-                    "value": f"{PII_MARKER} stands for data kept from this file (--pii-subject);"
-                    " entries with the same marked name may be different assets",
-                }
-            )
         if properties:
             metadata["properties"] = properties
 
@@ -562,7 +544,46 @@ class AIBOMExporter:
             run_id=run_id,
             left_out=left_out,
         )
-        self._fit(document, components)
+        # No dataset with a citation is smaller than this.
+        smallest_dataset = self._written_size(
+            _finished(
+                AIBOMComponent(
+                    type="data",
+                    name="",
+                    external_references=self._evidence_refs(
+                        capsule_digest, run_id, "", inclusion_proof
+                    ),
+                )
+            )
+        )
+        causes = {by for dataset in recorded for by in dataset.withheld_by}
+        causes |= self._fit(
+            document,
+            components,
+            (manifest_components, len(manifest_datasets)),
+            (recorded_components, len(recorded)),
+            smallest_dataset,
+        )
+        if PII_MARKER in json.dumps(document.metadata, ensure_ascii=False, default=str):
+            causes.add(BY_PII)
+        for cause, name, value in (
+            (
+                BY_PII,
+                "nova:pii_withheld",
+                f"{PII_MARKER} stands for data kept from this file (--pii-subject);"
+                " entries with the same marked name may be different assets",
+            ),
+            (
+                BY_MASK,
+                "nova:names_masked",
+                "[MASKED...] and [REDACTED...] stand for masked text;"
+                " entries with the same masked name may be different assets",
+            ),
+        ):
+            if cause in causes:
+                document.metadata.setdefault("properties", []).append(
+                    {"name": name, "value": value}
+                )
         return document
 
     def to_payload(self, document: AIBOMDocument) -> dict[str, Any]:
@@ -614,46 +635,125 @@ class AIBOMExporter:
             json.dump(self.to_payload(document), fh, indent=2, default=str)
         return output_path
 
-    def _fit(self, document: AIBOMDocument, candidates: list[AIBOMComponent]) -> None:
-        """Add to *document* the *candidates* that keep its file within :data:`MAX_AIBOM_BYTES`.
+    def _written_size(self, component: AIBOMComponent) -> int:
+        """The bytes *component* adds to the file :meth:`export_json` writes."""
+        text = json.dumps(self._component_to_cdx(component), indent=2, default=str)
+        # Two levels deep in the file, and followed by a comma.
+        return len(text) + 4 * (text.count("\n") + 1) + 2
 
-        *document* is measured as :meth:`export_json` writes it. The candidates are taken in
-        order, so recorded datasets, which come last, are the first to be left out.
+    def _fit(
+        self,
+        document: AIBOMDocument,
+        components: list[AIBOMComponent],
+        manifest_datasets: tuple[Iterator[AIBOMComponent], int],
+        recorded: tuple[Iterator[AIBOMComponent], int],
+        smallest_dataset: int,
+    ) -> set[str]:
+        """Add to *document* what keeps its file within :data:`MAX_AIBOM_BYTES`.
+
+        The datasets come as ``(components, count)``. Each is built, measured and, if it
+        does not fit, dropped before the next, and none is built once none can fit. The
+        recorded datasets are the first to be left out: none is listed when one of the
+        other components does not fit.
+
+        Returns what withheld text of the components listed (:func:`withheld_by`).
         """
 
-        def written(value: dict[str, Any]) -> str:
-            return json.dumps(value, indent=2, default=str)
-
         def room_left() -> int:
-            return MAX_AIBOM_BYTES - _NOTES_BYTES - len(written(self.to_payload(document)))
+            text = json.dumps(self.to_payload(document), indent=2, default=str)
+            return MAX_AIBOM_BYTES - _NOTES_BYTES - len(text)
 
         def say(name: str, value: str) -> None:
             document.metadata.setdefault("properties", []).append(
                 {"name": name, "value": value}
             )
 
+        causes: set[str] = set()
+        room = 0
+
+        def add(component: AIBOMComponent) -> None:
+            nonlocal room
+            done = _finished(component)
+            size = self._written_size(done)
+            if size > room:
+                if done.type == "data":
+                    document.datasets_left_out += 1
+                else:
+                    document.components_left_out += 1
+                return
+            room -= size
+            document.components.append(done)
+            causes.update(withheld_by(done.name, done.version))
+            if any(PII_MARKER in prop["value"] for prop in done.properties):
+                causes.add(BY_PII)
+
+        def add_datasets(datasets: tuple[Iterator[AIBOMComponent], int]) -> None:
+            """Add those that fit; the ones never built are only counted."""
+            built, count = datasets
+            taken = 0
+            while taken < count and room >= smallest_dataset:
+                add(next(built))
+                taken += 1
+            document.datasets_left_out += count - taken
+
         room = room_left()
         # A very large inclusion proof on the run itself leaves no room for anything.
         if room < 0 and document.metadata["component"].pop("externalReferences", None):
             say("nova:citation_left_out", "the capsule citation is too large for the file")
             room = room_left()
-        for component in candidates:
-            text = written(self._component_to_cdx(component))
-            # Two levels deep in the file, and followed by a comma.
-            size = len(text) + 4 * (text.count("\n") + 1) + 2
-            if size <= room:
-                room -= size
-                document.components.append(component)
-            elif component.type == "data":
-                document.datasets_left_out += 1
-            else:
-                document.components_left_out += 1
+        for component in components:
+            add(component)
+        add_datasets(manifest_datasets)
+        if document.datasets_left_out or document.components_left_out:
+            document.datasets_left_out += recorded[1]
+        else:
+            add_datasets(recorded)
         for name, count in (
             ("nova:datasets_left_out", document.datasets_left_out),
             ("nova:components_left_out", document.components_left_out),
         ):
             if count:
                 say(name, f"{count}: not listed, to keep the file within {MAX_AIBOM_BYTES} bytes")
+        return causes
+
+    @staticmethod
+    def _manifest_dataset_id(ds: Any) -> tuple[str, str]:
+        """``(name, version)`` of an entry of a manifest's ``lineage_datasets``."""
+        if isinstance(ds, str):
+            return ds, ""
+        return ds.get("name", "unknown-dataset"), str(ds.get("version", ""))
+
+    def _manifest_dataset_component(
+        self,
+        ds: Any,
+        run_id: str,
+        *,
+        citations: bool,
+        capsule_digest: str | None,
+        inclusion_proof: dict[str, Any] | None,
+    ) -> AIBOMComponent:
+        """The ``type: "data"`` component of a dataset the manifest lists."""
+        ds_name, ds_version = self._manifest_dataset_id(ds)
+        ds_type = "" if isinstance(ds, str) else ds.get("type", "")
+        ds_props = [{"name": "nova:dataset_type", "value": ds_type}] if ds_type else []
+        ds_hash = "" if isinstance(ds, str) else str(ds.get("hash", ""))
+        ds_hashes = _sha256_hashes(ds_hash) if citations else []
+        if citations and ds_hash and not ds_hashes:
+            ds_props.append({"name": "nova:recorded_digest", "value": ds_hash})
+        return AIBOMComponent(
+            type="data",
+            name=ds_name,
+            version=ds_version,
+            description=f"Dataset referenced in run {run_id}",
+            properties=ds_props,
+            hashes=ds_hashes,
+            external_references=self._evidence_refs(
+                ds_hashes[0]["content"] if ds_hashes else capsule_digest,
+                run_id,
+                f"datasets/{ds_name}",
+                inclusion_proof,
+            ),
+        )
 
     def _dataset_component(
         self,
@@ -691,7 +791,9 @@ class AIBOMExporter:
             props.extend({"name": name, "value": value} for value in values)
 
         if dataset.withheld:
-            props.append({"name": "nova:name_withheld", "value": "pii-subject"})
+            props.extend(
+                {"name": "nova:name_withheld", "value": by} for by in dataset.withheld_by
+            )
             props.extend(
                 {"name": "nova:withheld_records", "value": f"{name}: {count}"}
                 for name, count in dataset.withheld.items()
