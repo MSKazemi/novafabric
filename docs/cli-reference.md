@@ -8654,13 +8654,31 @@ component, also when both files name it. A manifest's `lineage_datasets` list is
 A `record_asset_consumption()` record holds `name@version` and no type, so a prompt or a tool
 recorded that way is listed too, with `nova:asset_type` `not-recorded`. An asset that the capsule
 says is something other than a dataset is left out. A content hash appears only with `--citations`
-and only when the capsule records one. Names are written as the capsule holds them, after the
-built-in secret masking has run over them again.
+and only when the capsule records one; a recorded value that is not a `sha256:<64 hex>` digest is
+never written, and `nova:recorded_digest_left_out` says so. A record that says a prompt, or another
+kind of asset, has the same name and version gives the dataset nothing. Names are written as the
+capsule holds them, after the built-in secret masking has run over them again, with the
+exceptions below.
+
+- **`--pii-subject` capsules.** Data encrypted or masked for a data subject, the subject's hash
+  included, is replaced everywhere in the BOM by `[pii-withheld]`, and `metadata.properties` says
+  so (`nova:pii_withheld`). Two different datasets can then look the same, so such a component
+  says how many records it stands for (`nova:withheld_records`), and
+  `nova:records_with_withheld_name` gives the totals per file.
+- **Size.** The file stays within the 16 MiB the dashboard reads. Recorded datasets that do not
+  fit are left out, in name order; `nova:datasets_left_out` gives the number and the command
+  warns. A component `version` over the schema's 1024 characters is cut, ends in `...[cut]`, and
+  carries `nova:version_cut`.
 
 One `machine-learning-model` component is written per model named in `model-calls.jsonl` (or by
 the manifest). Calls that name no model share one component, `unknown-model`, marked
 `nova:model_name` `not-recorded`. A run with no model call has no model component, and
-`metadata.properties` says so (`nova:models`).
+`metadata.properties` says so (`nova:models`) and holds the run id (`nova:run_id`). One exception: when there is model data that only a
+model component can hold (limitations, safety or bias notes, evaluation metrics, a `--model-card`
+URI, a model digest with `--citations`, or a manifest's model version, provider or token counts),
+it is written on a placeholder `unknown-model` component, marked `nova:model_calls` `none`.
+`--model-card auto` derives no URI for a model with no name. With `--citations` and no model
+component, the capsule citation is on `metadata.component`.
 
 Options (`nova aibom validate <bom.json>`) — **NF-056**: structural CycloneDX 1.7 + NovaFabric-binding check (specVersion/bomFormat/serialNumber, TLP marker validity, per-component name/bom-ref/hash-alg, and a digest on every `capsule://` evidence reference). Exit `0` valid, `1` on validation errors, `2` on a missing/malformed file. `--json` emits `{valid, errors}`. At most 100 errors are given, with a last line
 that counts the others, and a long value of the document is cut.

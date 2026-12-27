@@ -9,10 +9,10 @@ from typing import Literal
 from novafabric._capsule_fs import read_required_capsule_member
 from novafabric._json_depth import loads_bounded
 from novafabric.capsule._manifest_write import is_sealed
-from novafabric.compliance.export.aibom import AIBOMExporter
 
-#: A larger file is not read, and does not count.
-MAX_AIBOM_BYTES = 16 * 1024 * 1024
+# A file over MAX_AIBOM_BYTES is not read, and does not count.
+from novafabric.compliance.export.aibom import MAX_AIBOM_BYTES, AIBOMExporter
+
 #: The time one ``/api/aibom/status`` request has: that of the console read
 #: ``aibom.validate``.
 STATUS_TIMEOUT_S = 10.0

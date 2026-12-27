@@ -8,8 +8,11 @@ section: Fixed
   command reported success. They are now read from `assets.jsonl` and `lineage.jsonl` and listed
   once each. An unresolved reference is marked and gets no version or hash; an asset whose type no
   record holds is listed with `nova:asset_type` `not-recorded`. Lines and records that cannot be
-  read are warned about and counted in the file. Regenerate an AI-BOM if you need its datasets:
+  read are warned about and counted in the file. Data withheld for a `--pii-subject` capture is
+  written as `[pii-withheld]`. The file stays within the 16 MiB the dashboard reads, and says how
+  many datasets did not fit. Regenerate an AI-BOM if you need its datasets:
   `nova aibom generate <capsule> --force`.
-- **A run with no model call no longer gets an `unknown-model` component.** The AI-BOM then has no
-  model component and says so in `metadata.properties`. `unknown-model` now stands only for model
-  calls that name no model, and is marked as such.
+- **A run with no model call no longer gets an `unknown-model` component that reads as a captured
+  model.** The AI-BOM then has no model component and says so in `metadata.properties`. Model data
+  that needs a component (a model card, a model digest, a `--model-card` URI) is still written, on
+  one marked as a placeholder. `--model-card auto` derives no URI for a model with no name.

@@ -24,13 +24,17 @@ record says the type is listed as that, not left out and not called a dataset.
 
 from __future__ import annotations
 
+import re
+from collections import Counter
 from collections.abc import Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
 from novafabric._capsule_fs import read_required_capsule_member
+from novafabric._hashutil import is_canonical_digest
 from novafabric._lines import parse_jsonl_text
+from novafabric._utf8 import encodable
 from novafabric.capture.secrets import redact_secrets_in_text
 from novafabric.spec.models import AssetType
 
@@ -39,6 +43,20 @@ _LINEAGE = "lineage.jsonl"
 _ASSET_TYPES = frozenset(t.value for t in AssetType)
 _DATASET = AssetType.dataset.value
 TYPE_NOT_RECORDED = "not-recorded"
+#: What the BOM holds in place of data ``--pii-subject`` encrypted or masked.
+PII_MARKER = "[pii-withheld]"
+# The envelope token and the mask-only marker of ``pii.capture_stage``. Both hold the
+# subject's hash. A secret rule may have redacted a part of one, hence the inner brackets.
+_PII = re.compile(
+    r"\[NFPII:(?:[^\[\]]|\[[^\[\]]*\])*\]"
+    r"|\[REDACTED:sha256:(?:[0-9a-f]{64}|\[[^\[\]]*\]):[A-Z0-9_]*\]"
+)
+
+
+def publishable(value: str) -> str:
+    """*value* as the BOM may hold it: no subject data, and it has a UTF-8 form."""
+    text: str = encodable(value)
+    return _PII.sub(PII_MARKER, text)
 
 
 @dataclass
@@ -53,8 +71,13 @@ class _Mention:
     registry: str
     unresolved: bool = False
     digest: str | None = None
+    bad_digest: bool = False
     status: str | None = None
     requested: str | None = None
+
+    @property
+    def withheld(self) -> bool:
+        return any(PII_MARKER in (v or "") for v in (self.name, self.version, self.requested))
 
 
 @dataclass
@@ -72,6 +95,10 @@ class RecordedDataset:
     digests: list[str]
     statuses: list[str]
     requested: list[str]
+    #: A record holds a content hash that is not a digest; it is not written.
+    bad_digest: bool
+    #: Per file, the records whose name is withheld.
+    withheld: dict[str, int]
 
 
 @dataclass
@@ -88,7 +115,7 @@ def _text(value: Any) -> str | None:
     """
     if not isinstance(value, str) or not value:
         return None
-    return redact_secrets_in_text(value)
+    return redact_secrets_in_text(publishable(value))
 
 
 def _split(ref: str) -> tuple[str | None, str, str]:
@@ -117,11 +144,13 @@ def _from_asset_record(record: dict[str, Any]) -> _Mention | None:
         name = _text(resolution.get("asset_name"))
         version = _text(resolution.get("resolved_version"))
         if kind and name and version:
+            # Only a digest is written: anything else here is text nothing has checked.
             digest = resolution.get("resolved_content_hash")
             return _Mention(
                 _ASSETS, name, version, kind, registry,
                 unresolved=version == "unknown",
-                digest=digest if isinstance(digest, str) and digest else None,
+                digest=digest if is_canonical_digest(digest) else None,
+                bad_digest=bool(digest) and not is_canonical_digest(digest),
                 status=status,
                 requested=_text(resolution.get("requested_ref")),
             )
@@ -208,23 +237,29 @@ def _mentions(capsule_dir: Path) -> tuple[list[_Mention], dict[str, int]]:
 
 def _dataset(group: _Group) -> RecordedDataset | None:
     """The one entry for *group*, or None when its records say it is no dataset."""
+    mentions = group.mentions
     # What the asset's own records say counts before what a failed request asked for.
-    kinds = {m.kind for m in group.mentions if m.kind}
+    kinds = {m.kind for m in mentions if m.kind}
     requests = [r for r in group.requests if not kinds or r.kind in kinds]
     kinds = kinds or {r.kind for r in requests if r.kind}
     if kinds and _DATASET not in kinds:
         return None
-    everything = [*group.mentions, *requests]
+    if kinds - {_DATASET}:
+        # Another asset has this name and version too. A record without a type may be
+        # about either, so only the dataset's own say anything of the dataset.
+        mentions = [m for m in mentions if m.kind == _DATASET]
+        requests = [r for r in requests if r.kind == _DATASET]
+    everything = [*mentions, *requests]
     first = everything[0]
-    if not group.mentions:
+    if not mentions:
         resolution = "unresolved"
-    elif any(m.requested and not m.unresolved for m in group.mentions):
+    elif any(m.requested and not m.unresolved for m in mentions):
         resolution = "resolved"
     else:
         resolution = "reported"
     return RecordedDataset(
         name=first.name,
-        version=group.mentions[0].version if group.mentions else "",
+        version=mentions[0].version if mentions else "",
         registry=first.registry,
         resolution=resolution,
         asset_type=_DATASET if kinds else TYPE_NOT_RECORDED,
@@ -232,6 +267,8 @@ def _dataset(group: _Group) -> RecordedDataset | None:
         digests=sorted({m.digest for m in everything if m.digest}),
         statuses=sorted({m.status for m in everything if m.status}),
         requested=sorted({m.requested for m in everything if m.requested}),
+        bad_digest=any(m.bad_digest for m in everything),
+        withheld=dict(sorted(Counter(m.source for m in everything if m.withheld).items())),
     )
 
 

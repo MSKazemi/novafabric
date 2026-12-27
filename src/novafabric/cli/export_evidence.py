@@ -19,7 +19,11 @@ from novafabric import _bounded_yaml
 from novafabric import _paths as _nf_paths
 from novafabric._bounded_read import read_regular_text
 from novafabric._safe_path import replacing_file
-from novafabric.cli._capsule_check import echo_skipped_lines, require_readable_capsule
+from novafabric.cli._capsule_check import (
+    echo_datasets_left_out,
+    echo_skipped_lines,
+    require_readable_capsule,
+)
 from novafabric.cli._markup import safe
 from novafabric.cli._markup import safe as escape
 from novafabric.cli._sealed_output import (
@@ -945,9 +949,13 @@ def export_aibom_cmd(
     Datasets are those the run recorded (assets.jsonl, and consumed edges in
     lineage.jsonl), each once. A reference that did not resolve is marked
     unresolved and has no version or hash. A consumption record names no
-    type, so such an asset is listed with nova:asset_type=not-recorded. No
-    model call means no model component. Records that cannot be read are
-    counted in the file and warned about.
+    type, so such an asset is listed with nova:asset_type=not-recorded.
+    Records that cannot be read are counted in the file and warned about, as
+    are datasets left out to keep the file within 16 MiB.
+
+    A run with no model call gets no model component, unless there is model
+    data to carry (a model card, a digest, a --model-card URI): that goes on
+    a component marked as a placeholder.
 
     Scope: single capsule.
 
@@ -970,6 +978,7 @@ def export_aibom_cmd(
         console.print(f"[red]✗[/red] AI-SBOM export failed: {escape(exc)}")
         raise typer.Exit(code=1) from exc
     echo_skipped_lines(capsule_dir, doc.left_out, "the AI-SBOM")
+    echo_datasets_left_out(capsule_dir, doc.datasets_left_out)
 
     written = exporter.export_json(doc, out_path)
     console.print(

@@ -32,7 +32,7 @@ const COMPACT: readonly CompactCommand[] = [
     ["--citations", "NF-056: bind each model/dataset component to its source capsule/evidence digest (+ ADR-0097 inclusion proof when present). Default off (byte-stable).", {"type": "toggle"}],
     ["--tlp", "NF-056: TLP 2.0 distribution marker (TLP:CLEAR|GREEN|AMBER|AMBER+STRICT|RED). Default: none."],
     ["--model-card", "NF-056: add a model-card externalReference to each model component. 'auto' derives a registry URI; or pass an explicit path/URI. Default: none."],
-    ["--include-datasets", "Emit type:data dataset components from lineage (default on).", {"type": "toggle", "defaultValue": "true", "offFlag": "--no-include-datasets"}],
+    ["--include-datasets", "Emit type:data components for the datasets the run recorded (default on).", {"type": "toggle", "defaultValue": "true", "offFlag": "--no-include-datasets"}],
   ]],
   ["aibom status", "audit", "Show how many capsules have a valid aibom.json.", [
     ["--capsules-dir", "Directory containing capsules. Default: $NOVAFABRIC_CAPSULE_DIR or $NOVAFABRIC_HOME/capsules."],

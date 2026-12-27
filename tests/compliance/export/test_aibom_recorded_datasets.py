@@ -239,3 +239,159 @@ def test_calls_that_name_no_model_are_marked_as_such(tmp_path: Path) -> None:
         named["unknown-model"].properties
     )
     assert named["unknown-model"].external_references == []
+
+
+@pytest.mark.parametrize("dataset_hash", [False, True])
+def test_a_prompt_of_the_same_name_gives_the_dataset_nothing(
+    tmp_path: Path, dataset_hash: bool
+) -> None:
+    dataset = _resolved("dataset", "triage", "1")
+    if dataset_hash:
+        dataset["resolution"]["resolved_content_hash"] = "sha256:" + "cd" * 32
+    else:
+        del dataset["resolution"]["resolved_content_hash"]
+    prompt = {**_resolved("prompt", "triage", "1"), "status_at_consumption": "archived"}
+    capsule = _capsule(tmp_path, assets=[prompt, dataset], lineage=[_edge("triage@1")])
+
+    document = AIBOMExporter().build_aibom(capsule, citations=True)
+
+    (component,) = [c for c in document.components if c.type == "data"]
+    assert [h["content"] for h in component.hashes] == (["cd" * 32] if dataset_hash else [])
+    found = _data(document)[("triage", "1")]
+    assert found["status_at_consumption"] == ["production"]
+    assert found["requested_ref"] == ["dataset:triage@production"]
+
+
+def test_a_content_hash_that_is_no_digest_is_not_written(tmp_path: Path) -> None:
+    value = "sk-" + "proj-" + "A1b2C3d4" * 6  # built so that no scanner takes it for a key
+    record = _resolved("dataset", "corpus", "3")
+    record["resolution"]["resolved_content_hash"] = value
+    capsule = _capsule(tmp_path, assets=[record])
+    exporter = AIBOMExporter()
+
+    document = exporter.build_aibom(capsule, citations=True)
+
+    assert value not in json.dumps(exporter.to_payload(document))
+    assert "recorded_digest_left_out" in _data(document)[("corpus", "3")]
+
+
+def _envelope(nonce: str) -> str:
+    return f"[NFPII:v1:SUBJECT_ID:sha256:{'9f' * 32}:{nonce * 24}:{'a' * 16}]"
+
+
+@pytest.mark.parametrize(
+    "marker",
+    [
+        "envelope",
+        f"[REDACTED:sha256:{'9f' * 32}:EMAIL]",
+        "[REDACTED:sha256:[REDACTED:together-api-key]:EMAIL]",
+    ],
+)
+def test_data_withheld_for_a_subject_is_marked_and_counted(
+    tmp_path: Path, marker: str
+) -> None:
+    # Each envelope has its own nonce, as capture writes them.
+    first, second = (
+        (_envelope("1"), _envelope("2")) if marker == "envelope" else (marker, marker)
+    )
+    capsule = _capsule(
+        tmp_path,
+        assets=[_consumption(f"train-{first}@1")],
+        lineage=[_edge(f"train-{second}@1")],
+    )
+    exporter = AIBOMExporter()
+
+    document = exporter.build_aibom(capsule)
+
+    written = json.dumps(exporter.to_payload(document))
+    assert "NFPII:" not in written
+    assert "9f9f" not in written
+    assert list(_data(document)) == [("train-[pii-withheld]", "1")]
+    said = {(p["name"], p["value"]) for p in document.metadata["properties"]}
+    assert ("nova:records_with_withheld_name", "assets.jsonl: 1") in said
+    assert ("nova:records_with_withheld_name", "lineage.jsonl: 1") in said
+    assert "nova:pii_withheld" in {name for name, _ in said}
+
+
+def test_model_data_of_a_run_without_a_model_call_is_kept(tmp_path: Path) -> None:
+    capsule = tmp_path / "cap"
+    capsule.mkdir()
+    manifest = {
+        "run_id": "R1",
+        "limitations": "English only",
+        "safety_notes": ["may be wrong"],
+        "bias_notes": "not assessed",
+        "model_digest": "sha256:" + "ee" * 32,
+    }
+    (capsule / "capsule.yaml").write_text(json.dumps(manifest), encoding="utf-8")
+    (capsule / "eval_result.json").write_text(
+        json.dumps({"metrics": [{"name": "accuracy", "value": 0.9}]}), encoding="utf-8"
+    )
+
+    document = AIBOMExporter().build_aibom(
+        capsule, citations=True, model_card_ref="https://example.org/card.md"
+    )
+
+    (model,) = document.components
+    assert {"name": "nova:model_calls", "value": "none"} in model.properties
+    assert model.description.startswith("Placeholder, not a captured model")
+    assert model.hashes == [{"alg": "SHA-256", "content": "ee" * 32}]
+    assert [r["type"] for r in model.external_references] == ["model-card", "evidence"]
+    assert model.model_card is not None
+    assert sorted(model.model_card) == ["considerations", "quantitativeAnalysis"]
+
+
+def test_a_citation_without_a_model_goes_on_the_run(tmp_path: Path) -> None:
+    document = AIBOMExporter().build_aibom(
+        _capsule(tmp_path), citations=True, model_card_ref="auto"
+    )
+
+    assert document.components == []
+    (reference,) = document.metadata["component"]["externalReferences"]
+    assert reference["type"] == "evidence"
+    assert "nova:model_card_ref" in {p["name"] for p in document.metadata["properties"]}
+
+
+def test_a_name_without_a_utf8_form_does_not_fail_the_export(tmp_path: Path) -> None:
+    capsule = _capsule(tmp_path, assets=['{"asset_ref": "x\\ud800@1"}'])
+
+    document = AIBOMExporter().build_aibom(capsule, citations=True)
+
+    assert list(_data(document)) == [("x\ufffd", "1")]
+
+
+def test_a_long_version_is_cut_and_marked(tmp_path: Path) -> None:
+    capsule = _capsule(tmp_path, assets=[_consumption("d@" + "1" * 2000)])
+
+    (component,) = AIBOMExporter().build_aibom(capsule).components
+
+    assert len(component.version) == 1024
+    assert component.version.endswith("...[cut]")
+    assert {"name": "nova:version_cut", "value": "2000 characters recorded"} in (
+        component.properties
+    )
+
+
+def test_datasets_that_do_not_fit_are_counted(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    limit = 72 * 1024  # 8 KiB of components over the headroom
+    monkeypatch.setattr("novafabric.compliance.export.aibom.MAX_AIBOM_BYTES", limit)
+    records = [_consumption(f"dataset:d{i:03d}@1") for i in range(200)]
+    capsule = _capsule(tmp_path, assets=records)
+    out = tmp_path / "aibom.json"
+
+    result = CliRunner().invoke(app, ["export-aibom", str(capsule), "-o", str(out)])
+
+    assert result.exit_code == 0, result.output
+    assert out.stat().st_size <= limit
+    written = json.loads(out.read_text(encoding="utf-8"))
+    listed = len(written["components"])
+    assert 0 < listed < 200
+    (said,) = [
+        p["value"]
+        for p in written["metadata"]["properties"]
+        if p["name"] == "nova:datasets_left_out"
+    ]
+    assert said.startswith(f"{200 - listed}: ")
+    assert f"too large to read: {200 - listed}" in result.stderr

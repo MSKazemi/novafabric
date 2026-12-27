@@ -123,7 +123,7 @@ class TestAIBOMExporter:
         empty.mkdir()
         doc = AIBOMExporter().build_aibom(empty)
         assert doc.components == []
-        assert [p["name"] for p in doc.metadata["properties"]] == ["nova:models"]
+        assert [p["name"] for p in doc.metadata["properties"]] == ["nova:models", "nova:run_id"]
 
     def test_provider_in_properties(self, capsule_dir: Path) -> None:
         from novafabric.compliance.export.aibom import AIBOMExporter
