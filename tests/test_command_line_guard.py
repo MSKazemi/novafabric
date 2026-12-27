@@ -69,7 +69,10 @@ def _text(node: ast.AST) -> str:
 
 
 #: What builds a line, and where the name of the command stands in its arguments.
-HELPERS = {"nova_command": 0, "nova_argv": 0, "_of_argument": 1, "_one_or_all": 0}
+HELPERS = {
+    "nova_command": 0, "nova_argv": 0, "_one_or_all": 0,
+    "_of_run": 0, "_of_capsule_path": 0,
+}
 
 
 def _name(node: ast.Call) -> str:

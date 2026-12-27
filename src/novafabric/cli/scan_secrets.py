@@ -81,7 +81,8 @@ def scan_secrets_cmd(
     if not proof_path.exists():
         console.print(
             f"[red]✗[/red] missing redaction-proof.json in {capsule_dir}\n"
-            "  hint: run `nova redact <capsule>` to scan and redact."
+            f"  hint: run `{safe(nova_command('nova redact', capsule_dir))}` to scan and redact.",
+            soft_wrap=True,
         )
         _report_replay_result(replay_findings, replay_unread)
         if fail_on is not None and any(
