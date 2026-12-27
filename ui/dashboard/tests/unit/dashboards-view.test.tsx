@@ -290,6 +290,22 @@ describe('DashboardsView', () => {
     expect(await screen.findByTestId('widget-empty')).toHaveTextContent('not a zero');
   });
 
+  it.each([
+    ['cut', { truncated: true, truncated_reasons: ['the scope takes in more runs than one query follows'] }],
+    ['incompletely scoped', {
+      tree_scope: {
+        scope: 'tree', capsules_selected: 0, expansion_truncated: false, complete: false,
+        incomplete_reasons: ['the scope takes in more runs than one query follows'],
+      },
+    }],
+  ])('says a %s result with no row is partial, not that no row matched', async (_name, over) => {
+    mocks.getWidgetData.mockResolvedValue(widgetData({ rows: [], row_count: 0, ...over } as Partial<WidgetDataResponse>));
+    renderView();
+    expect(await screen.findByText('the scope takes in more runs than one query follows', { exact: false }))
+      .toHaveTextContent(/^Partial/);
+    expect(screen.queryByTestId('widget-empty')).toBeNull();
+  });
+
   it('treats a 422 as a refusal without Retry, other failures as retryable errors', async () => {
     mocks.getWidgetData.mockRejectedValueOnce(new mocks.ServeApiError(422, 'widget is version 2; Refusing'));
     const { unmount } = renderView();

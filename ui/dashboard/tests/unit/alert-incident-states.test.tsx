@@ -115,6 +115,14 @@ describe('Alerts tab states', () => {
     expect(screen.getByTestId('data-state-partial')).toHaveTextContent('partial');
     expect(screen.queryByTestId('data-state-stale')).toBeNull();
   });
+
+  it('says a cut feed with no row is partial, not that no alert was recorded', async () => {
+    alertsRecent.mockResolvedValue({ ...FEED, alerts: [], total: 0, truncated: true });
+    render(<AlertsTab />);
+    await flush();
+    expect(screen.getByTestId('alerts-part')).toHaveTextContent('Partial: the server read only the newest part of its alert logs');
+    expect(screen.queryByText(/No operational alerts recorded|No alerts in the logs/)).toBeNull();
+  });
 });
 
 describe('Incidents tab states', () => {
