@@ -227,4 +227,8 @@ def parse_and_verify_response(response_xml: bytes, *, idp_cert_pem: str) -> Pars
             "the verified signature does not cover a SAML Assertion (XSW defense)",
         )
 
-    return _extract(assertion, root if ET.QName(root).localname == "Response" else None)
+    try:
+        return _extract(assertion, root if ET.QName(root).localname == "Response" else None)
+    except SamlValidationError as exc:
+        exc.signature_verified = True
+        raise

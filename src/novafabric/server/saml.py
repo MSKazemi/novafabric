@@ -89,12 +89,15 @@ class SamlValidationError(Exception):
     """An assertion failed one of the normative validation rules (V3–V9, V11).
 
     ``reason`` is a short machine-readable code safe for the redacted audit
-    record — it never contains assertion contents.
+    record — it never contains assertion contents. ``signature_verified`` is True
+    when the signature of the assertion had already verified when the rule failed
+    inside the verifier, so no :class:`ParsedAssertion` reached the caller.
     """
 
     def __init__(self, reason: str, message: str) -> None:
         super().__init__(message)
         self.reason = reason
+        self.signature_verified = False
 
 
 # ---------------------------------------------------------------------------
@@ -598,6 +601,15 @@ class RejectionRecordBudget:
             return None
         self._state[verified] = (ends, granted + 1, 0)
         return omitted
+
+    def not_written(self, *, verified: bool, omitted: int) -> None:
+        """The record :meth:`take` granted was not written: count that rejection too.
+
+        *omitted* is what :meth:`take` returned. The record would have said it, so
+        the next one does.
+        """
+        ends, granted, since = self._state.get(verified, (0.0, 0, 0))
+        self._state[verified] = (ends, granted, since + omitted + 1)
 
 
 # ---------------------------------------------------------------------------

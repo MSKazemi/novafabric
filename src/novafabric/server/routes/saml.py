@@ -108,7 +108,12 @@ def _pending_requests(request: Request) -> "PendingAuthnRequests":
 
 
 def _record_rejection(
-    request: Request, saml: SamlConfig, reason: str, parsed: "ParsedAssertion | None"
+    request: Request,
+    saml: SamlConfig,
+    reason: str,
+    parsed: "ParsedAssertion | None",
+    *,
+    signature_verified: bool = False,
 ) -> bool:
     """Record a reject decision, within the budget. False when a due record was lost."""
     from novafabric.server.saml import RejectionRecordBudget, rejected_audit_fields
@@ -117,19 +122,25 @@ def _record_rejection(
     if budget is None:
         budget = RejectionRecordBudget()
         request.app.state.saml_rejection_budget = budget
-    omitted = budget.take(verified=parsed is not None)
+    # The record names nothing of an assertion that was not parsed, but one whose
+    # signature held is counted with the verified ones: unsigned posts cannot crowd it out.
+    verified = signature_verified or parsed is not None
+    omitted = budget.take(verified=verified)
     if omitted is None:
         return True
     fields = rejected_audit_fields(saml, reason, parsed)
     if omitted:
         fields["rejections_not_recorded"] = omitted
-    return route_audit.write(
+    written = route_audit.write(
         "saml_sign_in",
         operation="POST /v0/auth/saml/acs",
         actor=str(fields.get("sub_hash", "anonymous")),
         args=fields,
         error="saml_assertion_rejected",
     )
+    if not written:
+        budget.not_written(verified=verified, omitted=omitted)
+    return written
 
 
 @router.get(
@@ -299,7 +310,9 @@ async def assertion_consumer_service(request: Request) -> Response:
         )
         # No scheme is registered for an assertion: this names what the API itself takes.
         answer.headers.update(bearer_challenge(request))
-        kept = _record_rejection(request, saml, exc.reason, parsed)
+        kept = _record_rejection(
+            request, saml, exc.reason, parsed, signature_verified=exc.signature_verified
+        )
         return answer if kept else unrecorded(answer)
 
     if parsed.in_response_to:

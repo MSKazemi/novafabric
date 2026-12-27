@@ -195,6 +195,17 @@ def test_unparsable_not_on_or_after_is_rejected_not_ignored(bad: str) -> None:
     with pytest.raises(SamlValidationError) as ei:
         parse_and_verify_response(xml, idp_cert_pem=cert_pem.decode())
     assert ei.value.reason == "time_malformed"
+    assert ei.value.signature_verified
+
+
+def test_a_refused_signature_is_not_reported_as_verified() -> None:
+    _, cert_pem = _make_idp_keypair()
+    other_key_pem, other_cert_pem = _make_idp_keypair()
+    with pytest.raises(SamlValidationError) as ei:
+        parse_and_verify_response(
+            _signed_response(other_key_pem, other_cert_pem), idp_cert_pem=cert_pem.decode()
+        )
+    assert not ei.value.signature_verified
 
 
 def test_unparsable_subject_confirmation_time_is_rejected() -> None:

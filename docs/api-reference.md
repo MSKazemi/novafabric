@@ -2361,9 +2361,10 @@ record has `event`, `idp_entity_id`, `reject_reason` and `received_at` only, and
 `actor_token_fp: anonymous`. A verified assertion that names no subject
 (`subject_unresolved`) or has a malformed time (`time_malformed`) is recorded the same way. The
 `sub_hash` of another rejected assertion names the subject the assertion states, not the person who
-posted it. Each server process writes at most 10 such records, and at most 10 for
-rejected assertions that did verify, in each hour. The next record it writes counts the ones left
-out in `rejections_not_recorded`; until then, and after a restart, that count is not in the log. A
+posted it. Each server process writes at most 10 records for rejected assertions whose signature did
+not verify, and at most 10 for rejected assertions that did (`time_malformed` among them), in each
+hour. The next record it writes counts the ones left out, and those whose write failed, in
+`rejections_not_recorded`; until then, and after a restart, that count is not in the log. A
 request with no `SAMLResponse`, or one that is not base64, is not recorded.
 
 `POST /v0/seal/{capsule_id}/verify` only verifies and writes no record.

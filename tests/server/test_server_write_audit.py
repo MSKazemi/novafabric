@@ -56,6 +56,10 @@ NO_RECORD_NEEDED = {
 }
 
 
+def _no_space(*_args: object, **_kwargs: object) -> None:
+    raise OSError(28, "No space left on device")
+
+
 class Server:
     """The real app, with its logs and stores under one temporary directory."""
 
@@ -101,11 +105,7 @@ class Server:
 
     def lose_records(self) -> None:
         """The dashboard log opens, and takes no line."""
-
-        def full(*_args: object, **_kwargs: object) -> None:
-            raise OSError(28, "No space left on device")
-
-        self.monkeypatch.setattr(audit, "append_line", full)
+        self.monkeypatch.setattr(audit, "append_line", _no_space)
 
     def block_chain(self) -> None:
         self.chain.unlink(missing_ok=True)
@@ -389,6 +389,48 @@ def test_unverified_saml_posts_cannot_grow_the_log_without_bound(
     assert server.client.post("/v0/auth/saml/acs", data=_SAML_FORM).status_code == 401
     assert server.records("saml_sign_in")[-1]["args"]["rejections_not_recorded"] == 3
     assert _SAML_FORM["SAMLResponse"] not in server.log.read_text()
+
+
+def test_a_saml_rejection_whose_write_failed_is_counted_on_the_next_record(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    server = _saml_server(tmp_path, monkeypatch, refused="expired")
+    with monkeypatch.context() as broken:
+        broken.setattr(audit, "append_line", _no_space)
+        for _ in range(2):
+            answer = server.client.post("/v0/auth/saml/acs", data=_SAML_FORM)
+            assert (answer.status_code, answer.json()["audit_recorded"]) == (401, False)
+
+    assert server.client.post("/v0/auth/saml/acs", data=_SAML_FORM).status_code == 401
+    assert server.one("saml_sign_in")["args"]["rejections_not_recorded"] == 2
+
+
+def test_a_signed_saml_rejection_does_not_take_the_unsigned_budget(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from novafabric.server import saml, saml_verify
+
+    server = _saml_server(tmp_path, monkeypatch)
+    server.app.state.saml_rejection_budget = saml.RejectionRecordBudget(max_records=1)
+
+    def rejected(reason: str, *, signed: bool) -> None:
+        def raise_it(*_args: object, **_kwargs: object) -> None:
+            error = saml.SamlValidationError(reason, "refused")
+            error.signature_verified = signed
+            raise error
+
+        monkeypatch.setattr(saml_verify, "parse_and_verify_response", raise_it)
+        assert server.client.post("/v0/auth/saml/acs", data=_SAML_FORM).status_code == 401
+
+    rejected("signature_invalid", signed=False)
+    rejected("time_malformed", signed=True)
+
+    records = server.records("saml_sign_in")
+    assert [r["args"]["reject_reason"] for r in records] == [
+        "signature_invalid",
+        "time_malformed",
+    ]
+    assert "sub_hash" not in records[1]["args"]
 
 
 def test_scim_group_changes_are_recorded(server: Server) -> None:
