@@ -481,6 +481,8 @@ class DockerRunner:
             metadata = self._metadata(image, before, ran=True)
             metadata.update(self._remove_container(container, client_env))
             metadata.update(getattr(exc, "lost", {}))
+            # What the container had written and the killed client had not yet read.
+            metadata.update(_incomplete("stdout", "stderr"))
             return RunnerJobResult(
                 exit_code=124,
                 runner_status="timeout",

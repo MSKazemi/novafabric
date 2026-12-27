@@ -51,6 +51,7 @@ from typing import Any
 
 from novafabric.capture.secrets import mask_secret_flag_values
 from novafabric.runners._env import scheduler_submit_env, scrub_client_output, shell_safe_env
+from novafabric.runners._local import _incomplete
 from novafabric.runners._options import coerce_str_dict, directive_value
 from novafabric.runners._poll import (
     INTERRUPT_SETTLE_INTERVAL_S,
@@ -331,7 +332,9 @@ class LSFRunner:
                     "" if cancelled["cancelled"] else
                     " and may still be running; check `bjobs`"
                 ),
-                runner_metadata={"queue": queue, **cancelled},
+                runner_metadata={
+                    "queue": queue, **cancelled, **_incomplete("stdout", "stderr"),
+                },
             )
         except OSError as exc:
             return RunnerJobResult(
@@ -625,11 +628,16 @@ class LSFRunner:
         _mask_job_report(
             output_dir / f"stdout.{job_id}.log", secrets, poll_interval, metadata
         )
-        stdout, stderr = self._read_log_files(output_dir, job_id, metadata)
+        # -e is not relied on to exist (below), so only the job report's absence is loss.
+        stdout, stderr = self._read_log_files(
+            output_dir, job_id, metadata,
+            lost_if_absent=(output_dir / f"stdout.{job_id}.log",),
+        )
         return _masked_report(stdout, secrets), stderr
 
     def _read_log_files(
-        self, output_dir: Path, job_id: str, metadata: dict[str, Any] | None = None
+        self, output_dir: Path, job_id: str, metadata: dict[str, Any] | None = None,
+        *, lost_if_absent: tuple[Path, ...] = (),
     ) -> tuple[bytes, bytes]:
         """Read this job's ``stdout.<jobid>.log`` / ``stderr.<jobid>.log`` (``%J``).
 
@@ -640,6 +648,7 @@ class LSFRunner:
         return read_log_pair(
             output_dir / f"stdout.{job_id}.log", output_dir / f"stderr.{job_id}.log",
             metadata={} if metadata is None else metadata,
+            lost_if_absent=lost_if_absent,
         )
 
 

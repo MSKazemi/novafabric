@@ -195,7 +195,8 @@ def cancel_submit_on_interrupt(
         )
         return
     attach_interrupted_result(exc, interrupted_job_result(
-        exc, runner_metadata={**runner_metadata, **outcome},
+        exc,  # no output was read
+        runner_metadata={**runner_metadata, **outcome, **_local._incomplete("stdout", "stderr")},
     ))
 
 
@@ -320,29 +321,24 @@ def read_finished_logs(
         if all(os.path.lexists(p) for p in expected):
             break
         jittered_sleep(min(poll_interval, 1.0))
-    stdout, stderr = read_log_pair(stdout_path, stderr_path, metadata=metadata)
-    missing = [str(p) for p in expected if not os.path.lexists(p)]
-    if missing:
-        _mark_incomplete(
-            metadata,
-            *("stdout" if p == str(stdout_path) else "stderr" for p in missing),
-        )
-        # A name that is not UTF-8 is escaped here and below, never written raw: a
-        # stderr that is not UTF-8 is scanned as a binary, by fewer masking rules.
-        stderr += (
-            f"\n[novafabric] WARNING: job log not found, output not captured: "
-            f"{', '.join(missing)}\n"
-        ).encode(errors="backslashreplace")
-    return stdout, stderr
+    return read_log_pair(
+        stdout_path, stderr_path, metadata=metadata, lost_if_absent=expected
+    )
 
 
 def read_log_pair(
-    stdout_path: Path, stderr_path: Path, *, metadata: dict[str, Any]
+    stdout_path: Path,
+    stderr_path: Path,
+    *,
+    metadata: dict[str, Any],
+    lost_if_absent: tuple[Path, ...] = (),
 ) -> tuple[bytes, bytes]:
     """A job's stdout and stderr logs, capped; empty for one that is absent.
 
     *metadata* is told which logs did not fit the cap or could not be read; the
-    returned stderr names each one that could not be read, and why.
+    returned stderr names each one that could not be read, and why. A log of
+    *lost_if_absent* that is not there is lost output as well: a job that was
+    cancelled, or has finished, may have written what never reached this host.
     """
     stdout, out_cut, out_unread = _read_log(stdout_path, "stdout")
     stderr, err_cut, err_unread = _read_log(stderr_path, "stderr")
@@ -354,6 +350,17 @@ def read_log_pair(
                 f"\n[novafabric] WARNING: job log not read, output not captured: "
                 f"{path} ({why})\n"
             ).encode(errors="backslashreplace")
+    missing = [p for p in lost_if_absent if not os.path.lexists(p)]
+    if missing:
+        _mark_incomplete(
+            metadata, *("stdout" if p == stdout_path else "stderr" for p in missing)
+        )
+        # A name that is not UTF-8 is escaped here and above, never written raw: a
+        # stderr that is not UTF-8 is scanned as a binary, by fewer masking rules.
+        stderr += (
+            f"\n[novafabric] WARNING: job log not found, output not captured: "
+            f"{', '.join(map(str, missing))}\n"
+        ).encode(errors="backslashreplace")
     return stdout, stderr
 
 

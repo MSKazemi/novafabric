@@ -70,6 +70,7 @@ def test_kubectl_apply_timeout_deletes_the_job(tmp_path: Path, delete_rc: int) -
     with patch("subprocess.run", side_effect=fake):
         result = KubernetesRunner().run(_spec(tmp_path, image="i", namespace="n"))
     assert result.runner_status == "timeout" and result.exit_code == 124
+    assert result.runner_metadata["incomplete_streams"] == ["stdout", "stderr"]
     assert fake.calls[-1][1:3] == ["delete", "job"]
     assert result.runner_metadata["cancelled"] is (delete_rc == 0)
     assert ("may still be running" in str(result.runner_error)) is (delete_rc != 0)
@@ -87,6 +88,7 @@ def test_sbatch_timeout_cancels_the_job_found_by_name(
     assert result.runner_status == "timeout" and result.exit_code == 124
     assert result.runner_metadata["cancelled"] is True
     assert result.runner_metadata["job_id"] == "4242"
+    assert result.runner_metadata["incomplete_streams"] == ["stdout", "stderr"]
 
 
 def test_sbatch_timeout_with_no_job_seen_does_not_claim_a_cancel(

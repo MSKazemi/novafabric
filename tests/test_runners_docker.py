@@ -593,7 +593,8 @@ class TestDockerClientOutputAndCleanup:
             runner_options={"image": "img:1"}, timeout_s=3,
         ))
         assert result.runner_status == "timeout"
-        assert result.runner_metadata["incomplete_streams"] == ["stdout"]
+        # stderr too: what the killed client had not read yet is not known.
+        assert result.runner_metadata["incomplete_streams"] == ["stdout", "stderr"]
         assert result.runner_metadata["stdout_truncated_bytes"] == 4900
 
     def test_an_interrupted_run_stores_no_output_and_says_so(

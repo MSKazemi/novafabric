@@ -465,6 +465,7 @@ class KubernetesRunner:
                 ),
                 runner_metadata={
                     "image": image, "namespace": namespace, "job_name": job_name, **deleted,
+                    **_incomplete("stdout", "stderr"),  # no output was read
                 },
             )
         except OSError as exc:

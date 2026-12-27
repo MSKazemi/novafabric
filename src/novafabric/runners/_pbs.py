@@ -46,6 +46,7 @@ from typing import Any
 
 from novafabric.capture.secrets import mask_secret_flag_values
 from novafabric.runners._env import scrub_client_output, shell_safe_env
+from novafabric.runners._local import _incomplete
 from novafabric.runners._options import coerce_str_dict, directive_value
 from novafabric.runners._poll import (
     LOG_SETTLE_POLLS,
@@ -333,7 +334,9 @@ class PBSRunner:
                     "" if cancelled["cancelled"] else
                     " and may still be running; check `qstat`"
                 ),
-                runner_metadata={"queue": queue, **cancelled},
+                runner_metadata={
+                    "queue": queue, **cancelled, **_incomplete("stdout", "stderr"),
+                },
             )
         except OSError as exc:
             return RunnerJobResult(
@@ -399,7 +402,8 @@ class PBSRunner:
                 poll_interval=poll_interval,
                 runner_metadata=interrupted,
                 read_output=lambda: read_log_pair(
-                    *_log_paths(output_dir, spec.run_id), metadata=interrupted
+                    *_log_paths(output_dir, spec.run_id), metadata=interrupted,
+                    lost_if_absent=_log_paths(output_dir, spec.run_id),
                 ),
             )
             raise
@@ -426,7 +430,8 @@ class PBSRunner:
             )
         else:
             stdout_bytes, stderr_bytes = read_log_pair(
-                *_log_paths(output_dir, spec.run_id), metadata=log_metadata
+                *_log_paths(output_dir, spec.run_id), metadata=log_metadata,
+                lost_if_absent=_log_paths(output_dir, spec.run_id),
             )
 
         # The server forgot the job, and its exit status with it: use the one the job

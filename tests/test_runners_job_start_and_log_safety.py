@@ -438,3 +438,16 @@ def test_a_termination_after_the_docker_client_exited_is_deferred(
             timeout=0.2, env=dict(os.environ),
         )
     assert deferred == [True]  # a deadline is not the client's own end
+
+
+def test_logs_a_cancelled_job_never_delivered_are_lost_output(tmp_path: Path) -> None:
+    out, err = tmp_path / "out.log", tmp_path / "err.log"
+    metadata: dict[str, object] = {}
+
+    _, stderr = _poll.read_log_pair(out, err, metadata=metadata, lost_if_absent=(out, err))
+
+    assert metadata == {
+        "output_capture": "incomplete", "incomplete_streams": ["stdout", "stderr"],
+    }
+    assert b"job log not found" in stderr
+

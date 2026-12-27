@@ -39,6 +39,7 @@ from novafabric.runners._env import (
     scrub_client_output,
     shell_safe_env,
 )
+from novafabric.runners._local import _incomplete
 from novafabric.runners._options import coerce_str_dict
 from novafabric.runners._poll import (
     NOT_RUN_ERROR,
@@ -547,7 +548,9 @@ class SlurmRunner:
                     "" if cancelled["cancelled"] else
                     " and may still be running; check `squeue`"
                 ),
-                runner_metadata={"partition": partition, **cancelled},
+                runner_metadata={
+                    "partition": partition, **cancelled, **_incomplete("stdout", "stderr"),
+                },
             )
         except OSError as exc:
             return RunnerJobResult(
@@ -640,6 +643,9 @@ class SlurmRunner:
                 read_output=lambda: read_log_pair(
                     output_dir / f"slurm-{jobid}.out", output_dir / f"slurm-{jobid}.err",
                     metadata=interrupted,
+                    lost_if_absent=(
+                        output_dir / f"slurm-{jobid}.out", output_dir / f"slurm-{jobid}.err",
+                    ),
                 ),
             )
             raise
@@ -666,7 +672,8 @@ class SlurmRunner:
             )
         else:
             stdout_bytes, stderr_bytes = read_log_pair(
-                stdout_path, stderr_path, metadata=log_metadata
+                stdout_path, stderr_path, metadata=log_metadata,
+                lost_if_absent=(stdout_path, stderr_path),
             )
 
         runner_metadata: dict[str, Any] = {
