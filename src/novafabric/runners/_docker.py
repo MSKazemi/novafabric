@@ -488,7 +488,7 @@ class DockerRunner:
             return RunnerJobResult(
                 exit_code=127,
                 runner_status="failed_setup",
-                stderr=str(exc).encode(),
+                stderr=str(exc).encode(errors="backslashreplace"),
                 runner_error=str(exc),
                 runner_metadata=self._metadata(image, before, ran=False),
             )
@@ -496,7 +496,7 @@ class DockerRunner:
             return RunnerJobResult(
                 exit_code=127,
                 runner_status="failed_setup",
-                stderr=str(exc).encode(),
+                stderr=str(exc).encode(errors="backslashreplace"),
                 runner_error=str(exc),
                 runner_metadata=self._metadata(image, before, ran=False),
             )

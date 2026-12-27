@@ -663,14 +663,16 @@ _REPORT_END = b"The output (if any)"
 def _script_secrets(command: list[str], extra_env: dict[str, str]) -> list[tuple[bytes, bytes]]:
     """``(text, same text masked)`` for each part of the job script that holds a secret.
 
-    Both have the same length, so a log is masked in place whatever its size.
+    Both have the same length, so a log is masked in place whatever its size. Encoded
+    as the script is for ``bsub``: an argument that is not UTF-8 is matched as the bytes
+    the report quotes.
     """
     pairs = []
     for name, value in extra_env.items():
-        quoted = _shell_quote(value).encode()
+        quoted = _shell_quote(value).encode(errors="surrogateescape")
         export = f"export {name}=".encode()
         pairs.append((export + quoted, export + b"*" * len(quoted)))
-    args = [_shell_quote(a).encode() for a in command]
+    args = [_shell_quote(a).encode(errors="surrogateescape") for a in command]
     masked = [
         arg if kept == raw else b"*" * len(arg)
         for arg, raw, kept in zip(args, command, mask_secret_flag_values(command), strict=True)

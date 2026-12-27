@@ -302,7 +302,9 @@ class PBSRunner:
         )
         script_path = spec.capsule_dir / f"nova-{spec.run_id[:8]}.pbs"
         try:
-            script_path.write_text(recorded)
+            # Escaped, not the raw bytes: a copy that is not UTF-8 would be scanned
+            # as a binary, without the rules that mask a value by its name.
+            script_path.write_text(recorded, errors="backslashreplace")
         except OSError as exc:
             return RunnerJobResult(
                 exit_code=127,
@@ -315,7 +317,8 @@ class PBSRunner:
         try:
             sub = subprocess.run(
                 [self._qsub],
-                input=script_content.encode(),
+                # A path or argument that is not UTF-8 goes in as its own bytes.
+                input=script_content.encode(errors="surrogateescape"),
                 capture_output=True,
                 timeout=30,
             )

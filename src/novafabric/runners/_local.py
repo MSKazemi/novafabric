@@ -528,13 +528,14 @@ class LocalRunner:
                 return RunnerJobResult(
                     exit_code=127,
                     runner_status="failed_setup",
-                    stderr=reason.encode(),
+                    # Escaped, as in ``_poll.read_log_pair``: argv[0] need not be UTF-8.
+                    stderr=reason.encode(errors="backslashreplace"),
                     runner_error=reason,
                 )
             except Exception as exc:
                 return RunnerJobResult(
                     exit_code=127,
                     runner_status="failed_setup",
-                    stderr=str(exc).encode(),
+                    stderr=str(exc).encode(errors="backslashreplace"),
                     runner_error=str(exc),
                 )

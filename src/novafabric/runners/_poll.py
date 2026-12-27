@@ -327,10 +327,12 @@ def read_finished_logs(
             metadata,
             *("stdout" if p == str(stdout_path) else "stderr" for p in missing),
         )
+        # A name that is not UTF-8 is escaped here and below, never written raw: a
+        # stderr that is not UTF-8 is scanned as a binary, by fewer masking rules.
         stderr += (
             f"\n[novafabric] WARNING: job log not found, output not captured: "
             f"{', '.join(missing)}\n"
-        ).encode()
+        ).encode(errors="backslashreplace")
     return stdout, stderr
 
 
@@ -351,7 +353,7 @@ def read_log_pair(
             stderr += (
                 f"\n[novafabric] WARNING: job log not read, output not captured: "
                 f"{path} ({why})\n"
-            ).encode()
+            ).encode(errors="backslashreplace")
     return stdout, stderr
 
 
