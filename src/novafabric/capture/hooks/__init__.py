@@ -677,11 +677,23 @@ def _install_hooks(parent_span_id: str) -> None:
         except ConcurrentCaptureRefused:
             raise
         except Exception as exc:  # noqa: BLE001 -- only this library's recording is lost
+            if _is_own_configuration_error(exc):
+                raise
             _failed_hooks.add(sdk_module)
             _warn_hook_failed(sdk_module, exc)
 
     _install_thread_propagation()
     _install_plugins(parent_span_id)
+
+
+def _is_own_configuration_error(exc: Exception) -> bool:
+    """A URL registry file the operator chose and that cannot be read.
+
+    Not a library's fault, and every wire hook would be lost to it, so it is raised
+    with its path and reason.
+    """
+    registry = sys.modules.get("novafabric.capture.hooks._url_registry")
+    return registry is not None and isinstance(exc, registry.UrlRegistryError)
 
 
 def _warn_hook_failed(sdk_module: str, exc: Exception) -> None:

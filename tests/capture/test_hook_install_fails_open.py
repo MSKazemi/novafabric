@@ -18,13 +18,14 @@ from typing import Any
 import pytest
 import yaml
 
-from novafabric.capture import hooks
+from novafabric.capture import _locks, hooks
 from novafabric.capture.capsule import CapsuleWriter
 from novafabric.capture.hooks._plugin import (
     DiscoveredHook,
     HookPluginInfo,
     install_discovered_plugins,
 )
+from novafabric.capture.hooks._url_registry import UrlRegistryError
 from novafabric.capture.hooks._urllib import UrllibHook
 from novafabric.sdk import agent
 
@@ -191,8 +192,25 @@ def test_what_is_not_a_library_error_is_raised_and_leaves_nothing_installed(
 
     with pytest.raises(raised):
         hooks.install_all(_writer(tmp_path, "run"), _SPAN)
+    # The release may still be on the worker thread.
+    assert _locks.drain_deferred(10.0)
 
     assert sys.modules[hook].TARGET.call == "original"
+    assert hooks._installed == []
+    assert hooks.current_hook_owner() is None
+
+
+def test_a_malformed_url_registry_still_fails_loudly(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    registry = tmp_path / "url_registry.yaml"
+    registry.write_text("patterns: [unclosed")
+    monkeypatch.setenv("NOVAFABRIC_URL_REGISTRY", str(registry))
+
+    with pytest.raises(UrlRegistryError, match="url_registry.yaml"):
+        hooks.install_all(_writer(tmp_path, "run"), _SPAN)
+    assert _locks.drain_deferred(10.0)
+
     assert hooks._installed == []
     assert hooks.current_hook_owner() is None
 
