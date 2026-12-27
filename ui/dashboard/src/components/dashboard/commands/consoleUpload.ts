@@ -4,7 +4,7 @@
  * The routes are those of the console reads, `POST /api/console/read/<slug>`. A file is
  * sent as the base64 of its bytes, a public key as its text; no path leaves the browser.
  * The server checks the same caps: they are repeated here so that a file over one, or one
- * that holds a private key, is not sent at all.
+ * that holds the text `PRIVATE KEY`, is not sent at all. Other key formats are not detected.
  * A Python guard keeps `consoleUploadOperations.json` equal to the server's registry.
  */
 import type { CommandDef } from './commandRegistry';
