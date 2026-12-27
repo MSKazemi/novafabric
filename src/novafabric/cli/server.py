@@ -36,6 +36,7 @@ from novafabric.cli._path_arg import (
     require_text,
     require_utf8,
     sqlite_file_problem,
+    unlistable_directory_problem,
 )
 from novafabric.cli._port import EXIT_PORT_IN_USE, address_in_use
 
@@ -432,9 +433,15 @@ def _start_input_problem(cfg: "ServerConfig", log_format: str) -> Optional[str]:
         if not _libpq_can_read(dsn):
             # Not shown, nor is libpq's message: either may name the password.
             return "NOVAFABRIC_POSTGRES_DSN is not a connection string libpq can read."
-    return sqlite_file_problem(
+    problem = sqlite_file_problem(
         Path(cfg.db_path) if cfg.db_path else _nf_paths.registry_db_path()
     )
+    if problem is None:
+        # It started, reported healthy, then listed nothing or answered 500.
+        capsules = _nf_paths.default_capsule_dir()
+        if (reason := unlistable_directory_problem(capsules)) is not None:
+            problem = f"the capsule directory {capsules} cannot be listed ({reason})."
+    return problem
 
 
 #: uvicorn kills a worker that does not answer within this time, and starts another. The time

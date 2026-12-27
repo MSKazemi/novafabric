@@ -23,6 +23,7 @@ from novafabric.cli._path_arg import (
     non_empty_path,
     require_local_path,
     require_sqlite_database,
+    unlistable_directory_problem,
 )
 
 if TYPE_CHECKING:
@@ -124,10 +125,15 @@ def usage_reconcile_cmd(
     if capsule_dir is not None and not capsule_dir.is_dir():
         typer.echo(f"--capsule-dir is not a directory: {capsule_dir}", err=True)
         raise typer.Exit(code=1)
+    store = capsule_dir or default_capsule_dir()
+    # A store that cannot be listed measures as zero too.
+    if (problem := unlistable_directory_problem(store)) is not None:
+        typer.echo(f"error: the capsule directory {store} cannot be listed ({problem}).", err=True)
+        raise typer.Exit(code=1)
     cfg, resolved_db = _load(config, db_path)
     try:
         result = reconcile(
-            capsule_dir or default_capsule_dir(),
+            store,
             apply=apply,
             actor=actor,
             db_path=resolved_db,

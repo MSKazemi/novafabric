@@ -31,6 +31,7 @@ from novafabric.cli._path_arg import (
     require_directory,
     require_local_path,
     require_sqlite_database,
+    unlistable_directory_problem,
 )
 from novafabric.cli._port import EXIT_PORT_IN_USE, address_in_use
 
@@ -439,6 +440,13 @@ def serve_cmd(
     # Resolve directories
     requested = (capsule_dir or default_capsule_dir()).absolute()
     resolved_capsule_dir = requested.resolve()
+    if (problem := unlistable_directory_problem(resolved_capsule_dir)) is not None:
+        console.print(
+            f"[red]error:[/red] the capsule directory {safe(resolved_capsule_dir)} "
+            f"cannot be listed ({safe(problem)}).",
+            soft_wrap=True,
+        )
+        raise typer.Exit(code=2)
     if not resolved_capsule_dir.exists():
         # Not fatal — user might want to browse the registry alone.
         if capsule_dir is None and not os.environ.get("NOVAFABRIC_CAPSULE_DIR"):
