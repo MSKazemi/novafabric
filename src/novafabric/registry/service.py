@@ -14,6 +14,7 @@ from typing import Any
 
 from novafabric._capsule_fs import open_capsule_member_for_write
 from novafabric._command_line import nova_command
+from novafabric._numbers import finite_number
 from novafabric._paths import default_capsule_dir
 from novafabric._stored_record import (
     StoredRecordError,
@@ -906,19 +907,23 @@ def _unexplained_failures(
 
 
 def _result_score(row: sqlite3.Row) -> float:
-    """The numeric score of one result, else 1.0/0.0 from its pass flag."""
-    if row["score_json"]:
-        try:
-            parsed = json.loads(row["score_json"])
-        except (json.JSONDecodeError, TypeError):
-            parsed = None
-        if isinstance(parsed, (int, float)) and not isinstance(parsed, bool):
-            return float(parsed)
-        if isinstance(parsed, dict):
-            score = parsed.get("score")
-            if isinstance(score, (int, float)) and not isinstance(score, bool):
-                return float(score)
-    return 1.0 if row["passed"] else 0.0
+    """The numeric score of one result, else 1.0/0.0 from its pass flag.
+
+    The pass flag stands in only where no score is recorded. A recorded one that is not a
+    finite number, or a record that cannot be read, is 0.0: it never meets a threshold.
+    """
+    flag = 1.0 if row["passed"] else 0.0
+    if not row["score_json"]:
+        return flag
+    try:
+        parsed = json.loads(row["score_json"])
+    except (ValueError, TypeError, RecursionError):
+        return 0.0
+    score = parsed.get("score") if isinstance(parsed, dict) else parsed
+    if score is None:
+        return flag
+    number = finite_number(score)
+    return 0.0 if number is None else number
 
 
 def _latest_eval_score(conn: sqlite3.Connection, asset_id: str) -> float | None:
