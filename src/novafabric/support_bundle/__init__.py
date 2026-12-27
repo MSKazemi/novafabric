@@ -113,10 +113,10 @@ MASKING_LIMIT_LINES: tuple[str, ...] = (
     "holds a space, a bracket, <, >, =, +, ;, a comma or a backslash, or if the",
     "line was cut off (token=\"; two words\"). After a password name, such a value",
     "without a digit that holds a bracket, <, >, =, + or a backslash is not",
-    "replaced either. An sk- key",
-    "split by an apostrophe stays where the rest is s, t, d, m, ll, re or ve, is",
-    "auth before a colon, or is fewer than eight letters right after sk- or a",
-    "prefix that ends in -.",
+    "replaced either. A line that holds",
+    "an sk- key split by an apostrophe is replaced whole. Such a key is not",
+    "recognised where the rest is s, t, d, m, ll, re or ve, or is fewer than",
+    "eight letters right after sk- or a prefix that ends in -.",
 )
 
 #: Why each static member is in the bundle, as printed in ``MANIFEST.txt``.

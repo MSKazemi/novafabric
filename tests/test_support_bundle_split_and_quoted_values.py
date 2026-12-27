@@ -639,9 +639,106 @@ def test_a_long_line_with_split_keys_is_masked_quickly(unit: str) -> None:
     assert time.process_time() - started < 5
 
 
-def test_a_split_key_leaves_the_word_auth_to_its_own_rule() -> None:
-    """The password looks like a URL, so its rule reads it only after the other rules."""
-    password = "Plain" + "wordsecret"
-    line = f"sk-proj-abcd'auth:bob:{password}sk-admin-https://{_NL},"
+_P = "Zq9x" + "Passw0rd"
+
+#: Lines on which another rule, or none, would leave a part readable next to the split key.
+_LINES_WITH_A_SPLIT_KEY = [
+    f"secret: -u sk-abcd'efgh1234:{_P}",
+    f"password=--token 'sk-'abcdefgh12:{_P}",
+    f"token=>'sk-'7'\"'\"'h,{_P}",
+    f"sk-a'x\u200bauth={_P}",
+    f"-u sk-abcd'auth:{_P}",
+    f"sk-proj-abcd'auth:bob:{_P}sk-admin-https://{_NL},",
+    f"sk-proj-a1b2c3d4e5f6g7h8i9j0k1'--password {_TAIL}",
+    f"--password sk-proj-abcd'efghij&{_TAIL}",
+    f"2026-12-27 ERROR key sk-ab'abcd rejected for {_P}",
+    f"sk\u200b-ab'abcd {_P}",
+]
+
+
+@pytest.mark.parametrize("line", _LINES_WITH_A_SPLIT_KEY)
+def test_a_line_with_a_split_key_is_replaced_whole(line: str) -> None:
+    assert redact_line(line) == REDACTED
+    assert mask_record_text(line) == REDACTED
+    assert redact_value({"message": line}) == {"message": REDACTED}
+
+
+def test_only_the_lines_with_a_split_key_are_replaced() -> None:
+    text = f"start ok\n-u sk-abcd'auth:{_P}\r\nstill here\nsk-ab'abcd\n"
+    shown = f"start ok\n{REDACTED}\r\nstill here\n{REDACTED}\n"
+    assert redact_line(text) == shown
+    assert mask_record_text(text) == shown
+    assert redact_value([text]) == [shown]
+
+
+@pytest.mark.parametrize("name", ["password:", "password =", "-u", "authorization:"])
+def test_a_name_on_a_replaced_line_still_masks_the_next_one(name: str) -> None:
+    value = f"bob:{_P}" if name == "-u" else _P
     for mask in (redact_line, mask_record_text):
-        assert password not in mask(line), mask(line)
+        out = mask(f"sk-ab'abcd {name}\n{value}\nstill here")
+        assert _P not in out, out
+        assert out.startswith(f"{REDACTED}\n") and out.endswith("still here"), out
+
+
+def test_a_key_block_beside_a_split_key_keeps_the_other_lines() -> None:
+    begin, end = "-----BEGIN PRIVATE" + " KEY-----", "-----END PRIVATE" + " KEY-----"
+    body = "MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcw" * 2
+    out = redact_line(f"{begin}\n{body}\n{body}\n{end}\nsk-ab'abcd\nstill here")
+    assert out == f"{begin}\n{REDACTED}\n{end}\n{REDACTED}\nstill here"
+
+
+def test_a_record_with_a_split_key_and_an_unseen_character_is_replaced_whole() -> None:
+    text = f"key sk-'abcdefgh12 \"password\":\nbob:{_P}\n{_TAIL} Bearer \u200b\nsk-ab'abcd"
+    assert mask_record_text(text) == REDACTED
+
+
+def test_a_user_flag_that_ends_a_split_key_still_masks_the_next_line() -> None:
+    for mask in (redact_line, mask_record_text):
+        out = mask(f"sk-ab'-u\nbob:{_P}\nstill here")
+        assert out == f"{REDACTED}\n{REDACTED}\nstill here", out
+
+
+def test_nothing_is_shown_where_a_rule_joins_the_lines_beside_a_split_key() -> None:
+    text = f'"password": [\n"{_P}",\n"{_TAIL}"\n]\nsk-ab\'abcd'
+    for mask in (redact_line, mask_record_text):
+        out = mask(text)
+        assert _P not in out and _TAIL not in out and "abcd" not in out, out
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "the task-'collector' step",
+        "task-a'b12345678 ran",
+        "disk-usage'0123456789 is high",
+        "pip install sk-learn",
+        "sk-learn's `fit` and sk-image's",
+        "'sk-'prod is the prefix",
+        "auth: ok",
+        "auth: error: refused",
+        "auth: user's token expired",
+        "auth: basic handshake failed",
+    ],
+)
+def test_a_line_without_a_split_key_stays_readable(line: str) -> None:
+    text = f"{line}\nsk-ab'abcd\n{line}"
+    for mask in (redact_line, mask_record_text):
+        assert mask(line) == line
+        assert mask(text) == f"{line}\n{REDACTED}\n{line}"
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "sk-ab'abcd " * 18_000,
+        "sk-ab'abcd\n" * 18_000,
+        "sk-" + "a'" * 100_000,
+        "sk-" * 66_000 + "'",
+        "\\n" * 66_000 + "sk-'",
+        "x\n" * 100_000 + "sk-ab'abcd",
+    ],
+)
+def test_200_000_characters_with_a_split_key_take_little_time(text: str) -> None:
+    started = time.process_time()
+    redact_line(text)
+    assert time.process_time() - started < 20

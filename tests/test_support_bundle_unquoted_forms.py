@@ -63,10 +63,14 @@ def test_the_rest_of_a_key_split_by_apostrophes_is_masked(text: str) -> None:
 
 
 @pytest.mark.parametrize("name", ["api_token", "password"])
-def test_a_name_after_a_split_key_keeps_its_value_masked(name: str) -> None:
-    for text in (f"{_SK}ab'{name}: {_X}", f"{_SK}ab'12345678'{name}={_X}"):
+def test_a_name_after_a_split_key_goes_with_its_line(name: str) -> None:
+    for text in (f"{_SK}ab'12345678'{name}={_X}",):
         _assert_masked(text)
-        assert name in redact_line(text)
+        assert redact_line(text) == REDACTED
+    # ``sk-ab'`` before a name with a value of its own is no split key: the name rules read it.
+    text = f"{_SK}ab'{name}: {_X}"
+    _assert_masked(text)
+    assert name in redact_line(text)
 
 
 @pytest.mark.parametrize(

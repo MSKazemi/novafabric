@@ -111,10 +111,11 @@ and capture records more of a model reply. See [the release note](docs/releases/
 - **More split keys and quoted values are masked.** Capsule rule pack 0.15.7 (39 rules) adds a rule
   for an `sk-` key with an apostrophe inside it, when what follows the apostrophe has 8 characters or
   more and a digit. The support bundle and exported records (ruleset `v30`, experimental) also mask a
-  rest of one to seven letters after such an apostrophe (not an English ending such as `'s`, or
-  `auth` before a colon), and, after a token or key name, a quoted value that is `;` and one word of 8
-  characters or more. On a line that holds a split key, the other rules read the line before the key is
-  replaced, so what they mask stays masked. Not every form is covered: what stays readable is listed in
+  rest of one to seven letters after such an apostrophe (not an English ending such as `'s`), and,
+  after a token or key name, a quoted value that is `;` and one word of 8 characters or more. They
+  replace a line holding such a split key whole, so nothing on that line stays readable; of a text of
+  several lines, the other lines stay, except in some cases where more is replaced. Not every form is
+  covered: what stays readable is listed in
   [the Run Capsule page](docs/architecture/run-capsule.md) and
   [the CLI reference](docs/cli-reference.md).
 
