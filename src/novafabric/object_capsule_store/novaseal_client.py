@@ -99,7 +99,8 @@ class NovaSealClient:
     def is_current(self, leaf: NovaSealLeaf) -> bool:
         """Whether *leaf* was made by the current key and the log still holds it.
 
-        ``True`` when this cannot be told (the leaf or the signer reports nothing).
+        ``True`` when this cannot be told (the leaf or the signer reports nothing),
+        ``False`` for a saved log position that is not one.
 
         Raises:
             NovaSealUnavailable: the certificate or the log cannot be read.
@@ -109,7 +110,13 @@ class NovaSealClient:
         if ref is None or holds is None:
             return True
         try:
-            return bool(holds(int(ref["log_index"]), ref["log_hash"], ref["keyid"]))
+            index = int(ref["log_index"])
+        except ValueError:
+            return False  # damaged: no log can answer for it, so sign again
+        if not 0 <= index < 2**63:
+            return False
+        try:
+            return bool(holds(index, ref["log_hash"], ref["keyid"]))
         except Exception as exc:
             raise NovaSealUnavailable(cause=str(exc)) from exc
 

@@ -507,3 +507,18 @@ def test_a_saved_leaf_is_used_only_while_key_and_log_hold_it(
         assert store.list_capsules("t", "r") == [uri]
         assert sealer._merkle.tree_size() == leaves
     wal.close()
+
+
+@pytest.mark.parametrize("index", ["x", "", "-1", str(2**64)])
+def test_a_damaged_saved_log_position_is_signed_again_not_waited_for(index: str) -> None:
+    class _Seal:
+        def holds_leaf(self, leaf_index: int, leaf_hash: str, keyid: str) -> bool:
+            raise AssertionError("a position that is not one must not be looked up")
+
+    leaf = NovaSealLeaf(
+        leaf_hash="leaf",
+        signed_at="2026-07-14T00:00:00Z",
+        dsse_envelope_bytes=b"{}",
+        log_ref={"log_index": index, "log_hash": "h", "keyid": "k"},
+    )
+    assert NovaSealClient(_Seal()).is_current(leaf) is False

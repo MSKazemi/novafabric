@@ -476,3 +476,65 @@ class TestPostgresMerkleLogBenchmark:
             f"{worst_heads_ms:.1f}ms, past its {EVERY_HEAD_CEILING_MS}ms ceiling "
             f"(all runs: {ms(every_head)})."
         )
+
+
+# ---------------------------------------------------------------------------
+# A read must not leave the sealing connection inside a transaction
+# ---------------------------------------------------------------------------
+
+
+class _StubCursor:
+    def __init__(self, conn: "_StubConn") -> None:
+        self._conn = conn
+
+    def __enter__(self) -> "_StubCursor":
+        return self
+
+    def __exit__(self, *exc: object) -> None:
+        return None
+
+    def execute(self, sql: str, params: object = None) -> None:
+        # As psycopg with autocommit off: the first statement opens a transaction,
+        # and a failed one leaves it open and aborted.
+        self._conn.in_transaction = True
+        if self._conn.error is not None:
+            raise self._conn.error
+
+    def fetchone(self) -> "tuple[str] | None":
+        return self._conn.row
+
+
+class _StubConn:
+    def __init__(
+        self, row: "tuple[str] | None" = None, error: "Exception | None" = None
+    ) -> None:
+        self.row, self.error, self.in_transaction = row, error, False
+
+    def cursor(self) -> _StubCursor:
+        return _StubCursor(self)
+
+    def rollback(self) -> None:
+        self.in_transaction = False
+
+
+@pytest.mark.parametrize(
+    ("conn", "raised"),
+    [
+        (_StubConn(row=("ab" * 32,)), None),
+        (_StubConn(row=None), "not found"),
+        (_StubConn(error=RuntimeError("statement timeout")), "statement timeout"),
+    ],
+    ids=["found", "absent", "failed-read"],
+)
+def test_get_leaf_hash_ends_its_transaction(conn: _StubConn, raised: "str | None") -> None:
+    from novafabric.trust.novaseal.merkle import PostgresMerkleLog
+
+    log = PostgresMerkleLog("postgresql://unused/unused")
+    log._conn = conn
+
+    if raised is None:
+        assert log.get_leaf_hash(0) == "ab" * 32
+    else:
+        with pytest.raises(Exception, match=raised):
+            log.get_leaf_hash(0)
+    assert conn.in_transaction is False
