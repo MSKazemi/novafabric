@@ -1083,9 +1083,10 @@ default the message is a `WARNING` log record of `novafabric.capture.key_notice`
 own function to show it elsewhere.
 
 Raises (all importable from `novafabric.registry.service`):
-- `DuplicateAssetError` — `name@version` is already registered.
+- `DuplicateAssetError` — `name@version` is already registered, under this or another spelling
+  (`1.0` for `1.0.0`).
 - `VersionReuseError` (a `DuplicateAssetError` subclass) — `name@version` was in
-  `production` before; its version number can never be reused.
+  `production` before; its version number can never be reused, under any spelling.
 - `RegistrationStatusError` — the spec declares a status other than `development`.
 
 ### `list_assets(asset_type, status, db_path=None) → list[dict]`

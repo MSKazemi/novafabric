@@ -94,7 +94,11 @@ def rollback(call: Call) -> tuple[dict[str, Any], str]:
     if (version := _of_body(call, "to_version")) is not None:
         args["to_version"] = version
     back = ("--to", version) if isinstance(version, str) else None
-    return args, nova_command("nova rollback", call["name"], options=[back])
+    kind = None
+    if (asset_type := _of_body(call, "asset_type")) is not None:
+        args["asset_type"] = asset_type
+        kind = ("--type", asset_type) if isinstance(asset_type, str) else None
+    return args, nova_command("nova rollback", call["name"], options=[kind, back])
 
 
 def score(call: Call) -> tuple[dict[str, Any], str]:

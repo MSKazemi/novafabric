@@ -21,6 +21,17 @@ components:
       - role
       title: ApproveRequest
       type: object
+    AssetType:
+      enum:
+      - model
+      - agent
+      - prompt
+      - tool
+      - dataset
+      - evaluation
+      - deployment
+      title: AssetType
+      type: string
     AssignRoleRequest:
       properties:
         role:
@@ -1570,6 +1581,10 @@ components:
           default: dashboard
           title: Actor
           type: string
+        asset_type:
+          anyOf:
+          - $ref: '#/components/schemas/AssetType'
+          - type: 'null'
         confirmed:
           default: false
           title: Confirmed

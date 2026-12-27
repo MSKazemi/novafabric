@@ -331,6 +331,7 @@ from novafabric.serve.tenancy import assert_multi_tenant_ready
 from novafabric.serve.topology import TDP_SUBPROTOCOL
 from novafabric.serve.unsent import UnsentReportsMiddleware, unsent_reports_dependency
 from novafabric.serve.validation_errors import install_bounded_validation_errors
+from novafabric.spec.models import AssetType
 
 if TYPE_CHECKING:
     from novafabric.compliance.audit.models import AuditReport
@@ -920,6 +921,8 @@ class RollbackRequest(BaseModel):
     #: Version to restore, as ``nova rollback --to``. Absent: chosen automatically.
     #: Never empty: that would silently be the automatic choice.
     to_version: str | None = Field(default=None, min_length=1)
+    #: Asset type to roll back, as ``nova rollback --type``.
+    asset_type: AssetType | None = None
     actor: str = "dashboard"
     confirmed: bool = False
 
@@ -6443,9 +6446,15 @@ def create_app(
         args = {"name": name, "reason": body.reason}
         if body.to_version is not None:
             args["to_version"] = body.to_version
+        asset_type = None if body.asset_type is None else body.asset_type.value
+        if asset_type is not None:
+            args["asset_type"] = asset_type
         cli_equivalent = nova_command(
             "nova rollback", name,
-            options=[None if body.to_version is None else ("--to", body.to_version)],
+            options=[
+                None if asset_type is None else ("--type", asset_type),
+                None if body.to_version is None else ("--to", body.to_version),
+            ],
         )
         try:
             # ADR-0312 D1: only a version with production history is restored
@@ -6457,6 +6466,7 @@ def create_app(
                 actor=body.actor,
                 db_path=db_path,
                 policy_subject=f"serve:{actor_fp}",
+                asset_type=asset_type,
             )
         except (InvalidLifecycleTransitionError, PromotionBlockedError, StoredRecordError) as e:
             audit.append(

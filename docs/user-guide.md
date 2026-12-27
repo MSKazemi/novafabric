@@ -2611,7 +2611,12 @@ Designed for incident response — no manual registry queries needed.
 ```bash
 nova rollback my-agent --actor on-call-eng
 nova rollback my-agent --to v1.8.0 --actor on-call-eng   # explicit target
+nova rollback support --type model                       # the name has several types
 ```
+
+A rollback changes one asset type only: the type of the `--to` version, else the only type with a
+version of that name in production. With more than one, it writes nothing and asks for `--type`
+(works today).
 
 Steps performed in a single DB transaction:
 1. Find the current `production` version (error if none).

@@ -9073,6 +9073,13 @@ duplicate), even after `nova unregister`: other systems pin that version, and ne
 under the same number would silently change what the pin means. Register the new content
 as a new version. Every registration writes a `register` row to the status history.
 
+**Another spelling of a version is the same version** (works today). `v1.0.0`, `1.0` and `01.0.0`
+name `1.0.0`, so each is refused (exit 1) while `1.0.0` is registered, and for ever once it was
+in production. Otherwise `name@1.0`, which finds `1.0.0`, would come to mean other content.
+Build metadata is part of the version: `1.0.0+build.2` is not another spelling of `1.0.0`.
+Versions that a registry already holds under two spellings stay as they are, each found by its
+exact text.
+
 A version that a protected label points at but that is no longer registered can't be
 registered again either (same exit code): register the content as a new version and move the
 label with `nova label propose-move`.
@@ -10926,7 +10933,8 @@ the text is safe.
 
 A version number is never reused. The next number is one past the highest the registry has
 ever issued for that `prompt_id`, counting unregistered versions from the status history, so
-`prompt:<id>@<n>` keeps naming the content it named when it was first registered. A number
+`prompt:<id>@<n>` keeps naming the content it named when it was first registered. A number that
+an asset of the same name spells differently (`1.0.0` for `1`) is skipped too. A number
 that was in production is refused outright (`VersionReuseError`, exit 1), the same guard
 `nova register` applies to assets (ADR-0312). Each registration writes a `register` row to
 the status history, bound to the new row's id and spec digest, with `cli-user` as the actor.
@@ -11374,7 +11382,14 @@ Atomically roll back an asset to its most recent previous production version.
 ```bash
 nova rollback my-agent --actor on-call-eng
 nova rollback my-agent --to v1.8.0 --actor on-call-eng
+nova rollback support --type model
 ```
+
+**One asset type** (works today). A name can be registered under several types, and a rollback
+changes only one: the type of the `--to` version, else the only type with a version of that name
+in production. When there is more than one such type, the command writes nothing, exits 1 and
+prints the `nova rollback … --type` command for each. The output and the audit entry show the
+type.
 
 Steps performed in one DB transaction:
 1. Find the current `production` version (error if none). `nova promote` does not archive an
@@ -11415,6 +11430,8 @@ these columns existed count only if they are no older than the current registrat
 
 Options:
 - `--to <version>` — target an explicit rollback version instead of auto-discovery.
+- `--type <type>`, `-t` — the asset type to roll back (`model`, `agent`, `prompt`, `tool`,
+  `dataset`, `evaluation` or `deployment`).
 - `--actor <id>` — recorded in the audit log and as `promoted_by` (default: `cli-user`).
 - `--db <path>` — registry DB to use (default: `NOVAFABRIC_DB_PATH`, else `$NOVAFABRIC_HOME/registry.db`).
 
