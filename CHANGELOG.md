@@ -11,12 +11,6 @@ longer forwards the submitting shell's environment (ADR-0270).
 
 ## [Unreleased]
 
-### Added
-
-- Console: **starting views** *(experimental)*. Appearance → Starting view (Developer, Evidence,
-  Operations) puts that work's tabs first and chooses the screen a bare `/dashboard` address opens.
-  It hides no tab and changes no permission.
-
 ## [0.126.0] - 2026-12-27
 
 A correctness and security minor release with some behaviour changes; **read the upgrade notes before you
