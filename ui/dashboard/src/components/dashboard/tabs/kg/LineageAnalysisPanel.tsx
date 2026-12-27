@@ -17,6 +17,7 @@ import { Button, Input, SegmentedControl } from '../../../ui/primitives';
 import type { Segment } from '../../../ui/primitives';
 import StatusMark from '../../../ui/primitives/StatusMark';
 import { inputClass } from './shared';
+import PartNotice from '../../../ui/PartNotice';
 
 type Analysis = 'detect' | 'attack-path' | 'blast-radius';
 type Direction = 'downstream' | 'upstream';
@@ -210,7 +211,7 @@ function Answer({ outcome }: { outcome: Outcome }) {
       <Sentence>
         {a.entity} {upstream ? 'comes from' : 'affects'} {counted(entities.length, 'entity', 'entities')}.
       </Sentence>
-      {a.truncated && <Note>The search stopped at depth {a.max_depth}. There may be more beyond it.</Note>}
+      {a.truncated && <PartNotice testId="lineage-analysis-part" shown={`The search stopped at depth ${a.max_depth}.`}>There may be more beyond it.</PartNotice>}
       {entities.length > 0 && (
         <ResultTable
           label={`Entities that ${a.entity} ${upstream ? 'comes from' : 'affects'}`}

@@ -16,6 +16,7 @@ import { alertTriage } from '../triage/triageModel';
 import { ALERTING_OFF_REASON, alertCounts, alertWindow, type CountValue } from '../triage/alertCounts';
 import type { InvestigationLinkContext, InvestigationTarget } from '../../../lib/investigationContext';
 import EmptyState from '../../ui/EmptyState';
+import FeatureUnavailable from '../../ui/FeatureUnavailable';
 
 // Operational alerts feed (ADR-0192). Reads /api/alerts/recent — the
 // hash-chained audit log's alert.delivery entries merged with recent ops.*
@@ -199,10 +200,13 @@ export default function AlertsTab({ onInvestigate }: AlertsTabProps = {}) {
     >
       <div className="space-y-4">
         {data && !data.alerting_configured && (
-          <div data-testid="alerting-off" className="rounded border border-[color-mix(in_oklab,var(--color-status-pending)_35%,transparent)] bg-[var(--color-pending-tint)] px-3 py-2 text-[11px] font-mono text-[var(--color-text-muted)]">
-            No alert endpoint is configured on this server. NovaFabric’s built-in sources record no alert
-            without one, not even locally, so an empty feed does not mean nothing failed. Set a{' '}
-            <code>NOVA_ALERTS_*</code> endpoint here and for the commands that should raise alerts.
+          <div data-testid="alerting-off">
+            <FeatureUnavailable
+              feature="Alert recording"
+              reason="No alert endpoint is configured on this server. NovaFabric’s built-in sources record no alert without one, not even locally, so an empty feed does not mean nothing failed."
+              enable="export NOVA_ALERTS_WEBHOOK=<webhook URL>"
+              enableNote="set it for nova serve and for the commands that should raise alerts, then restart them"
+            />
           </div>
         )}
         {data && query.error && (

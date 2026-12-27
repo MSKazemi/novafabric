@@ -13,6 +13,8 @@ import { FIELD_EDGE } from '../../../../lib/fieldClass';
 import { LoadFailedNotice } from '../../../ui/SuggestionsNotice';
 import LoadError from '../../../ui/LoadError';
 import { novaCommand } from '../../../../lib/shell';
+import { ErrorBox } from '../../helpers';
+import EmptyState from '../../../ui/EmptyState';
 
 export function RegisterDialog({
   open,
@@ -128,9 +130,7 @@ export function EvalDialog({
             <div data-testid="eval-history-error"><LoadError what="the eval history" error={historyError} /></div>
           )}
           {!historyLoading && !historyError && history !== null && history.length === 0 && (
-            <p className="text-[10px] text-[var(--color-text-faint)]">
-              No eval runs recorded yet for this asset.
-            </p>
+            <EmptyState variant="line" message="No eval runs recorded yet for this asset." />
           )}
           {!historyLoading && !historyError && history && history.length > 0 && (
             <EvalHistoryChart history={history} />
@@ -205,7 +205,7 @@ export function PromoteDialog({
               </div>
             </div>
             {error && (
-              <p className="text-[11px] text-[var(--color-status-failure)] rounded bg-[color-mix(in_oklab,var(--color-status-failure)_10%,transparent)] px-2 py-1">{error}</p>
+              <ErrorBox size="compact" message={error} />
             )}
             <label className="flex items-center gap-2 text-[var(--color-text-muted)]">
               <input type="checkbox" checked={force} onChange={e => setForce(e.target.checked)} className="accent-[var(--color-status-failure)]" />
@@ -258,7 +258,7 @@ export function RollbackDialog({
       details={target && (
         <div className="mt-2 space-y-2">
           {error && (
-            <p id="rollback-error" role="alert" className="text-[var(--color-status-failure)]">{error}</p>
+            <ErrorBox size="compact" message={error} id="rollback-error" />
           )}
           {versions.length > 0 && (
             <label className="block">

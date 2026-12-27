@@ -17,6 +17,7 @@ import LoadError from '../ui/LoadError';
 import { isFailedRunStatus } from '../dashboard/tabs/runs/eventModel';
 import { FIELD_EDGE } from '../../lib/fieldClass';
 import { readFailureText } from '../../lib/capabilityState';
+import EmptyState from '../ui/EmptyState';
 
 // ─── Error boundary ───────────────────────────────────────────────────────────
 
@@ -385,7 +386,7 @@ export default function CapsuleInspector({ capsuleData, onCompareTo }: CapsuleIn
                         </li>
                       ))}
                       {pickerRuns !== null && pickerRuns.filter(r => r.run_id !== runId).length === 0 && (
-                        <li className="px-3 py-2 text-xs text-[var(--color-text-faint)]">No other runs available.</li>
+                        <li className="px-3 py-2"><EmptyState variant="line" message="No other runs available." /></li>
                       )}
                     </ul>
                   </div>

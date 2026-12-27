@@ -19,6 +19,7 @@ import { loadedCount, type TracePart } from './tracePart';
 import StatusMark from '../ui/primitives/StatusMark';
 import WindowedRows from './WindowedRows';
 import { callOutcome, durationText, recordedDuration } from './callFacts';
+import EmptyState from '../ui/EmptyState';
 
 /** The event a drawn model/tool call row stands for (#268 synchronized selection). */
 export interface TraceRowEvent {
@@ -566,15 +567,13 @@ export default function TraceWaterfall({ trace, modelCalls, toolCalls, part, syn
       <div>
         {liveRegion}
         {notDrawnNote}
-        <div className="p-8 text-center">
-          <p className="text-sm text-[var(--color-text-muted)]">
-            {spansNotLoaded
+        <EmptyState message={<>
+          {spansNotLoaded
               ? `The root span is not among the trace spans loaded so far (${loadedCount(trace.length, part.totals.spans)}), so the tree cannot be drawn yet. The Thread shows the loaded calls without it.`
               : trace.length === 0
               ? 'No trace spans recorded in this capsule.'
               : `${trace.length} span${trace.length === 1 ? ' is' : 's are'} recorded, but no root span, so the tree cannot be drawn.`}
-          </p>
-        </div>
+        </>} />
       </div>
     );
   }

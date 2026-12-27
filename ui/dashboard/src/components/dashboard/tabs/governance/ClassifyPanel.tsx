@@ -7,6 +7,7 @@ import { SuggestInput } from '../../../ui/SuggestInput';
 import CopyButton from '../../../ui/CopyButton';
 import { EU_TIER_CONFIG, NIST_IMPACT_CONFIG, VOCAB_OPTIONS } from './tiers';
 import { FIELD_EDGE } from '../../../../lib/fieldClass';
+import { ErrorBox } from '../../helpers';
 
 // ── Classification result display ─────────────────────────────────────────────
 
@@ -193,9 +194,7 @@ export default function ClassifyPanel({ runIds }: { runIds: string[] }) {
       </button>
 
       {error && (
-        <div className="text-xs text-[var(--color-status-failure)] bg-[color-mix(in_oklab,var(--color-status-failure)_8%,transparent)] border border-[color-mix(in_oklab,var(--color-status-failure)_25%,transparent)] rounded px-3 py-2">
-          {error}
-        </div>
+        <ErrorBox size="compact" message={error} />
       )}
 
       {result && (

@@ -7,6 +7,8 @@ import { SuggestInput } from '../../../ui/SuggestInput';
 import CopyButton from '../../../ui/CopyButton';
 import { inputClass, labelClass, type KGEdge, type MCPServerEdge, type ModelEdge, type ToolEdge } from './shared';
 import { novaCommand, orPlaceholder } from '../../../../lib/shell';
+import { ErrorBox } from '../../helpers';
+import PartNotice from '../../../ui/PartNotice';
 
 function EdgeTable<T extends KGEdge>({
   title,
@@ -129,17 +131,15 @@ export default function AgentQueryPanel({ runIds }: { runIds: string[] }) {
       </button>
 
       {error && (
-        <div className="text-xs text-[var(--color-status-failure)] bg-[color-mix(in_oklab,var(--color-status-failure)_8%,transparent)] border border-[color-mix(in_oklab,var(--color-status-failure)_25%,transparent)] rounded px-3 py-2 font-mono">
-          {error}
-        </div>
+        <ErrorBox size="compact" message={error} />
       )}
 
       {resultFor !== '' && resultFor === agentId.trim() && (
         <div className="rounded border border-[var(--color-border)] bg-[var(--color-bg-sunken)] divide-y divide-[var(--color-border)]">
           {partial && (
-            <p className="px-3 py-2 text-[10px] text-[var(--color-text-faint)]">
-              Partial list — this agent has more edges than are shown.
-            </p>
+            <PartNotice testId="agent-edges-part" shown="Partial list —">
+              this agent has more edges than are shown.
+            </PartNotice>
           )}
           <EdgeTable<ModelEdge>
             title="model_id"

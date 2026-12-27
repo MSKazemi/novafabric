@@ -74,7 +74,7 @@ describe('IncidentsTab failed list', () => {
   it('a capped list says how many incidents exist', async () => {
     incidentList.mockResolvedValue({ ok: true, incidents: [open], count: 1, total: 7, truncated: true });
     render(<IncidentsTab />);
-    expect(await screen.findByText('Showing the newest 1 of 7 incidents; the open count covers only these.')).toBeTruthy();
+    expect(await screen.findByTestId('incidents-part')).toHaveTextContent('Showing the newest 1 of 7 incidents; the open count covers only these.');
   });
 
   it('a complete good list has no failure and no cap note, and reports the open count', async () => {

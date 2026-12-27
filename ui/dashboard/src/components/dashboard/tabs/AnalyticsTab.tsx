@@ -16,6 +16,7 @@ import UnusableCapsulesNotice from '../../ui/UnusableCapsulesNotice';
 import { useChartWidth } from '../../../lib/useChartWidth';
 import LoadError from '../../ui/LoadError';
 import EmptyState from '../../ui/EmptyState';
+import PartNotice from '../../ui/PartNotice';
 
 // Analytics tab — time-bucketed run metrics from /api/analytics/summary.
 // Charts are plain SVG on the dashboard tokens; series colors are
@@ -414,9 +415,9 @@ function QueryPanelBody() {
             {result.index.capsule_count} capsule(s) scanned, engine {result.index.engine}
           </p>
           {result.truncated_reasons?.map((reason) => (
-            <p key={reason} role="note" className="text-[10px] text-[var(--color-status-pending)]">
-              Partial: {reason}.
-            </p>
+            <PartNotice key={reason} role="note" testId="analytics-part" shown="Partial:">
+              {reason}.
+            </PartNotice>
           ))}
           <UnusableCapsulesNotice block={result.unusable_capsules} />
           <DataTable

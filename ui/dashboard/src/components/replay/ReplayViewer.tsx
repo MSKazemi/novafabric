@@ -4,6 +4,7 @@ import { diffReport as fixtureDiffReport, capsules, type DiffReport } from '../.
 import { approximateNotice, approximateStreamsOf, notComparedNotice } from '../diff/alignedComparison';
 import { diffWords, type WordSegment } from '../../lib/wordDiff';
 import { shortId } from '../../lib/shortId';
+import EmptyState from '../ui/EmptyState';
 
 // ---- word-level diff helpers (D-1) ----
 
@@ -363,7 +364,7 @@ export function DiffSection({ report }: { report?: DiffReport } = {}) {
       <div className="space-y-3">
         <DiffPanel title="Environment" change_count={d.sections.environment.changes.length}>
           {d.sections.environment.changes.length === 0 ? (
-            <p className="text-sm text-[var(--color-text-muted)]">No environment changes.</p>
+            <EmptyState variant="line" message="No environment changes." />
           ) : (
             <ul className="space-y-2">
               {d.sections.environment.changes.map((c, i) => (
@@ -450,7 +451,7 @@ export function DiffSection({ report }: { report?: DiffReport } = {}) {
 
         <DiffPanel title="Tool calls" change_count={(d.sections.tool_calls.changed ?? 0) + (d.sections.tool_calls.added ?? 0) + (d.sections.tool_calls.removed ?? 0)}>
           {d.sections.tool_calls.pairs.length === 0 ? (
-            <p className="text-sm text-[var(--color-text-muted)]">No tool calls recorded.</p>
+            <EmptyState variant="line" message="No tool calls recorded." />
           ) : (
             <>
               <p className="text-xs text-[var(--color-text-muted)] mb-3">

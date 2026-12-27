@@ -32,6 +32,7 @@ import WidgetCard, { UnavailableWidget } from './WidgetCard';
 import { downloadBlob, orderedRefs, spanOf } from './model';
 import { QUIET_TEXT_ON_TINT } from '../../../lib/quietText';
 import { novaCommand } from '../../../lib/shell';
+import PartNotice from '../../ui/PartNotice';
 
 type Selection = { kind: 'dashboard'; id: string } | { kind: 'widget'; id: string } | null;
 
@@ -147,13 +148,13 @@ function DashboardDetail({
       </div>
 
       {problems > 0 && (
-        <div role="status" className="rounded border border-[color-mix(in_oklab,var(--color-status-pending)_35%,transparent)] bg-[var(--color-pending-tint)] px-3 py-2 text-xs text-[var(--color-status-pending)]">
-          Partial: {problems} of {dashboard.widget_count} referenced widget{dashboard.widget_count === 1 ? '' : 's'} cannot
+        <PartNotice role="status" testId="dashboard-widgets-part" shown="Partial:">
+          {problems} of {dashboard.widget_count} referenced widget{dashboard.widget_count === 1 ? '' : 's'} cannot
           be rendered
           {dashboard.unresolved_widgets.length > 0 && <> — missing: <span className="font-mono">{dashboard.unresolved_widgets.join(', ')}</span></>}
           {dashboard.invalid_widgets.length > 0 && <> — refused: <span className="font-mono">{dashboard.invalid_widgets.join(', ')}</span></>}
           . Their panels say why.
-        </div>
+        </PartNotice>
       )}
 
       {widgets.length === 0 ? (
@@ -351,9 +352,9 @@ export default function DashboardsView({ refreshTick: externalTick = 0 }: { refr
           </div>
         )}
         {data.truncated && (
-          <p role="note" className="text-2xs text-[var(--color-status-pending)]">
-            Partial: {data.truncated_reasons?.join('; ') ?? 'not every file is listed'}.
-          </p>
+          <PartNotice role="note" testId="dashboards-list-part" shown="Partial:">
+            {data.truncated_reasons?.join('; ') ?? 'not every file is listed'}.
+          </PartNotice>
         )}
         <RefusedFiles files={invalid} />
       </nav>

@@ -40,6 +40,35 @@ test('the place filter works with the keyboard and stays in the address', async 
   await expect(page).toHaveURL(/cov=form/);
 });
 
+test('the family filter, the text filter and the row actions work with the keyboard alone', async ({ page }) => {
+  await mockApi(page);
+  await gotoDashboard(page, 'tab=commands&cmdview=coverage');
+  const family = page.getByRole('combobox', { name: 'Family' });
+  await family.focus();
+  await page.keyboard.press('ArrowDown');
+  await expect(page).toHaveURL(/covfam=/);
+  await page.keyboard.press('Tab');
+  await expect(page.getByRole('searchbox', { name: 'Filter commands' })).toBeFocused();
+
+  await gotoDashboard(page, 'tab=commands&cmdview=coverage&covq=label+list');
+  await page.getByRole('searchbox', { name: 'Filter commands' }).focus();
+  await page.keyboard.press('Tab');
+  await expect(page.getByRole('button', { name: 'Open form for nova label list' })).toBeFocused();
+  await page.keyboard.press('Enter');
+  await expect(page.getByRole('heading', { name: 'nova label list' })).toBeVisible();
+
+  await gotoDashboard(page, 'tab=commands&cmdview=coverage&covq=nova+diff');
+  await page.getByRole('searchbox', { name: 'Filter commands' }).focus();
+  // Other commands match the two words too: Tab on until the focus reaches the row of `nova diff`.
+  const openDiff = page.getByRole('row', { name: /nova diff\b/ }).getByRole('link', { name: 'Open Diff' });
+  for (let i = 0; i < 12 && !(await openDiff.evaluate((el) => el === document.activeElement)); i += 1) {
+    await page.keyboard.press('Tab');
+  }
+  await expect(openDiff).toBeFocused();
+  await page.keyboard.press('Enter');
+  await expect(page).toHaveURL(/\?tab=diff$/);
+});
+
 test('a row on a screen opens its tab, and Back returns to the same view', async ({ page }) => {
   await mockApi(page);
   await gotoDashboard(page, 'tab=commands&cmdview=coverage&covq=nova+diff');
@@ -64,7 +93,7 @@ for (const { label, width, height } of [
   { label: 'desktop', width: 1440, height: 900 },
   { label: 'phone', width: 390, height: 844 },
 ]) {
-  test(`at ${label} width the page does not scroll sideways and axe finds nothing serious`, async ({ page }) => {
+  test(`at ${label} width the page does not scroll sideways and axe finds no violation`, async ({ page }) => {
     // The scan reads every row of the table: the same limit as the other axe spec.
     test.setTimeout(120_000);
     await page.setViewportSize({ width, height });
@@ -73,7 +102,13 @@ for (const { label, width, height } of [
     await expect(page.getByRole('table', { name: TABLE })).toBeVisible();
     expect((await pageLevelOverflow(page)).offenders).toEqual([]);
     const results = await new AxeBuilder({ page }).analyze();
-    const serious = results.violations.filter((v) => v.impact === 'serious' || v.impact === 'critical');
-    expect(serious, JSON.stringify(serious.map((v) => [v.id, v.nodes.length]))).toEqual([]);
+    const found = (r: typeof results) => r.violations.map((v) => `${v.id} (${v.impact}): ${v.nodes.map((n) => n.target.join(' ')).slice(0, 3).join(' | ')}`);
+    expect(found(results)).toEqual([]);
+
+    // The same when the filters leave nothing: the empty state and its way back.
+    await gotoDashboard(page, 'tab=commands&cmdview=coverage&covq=zzzz');
+    await expect(page.getByRole('button', { name: 'Show all commands' })).toBeVisible();
+    expect((await pageLevelOverflow(page)).offenders).toEqual([]);
+    expect(found(await new AxeBuilder({ page }).analyze())).toEqual([]);
   });
 }

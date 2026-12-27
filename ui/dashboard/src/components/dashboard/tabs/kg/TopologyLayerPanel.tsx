@@ -4,6 +4,8 @@ import { useCallback, useRef, useState } from 'react';
 import { api } from '../../../../lib/api';
 import { isRefusal } from '../../../../lib/freshness';
 import { labelClass, type KGTopology } from './shared';
+import LoadError from '../../../ui/LoadError';
+import PartNotice from '../../../ui/PartNotice';
 
 const LAYER_COLORS: Record<string, string> = {
   Agent: 'text-[var(--color-accent)]',
@@ -79,16 +81,13 @@ export default function TopologyLayerPanel() {
       )}
 
       {error && (
-        <div className="text-[10px] font-mono text-[var(--color-status-failure)] bg-[color-mix(in_oklab,var(--color-status-failure)_8%,transparent)] border border-[color-mix(in_oklab,var(--color-status-failure)_25%,transparent)] rounded px-3 py-2">
-          {error}
-        </div>
+        <LoadError what="the knowledge graph topology" error={error} />
       )}
 
       {topo?.ok && topo.truncated && (
-        <div className="text-[10px] font-mono text-[var(--color-status-pending)] bg-[color-mix(in_oklab,var(--color-status-pending)_8%,transparent)] border border-[color-mix(in_oklab,var(--color-status-pending)_25%,transparent)] rounded px-3 py-2">
+        <PartNotice testId="topology-part" shown={`Showing ${topo.nodes.length.toLocaleString()} of ${totalNodes.toLocaleString()} nodes.`}>
           Graph bounded for rendering — {(topo.truncated_reason ?? []).join('; ') || 'result capped'}.
-          Showing {topo.nodes.length.toLocaleString()} of {totalNodes.toLocaleString()} nodes.
-        </div>
+        </PartNotice>
       )}
 
       {topo?.ok && (

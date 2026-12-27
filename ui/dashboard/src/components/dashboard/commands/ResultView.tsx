@@ -13,6 +13,7 @@ import StatusMark from '../../ui/primitives/StatusMark';
 import DataTable from '../../ui/DataTable';
 import { FAILURE_TEXT, type ReadOutcome } from './consoleRead';
 import { cellText, resultShape, resultSummary, verdictWord, type ResultShape, type Table } from './resultShape';
+import PartNotice from '../../ui/PartNotice';
 
 export type ResultState = ReadOutcome | { state: 'loading' } | null;
 
@@ -210,10 +211,9 @@ export default function ResultView({
       </div>
 
       {answer.truncated && (
-        <p className="flex items-start gap-2 text-xs text-[var(--color-text)]">
-          <StatusMark tone="pending" size={12} className="mt-0.5" />
-          <span>The server cut this result. It is not complete. Run the command in a terminal for all of it.</span>
-        </p>
+        <PartNotice testId="result-part" shown="The server cut this result.">
+          It is not complete. Run the command in a terminal for all of it.
+        </PartNotice>
       )}
       {answer.warnings.length > 0 && (
         <ul className="space-y-1 text-xs text-[var(--color-text-muted)]">

@@ -19,6 +19,7 @@ import { useCallback, useEffect, useId, useMemo, useRef, useState, type Keyboard
 import { explainPath, outlineItemParts, relationsOf, type Relation } from '../../../../lib/lineageOutline';
 import { splitNodeId, type ScopeEdge } from '../../../../lib/lineageScope';
 import { QUIET_TEXT_ON_TINT } from '../../../../lib/quietText';
+import EmptyState from '../../../ui/EmptyState';
 
 export interface LineageOutlineProps {
   /** Drawn node ids, in priority order. */
@@ -224,9 +225,7 @@ export default function LineageOutline({ nodeIds, edges, focus, hops, selected, 
 
   if (roots.length === 0) {
     return (
-      <p className="rounded border border-[var(--color-border)] bg-[var(--color-bg-raised)] px-3 py-2 text-xs text-[var(--color-text-muted)]">
-        {focus ? `The scope focus ${focus} is not among the drawn nodes, so the outline is empty.` : 'No lineage edges to outline.'}
-      </p>
+      <EmptyState variant="line" message={focus ? `The scope focus ${focus} is not among the drawn nodes, so the outline is empty.` : 'No lineage edges to outline.'} className="rounded border border-[var(--color-border)] bg-[var(--color-bg-raised)] px-3 py-2" />
     );
   }
 

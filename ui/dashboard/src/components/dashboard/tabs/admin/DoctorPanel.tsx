@@ -13,6 +13,7 @@ import {
   type MissingExtra,
   type SupportFailureKind,
 } from '../../../../lib/supportFailure';
+import LoadError from '../../../ui/LoadError';
 
 export default function DoctorPanel() {
   const [checks, setChecks] = useState<Array<{ name: string; ok: boolean; detail: string }> | null>(null);
@@ -69,7 +70,7 @@ export default function DoctorPanel() {
       </p>
       {/* Always mounted, so a result that moves no focus is still announced. */}
       <p className="sr-only" aria-live="polite">{loading ? 'Running diagnostics.' : doctorResultText(checks)}</p>
-      {err && <p role="alert" className="break-words text-xs text-[var(--color-status-failure)] font-mono">{err}</p>}
+      {err && <LoadError what="the diagnostics" error={err} />}
       {doctorOk === false && (
         <p role="alert" className="text-xs text-[var(--color-status-failure)]">
           The overall diagnostic check reported a failure, even if no individual check is listed as failed.

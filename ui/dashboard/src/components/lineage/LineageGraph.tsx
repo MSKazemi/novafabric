@@ -325,7 +325,7 @@ function LineageGraphInner({
 function EmptyDetail() {
   return (
     <div className="text-sm text-[var(--color-text-muted)] leading-relaxed">
-      <p className="font-medium text-[var(--color-text)] mb-2">No node selected</p>
+      <EmptyState variant="line" className="mb-2 font-medium" message="No node selected" />
       <p>
         Click a node to see its lineage edges, payload, and the surrounding subgraph.
       </p>
@@ -408,7 +408,7 @@ function NodeDetail({ node, edges }: { node: LineageNode; edges: LineageEdge[] }
           </div>
         )}
         {incoming.length === 0 && outgoing.length === 0 && (
-          <p className="text-xs text-[var(--color-text-muted)]">No edges from this node.</p>
+          <EmptyState variant="line" message="No edges from this node." />
         )}
       </div>
     </div>

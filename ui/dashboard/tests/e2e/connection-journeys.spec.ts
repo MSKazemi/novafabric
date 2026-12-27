@@ -183,7 +183,8 @@ for (const width of WIDTHS) {
 
       await expect(help(page).getByRole('heading', { name: 'Troubleshoot locally' })).toBeFocused();
       await expect(help(page)).toContainText('A health check failed or could not complete');
-      await expect(page.getByRole('alert')).toContainText('overall diagnostic check reported a failure');
+      // The API-key read, which this server does not answer, is an alert of its own.
+      await expect(page.getByRole('alert').filter({ hasText: 'overall diagnostic check reported a failure' })).toBeVisible();
       await expect(page.getByText('Diagnostics finished: 1 of 2 checks ok. Failed: opa_binary.')).toBeAttached();
       await keepPictures(page, testInfo, `failed-check-${width}-${theme}`);
 

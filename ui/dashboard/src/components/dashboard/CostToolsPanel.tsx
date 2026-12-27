@@ -18,6 +18,7 @@ import {
 import { FIELD_EDGE } from '../../lib/fieldClass';
 import ActionGateNote, { useActionAvailability } from '../ui/ActionGateNote';
 import { FEATURE_CAPABILITY } from '../../lib/featureGate';
+import { ErrorBox } from './helpers';
 
 type Tool = 'attribute' | 'fairness' | 'usage-breakdown';
 
@@ -228,7 +229,7 @@ export default function CostToolsPanel() {
       <ActionGateNote availability={gate} />
 
       {err && (
-        <div className="text-xs text-[var(--color-status-failure)] font-mono break-all">{err}</div>
+        <ErrorBox size="compact" message={err} />
       )}
       {result && (
         <div className="rounded border border-[var(--color-border)] bg-[var(--color-bg-sunken)] p-3">

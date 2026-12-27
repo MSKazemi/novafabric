@@ -4,6 +4,7 @@ import { api } from '../../../../lib/api';
 import { ASSURE_TONE_COLOR, assureCompleteness, assureIntegrity, assureVerdict } from '../../../../lib/assureVerdict';
 import { SuggestInput } from '../../../ui/SuggestInput';
 import { FIELD_EDGE } from '../../../../lib/fieldClass';
+import { ErrorBox } from '../../helpers';
 
 // ---------- OWASP LLM Assurance panel (nova assure — E-10) ----------
 
@@ -95,9 +96,7 @@ export default function AssurancePanel({ runIds }: { runIds: string[] }) {
         {loading ? '…' : 'Run Assurance Checks'}
       </button>
       {err && current && (
-        <div className="text-xs text-[var(--color-status-failure)] bg-[color-mix(in_oklab,var(--color-status-failure)_8%,transparent)] border border-[color-mix(in_oklab,var(--color-status-failure)_25%,transparent)] rounded px-3 py-2">
-          {err}
-        </div>
+        <ErrorBox size="compact" message={err} />
       )}
       {result && current && result.ok === false && (
         <p className="text-xs text-[var(--color-text-faint)] font-mono">{result.error ?? result.reason ?? 'Capsule not found'}</p>

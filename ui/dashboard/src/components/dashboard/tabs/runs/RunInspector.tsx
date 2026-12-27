@@ -14,7 +14,7 @@ import TraceView from '../../../capsule/TraceView';
 import ForensicsTimelinePanel from '../../../capsule/ForensicsTimelinePanel';
 import CapabilityGate from '../../../ui/CapabilityGate';
 import { FEATURE_CAPABILITY } from '../../../../lib/featureGate';
-import { Loading } from '../../helpers';
+import { ErrorBox, Loading } from '../../helpers';
 import SecretScanPanel from './SecretScanPanel';
 import SegmentedControl from '../../../ui/primitives/SegmentedControl';
 import { CapsuleSummary, IntegrityPanel, LineageNeighbours } from './ExplorerPanels';
@@ -43,6 +43,7 @@ import SealInvalidBadge from './SealInvalidBadge';
 import SealStatusNotice from '../../../ui/SealStatusNotice';
 import LoadError from '../../../ui/LoadError';
 import { shortId } from '../../../../lib/shortId';
+import EmptyState from '../../../ui/EmptyState';
 
 export interface SecretsState {
   runId: string;
@@ -405,16 +406,14 @@ export default function RunInspector({
               return <div className="p-4 text-xs text-[var(--color-text-faint)]">Loading children…</div>;
             }
             if (cs.error) {
-              return <div className="p-4 text-xs text-[var(--color-status-failure)] font-mono">{cs.error}</div>;
+              return <LoadError what="the child runs" error={cs.error} variant="bordered" />;
             }
             if (!cs.data || cs.data.child_count === 0) {
               return (
                 <div className="p-4 space-y-2 text-xs text-[var(--color-text-faint)]">
                   <SealStatusNotice source={cs.data} />
                   <SkippedLineageNote count={cs.data?.skipped_lines} />
-                  <p>
-                    {cs.data?.skipped_lines ? 'No child runs to show.' : 'No child runs.'} Use <code className="font-mono">nova run show --with-children</code> from CLI for distributed runs.
-                  </p>
+                  <EmptyState variant="line" message={<>{cs.data?.skipped_lines ? 'No child runs to show.' : 'No child runs.'} Use <code className="font-mono">nova run show --with-children</code> from CLI for distributed runs.</>} />
                 </div>
               );
             }
@@ -559,7 +558,7 @@ function ValidateDistributedBlock({
         })}
       </div>
 
-      {err && <p className="text-xs text-[var(--color-status-failure)]">{err}</p>}
+      {err && <ErrorBox size="compact" message={err} />}
       {result && <SealStatusNotice source={result} />}
       {result && (
         <div className={clsx(

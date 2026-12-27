@@ -8,6 +8,7 @@ import type { Tab } from '../dashboard/Sidebar';
 import TruncationNotice from '../ui/TruncationNotice';
 import EmptyState from '../ui/EmptyState';
 import { shortId } from '../../lib/shortId';
+import { ErrorBox } from '../dashboard/helpers';
 
 function formatBytes(n: number): string {
   if (n < 1024) return `${n} B`;
@@ -310,9 +311,7 @@ export default function EvidenceList({ bundles, total = null, selectedId, onSele
                         <span aria-hidden="true">{isDownloading ? '…' : '↓'}</span>
                       </button>
                       {downloadError && (
-                        <span role="alert" className="block text-[10px] text-[var(--color-status-failure)]">
-                          {downloadError}
-                        </span>
+                        <ErrorBox size="line" message={downloadError} className="block" />
                       )}
                     </td>
                   </tr>

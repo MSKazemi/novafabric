@@ -8,6 +8,7 @@ import { CliRefRow, Panel, SectionHeading, WriteConfirmDialog } from './helpers'
 import { DB_UPGRADE_REASON } from '../../../../lib/commandOnly';
 import { FIELD_EDGE } from '../../../../lib/fieldClass';
 import { novaCommand } from '../../../../lib/shell';
+import { ErrorBox } from '../../helpers';
 
 // `POST /api/db/upgrade` always answers 501, so this offers the command, not a button.
 function DbUpgradeSection() {
@@ -157,7 +158,7 @@ function CapsuleMigrateSection() {
           )}
         </div>
       )}
-      {err && <p className="text-xs text-[var(--color-status-failure)] font-mono">{err}</p>}
+      {err && <ErrorBox size="compact" message={err} />}
       <CliRefRow cmd="nova migrate '<source>' --output <output>" label="CLI reference" />
     </div>
   );

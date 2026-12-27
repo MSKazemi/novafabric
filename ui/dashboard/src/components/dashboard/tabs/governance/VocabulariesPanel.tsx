@@ -3,6 +3,8 @@
 import { useCallback, useState } from 'react';
 import { clsx } from 'clsx';
 import { api } from '../../../../lib/api';
+import EmptyState from '../../../ui/EmptyState';
+import LoadError from '../../../ui/LoadError';
 
 interface VocabularyRow {
   framework: string;
@@ -55,9 +57,7 @@ export default function VocabulariesPanel() {
       </button>
 
       {error && (
-        <div className="text-xs text-[var(--color-status-failure)] bg-[color-mix(in_oklab,var(--color-status-failure)_8%,transparent)] border border-[color-mix(in_oklab,var(--color-status-failure)_25%,transparent)] rounded px-3 py-2">
-          {error}
-        </div>
+        <LoadError what="the vocabularies" error={error} />
       )}
 
       {result && result.vocabularies.length > 0 && (
@@ -87,7 +87,7 @@ export default function VocabulariesPanel() {
       )}
 
       {result && result.vocabularies.length === 0 && (
-        <p className="text-xs text-[var(--color-text-faint)]">No vocabularies found.</p>
+        <EmptyState variant="line" message="No vocabularies found." />
       )}
     </section>
   );

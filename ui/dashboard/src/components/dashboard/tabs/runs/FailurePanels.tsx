@@ -24,6 +24,7 @@ import { isWithheldText } from './eventContent';
 import { unloadedCalls } from './runPages';
 import { QUIET_TEXT_ON_TINT } from '../../../../lib/quietText';
 import { readFailureText } from '../../../../lib/capabilityState';
+import EmptyState from '../../../ui/EmptyState';
 
 const WITHHELD_MESSAGE = "message withheld by the run's content policy";
 
@@ -76,12 +77,12 @@ export function RunFailureBanner({
             )}
           </>
         ) : (
-          <span className="text-[var(--color-text-muted)]">
-            {capsule.capsule_available === false
+          <EmptyState variant="line" message={<>
+              {capsule.capsule_available === false
               ? 'The capsule files are not on disk, so its calls cannot be checked.'
               : 'No recorded model or tool call has a non-success status.'}
             {unread !== null && ` ${unread}`}
-          </span>
+            </>} />
         )}
       </p>
       <p className="text-[10px] text-[var(--color-text-faint)]">
@@ -178,7 +179,7 @@ export function FailedRunsStrip({
       {state.loading && <p role="status" className="text-[10px] text-[var(--color-text-muted)]">Looking for failed runs…</p>}
       {state.error && <LoadError what="failed runs" error={state.error} />}
       {!state.loading && !state.error && total === 0 && state.items.length === 0 && (
-        <p className="text-[10px] text-[var(--color-text-muted)]">No run with status failure, error or aborted in this search and date window{state.partial ? ' among the capsules read' : ''}.</p>
+        <EmptyState variant="line" message={<>No run with status failure, error or aborted in this search and date window{state.partial ? ' among the capsules read' : ''}.</>} />
       )}
       {state.items.length > 0 && (
         <ul className="space-y-0.5">

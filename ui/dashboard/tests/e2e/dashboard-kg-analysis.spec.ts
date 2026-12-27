@@ -163,7 +163,7 @@ test('the blast radius asks for the chosen direction and says where the search s
   expect(await body).toEqual({ capsule_path: 'run-1', entity: 'model:gpt-4o', upstream: true, max_depth: 3 });
 
   await expect(p.getByText('model:gpt-4o comes from 2 entities.')).toBeVisible();
-  await expect(p.getByText('The search stopped at depth 3. There may be more beyond it.')).toBeVisible();
+  await expect(p.getByTestId('lineage-analysis-part')).toHaveText('The search stopped at depth 3. There may be more beyond it.');
   const table = p.getByRole('table', { name: 'Entities that model:gpt-4o comes from' });
   await expect(table.getByRole('row')).toHaveCount(3);
 });

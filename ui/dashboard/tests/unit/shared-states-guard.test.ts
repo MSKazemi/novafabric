@@ -1,19 +1,24 @@
 /**
- * A view does not draw its own "failed", "stale" or "empty" state.
+ * A view does not draw its own "failed", "error" or "empty" state.
  *
  * It uses the shared components: `ui/LoadError.tsx` (a read that failed, was refused or is stale),
- * `LoadFailedNotice` in `ui/SuggestionsNotice.tsx` (a side read; the view works without it) and
- * `ui/EmptyState.tsx`. An action that failed uses `ErrorBox` in `dashboard/helpers.tsx`.
+ * `LoadFailedNotice` in `ui/SuggestionsNotice.tsx` (a side read; the view works without it),
+ * `ui/EmptyState.tsx`, `ui/FeatureUnavailable.tsx` (not available on this server) and
+ * `ui/PartNotice.tsx` or `ui/TruncationNotice.tsx` (a list shown in part). An action that failed
+ * uses `ErrorBox` in `dashboard/helpers.tsx`.
  *
  * Read from the parsed sources, no rendering:
  *   failed  words such as "Could not load", "Failed to load", "Refresh failed" in the view's own text
  *   error   an element in the failure colour, or with role="alert", that holds only a variable
  *           named like an error: `<p role="alert">{error}</p>`
  *   empty   an element whose own text starts with "No …"
+ *   part    an element whose own text starts with "Partial" or says "may be partial", or one drawn
+ *           on a `truncated`, `complete` or `incomplete` flag
  *
- * REMAINING counts what is still there, per file. A count may not grow, and one that shrank must be
- * lowered here, so the list only gets shorter. What the guard cannot see: a state in other words, and
- * an error in a sentence of its own.
+ * NOT_A_STATE lists, per file, the text that looks like a state to this guard and is something else,
+ * with the reason. A new state of a view does not belong there. What the guard cannot see: a state in
+ * other words, an error in a sentence of its own, a part notice in other words and on another flag, and a
+ * "(partial)" added to a line of counts.
  *
  * It also guards the words that docs/developer-guide.md "State names" replaced by a fixed name. KEPT
  * counts the places where one of them means something else, per file, with the reason.
@@ -23,7 +28,7 @@ import { readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 
-type Kind = 'failed' | 'error' | 'empty';
+type Kind = 'failed' | 'error' | 'empty' | 'part';
 type Counts = Partial<Record<Kind, number>>;
 
 const ROOT = join(__dirname, '../../src/components');
@@ -34,97 +39,37 @@ const GENERATED = /commands\/(generatedCommands|commandRegistry)\.ts$/;
 
 const FAILED = /\b(could not (load|list|refresh)|failed to load|(refresh|reload) failed|diagnostics unavailable)\b/i;
 const EMPTY = /^\s*No [a-z]/;
+const PARTIAL = /^\s*Partial\b|\b[Mm]ay be partial\b/;
+const PART_FLAG = /truncated$|^(in)?complete$/i;
 const ERROR_NAME = /(^e|E)rr(or)?$/;
+const SHARED_STATE = /^(EmptyState|LoadError|LoadFailedNotice|ErrorBox|FeatureUnavailable|PartNotice|TruncationNotice)$/;
 
-const REMAINING: Record<string, Counts> = {
-  'capsule/AgentSwimlane.tsx': { empty: 2 },
-  'capsule/CapsuleInspector.tsx': { empty: 1 },
-  'capsule/ConversationThread.tsx': { empty: 1 },
-  'capsule/TraceWaterfall.tsx': { empty: 1 },
-  'capsule/WindowedRows.tsx': { empty: 1 },
-  'dashboard/commands/CommandBuilder.tsx': { error: 1 },
-  'dashboard/commands/CommandList.tsx': { empty: 1 },
-  'dashboard/commands/CoverageView.tsx': { empty: 2 },
-  'dashboard/compliance/GenericExportPanel.tsx': { error: 2 },
-  'dashboard/ConnectPanel.tsx': { empty: 1 },
-  'dashboard/CostToolsPanel.tsx': { error: 1 },
-  'dashboard/dashboards/DashboardEditor.tsx': { error: 1 },
-  'dashboard/dashboards/DashboardsView.tsx': { empty: 1 },
-  'dashboard/dashboards/WidgetCard.tsx': { empty: 1 },
-  'dashboard/onboarding/OnboardingPanel.tsx': { error: 1 },
-  'dashboard/tabs/admin/ApiKeysPanel.tsx': { error: 1 },
-  'dashboard/tabs/admin/DatabaseOpsPanel.tsx': { error: 1 },
-  'dashboard/tabs/admin/DoctorPanel.tsx': { error: 1 },
-  'dashboard/tabs/admin/IngestCapsulePanel.tsx': { error: 1 },
-  'dashboard/tabs/admin/NewRunIdPanel.tsx': { error: 1 },
-  'dashboard/tabs/admin/RoleManagementPanel.tsx': { error: 2 },
-  'dashboard/tabs/admin/TokensPanel.tsx': { error: 2 },
-  // Not an empty state: the notice that alerting is off.
-  'dashboard/tabs/AlertsTab.tsx': { empty: 1 },
-  'dashboard/tabs/compliance/AIBOMExportPanel.tsx': { error: 1 },
-  'dashboard/tabs/compliance/AibomGeneratePanel.tsx': { error: 2 },
-  'dashboard/tabs/compliance/AIBOMStatusPanel.tsx': { error: 1 },
-  'dashboard/tabs/compliance/AnnexIVPanel.tsx': { error: 1 },
-  'dashboard/tabs/compliance/AssurancePanel.tsx': { error: 1 },
-  'dashboard/tabs/compliance/AuditMapPanel.tsx': { error: 1 },
-  'dashboard/tabs/compliance/AuditPanel.tsx': { error: 1 },
-  'dashboard/tabs/compliance/C2paExportPanel.tsx': { error: 1 },
-  'dashboard/tabs/compliance/ExaminerPanel.tsx': { error: 1 },
-  'dashboard/tabs/compliance/GdprErasurePanel.tsx': { error: 1 },
-  'dashboard/tabs/compliance/HIPAAProofPanel.tsx': { error: 1 },
-  'dashboard/tabs/compliance/NIS2Panel.tsx': { error: 1 },
-  'dashboard/tabs/compliance/NISTRMFExportPanel.tsx': { error: 1 },
-  'dashboard/tabs/compliance/PiiErasePanel.tsx': { error: 1 },
-  'dashboard/tabs/compliance/RoCrateExportPanel.tsx': { error: 1 },
-  'dashboard/tabs/compliance/RoPAExportPanel.tsx': { error: 1 },
-  'dashboard/tabs/compliance/SubjectProofPanel.tsx': { empty: 1, error: 1 },
-  'dashboard/tabs/compliance/ToolPermissionPanel.tsx': { empty: 1, error: 1 },
-  'dashboard/tabs/eval/SubmitScoreForm.tsx': { error: 1 },
-  // Not an empty state: the verdict "No regression".
-  'dashboard/tabs/EvalTab.tsx': { empty: 1 },
-  'dashboard/tabs/governance/ClassifyPanel.tsx': { error: 1 },
-  'dashboard/tabs/governance/EuAiActExportPanel.tsx': { error: 1 },
-  'dashboard/tabs/governance/EvalComparePanel.tsx': { empty: 1, error: 1 },
-  'dashboard/tabs/governance/ManualClassifyPanel.tsx': { error: 1 },
-  'dashboard/tabs/governance/VocabulariesPanel.tsx': { empty: 1, error: 1 },
-  'dashboard/tabs/infra/BackupCard.tsx': { empty: 1 },
-  'dashboard/tabs/infra/CollectorCard.tsx': { empty: 1 },
-  'dashboard/tabs/infra/ComponentCards.tsx': { empty: 1 },
-  'dashboard/tabs/infra/LineageStoreProfilePanel.tsx': { error: 1 },
-  'dashboard/tabs/infra/MCPRiskReportPanel.tsx': { error: 1 },
-  'dashboard/tabs/infra/MCPScanPanel.tsx': { error: 1 },
-  'dashboard/tabs/infra/StorageOpsCard.tsx': { error: 1 },
-  'dashboard/tabs/kg/AgentQueryPanel.tsx': { error: 1 },
-  'dashboard/tabs/kg/TopologyLayerPanel.tsx': { error: 1 },
-  'dashboard/tabs/lineage/LineageInvestigationBar.tsx': { empty: 1 },
-  'dashboard/tabs/lineage/LineageOutline.tsx': { empty: 1 },
-  // Not an empty state: the help line "No drill-down: …".
-  'dashboard/tabs/OpsTab.tsx': { empty: 1 },
-  'dashboard/tabs/registry/CompareVersionsDialog.tsx': { empty: 1, error: 1 },
-  'dashboard/tabs/registry/LifecycleDialogs.tsx': { empty: 1, error: 2 },
-  'dashboard/tabs/registry/SuggestionsPanels.tsx': { empty: 1 },
-  'dashboard/tabs/runs/AggregateStrip.tsx': { empty: 1 },
-  'dashboard/tabs/runs/EventInspector.tsx': { empty: 1 },
-  'dashboard/tabs/runs/FailurePanels.tsx': { empty: 2 },
-  'dashboard/tabs/runs/FilterBar.tsx': { error: 1 },
-  'dashboard/tabs/runs/ParityPanels.tsx': { empty: 3, error: 3 },
-  'dashboard/tabs/runs/ReplayResultPanes.tsx': { empty: 1 },
-  'dashboard/tabs/runs/RunInspector.tsx': { empty: 1, error: 2 },
-  'dashboard/tabs/runs/RunList.tsx': { error: 1 },
-  'dashboard/tabs/runs/SecretScanPanel.tsx': { empty: 1 },
-  'dashboard/tabs/seal/RedactionXrayPanel.tsx': { empty: 2 },
-  'dashboard/tabs/seal/SigstoreVerifyPanel.tsx': { error: 1 },
-  'dashboard/triage/TriagePanel.tsx': { empty: 2 },
-  'diff/AlignedDiffView.tsx': { empty: 3 },
-  'diff/ContentWordDiff.tsx': { empty: 1 },
-  'diff/TraceDiffGraph.tsx': { empty: 1 },
-  'evidence/EvidenceDetail.tsx': { empty: 1, error: 1 },
-  'evidence/EvidenceList.tsx': { error: 1 },
-  'lineage/LineageGraph.tsx': { empty: 2 },
-  'registry/RegistryBrowser.tsx': { empty: 2 },
-  'replay/ReplayabilityReport.tsx': { empty: 1 },
-  'replay/ReplayProvenance.tsx': { empty: 3 },
-  'replay/ReplayViewer.tsx': { empty: 2 },
+const VERDICT = 'the result of a check or a comparison, not a list without rows';
+const HELP = 'a help line or a summary of counts that is always there, not a state that replaces content';
+const DATA = 'errors that are part of a result and are listed as data';
+
+const NOT_A_STATE: Record<string, Counts & { reason: string }> = {
+  'capsule/WindowedRows.tsx': { empty: 1, reason: 'the live answer of the find field beside the rows, which stay' },
+  'dashboard/commands/CoverageView.tsx': { empty: 1, reason: 'the value of one table cell: no reason is recorded' },
+  'dashboard/ConnectPanel.tsx': { empty: 1, reason: 'an invitation that opens with a question, not an empty state' },
+  'dashboard/tabs/compliance/AibomGeneratePanel.tsx': { error: 1, reason: DATA },
+  'dashboard/tabs/EvalTab.tsx': { empty: 1, reason: VERDICT },
+  'dashboard/tabs/governance/EvalComparePanel.tsx': { empty: 1, reason: VERDICT },
+  'dashboard/tabs/infra/ComponentCards.tsx': { empty: 1, reason: 'a fact about one component in its card' },
+  'dashboard/tabs/infra/MCPRiskReportPanel.tsx': { part: 1, reason: VERDICT },
+  'dashboard/tabs/infra/MCPScanPanel.tsx': { part: 1, reason: VERDICT },
+  'dashboard/tabs/lineage/LineageInvestigationBar.tsx': { empty: 1, reason: HELP },
+  'dashboard/tabs/OpsTab.tsx': { empty: 1, reason: HELP },
+  'dashboard/tabs/registry/CompareVersionsDialog.tsx': { empty: 1, reason: VERDICT },
+  'dashboard/tabs/runs/ParityPanels.tsx': { empty: 1, reason: VERDICT },
+  'dashboard/tabs/runs/ContentSearchPanel.tsx': { part: 1, reason: 'a note on one row of the results, which is whole itself' },
+  'dashboard/tabs/runs/ReplayResultPanes.tsx': { empty: 1, reason: 'the value shown when a score is missing' },
+  'dashboard/tabs/runs/RunList.tsx': { error: 1, reason: DATA },
+  'dashboard/tabs/seal/SigstoreVerifyPanel.tsx': { error: 1, reason: VERDICT },
+  'diff/AlignedDiffView.tsx': { empty: 2, part: 3, reason: VERDICT },
+  'diff/MultiAlignedTable.tsx': { part: 1, reason: 'a label in one column head of a comparison' },
+  'diff/ContentWordDiff.tsx': { empty: 1, reason: HELP },
+  'evidence/EvidenceDetail.tsx': { empty: 1, reason: 'a verification status: nothing has checked a signature' },
 };
 
 interface Node { type: string; start: number; end: number; loc: { start: { line: number } }; [key: string]: unknown }
@@ -151,25 +96,45 @@ function namesError(e: Node): boolean {
   return /^(Optional)?MemberExpression$/.test(e.type) && !e.computed && namesError(node(e.property));
 }
 
+/** `page.truncated`, `!scope.complete && ready` */
+function readsPartFlag(e: Node): boolean {
+  if (e.type === 'Identifier') return PART_FLAG.test(e.name as string);
+  return e.type !== 'CallExpression' && childrenOf(e).some(readsPartFlag);
+}
+
 /** Parsing every file takes seconds; most hold none of the words the guard looks for. */
-const MAY_HOLD_A_STATE = /could not|failed|unavailable|color-status-failure|role="alert"|No [a-z]/i;
+const MAY_HOLD_A_STATE = /could not|failed|unavailable|color-status-failure|role="alert"|No [a-z]|partial|truncated|complete/i;
 
 function ownStates(source: string): Record<Kind, string[]> {
   const ast = parse(source, { sourceType: 'module', plugins: ['typescript', 'jsx'] }) as unknown as Node;
-  const found: Record<Kind, string[]> = { failed: [], error: [], empty: [] };
+  const found: Record<Kind, string[]> = { failed: [], error: [], empty: [], part: [] };
   const add = (kind: Kind, n: Node) => found[kind].push(`line ${n.loc.start.line}`);
 
-  const visit = (n: Node): void => {
+  const tagOf = (element: Node) => {
+    const name = node(node(element.openingElement).name);
+    return source.slice(name.start, name.end);
+  };
+  /** A plain element, or a file's own `Note`: not a shared component. */
+  const drawsItself = (e: Node) => e.type === 'JSXElement' && /^([a-z]|Note$)/.test(tagOf(e));
+
+  const visit = (n: Node, shared: boolean): void => {
     const text = n.type === 'JSXText' || n.type === 'StringLiteral' ? n.value
       : n.type === 'TemplateElement' ? (n.value as { cooked: string }).cooked : '';
     if (FAILED.test((text as string).replace(/\s+/g, ' '))) add('failed', n);
 
+    let inShared = shared;
     if (n.type === 'JSXElement') {
       const opening = node(n.openingElement);
-      const tag = source.slice(node(opening.name).start, node(opening.name).end);
+      const tag = tagOf(n);
+      inShared ||= SHARED_STATE.test(tag);
       const children = (n.children as Node[]).filter((c) => !(c.type === 'JSXText' && (c.value as string).trim() === ''));
       const [first] = children;
-      if (/^[a-z]/.test(tag) && first) {
+      if (!inShared && drawsItself(n)) {
+        const own = children.flatMap((c) => (c.type === 'JSXText' ? [c.value as string]
+          : c.type === 'JSXExpressionContainer' ? shownTexts(node(c.expression)) : []));
+        if (own.some((t) => PARTIAL.test(t))) add('part', n);
+      }
+      if (!inShared && /^[a-z]/.test(tag) && first) {
         const inside = first.type === 'JSXExpressionContainer' ? node(first.expression) : null;
         const texts = first.type === 'JSXText' ? [first.value as string] : inside ? shownTexts(inside) : [];
         if (texts.some((t) => EMPTY.test(t))) add('empty', n);
@@ -177,9 +142,13 @@ function ownStates(source: string): Record<Kind, string[]> {
           && /color-status-failure|role="alert"/.test(source.slice(opening.start, opening.end))) add('error', n);
       }
     }
-    childrenOf(n).forEach(visit);
+    if (!inShared && n.type === 'LogicalExpression' && n.operator === '&&'
+      && readsPartFlag(node(n.left)) && drawsItself(node(n.right))) add('part', n);
+    if (!inShared && n.type === 'ConditionalExpression'
+      && readsPartFlag(node(n.test)) && drawsItself(node(n.consequent))) add('part', n);
+    childrenOf(n).forEach((c) => visit(c, inShared));
   };
-  visit(ast);
+  visit(ast, false);
   return found;
 }
 
@@ -197,6 +166,11 @@ describe('the guard finds a state a view draws itself', () => {
     ['error', '<div className="text-[var(--color-status-failure)]">{state.loadError}</div>'],
     ['empty', '<p>No runs yet.</p>'],
     ['empty', "<li>{filtered ? 'No match.' : 'No runs yet.'}</li>"],
+    ['part', '<p>Partial: {reason}.</p>'],
+    ['part', '<span>These totals may be partial.</span>'],
+    ['part', '<div>{page.truncated && <p>There are more.</p>}</div>'],
+    ['part', '<div>{!data.scope.complete && <Note>Some rows are missing.</Note>}</div>'],
+    ['part', '<div>{truncated ? <p>There are more.</p> : null}</div>'],
   ])('%s: %s', (kind, jsx) => {
     const found = ownStates(`export const V = () => ${jsx};`);
     expect(found[kind]).toHaveLength(1);
@@ -206,6 +180,8 @@ describe('the guard finds a state a view draws itself', () => {
   it.each([
     '<LoadError what="the runs" error={error} />',
     '<EmptyState message="No runs yet." />',
+    '<EmptyState message={<span id="t">No runs yet.</span>} />',
+    '<ErrorBox size="compact" message={error} />',
     '<p className="text-[var(--color-status-failure)]">{count}</p>',
     '<p>{total} runs. No more are stored.</p>',
   ])('and not: %s', (jsx) => {
@@ -214,24 +190,27 @@ describe('the guard finds a state a view draws itself', () => {
 });
 
 describe('views use the shared state components', () => {
-  it('draws no state of its own beyond the ones listed as remaining', () => {
+  it('draws no state of its own', () => {
     expect(files.length).toBeGreaterThan(150);
     const problems = files.flatMap((f) => {
       const source = readFileSync(join(ROOT, f), 'utf8');
-      if (!MAY_HOLD_A_STATE.test(source) && !REMAINING[f]) return [];
+      if (!MAY_HOLD_A_STATE.test(source) && !NOT_A_STATE[f]) return [];
       const found = ownStates(source);
       return (Object.keys(found) as Kind[]).flatMap((kind) => {
-        const [now, allowed] = [found[kind].length, REMAINING[f]?.[kind] ?? 0];
-        if (now > allowed) return [`${f}: ${now} own "${kind}" state(s), ${allowed} allowed (${found[kind].join(', ')}). Use the shared component.`];
-        if (now < allowed) return [`${f}: "${kind}" is down to ${now}. Lower it in REMAINING.`];
+        const [now, allowed] = [found[kind].length, NOT_A_STATE[f]?.[kind] ?? 0];
+        if (now > allowed) return [`${f}: ${now} own "${kind}" state(s), ${allowed} listed (${found[kind].join(', ')}). Use the shared component.`];
+        if (now < allowed) return [`${f}: "${kind}" is down to ${now}. Lower it in NOT_A_STATE.`];
         return [];
       });
     });
     expect(problems, problems.join('\n')).toEqual([]);
   }, 60_000); // it parses about 150 files; the default of 5 s is close on a busy machine
 
-  it('lists only files that exist', () => {
-    expect(Object.keys(REMAINING).filter((f) => !files.includes(f))).toEqual([]);
+  it('gives every listed text a reason and an existing file', () => {
+    for (const [file, listed] of Object.entries(NOT_A_STATE)) {
+      expect(listed.reason.length, file).toBeGreaterThan(20);
+      expect(files, file).toContain(file);
+    }
   });
 });
 

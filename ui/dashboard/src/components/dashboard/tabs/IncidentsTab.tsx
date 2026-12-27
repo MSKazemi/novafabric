@@ -27,6 +27,7 @@ import { ActionGateNotes, useActionAvailability } from '../../ui/ActionGateNote'
 import LoadError from '../../ui/LoadError';
 import { FEATURE_CAPABILITY } from '../../../lib/featureGate';
 import { FIELD_EDGE } from '../../../lib/fieldClass';
+import PartNotice from '../../ui/PartNotice';
 
 const NEXT_STATUS: Record<string, IncidentTarget | null> = { open: 'reported', reported: 'closed', closed: null };
 
@@ -297,9 +298,9 @@ export default function IncidentsTab({ onCountChange }: { onCountChange?: (n: nu
       )}
 
       {!error && !loading && total !== null && (
-        <p className="text-xs text-[var(--color-text-faint)]">
-          Showing the newest {incidents.length} of {total} incidents; the open count covers only these.
-        </p>
+        <PartNotice testId="incidents-part" shown={`Showing the newest ${incidents.length} of ${total} incidents;`}>
+          the open count covers only these.
+        </PartNotice>
       )}
 
       <form

@@ -549,7 +549,7 @@ export default function EventInspector({
               </div>
             )}
             {visible.length === 0 ? (
-              <p className="p-3 text-xs text-[var(--color-text-muted)]">No event recorded a non-success status.</p>
+              <EmptyState variant="line" message="No event recorded a non-success status." className="p-3" />
             ) : (
               <ul
                 ref={listRef}

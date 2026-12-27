@@ -2,6 +2,7 @@ import { useMemo, useState } from 'react';
 import { clsx } from 'clsx';
 import { COMMANDS, JOURNEY_LABELS, type CommandDef, type Journey } from './commandRegistry';
 import { FIELD_EDGE } from '../../../lib/fieldClass';
+import EmptyState from '../../ui/EmptyState';
 
 const JOURNEY_ORDER: Journey[] = ['debug', 'govern', 'audit', 'infra'];
 
@@ -112,9 +113,7 @@ export default function CommandList({
           );
         })}
         {total === 0 && (
-          <div className="px-4 py-6 text-xs text-[var(--color-text-faint)]">
-            No commands match “{query}”.
-          </div>
+          <EmptyState variant="line" className="px-4 py-6" message={<>No commands match “{query}”.</>} />
         )}
       </div>
     </nav>

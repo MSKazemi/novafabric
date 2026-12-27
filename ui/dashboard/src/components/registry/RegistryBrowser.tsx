@@ -234,14 +234,14 @@ export default function RegistryBrowser({
                 const innerSpec = (selected.spec as Record<string, unknown>)?.spec as Record<string, unknown> | undefined;
                 const hasEvalSuites = Array.isArray(innerSpec?.evals) && (innerSpec!.evals as unknown[]).length > 0;
                 return hasEvalSuites ? (
-                  <p className="text-sm text-[var(--color-text-muted)]">No eval results yet for this version.</p>
+                  <EmptyState variant="line" message="No eval results yet for this version." />
                 ) : (
-                  <p className="text-sm text-[var(--color-text-muted)]">
+                  <EmptyState variant="line" message={<>
                     No eval suites configured.{' '}
                     <span className="text-[var(--color-text-faint)]">
                       Add an <code className="text-[10px] font-mono bg-[var(--color-bg-sunken)] px-1 rounded">evals:</code> list to the asset spec to gate promotion on eval results.
                     </span>
-                  </p>
+                  </>} />
                 );
               })()
             ) : (

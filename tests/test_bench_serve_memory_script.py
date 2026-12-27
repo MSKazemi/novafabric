@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import mmap
 import os
 import socket
 import subprocess
@@ -191,11 +192,16 @@ def test_the_peak_counts_memory_the_server_has_given_back() -> None:
     """The reset and the reading, on this process instead of a server."""
     if not os.path.exists("/proc/self/clear_refs"):
         pytest.skip("needs Linux")
+    size = 64 * 1024 * 1024
     Path("/proc/self/clear_refs").write_text("5", encoding="ascii")
     before = BENCH._status_bytes(os.getpid(), "VmRSS")
-    held = bytearray(os.urandom(1) * 30_000_000)
-    del held
-    assert BENCH._status_bytes(os.getpid(), "VmHWM") - before > 20_000_000
+    # An anonymous mapping, not a bytearray: a large test process has freed pages that are
+    # still resident, and an allocation served from them does not raise the peak at all.
+    with mmap.mmap(-1, size) as held:
+        for offset in range(0, size, mmap.PAGESIZE):
+            held[offset] = 1
+    # The margin is for the kernel's per-CPU memory counters, which lag by some MB.
+    assert BENCH._status_bytes(os.getpid(), "VmHWM") - before > size * 3 // 4
 
 
 @pytest.mark.parametrize(

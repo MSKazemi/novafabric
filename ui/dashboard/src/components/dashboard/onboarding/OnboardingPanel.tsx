@@ -11,6 +11,7 @@ import {
   type CaptureLevelId,
 } from './captureCommand';
 import { LeastPrivilege, NextSteps } from './FirstSteps';
+import { ErrorBox } from '../helpers';
 
 // Sample mode and its synthetic records load only when the user asks for them.
 const SampleExplorer = lazy(() => import('./sample/SampleExplorer'));
@@ -305,9 +306,7 @@ export default function OnboardingPanel({ onRunsFound, onNavigate }: OnboardingP
               {result.command}
             </pre>
           ) : (
-            <p id={ids.commandError} className="rounded border border-[var(--color-status-failure)] px-3 py-2 text-xs text-[var(--color-status-failure)]">
-              {result.error}
-            </p>
+            <ErrorBox size="compact" message={result.error} id={ids.commandError} />
           )}
           <div className="flex flex-wrap items-center gap-2">
             <button type="button" onClick={() => void copy()} disabled={!result.ok} className={BUTTON}>

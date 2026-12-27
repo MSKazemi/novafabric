@@ -4,6 +4,8 @@ import { SuggestInput } from '../../../ui/SuggestInput';
 import { useLocalMru } from './useLocalMru';
 import { FIELD_EDGE } from '../../../../lib/fieldClass';
 import { novaCommand, orPlaceholder } from '../../../../lib/shell';
+import EmptyState from '../../../ui/EmptyState';
+import { ErrorBox } from '../../helpers';
 
 // ---------- Subject Proof panel ----------
 
@@ -84,9 +86,7 @@ export default function SubjectProofPanel() {
       </div>
 
       {error && (
-        <div className="text-xs text-[var(--color-status-failure)] bg-[color-mix(in_oklab,var(--color-status-failure)_8%,transparent)] border border-[color-mix(in_oklab,var(--color-status-failure)_25%,transparent)] rounded px-3 py-2">
-          {error}
-        </div>
+        <ErrorBox size="compact" message={error} />
       )}
 
       {result && (
@@ -103,9 +103,7 @@ export default function SubjectProofPanel() {
             </button>
           </div>
           {records !== null && records.length === 0 && (
-            <p className="text-xs text-[var(--color-text-faint)] italic py-2 text-center">
-              No redaction records found for this subject — either not captured or already erased.
-            </p>
+            <EmptyState variant="line" message="No redaction records found for this subject — either not captured or already erased." className="italic py-2 text-center" />
           )}
           {records !== null && records.length > 0 && (
             <div className="max-h-48 overflow-y-auto space-y-1 pr-1">

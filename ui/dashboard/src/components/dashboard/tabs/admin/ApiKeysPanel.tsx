@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { api, type AdminApiKeysResult, type ApiKeyRow } from '../../../../lib/api';
 import { Panel, SectionHeading } from './helpers';
+import LoadError from '../../../ui/LoadError';
 
 // Decision A36: an unreadable key store answers 200 with `keys: null`,
 // `total: null` and an `error` naming it. Widened here, where it is rendered,
@@ -56,7 +57,7 @@ export default function ApiKeysPanel() {
         <code className="font-mono text-[10px]">/v0/api-keys</code> resource — secrets are shown once
         at creation and never displayed here.
       </p>
-      {err && <p className="text-[11px] font-mono text-[var(--color-status-failure)]">{err}</p>}
+      {err && <LoadError what="the API keys" error={err} />}
       {keys && keys.length === 0 && (
         <p className="text-xs text-[var(--color-text-faint)] py-2">
           No API keys. Create one with <code className="font-mono text-[10px]">nova server api-key create</code>.

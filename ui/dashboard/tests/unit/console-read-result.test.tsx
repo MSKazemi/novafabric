@@ -383,7 +383,7 @@ describe('ResultView', () => {
         onCancel={() => {}}
       />,
     );
-    expect(screen.getByText(/The server cut this result/)).toHaveTextContent(
+    expect(screen.getByTestId('result-part')).toHaveTextContent(
       'The server cut this result. It is not complete. Run the command in a terminal for all of it.',
     );
     expect(screen.getByText('2 session files could not be read.')).toBeInTheDocument();

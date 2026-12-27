@@ -7,8 +7,11 @@ interface EmptyStateProps {
   icon?: ReactNode;
   /** Call to action rendered under the hint (e.g. a Button). */
   action?: ReactNode;
-  variant?: 'bordered' | 'fill' | 'inline';
+  /** `line` is one sentence in the place of a list or a section inside a card or a table. */
+  variant?: 'bordered' | 'fill' | 'inline' | 'line';
   className?: string;
+  role?: 'status' | 'note';
+  testId?: string;
 }
 
 export default function EmptyState({
@@ -19,7 +22,13 @@ export default function EmptyState({
   action,
   variant = 'bordered',
   className = '',
+  role,
+  testId,
 }: EmptyStateProps) {
+  if (variant === 'line') {
+    return <p role={role} data-testid={testId} className={`text-xs text-[var(--color-state-empty)] ${className}`}>{message}</p>;
+  }
+
   const resolvedHint: ReactNode = hint ?? (
     cliCommand
       ? (

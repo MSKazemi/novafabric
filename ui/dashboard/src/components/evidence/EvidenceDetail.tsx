@@ -3,6 +3,7 @@ import { api } from '../../lib/api';
 import { bundleVerdict, refusedAsInvalid } from '../../lib/evidenceVerdict';
 import { downloadEvidenceBundle } from '../../lib/evidenceDownload';
 import type { EvidenceDetail } from '../../lib/api';
+import { ErrorBox } from '../dashboard/helpers';
 
 interface VerifyState {
   // The verdict of the server's verifier (POST /api/evidence/{id}/verify) -- the same
@@ -119,9 +120,7 @@ export default function EvidenceDetailPanel({ bundleId, onBack }: Props) {
           {detail.bundle_id}
         </code>
         {downloadError && (
-          <span role="alert" className="ml-auto text-xs text-[var(--color-status-failure)]">
-            {downloadError}
-          </span>
+          <ErrorBox size="line" message={downloadError} className="ml-auto" />
         )}
         {/* Mints a single-use ticket (header auth), then downloads with ?ticket= — never the token. */}
         <button

@@ -5,6 +5,7 @@ import { FIELD_EDGE } from '../../../../lib/fieldClass';
 import ActionGateNote, { useActionAvailability } from '../../../ui/ActionGateNote';
 import { FEATURE_CAPABILITY } from '../../../../lib/featureGate';
 import { novaCommand } from '../../../../lib/shell';
+import { ErrorBox } from '../../helpers';
 
 // ---------- AIBOM generate panel (nova aibom generate — cap-008) ----------
 
@@ -88,9 +89,7 @@ export default function AibomGeneratePanel({ runIds }: { runIds: string[] }) {
       </div>
 
       {error && (
-        <div className="text-xs text-[var(--color-status-failure)] bg-[color-mix(in_oklab,var(--color-status-failure)_8%,transparent)] border border-[color-mix(in_oklab,var(--color-status-failure)_25%,transparent)] rounded px-3 py-2">
-          {error}
-        </div>
+        <ErrorBox size="compact" message={error} />
       )}
 
       {result && (

@@ -9,6 +9,7 @@ import ErasureQueueList from './ErasureQueueList';
 import { FIELD_EDGE } from '../../../../lib/fieldClass';
 import ActionGateNote, { useActionAvailability } from '../../../ui/ActionGateNote';
 import { FEATURE_CAPABILITY } from '../../../../lib/featureGate';
+import { ErrorBox } from '../../helpers';
 
 // ---------- DB-ERA-1: GDPR erasure panel (v0.18.0, cap-003) ----------
 
@@ -98,7 +99,7 @@ export default function GdprErasurePanel({ runIds }: { runIds: string[] }) {
       </div>
 
       {err && (
-        <div className="text-xs text-[var(--color-status-failure)] bg-[color-mix(in_oklab,var(--color-status-failure)_8%,transparent)] border border-[color-mix(in_oklab,var(--color-status-failure)_25%,transparent)] rounded px-3 py-2 font-mono">{err}</div>
+        <ErrorBox size="compact" message={err} />
       )}
 
       <div className="grid grid-cols-2 gap-3">

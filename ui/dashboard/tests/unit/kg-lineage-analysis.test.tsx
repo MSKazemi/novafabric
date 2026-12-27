@@ -233,7 +233,7 @@ describe('blast radius', () => {
     fill();
     type('Greatest depth', '2');
     press('Trace');
-    expect(await screen.findByText('The search stopped at depth 2. There may be more beyond it.')).toBeInTheDocument();
+    expect(await screen.findByTestId('lineage-analysis-part')).toHaveTextContent('The search stopped at depth 2. There may be more beyond it.');
   });
 
   it('says that the entity affects nothing when it is known and the list is empty', async () => {

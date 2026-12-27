@@ -6,6 +6,7 @@ import CopyButton from '../../../ui/CopyButton';
 import { AUDIT_PROFILE_IDS, DEFAULT_AUDIT_PROFILE } from './auditProfiles';
 import { FIELD_EDGE } from '../../../../lib/fieldClass';
 import { novaCommand, orPlaceholder } from '../../../../lib/shell';
+import { ErrorBox } from '../../helpers';
 
 // ---------- Compliance Audit panel ----------
 
@@ -98,9 +99,7 @@ export default function AuditPanel({ runIds }: { runIds: string[] }) {
       </div>
 
       {error && current && (
-        <div className="text-xs text-[var(--color-status-failure)] bg-[color-mix(in_oklab,var(--color-status-failure)_8%,transparent)] border border-[color-mix(in_oklab,var(--color-status-failure)_25%,transparent)] rounded px-3 py-2">
-          {error}
-        </div>
+        <ErrorBox size="compact" message={error} />
       )}
 
       {report && overallScore !== null && current && madeFor && (

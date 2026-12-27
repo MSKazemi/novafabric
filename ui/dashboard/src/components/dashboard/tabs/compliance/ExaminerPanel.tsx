@@ -4,6 +4,7 @@ import { SuggestInput } from '../../../ui/SuggestInput';
 import CopyButton from '../../../ui/CopyButton';
 import { FIELD_EDGE } from '../../../../lib/fieldClass';
 import { novaCommand, orPlaceholder, placeholder } from '../../../../lib/shell';
+import { ErrorBox } from '../../helpers';
 
 // ---------- Examiner Export panel ----------
 
@@ -118,9 +119,7 @@ export default function ExaminerPanel({ runIds }: { runIds: string[] }) {
       </div>
 
       {error && current && (
-        <div className="text-xs text-[var(--color-status-failure)] bg-[color-mix(in_oklab,var(--color-status-failure)_8%,transparent)] border border-[color-mix(in_oklab,var(--color-status-failure)_25%,transparent)] rounded px-3 py-2">
-          {error}
-        </div>
+        <ErrorBox size="compact" message={error} />
       )}
 
       {result?.ok && current && (

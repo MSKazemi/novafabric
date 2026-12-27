@@ -27,6 +27,8 @@ import { appliedBoundary } from './boundary';
 import {
   callsOf, checkOutcome, comparisonView, faithfulCaveats, incompleteCoverage, notServedRows, provenanceLabel, missingComparisons, recordedEventKey, uncheckedOf, uncomparedFiles, verdictView,
 } from './provenance';
+import EmptyState from '../ui/EmptyState';
+import PartNotice from '../ui/PartNotice';
 
 const LABEL = 'text-[10px] uppercase tracking-wider text-[var(--color-text-faint)] font-mono';
 const LINK = 'text-[var(--color-accent)] hover:underline focus-visible:outline focus-visible:outline-2 focus-visible:outline-[var(--color-accent)] rounded';
@@ -252,9 +254,9 @@ function CompareLink({ replay, runId, onCompare }: {
   const href = openable ? diffHref(pair) : null;
   if (href === null) {
     return (
-      <p className="text-xs text-[var(--color-text-muted)]" data-testid="replay-compare-reason">
+      <EmptyState variant="line" message={<>
         No comparison to open: {reason ?? 'the ID of the run or of the replay cannot be used in a link'}.
-      </p>
+      </>} testId="replay-compare-reason" />
     );
   }
   return (
@@ -448,10 +450,10 @@ export default function ReplayProvenance({ view, loading, capsuleRef, runId = ''
         <LoadError what="the recorded replays" error={view.recorded_replays_error} note="Whether any exist is unknown." />
       )}
       {!loading && replays && replays.length === 0 && !view?.recorded_replays_error && notScanned === 0 && (
-        <p className="text-xs text-[var(--color-text-muted)]">
+        <EmptyState variant="line" message={<>
           No replay of this run has been recorded where this server looks. A replay written with{' '}
           <code className="font-mono">--output-dir</code> elsewhere is not listed.
-        </p>
+        </>} />
       )}
       {!loading && replays && replays.length > 0 && (
         <ul aria-label="Recorded replays" className="space-y-2">
@@ -464,11 +466,13 @@ export default function ReplayProvenance({ view, loading, capsuleRef, runId = ''
         </p>
       )}
       {!loading && notScanned > 0 && !view?.recorded_replays_error && (
-        <p role="note" className="text-xs text-[var(--color-status-pending)]">
-          {replays && replays.length === 0 ? 'No replay of this run was found in the directories examined, but ' : ''}
-          {notScanned} older director{notScanned === 1 ? 'y was' : 'ies were'} not examined (the server reads only the
-          newest names per directory), so older replays of this run may not be listed.
-        </p>
+        <div role="note">
+          <PartNotice testId="replays-part" shown="Not every directory was examined.">
+            {replays && replays.length === 0 ? 'No replay of this run was found in the directories examined, but ' : ''}
+            {notScanned} older director{notScanned === 1 ? 'y was' : 'ies were'} not examined (the server reads only the
+            newest names per directory), so older replays of this run may not be listed.
+          </PartNotice>
+        </div>
       )}
     </section>
   );

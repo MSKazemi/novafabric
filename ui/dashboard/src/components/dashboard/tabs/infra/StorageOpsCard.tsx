@@ -5,6 +5,7 @@ import { clsx } from 'clsx';
 import { api } from '../../../../lib/api';
 import { SuggestInput } from '../../../ui/SuggestInput';
 import { FIELD_EDGE } from '../../../../lib/fieldClass';
+import LoadError from '../../../ui/LoadError';
 
 export default function StorageOpsCard({ runIds }: { runIds: string[] }) {
   const [endpoint, setEndpoint] = useState('');
@@ -133,7 +134,7 @@ export default function StorageOpsCard({ runIds }: { runIds: string[] }) {
           </button>
         </div>
         {inspErr && inspCurrent && (
-          <div className="text-[11px] font-mono text-[var(--color-status-failure)]">{inspErr}</div>
+          <LoadError what="the capsule in storage" error={inspErr} />
         )}
         {inspResult && inspCurrent && (
           <div className="rounded border border-[var(--color-border)] bg-[var(--color-bg-sunken)] px-3 py-2 space-y-1 text-[11px] font-mono">
