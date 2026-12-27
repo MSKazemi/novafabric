@@ -13667,6 +13667,23 @@ the dashboard or API blocks this CLI. Holds written before this store existed â€
 every deletion gate and can still be listed and released; nothing is moved. The registry
 name must be a single path component (no `/`, `\` or `..`; exit 1 otherwise).
 
+<a id="hold-and-running-delete"></a>**A delete that is running** (experimental). Every capsule delete and purge
+(`nova capsule delete`, `nova retention apply`, the delete routes of `nova server` and
+`nova serve`, the run-index delete) reads the holds once more right before it removes, and keeps
+hold placement out until the capsule is gone. So a hold reported as placed is not followed by the
+removal of a capsule it covers: a delete that had not reached that point is refused, and
+`nova hold create` and `POST /api/holds` wait for one that had. The command then warns that what
+was removed is not covered, and the `hold.create` audit entry carries `waited_for_delete`. A delete
+that cannot take the lock removes nothing. The lock files, `.delete.lock` and `.delete-gate.lock` in
+`$NOVAFABRIC_HOME/registries`, need to be openable by every user that deletes or places holds there.
+
+Limits: there is no lock on Windows; on shared storage, `flock` must be enforced between the hosts;
+processes of an earlier release do not take the lock, so stop them when you upgrade. A hold placed
+by editing a retention policy (`legal_hold: true`) takes no lock. A crypto-shred
+(`nova pii erase`, the erasure routes, `nova retention apply`), tenant key revocation, and the
+commands that change a capsule's files in place (`redact`, `migrate-schema` and those below) read
+the holds before they act but do not keep placement out.
+
 <a id="what-a-hold-keeps"></a>**What a hold keeps in a capsule** (experimental). A hold does not stop a
 command that only adds a file or appends a record, such as a comment or a score; what was recorded
 before stays byte for byte. While a legal hold is active in any registry, a WORM lock is on the run,

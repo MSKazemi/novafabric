@@ -807,19 +807,27 @@ class SweepExecutor:
         left: list[str] = []  # local stores that keep rows of the run
         hold.close()  # the last look at the held directory: the delete must move that one
         # The other delete paths' core: moved aside first, and a failure to drop the
-        # rows puts the capsule back for the next sweep.
-        outcome = capsule_delete.execute_delete(
-            path.parent,
-            path.name,
-            None,
-            actor=self._principal,
-            drop_rows=lambda: drop_derived_rows(
-                decision.item.item_id, path, graph=graph, known=known, left=left,
-                external=self._external,
-            ),
-            reap=False,  # no index connection here: it could erase another capsule
-            identity=identity,
-        )
+        # rows puts the capsule back for the next sweep. It reads the holds once more,
+        # with none able to be placed until the capsule is gone.
+        try:
+            outcome = capsule_delete.execute_delete(
+                path.parent,
+                path.name,
+                None,
+                actor=self._principal,
+                drop_rows=lambda: drop_derived_rows(
+                    decision.item.item_id, path, graph=graph, known=known, left=left,
+                    external=self._external,
+                ),
+                reap=False,  # no index connection here: it could erase another capsule
+                identity=identity,
+                locations=self._hold_roots,
+            )
+        except capsule_delete.DeleteBlockedError as exc:
+            self._refused += 1
+            held = exc.details.get("hold_ids")
+            reason = f"{exc.code}: {', '.join(map(str, held))}" if isinstance(held, list) else None
+            return self._record(decision, SweepOutcome.SKIPPED, reason=reason or str(exc))
         self._purged = True
         self._gone.append(decision)  # the external stores are cleared per group
         if outcome.residue is not None:

@@ -205,7 +205,9 @@ def build_holds_router(
             )
         lost: list[str] = []
         try:
-            record = place_hold(
+            # Off the loop: it waits for a delete that is running.
+            record = await asyncio.to_thread(
+                place_hold,
                 body.registry,
                 body.reason,
                 body.duration_days,

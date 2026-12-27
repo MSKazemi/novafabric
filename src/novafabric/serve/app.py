@@ -11576,6 +11576,39 @@ def create_app(
                 status_code=refused.status_code, detail=f"{refused.code}: {refused}"
             ) from exc
 
+    def _refused_run_delete(
+        exc: Any, run_id: str, force: bool, actor_fp: str
+    ) -> HTTPException:
+        """Audit the refusal *exc* (a ``DeleteBlockedError``); return the 409 to raise."""
+        from novafabric.server import capsule_delete  # noqa: PLC0415
+
+        audit.append(
+            action="capsule_delete_refused",
+            args={"run_id": run_id, "code": exc.code, "force": force, **exc.details},
+            cli_equivalent=nova_command(
+                "nova capsule delete", run_id, options=[("--registry", "default")]
+            ),
+            actor_token_fp=actor_fp,
+            result="refused",
+            error=str(exc),
+        )
+        capsule_delete.audit_index_event(
+            True,
+            actor_fp,
+            run_id,
+            {"requested": [run_id], "refusals": [
+                {"run_id": run_id, "code": exc.code, "details": exc.details}
+            ]},
+        )
+        # Lead with the stable refusal code, like delete_inconsistent_pending, so a
+        # client can branch on it without parsing the prose.
+        hold_ids = exc.details.get("hold_ids")
+        message, _ = delete_refusal(exc, run_id=run_id)
+        detail = f"{exc.code}: {message}"
+        if hold_ids:
+            detail = f"{detail} {hold_ids}"
+        return HTTPException(status_code=409, detail=detail)
+
     def _delete_run(run_id: str, force: bool, actor_fp: str) -> dict[str, Any]:
         """The work of :func:`delete_run_endpoint`."""
         from novafabric._paths import dashboard_audit_path  # noqa: PLC0415
@@ -11661,32 +11694,7 @@ def create_app(
                     status_code=409, detail=f"run_changed: {RUN_CHANGED}"
                 ) from exc
             except capsule_delete.DeleteBlockedError as exc:
-                audit.append(
-                    action="capsule_delete_refused",
-                    args={"run_id": run_id, "code": exc.code, "force": force, **exc.details},
-                    cli_equivalent=nova_command(
-                        "nova capsule delete", run_id, options=[("--registry", "default")]
-                    ),
-                    actor_token_fp=actor_fp,
-                    result="refused",
-                    error=str(exc),
-                )
-                capsule_delete.audit_index_event(
-                    True,
-                    actor_fp,
-                    run_id,
-                    {"requested": [run_id], "refusals": [
-                        {"run_id": run_id, "code": exc.code, "details": exc.details}
-                    ]},
-                )
-                # Lead with the stable refusal code, like delete_inconsistent_pending
-                # above, so a client can branch on it without parsing the prose.
-                hold_ids = exc.details.get("hold_ids")
-                message, _ = delete_refusal(exc, run_id=run_id)
-                detail = f"{exc.code}: {message}"
-                if hold_ids:
-                    detail = f"{detail} {hold_ids}"
-                raise HTTPException(status_code=409, detail=detail) from exc
+                raise _refused_run_delete(exc, run_id, force, actor_fp) from exc
 
         kept: list[str] = []  # local stores that keep rows of the run
         external = ExternalStores(actor=actor_fp, locations=hold_locations)
@@ -11704,7 +11712,10 @@ def create_app(
                 ),
                 audit_path=dashboard_audit_path(),
                 identity=identity,
+                locations=hold_locations,
             )
+        except capsule_delete.DeleteBlockedError as exc:  # a hold placed since the checks
+            raise _refused_run_delete(exc, run_id, force, actor_fp) from exc
         except capsule_delete.DeleteFailedError as exc:
             try:
                 audit.append(

@@ -35,6 +35,12 @@ capsule base's ``<capsule_dir>/../registries``). ``release`` finds a hold in any
 them. Nothing is moved: a hold file is legal evidence and is never rewritten except to
 stamp ``released_at``.
 
+**Deletes and placements take turns.** Each delete or purge of a capsule holds
+:func:`deletion_guard` (shared) from its last read of the holds until the capsule is
+gone, and :func:`place_hold` takes the same lock exclusively. So a hold that was
+reported as placed is seen by every delete that has not finished, and a placement made
+while one runs returns only after it.
+
 **Fail closed.** A ledger line that cannot be parsed, or a ledger that cannot be read,
 is reported as an active hold with id ``__corrupt__:<registry>`` — "we could not read
 it" never reads as "there is no hold".
@@ -48,6 +54,7 @@ Record format (one JSON object per line, unchanged)::
 from __future__ import annotations
 
 import contextlib
+import errno
 import json
 import logging
 import os
@@ -72,6 +79,13 @@ logger = logging.getLogger(__name__)
 HOLDS_FILENAME = "holds.jsonl"
 _LOCK_FILENAME = ".holds.lock"
 CORRUPT_HOLD_PREFIX = "__corrupt__:"
+#: Lock files directly in the canonical root, shared with whoever shares its ledgers.
+#: A delete holds the first from its last look at the holds until the capsule is gone.
+#: Everyone passes the second to take the first, so that a hold placement which waits
+#: is not overtaken by a stream of new deletes.
+_DELETE_LOCK_FILENAME = ".delete.lock"
+_DELETE_GATE_FILENAME = ".delete-gate.lock"
+DELETE_LOCK_FILENAMES = (_DELETE_LOCK_FILENAME, _DELETE_GATE_FILENAME)
 _MAX_REGISTRY_LEN = 255
 
 
@@ -861,6 +875,98 @@ def _ledger_lock(reg_dir: Path) -> Iterator[None]:
             fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
 
 
+def _open_lock(path: Path) -> int:
+    """Open the lock file *path*, creating it; read-only where it cannot be written."""
+    flags = getattr(os, "O_NONBLOCK", 0)  # a pipe planted at the name must not hang
+    try:
+        return os.open(path, os.O_RDWR | os.O_CREAT | flags, 0o666)
+    except OSError as exc:
+        if exc.errno not in (errno.EACCES, errno.EPERM, errno.EROFS):
+            raise
+        try:
+            return os.open(path, os.O_RDONLY | flags)
+        except FileNotFoundError:
+            raise exc from None
+
+
+@contextlib.contextmanager
+def _flocked(filename: str, *, exclusive: bool) -> Iterator[bool]:
+    """Hold ``flock`` on *filename* in the canonical root; yield whether it had to wait.
+
+    Without ``fcntl`` (Windows) there is no lock, as for the ledgers.
+
+    Raises:
+        OSError: the lock cannot be taken.
+    """
+    from novafabric.capsule._manifest_write import check_export_directory  # noqa: PLC0415
+
+    root = canonical_holds_root()
+    check_export_directory(root)
+    try:
+        import fcntl
+    except ImportError:  # pragma: no cover - non-POSIX
+        yield False
+        return
+    root.mkdir(parents=True, exist_ok=True)
+    fd = _open_lock(root / filename)
+    try:
+        mode = fcntl.LOCK_EX if exclusive else fcntl.LOCK_SH
+        waited = False
+        try:
+            fcntl.flock(fd, mode | fcntl.LOCK_NB)
+        except BlockingIOError:
+            waited = True
+            fcntl.flock(fd, mode)
+        try:
+            yield waited
+        finally:
+            fcntl.flock(fd, fcntl.LOCK_UN)  # also for a forked child that has the file
+    finally:
+        os.close(fd)
+
+
+_guarded = threading.local()
+
+
+@contextlib.contextmanager
+def deletion_guard() -> Iterator[None]:
+    """Keep hold placement out while a capsule is deleted.
+
+    Read the holds **inside** the block, then delete. Deletes do not exclude each other.
+
+    Raises:
+        OSError: the lock cannot be taken, so nothing may be deleted.
+    """
+    if getattr(_guarded, "held", False):
+        yield  # a second pass of the gate would wait behind a placement that waits for us
+        return
+    with contextlib.ExitStack() as held:
+        with _flocked(_DELETE_GATE_FILENAME, exclusive=True):
+            held.enter_context(_flocked(_DELETE_LOCK_FILENAME, exclusive=False))
+        _guarded.held = True
+        try:
+            yield
+        finally:
+            _guarded.held = False
+
+
+@contextlib.contextmanager
+def _no_delete_running() -> Iterator[bool]:
+    """Wait for the running deletes and keep new ones out; yield whether one ran."""
+    with (
+        _flocked(_DELETE_GATE_FILENAME, exclusive=True),
+        _flocked(_DELETE_LOCK_FILENAME, exclusive=True) as waited,
+    ):
+        yield waited
+
+
+#: What a placement that had to wait says.
+WAITED_FOR_DELETE = (
+    "a delete or purge was running, so this hold was placed after it finished: "
+    "what it removed is not covered"
+)
+
+
 class HoldAuditUnavailableError(OSError):
     """The audit log cannot take an entry, so no hold was changed."""
 
@@ -939,6 +1045,10 @@ def place_hold(
     *reason* is stored as written; *warn* gets a message when it looks like it holds a
     credential, and *not_recorded* when the hold was placed but its audit entry was lost.
 
+    Returns only when no delete or purge runs that did not see the hold (:func:`deletion_guard`).
+    When one ran, *warn* is told (:data:`WAITED_FOR_DELETE`) and the audit entry says
+    ``waited_for_delete``.
+
     Raises:
         HoldAuditUnavailableError: the audit log takes no entry; no hold was placed.
         InvalidRegistryNameError: *registry* is not a single safe path component.
@@ -965,9 +1075,15 @@ def place_hold(
         source=canonical_holds_root() / registry / HOLDS_FILENAME,
     )
     reg_dir = record.source.parent
-    written = torn = False
+    written = torn = waited = False
     try:
-        with _audit_room("no hold was placed"), _ledger_lock(reg_dir):
+        with (
+            _audit_room("no hold was placed"),
+            _no_delete_running() as waited,
+            _ledger_lock(reg_dir),
+        ):
+            # When the hold takes effect, not when it was asked for.
+            record = replace(record, created_at=datetime.now(tz=timezone.utc).isoformat())
             # A torn last line is ended first: glued to it, this hold would be lost.
             with record.source.open("a+b") as f:
                 line = (json.dumps(record.as_dict()) + "\n").encode("utf-8")
@@ -992,9 +1108,12 @@ def place_hold(
                 reason=reason,
                 duration_days=duration_days,
                 **({"ledger_line": "incomplete"} if torn else {}),
+                **({"waited_for_delete": True} if waited else {}),
             )
             if notice:
                 warn(notice)
+            if waited:
+                warn(WAITED_FOR_DELETE)
     return record
 
 

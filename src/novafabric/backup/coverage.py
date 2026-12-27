@@ -37,6 +37,7 @@ from novafabric.audit import AuditLog, resolve_audit_log_path
 from novafabric.backup.models import BackupMember, CoverageEntry, MemberOrigin
 from novafabric.capsule._manifest_write import SealedCapsuleError
 from novafabric.retention.holds import (
+    DELETE_LOCK_FILENAMES,
     NO_WORKING_DIRECTORY_REASON,
     capsule_base_holds_roots,
     legacy_cli_holds_root,
@@ -613,7 +614,10 @@ def _collect_registries(
         return _absent(name)
     dest_dir = stage / REGISTRIES_DIR
     copied = copy_tree_files(
-        src_dir, dest_dir, skip=lambda rel: rel.endswith((".db", *_SQLITE_SIDECARS))
+        src_dir,
+        dest_dir,
+        # The delete locks are empty and belong to the running processes.
+        skip=lambda rel: rel.endswith((".db", *_SQLITE_SIDECARS)) or rel in DELETE_LOCK_FILENAMES,
     )
     listing = _capsule_fs.list_capsule(src_dir, operation=_COPY_OPERATION, error=CapsuleLinkError)
     databases = [rel for rel in listing.files if rel.endswith(".db")]

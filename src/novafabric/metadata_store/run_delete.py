@@ -40,6 +40,7 @@ from __future__ import annotations
 import logging
 import os
 from collections.abc import Iterable
+from contextlib import nullcontext
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -48,6 +49,7 @@ from uuid import UUID
 from novafabric.audit import AuditEventType, AuditLog, resolve_audit_log_path
 from novafabric.metadata_store.interface import MetadataStore
 from novafabric.retention.binding_holds import holds_on_removed_capsule
+from novafabric.retention.holds import deletion_guard
 from novafabric.server.capsule_delete import (
     DeleteBlockedError,
     active_hold_ids,
@@ -155,6 +157,18 @@ def check_runs_deletable(
     return refusals
 
 
+def _delete_rows(
+    store: MetadataStore, tenant_id: UUID, ids: list[UUID]
+) -> tuple[list[str], list[str]]:
+    """Remove the rows in one tenant context: ``(deleted, absent)`` run ids."""
+    deleted: list[str] = []
+    absent: list[str] = []
+    with store.begin_tenant_context(tenant_id) as ctx:
+        for rid in ids:
+            (deleted if ctx.delete_run(rid, tenant_id) else absent).append(str(rid))
+    return deleted, absent
+
+
 def delete_runs(
     store: MetadataStore,
     tenant_id: UUID,
@@ -185,7 +199,11 @@ def delete_runs(
     log = audit_log if audit_log is not None else AuditLog(resolve_audit_log_path())
     requested = [str(r) for r in ids]
 
-    refusals = check_runs_deletable(ids, capsule_dir=capsule_dir, allow_sealed=allow_sealed)
+    # From the look at the holds to the removal of the rows, no hold can be placed.
+    with nullcontext() if dry_run else deletion_guard():
+        refusals = check_runs_deletable(ids, capsule_dir=capsule_dir, allow_sealed=allow_sealed)
+        if not refusals and not dry_run:
+            deleted, absent = _delete_rows(store, tenant_id, ids)
     if refusals:
         log.append(
             event_type=AuditEventType.RUN_INDEX_DELETE_REFUSED,
@@ -201,12 +219,6 @@ def delete_runs(
 
     if dry_run:
         return DeleteRunsReport(requested, [], [], dry_run=True)
-
-    deleted: list[str] = []
-    absent: list[str] = []
-    with store.begin_tenant_context(tenant_id) as ctx:
-        for rid in ids:
-            (deleted if ctx.delete_run(rid, tenant_id) else absent).append(str(rid))
 
     for name in deleted:
         log.append(
