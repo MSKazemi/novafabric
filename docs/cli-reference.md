@@ -17415,8 +17415,12 @@ or `single_turn` sub-agent, more may have been due: read the events to the end t
 
 - ADK tells a plugin nothing when a `Workflow` function node is cancelled from inside and ADK swallows it,
   so such a run reads `success` if an earlier node produced output. An agent node is covered.
-- A `run_live` run you stop reading, even at `turn_complete`, is `partial` (`cancelled` or `abandoned`).
-  Close the `LiveRequestQueue` and read to the end to record a `success`.
+- A `run_live` run you stop reading, even at `turn_complete`, is normally `partial` (`cancelled` or
+  `abandoned`). One case is not: a lone `LlmAgent` that already answered in an earlier turn, stopped during
+  a later turn by a reader that paused before its `break`, can read `success`. Close the
+  `LiveRequestQueue` and read to the end to record the whole session.
+- Reading the first event outside an `except asyncio.CancelledError:` block and the rest inside it records
+  `partial` (`cancelled`).
 
 **When a cancelled run is closed.** Closing it writes the capsule and releases the capture hooks; until then
 later HTTP calls in the process are recorded in it.
