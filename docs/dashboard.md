@@ -3533,6 +3533,10 @@ Fourteen commands read a document you hold: `a2a-card verify`, `assure-alarm che
 - **A run is named by id.** `assure-baseline verify`, `eval suite-chain verify`, `safety-case verify` and
   `evidence runai verify` can check the file against a run the server holds; pick it in the field the form
   names (`--run` or `--capsule`).
+- **A safety case's artifact paths.** The server's `safety-case verify` compares only the files of the run that
+  a `read` token is served: the top-level files, `inputs/` and `outputs/` (one level, no name that starts with a
+  dot) and the places a compiled case names. Any other path is reported as refused and the answer says so.
+  Run the command on the capsule to compare those too.
 - **Nothing of a file is stored** by the server. Its audit log keeps the size and SHA-256 of each file.
 
 ## Live data, freshness and limits (experimental)
