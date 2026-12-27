@@ -24,11 +24,11 @@ _LARGE = "".join(f"k{i}: value-{i}\n" for i in range(8000))  # over the size lib
     "text",
     [
         "a: 1\nb: 2\n",
-        "x: &m {a: 1}\ny:\n  <<: *m\n  a: 2\n",  # overriding a merged key is no repeat
+        "x: '<<'\ny: {'<<': 1}\n",  # quoted, it is an ordinary key
         "x: {a: 1}\ny: {a: 1}\n",
         _LARGE,
     ],
-    ids=["plain", "merge-override", "same-key-in-two-mappings", "large"],
+    ids=["plain", "quoted-merge-mark", "same-key-in-two-mappings", "large"],
 )
 def test_a_manifest_without_a_repeated_key_is_read(text: str) -> None:
     raw = text.encode()
@@ -85,3 +85,32 @@ def test_the_binding_refuses_forged_lines_above_the_sealed_ones(tmp_path: Path) 
 
     assert not binding.ok
     assert any("repeated key" in reason for reason in binding.failure_reasons())
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "<<: {status: forged}\nstatus: success\n",
+        "status: success\n<<: {status: forged}\n",
+        "x: &m {a: 1}\ny:\n  <<: *m\n",
+        "<<: {k5: forged}\n" + _LARGE,
+        "!!merge x: {a: 1}\n",
+    ],
+    ids=["above", "below", "alias", "large", "explicit-tag"],
+)
+def test_a_merge_key_is_refused_when_asked(text: str) -> None:
+    raw = text.encode()
+    with pytest.raises(yaml.YAMLError, match="merge key"):
+        parse_manifest_bytes("capsule.yaml", raw, unique_keys=True)
+    assert isinstance(parse_manifest_bytes("capsule.yaml", raw), dict)
+
+
+def test_the_binding_refuses_a_merge_line_added_to_the_sealed_manifest(tmp_path: Path) -> None:
+    signed = {"run_id": "run-1", "status": "success", "evidence_digests": {}}
+    manifest = tmp_path / "capsule.yaml"
+    manifest.write_text("<<: {status: forged}\n" + yaml.safe_dump(signed))
+
+    binding = capsule_binding(tmp_path, _envelope(signed))
+
+    assert not binding.ok
+    assert any("merge key" in reason for reason in binding.failure_reasons())

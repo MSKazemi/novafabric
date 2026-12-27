@@ -456,14 +456,18 @@ def safe_load_capsule(stream: str | bytes | IO[str] | IO[bytes]) -> Any:
 
 
 class _UniqueKeyManifestLoader(CapsuleManifestLoader):
-    """:class:`CapsuleManifestLoader` that refuses a mapping that repeats a key."""
+    """:class:`CapsuleManifestLoader` that refuses a repeated key and a merge key."""
 
     def compose_mapping_node(self, anchor: Any) -> Any:
-        # As composed: a merge key has not yet added another mapping's keys to this one,
-        # and overriding a merged key is not a repeat.
+        # Both say one thing on a line of the file and another in what is read: a merge
+        # key adds values that a key of the mapping then silently overrides.
         node = super().compose_mapping_node(anchor)
         seen: set[tuple[str, str]] = set()
         for key, _value in node.value:
+            if key.tag == "tag:yaml.org,2002:merge":
+                raise yaml.composer.ComposerError(
+                    None, None, "found a merge key", key.start_mark
+                )
             if not isinstance(key, yaml.ScalarNode):
                 continue
             if (key.tag, key.value) in seen:
@@ -475,10 +479,12 @@ class _UniqueKeyManifestLoader(CapsuleManifestLoader):
 
 
 def safe_load_sealed_capsule(stream: str | bytes | IO[str] | IO[bytes]) -> Any:
-    """:func:`safe_load_capsule` that also refuses a repeated mapping key.
+    """:func:`safe_load_capsule` that also refuses a repeated mapping key and a merge key.
+
+    NovaFabric writes neither, and either one lets the file show what is not read.
 
     Raises:
-        yaml.YAMLError: the document is not valid YAML, or a mapping repeats a key.
+        yaml.YAMLError: the document is not valid YAML, or a mapping has such a key.
     """
     return _load(stream, _UniqueKeyManifestLoader)
 
