@@ -16,6 +16,7 @@ import hashlib
 import hmac as hmac_module
 import json
 import sqlite3
+from contextlib import closing
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest.mock import patch
@@ -438,17 +439,16 @@ class TestRotate:
         _, record = create_key("alice@x", ["reader"], actor="test", db_path=db)
         real_insert = mod._insert_key
 
-        def _insert_then_lose(conn: sqlite3.Connection, **kw: object) -> str:
-            new_id = real_insert(conn, **kw)  # type: ignore[arg-type]
-            # A concurrent rotate claims the predecessor first.
-            conn.execute(
-                "UPDATE api_keys SET rotated_to = 'winner' WHERE key_id = ?",
-                (record["key_id"],),
-            )
-            conn.commit()
-            return new_id
+        def _lose_then_insert(conn: sqlite3.Connection, **kw: object) -> str:
+            # A concurrent rotate claims the predecessor after this one has read it.
+            with closing(sqlite3.connect(db)) as winner, winner:
+                winner.execute(
+                    "UPDATE api_keys SET rotated_to = 'winner' WHERE key_id = ?",
+                    (record["key_id"],),
+                )
+            return real_insert(conn, **kw)  # type: ignore[arg-type]
 
-        monkeypatch.setattr(mod, "_insert_key", _insert_then_lose)
+        monkeypatch.setattr(mod, "_insert_key", _lose_then_insert)
         with pytest.raises(RevokedKeyError, match="already rotated"):
             rotate_key(record["key_id"], actor="test", db_path=db)
         assert [r["key_id"] for r in list_keys(db_path=db)] == [record["key_id"]]

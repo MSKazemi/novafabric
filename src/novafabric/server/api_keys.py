@@ -375,7 +375,10 @@ def _insert_key(
     expires_at: str | None,
     created_at: str,
 ) -> str:
-    """Insert a new key row (collision-retried) and return its ``key_id``."""
+    """Insert a new key row (collision-retried) and return its ``key_id``.
+
+    The caller commits: a successor row must not outlive a rotation that failed.
+    """
     # token_urlsafe(6) yields exactly 8 chars; retry on the (negligible)
     # chance of a key_id collision — bounded, never unbounded.
     for _ in range(5):
@@ -390,7 +393,6 @@ def _insert_key(
                 """,
                 (key_id, digest, owner, roles_json, workspace, expires_at, created_at),
             )
-            conn.commit()
             return key_id
         except sqlite3.IntegrityError:  # pragma: no cover — 48-bit collision
             continue
@@ -440,6 +442,7 @@ def create_key(
             expires_at=expires_at,
             created_at=now.isoformat(),
         )
+        conn.commit()
     finally:
         conn.close()
 
@@ -795,11 +798,8 @@ def rotate_key(
             "WHERE key_id = ? AND rotated_to IS NULL AND revoked_at IS NULL",
             (successor_id, rotate_expires_at, key_id),
         )
-        if claimed.rowcount != 1:
-            # A concurrent rotate or revoke won. _insert_key committed the
-            # successor, whose secret no caller holds: delete it.
-            conn.execute("DELETE FROM api_keys WHERE key_id = ?", (successor_id,))
-            conn.commit()
+        if claimed.rowcount != 1:  # a concurrent rotate or revoke won
+            conn.rollback()
             raise RevokedKeyError(_already_rotated(key_id, None))
         conn.commit()
         record: dict[str, Any] = {

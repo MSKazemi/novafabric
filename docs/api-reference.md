@@ -2237,7 +2237,7 @@ names for their route (experimental). Each entry names the caller, and:
 |---|---|---|
 | `role.assign`, `role.revoke` | `POST` and `DELETE /v0/admin/roles`; SCIM group mapping and de-provisioning | the subject; `role` |
 | `membership.grant`, `membership.revoke` | the workspace membership routes; SCIM de-provisioning (revoke only) | the principal; `scope_type`, `scope_id`, `role` |
-| `service_account.create`, `service_account.disable` | the service-account routes | the account id; `subject`, `token_id`, and `withdrawn: true` when a new account is removed again |
+| `service_account.create`, `service_account.disable` | the service-account routes | the account id; `subject`, `token_id`, and `withdrawn: true` when a new account is removed again. `error` is added when its token could not be issued (see below) |
 | `offline_token.revoke` | `POST /v0/admin/offline-tokens/{token_id}/revoke` | the token id; `already_revoked` |
 
 For a change made by SCIM the caller is `scim-token:` and a fingerprint of the provisioning token.
@@ -2264,6 +2264,12 @@ changed with the `nova` command line or in `nova serve` is not covered by this s
   | `credential_withdrawn` | Nothing to clean up. The new key is revoked (`key_id`); a rotation is undone and the old key (`rotated_from`) works as before; a new service account (`account_id`) is removed. |
   | `credential_not_withdrawn` | The withdrawal failed too, so the key or account is **live** although nobody got its secret. Revoke the key (`key_id`) or disable the account (`account_id`) as the message says. After a rotation the old key still expires at the end of the overlap window. |
 
+- A new service account whose token could not be issued is removed, and the call fails with the
+  error of the issue. The hash-chained log gets `service_account.disable` with `withdrawn: true` and
+  `error` (the kind of failure, never its message; `token_id` is null when no token was made), and
+  the dashboard audit log a `create_service_account` record with `result: error`. If the account
+  cannot be removed either, the chain gets `service_account.create` with `error`, and the server
+  log says to disable it. An API key rotation that fails changes neither key.
 - A device token that cannot be recorded is refused with `audit_unavailable` before the approval is
   used up, so the same poll works once the log does.
 - The SCIM routes are not refused: their log is a table of the database the change itself is written
@@ -2285,7 +2291,8 @@ submissions and role revocations record their refusals too. Not recorded:
   could fill the log;
 - a refused SCIM call, because the provisioning log holds changes and has no field for a refusal;
 - a refused organization, workspace, membership, service-account, offline-token, role-assignment,
-  API-key or webhook call: these routes record completed actions only.
+  API-key or webhook call: these routes record completed actions only, apart from the service account
+  whose token could not be issued, above.
 
 `POST /v0/seal/{capsule_id}/verify` only verifies and writes no record.
 

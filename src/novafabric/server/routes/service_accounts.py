@@ -80,6 +80,50 @@ def _signing_key_path(request: Request) -> Path:
     return signing_key_path(key_path)
 
 
+def _take_back_account(
+    account_id: str,
+    name: str,
+    token_id: str | None,
+    *,
+    failure: str,
+    actor: str,
+    db_path: Path | None,
+) -> None:
+    """Remove a new account that got no token, and record which way that went.
+
+    The account is committed first, because its unique name is what refuses a second
+    create before a token exists.
+    """
+    subject = f"{workspace_store.SERVICE_ACCOUNT_SUBJECT_PREFIX}{name}"
+    entry: dict[str, Any] = {"subject": subject, "token_id": token_id, "error": failure}
+    try:
+        workspace_store.delete_service_account(account_id, db_path=db_path)
+    except Exception as exc:  # noqa: BLE001 — the caller gets the first failure
+        logger.error(
+            "service account %s got no token and could not be removed (%s): "
+            "disable it with POST /v0/service-accounts/%s/disable",
+            account_id,
+            type(exc).__name__,
+            account_id,
+        )
+        chained("service_account.create", actor=actor, resource_id=account_id, details=entry)
+    else:
+        chained(
+            "service_account.disable",
+            actor=actor,
+            resource_id=account_id,
+            details={**entry, "withdrawn": True},
+        )
+    audit.append(
+        action="create_service_account",
+        args={"name": name, "subject": subject},
+        cli_equivalent=f"POST /v0/service-accounts {name}",
+        actor_token_fp=actor,
+        result="error",
+        error=failure,
+    )
+
+
 @router.post(
     "",
     status_code=201,
@@ -113,12 +157,24 @@ async def create_service_account(
     except workspace_store.SlugConflictError as exc:
         raise ConflictError(str(exc)) from exc
 
-    subject = f"{workspace_store.SERVICE_ACCOUNT_SUBJECT_PREFIX}{body.name}"
-    token = issue_token(subject, [], body.expires_in_days, key_path)
-    token_id: str = jwt.decode(token, options={"verify_signature": False})["jti"]
-    workspace_store.set_service_account_token(account["id"], token_id, db_path=db_path)
-    account["token_jti"] = token_id
     made = account["id"]
+    subject = f"{workspace_store.SERVICE_ACCOUNT_SUBJECT_PREFIX}{body.name}"
+    token_id: str | None = None
+    try:
+        token = issue_token(subject, [], body.expires_in_days, key_path)
+        token_id = jwt.decode(token, options={"verify_signature": False})["jti"]
+        workspace_store.set_service_account_token(made, token_id, db_path=db_path)
+    except Exception as exc:
+        _take_back_account(
+            made,
+            body.name,
+            token_id,
+            failure=type(exc).__name__,
+            actor=actor_of(auth),
+            db_path=db_path,
+        )
+        raise
+    account["token_jti"] = token_id
     entry = {"subject": subject, "token_id": token_id}
 
     def withdraw() -> None:
