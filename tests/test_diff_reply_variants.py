@@ -269,3 +269,66 @@ def test_a_responses_custom_tool_call_is_recorded(tmp_path: Path) -> None:
             [0, {"type": "custom", "name": "shell", "input": "ls /tmp"}]
         ], name
         assert DROPPED not in record["extensions"]
+
+
+@pytest.mark.parametrize(
+    "kind",
+    ["shell_call", "local_shell_call", "computer_call", "apply_patch_call", "mcp_call",
+     "mcp_approval_request", "code_interpreter_call", "image_generation_call"],
+)
+def test_an_unrecorded_responses_action_is_never_a_clean_pass(tmp_path: Path, kind: str) -> None:
+    capsules = []
+    for name, detail in (("a", "one"), ("b", "two")):
+        writer = CapsuleWriter(run_id=RUN_ID, base_dir=tmp_path / name)
+        writer.open()
+        hook = OpenAIHook(writer=writer, parent_span_id="0" * 16)
+        response = {"output": [{"type": kind, "action": detail}], "status": "completed",
+                    "model": "m"}
+        hook._record_responses("s", "f", 1, {"model": "m", "input": "x"}, response)
+        (writer.capsule_dir / "capsule.yaml").write_text(f"run_id: {name}\nstatus: success\n")
+        assert _record(writer.capsule_dir)["extensions"][DROPPED] == 1
+        capsules.append(writer.capsule_dir)
+
+    result = _gate(*capsules)
+
+    assert result.exit_code == 2, result.output
+    assert "tool calls not recorded" in result.output
+
+
+NOT_RECORDED_REPLY = "io.novafabric.response_not_recorded"
+
+
+@pytest.mark.parametrize("sides", ["a", "b", "ab"])
+def test_an_unrecorded_reply_is_never_a_clean_pass(tmp_path: Path, sides: str) -> None:
+    capsules = {
+        name: _capture(tmp_path, name, (_message(content="hi"), "stop")) for name in "ab"
+    }
+    for side in "ab":
+        record = _record(capsules[side])
+        record["gen_ai.response.choices"] = []
+        if side in sides:
+            record["extensions"][NOT_RECORDED_REPLY] = "the response body was not read"
+        _rewrite(capsules[side], record)
+
+    report = DiffEngine().compare(capsules["a"], capsules["b"])
+
+    assert report.is_complete is False
+    result = _gate(capsules["a"], capsules["b"])
+    assert result.exit_code == 2, result.output
+    assert "reply not recorded" in result.output
+
+
+def test_a_failed_call_without_a_reply_is_compared_by_its_error(tmp_path: Path) -> None:
+    capsules = {
+        name: _capture(tmp_path, name, (_message(content="hi"), "stop")) for name in "ab"
+    }
+    for capsule in capsules.values():
+        record = _record(capsule)
+        record["gen_ai.response.choices"] = []
+        record["status"] = "error"
+        record["error"] = {"type": "ThrottlingException", "message": "slow down",
+                           "traceback_ref": None}
+        record["extensions"][NOT_RECORDED_REPLY] = "the error body was not recorded"
+        _rewrite(capsule, record)
+
+    assert _gate(capsules["a"], capsules["b"]).exit_code == 0

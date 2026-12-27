@@ -236,6 +236,21 @@ class TestBedrockTitanAdapter:
         result = adapt_body(body, url=url)
         assert result["model"] == "amazon.titan-text-express-v1"
 
+    def test_keeps_the_nova_system_prompt_and_inference_config(self) -> None:
+        body = {
+            "messages": [{"role": "user", "content": [{"text": "x"}]}],
+            "system": [{"text": "Answer in French."}],
+            "inferenceConfig": {
+                "maxTokens": 64, "temperature": 0.2, "topP": 0.8, "topK": 5,
+                "stopSequences": ["END"],
+            },
+        }
+        url = "https://bedrock-runtime.us-east-1.amazonaws.com/model/amazon.nova-pro-v1:0/invoke"
+        result = adapt_body(body, url=url)
+        assert result["system"] == [{"text": "Answer in French."}]
+        assert (result["max_tokens"], result["temperature"], result["top_p"]) == (64, 0.2, 0.8)
+        assert (result["top_k"], result["stop_sequences"]) == (5, ["END"])
+
 
 class TestBedrockLlamaAdapter:
     """Bedrock-Llama body shape:

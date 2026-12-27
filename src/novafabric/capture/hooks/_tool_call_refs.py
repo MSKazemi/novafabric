@@ -13,7 +13,8 @@ Missing-name policy (issue #12): a tool-call entry whose ``name`` is absent or n
 non-empty string cannot be served back by replay (the schema requires ``name``), so
 it is **dropped from** ``tool_calls`` -- but never silently. The number dropped is
 recorded on the model-call record under
-``extensions["io.novafabric.tool_calls_dropped"]`` and a warning is logged.
+``extensions["io.novafabric.tool_calls_dropped"]`` and a warning is logged. The same
+count holds the Responses API action items that have no place in the record.
 
 A custom tool call (``type: custom``, a free-text ``input``) and the legacy
 ``message.function_call`` do not fit ``ToolCallRef``, and replay must not serve them
@@ -185,14 +186,15 @@ def anthropic_tool_call_refs(content: Any) -> list[dict[str, Any]]:
 
 
 def note_dropped_tool_calls(record: dict[str, Any], dropped: int) -> None:
-    """Record (and log) nameless tool-call entries a capture path had to drop."""
+    """Record (and log) the tool-call entries a capture path could not keep: nameless
+    ones, and reply items of a kind the record does not hold."""
     if dropped <= 0:
         return
     ext = record.setdefault("extensions", {})
     ext[TOOL_CALLS_DROPPED_EXT] = int(ext.get(TOOL_CALLS_DROPPED_EXT, 0)) + dropped
     logger.warning(
-        "novafabric capture: dropped %d tool-call entr%s without a name from a "
-        "%s response; counted under extensions[%r]",
+        "novafabric capture: dropped %d tool-call entr%s without a name or of a kind "
+        "that is not recorded, from a %s response; counted under extensions[%r]",
         dropped,
         "y" if dropped == 1 else "ies",
         record.get("gen_ai.system", "model"),

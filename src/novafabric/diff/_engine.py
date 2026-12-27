@@ -33,6 +33,7 @@ from novafabric.capture.hooks._bedrock import (
     BEDROCK_CONVERSE_SURFACE,
     BEDROCK_REQUEST_EXT,
 )
+from novafabric.capture.hooks._ollama import RESPONSE_NOT_RECORDED_EXT
 from novafabric.capture.hooks._otel_genai import REQUEST_SETTINGS_EXT
 from novafabric.capture.hooks._sdk_streams import API_SURFACE_EXT, REFUSAL_EXT
 from novafabric.capture.hooks._tool_call_refs import (
@@ -60,6 +61,7 @@ from novafabric.diff._withheld import (
     NOT_COMPARABLE_OTHER_KEY,
     NOT_COMPARABLE_UNAVAILABLE,
     NOT_RECORDED,
+    REPLY_NOT_RECORDED,
     TOOL_CALLS_NOT_RECORDED,
     error_not_compared,
     error_note,
@@ -906,6 +908,15 @@ def _compare_beside_choices(a: dict[str, Any], b: dict[str, Any]) -> tuple[bool,
     return changed, dropped
 
 
+def _reply_not_recorded(record: dict[str, Any]) -> bool:
+    """A call that did not fail, whose reply capture says it left out. A failed call is
+    compared by its status and error."""
+    return (
+        record.get("status") != "error"
+        and _extension(record, RESPONSE_NOT_RECORDED_EXT) is not None
+    )
+
+
 def _content_fields(a: dict[str, Any], b: dict[str, Any]) -> dict[str, Any]:
     """Report fields for the content-digest comparison of one pair (empty when none)."""
     verdict = compare_content_digests(a, b)
@@ -1132,6 +1143,8 @@ class DiffEngine:
                 resp_changed = resp_changed or beside_changed
                 if calls_not_recorded:
                     content.setdefault("content_not_comparable", TOOL_CALLS_NOT_RECORDED)
+                if _reply_not_recorded(a) or _reply_not_recorded(b):
+                    content.setdefault("content_not_comparable", REPLY_NOT_RECORDED)
                 changed = (
                     req_changed
                     or resp_changed

@@ -27,6 +27,8 @@ NOT_COMPARABLE_DIFFERENT = "digests differ"
 NOT_RECORDED = "not recorded at this capture level"
 #: A model reply asked for a tool call that the record does not hold.
 TOOL_CALLS_NOT_RECORDED = "tool calls not recorded"
+#: A call that did not fail and whose reply the record does not hold.
+REPLY_NOT_RECORDED = "reply not recorded"
 
 ERROR_MESSAGE = "the run's error message"
 

@@ -2610,6 +2610,13 @@ and `--assert-no-regressions` exits **`2`** when nothing else differs.
   whose content was withheld is compared by its keyed digests instead.
 - A model-call pair whose `gen_ai.response.finish_reasons` differ (recorded on both sides) has
   `response_changed`.
+- A call that did not fail and whose reply capture says it did not record
+  (`io.novafabric.response_not_recorded`: a Bedrock `InvokeModel` call, a wire body switched off
+  or not read) has `content_not_comparable`, so two runs are never reported as equal over it:
+  with nothing else different, `--assert-no-regressions` exits **`2`**. So does a Responses API
+  reply that holds a `computer_call`, `shell_call`, `local_shell_call`, `apply_patch_call`,
+  `mcp_call`, `mcp_approval_request`, `code_interpreter_call` or `image_generation_call` item:
+  the record has no place for it. `web_search_call` and `file_search_call` items are not compared.
 - A refusal text (`io.novafabric.refusal`), an OpenAI custom tool call and the legacy
   `function_call` (both in `io.novafabric.other_tool_calls`, with name and input) are part of the
   reply: a difference, or one side only, is `response_changed`. A baseline from an earlier version

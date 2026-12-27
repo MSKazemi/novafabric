@@ -381,3 +381,21 @@ def test_a_mapping_that_is_not_a_dict_is_read(
 ) -> None:
     a, b = (_record(body(value)) for value in ("none", "auto"))
     assert _gate(*_pair(tmp_path, a, b)).exit_code == 1
+
+
+def test_the_other_spelling_of_the_limit_is_no_change_with_content_withheld(
+    tmp_path: Path,
+) -> None:
+    policy = RunContentPolicy(
+        retention=ContentRetention.MINIMIZED, key=b"k" * 32, key_id="0123456789ABCDEF"
+    )
+    a, b = _pair(
+        tmp_path,
+        apply_content_policy(_record({"max_tokens": 10}), policy)[0],
+        apply_content_policy(_record({"max_completion_tokens": 10}), policy)[0],
+    )
+
+    report = DiffEngine().compare(a, b)
+
+    assert report.has_changes is False
+    assert _gate(a, b).exit_code == 0
