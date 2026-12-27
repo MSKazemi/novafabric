@@ -25,6 +25,7 @@ from _manifest_loop_watch import (  # noqa: E402
     LARGE,
     RUN_ID,
     around_parses,
+    in_request_thread,
     manifest_text,
     on_event_loop,
     record_parses,
@@ -45,6 +46,7 @@ HEADERS = {"host": "127.0.0.1:4321", "Authorization": f"Bearer {TOKEN}"}
 CHILD_ID = "01KE0000000000000000000009"
 
 ROUTES = [
+    "/api/runs/{run_id}",
     "/api/runs/{run_id}/children",
     "/api/runs/{run_id}/diagnose",
     "/api/runs/{run_id}/forensics-timeline",
@@ -78,7 +80,15 @@ def runs(tmp_path: Path) -> Path:
 
 @pytest.fixture
 def client(tmp_path: Path, runs: Path) -> Iterator[TestClient]:
-    app = create_app(token=TOKEN, capsule_dir=runs, db_path=tmp_path / "r.db", static_dir=None)
+    # A local server, the default of `nova serve`: it has no read limits, so a run's
+    # detail is read whole.
+    app = create_app(
+        token=TOKEN,
+        capsule_dir=runs,
+        db_path=tmp_path / "r.db",
+        static_dir=None,
+        loopback_bind=True,
+    )
     with TestClient(app) as c:
         yield c
 
@@ -151,6 +161,8 @@ def test_large_manifests_are_parsed_one_at_a_time(
 
     def slow(_stream: Any) -> None:
         on_loop.append(on_event_loop())
+        if not in_request_thread():
+            return  # the server's own refresh of its index is not a request
         with lock:
             now[0] += 1
             most[0] = max(most[0], now[0])

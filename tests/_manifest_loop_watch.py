@@ -8,6 +8,7 @@ request reads (configuration, profiles, specs) says nothing.
 from __future__ import annotations
 
 import asyncio
+import threading
 from collections.abc import Callable
 from typing import Any
 
@@ -43,6 +44,11 @@ def holds_marker(stream: object) -> bool:
     if isinstance(stream, str):
         return MARKER in stream
     return isinstance(stream, bytes) and MARKER.encode() in stream
+
+
+def in_request_thread() -> bool:
+    """True in a thread the server hands a request's work to, not in a background one."""
+    return threading.current_thread().name == "AnyIO worker thread"
 
 
 def on_event_loop() -> bool:

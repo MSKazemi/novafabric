@@ -53,10 +53,11 @@ def store(tmp_path: Path) -> Path:
 
 
 @pytest.fixture
-def client(tmp_path: Path, store: Path) -> Iterator[TestClient]:
-    config = ServerConfig(
-        db_path=str(tmp_path / "server.db"), capsule_dir=str(store), insecure_no_auth=True
-    )
+def client(
+    tmp_path: Path, store: Path, monkeypatch: pytest.MonkeyPatch
+) -> Iterator[TestClient]:
+    monkeypatch.setenv("NOVAFABRIC_CAPSULE_DIR", str(store))
+    config = ServerConfig(db_path=str(tmp_path / "server.db"), insecure_no_auth=True)
     with TestClient(create_app(config)) as c:
         yield c
 
@@ -144,7 +145,7 @@ def test_a_small_capsule_is_answered_while_a_large_one_is_parsed(
 
     assert small.status_code == 200, small.text
     assert large.result().status_code == 200
-    assert gave_up == [False]
+    assert gave_up and not any(gave_up)
 
 
 def test_no_get_route_of_a_run_parses_its_manifest_on_the_loop(

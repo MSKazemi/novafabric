@@ -9,7 +9,8 @@ Each case reads one run whose ``capsule.yaml`` is the largest a server reads, 16
 prints the answer's status, the time the request took and the longest time the event
 loop did not run a 10 ms timer meanwhile, which is what every other request waits. The
 manifest is a YAML flow sequence of one-character items, the most nodes a byte can buy,
-in a field no answer repeats. One run is one measurement, not a guarantee.
+in a field that only the run detail of ``nova serve`` repeats. ``nova serve`` is a local
+one, with no read limits of its own. One run is one measurement, not a guarantee.
 """
 
 from __future__ import annotations
@@ -46,6 +47,7 @@ _HEAD = (
 #: name -> (server, path)
 CASES = {
     "server get capsule": ("server", f"/v0/capsules/{RUN_ID}"),
+    "serve run detail": ("serve", f"/api/runs/{RUN_ID}"),
     "serve forensics-timeline": ("serve", f"/api/runs/{RUN_ID}/forensics-timeline"),
     "serve children": ("serve", f"/api/runs/{RUN_ID}/children"),
 }
@@ -65,15 +67,20 @@ def _store(root: Path) -> Path:
     return runs
 
 
-def _app(server: str, root: Path) -> tuple[Any, str, dict[str, str]]:
+def _app(
+    server: str, root: Path, monkeypatch: pytest.MonkeyPatch
+) -> tuple[Any, str, dict[str, str]]:
     runs = _store(root)
     if server == "server":
-        config = ServerConfig(
-            db_path=str(root / "server.db"), capsule_dir=str(runs), insecure_no_auth=True
-        )
+        monkeypatch.setenv("NOVAFABRIC_CAPSULE_DIR", str(runs))
+        config = ServerConfig(db_path=str(root / "server.db"), insecure_no_auth=True)
         return create_server(config), "http://127.0.0.1:8000", {}
     app = create_serve(
-        capsule_dir=runs, token=TOKEN, db_path=root / "registry.db", static_dir=None
+        capsule_dir=runs,
+        token=TOKEN,
+        db_path=root / "registry.db",
+        static_dir=None,
+        loopback_bind=True,
     )
     return app, "http://127.0.0.1:4321", {"Authorization": f"Bearer {TOKEN}"}
 
@@ -107,10 +114,11 @@ async def _measured(
     return answer.status_code, seconds, longest[0]
 
 
+@pytest.mark.xdist_group("manifest-stalls")  # one at a time: each takes some GiB
 @pytest.mark.parametrize("case", list(CASES))
-def test_stall(case: str, tmp_path: Path) -> None:
+def test_stall(case: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     server, path = CASES[case]
-    app, base_url, headers = _app(server, tmp_path)
+    app, base_url, headers = _app(server, tmp_path, monkeypatch)
 
     status, seconds, stall = asyncio.run(_measured(app, base_url, headers, path))
 
