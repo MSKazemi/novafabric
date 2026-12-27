@@ -133,6 +133,7 @@ NOT_RECORDED = {
     "POST /api/console/read/jobs-status": _READS,
     "POST /api/console/read/preservation-reseal-verify": _READS,
     "POST /api/console/read/preservation-ltv-verify": _READS,
+    "POST /api/console/read/trust-path-verify": _READS,
     "POST /api/console/read/ledger-status": _READS,
     "POST /api/console/read/pii-status": _READS,
     "POST /api/console/read/retention-status": _READS,

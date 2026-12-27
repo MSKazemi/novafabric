@@ -3448,6 +3448,12 @@ address (`?tab=commands&cmdview=coverage&cov=cli`), so a filtered view can be sh
 you to copy. A form whose command a server can also run says so in its row: "Runs on a server started
 with --console-read (experimental)".
 
+A command keeps the class `builder-only` when a server can run it but no panel of its own shows the result: the
+class says where the result has a screen, and the read and upload tables
+(`consoleReadOperations.json`, `consoleUploadOperations.json`) say which forms offer **Run on the server**.
+`trust-path verify` is a [console read](api-reference.md#console-read-operations-experimental) with no **Run**
+in its form, because the server takes its anchors as public-key text and the form has no field for one.
+
 **Run on the server (experimental).** Sixty-six read commands can run on the server and show their result
 below the form: `nova label get`, `label list`, `label history`, `label status`, `prompt get`,
 `prompt history`, `prompt diff`, `annotate queue list`, `eval score config list`, `pricing show`,

@@ -66,7 +66,7 @@ const ADDED_IN_1_10 = [
   'console_read_evidence_runai_verify',
 ];
 /** Whether a 1.7 server has no name for the capability. */
-const newerThan17 = (c: string) => ['1.9', '1.10'].includes(CAPABILITY_SINCE[c] ?? '');
+const newerThan17 = (c: string) => ['1.9', '1.10', '1.11'].includes(CAPABILITY_SINCE[c] ?? '');
 
 class Http404 extends Error {
   status = 404;
@@ -129,7 +129,7 @@ describe('diagnoseContract', () => {
 
   it('a server started with --console-read is not a newer one', () => {
     const reads = ALL.filter((c) => c.startsWith('console_read_'));
-    expect(reads).toHaveLength(80);
+    expect(reads).toHaveLength(81);
     const d = diagnoseContract(ok({ capabilities: [...ALWAYS, ...reads] }));
     expect(d.unknownToDashboard).toEqual([]);
     expect(d.status).toBe('compatible');
@@ -149,14 +149,14 @@ describe('diagnoseContract', () => {
 
   it('a server that predates a capability name is not said to lack it', () => {
     // What novafabric 0.122.0 (contract 1.7) reports: it has no name for what
-    // contracts 1.9 and 1.10 named, though it serves some of those routes.
+    // contracts 1.9, 1.10 and 1.11 named, though it serves some of those routes.
     const named = ALWAYS.filter((c) => !newerThan17(c));
     const old = { api_contract: '1.7', flag_dependent: ['topology', 'topology_live'] };
     const d = diagnoseContract(ok({ ...old, capabilities: named }));
     expect(d.status).toBe('server-older');
     expect(d.missing).toEqual([]);
     expect(d.unreported).toEqual(ALL.filter(newerThan17));
-    expect(d.unreported).toHaveLength(86);
+    expect(d.unreported).toHaveLength(87);
     // A name its contract does know is still missing.
     const less = diagnoseContract(ok({ ...old, capabilities: named.filter((c) => c !== 'holds') }));
     expect(less.missing).toEqual(['holds']);
@@ -165,16 +165,18 @@ describe('diagnoseContract', () => {
   });
 
   it('a v0.124.0 server is not said to lack the checks named in contract 1.10', () => {
-    // The four are flag-dependent, and a 1.9 server does not list them as such.
-    const flags = FLAGGED.filter((c) => !ADDED_IN_1_10.includes(c));
+    // Those and the name of contract 1.11 are flag-dependent, and a 1.9 server does not list
+    // them as such.
+    const later = [...ADDED_IN_1_10, 'console_read_trust_path_verify'];
+    const flags = FLAGGED.filter((c) => !later.includes(c));
     const d = diagnoseContract(ok({ api_contract: '1.9', flag_dependent: flags }));
     expect(d.status).toBe('server-older');
     expect(d.missing).toEqual([]);
-    expect([...d.unreported].sort()).toEqual([...ADDED_IN_1_10].sort());
+    expect([...d.unreported].sort()).toEqual([...later].sort());
   });
 
   it('a higher minor contract or an unknown capability is newer', () => {
-    expect(diagnoseContract(ok({ api_contract: '1.11' })).status).toBe('server-newer');
+    expect(diagnoseContract(ok({ api_contract: '1.12' })).status).toBe('server-newer');
     const d = diagnoseContract(ok({ capabilities: [...ALWAYS, 'something_new'] }));
     expect(d.status).toBe('server-newer');
     expect(d.unknownToDashboard).toEqual(['something_new']);

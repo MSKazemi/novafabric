@@ -442,6 +442,7 @@ ROUTE_SCOPES: Final[dict[tuple[str, str], Scope]] = {
     ("POST", "/api/console/read/jobs-status"): Scope.read,
     ("POST", "/api/console/read/preservation-reseal-verify"): Scope.read,
     ("POST", "/api/console/read/preservation-ltv-verify"): Scope.read,
+    ("POST", "/api/console/read/trust-path-verify"): Scope.read,
     ("POST", "/api/console/read/ledger-status"): Scope.read,
     ("POST", "/api/console/read/pii-status"): Scope.admin,
     ("POST", "/api/console/read/retention-status"): Scope.read,

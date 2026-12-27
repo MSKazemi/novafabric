@@ -104,6 +104,7 @@ if TYPE_CHECKING:
     from novafabric.cli.hitl import Manifest
     from novafabric.eval.card import EvalCard
     from novafabric.eval.scores import Score
+    from novafabric.federation.trust_path import PinnedAnchor
     from novafabric.kg.isolated import IsolatedKG
     from novafabric.retention.holds import HoldLocations
 
@@ -509,6 +510,62 @@ _RunId = Annotated[_Text, Field(max_length=128)]
 
 class RunParams(_Params):
     run_id: _RunId = Field(description="The id of a run in this server's capsule directory")
+
+
+#: The command's caps on ``--anchor`` and ``--revoked`` (``novafabric.cli.trust_path``).
+_MAX_PINS: Final = 32
+_MAX_REVOKED: Final = 256
+#: ``MAX_ORG_ID_LENGTH`` of ``novafabric.federation.trust_path``.
+_OrgId = Annotated[str, Field(min_length=1, max_length=256)]
+
+
+def _pinned_anchor(org: str, public_key: str) -> PinnedAnchor:
+    """The anchor that *org* and the PEM *public_key* name.
+
+    Raises:
+        ValueError: not one PEM public key block, a key of another kind, or no org id.
+            It repeats neither value.
+    """
+    from novafabric.federation.facet import FederationError  # noqa: PLC0415
+    from novafabric.federation.trust_path import PinnedAnchor  # noqa: PLC0415
+
+    refusal = "an anchor is an org id and one Ed25519 or ECDSA P-256 PEM public key"
+    # The text is looked at before it is parsed: nothing but one public key is loaded.
+    if not _PEM_PUBLIC_KEY.fullmatch(public_key):
+        raise ValueError(refusal)
+    try:
+        return PinnedAnchor.from_pem(org, public_key.strip().encode("ascii"))
+    except FederationError:
+        raise ValueError(refusal) from None
+
+
+class AnchorPin(_Params):
+    """A trust anchor the caller pins: the command's ``--anchor``, with the key as text."""
+
+    org: _OrgId
+    public_key: Annotated[str, Field(min_length=1, max_length=4096)] = Field(
+        description="One Ed25519 or ECDSA P-256 public key, PEM text"
+    )
+
+    @model_validator(mode="after")
+    def _is_an_anchor(self) -> AnchorPin:
+        _pinned_anchor(self.org, self.public_key)
+        return self
+
+
+class TrustPathVerifyParams(RunParams):
+    anchors: Annotated[list[AnchorPin], Field(min_length=1, max_length=_MAX_PINS)] = Field(
+        description="The anchors you pin; the capsule's own are never used"
+    )
+    max_depth: Annotated[int, Field(ge=0)] | None = Field(
+        default=None, description="Most hops you accept; more is flagged"
+    )
+    revoked: Annotated[list[_OrgId], Field(max_length=_MAX_REVOKED)] = Field(
+        default_factory=list, description="Revoked org ids or sha256 key digests"
+    )
+    strict_depth: bool = Field(
+        default=False, description="Fail a path that overruns a signed max_path_length"
+    )
 
 
 class TeleopParams(RunParams):
@@ -1507,6 +1564,24 @@ def _preservation_reseal_verify(stores: ReadStores, params: RunParams, most: int
 
 def _preservation_ltv_verify(stores: ReadStores, params: RunParams, most: int) -> Answer:
     return _preservation_verify(stores, params, most, "ltv", "findings")
+
+
+def _trust_path_verify(
+    stores: ReadStores, params: TrustPathVerifyParams, most: int
+) -> Answer:
+    from novafabric.cli.trust_path import verify_outcome, verify_record  # noqa: PLC0415
+
+    manifest = _run_manifest(stores, params.run_id)
+    report, failure = verify_outcome(
+        manifest.data,
+        pins=[_pinned_anchor(pin.org, pin.public_key) for pin in params.anchors],
+        max_depth=params.max_depth,
+        revoked=params.revoked,
+        strict_depth=params.strict_depth,
+    )
+    # A walk that fails is the answer asked for, not a refused request.
+    directory = _run_directory(stores, params.run_id)
+    return Answer(verify_record(directory, report, failure))
 
 
 #: The evidence streams and chains of one run that are read, together.
@@ -3809,6 +3884,17 @@ OPERATIONS: Final[dict[str, ReadOperation]] = operation_index(
             stores=("capsule_dir",),
             for_reader=_for_record_reader,
             run=_preservation_ltv_verify,
+        ),
+        ReadOperation(
+            id="trust_path.verify",
+            slug="trust-path-verify",
+            command="nova trust-path verify",
+            params=TrustPathVerifyParams,
+            scope=Scope.read,
+            stores=("capsule_dir",),
+            path_fields=frozenset({"capsule"}),
+            for_reader=_for_record_reader,
+            run=_trust_path_verify,
         ),
         ReadOperation(
             id="ledger.status",

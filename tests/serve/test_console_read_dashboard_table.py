@@ -41,6 +41,13 @@ API_ONLY = {
 }
 
 
+#: Operations the console's form offers no Run for, with the reason: only the API has them.
+NO_FORM = {
+    # It needs anchors the caller pins, and the form's --anchor field names key files.
+    "nova trust-path verify",
+}
+
+
 def _server_table() -> dict[str, dict[str, Any]]:
     """The same facts from the server: command -> its slug and parameter names."""
     return {
@@ -51,6 +58,7 @@ def _server_table() -> dict[str, dict[str, Any]]:
             ),
         }
         for operation in OPERATIONS.values()
+        if operation.command not in NO_FORM
     }
 
 
@@ -94,6 +102,11 @@ def test_each_api_only_parameter_is_one_of_its_operation() -> None:
     taken = {op.command: set(op.params.model_fields) for op in OPERATIONS.values()}
     for command, params in API_ONLY.items():
         assert params <= taken[command], command
+
+
+def test_each_operation_without_a_form_is_one_the_server_has() -> None:
+    assert NO_FORM <= {operation.command for operation in OPERATIONS.values()}
+    assert not NO_FORM & set(_dashboard_table())
 
 
 def test_an_operation_on_the_server_only_is_reported() -> None:

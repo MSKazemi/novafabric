@@ -334,6 +334,7 @@ SERVE_CLI: dict[str, str] = {
     "POST /api/console/read/jobs-status": "nova jobs status",
     "POST /api/console/read/preservation-reseal-verify": "nova preservation reseal verify",
     "POST /api/console/read/preservation-ltv-verify": "nova preservation ltv verify",
+    "POST /api/console/read/trust-path-verify": "nova trust-path verify",
     "POST /api/console/read/ledger-status": "nova ledger status",
     "POST /api/console/read/pii-status": "nova pii status",
     "POST /api/console/read/retention-status": "nova retention status",

@@ -57,12 +57,13 @@ from novafabric.federation.trust_path import (
     PinnedAnchor,
     TrustPath,
     TrustPathError,
+    TrustPathReport,
     structural_summary,
     trust_path_from_capsule,
     verify_trust_path,
 )
 
-__all__ = ["trust_path_app"]
+__all__ = ["trust_path_app", "verify_outcome", "verify_record"]
 
 console = Console(emoji=False)
 err_console = Console(emoji=False, stderr=True)
@@ -177,6 +178,53 @@ def _hop_table(path: TrustPath) -> Table:
     return table
 
 
+def verify_outcome(
+    manifest: dict[str, Any],
+    *,
+    pins: list[PinnedAnchor],
+    max_depth: int | None,
+    revoked: list[str],
+    strict_depth: bool,
+) -> tuple[TrustPathReport | None, dict[str, Any] | None]:
+    """The walk of *manifest*'s trust path, or why there was nothing to walk.
+
+    Exactly one of the two is set. The console read calls this with anchors it
+    was sent as text, so the command and the server cannot answer differently.
+    """
+    try:
+        path = trust_path_from_capsule(manifest)
+    except FederationError as exc:
+        return None, {"reason": "malformed_path", "detail": str(exc)}
+    if path is None:
+        return None, {
+            "reason": "no_trust_path",
+            "detail": "facets.federation.trust_path is absent; nothing to verify",
+        }
+    try:
+        report = verify_trust_path(
+            path,
+            pinned_anchors=pins,
+            max_depth=max_depth,
+            revoked=revoked,
+            strict_depth=strict_depth,
+        )
+    except TrustPathError as exc:  # pragma: no cover - inputs validated by the callers
+        return None, {"reason": "verifier_error", "detail": str(exc)}
+    return report, None
+
+
+def verify_record(
+    capsule_dir: Path, report: TrustPathReport | None, failure: dict[str, Any] | None
+) -> dict[str, Any]:
+    """What ``verify --json`` prints."""
+    result: dict[str, Any] = (
+        report.model_dump(mode="json")
+        if report is not None
+        else {"path_walk_ok": False, **(failure or {})}
+    )
+    return {"boundary": IN_MISSION_BOUNDARY, "capsule": str(capsule_dir), **result}
+
+
 @trust_path_app.command("show")
 def show(capsule: CapsuleOpt, as_json: JsonOpt = False) -> None:
     """Print the recorded trust path, UNVERIFIED (no signature is checked).
@@ -266,38 +314,16 @@ def verify(
     except _InputError as exc:
         raise _input_error(str(exc)) from exc
 
-    failure: dict[str, Any] | None = None
-    report = None
-    try:
-        path = trust_path_from_capsule(manifest)
-    except FederationError as exc:
-        path = None
-        failure = {"reason": "malformed_path", "detail": str(exc)}
-    if path is None and failure is None:
-        failure = {
-            "reason": "no_trust_path",
-            "detail": "facets.federation.trust_path is absent; nothing to verify",
-        }
-    if path is not None:
-        try:
-            report = verify_trust_path(
-                path,
-                pinned_anchors=pins,
-                max_depth=max_depth,
-                revoked=revoked_list,
-                strict_depth=strict_depth,
-            )
-        except TrustPathError as exc:  # pragma: no cover - inputs validated above
-            failure = {"reason": "verifier_error", "detail": str(exc)}
-
+    report, failure = verify_outcome(
+        manifest,
+        pins=pins,
+        max_depth=max_depth,
+        revoked=revoked_list,
+        strict_depth=strict_depth,
+    )
     ok = report is not None and report.path_walk_ok
     if as_json:
-        result: dict[str, Any] = (
-            report.model_dump(mode="json")
-            if report is not None
-            else {"path_walk_ok": False, **(failure or {})}
-        )
-        _emit_json({"capsule": str(capsule_dir), **result})
+        typer.echo(json.dumps(verify_record(capsule_dir, report, failure), indent=2))
     else:
         console.print(IN_MISSION_BOUNDARY, markup=False, highlight=False)
         if report is None:
@@ -313,7 +339,7 @@ def verify(
         raise typer.Exit(1)
 
 
-def _print_report(report: Any) -> None:
+def _print_report(report: TrustPathReport) -> None:
     verdict = "PASS" if report.path_walk_ok else "FAIL"
     console.print(f"{verdict} trust path ({report.hop_count} hop(s))", markup=False)
     for flag in (

@@ -6309,6 +6309,10 @@ chain composes — **not** that the foreign evidence is correct. Revocation inpu
 verifier-supplied until the NF-369 record lands (future design); `nova federate` and
 `nova trust-anchor add` remain **planned**.
 
+On a server started with `nova serve --experimental --console-read`, `POST /api/console/read/trust-path-verify`
+(**experimental**) answers what `verify --json` prints, for a run named by its id and anchors sent as PEM text
+([Console read operations](api-reference.md#console-read-operations-experimental)).
+
 ```bash
 nova trust-path show --capsule 01KZ...
 nova trust-path verify --capsule 01KZ... --anchor orgA=./orgA-root.pub.pem

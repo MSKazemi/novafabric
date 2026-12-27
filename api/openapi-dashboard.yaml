@@ -2133,7 +2133,7 @@ info:
     name: Apache-2.0
   title: NovaFabric Dashboard API (serve)
   version: 0.126.0
-  x-nova-api-contract: '1.10'
+  x-nova-api-contract: '1.11'
   x-nova-capabilities:
     admin_tokens: POST /api/admin/tokens
     alerts: GET /api/alerts/recent
@@ -2217,6 +2217,7 @@ info:
     console_read_session_list: POST /api/console/read/session-list
     console_read_session_show: POST /api/console/read/session-show
     console_read_trend: POST /api/console/read/trend
+    console_read_trust_path_verify: POST /api/console/read/trust-path-verify
     console_read_view_list: POST /api/console/read/view-list
     console_read_view_show: POST /api/console/read/view-show
     cost_analysis: POST /api/cost/attribute

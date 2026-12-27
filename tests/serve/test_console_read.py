@@ -121,6 +121,10 @@ PARAMS: dict[str, dict[str, Any]] = {
     "jobs.status": {"job_id": JOB},
     "preservation.reseal.verify": {"run_id": RUN},
     "preservation.ltv.verify": {"run_id": RUN},
+    "trust_path.verify": {
+        "run_id": RUN,
+        "anchors": [{"org": "org:a", "public_key": CARD_PUBLIC_KEY}],
+    },
     "ledger.status": {"run_id": RUN},
     "pii.status": {"run_id": RUN},
     "capture-ui.show": {"run_id": RUN},
@@ -255,6 +259,10 @@ COMMANDS: dict[str, tuple[str, list[str]]] = {
     "preservation.ltv.verify": (
         "preservation.preservation_app",
         ["ltv", "verify", "--capsule", "{run}", "--json"],
+    ),
+    "trust_path.verify": (
+        "trust_path.trust_path_app",
+        ["verify", "--capsule", "{run}", "--anchor", "org:a={key}", "--json"],
     ),
     "ledger.status": ("ledger.ledger_app", ["status", "{run}", "--format", "json"]),
     "pii.status": ("pii_erase.app", ["status", "{run}", "--json"]),
@@ -794,6 +802,7 @@ def _capsule() -> None:
     )
     preservation["crypto_migration"].append(second)
     outcome.capsule["facets"]["preservation"] = preservation
+    outcome.capsule["facets"]["federation"] = _federation_facet()
     directory = _run_dir()
     directory.mkdir(parents=True)
     _ledger(directory)
@@ -807,6 +816,21 @@ def _capsule() -> None:
              "--purpose", purpose, "--scope", "dpv:Store", "--given-at", "2026-07-16T00:00:00Z"],
         )  # fmt: skip
         assert result.exit_code == 0, result.output
+
+
+def _federation_facet() -> dict[str, Any]:
+    """A trust path of one hop, signed with the key that ``card-key.pem`` is the public half of."""
+    from novafabric.federation.trust_path import PinnedAnchor, sign_hop
+
+    key = Ed25519PrivateKey.from_private_bytes(CARD_SEED)
+    hop = sign_hop(
+        key,
+        from_org="org:a",
+        to_org="org:b",
+        subject_public_key=key.public_key(),
+        anchor_digest=PinnedAnchor.from_public_key("org:a", key.public_key()).digest,
+    )
+    return {"schema_version": "0.1.0", "trust_path": [hop.model_dump(exclude_none=True)]}
 
 
 def _ledger(directory: Path) -> None:
@@ -986,7 +1010,7 @@ def _tree(root: Path) -> dict[str, bytes]:
 
 def test_the_tables_of_this_file_name_every_operation() -> None:
     assert set(PARAMS) == set(COMMANDS) == set(OPERATIONS)
-    assert len(OPERATIONS) == 66
+    assert len(OPERATIONS) == 67
 
 
 @pytest.mark.parametrize("op_id", ALL)
@@ -1043,7 +1067,7 @@ def test_a_store_that_does_not_exist_is_not_created(
     )  # fmt: skip
     runs = (
         "consent.verify", "hitl.context.verify", "model.chain.verify", "comment.list",
-        "retention.explain",
+        "retention.explain", "trust_path.verify",
     )  # fmt: skip
     records = ("annotate.queue.show", "eval.score.list", "experiment.show", "experiment.compare")
     if op_id in (*missing, *runs, *records, "jobs.status") or (
@@ -1256,6 +1280,7 @@ def test_the_parameters_have_no_path() -> None:
         "text", "since", "until", "status", "stream", "session_id", "name",
         "group_by", "stat", "view", "base_url", "key", "also", "trusted_key", "top",
         "observed_epoch", "agent_id", "public_key", "root_public_key", "capsule_id", "registry",
+        "anchors", "max_depth", "revoked", "strict_depth",
     }  # fmt: skip
 
 

@@ -742,6 +742,7 @@ tab offers **Run on the server** in the form of a command whose capability is li
 | `POST` | `/api/console/read/preservation-reseal-verify` | `read` | `run_id` | `nova preservation reseal verify --json` |
 | `POST` | `/api/console/read/preservation-ltv-verify` | `read` | `run_id` | `nova preservation ltv verify --json` |
 | `POST` | `/api/console/read/ledger-status` | `read` | `run_id` | `nova ledger status --format json` |
+| `POST` | `/api/console/read/trust-path-verify` | `read` | `run_id`, `anchors`, optional `max_depth`, `revoked`, `strict_depth` | `nova trust-path verify --json` |
 | `POST` | `/api/console/read/pii-status` | `admin` | `run_id` | `nova pii status --json` |
 | `POST` | `/api/console/read/capture-ui-show` | `read` | `run_id` | `nova capture-ui show --json` |
 | `POST` | `/api/console/read/capture-ui-verify` | `read` | `run_id` | `nova capture-ui verify --json` |
@@ -808,6 +809,13 @@ The body is a JSON object with the parameters, `{}` when there are none, of at m
   there is none; it checks no signature. A run whose streams and chains are together over 64 MiB or 200,000 records
   is **413**, the limits of `ledger verify`, and the read stops at its time limit between streams. Below `admin`,
   stream file names are cleaned as in other console reads.
+- **Trust path check** (**experimental**). `trust-path-verify` walks the path recorded in one run against anchors
+  **you** send: `anchors` is a list of 1 to 32 `{"org", "public_key"}`, each key one Ed25519 or ECDSA P-256 public
+  key as PEM text, where the command takes a key file. The capsule's own anchors are never used and no key of the
+  server is read. `revoked` takes at most 256 org ids or key digests. A walk that fails, a run without a trust path
+  and a malformed path are each a **200** with `path_walk_ok` `false`, as the command reports them; anything but a
+  public key in `public_key` is **422**. It reads one run and writes nothing. The dashboard's form offers no
+  **Run** for it: the form has no field that sends a key.
 - **`pii status` needs `admin`.** It tells which subject HMACs of a run have a key, since when and in which tenant.
   It reads the server's `dek.db` and `NOVA_PII_PEPPER`. It makes no copy of the key store: when only a copy could
   read it (a write-ahead log left without its index) the answer is **503**.
@@ -2029,7 +2037,7 @@ API. It is not a lifecycle promise: the deprecation windows above still apply on
 `nova server` API.
 
 `API_CONTRACT_VERSION` in `src/novafabric/serve/routers/version_contract.py` is a
-`MAJOR.MINOR` string (`1.10` today). `GET /api/version` reports it as `api_contract`, and the
+`MAJOR.MINOR` string (`1.11` today). `GET /api/version` reports it as `api_contract`, and the
 generator writes it into `api/openapi-dashboard.yaml` as `info.x-nova-api-contract`, next to
 the capability-to-route map (`info.x-nova-capabilities`). The dashboard compares it with the
 contract it was built for (`DASHBOARD_API_CONTRACT` in
