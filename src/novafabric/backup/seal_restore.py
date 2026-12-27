@@ -60,7 +60,7 @@ def read_packed_seal_config(
     files: dict[str, tuple[Path, Optional[BackupMember]]] = {}
     for key in ("key_path", "cert_path"):
         if value := raw.get(key):
-            named = Path(str(value)).expanduser()
+            named = _expanded(str(value))
             # The names ``coverage._seal_config_files`` stores two files of one name under.
             member = packed.get(f"{key}-{named.name}") or packed.get(named.name)
             files[key] = (named, None if member is config else member)
@@ -84,7 +84,9 @@ def key_destinations(seal: PackedSealConfig, home: Path, taken: set[Path]) -> di
         except (OSError, RuntimeError):  # a link loop
             continue
         if target.is_relative_to(root) and target not in taken and not target.is_dir():
-            found[member.path] = named
+            # The resolved path: making the folders of "made/../.." would create "made",
+            # which may be outside the home.
+            found[member.path] = target
     return found
 
 
@@ -123,13 +125,21 @@ def seal_problems(
     if seal.merkle_db and "://" not in seal.merkle_db and not os.environ.get(
         "NOVAFABRIC_SEAL_DB_PATH"
     ):
-        log = Path(seal.merkle_db).expanduser()
+        log = _expanded(seal.merkle_db)
         if (home / MERKLE_DB).is_file() and not log.is_file():
             problems.append(
                 f"novaseal.yaml merkle_db names {printable(str(log))}, which is not there; "
                 f"the restored log is at {printable(str(home / MERKLE_DB))}"
             )
     return problems
+
+
+def _expanded(value: str) -> Path:
+    """*value* with ``~`` expanded; as written when its user is not known here."""
+    try:
+        return Path(value).expanduser()
+    except RuntimeError:
+        return Path(value)
 
 
 def _holds(path: Path, member: BackupMember) -> bool:

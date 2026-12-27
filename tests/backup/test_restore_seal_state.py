@@ -12,7 +12,8 @@ import pytest
 from novafabric.audit import AuditEventType, AuditLog
 from novafabric.backup import create_backup, restore_backup
 from novafabric.backup.create import BackupCreateResult
-from novafabric.backup.models import RestoreResult
+from novafabric.backup.models import BackupMember, RestoreResult
+from novafabric.backup.seal_restore import PackedSealConfig, key_destinations
 from novafabric.registry.store import get_connection, init_schema
 
 
@@ -182,3 +183,22 @@ def test_a_postgres_earlier_log_is_named_without_its_dsn(home: Path) -> None:
 
     [row] = [c for c in created.manifest.coverage if c.component == "seal-previous-logs"]
     assert "a Postgres log" in (row.detail or "") and "not-real" not in (row.detail or "")
+
+
+def _packed(named: str) -> tuple[PackedSealConfig, BackupMember]:
+    member = BackupMember.model_construct(path="seal-config/k.pem", origin="seal-config")
+    config = BackupMember.model_construct(path="seal-config/novaseal.yaml", origin="seal-config")
+    return PackedSealConfig(config, {"key_path": (Path(named), member)}, None), member
+
+
+def test_a_key_path_through_a_folder_outside_the_home_is_resolved(tmp_path: Path) -> None:
+    home = tmp_path / "home"
+    home.mkdir()
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    seal, member = _packed(f"{outside}/made/../../home/keys/k.pem")
+
+    found = key_destinations(seal, home, set())
+
+    assert found == {member.path: home.resolve() / "keys" / "k.pem"}
+    assert not (outside / "made").exists()

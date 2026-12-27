@@ -779,7 +779,8 @@ def _not_applied_step(set_path: Path, not_applied: list[str]) -> RestoreStepResu
             f"{len(not_applied)} file(s) of this set were NOT applied, because the home has "
             f"its own, which are never overwritten: {'; '.join(not_applied)}. The other steps "
             "ran. Extract the set's copy into an empty directory (`tar -xzf "
-            f"{printable(str(set_path))} <path>`), compare, and apply by hand what you need"
+            f"{printable(str(set_path))} <path>`), compare, and apply by hand what you need. "
+            "A rerun fails at this step again while the files differ"
         ),
     )
 
