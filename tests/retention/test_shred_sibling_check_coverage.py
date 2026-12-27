@@ -26,7 +26,7 @@ from novafabric.cli import retention as cli_retention
 from novafabric.cli.main import app
 from novafabric.pii.capture_stage import SubjectEnvelopeStage
 from novafabric.pii.dek import DEKStore
-from novafabric.pii.envelope import subject_ref
+from novafabric.pii.envelope import subject_ref, subjects_opened
 from novafabric.retention import sweep as sweep_mod
 from novafabric.retention.actions import SweepExecutor
 from novafabric.retention.holds import active_hold_ids, place_hold, release_hold
@@ -1628,6 +1628,66 @@ def test_the_log_names_the_capsule_and_the_file_that_cannot_be_read(
     assert any("model-calls.jsonl" in m and "run-old" in m for m in said), said
 
 
+def _read_back(capsule: Path, where: str) -> Path:
+    """*capsule* of a workload that read an earlier capture's token back 16 times, then
+    handled the subject's text itself: 16 tokens of one reference that no key opens there,
+    ahead of the one that the subject's key opens."""
+    home = capsule.parents[1]
+    earlier = _captured(_capsule(home / "earlier", "run-before"))
+    copied = (earlier / "outputs" / "stdout.txt").read_text().strip()
+    (capsule / "redaction_manifest.json").unlink()
+    target = capsule / where
+    target.parent.mkdir(exist_ok=True)
+    texts = [copied] * 16 + [_PII]
+    if where.endswith(".jsonl"):
+        texts = [json.dumps({"text": text}) for text in texts]
+    target.write_text("".join(f"{text}\n" for text in texts))
+    stage = SubjectEnvelopeStage(
+        SUBJECT, pepper=OLD_PEPPER.encode(),
+        dek_store_factory=lambda: DEKStore(home / "dek.db"),
+    )
+    stage.run(capsule, capsule.name, targets=[(where, "trace")])
+    assert target.read_text().count("[NFPII:") == 17
+    return capsule
+
+
+@pytest.mark.parametrize("where", ["outputs/stdout.txt", "model-calls.jsonl"])
+@pytest.mark.parametrize("stays", ["locked", "not due by a binding"])
+def test_tokens_that_no_key_opens_do_not_hide_one_that_a_due_key_opens(
+    capsules: Path, stays: str, where: str
+) -> None:
+    env = "dev" if stays == "locked" else "prod"
+    kept = _read_back(_capsule(capsules, "run-old", env=env), where)
+    if stays == "locked":
+        _lock(capsules, "run-old")
+    store = DEKStore(capsules.parent / "dek.db")
+    keys = store.read_keys()
+    store.close()
+    # The layout does reach the limit: only the key of a due subject is tried past it.
+    assert subjects_opened(kept, keys, due=set()) == set()
+    assert subjects_opened(kept, keys, due={SUBJECT}) == {SUBJECT}
+
+    held = _held("plan")
+    _apply("--yes")
+
+    assert _key_is_live(capsules)
+    said = "subject_in_retained_capsule: run-old"
+    assert _reasons()["run-dev"] == ("skipped", said)
+    assert held["run-dev"] == said
+
+
+def test_a_capsule_with_such_tokens_that_arrives_while_the_sweep_runs_keeps_the_key(
+    capsules: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _while_it_runs(
+        monkeypatch,
+        lambda: _read_back(_capsule(capsules, "run-old", env="prod"), "model-calls.jsonl"),
+    )
+    _apply("--yes")
+    assert _key_is_live(capsules)
+    assert _reasons()["run-dev"] == ("skipped", "subject_in_retained_capsule: run-old")
+
+
 def test_an_erased_subject_costs_a_bounded_number_of_tries(
     capsules: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1644,7 +1704,7 @@ def test_an_erased_subject_costs_a_bounded_number_of_tries(
     real = envelope.open_value
 
     def counting(env: Any, **kwargs: Any) -> str:
-        tried.append(env.subject_ref)
+        tried.append(kwargs["dek"].subject_id)
         return real(env, **kwargs)
 
     monkeypatch.setattr(envelope, "open_value", counting)
@@ -1652,9 +1712,11 @@ def test_an_erased_subject_costs_a_bounded_number_of_tries(
     _apply("--yes")
 
     assert _reasons()["run-dev"] == ("applied", None)
-    # One file, one reference, 200 tokens and two keys: each reading gives up after 16
-    # tokens. The run reads it twice (the sweep, then the preview of what it did not act on).
-    assert 0 < len(tried) <= 2 * 16 * 2
+    # One file, one reference, 200 tokens: each reading gives up on a key after 16 of them,
+    # except on the key of the due subject, which may be the one for any later token.
+    # The run reads it twice (the sweep, then the preview of what it did not act on).
+    assert 0 < tried.count("carol") <= 2 * 16
+    assert 200 <= tried.count(SUBJECT) <= 2 * 200
 
 
 @pytest.mark.parametrize("command", [("plan",), ("apply", "--dry-run")], ids=["plan", "dry-run"])
