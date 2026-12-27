@@ -39,7 +39,11 @@ from novafabric.capture.capsule import CapsuleWriter
 from novafabric.cli._path_arg import bind_host_problem, require_local_path
 from novafabric.cli._proxy_capsule import parse_span_id, proxy_writer, resolve_proxy_capsule
 from novafabric.proxy._url import upstream_url_error
-from novafabric.proxy.mcp_proxy import MCPHttpProxy, MCPProxy
+from novafabric.proxy.mcp_proxy import (
+    DEFAULT_UPSTREAM_TIMEOUT_S,
+    MCPHttpProxy,
+    MCPProxy,
+)
 from novafabric.serve.allowed_hosts import AllowedHostError, resolve_allowed_hosts
 
 
@@ -140,6 +144,19 @@ def mcp_proxy_cmd(
             ),
         ),
     ] = None,
+    upstream_timeout: Annotated[
+        float | None,
+        typer.Option(
+            "--upstream-timeout",
+            min=0.001,
+            max=86_400,
+            help=(
+                "HTTP mode: timeout in seconds for each upstream read, not the whole call "
+                f"(default: {DEFAULT_UPSTREAM_TIMEOUT_S:g}). "
+                "Connecting gives up after at most 5s per address."
+            ),
+        ),
+    ] = None,
     allowed_host: Annotated[
         list[str] | None,
         typer.Option(
@@ -185,6 +202,11 @@ def mcp_proxy_cmd(
             "--upstream-url is only read with --listen (HTTP mode).",
             param_hint="'--upstream-url'",
         )
+    if listen is None and upstream_timeout is not None:
+        raise typer.BadParameter(
+            "--upstream-timeout is only read with --listen (HTTP mode).",
+            param_hint="'--upstream-timeout'",
+        )
     if listen is not None:
         if not upstream_url:
             raise typer.BadParameter(
@@ -214,6 +236,9 @@ def mcp_proxy_cmd(
             upstream_url=upstream_url,
             writer=_open_writer(cap_dir),
             parent_span_id=resolved_span,
+            upstream_timeout_s=(
+                DEFAULT_UPSTREAM_TIMEOUT_S if upstream_timeout is None else upstream_timeout
+            ),
             allowed_hosts=allowed,
         )
         try:

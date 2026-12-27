@@ -82,7 +82,11 @@ from novafabric.proxy._relay import (
 from novafabric.proxy._stop import STOP_DRAIN_SECONDS as _STOP_DRAIN_SECONDS
 from novafabric.proxy._stop import StopSignals as _StopSignals
 from novafabric.proxy._url import failure_text, redacted_url, upstream_url_error
-from novafabric.proxy.api_proxy import _filter_forwarded_headers, _filter_response_headers
+from novafabric.proxy.api_proxy import (
+    _CONNECT_TIMEOUT_S,
+    _filter_forwarded_headers,
+    _filter_response_headers,
+)
 
 _log = logging.getLogger(__name__)
 
@@ -101,6 +105,8 @@ def _new_tracker() -> ExchangeTracker:
     return ExchangeTracker()
 
 if TYPE_CHECKING:
+    import httpx
+
     from novafabric.capture.capsule import CapsuleWriter
 
 
@@ -906,6 +912,13 @@ class _Flight:
 _MCP_PROXY_SET_HEADERS = frozenset({"content-type", "accept", "accept-encoding", "content-length"})
 
 
+#: Default limit on each upstream read of the HTTP proxy. A tool can work for a long
+#: time without sending a byte, so this is far above the usual request timeout.
+DEFAULT_UPSTREAM_TIMEOUT_S = 3600.0
+#: Longest wait for a client to take bytes; not raised with the upstream limit.
+_CLIENT_WRITE_TIMEOUT_S = 60.0
+
+
 class MCPHttpProxy:
     """Transparent MCP HTTP proxy.
 
@@ -924,7 +937,7 @@ class MCPHttpProxy:
         upstream_url: str,
         writer: "CapsuleWriter",
         parent_span_id: str,
-        upstream_timeout_s: float = 60.0,
+        upstream_timeout_s: float = DEFAULT_UPSTREAM_TIMEOUT_S,
         allowed_hosts: frozenset[str] = frozenset(),
     ) -> None:
         if (problem := upstream_url_error(upstream_url)) is not None:
@@ -942,6 +955,14 @@ class MCPHttpProxy:
         self._flights: dict[int, _Flight] = {}
         self._flight_lock = threading.Lock()
         self._stopped = False
+
+    def _timeout(self) -> "httpx.Timeout":
+        import httpx
+
+        return httpx.Timeout(
+            self._upstream_timeout_s,
+            connect=min(self._upstream_timeout_s, _CONNECT_TIMEOUT_S),
+        )
 
     def serve_one_request_for_test(self, request_body: bytes) -> tuple[int, bytes, str | None]:
         """Test seam: process a single client POST as if received over HTTP,
@@ -990,7 +1011,7 @@ class MCPHttpProxy:
                 self._upstream_url,
                 content=request_body,
                 headers=upstream_headers,
-                timeout=self._upstream_timeout_s,
+                timeout=self._timeout(),
             )
         except httpx.HTTPError as exc:
             # Upstream unreachable. Synthesize a JSON-RPC error response so
@@ -1061,7 +1082,7 @@ class MCPHttpProxy:
             with httpx.stream(
                 "POST", self._upstream_url, content=request_body,
                 headers=self._upstream_headers(request_headers),
-                timeout=self._upstream_timeout_s,
+                timeout=self._timeout(),
             ) as response:
                 status = response.status_code
                 content_type = (
@@ -1418,7 +1439,9 @@ class MCPHttpProxy:
                 hdrs = {str(k): str(v) for k, v in self.headers.items()}
                 proxy_self._relay(
                     body, hdrs,
-                    HandlerSink(self, write_timeout_s=proxy_self._upstream_timeout_s),
+                    HandlerSink(self, write_timeout_s=min(
+                        proxy_self._upstream_timeout_s, _CLIENT_WRITE_TIMEOUT_S
+                    )),
                 )
 
             def log_message(self, fmt: str, *args: Any) -> None:  # noqa: N802

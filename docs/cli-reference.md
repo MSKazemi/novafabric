@@ -1161,6 +1161,7 @@ nova mcp-proxy --listen 127.0.0.1:8765 --upstream-url http://upstream-mcp.intern
 Options:
 - `--listen host:port` — HTTP mode: bind a TCP listener; requires `--upstream-url`, and a trailing command is refused
 - `--upstream-url URL` — HTTP mode: the upstream MCP server URL
+- `--upstream-timeout FLOAT` — HTTP mode: timeout in seconds for each upstream read, not for the whole call (default: `3600`, at most `86400`); connecting gives up after at most 5 s per upstream address
 - `--allowed-host NAME` — HTTP mode: also answer requests addressed to this host name; repeatable. Other `Host` values and cross-origin requests get 403 (loopback names and the `--listen` host are answered; a network bind also answers IPv4 addresses)
 - `--capsule-dir PATH` — active capsule directory (see below)
 - `--span-id HEX` — parent OTel span id (16 hex chars); falls back to `$NOVAFABRIC_SPAN_ID`, then to sixteen zeros. Any other value is refused
@@ -1200,12 +1201,14 @@ arrives, so progress notifications and the response are not held back until the
 server closes the stream; a JSON answer is sent whole. Headers such as
 `Mcp-Session-Id` and `Authorization` cross the proxy. A `tools/call` is recorded
 once its answer ends. If no JSON-RPC response to it arrived, the record says why:
-status `timeout` (`UpstreamTimeout`) when the upstream sent nothing for 60 s, or
-status `error` with `UpstreamError` (the upstream failed), `ClientDisconnected`
-(the client hung up), `NoResponse` (the answer held no response) or `HttpError` (an
-HTTP error status with no JSON-RPC body). The 60 s is an idle limit per read, not a
-limit on the call: a tool that runs longer must send progress notifications, or the
-proxy cuts the stream. Only POST is proxied: a GET (a server-initiated stream) or
+status `timeout` (`UpstreamTimeout`) when a streamed answer sent nothing for the
+`--upstream-timeout` limit, or status `error` with `UpstreamError` (the upstream
+failed), `ClientDisconnected` (the client hung up), `NoResponse` (the answer held no
+response) or `HttpError` (an HTTP error status with no JSON-RPC body). The limit is
+an idle limit per read, not a limit on the call, and defaults to one hour: a tool
+can work silently for that long. A call whose client gave up while the upstream was
+silent stays open, and is recorded when the upstream answers, when the limit passes
+or when the proxy is stopped. Only POST is proxied: a GET (a server-initiated stream) or
 DELETE (ending a session) gets `501`. A request body over 32 MiB is refused with
 `413`, and an unusable `Content-Length` with `400`.
 
