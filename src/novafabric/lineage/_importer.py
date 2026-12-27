@@ -12,6 +12,7 @@ from typing import Any
 from novafabric._capsule_fs import read_required_capsule_member
 from novafabric.lineage._store import LineageRunHeldError, LineageStore
 from novafabric.lineage._types import (
+    DEFAULT_CONFIDENCE,
     LineageEdge,
     LineageNode,
     node_from_edge_dict,
@@ -73,7 +74,7 @@ def _edge_from_dict(record: dict[str, Any]) -> LineageEdge:
         direction=record.get("direction", "source_to_target"),
         created_at=record["created_at"],
         emitter=record.get("emitter", {"name": "novafabric", "version": "unknown"}),
-        confidence=record.get("confidence", "observed"),
+        confidence=record.get("confidence", DEFAULT_CONFIDENCE),
         capsule_run_id=record.get("capsule_run_id", ""),
         facets=record.get("facets"),
         evidence_refs=record.get("evidence_refs"),

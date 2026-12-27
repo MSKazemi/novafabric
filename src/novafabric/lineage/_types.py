@@ -66,6 +66,10 @@ EDGE_RECORD_KEYS: frozenset[str] = frozenset(
 )
 
 
+#: The confidence of a record that states none; the importer and both migrations agree.
+DEFAULT_CONFIDENCE = "observed"
+
+
 def unknown_emitter() -> dict[str, str]:
     """The emitter of a record that names none: this version did not write it."""
     return {"name": "novafabric", "version": "unknown"}

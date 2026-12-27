@@ -36,6 +36,7 @@ from novafabric.diff._shape import (
 )
 from novafabric.evidence.bundle_verify import open_member
 from novafabric.lineage._types import (
+    DEFAULT_CONFIDENCE,
     EDGE_RECORD_KEYS,
     EmptyLineageIdentityError,
     LineageEdge,
@@ -48,6 +49,7 @@ from novafabric.lineage.migration.parquet_replay import JSON_COLUMNS, uncarried_
 from novafabric.lineage.migration.validate import (
     MAX_LISTED,
     differing_edge_records,
+    first_per_edge_id,
     validate_stores,
 )
 from novafabric.lineage.store import AbstractLineageStore
@@ -169,7 +171,7 @@ def _parquet_row_to_edge(row: dict[str, Any]) -> LineageEdge:
         edge_type=str(row.get("edge_type", "")),
         source=with_artifact_run(_parquet_endpoint(row, "source"), capsule_run_id),
         target=with_artifact_run(_parquet_endpoint(row, "target"), capsule_run_id),
-        confidence=str(row.get("confidence", "medium")),
+        confidence=str(row.get("confidence") or DEFAULT_CONFIDENCE),
         capsule_run_id=str(row.get("capsule_run_id", "")),
         schema_version=str(row.get("schema_version", "0.1.0")),
         created_at=str(row.get("created_at", "")),
@@ -260,7 +262,7 @@ def _parse_lineage_jsonl(
                     edge_type=str(record.get("edge_type", "")),
                     source=with_artifact_run(record.get("source", {}), edge_run_id),
                     target=with_artifact_run(record.get("target", {}), edge_run_id),
-                    confidence=str(record.get("confidence", "medium")),
+                    confidence=str(record.get("confidence", DEFAULT_CONFIDENCE)),
                     capsule_run_id=edge_run_id,
                     schema_version=str(record.get("schema_version", "0.1.0")),
                     created_at=str(record.get("created_at", "")),
@@ -279,10 +281,6 @@ def _parse_lineage_jsonl(
                 edges.append(edge)
                 if not_carried is not None:
                     not_carried.update(uncarried_keys(record))
-                    not_carried.update(
-                        key for key, kind in JSON_COLUMNS.items()
-                        if record.get(key) is not None and not isinstance(record[key], kind)
-                    )
             except (
                 AttributeError, ValueError, KeyError, TypeError, RecursionError,
                 TooManyValuesError, TooDeepError, UnbalancedError,
@@ -392,7 +390,9 @@ def _run_divergence_check(
         source_store.insert(edge)
 
     reports = validate_stores(source_store, target, sample, max_depth=5)
-    records = differing_edge_records(edges, target, skip or ())
+    records = differing_edge_records(
+        first_per_edge_id(edges, skip or ())[0], target, skip or ()
+    )
     diverged = len(reports) + len(records)
     if diverged > 0:
         raise MigrationDivergenceError(
@@ -453,8 +453,9 @@ def migrate_from_ocs(
         ``{"loaded": int, "diverged": int, "committed": bool, "capsules_scanned": int,
         "skipped_lines": int, "capsules_unreadable": list[str], "not_carried":
         list[str]}``. ``not_carried`` names the edge fields that did not reach
-        *dest_store* or cannot be read back from it; the migration is complete only
-        when it is empty. ``skipped_lines``
+        *dest_store* or cannot be read back from it, and, on a committing call,
+        each ``edge_id`` repeated with a different record (the store keeps the
+        first). The migration is complete only when it is empty. ``skipped_lines``
         counts ``lineage.jsonl`` lines that held no usable edge, and
         ``capsules_unreadable`` names (``run_id:uri``) each capsule whose archive or
         ``lineage.jsonl`` could not be read, so its edges are missing from
@@ -538,6 +539,7 @@ def migrate_from_ocs(
 
     if loaded and not keeps_records:
         not_carried |= _BEYOND_THE_GRAPH
+    not_carried.update(first_per_edge_id(all_edges)[1])  # empty on a dry run
 
     if not commit:
         return {
@@ -590,8 +592,9 @@ def migrate(
 
     Returns ``{"loaded": int, "diverged": int, "committed": bool, "not_carried":
     list[str]}``. ``not_carried`` names the edge fields that the file does not hold
-    (an older file has no columns for them) or that *target* cannot give back; the
-    migration is complete only when it is empty.
+    (an older file has no columns for them) or that *target* cannot give back, and
+    each ``edge_id`` repeated with a different record (the store keeps the first).
+    The migration is complete only when it is empty.
 
     Raises:
         ValueError: a row lacks an edge id, type or endpoint, or holds an unreadable
@@ -641,6 +644,7 @@ def migrate(
             run_id_set.add(str(row.get("target_run_id", "")))
 
     loaded = len(edges)
+    not_carried.update(first_per_edge_id(edges, absent_keys)[1])
     if loaded and not _keeps_records(target):
         not_carried |= _BEYOND_THE_GRAPH
 

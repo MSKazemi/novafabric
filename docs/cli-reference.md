@@ -4475,12 +4475,14 @@ The optional `direction`, `emitter`, `facets` and `evidence_refs` columns carry 
 each edge record (the last three as JSON), and `uncarried` names any key of the source line
 that an edge cannot hold (works today). When something could not be carried, the result line
 reads `incomplete` instead of `ok` and a `not carried:` line names the fields; the exit code
-stays 0. That is the case for a file written by an earlier release, which has no such columns:
+stays 0. It does the same for an `edge_id` that a later line repeats with a different record:
+the store keeps the first. That is the case for a file written by an earlier release, which has no such columns:
 its edges load without facets and evidence references and with emitter version `unknown`.
 The divergence check also compares each edge record with the one the target holds, for the
 fields the file has. A target that already held a different record under the same `edge_id`,
 for example one an earlier release migrated without its facets, keeps it and the command
-exits 2; migrate into a new `--db` file to get the full records.
+exits 2; migrate into a new `--db` file to get the full records. `--no-validate` skips that
+comparison.
 
 Exit codes: 0 = success, 1 = argument error, an unreadable or refused source file, or
 `--from-ocs` (not implemented), 2 = divergence detected, or `--ocs-tenant` / `--ocs-run-ids`

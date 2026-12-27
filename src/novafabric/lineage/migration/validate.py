@@ -79,15 +79,64 @@ def validate_stores(
     return reports
 
 
-#: Endpoints are compared as node identities: a backend or the importer may hold more
-#: keys in an endpoint than the record that named it, and it is still the same node.
+#: Endpoints may hold more in the target than in the record that named them.
 _ENDPOINTS = frozenset({"source", "target"})
 
+#: Edges whose stored records are read, and held in memory, at one time.
+RECORD_BATCH = 500
 
-def _comparable(key: str, value: Any) -> str:
-    if key in _ENDPOINTS:
-        return node_from_edge_dict(value).node_id if isinstance(value, dict) else ""
+
+def _canonical(value: Any) -> str:
     return json.dumps(value, sort_keys=True, default=str)
+
+
+def _contains(stored: Any, wanted: Any) -> bool:
+    """Is every key and value of *wanted* in *stored*, at any depth?"""
+    if isinstance(wanted, dict):
+        return isinstance(stored, dict) and all(
+            key in stored and _contains(stored[key], value) for key, value in wanted.items()
+        )
+    return _canonical(stored) == _canonical(wanted)
+
+
+def _holds(key: str, stored: Any, wanted: Any) -> bool:
+    if key not in _ENDPOINTS:
+        return _canonical(stored) == _canonical(wanted)
+    # The same node, and nothing the record said about it is lost or changed. The
+    # importer adds keys to an endpoint, so more in *stored* is not a difference.
+    return (
+        isinstance(stored, dict)
+        and node_from_edge_dict(stored).node_id == node_from_edge_dict(wanted).node_id
+        and _contains(stored, wanted)
+    )
+
+
+def first_per_edge_id(
+    edges: Sequence[LineageEdge], skip: Collection[str] = ()
+) -> tuple[list[LineageEdge], list[str]]:
+    """The edges a store keeps, the first of each ``edge_id``, and what it drops.
+
+    The second value names each ``edge_id`` that a later record repeats with a
+    difference, outside the keys in *skip*; at most :data:`MAX_LISTED` of them.
+    """
+    first: dict[str, LineageEdge] = {}
+    differing: dict[str, set[str]] = {}
+    keys = EDGE_RECORD_KEYS - set(skip)
+    for edge in edges:
+        kept = first.setdefault(edge.edge_id, edge)
+        if kept is edge:
+            continue
+        mine, theirs = edge.as_dict(), kept.as_dict()
+        changed = {k for k in keys if _canonical(mine.get(k)) != _canonical(theirs.get(k))}
+        if changed:
+            differing.setdefault(edge.edge_id, set()).update(changed)
+    names = [
+        f"edge_id {edge_id[:64]} repeated ({', '.join(sorted(changed))})"
+        for edge_id, changed in list(differing.items())[:MAX_LISTED]
+    ]
+    if len(differing) > MAX_LISTED:
+        names.append(f"{len(differing) - MAX_LISTED} more repeated edge_ids")
+    return list(first.values()), names
 
 
 def differing_edge_records(
@@ -98,25 +147,31 @@ def differing_edge_records(
     """One line for each of *edges* that *target* does not hold as it is.
 
     The queries of :func:`validate_stores` see only which nodes are connected, so a
-    record that lost its facets or evidence passes them. Keys in *skip* are not
-    compared: the source did not have them. A target that cannot give records back
+    record that lost its facets or evidence passes them. *edges* hold one record per
+    ``edge_id`` (:func:`first_per_edge_id`). Keys in *skip* are not compared: the
+    source did not have them. A target that cannot give records back
     (``edge_records`` is None) yields nothing; the caller reports that instead.
     """
-    records = target.edge_records(list(dict.fromkeys(e.edge_id for e in edges)))
-    if records is None:
-        return []
     keys = sorted(EDGE_RECORD_KEYS - set(skip))
-    differences = []
-    for edge in edges:
-        stored = records.get(edge.edge_id)
-        if stored is None:
-            differences.append(f"{edge.edge_id}: missing")
-            continue
-        wanted = edge.as_dict()
-        differing = [
-            key for key in keys
-            if _comparable(key, wanted.get(key)) != _comparable(key, stored.get(key))
-        ]
-        if differing:
-            differences.append(f"{edge.edge_id}: {', '.join(differing)}")
+    differences: list[str] = []
+    for start in range(0, len(edges), RECORD_BATCH):
+        batch = edges[start : start + RECORD_BATCH]
+        records = target.edge_records([edge.edge_id for edge in batch])
+        if records is None:
+            break
+        for edge in batch:
+            stored = records.get(edge.edge_id)
+            if stored is None:
+                differences.append(f"{edge.edge_id}: missing")
+                continue
+            wanted = edge.as_dict()
+            differing = [
+                key for key in keys
+                # The importer keeps an unnamed run empty; a capsule migration fills
+                # it in from the capsule. Neither record disagrees with the other.
+                if not (key == "capsule_run_id" and not stored.get(key))
+                and not _holds(key, stored.get(key), wanted.get(key))
+            ]
+            if differing:
+                differences.append(f"{edge.edge_id}: {', '.join(differing)}")
     return differences

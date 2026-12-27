@@ -10,7 +10,7 @@ from typing import Any
 import pyarrow as pa
 import pyarrow.parquet as pq
 
-from novafabric.lineage._types import EDGE_RECORD_KEYS
+from novafabric.lineage._types import DEFAULT_CONFIDENCE, EDGE_RECORD_KEYS
 
 log = logging.getLogger(__name__)
 
@@ -47,21 +47,25 @@ _MAX_UNCARRIED = 20
 
 
 def uncarried_keys(record: dict[str, Any]) -> list[str]:
-    """The keys of *record* with a value that a lineage edge has no place for."""
-    names = sorted(
+    """The keys of *record* whose value a lineage edge cannot hold.
+
+    A key an edge has no place for, or a ``facets``, ``evidence_refs`` or
+    ``emitter`` of the wrong type: the edge is kept without it.
+    """
+    wrong = [
+        key for key, kind in JSON_COLUMNS.items()
+        if record.get(key) is not None and not isinstance(record[key], kind)
+    ]
+    unknown = sorted(
         str(key)[:64] for key, value in record.items()
         if key not in EDGE_RECORD_KEYS and value is not None
     )
-    return names[:_MAX_UNCARRIED]
+    return wrong + unknown[:_MAX_UNCARRIED]
 
 
 def _json_or_null(record: dict[str, Any], key: str) -> str | None:
     value = record.get(key)
-    if value is None:
-        return None
-    if not isinstance(value, JSON_COLUMNS[key]):
-        raise ValueError(f"{key} has the wrong type")
-    return json.dumps(value)
+    return json.dumps(value) if isinstance(value, JSON_COLUMNS[key]) else None
 
 
 def _extract_run_id(node: dict[str, Any]) -> str:
@@ -105,7 +109,7 @@ def edges_from_jsonl(path: Path, *, bad_lines: list[int] | None = None) -> pa.Ta
             rows["edge_type"].append(str(obj.get("edge_type", "")))
             rows["source_run_id"].append(_extract_run_id(source))
             rows["target_run_id"].append(_extract_run_id(target))
-            rows["confidence"].append(str(obj.get("confidence", "")))
+            rows["confidence"].append(str(obj.get("confidence", DEFAULT_CONFIDENCE)))
             rows["capsule_run_id"].append(str(obj.get("capsule_run_id", "")))
             rows["schema_version"].append(str(obj.get("schema_version", "0.1.0")))
             rows["created_at"].append(str(obj.get("created_at", "")))

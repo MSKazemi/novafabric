@@ -18,15 +18,17 @@ import pyarrow.parquet as pq
 from typer.testing import CliRunner
 
 from novafabric.cli.main import app
+from novafabric.lineage._importer import index_capsule_lineage
 from novafabric.lineage._store import LineageStore
 from novafabric.lineage._types import LineageEdge
 from novafabric.lineage.backends.sqlite import SqliteLineageStore
+from novafabric.lineage.migration import validate
 from novafabric.lineage.migration.kit import (
     MigrationDivergenceError,
     migrate,
     migrate_from_ocs,
 )
-from novafabric.lineage.migration.parquet_replay import edges_from_jsonl, jsonl_to_parquet
+from novafabric.lineage.migration.parquet_replay import jsonl_to_parquet
 from novafabric.lineage.store import AbstractLineageStore, NodeRow
 
 runner = CliRunner()
@@ -160,14 +162,15 @@ def test_a_record_key_an_edge_cannot_hold_is_named(tmp_path: Path) -> None:
 @pytest.mark.parametrize(
     "changes", [{"facets": [1]}, {"evidence_refs": "a"}, {"emitter": "x"}]
 )
-def test_a_line_with_a_field_of_the_wrong_type_is_not_converted(
+def test_a_field_of_the_wrong_type_keeps_the_edge_and_is_named(
     tmp_path: Path, changes: dict[str, Any]
 ) -> None:
-    jsonl = tmp_path / "edges.jsonl"
-    jsonl.write_text(json.dumps(_record(**changes)) + "\n")
-    bad: list[int] = []
-    assert edges_from_jsonl(jsonl, bad_lines=bad).num_rows == 0
-    assert bad == [1]
+    db = tmp_path / "t.db"
+    result = _migrate(
+        _parquet(tmp_path, _record(**changes)), SqliteLineageStore(db_path=db), commit=True
+    )
+    assert (result["loaded"], result["not_carried"]) == (1, list(changes))
+    assert [r["edge_id"] for r in _stored(db)] == ["e1"]
 
 
 def test_a_damaged_record_column_refuses_the_file(tmp_path: Path) -> None:
@@ -255,3 +258,87 @@ def test_capsule_lineage_names_what_it_left_behind(tmp_path: Path) -> None:
     )
     assert result["not_carried"] == ["attributes", "facets"]
     assert _stored(db)[0]["emitter"] == {"name": "novafabric", "version": "unknown"}
+
+
+_REPEAT = ["edge_id e1 repeated (created_at)"]
+
+
+def test_a_repeated_edge_id_keeps_the_first_record_and_is_named(tmp_path: Path) -> None:
+    source = _parquet(tmp_path, _record(), _record(created_at="2026-01-02T00:00:00Z"))
+    db = tmp_path / "t.db"
+    for _ in ("fresh", "rerun"):
+        result = _migrate(source, SqliteLineageStore(db_path=db), commit=True)
+        assert (result["diverged"], result["not_carried"]) == (0, _REPEAT)
+    assert _stored(db) == [_record()]
+
+
+def test_two_capsules_that_repeat_an_edge_id_do_not_diverge(tmp_path: Path) -> None:
+    first = _ocs(_record()).get_capsule.return_value
+    second = _ocs(_record(created_at="2026-01-02T00:00:00Z")).get_capsule.return_value
+    ocs = MagicMock()
+    ocs.list_capsules.return_value = ["u1", "u2"]
+    ocs.get_capsule.side_effect = [first, second]
+    result = migrate_from_ocs(
+        ocs, "t", SqliteLineageStore(db_path=tmp_path / "t.db"), run_ids=["r1"], commit=True
+    )
+    assert (result["diverged"], result["not_carried"]) == (0, _REPEAT)
+
+
+def _asset(**changes: Any) -> dict[str, Any]:
+    return {"kind": "asset", "registry": "local", "asset_ref": "m@1", **changes}
+
+
+def _holding(db: Path, record: dict[str, Any]) -> SqliteLineageStore:
+    store = SqliteLineageStore(db_path=db)
+    store.insert(LineageEdge(**record))
+    return store
+
+
+@pytest.mark.parametrize("held", [{"content_hash": "sha256:aaa"}, {}])
+def test_an_endpoint_value_the_target_does_not_hold_diverges(
+    tmp_path: Path, held: dict[str, Any]
+) -> None:
+    target = _holding(tmp_path / "t.db", _record(target=_asset(**held)))
+    source = _parquet(tmp_path, _record(target=_asset(content_hash="sha256:bbb")))
+    with pytest.raises(MigrationDivergenceError, match="e1: target"):
+        _migrate(source, target, commit=True)
+
+
+def test_an_endpoint_that_holds_more_than_the_file_does_not_diverge(tmp_path: Path) -> None:
+    target = _holding(tmp_path / "t.db", _record(target=_asset(content_hash="sha256:aaa")))
+    result = _migrate(_parquet(tmp_path, _record()), target, commit=True)
+    assert result["diverged"] == 0
+
+
+@pytest.mark.parametrize("absent", ["confidence", "capsule_run_id"])
+def test_a_line_without_a_field_agrees_with_what_import_stored(
+    tmp_path: Path, absent: str
+) -> None:
+    record = _record(**{absent: None})
+    capsule = tmp_path / "capsule"
+    capsule.mkdir()
+    (capsule / "capsule.yaml").write_text("run_id: r1\n")
+    (capsule / "lineage.jsonl").write_text(json.dumps(record) + "\n")
+    db = tmp_path / "t.db"
+    assert index_capsule_lineage(capsule, db_path=db).edges_indexed == 1
+    target = SqliteLineageStore(db_path=db)
+    assert _migrate(_parquet(tmp_path, record), target, commit=True)["diverged"] == 0
+    assert migrate_from_ocs(_ocs(record), "t", target, run_ids=["r1"], commit=True)[
+        "diverged"
+    ] == 0
+
+
+def test_stored_records_are_read_in_batches(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(validate, "RECORD_BATCH", 2)
+    records = [_record(edge_id=f"e{i}", source={"kind": "run", "run_id": f"r{i}"})
+               for i in range(5)]
+    target = SqliteLineageStore(db_path=tmp_path / "t.db")
+    asked: list[int] = []
+    read = target.edge_records
+    monkeypatch.setattr(
+        target, "edge_records", lambda ids: asked.append(len(ids)) or read(ids)
+    )
+    assert _migrate(_parquet(tmp_path, *records), target, commit=True)["diverged"] == 0
+    assert max(asked) == 2 and sum(asked) == 5

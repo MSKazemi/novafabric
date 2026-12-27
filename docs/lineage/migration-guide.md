@@ -82,8 +82,12 @@ Adding `--commit`:
   `MigrationDivergenceError` is detected. The check compares the graph queries and each
   edge record.
 
-**Check the first word of the result.** `ok` means every field of each edge was carried.
-`incomplete` means something was not, and the `not carried:` line under it names the fields.
+**Check the first word of the result.** `incomplete` means something was not carried, and
+the `not carried:` line under it names it: a field, or an `edge_id` that a later line repeats
+with a different record (a store keeps the first). `ok` means the file held all of it. It does
+not by itself mean the target does: only the divergence check confirms that, so with
+`--no-validate` a target that already had a different record keeps it and the command still
+prints `ok`.
 A Parquet file written by an earlier release has no columns for `direction`, `emitter`,
 `facets` or `evidence_refs`: regenerate it from the JSONL, and migrate into a new `--db`
 file, because a store keeps the first record it holds for an `edge_id`.
@@ -106,7 +110,8 @@ Python function `novafabric.lineage.migration.kit.migrate_from_ocs()` still work
 `skipped_lines` (lineage lines that held no usable edge) and `capsules_unreadable` (each
 `run_id:uri` whose archive could not be read); the divergence check cannot see either. It
 also reports `not_carried`, the edge fields that did not reach the target or cannot be read
-back from it. Check all three are empty before treating a migration as complete. Only the
+back from it, and on a committing call each repeated
+`edge_id` whose records differ. Check all three are empty before treating a migration as complete. Only the
 SQLite and Postgres backends give edge records back; into KuzuDB, Apache AGE or JanusGraph,
 which store the graph and not the whole record, `not_carried` lists every field beyond it. A committing call also has
 limits on the lineage it reads, and capsules it refuses count toward the byte and value
