@@ -531,7 +531,7 @@ def seal_propose_cmd(
     payload = json.dumps(predicate).encode()
     try:
         envelope = sign_promote_envelope(payload, PROPOSAL_PAYLOAD_TYPE, key, cert)
-    except Exception as exc:  # pragma: no cover
+    except Exception as exc:
         err_console.print(f"[red]Signing error:[/red] {escape(exc)}")
         raise typer.Exit(code=1)
 
@@ -685,7 +685,7 @@ def seal_approve_cmd(
         approval_envelope = sign_promote_envelope(
             approval_payload, APPROVAL_PAYLOAD_TYPE, key, cert
         )
-    except Exception as exc:  # pragma: no cover
+    except Exception as exc:
         err_console.print(f"[red]Signing error:[/red] {escape(exc)}")
         raise typer.Exit(code=1)
 

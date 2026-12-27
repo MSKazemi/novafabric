@@ -243,9 +243,7 @@ def policy_sign(
 
     payload = json.dumps(predicate).encode()
     try:
-        envelope = sign_promote_envelope(
-            payload, POLICY_PAYLOAD_TYPE, key, cert, require_usable_pair=True
-        )
+        envelope = sign_promote_envelope(payload, POLICY_PAYLOAD_TYPE, key, cert)
     except Exception as exc:
         err_console.print(f"[red]Signing error:[/red] {escape(str(exc))}")
         raise typer.Exit(code=1)

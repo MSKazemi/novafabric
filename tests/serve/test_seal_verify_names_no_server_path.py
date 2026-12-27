@@ -291,7 +291,10 @@ def _store_chain(
         signer: tuple[Path, Path],
         change: Callable[[dict[str, Any]], None],
     ) -> bytes:
-        envelope = json.loads(sign_promote_envelope(payload, kind, *signer))
+        # An expired signer is stored on purpose: verification has to refuse it.
+        envelope = json.loads(
+            sign_promote_envelope(payload, kind, *signer, require_usable_pair=False)
+        )
         change(envelope)
         return json.dumps(envelope).encode()
 

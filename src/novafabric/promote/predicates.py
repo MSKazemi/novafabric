@@ -83,6 +83,11 @@ class UntrustedSignerError(EnvelopeError):
 class UnusableSigningPairError(EnvelopeError):
     """The key and certificate cannot make a signature that would be accepted."""
 
+    public_message = (
+        "the key does not match the certificate, or the certificate is expired or "
+        "not yet valid"
+    )
+
 
 class TrustBundleError(EnvelopeError):
     """The configured CA bundle cannot be used; the message names its path on this host."""
@@ -192,8 +197,14 @@ def _load_cert(cert_path: Path) -> Any:
     return load_pem_x509_certificate(pem)
 
 
+#: How far ahead a certificate's start may be and still sign: the host that issued it
+#: and this one need not agree on the time. Expiry gets no such allowance.
+_NOT_BEFORE_CLOCK_SKEW = timedelta(minutes=5)
+
+
 def _require_usable_pair(key: ec.EllipticCurvePrivateKey, cert: Certificate) -> None:
-    """Refuse a key that is not the certificate's, or a certificate not valid now."""
+    """Refuse a key that is not the certificate's, an expired certificate, and one
+    that starts more than :data:`_NOT_BEFORE_CLOCK_SKEW` from now."""
     spki = serialization.PublicFormat.SubjectPublicKeyInfo
     der = serialization.Encoding.DER
     if key.public_key().public_bytes(der, spki) != cert.public_key().public_bytes(der, spki):
@@ -206,7 +217,7 @@ def _require_usable_pair(key: ec.EllipticCurvePrivateKey, cert: Certificate) -> 
         raise UnusableSigningPairError(
             f"the certificate expired at {cert.not_valid_after_utc.isoformat()}"
         )
-    if now < cert.not_valid_before_utc:
+    if now + _NOT_BEFORE_CLOCK_SKEW < cert.not_valid_before_utc:
         raise UnusableSigningPairError(
             f"the certificate is not valid before {cert.not_valid_before_utc.isoformat()}"
         )
@@ -245,7 +256,7 @@ def sign_promote_envelope(
     key_path: Path,
     cert_path: Path,
     *,
-    require_usable_pair: bool = False,
+    require_usable_pair: bool = True,
 ) -> bytes:
     """Sign *payload* with the given payload_type and return DSSE JSON bytes.
 
@@ -255,10 +266,16 @@ def sign_promote_envelope(
         key_path:     Path to ECDSA P-256 PEM private key.
         cert_path:    Path to X.509 PEM certificate.
         require_usable_pair: Refuse, before signing, a key that does not match the
-                      certificate and a certificate that is expired or not yet valid.
+                      certificate and a certificate that is expired or not yet valid
+                      (allowing a few minutes of clock skew). Only a test of
+                      verification has a reason to turn it off.
 
     Returns:
         JSON bytes of the DSSE envelope.
+
+    Raises:
+        UnusableSigningPairError: the pair cannot make an acceptable signature.
+        EnvelopeError: the key or certificate cannot be loaded, or signing failed.
     """
     try:
         private_key = _load_private_key(key_path)

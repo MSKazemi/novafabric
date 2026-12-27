@@ -9403,7 +9403,7 @@ Distinct from `nova promote propose/approve` (ADR-0058), which enforces two-acto
 
 ### nova policy sign
 
-Sign and version a promotion policy document. The policy defines which certificate subjects are allowed as proposers and approvers. Stored in the NovaSeal Merkle log with a monotonically increasing version number. Nothing is stored, and the command exits 1, when `--key` does not match `--cert` or the certificate is expired or not yet valid.
+Sign and version a promotion policy document. The policy defines which certificate subjects are allowed as proposers and approvers. Stored in the NovaSeal Merkle log with a monotonically increasing version number. Nothing is stored, and the command exits 1, when `--key` does not match `--cert` or the certificate is expired or not yet valid (see [the signing pair](#the-signing-pair)).
 
 ```bash
 nova policy sign \
@@ -9478,6 +9478,19 @@ timestamp, rotate before the leaf expires. No network access at any point.
 
 ---
 
+### The signing pair
+
+`nova policy sign`, `nova seal propose`, `nova seal approve` and `nova seal bypass` check `--key` and
+`--cert` before they sign. A key that does not match the certificate, a certificate that has expired
+and one that is not yet valid exit `1`, and nothing is signed or stored. To allow for clocks that
+disagree, a certificate may start up to five minutes in the future; there is no such allowance on
+expiry. With a pinned CA bundle, verification refuses such a certificate until its start time.
+
+The check is on signing only. It does not look at who issued the certificate: that is the
+[promote trust root](#promote-trust-root), checked when a signature is verified.
+
+---
+
 ### nova seal propose \<capsule-id\>
 
 Create a promotion proposal (maker step). Builds a `promote/proposal/v1` DSSE predicate, validates it against the JSON Schema, signs with ECDSA P-256, and stores at `{data_dir}/promote/{capsule_id}/proposal/{uuid}.json`.
@@ -9507,7 +9520,7 @@ Options:
 - `--db PATH` — promotion-policy SQLite DB (default: the NovaSeal Merkle log file — `NOVAFABRIC_SEAL_DB_PATH`, then `merkle_db` in `novaseal.yaml`, then `$NOVAFABRIC_HOME/novaseal-merkle.db`; see [NovaSeal Configuration Reference](novaseal-configuration.md#31-path-resolution-order)). This is the store the dashboard SealTab reads. **Default changed:** up to v0.106.0 the code defaulted to `~/.local/share/novafabric/merkle.db` although this reference already named the resolved log; pass that path with `--db` to use a policy signed there.
 - `--data-dir PATH` — root directory for bundle storage (default: `$NOVAFABRIC_HOME` when set, else `$XDG_DATA_HOME/novafabric` when set, else `~/.local/share/novafabric`; bundles live under `<data-dir>/promote/<capsule-id>/…`)
 
-Exit codes: `0` (proposal created), `1` (validation error, signing error, or no policy found).
+Exit codes: `0` (proposal created), `1` (validation error, an unusable [signing pair](#the-signing-pair), signing error, or no policy found).
 
 **Prerequisites:** a policy must exist (`nova policy sign` must have been run). The command reads the latest policy and embeds its version number in the predicate.
 
@@ -9559,8 +9572,8 @@ counts. The one it replaces is kept unchanged as
 is approved. Up to v0.122.0 a second approval overwrote the first; those are not recoverable.
 
 Exit codes: `0` (approval recorded or cancelled), `1` (proposal not found or damaged, the signed
-proposal is not a JSON object, its envelope has no canonical JSON, signing error, or the approval
-could not be stored).
+proposal is not a JSON object, its envelope has no canonical JSON, an unusable
+[signing pair](#the-signing-pair), signing error, or the approval could not be stored).
 
 ---
 
@@ -9598,7 +9611,7 @@ change the result or the exit code. The signature and the proposal digest of eac
 whether the approver is in the policy is not. A file that proves no decision is named as
 `not established`. The HTTP routes below do not list them.
 
-**Promote trust root (ADR-0315, experimental).** Every proposal, approval, signed policy and
+<a id="promote-trust-root"></a>**Promote trust root (ADR-0315, experimental).** Every proposal, approval, signed policy and
 bypass carries the certificate that signed it, so the name the policy matches on is only as
 trustworthy as the CA that issued that certificate. The verifier therefore requires a trust
 root: `--ca-bundle` (or `$NOVAFABRIC_PROMOTE_CA_BUNDLE`), and every signer must chain to it
@@ -9791,7 +9804,7 @@ The bypass is recorded in the NovaSeal bypass log. The dashboard **SealTab** sho
 
 **Notifications.** The signed predicate records the channels configured at signing time: `notification_status` is `pending` when `NOVA_BYPASS_NOTIFY_FILE` or `NOVA_BYPASS_NOTIFY_WEBHOOK` is set, `not_configured` otherwise, never `sent`. Delivery happens after signing and its outcome is the `seal.bypass.notify` audit entry. The webhook has a 5 s total deadline. See [NovaSeal configuration §4.1](novaseal-configuration.md#41-maker-checker-bypass-notifications).
 
-Exit codes: `0` bypass stored; `1` invalid input, a window over the policy limit, signing error, a damaged audit log, or the audit entry could not be written (nothing stored).
+Exit codes: `0` bypass stored; `1` invalid input, a window over the policy limit, an unusable [signing pair](#the-signing-pair), signing error, a damaged audit log, or the audit entry could not be written (nothing stored).
 
 ---
 
