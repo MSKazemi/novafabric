@@ -128,6 +128,13 @@ class RevokedKeyError(ValueError):
     """Raised when a lifecycle op (e.g. rotate) targets an already-revoked key."""
 
 
+class ExpiredKeyError(RevokedKeyError):
+    """A key past its ``expires_at``: a successor would inherit it and never verify.
+
+    A ``RevokedKeyError`` because it is refused the same way: the key is no longer live.
+    """
+
+
 # ---------------------------------------------------------------------------
 # Storage helpers (rbac_store conventions: registry DB, per-call connection)
 # ---------------------------------------------------------------------------
@@ -752,9 +759,9 @@ def rotate_key(
     24h); after it elapses the predecessor is auto-revoked at verify time (no
     background job). Raises :class:`UnknownKeyError` if the predecessor is
     absent, :class:`~novafabric._stored_record.StoredRecordError` if its row cannot be
-    read, and :class:`RevokedKeyError` if it is already revoked or already
-    rotated: a key rotates once, so a retried rotation can neither extend the
-    predecessor's window nor orphan a still-valid successor. Raises
+    read, :class:`ExpiredKeyError` if it has expired, and :class:`RevokedKeyError` if it
+    is already revoked or already rotated: a key rotates once, so a retried rotation can
+    neither extend the predecessor's window nor orphan a still-valid successor. Raises
     :class:`RotateOverlapError`, before anything is written, when the window is
     over :data:`MAX_ROTATE_OVERLAP_S` or the one in the environment is not usable.
     """
@@ -781,8 +788,13 @@ def rotate_key(
         # its secret would be lost with the error.
         role_list = _stored_roles(key_id, pred["roles"])
         with reading_stored_record("a stored API key", key_id):
-            if pred["expires_at"] is not None:
-                _stored_time(pred["expires_at"])
+            ends = None if pred["expires_at"] is None else _stored_time(pred["expires_at"])
+        # Outside the block above, which reports a ValueError as a damaged record.
+        if ends is not None and now >= ends:
+            raise ExpiredKeyError(
+                f"API key '{key_id}' expired at {pred['expires_at']}; a successor would "
+                "inherit that date. Create a new key instead."
+            )
 
         successor_id = _insert_key(
             conn,

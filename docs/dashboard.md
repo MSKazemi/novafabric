@@ -1253,6 +1253,11 @@ the same. Cancel or Escape sends nothing, and the keyboard focus goes back to th
 | **Ingest** | the runs index in the server's registry database | `nova ingest-capsule RUN_ID` or `--all` |
 | **Assign**, **Revoke** | the role assignments in the server's registry database | `nova server assign-role USER ROLE`, `nova server revoke-role USER ROLE` |
 
+The role buttons and the role list use the registry the dashboard was started with. When you run
+the command by hand for a dashboard started with `--db-path`, add the same `--db-path`; the audit
+log record includes it. `GET /api/admin/roles` reports `effective_now: false`, and its `message`
+says why, until a scoped membership or service account exists in that registry (works today).
+
 The dialog is a step of this page only. The routes behind these buttons do not ask for `confirmed: true`, so a
 direct API call takes effect at once. Issuing and revoking a token ask first as well.
 

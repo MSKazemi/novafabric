@@ -394,9 +394,9 @@ def test_the_role_list_says_when_rows_are_left_out(
     monkeypatch.setattr(
         rbac_store,
         "list_assignments",
-        lambda *, limit, for_display: [{"subject": f"s{i}", "role": "reader"} for i in range(3)][
-            :limit
-        ],
+        lambda *, db_path, limit, for_display: [
+            {"subject": f"s{i}", "role": "reader"} for i in range(3)
+        ][:limit],
     )
     route = ("GET", "/api/admin/roles", None)
     monkeypatch.setattr(reports, "MAX_REPORT_ROWS", 3)

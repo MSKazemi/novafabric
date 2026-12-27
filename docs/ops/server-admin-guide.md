@@ -127,6 +127,10 @@ grants nothing: `assign-role` then warns `this assignment is not in force` on
 stderr and `GET /v0/admin/roles` reports `effective_now: false`. Carry the role
 in the token instead (OIDC `nova_roles`/`roles` claim, or `issue-token --roles`).
 
+The role and API key commands change the registry the server config names. For a
+server started with `--config`, give them the same `--config`
+([which registry](../cli-reference.md#which-registry-the-nova-server-admin-commands-change)).
+
 **Experimental:** org/workspace-scoped role bindings and named service accounts
 (`/v0/orgs`, `/v0/workspaces`, `/v0/service-accounts`) —
 [ADR-0178](../decisions.md). The `name` of a new organization or workspace that shows

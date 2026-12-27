@@ -12471,6 +12471,24 @@ without `--server`, `--key-path` with `--server`).
 
 ---
 
+### Which registry the `nova server` admin commands change
+
+`assign-role`, `revoke-role`, `list-scim-events` and `api-key create`, `list`, `revoke` and `rotate`
+act on the registry the server reads (works today). In order: `--db-path`; else the server config's
+`db_path` (`--config`, default `~/.config/novafabric/server.yaml`, with
+`NOVAFABRIC_SERVER_DB_PATH` on top); else the default registry. A relative `db_path` is read from
+the current directory, as the server reads it from its own, so prefer an absolute one.
+
+`revoke-role`, `list-scim-events` and `api-key list`, `revoke` and `rotate` exit `2` when the
+configured `db_path` does not exist. A config that cannot be used also exits `2` (`revoke-role`
+keeps exit `1` for an invalid value) and nothing is changed. With `--db-path` and no `--config`,
+`assign-role`, `list-scim-events` and the `api-key` commands read no config.
+
+`nova serve` reads no server config: for a dashboard started with `--db-path`, give these commands
+the same `--db-path`.
+
+---
+
 ### nova server assign-role \<user\> \<role\>
 
 Record a local role for a user. Writes to the `role_assignments` table on the
@@ -12498,7 +12516,9 @@ Arguments:
 
 Options:
 - `--assigned-by TEXT` — who is making the assignment (default: `cli`)
-- `--db-path PATH` — SQLite database path (overrides default)
+- `--db-path PATH` — SQLite database path
+  ([which registry](#which-registry-the-nova-server-admin-commands-change))
+- `--config PATH` / `-c` — server YAML config whose `db_path` names the registry
 
 REST equivalent (per [ADR-0060](./decisions.md)):
 ```bash
@@ -12534,9 +12554,10 @@ Arguments:
 - `ROLE` (required) — role to revoke
 
 Options:
-- `--db-path PATH` — SQLite database path (overrides default)
-- `--config PATH` / `-c` — server YAML config whose `oidc:` block decides the
-  lockout guard (default `~/.config/novafabric/server.yaml`)
+- `--db-path PATH` — SQLite database path
+  ([which registry](#which-registry-the-nova-server-admin-commands-change))
+- `--config PATH` / `-c` — server YAML config whose `db_path` names the registry and whose
+  `oidc:` block decides the lockout guard (default `~/.config/novafabric/server.yaml`)
 
 Exit codes:
 - `0` — success (role revoked)
@@ -12593,7 +12614,9 @@ nova server list-scim-events --json
 Options:
 - `--subject TEXT` — filter the trail to one subject (`userName`)
 - `--json` — emit the events as a JSON array for tooling
-- `--db-path PATH` — SQLite database path (overrides default)
+- `--db-path PATH` — SQLite database path
+  ([which registry](#which-registry-the-nova-server-admin-commands-change))
+- `--config PATH` / `-c` — server YAML config whose `db_path` names the registry
 
 A `--db-path` that does not exist exits `2` and nothing is created (works today).
 
@@ -12665,7 +12688,9 @@ Options:
 - `--workspace TEXT` — optional workspace scope (ADR-0178). An empty name is refused with exit 1, here and in `POST /v0/api-keys` (400); a workspace that does not exist yet is accepted. Used for usage attribution; enforced at request time only when the server sets `api_keys.enforce_workspace_binding` (ADR-0294, experimental)
 - `--expires-in TEXT` — optional lifetime, e.g. `90d`, from 1 to 3650 days like the REST API's `expires_in_days` (default: no expiry)
 - `--created-by TEXT` — actor recorded in the audit log (default: `cli`)
-- `--db-path PATH` — SQLite database path (overrides default)
+- `--db-path PATH` — SQLite database path
+  ([which registry](#which-registry-the-nova-server-admin-commands-change))
+- `--config PATH` / `-c` — server YAML config whose `db_path` names the registry
 
 Honest status (**experimental**): `create`, `list`, `revoke` and `rotate`
 (successor key with an overlap window) all work today, and the server records a
@@ -12691,7 +12716,9 @@ nova server api-key list --json
 
 Options:
 - `--json` — emit a JSON array for tooling
-- `--db-path PATH` — SQLite database path (overrides default)
+- `--db-path PATH` — SQLite database path
+  ([which registry](#which-registry-the-nova-server-admin-commands-change))
+- `--config PATH` / `-c` — server YAML config whose `db_path` names the registry
 
 A `--db-path` that does not exist exits `2` and nothing is created (works today).
 
@@ -12712,7 +12739,9 @@ Arguments:
 
 Options:
 - `--revoked-by TEXT` — actor recorded in the audit log (default: `cli`)
-- `--db-path PATH` — SQLite database path (overrides default)
+- `--db-path PATH` — SQLite database path
+  ([which registry](#which-registry-the-nova-server-admin-commands-change))
+- `--config PATH` / `-c` — server YAML config whose `db_path` names the registry
 
 Exit codes:
 - `0` — success (key revoked)
@@ -12730,6 +12759,9 @@ is no background job). A zero-downtime credential swap for deployed agents.
 Both transitions are appended to the hash-chained audit log. A key rotates
 once: rotating it again (a retry, inside or after the window) is refused, so
 the predecessor's window is never extended; rotate the successor instead.
+An expired key is not rotated either (exit 1, or a 400): the successor would
+inherit its end date and never work, so create a new key. When the key ends
+before the overlap window does, the command says that both keys expire then.
 
 ```bash
 nova server api-key rotate a1b2c3d4
@@ -12743,11 +12775,13 @@ Options:
 - `--overlap-seconds INT` — overlap window in seconds (0 to 3153600000, 100 years) during which BOTH keys
   verify (default: `NOVA_API_KEY_ROTATE_OVERLAP_S`, or `86400` = 24h)
 - `--rotated-by TEXT` — actor recorded in the audit log (default: `cli`)
-- `--db-path PATH` — SQLite database path (overrides default)
+- `--db-path PATH` — SQLite database path
+  ([which registry](#which-registry-the-nova-server-admin-commands-change))
+- `--config PATH` / `-c` — server YAML config whose `db_path` names the registry
 
 Exit codes:
 - `0` — success (successor printed once)
-- `1` — key_id not found, key already revoked or rotated, or other failure
+- `1` — key_id not found, key expired, already revoked or already rotated, or other failure
 - `2` — `--overlap-seconds` or `NOVA_API_KEY_ROTATE_OVERLAP_S` is not a whole number from 0 to
   3153600000; no key is rotated
 

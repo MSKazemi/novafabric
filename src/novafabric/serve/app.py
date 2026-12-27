@@ -7762,6 +7762,25 @@ def create_app(
         )
         return {"ok": True, "fingerprint": fingerprint, "revoked": True}
 
+    def _role_command_options() -> tuple[tuple[str, Path], ...]:
+        """``--db-path`` for a ``nova server`` role command, when it needs one.
+
+        The command takes the server config's ``db_path``, else the default registry.
+        Without the option it would change another file than this dashboard does.
+        """
+        used = db_path or _nf_paths.registry_db_path()
+        try:
+            from novafabric.server.config import load_config  # noqa: PLC0415
+
+            configured = load_config().db_path
+        except Exception:  # noqa: BLE001 — unknown, so name the file
+            return (("--db-path", used.absolute()),)
+        taken = Path(configured) if configured else _nf_paths.registry_db_path()
+        return () if taken.absolute() == used.absolute() else (("--db-path", used.absolute()),)
+
+    def _role_command(command: str, subject: str, role: str) -> str:
+        return nova_command(command, subject, role, options=_role_command_options())
+
     @app.get("/api/admin/roles", dependencies=[Depends(verify_token)])
     async def list_roles_endpoint(
         actor_fp: str = Depends(verify_token),
@@ -7772,34 +7791,42 @@ def create_app(
         production /v0/admin/roles, sharing the rbac_store backend. The shared
         token in serve mode is implicitly admin.
         """
-        from novafabric.server import rbac_store
+        from novafabric.registry.store import get_db_path
+        from novafabric.server import rbac_store, workspace_store
 
         oidc = oidc_configured()
         most = _reports.MAX_REPORT_ROWS
-        assignments = rbac_store.list_assignments(limit=most + 1, for_display=True)
-        enriched = [
-            {**row, "effective_now": not oidc} for row in assignments[:most]
-        ]
+        assignments = rbac_store.list_assignments(
+            db_path=db_path, limit=most + 1, for_display=True
+        )
+        # The gate GET /v0/admin/roles applies. A registry that is not there holds no
+        # membership, and asking it would create the file on a read.
+        in_force = (db_path or get_db_path()).exists() and (
+            workspace_store.role_assignments_in_force(db_path=db_path)
+        )
+        enriched = [{**row, "effective_now": in_force} for row in assignments[:most]]
+        notes = []
+        if not oidc:
+            notes.append(
+                "Role management requires server mode: the shared dashboard token is"
+                " unconditionally admin, whatever these rows say."
+            )
+        if not in_force:
+            notes.append(
+                "Assignments are not in force:"
+                f" {workspace_store.NOT_IN_FORCE_EXPLANATION}"
+            )
         return {
             "server_mode": oidc,
             "roles": enriched,
             "truncated": len(assignments) > most,
-            "message": (
-                ""
-                if oidc
-                else (
-                    "Role management requires server mode with OIDC configured"
-                    " (NOVA_OIDC_ISSUER, NOVA_OIDC_CLIENT_ID) for assignments to"
-                    " affect live authorization. In local mode assignments are"
-                    " stored but the shared dashboard token is unconditionally admin."
-                )
-            ),
+            "message": " ".join(notes),
         }
 
     @app.post("/api/admin/roles", status_code=201)
     @record_refusal(
         "assign_role",
-        about_refusal.assign_role,
+        functools.partial(about_refusal.assign_role, options=_role_command_options),
         say=lambda status, reason: "invalid role" if status == 422 else reason,
     )
     @off_loop.writes_registry
@@ -7827,13 +7854,17 @@ def create_app(
         # transition that never occurred. "alice was granted admin" is the fact
         # an auditor needs; "someone asked for admin for alice" is what the
         # request args alone record.
-        prior_roles = sorted(rbac_store.get_roles(body.subject))
-        rbac_store.assign_role(body.subject, role_enum.value, f"local:{actor_fp}")
-        current_roles = sorted(rbac_store.get_roles(body.subject))
+        prior_roles = sorted(rbac_store.get_roles(body.subject, db_path=db_path))
+        rbac_store.assign_role(
+            body.subject, role_enum.value, f"local:{actor_fp}", db_path=db_path
+        )
+        current_roles = sorted(rbac_store.get_roles(body.subject, db_path=db_path))
         audit.append(
             action="assign_role",
             args={"subject": body.subject, "role": role_enum.value},
-            cli_equivalent=nova_command("nova server assign-role", body.subject, role_enum.value),
+            cli_equivalent=_role_command(
+                "nova server assign-role", body.subject, role_enum.value
+            ),
             actor_token_fp=actor_fp,
             result="ok",
             resource=f"role_assignment:{body.subject}",
@@ -7850,7 +7881,7 @@ def create_app(
     @app.delete("/api/admin/roles/{subject:name}/{role:last}")
     @record_refusal(
         "revoke_role",
-        about_refusal.revoke_role,
+        functools.partial(about_refusal.revoke_role, options=_role_command_options),
         unrecordable="act",
     )
     @off_loop.writes_registry
@@ -7863,16 +7894,18 @@ def create_app(
         from novafabric.server import rbac_store
         from novafabric.server.rbac_store import LastAdminError
 
-        prior_roles = sorted(rbac_store.get_roles(subject))
+        prior_roles = sorted(rbac_store.get_roles(subject, db_path=db_path))
         try:
             # L15: `nova serve` has no OIDC, so the ADR-0060 guard always applies
             # here (a stray NOVA_OIDC_ISSUER env var used to switch it off).
-            deleted = rbac_store.revoke_role(subject, role, oidc_configured=False)
+            deleted = rbac_store.revoke_role(
+                subject, role, db_path=db_path, oidc_configured=False
+            )
         except LastAdminError as e:
             audit.append(
                 action="revoke_role",
                 args={"subject": subject, "role": role},
-                cli_equivalent=nova_command("nova server revoke-role", subject, role),
+                cli_equivalent=_role_command("nova server revoke-role", subject, role),
                 actor_token_fp=actor_fp,
                 result="error",
                 error=str(e),
@@ -7883,7 +7916,7 @@ def create_app(
             audit.append(
                 action="revoke_role",
                 args={"subject": subject, "role": role},
-                cli_equivalent=nova_command("nova server revoke-role", subject, role),
+                cli_equivalent=_role_command("nova server revoke-role", subject, role),
                 actor_token_fp=actor_fp,
                 result="error",
                 error="not found",
@@ -7896,12 +7929,12 @@ def create_app(
         audit.append(
             action="revoke_role",
             args={"subject": subject, "role": role},
-            cli_equivalent=nova_command("nova server revoke-role", subject, role),
+            cli_equivalent=_role_command("nova server revoke-role", subject, role),
             actor_token_fp=actor_fp,
             result="ok",
             resource=f"role_assignment:{subject}",
             prior={"roles": prior_roles},
-            current={"roles": sorted(rbac_store.get_roles(subject))},
+            current={"roles": sorted(rbac_store.get_roles(subject, db_path=db_path))},
         )
         return {"ok": True, "subject": subject, "role": role}
 

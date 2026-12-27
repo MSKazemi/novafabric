@@ -8,9 +8,10 @@ token, a key, a certificate or the content of a request.
 
 from __future__ import annotations
 
+from collections.abc import Callable, Sequence
 from typing import Any
 
-from novafabric._command_line import gap, nova_command
+from novafabric._command_line import Option, gap, nova_command
 from novafabric._safe_path import is_safe_path_segment
 from novafabric.serve.mutation_audit import Call, Describe, named
 
@@ -55,9 +56,12 @@ def replay(mode: str, *flags: str) -> Describe:
     return on(line, "run_id")
 
 
-def revoke_role(call: Call) -> tuple[dict[str, Any], str]:
+def revoke_role(
+    call: Call, *, options: Callable[[], Sequence[Option]] = tuple
+) -> tuple[dict[str, Any], str]:
+    """*options* gives what names the registry, as the handler's own record does."""
     subject, role = call["subject"], call["role"]
-    line = nova_command("nova server revoke-role", subject, role)
+    line = nova_command("nova server revoke-role", subject, role, options=options())
     return {"subject": subject, "role": role}, line
 
 
@@ -116,10 +120,15 @@ def revoke_token(call: Call) -> tuple[dict[str, Any], str]:
     return known, ""
 
 
-def assign_role(call: Call) -> tuple[dict[str, Any], str]:
+def assign_role(
+    call: Call, *, options: Callable[[], Sequence[Option]] = tuple
+) -> tuple[dict[str, Any], str]:
     subject, role = _of_body(call, "subject"), _of_body(call, "role")
     line = nova_command(
-        "nova server assign-role", _word(subject, "subject"), _word(role, "role")
+        "nova server assign-role",
+        _word(subject, "subject"),
+        _word(role, "role"),
+        options=options(),
     )
     return {"subject": subject, "role": role}, line
 
