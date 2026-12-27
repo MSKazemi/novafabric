@@ -22,11 +22,6 @@ def span_of(record: Mapping[str, Any]) -> tuple[str, str]:
     return _ALWAYS
 
 
-def overlaps(one: tuple[str, str], other: tuple[str, str]) -> bool:
-    """Whether two calls were in flight at the same time."""
-    return one[0] < other[1] and other[0] < one[1]
-
-
 def overlapping_different(
     spans: Sequence[tuple[str, str]], answers: Sequence[str]
 ) -> set[int]:

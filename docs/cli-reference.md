@@ -2229,8 +2229,10 @@ divergence `model_request_mismatch`, which fails the replay (exit `1`, verdict
 `diverged`), and one that cannot be compared gives `not_compared`.
 **Calls that cannot be told apart** (experimental, `served_call_identity` check): calls
 recorded while in flight together and answered differently, which the replay cannot
-match to one caller (the same model messages, prompts that differ only in dates that all
-moved, or MCP calls with the same arguments on servers that share a name or give none),
+match to one caller (the same model messages, also when a date or time in them moved;
+prompts that differ only in dates that all moved; under `--allow-request-changes`, any
+changed request; or MCP calls with the same arguments on servers that share a name or give
+none),
 make the check `null`, so the verdict is not `faithful` (`--require-faithful` exits `4`).
 The result's `note` says how many. Calls made one after another are not affected.
 `--allow-request-changes` reports changes without failing. See

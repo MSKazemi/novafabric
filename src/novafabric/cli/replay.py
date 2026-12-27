@@ -1020,12 +1020,6 @@ def _print_fidelity(fidelity: dict[str, Any]) -> None:
             "checked (coverage note, not a safety claim)",
             markup=False, highlight=False,
         )
-    for check in checks:  # an answer that may have been another call's
-        if check.get("name") == "served_call_identity":
-            console.print(
-                f"    note: {printable(check.get('note'))}",
-                style="yellow", markup=False, highlight=False,
-            )
     for check in checks:  # a tool call that ran no function replay knows of
         if check.get("name") == "undeclared_tool_calls" and check.get("advisory"):
             console.print(

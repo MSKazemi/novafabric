@@ -1397,14 +1397,18 @@ chooses between records:
   `null`. The response at its position is still the one served. Parallel calls
   keyed by date that finished out of call order end this way. Where the two
   answers are the same, the request is noted as time values only.
-- A sent request that equals no record, while the record at its position and
-  another with a different request differ only in times, were in flight together
-  at capture and were answered differently, is noted as time values only, and
-  the `served_call_identity` check is `null`: the verdict is not `faithful`,
-  because it is not known which answer belongs to this call. Calls made one after
-  another are not affected.
+- A sent request that equals no record is noted as time values only. If the
+  record at its position was in flight at capture with another one that differs
+  from the request only in times (their recorded requests may be identical, such
+  as two calls that both say today's date) and was answered differently, the
+  `served_call_identity` check is `null`: the verdict is not `faithful`, because
+  it is not known which answer belongs to this call. Calls made one after another
+  are not affected.
 - Under `--allow-request-changes`, a request that equals another record with a
   different answer is not a failure, and `served_call_identity` is still `null`.
+  It is `null` too for any other changed request, or one that cannot be compared,
+  whose record was in flight with one answered differently: the change is allowed,
+  but nothing says which answer is this call's.
 
 **Several calls that asked the same** (experimental). Records that hold the same
 model and messages, were in flight together at capture and were answered

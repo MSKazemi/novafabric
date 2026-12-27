@@ -2310,14 +2310,17 @@ class MockModelDispatcher:
         outcome = "not_checked" if fields is None else "mismatched" if fields else "matched"
         another = ambiguous = False
         try:
-            if fields is not None:
+            # A request that fails the replay when changed needs no second check when
+            # it cannot be compared: the verdict already says so.
+            if fields is not None or not self._request_changes_diverge:
                 recorded = self._recorded_requests.get(queue)
                 if recorded is None:
                     recorded = RecordedRequests(self._queues[queue], queue)
                     self._recorded_requests[queue] = recorded
-                if not fields:
-                    ambiguous = recorded.indistinct(idx, request)
-                else:
+                own = fields == []  # the request says this record is its own
+                if own:
+                    ambiguous = recorded.indistinct(idx, recorded.matched(idx), request)
+                elif fields:
                     equal, alike = recorded.lookup(request)
                     # The exact content of a record answered differently outranks
                     # "only the clock moved".
@@ -2325,7 +2328,11 @@ class MockModelDispatcher:
                     ambiguous = another
                     if not another and differs_only_in_time(record, request, queue, fields):
                         outcome = TIME_ONLY_OUTCOME
-                        ambiguous = recorded.unordered(idx, alike)
+                        own = True
+                        ambiguous = recorded.indistinct(idx, alike, request)
+                if not own and not self._request_changes_diverge:
+                    # Changed requests are allowed, a swapped answer is not.
+                    ambiguous = ambiguous or recorded.indistinct(idx, recorded.EVERY, request)
         except Exception:  # noqa: BLE001 -- then it stays a mismatch
             pass
         self._events.emit(

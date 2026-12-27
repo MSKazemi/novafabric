@@ -46,10 +46,13 @@ def _sent(prompt: str) -> dict[str, Any]:
 
 
 def _events(
-    tmp_path: Path, records: list[dict[str, Any]], prompts: list[str | dict[str, Any]]
+    tmp_path: Path, records: list[dict[str, Any]], prompts: list[str | dict[str, Any]],
+    *, allow_changes: bool = False,
 ) -> list[dict[str, Any]]:
     log = tmp_path / "events.jsonl"
     dispatcher = MockModelDispatcher(records, events=ReplayEventLog(log))
+    # A replayed process gets this from the engine's environment.
+    dispatcher._request_changes_diverge = not allow_changes
     for idx, prompt in enumerate(prompts):
         sent = prompt if isinstance(prompt, dict) else _sent(prompt)
         dispatcher._check_request("openai", idx, records[idx], sent)
@@ -211,13 +214,55 @@ def test_what_every_call_has_of_its_own_does_not(path: str, one: Any, other: Any
     assert served_answer(_with(path, one)) == served_answer(_with(path, other))
 
 
+@pytest.mark.parametrize(("then", "now"), [
+    ("2026-12-01", "2027-01-05"),
+    ("2026-12-01T10:00:00.123456+01:00", "2027-01-05T08:30:11Z"),
+    ("10:00", "17:45"),
+])
+def test_identical_parallel_requests_whose_time_moved_are_ambiguous(
+    tmp_path: Path, then: str, now: str
+) -> None:
+    records = [
+        _record(f"it is {then}. Joke", "two", ident="b", start=1, end=2),
+        _record(f"it is {then}. Joke", "one", ident="a", start=0, end=5),
+    ]
+    events = _events(tmp_path, records, [f"it is {now}. Joke"] * 2)
+    assert _outcomes(events) == [("time_only", True), ("time_only", True)]
+    check = _served_identity_check(events)
+    assert check is not None and check.equal is None
+
+
+@pytest.mark.parametrize(("start", "ambiguous"), [(1, True), (6, False)])
+def test_an_allowed_change_does_not_say_which_parallel_answer_is_a_calls_own(
+    tmp_path: Path, start: int, ambiguous: bool
+) -> None:
+    records = [
+        _record("job 1f0c joke", "two", ident="b", start=start, end=start + 1),
+        _record("job 77aa joke", "one", ident="a", start=0, end=5),
+    ]
+    events = _events(
+        tmp_path, records, ["job 93de joke", "job 04bb joke"], allow_changes=True
+    )
+    assert _outcomes(events) == [("mismatched", ambiguous)] * 2
+
+
+def test_a_long_fan_out_of_one_request_is_flagged_throughout(tmp_path: Path) -> None:
+    records = [
+        _record("it is 2026-12-01. Joke", str(n), ident=str(n), start=0, end=9)
+        for n in range(500)
+    ]
+    events = _events(tmp_path, records, ["it is 2027-01-05. Joke"] * 500)
+    assert _outcomes(events) == [("time_only", True)] * 500
+
+
 def test_the_lookup_reads_the_model_and_the_system_argument() -> None:
     record = _record("hi on 2026-12-01", "r", ident="a")
     record["gen_ai.request.messages"].insert(0, {"role": "system", "content": "be brief"})
     index = RecordedRequests([record], "openai")
     sent = {**_sent("hi on 2026-12-01"), "system": "be brief"}
-    assert index.lookup(sent) == ([0], [0])
-    assert index.lookup({**sent, "model": "other"}) == ([], [])
+    equal, alike = index.lookup(sent)
+    assert (index.members(equal), index.members(alike)) == ([0], [0])
+    assert index.lookup({**sent, "model": "other"}) == ((), ())
 
 
 _AGENT = r'''
@@ -283,3 +328,69 @@ def test_a_parallel_fan_out_keyed_by_date_is_not_faithful(
     assert report["fidelity"]["verdict"] == "diverged", report["fidelity"]
     kinds = [d["kind"] for d in report["replay_contract"]["divergences"]]
     assert kinds == ["model_request_mismatch"] * 2
+
+
+_SAME_PROMPT_AGENT = r'''
+import asyncio, json, os
+import httpx, openai
+
+PHASE, DAY, SENT = os.environ["PHASE"], os.environ["DAY"], []
+
+
+async def handler(request):
+    if PHASE != "capture":
+        raise RuntimeError("network reached during replay")
+    SENT.append(None)
+    n = len(SENT)
+    await asyncio.sleep(0.5 if n == 1 else 0.0)
+    return httpx.Response(200, json={
+        "id": "c%d" % n, "object": "chat.completion", "created": 1, "model": "m",
+        "choices": [{"index": 0, "finish_reason": "stop",
+                     "message": {"role": "assistant", "content": "joke %d" % n}}]})
+
+
+async def main():
+    client = openai.AsyncOpenAI(
+        api_key="not-a-key", base_url="http://model.invalid/v1", max_retries=0,
+        http_client=httpx.AsyncClient(transport=httpx.MockTransport(handler)))
+
+    async def ask(caller):
+        reply = await client.chat.completions.create(
+            model="m", messages=[{"role": "user", "content": f"Today is {DAY}. Joke"}])
+        return f"{caller}: {reply.choices[0].message.content}"
+
+    # Printed in call order: at replay each caller's line says what it was given.
+    print("\n".join(await asyncio.gather(ask("first"), ask("second"))))
+
+
+asyncio.run(main())
+'''
+
+
+@pytest.mark.parametrize("day", ["2026-12-01", "2027-01-05"])
+def test_identical_parallel_calls_are_not_faithful_today_or_a_day_later(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, day: str
+) -> None:
+    pytest.importorskip("openai")
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.delenv("NOVA_CAPTURE_LEVEL", raising=False)
+    agent = tmp_path / "agent.py"
+    agent.write_text(_SAME_PROMPT_AGENT)
+    runs, replays = tmp_path / "runs", tmp_path / "replays"
+    monkeypatch.setenv("PHASE", "capture")
+    monkeypatch.setenv("DAY", "2026-12-01")
+    captured = _runner.invoke(
+        app, ["capture", "--output-dir", str(runs), sys.executable, str(agent)]
+    )
+    assert captured.exit_code == 0, captured.output
+    (capsule,) = [p for p in runs.iterdir() if (p / "capsule.yaml").exists()]
+    monkeypatch.setenv("PHASE", "replay")
+    monkeypatch.setenv("DAY", day)
+
+    result = _runner.invoke(
+        app, ["replay", str(capsule), "-o", str(replays), "--require-faithful"]
+    )
+
+    assert result.exit_code == 4, result.output
+    said = " ".join(result.output.split())  # the console wraps long lines
+    assert said.count("may have been given another call") == 1
