@@ -110,7 +110,8 @@ from novafabric.capture.secrets import _NAMED_SECRET
 #: v28 masks a password that starts with ``;`` also when it holds no digit, and an ``sk-`` key
 #: split by an apostrophe also when the rest is short and holds a digit, starts with ``-`` or
 #: ``_``, or the apostrophe is written ``\\'``.
-REDACTION_RULESET_VERSION = "v28"
+#: v29 takes up to four apostrophes in a row inside a ``Bearer`` credential (``ab''cd``).
+REDACTION_RULESET_VERSION = "v29"
 
 #: Placeholder written in place of any redacted value.
 REDACTED = "[REDACTED]"
@@ -729,11 +730,12 @@ _WEBHOOK_URL_RE = re.compile(
 
 #: Ruleset v5 — ``Bearer <token>`` outside a header (``curl -H``, an error message).
 #: v22: an apostrophe between two characters of the credential belongs to it (``ab'cd``).
+#: v29: up to four in a row (``ab''cd``, as YAML writes one inside single quotes).
 _BEARER_RE = re.compile(
     _unjoined("bearer", "[A-Za-z0-9_]")
-    + r"(bearer\s+)(?:[A-Za-z0-9._~+/=\-]|(?<=[A-Za-z0-9\-])'(?=[A-Za-z0-9])){8,}"
+    + r"(bearer\s+)(?:[A-Za-z0-9._~+/=\-]|(?<=[A-Za-z0-9\-])'{1,4}+(?=[A-Za-z0-9])){8,}"
     # v23: and the parts after a ``:``, as in ``<key id>:<secret>``.
-    r"(?::(?:[A-Za-z0-9._~+/=\-]|(?<=[A-Za-z0-9\-])'(?=[A-Za-z0-9])){4,})*",
+    r"(?::(?:[A-Za-z0-9._~+/=\-]|(?<=[A-Za-z0-9\-])'{1,4}+(?=[A-Za-z0-9])){4,})*",
     re.IGNORECASE,
 )
 

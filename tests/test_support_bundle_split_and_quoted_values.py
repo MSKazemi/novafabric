@@ -409,7 +409,7 @@ def test_the_manifest_and_the_reference_state_the_delimiter_limit() -> None:
 
 
 def test_the_ruleset_version_says_so() -> None:
-    assert REDACTION_RULESET_VERSION == "v28"
+    assert REDACTION_RULESET_VERSION == "v29"
 
 
 @pytest.mark.parametrize(

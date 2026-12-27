@@ -66,6 +66,7 @@ def redaction_misses_names(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(secrets, "_redact_named", lambda name, value, *a, **k: value)
     monkeypatch.setattr(secrets, "_mask_password_field", lambda key, value, *a, **k: value)
     monkeypatch.setattr(secrets, "_mask_named_lines", lambda value, *a, **k: value)
+    monkeypatch.setattr(secrets, "_mask_held_secrets", lambda value, *a, **k: value)
 
 
 @pytest.mark.parametrize("place", sorted(_PLACES))

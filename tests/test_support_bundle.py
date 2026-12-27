@@ -394,6 +394,15 @@ def test_value_redaction_covers_every_prefixed_capsule_secret_rule() -> None:
     for line in ("api_key=" + "NOTREAL0token1value", "password: " + "NOTREAL0token1value"):
         assert "NOTREAL" not in redact_line(line)
     assert redact_line("https://h/f?code=" + "short") == "https://h/f?code=short"
+    # A credential key is named by the line rules, and they take apostrophes inside a
+    # ``Bearer`` credential (v22; more than one in a row from v29).
+    covered |= {"credential-field", "split-bearer-token"}
+    for line in (
+        '{"access' + 'Token": "NOTREAL0token1value"}',
+        "Bearer ab'" + "NOTREAL0token1value",
+        "Bearer ab''" + "NOTREAL0token1value",
+    ):
+        assert "NOTREAL" not in redact_line(line), line
     # A quoted password key is read by the line rule too (v8).
     covered.add("password-field")
     assert "NOTREAL" not in redact_line('{"password": "' + "NOTREAL0token1value" + '"}')

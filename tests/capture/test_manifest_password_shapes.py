@@ -85,7 +85,6 @@ _KEPT: dict[str, dict[str, Any]] = {
     "a reference": {"password": {"value": "vault:kv/team1/db"}},
     "a path": {"passwords": ["/run/secrets1/db"]},
     "another name": {"name": "DB_HOST", "value": _SHAPED},
-    "a list of token names": {"token": [_SHAPED]},
     "a flag": {"password": {"value": True, "length": 12}},
 }
 

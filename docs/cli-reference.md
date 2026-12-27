@@ -12807,7 +12807,7 @@ computer only; nothing is uploaded. It contains ONLY allowlisted members:
 | `logs/*.log` | Redacted tails of `*.log` files modified within `--log-window-hours`, only if you keep logs in `NOVAFABRIC_LOG_DIR` or `$NOVAFABRIC_HOME/logs` (`logs/README.txt` says when none were found, and names any recent log left out because it could not be read or the 5 MiB log limit was used up) |
 | `manifest.json` | SHA-256 and size of every other member, the redaction ruleset version and the local scrub version |
 
-Two passes run on every member. **Redaction** (ruleset `v28`) replaces values
+Two passes run on every member. **Redaction** (ruleset `v29`) replaces values
 under secret-like keys (from `v8` a quoted value up to its closing quote), known credential shapes (from `v7` also Google API keys, GitLab
 tokens and Stripe live keys) and the password of a URL's
 userinfo (`postgresql://nova:[REDACTED]@db/nova`) whatever key holds them, plus
@@ -12904,6 +12904,8 @@ quote; a value that holds a bracket, `=` or `+` is left, since the quote there u
 `v28`, the rest of an `sk-` key split by an apostrophe is replaced when it is shorter than eight characters and holds
 a digit, when it starts with `-` or `_`, and when the apostrophe is written `\'`. A short rest without a digit stays
 (`sk-ab'abcd`, as in `sk-learn's`).
+From `v29` (experimental) a `Bearer` credential is also read over up to four apostrophes in a row (`ab''cd`, as
+YAML writes one inside single quotes).
 In audit records a value is also replaced under a camel-case key such as `accessToken`, `clientSecret` or `dbPass`.
 A line with `\/`, as JSON and PHP write a slash, is also read with `/`; when that reading finds a secret, the line
 is shown that way.
