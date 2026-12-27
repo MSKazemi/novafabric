@@ -101,7 +101,7 @@ def _run_bounded(
 
 #: How ``docker run`` begins its own errors. A workload can print the same text.
 _DOCKER_ERROR_LINE = re.compile(
-    rb"^(?:docker: |Error response from daemon: |See 'docker run --help'"
+    rb"^(?:docker: |Error response from daemon: |See 'docker run --help'|Run 'docker run --help'"
     rb"|Cannot connect to the Docker daemon|failed to connect to the docker API"
     rb"|permission denied while trying to connect to the [Dd]ocker)",
     re.MULTILINE,

@@ -529,7 +529,8 @@ class SlurmRunner:
         try:
             sub = subprocess.run(
                 argv,
-                input=script.encode(),
+                # A submit directory whose name is not UTF-8 goes back as its own bytes.
+                input=script.encode(errors="surrogateescape"),
                 capture_output=True,
                 timeout=30,
                 env=scheduler_submit_env(
