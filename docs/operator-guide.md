@@ -867,8 +867,14 @@ or `pbs` job changes to the directory `nova capture` was run in before it runs t
 When the compute node cannot (the directory is not mounted there, for example), the command
 is **not** run, even if it uses only absolute paths: the job ends with status 127, its
 stderr names the directory, and the run is recorded as a failure with
-`error.type: WorkloadNotStarted`. The `lsf` runner does not check this: LSF chooses the
-job's directory itself, so make sure the submit directory is available on the compute hosts.
+`error.type: WorkloadNotStarted`.
+
+An `lsf` job is checked differently, and is never moved (experimental: written from LSF's
+documented behaviour, not tried on a live cluster). LSF starts it in the submit directory,
+or where `DEFAULT_JOB_CWD` or `bsub -cwd` says, and uses `/tmp` on a host that lacks that
+directory. A job that is in `/tmp` and cannot enter the submit directory does not run the
+command and is recorded as above. A job in any other directory is not checked. So a site
+that starts jobs in `/tmp` on purpose must also make the submit directory available there.
 
 **Job logs.** The runners read a log only if it is a regular file. A symbolic link, a FIFO,
 a directory or an unreadable file at the log's path is not read: stderr in the capsule says

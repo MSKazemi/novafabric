@@ -55,11 +55,15 @@ from novafabric.runners._options import coerce_str_dict, directive_value
 from novafabric.runners._poll import (
     INTERRUPT_SETTLE_INTERVAL_S,
     LOG_SETTLE_POLLS,
+    NOT_RUN_ERROR,
+    NOT_RUN_EXIT,
     UNKNOWN_STATE_LIMIT_S,
     cancel_after_deadline,
     cancel_on_interrupt,
     cancel_submit_on_interrupt,
     cancel_unconfirmed,
+    command_not_run,
+    enter_submit_dir,
     jittered_sleep,
     lsf_walltime_s,
     read_finished_logs,
@@ -105,6 +109,7 @@ _LSF_SCRIPT_TEMPLATE = """\
 #BSUB -e {log_dir}/stderr.%J.log
 #BSUB -rn
 {resource_line}
+{check_dir}
 {extra_exports}# NovaFabric sitecustomize injection — enables wire-level capture on compute node
 export PYTHONPATH={sitecustomize_dir}${{PYTHONPATH:+":$PYTHONPATH"}}
 export NOVAFABRIC_CAPSULE_DIR={capsule_dir}
@@ -295,6 +300,7 @@ class LSFRunner:
             span_id=_shell_quote(span_id),
             extra_exports=extra_exports,
             command=command_str,
+            check_dir=_submit_dir_check(spec.capsule_dir),
         )
 
         scrub = functools.partial(scrub_client_output, command=spec.command, extra_env=extra_env)
@@ -306,7 +312,8 @@ class LSFRunner:
         try:
             sub = subprocess.run(
                 [self._bsub],
-                input=script_content.encode(),
+                # A path that is not UTF-8 (the capsule's, say) goes in as its own bytes.
+                input=script_content.encode(errors="surrogateescape"),
                 capture_output=True,
                 timeout=30,
                 env=scheduler_submit_env(
@@ -456,6 +463,16 @@ class LSFRunner:
                 stdout=stdout_bytes,
                 stderr=stderr_bytes,
                 runner_error=error,
+                runner_metadata=runner_metadata,
+            )
+
+        if command_not_run(spec.capsule_dir) and last_state == "EXIT":
+            return RunnerJobResult(
+                exit_code=NOT_RUN_EXIT,
+                runner_status="failed_setup",
+                stdout=stdout_bytes,
+                stderr=stderr_bytes,
+                runner_error=NOT_RUN_ERROR,
                 runner_metadata=runner_metadata,
             )
 
@@ -611,6 +628,22 @@ class LSFRunner:
 # ------------------------------------------------------------------
 # Module-level helpers
 # ------------------------------------------------------------------
+
+def _submit_dir_check(capsule_dir: Path) -> str:
+    """The job script's refusal to run in the directory LSF falls back to.
+
+    A host without the submit directory runs the job in ``/tmp``. A site or user can
+    also have LSF start jobs elsewhere (``DEFAULT_JOB_CWD``, ``bsub -cwd``), so the
+    job is never moved: only one that is in ``/tmp`` has to show that it can enter
+    ``LS_SUBCWD``, LSF's name for the submit directory. An unset variable counts as
+    a failure there, since ``cd ""`` goes nowhere and succeeds.
+    """
+    return enter_submit_dir(
+        '[ ! . -ef /tmp ] || { [ -n "$LS_SUBCWD" ] && (cd "$LS_SUBCWD"); }',
+        '"$LS_SUBCWD"',
+        capsule_dir,
+    )
+
 
 def _shell_quote(arg: str) -> str:
     """POSIX-shell quoting (``shlex.quote``, as SlurmRunner).

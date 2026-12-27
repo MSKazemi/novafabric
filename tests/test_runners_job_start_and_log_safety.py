@@ -15,6 +15,7 @@ import pytest
 
 from novafabric.runners import _poll
 from novafabric.runners._docker import DockerRunner
+from novafabric.runners._lsf import LSFRunner
 from novafabric.runners._pbs import PBSRunner
 from novafabric.runners._slurm import SlurmRunner
 from novafabric.runners._types import RunnerJobResult, RunnerJobSpec, interrupted_result
@@ -135,6 +136,105 @@ def test_a_workload_that_exits_127_is_not_reported_as_not_run(
     )
 
     assert (result.exit_code, result.runner_status) == (127, "completed")
+
+
+# --- the submit directory, lsf ----------------------------------------------
+
+
+def _run_lsf(
+    stub: Stub, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, command: list[str], *,
+    name: str = "submit", missing: bool = False, cwd: Path | None = None,
+    capsule_in_submit: bool = False,
+) -> tuple[RunnerJobResult, Path, Path]:
+    """Run *command* on a "node" that starts the job as LSF does: in *cwd* when LSF was
+    told one, else in the submit directory, else in ``/tmp``. *missing* removes the
+    submit directory first. Returns the result, the capsule and the submit directory."""
+    submit = tmp_path / name
+    submit.mkdir()
+    monkeypatch.chdir(submit)
+    rc = tmp_path / "rc"
+    lose = 'cd /; rmdir "$submit"\n' if missing else ""
+    start = f"cd {cwd}" if cwd else 'cd "$submit" 2>/dev/null || cd /tmp'
+    runner = LSFRunner(
+        bsub_bin=stub("bsub", (
+            "#!/bin/bash\nsubmit=$PWD\nscript=$(cat)\n"
+            f"printf '%s\\n' \"$script\" > {tmp_path / 'script'}\n"
+            "out=$(sed -n 's/^#BSUB -o //p' <<<\"$script\")\n"
+            "err=$(sed -n 's/^#BSUB -e //p' <<<\"$script\")\n"
+            f"{lose}{start}\n"
+            "LS_SUBCWD=$submit bash <<<\"$script\" >\"${out//%J/9}\" 2>\"${err//%J/9}\"\n"
+            f"echo $? > {rc}; echo 'Job <9> is submitted'\n"
+        )),
+        bjobs_bin=stub("bjobs", (
+            f"#!/bin/sh\nrc=$(cat {rc})\ncase \"$*\" in\n"
+            "*exit_code*) echo $rc ;;\n*exit_reason*) echo - ;;\n"
+            "*) s=DONE; [ \"$rc\" = 0 ] || s=EXIT; echo \"9 u $s q h h n t\" ;;\nesac\n"
+        )),
+    )
+    spec = _spec(submit if capsule_in_submit else tmp_path, command)
+    return runner.run(spec), spec.capsule_dir, submit
+
+
+#: A directory name that is not UTF-8, as Python reads it from the filesystem.
+NOT_UTF8 = os.fsdecode(b"submit-\xff")
+
+
+@pytest.mark.parametrize("name", ["submit", NOT_UTF8], ids=["ascii", "not-utf8"])
+def test_an_lsf_job_left_in_tmp_without_the_submit_directory_does_not_run_the_command(
+    name: str, stub: Stub, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ran = tmp_path / "ran"
+
+    result, capsule, submit = _run_lsf(
+        stub, tmp_path, monkeypatch, ["touch", str(ran)], name=name, missing=True
+    )
+
+    assert not ran.exists()
+    assert (result.exit_code, result.runner_status) == (127, "failed_setup")
+    assert "was not run" in (result.runner_error or "")
+    assert b"cannot change to the submit directory " + os.fsencode(submit) in result.stderr
+    assert not (capsule / _poll._NOT_RUN_MARKER).exists()
+
+
+@pytest.mark.parametrize("name", ["submit", NOT_UTF8], ids=["ascii", "not-utf8"])
+def test_an_lsf_job_in_the_submit_directory_runs_the_command_there(
+    name: str, stub: Stub, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # With the capsule inside it, the job script itself holds the directory's name.
+    result, _, submit = _run_lsf(
+        stub, tmp_path, monkeypatch, ["sh", "-c", "pwd"], name=name, capsule_in_submit=True
+    )
+
+    assert (result.exit_code, result.runner_status) == (0, "completed")
+    assert result.stdout == os.fsencode(submit) + b"\n"
+
+
+@pytest.mark.parametrize("missing", [False, True], ids=["submit-there", "submit-missing"])
+def test_an_lsf_job_started_in_another_directory_stays_there(
+    missing: bool, stub: Stub, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``DEFAULT_JOB_CWD`` and ``bsub -cwd`` choose the directory, not this runner."""
+    chosen = tmp_path / "chosen"
+    chosen.mkdir()
+
+    result, _, _ = _run_lsf(
+        stub, tmp_path, monkeypatch, ["sh", "-c", "pwd"], cwd=chosen, missing=missing
+    )
+
+    assert (result.exit_code, result.runner_status) == (0, "completed")
+    assert result.stdout == f"{chosen}\n".encode()
+
+
+def test_an_lsf_workload_that_exits_127_is_not_reported_as_not_run(
+    stub: Stub, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    result, _, _ = _run_lsf(stub, tmp_path, monkeypatch, ["sh", "-c", "exit 127"])
+
+    assert (result.exit_code, result.runner_status) == (127, "completed")
+    # LSF reads directives only above the first command.
+    script = (tmp_path / "script").read_text()
+    first = next(ln for ln in script.splitlines() if ln and not ln.startswith("#"))
+    assert script.rindex("\n#BSUB ") < script.index(f"\n{first}\n")
 
 
 # --- docker run exit 125 ----------------------------------------------------
