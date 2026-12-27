@@ -4182,10 +4182,11 @@ many lines it left out of which capsule, sends the rest, and exits `0`. A consum
 `aibom generate --all`, `aibom status`, `annotate queue populate` and a `runs/` directory given to
 `lineage emit-openlineage` pick capsules by their `capsule.yaml`. As `lineage import` does, they name
 a folder that holds capsule records (a record stream, or `.seal/`) and has none, or that cannot be
-read (experimental). A folder with `capsule.json` and no `.seal/` is a distributed capsule, not a
-damaged one, and none of these commands, `lineage import` or `export-blob` names or counts it:
+read (experimental). A folder with `capsule.json`, no `.seal/` and none of the capture streams
+(`trace.jsonl`, `model-calls.jsonl`, `tool-calls.jsonl`, `assets.jsonl`) is a distributed capsule,
+not a damaged one, and none of these commands, `lineage import` or `export-blob` names or counts it:
 
-| Command | Stopped capture, lost or unreadable manifest | Capture still running |
+| Command | Stopped capture, lost manifest or unreadable folder | Capture still running |
 |---|---|---|
 | `aibom generate --all` | writes the others, counts it as failed, exit `1` | named, exit unchanged |
 | `aibom status` | counts it as not covered, so not `complete`; exit unchanged | named, not counted |

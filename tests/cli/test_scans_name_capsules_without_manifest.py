@@ -259,6 +259,17 @@ def test_a_distributed_capsule_is_not_damage(root: Path, tmp_path: Path) -> None
     assert "1/1 (complete)" in _status(root)
 
 
+def test_a_capture_with_its_manifest_renamed_is_named(root: Path, tmp_path: Path) -> None:
+    """Capture streams beside capsule.json: a capture that lost its manifest, not a distributed one."""
+    _distributed(root)
+    (root / LOST / "trace.jsonl").write_text("")
+
+    result = _generate_all(root)
+
+    assert result.exit_code == 1, _said(result)
+    assert LOST in _said(result)
+
+
 def test_a_sealed_folder_with_only_capsule_json_is_named(root: Path, tmp_path: Path) -> None:
     _distributed(root, sealed=True)
     for result in (

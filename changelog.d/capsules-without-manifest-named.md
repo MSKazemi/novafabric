@@ -11,4 +11,4 @@ section: Fixed
   neither the exit code nor `ok` (not on Windows, which has no run lock). Upgrade step: a script that
   scans a root holding a capture that stopped early now gets exit 1. Keep that folder, it is evidence:
   export the finished capsules by id with `-c`, or move the folder out of the capsule root. A
-  distributed capsule (`capsule.json`, no `.seal/`) is not named.
+  distributed capsule (`capsule.json`, no `.seal/` and no capture streams) is not named.

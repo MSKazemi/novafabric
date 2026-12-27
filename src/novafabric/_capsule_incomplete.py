@@ -122,8 +122,9 @@ def left_out_reason(folder: Path) -> str | None:
     A scan picks capsules by their ``capsule.yaml``. It names a folder that holds capsule
     records or a seal and none, or that cannot be read, rather than leaving it out unsaid.
     A dot-named folder is staging and ``lost+found`` belongs to the file system. A folder with
-    ``capsule.json`` and no seal is a whole distributed capsule (``capsule/writer.py``), not one
-    that lost its manifest; with a seal it is, as ``capsule.json`` may be that manifest renamed.
+    ``capsule.json``, no seal and no capture stream is a whole distributed capsule
+    (``capsule/writer.py``), not one that lost its manifest; with either, ``capsule.json`` may be
+    that manifest renamed.
     """
     if folder.name.startswith(".") or folder.name == "lost+found":
         return None
@@ -139,6 +140,7 @@ def left_out_reason(folder: Path) -> str | None:
             os.path.isfile(json_manifest)
             and not os.path.islink(json_manifest)
             and not os.path.lexists(folder / ".seal")
+            and not capsule_streams_present(folder)
         ):
             return None
         reason = NO_MANIFEST
