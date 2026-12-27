@@ -260,6 +260,8 @@ view**; **Default** is the start and changes nothing.
 
 - It changes the order of the sidebar (and of the command palette) and the first screen, nothing
   else. All 30 tabs, `?tab=` links, `g` shortcuts and the palette work as before.
+- A link that names a run (`?run=`, `?run_a=`, `?run_b=`, `?run_ids=`) is not a bare address: it
+  opens what it opens with no starting view.
 - It gives no access. The server decides what may be read, so a run it refuses stays refused.
 - Choosing a view does not move you; the first screen applies the next time the console is opened
   without a tab in the address. While a view is chosen, Home is written as `?tab=home`.

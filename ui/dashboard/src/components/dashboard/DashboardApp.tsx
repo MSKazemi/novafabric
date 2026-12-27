@@ -107,6 +107,9 @@ function tabFromUrl(): Tab {
   return 'home';
 }
 
+/** A link that names one of these opens what it did before there were starting views. */
+const RUN_PARAMS = ['run', 'run_ids', 'run_a', 'run_b'];
+
 /**
  * The view of this page load. A bare address opens the starting view's first screen and then
  * names it, so that reload and Back agree with what is shown.
@@ -114,8 +117,9 @@ function tabFromUrl(): Tab {
 function firstTab(): Tab {
   const home = STARTING_VIEWS.find((v) => v.id === readStartingView())?.home;
   const named = tabFromUrl();
-  // 'home' without `?tab=` is a bare address: a comparison or a link would name another view.
-  if (!home || named !== 'home' || new URLSearchParams(window.location.search).has('tab')) return named;
+  if (!home || named !== 'home') return named;
+  const params = new URLSearchParams(window.location.search);
+  if (['tab', ...RUN_PARAMS].some((name) => params.has(name))) return named;
   writeUrlParams({ tab: home }, 'replace');
   return home;
 }
