@@ -60,10 +60,13 @@ A filesystem without hard links (some network and FUSE mounts) makes
 ``link(2)`` fail with ``EPERM``/``ENOTSUP``. Only then is the key created in
 place with ``O_CREAT | O_EXCL`` (still exclusive), and a reader that finds a
 short file retries briefly while the creator finishes writing. A creator that
-dies mid-write leaves a short file, which is refused, never overwritten.
+dies mid-write leaves a short file, which is refused, never overwritten. A
+process waits for a given short key once: later reads check it without sleeping,
+so a broken key does not delay every captured call.
 
-No import-time IO. The only module state is the optional cache behind
-:func:`cached_digest_key`, which :func:`clear_digest_key_cache` empties.
+No import-time IO. The only module state is the cache behind
+:func:`cached_digest_key` and the set of key paths already waited for;
+:func:`clear_digest_key_cache` empties both.
 """
 
 from __future__ import annotations
@@ -240,18 +243,26 @@ def _read_once(path: Path) -> bytes:
         os.close(fd)
 
 
+#: Key files found still short after the full wait. Nobody is writing them any more.
+_waited_for: set[Path] = set()
+
+
 def _read_key(path: Path) -> bytes:
-    """Read and validate an existing key; a short file is re-read briefly before it is refused.
+    """Read and validate an existing key; a short file is re-read briefly before it is refused,
+    once per process.
 
     Raises :class:`FileNotFoundError` when there is no key yet.
     """
     data = _read_once(path)
     attempts = 1
-    while len(data) < KEY_BYTES and attempts < _SHORT_READ_ATTEMPTS:
+    limit = 1 if path in _waited_for else _SHORT_READ_ATTEMPTS
+    while len(data) < KEY_BYTES and attempts < limit:
         time.sleep(_SHORT_READ_DELAY_S)
         data = _read_once(path)
         attempts += 1
     if len(data) != KEY_BYTES:
+        if len(data) < KEY_BYTES:
+            _waited_for.add(path)
         size = str(len(data)) if len(data) < KEY_BYTES else f"more than {KEY_BYTES}"
         raise DigestKeyMalformedError(
             f"the content-digest key {path} holds {size} "
@@ -259,6 +270,7 @@ def _read_key(path: Path) -> bytes:
             "changes every content digest. Restore it from a backup, or remove it to "
             "start a new key"
         )
+    _waited_for.discard(path)
     return data
 
 
@@ -371,8 +383,10 @@ def cached_digest_key(config_dir: Path | None = None) -> bytes:
 
 
 def clear_digest_key_cache() -> None:
-    """Forget every key :func:`cached_digest_key` has loaded (for tests)."""
+    """Forget every key :func:`cached_digest_key` has loaded, and every short key already
+    waited for (for tests)."""
     _cached_key_at.cache_clear()
+    _waited_for.clear()
 
 
 def digest_key_id(key: bytes) -> str:
