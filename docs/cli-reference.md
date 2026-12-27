@@ -7355,6 +7355,16 @@ Derives scores for all four NIST AI RMF Core functions:
   count of `redaction-manifest.json` entries (`unit: "count"`), with no threshold or verdict,
   because no detection denominator is recorded. Releases up to v0.107.0 reported a 1.0 "rate",
   compliant, from a single entry; releases up to v0.127.0 averaged the count with the scores.
+  MG-4.1 scores the lifecycle stage the capsule records in `deployment_environment`
+  (`nova capture --environment`, `NOVAFABRIC_ENVIRONMENT` or the SDK argument), ignoring case:
+  `production` 1.0, `staging` 0.8, `development` 0.5. The run's `status` is never read as a
+  stage. A capsule with no recorded environment has `value: null`,
+  `measurement_method: "not_captured"` and `capsule.yaml:deployment_environment` in
+  `not_captured_evidence`. Any other value (`test`, `prod-eu`) is named in `notes` and also
+  has `value: null`. MG-4.1 is the only scored MANAGE metric, so `manage_score` is then
+  `null` and the overall score is the mean of the other functions. Releases up to v0.127.0
+  read `status` instead, which gave 0.4 to every run that had one, failed runs included, and
+  0.2 to a capsule with none.
 
 Each function score is the mean of that function's metrics with `unit: "score_0_1"` that have a
 value, and the overall score is the mean of the function scores, so none exceeds 1. A count is

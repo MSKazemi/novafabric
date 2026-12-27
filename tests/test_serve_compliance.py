@@ -399,6 +399,10 @@ def test_export_nist_rmf_returns_report(client: TestClient, capsule_dir: Path) -
     for function in ("govern", "map", "measure", "manage"):
         score = body[f"{function}_score"]
         assert score is None or 0.0 <= score <= 1.0
+    # The capsule records a successful run and no deployment environment.
+    assert body["manage_score"] is None
+    mg41 = next(m for m in body["metrics"] if m["metric_id"] == "MG-4.1")
+    assert mg41["value"] is None
 
 
 def test_export_nist_rmf_missing_run_id(client: TestClient) -> None:

@@ -22,7 +22,9 @@ def _capsule(root: Path, records: int | None) -> Path:
     """A capsule with *records* redaction records; ``None`` writes no redaction manifest."""
     capsule = root / f"cap-{records}"
     capsule.mkdir()
-    (capsule / "capsule.yaml").write_text(yaml.safe_dump({"run_id": "run-counts"}))
+    (capsule / "capsule.yaml").write_text(
+        yaml.safe_dump({"run_id": "run-counts", "deployment_environment": "development"})
+    )
     if records is not None:
         (capsule / "redaction-manifest.json").write_text(
             json.dumps({"entries": [{"detection_rule_id": "EMAIL"}] * records})

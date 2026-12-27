@@ -196,9 +196,9 @@ def build_genai_csa_profile(
         status, provenance = _resolve(
             area_id=area["id"],
             evidence_kind=area["evidence_kind"],
-            # A score is never None for GOVERN/MANAGE: they always carry default
-            # metrics. Only a metric that measures this area, read from a recorded
-            # artifact, evidences it.
+            # A function score says nothing about an area: GOVERN is never None, because
+            # "no seal" is itself a metric. Only a metric that measures this area, read
+            # from a recorded artifact, evidences it.
             auto_evidenced=_area_evidenced(rmf_report, area["id"]),
             present=present,
             declared=declared_set,

@@ -41,6 +41,7 @@ from novafabric._capsule_incomplete import (
     record_incomplete_reason,
 )
 from novafabric._capsule_manifest import CapsuleManifestError
+from novafabric.capture.deployment_env import ENVIRONMENT_VALUE_PATTERN
 from novafabric.compliance.capture_coverage import (
     NOT_CAPTURED_REASON,
     TOOL_PERMISSION_EVENTS_FILE,
@@ -49,8 +50,13 @@ from novafabric.compliance.capture_coverage import (
 
 from ._seal_guard import seal_is_valid_or_refuse, sealed_export
 
-#: ``RMFMetric.measurement_method`` for evidence this version does not capture.
+#: ``RMFMetric.measurement_method`` for evidence this version does not capture, or that
+#: the capsule does not record.
 NOT_CAPTURED_METHOD = "not_captured"
+
+#: MG-4.1 score of each lifecycle stage a capsule's ``deployment_environment`` can name,
+#: matched ignoring case. Any other recorded value ("test", "prod-eu") has no score.
+_LIFECYCLE_STAGE_SCORES = {"production": 1.0, "staging": 0.8, "development": 0.5}
 
 # ---------------------------------------------------------------------------
 # Models
@@ -104,8 +110,8 @@ class NISTRMFReport(BaseModel):
     risk_level: Literal["low", "medium", "high", "critical"] = "medium"
     completeness: str = "partial"
     missing_evidence: list[str] = Field(default_factory=list)
-    #: Evidence files this version reads but never writes (L18) — unscored, and
-    #: never counted in ``missing_evidence`` or as a non-compliant metric.
+    #: Evidence this version does not capture (L18) or the capsule does not record —
+    #: unscored, and never counted in ``missing_evidence`` or as a non-compliant metric.
     not_captured_evidence: list[str] = Field(default_factory=list)
 
 
@@ -121,7 +127,7 @@ class NISTAIRMFReporter:
     """Generates a quantitative NIST AI RMF 1.0 report from a capsule directory.
 
     Derives metrics from:
-    - ``capsule.yaml`` — provenance, model, tools, capture_level
+    - ``capsule.yaml`` — provenance, model, tools, capture_level, deployment_environment
     - ``eval_result.json`` — performance and regression metrics
     - ``audit_coverage.json`` — policy audit coverage from ``nova audit``
     - ``.seal/`` — the NovaSeal seal, verified (GV-1.2)
@@ -539,24 +545,29 @@ class NISTAIRMFReporter:
         else:
             missing.append("redaction-manifest.json")
 
-        # MG-4.1: Capsule status indicates managed lifecycle.
-        status = manifest.get("status", "unknown")
-        lifecycle_score = {
-            "production": 1.0,
-            "staging": 0.8,
-            "development": 0.5,
-            "unknown": 0.2,
-        }.get(status, 0.4)
+        # MG-4.1: the recorded lifecycle stage. ``deployment_environment`` is the only
+        # field that records one; ``status`` is how the run ended, never a stage.
+        stage = manifest.get("deployment_environment")
+        stage_score = None
+        if isinstance(stage, str) and ENVIRONMENT_VALUE_PATTERN.match(stage):
+            stage_score = _LIFECYCLE_STAGE_SCORES.get(stage.lower())
+            method = "capsule_derived"
+            notes = f"deployment_environment={stage}"
+            if stage_score is None:
+                notes += "; only production, staging and development are scored"
+        else:
+            method = NOT_CAPTURED_METHOD
+            notes = "the capsule records no valid deployment_environment"
         metrics.append(
             RMFMetric(
                 metric_id="MG-4.1",
                 name="Lifecycle Management Score",
                 rmf_function="MANAGE",
                 risk_category="reliability",
-                value=lifecycle_score,
-                measurement_method="capsule_derived",
-                data_source="capsule.yaml:status",
-                notes=f"status={status}",
+                value=stage_score,
+                measurement_method=method,
+                data_source="capsule.yaml:deployment_environment",
+                notes=notes,
             )
         )
 
