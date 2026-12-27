@@ -3450,7 +3450,8 @@ def _retention_status(stores: ReadStores, params: RetentionParams, most: int) ->
     refused = {
         d.item.item_id
         for d, r in zip(sweep.acted, found.records, strict=True)
-        if d.decision is Decision.DUE and r.outcome is SweepOutcome.SKIPPED
+        if d.decision is Decision.DUE
+        and r.outcome in (SweepOutcome.SKIPPED, SweepOutcome.DEFERRED)
     }
     rows = reads.status_rows(
         sweep.bindings, sweep.acted, sweep.excluded, sweep.items, sweep.options, refused,

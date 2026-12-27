@@ -925,7 +925,8 @@ The body is a JSON object with the parameters, `{}` when there are none, of at m
 - **Retention and another registry.** A capsule belongs to no registry, so what stops a deletion is read in every
   one. When a policy or WORM database of **another** registry cannot be read, a preview is still **200**: a purge or
   crypto-shred is listed as held, with a code such as `retention_policy_unavailable` or `worm_state_unavailable`,
-  and `retention-status` counts it in `due_now_refused`.
+  and `retention-status` counts it in `due_now_refused`, as it does a crypto-shred that the
+  [retention window](cli-reference.md#pii-erase-window) defers (experimental).
 - **What `retention-explain` checks.** Whatever `--registry` and the matching bindings are, it reads in **every**
   registry: the legal holds (`active_legal_holds`), the WORM databases (`worm_locked_until`; one that cannot be read
   is **422**) and the bindings with `legal_hold: true` (`binding_holds`). It does not say whether a seal,

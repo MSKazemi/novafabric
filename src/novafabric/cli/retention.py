@@ -1346,11 +1346,12 @@ def status_cmd(
     resolved_dir = capsule_dir if capsule_dir is not None else _default_capsule_dir()
     sweep = _build_plan(registry, resolved_dir, worm_db, None)
     now = datetime.now(tz=timezone.utc)
-    # Due items apply would refuse (unknown subjects): the same check, via the preview.
+    # Due items apply would refuse (unknown subjects) or defer: the same check, via the preview.
     refused = {
         d.item.item_id
         for d, r in zip(sweep.acted, sweep.preview(registry, sweep.acted), strict=True)
-        if d.decision is Decision.DUE and r.outcome is SweepOutcome.SKIPPED
+        if d.decision is Decision.DUE
+        and r.outcome in (SweepOutcome.SKIPPED, SweepOutcome.DEFERRED)
     }
 
     rows = status_rows(

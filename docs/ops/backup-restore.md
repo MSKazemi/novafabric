@@ -1203,7 +1203,8 @@ nova pii dek-rows remove <row-id> --confirm
 ```
 
 The command refuses under a legal hold, the `legal_hold` of a retention binding or a WORM lock (exit 3), and inside the
-retention window (pass `--retention-months 0` when the erasure was made without one). A row for which no erasure is on
+retention window, [counted as `nova pii erase` counts it](../cli-reference.md#pii-erase-window) (pass
+`--retention-months 0` when the erasure was made without one). A row for which no erasure is on
 record needs `--no-erasure-record`: the audit log may be missing, begin after the key was made or not have the erasure, or
 `NOVA_PII_PEPPER` may not be set. If such a row also shows no subject, it needs `--owner-unknown` as well. Give these only
 after step 5 above.

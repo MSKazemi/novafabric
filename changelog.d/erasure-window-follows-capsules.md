@@ -11,7 +11,9 @@ section: Fixed
   established (a capsule that cannot be read, has no date or is not in the store; a date in the
   future), the erasure is deferred and the receipt's `reason` says why.
   `nova retention plan` and `apply --dry-run` now show a crypto-shred inside the window as
-  `deferred`, as `apply` records it.
+  `deferred`, as `apply` records it, and `retention status` counts it as one apply would not do.
+  Capsules are found at any depth of a store. `nova pii dek-rows remove` uses the same window, and
+  the console shows why an erasure was deferred.
   **Upgrade:** a key made by an earlier release has no record of its use. Its erasure is deferred
   when no capsule of the subject can be found, or without `NOVA_PII_PEPPER`; capsules of such a key
   that were written outside the searched stores are not seen. Pass `--retention-months 0` when no

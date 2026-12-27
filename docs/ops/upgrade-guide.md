@@ -37,13 +37,15 @@ work through the lists below.
 | Scripts that run `nova rollback` on a name that is in production under several asset types: add `--type`. | `nova list --status production` shows the name once per type |
 | Jobs that run `nova verify` on an `export-manifest.json` that has no `objects/` folder beside it (an `export-blob --out` copy, or a manifest fetched alone from S3): add `--dest <the export destination>`. Without it the run is now `INCOMPLETE` (exit 1); before, it read the destination recorded in the manifest, also when it was pointed at a damaged copy. | the run prints `blobs read from:` with the place it checked |
 | Jobs that gate on `nova seal verify` or the seal verify routes: run it once for each approved capsule with the new release. It now reads the evidence files. A never-sealed capsule that an old command rewrote, not only `nova redact`, fails: [see what to do](#capsules-that-an-earlier-releases-commands-rewrote-v01280). | exit 10 names files that are not those of the approved `capsule.yaml` |
+| Erasure of a data subject (experimental): set `NOVA_PII_PEPPER`, the one the captures used, wherever erasures run, and note where captures wrote capsules outside the capsule store (`nova capture --output-dir`). [Older keys](#erasure-window-v01280) need both. | the pepper is set; the list of other folders |
 | CI gates on `nova diff --assert-no-regressions`: [give every job the key of the baseline](../cli-reference.md#nova-diff-capsule-a-capsule-b) ("Comparing request settings in CI"), and plan to capture the baseline again with the new release. | run the gate once on a known good pair |
 
 ### During (to v0.128.0)
 
 Stop every server, capture, proxy and retention sweep, install the new release, start one server, check `/readyz`
 and reload open dashboard pages. An older process does not take the new delete lock, so do not run both releases
-on one store. There is no database migration. The dashboard API contract is now 1.12.
+on one store. There is no database migration to run; `dek.db` gets one table, `dek_last_used`, the first time the
+new release opens it. The dashboard API contract is now 1.12.
 
 ### After (to v0.128.0)
 
@@ -76,11 +78,28 @@ on one store. There is no database migration. The dashboard API contract is now 
 | More `nova serve` and `nova server` reads run one at a time off the event loop, and registry writes wait for them. | client time limits |
 | Object-store library (experimental): capsules that a storage outage dead-lettered before stay so. | call `requeue_dead_lettered()`, then `drain_wal()`, once on your `ObjectCapsuleStore` |
 | **The role and API key commands of `nova server` use the config's `db_path`** (`--config`, the default `server.yaml`, or `NOVAFABRIC_SERVER_DB_PATH`). Before, they used the default registry unless `--db-path` was given. Rows written there stay there and the server does not read them; `revoke-role` and `api-key list`, `revoke` and `rotate` exit 2 when the configured file is missing. | `nova server api-key list --db-path "$NOVAFABRIC_HOME/registry.db"` and compare with the list without `--db-path`; repeat any revoke that went to the other file |
+| **Erasing a data subject can now be deferred** (experimental): the Art.17(3)(b) window runs from the newest use of the key, not from its creation. `nova pii erase` exits 0 and writes a deferred receipt; the erasure routes answer `"erased": false`. [Details](#erasure-window-v01280). | scripts read the receipt, not only the exit code; read its `reason` |
+| `nova retention plan` and `apply --dry-run` show `deferred` for such a crypto-shred, and `retention status` counts it under `refused`. `nova pii dek-rows remove` (experimental) refuses by the same rule. | `nova retention apply --dry-run -r <registry>` |
 | These commands now print `Registry: <path> (from <source>)` on stderr. stdout and `--json` output are unchanged. | a script that reads `2>&1` must skip that line |
 | `nova serve --db-path`: the dashboard role list, assign and revoke now use that file. Before, they used the default registry, so a revoke answered 200 while the named file still held the role. | open the role list, and revoke again what should be gone |
 | Rotating an expired API key is refused (exit 1, or a 400). Before, it returned a key that never worked. | create a new key with `nova server api-key create` |
 
 Then run the general checks in [§8](#8-post-upgrade-verification).
+
+<a id="erasure-window-v01280"></a>
+#### Erasure and the retention window (v0.128.0, experimental)
+
+The window keeps logs, so it now runs from the newest capsule that uses a subject's key, or from the last time a capture
+was given the key ([rule](../cli-reference.md#pii-erase-window)). What can surprise after the upgrade:
+
+- **A key made by an earlier release has no record of its use.** Only the capsules that are found date it. Its erasure is
+  deferred when none is found, when a store that should be there is not, or without `NOVA_PII_PEPPER`.
+- **Capsules of such a key that lie outside the searched stores are not seen.** If some are found inside, the key can be
+  destroyed although a newer one is elsewhere. For a folder captures wrote to, pass `--capsule-dir`, or wait until the
+  window has passed since the last capture there.
+- **One capsule that cannot be read defers every subject**, because it may be anyone's. The receipt names the folder and
+  its store. Repair or restore it. `--retention-months 0` ends every check, so use it only when no window applies to any
+  of the subject's data.
 
 #### Repair a protected label (v0.128.0)
 
@@ -128,6 +147,8 @@ differences remain:
 | It exports capsules without a redaction proof, runs tools that `replay.yaml` denies in an intervention, scores a run with no response text `1.0`, and passes a `nova diff` gate on lost or uncompared calls. | do not rely on those gates |
 | It accepts a second spelling of a version, a blank `--policy-ref`, and reads a relative one from the approver's directory. | protected labels and versions added after you went back |
 | It takes no delete lock. | stop every process of this release first |
+| It counts the retention window of an erasure from the day the key was made, so it can destroy a key whose capsules are new (experimental). | do not erase data subjects with it |
+| It does not record the use of a key. After you upgrade again, the record is as old as the last use by this release: what the earlier one captured into a folder that is not searched is not seen. | if it captured with `--pii-subject` into such a folder, do not erase that subject until the window has passed |
 
 ---
 

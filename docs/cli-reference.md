@@ -8088,20 +8088,24 @@ captured today. The newest of these decides:
 
 - the `created_at` of every capsule that carries the subject's PII, or may (and, for a sealed
   capsule, the signed date). The capsule stores searched are `--capsule-dir` and the configured
-  one; `nova serve` searches its own, and `nova retention apply` the swept one;
+  one; `nova serve` searches its own, and `nova retention apply` the swept one. Capsules are found
+  at any depth of a store, and a renamed folder is matched by the `capsule_id` of its
+  `redaction_manifest.json`;
 - the last time a capture was given the key, which `dek.db` records. It covers a capsule written
   to another directory (`nova capture --output-dir`) and one that is still being captured;
 - the day the key was made.
 
 The erasure is also deferred when the age cannot be established: a capsule in a searched store
-cannot be read or has no date (whose it is cannot be told either), a capsule named in the request
-is not in a searched store, or the record of the key's use cannot be read. A key made by an earlier
+cannot be read or has no date (whose it is cannot be told either, so it defers every subject), a
+folder cannot be listed, a `redaction_manifest.json` that names the subject has no capsule manifest
+beside it, a capsule named in the request is not in a searched store, or the record of the key's use
+cannot be read. A key made by an earlier
 release has no such record, so it is deferred too when no capsule of the subject is found, when a
 store that should be there is not, or when `NOVA_PII_PEPPER` is not set; **capsules of such a key
 that were written outside the searched stores are not seen.** A date in the future defers until
 the window after that date. Without the pepper, and for a subject reference that no known subject
 explains, a capsule counts as possibly this subject's. The receipt's `reason` names the capsule or
-date that decides, and `earliest_erasure_at` is, where the age is unknown, the soonest it could be:
+date that decides (and, for what cannot be read, its store), and `earliest_erasure_at` is, where the age is unknown, the soonest it could be:
 waiting does not repair an unreadable capsule. The capsules are looked at again right before the
 key is destroyed, so one that arrives meanwhile defers the erasure. `--retention-months 0` means
 that no window applies, and none of this is checked.
@@ -8231,7 +8235,7 @@ creation time. It refuses when the subject has another key already, when the key
 |---|---|---|
 | a legal hold is active, or the `legal_hold` of a [retention binding](#binding-legal-hold) covers the key or may (every capsule store below) | nothing | `3` |
 | a WORM lock is on a capsule that needs the key or may, on a capsule that cannot be looked at, or the row shows no subject and any lock is active | nothing | `3` |
-| the key is inside the retention window, or its creation time cannot be read | `--retention-months 0` | `1` |
+| the key is inside the retention window, which [`nova pii erase` counts](#pii-erase-window) from the newest use of the key, or its creation time cannot be read. A row that shows no subject may hold the key of any capsule with PII that no other key explains | `--retention-months 0` | `1` |
 | no erasure of the key is on record (for a key that can be read: none that names it), or that cannot be told | `--no-erasure-record` | `1` |
 | the row also shows no subject | `--owner-unknown`, together with `--no-erasure-record` | `1` |
 | the store is in use, or the audit log takes no entry | nothing: the key is kept | `1` |
@@ -14925,7 +14929,8 @@ Read-only: per binding, how many items are due now, how many are held
 `--json`, plus top-level `include_capture_capsules` and `capture_capsules_enumerated`) counts
 the capture capsules each binding matches that `apply` will not touch. When a due
 crypto-shred would be refused because a capsule's subjects are unknown, or because a capsule that
-stays needs the key, a `refused` column
+stays needs the key, or when `apply` would defer it under the
+[retention window](#pii-erase-window), a `refused` column
 (`due_now_refused` in `--json`) counts those items within `due now`; `--json` also carries
 `unknown_subjects`, as for `plan`.
 

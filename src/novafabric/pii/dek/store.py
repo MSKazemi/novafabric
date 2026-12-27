@@ -41,7 +41,7 @@ import os
 import sqlite3
 import stat
 import threading
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Sequence
 from contextlib import closing, suppress
 from datetime import datetime, timezone
 from pathlib import Path
@@ -62,6 +62,7 @@ from novafabric.pii._private_sqlite import prepare_private_database
 from novafabric.registry.read_only import open_in_use
 
 if TYPE_CHECKING:
+    from novafabric.pii.dek import window
     from novafabric.pii.dek.row_copies import RowCopies
     from novafabric.pii.dek.window import Deferral
 
@@ -678,7 +679,11 @@ class DEKStore:
                 self._conn.execute(
                     "INSERT INTO dek_last_used (dek_fingerprint, last_used_at) VALUES (?, ?) "
                     "ON CONFLICT (dek_fingerprint) DO UPDATE SET "
-                    "last_used_at = max(last_used_at, excluded.last_used_at)",
+                    # What is no time (a damaged record) would sort after every time.
+                    "last_used_at = CASE WHEN typeof(last_used_at) = 'text' "
+                    "AND julianday(last_used_at) IS NOT NULL "
+                    "THEN max(last_used_at, excluded.last_used_at) "
+                    "ELSE excluded.last_used_at END",
                     (
                         dek_fingerprint(key.dek_hex),
                         candidate_at.isoformat(timespec="microseconds"),
@@ -764,6 +769,7 @@ class DEKStore:
         *,
         hold_roots: Iterable[Path] = (),
         capsule_dirs: Iterable[Path] = (),
+        look: Callable[[Sequence[Path], Sequence[Path]], window.Looked] | None = None,
         before_destroy: Callable[[ErasureReceipt], tuple[str, str] | None] | None = None,
     ) -> ErasureReceipt | ErasureDeferredReceipt | ErasureHeldReceipt:
         """Destroy the DEK for *subject_id* (experimental, ADR-0314; --pii-subject PII only).
@@ -805,6 +811,9 @@ class DEKStore:
                               ``NOVA_AI_ACT_RETENTION_MONTHS``, else 6, as in
                               ``nova pii erase``. ``0``: no window.
             capsule_dirs: further capsule stores to search for the subject's capsules.
+            look: how the stores are read for the window, default :func:`window.look`. A sweep
+                  passes one that reads them once for all its keys; the check right before the
+                  DEK is destroyed reads what changed since.
             before_destroy: Called right before the DEK is destroyed, with the receipt
                             that is returned after it (which can have
                             ``other_dek_fingerprints`` and ``key_text_may_remain`` too),
@@ -911,7 +920,7 @@ class DEKStore:
                     if made is None:
                         raise TypeError("the time the key was made cannot be read")
 
-            looked = None
+            seen_stores = None
             #: The keys whose recorded uses count: that of the row, or those of the copies.
             used_keys = (
                 [row[2]] if row is not None
@@ -933,8 +942,9 @@ class DEKStore:
                 )
 
             if retention_months:
-                looked = window.look(*window.stores_of(hold_roots, capsule_dirs))
-                deferral = window_of(looked)
+                read = look or window.look
+                seen_stores = read(*window.stores_of(hold_roots, capsule_dirs))
+                deferral = window_of(seen_stores)
                 if deferral is not None:
                     return _deferred_receipt(subject_id, deferral, retention_months, now)
 
@@ -962,8 +972,8 @@ class DEKStore:
             # The write lock, before the window is judged the last time: a capture records
             # its use of a key under it, so none can begin between that and the delete.
             self._conn.execute("BEGIN IMMEDIATE")
-            if looked is not None:
-                deferral = window_of(window.look_again(looked))
+            if seen_stores is not None:
+                deferral = window_of(window.look_again(seen_stores))
                 if deferral is not None:
                     self._conn.rollback()
                     return _deferred_receipt(subject_id, deferral, retention_months, now)

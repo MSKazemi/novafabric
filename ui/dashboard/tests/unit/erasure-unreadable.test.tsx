@@ -67,6 +67,15 @@ describe('the erasure queue', () => {
     expect(screen.queryByRole('alert')).toBeNull();
   });
 
+  it('says why a request is deferred, not only until when', async () => {
+    const reason = 'capsule run-7 in /srv/capsules cannot be read. Repair what is named.';
+    await check({
+      unreadable: 0,
+      requests: [row('DEFERRED', { receipt: { earliest_erasure_at: '2027-06-01T00:00:00+00:00', reason } })],
+    });
+    expect(items()[0]).toHaveTextContent(`Not erased: the key is kept. ${reason}`);
+  });
+
   it('says that an UNKNOWN request may be in any state, not erased and not "null"', async () => {
     const { container } = await check({ unreadable: 1, requests: [unknown(), row('COMPLETED')] });
     const [damaged] = items();

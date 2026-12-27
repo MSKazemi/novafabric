@@ -32,7 +32,7 @@ import json
 import logging
 import os
 import sqlite3
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Sequence
 from contextlib import ExitStack, nullcontext, suppress
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
@@ -257,7 +257,7 @@ class SweepExecutor:
         #: Raises to stop the reading of a capsule's text; only a preview has one.
         self._probe_check = probe_check
         self._dry_run = False
-        #: The capsules of the stores, read once by a preview for the retention window.
+        #: The capsules of the stores, read once in a pass for the retention window.
         self._looked: Looked | None = None
         #: :meth:`_staying` of a preview.
         self._staying_items: list[SweepItem] | None = None
@@ -641,13 +641,11 @@ class SweepExecutor:
             key = keys.get(subject_id)
             if key is None:
                 continue  # apply finds no key to destroy
-            if self._looked is None:
-                self._looked = window.look(
-                    *window.stores_of(self._hold_roots, self._capsule_dirs(decision.item))
-                )
             deferral = window.judge(
                 subject_id,
-                self._looked,
+                self._look(
+                    *window.stores_of(self._hold_roots, self._capsule_dirs(decision.item))
+                ),
                 months=months,
                 now=datetime.now(timezone.utc),
                 key_made=key.created_at,
@@ -662,6 +660,14 @@ class SweepExecutor:
                     decision, SweepOutcome.DEFERRED, reason="art17_retention_window"
                 )
         return self._record(decision, SweepOutcome.DRY_RUN)
+
+    def _look(self, required: Sequence[Path], searched: Sequence[Path]) -> Looked:
+        """The capsule stores for the retention window, read once in a pass."""
+        from novafabric.pii.dek import window  # noqa: PLC0415
+
+        if self._looked is None or not self._looked.covers(required, searched):
+            self._looked = window.look(required, searched)
+        return self._looked
 
     def _capsule_dirs(self, item: SweepItem) -> list[Path]:
         """The stores of the capsules that this sweep has read."""
@@ -1419,6 +1425,7 @@ class SweepExecutor:
                 retention_months=self._retention_months,
                 hold_roots=self._hold_roots,
                 capsule_dirs=self._capsule_dirs(decision.item),
+                look=self._look,
                 before_destroy=before_destroy,
             )
         except _KeyStillNeededError as exc:

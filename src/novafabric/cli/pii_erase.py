@@ -33,7 +33,6 @@ import typer
 from rich.console import Console
 
 from novafabric import _paths as _nf_paths
-from novafabric._safe_path import in_store_tombstones
 from novafabric.cli._capsule_check import require_readable_capsule
 from novafabric.cli._markup import safe as escape
 from novafabric.cli._path_arg import require_local_path
@@ -81,33 +80,17 @@ def _find_capsule_ids_for_subject(subject_id: str, capsule_dir: Path) -> list[st
     A manifest stores only the subject's HMAC keyed by ``NOVA_PII_PEPPER``, so the
     match needs the pepper. Without it the subject's capsules cannot be identified
     and none is claimed (review cli-b-09: every capsule with a manifest was listed as
-    "affected", other subjects' included). Manifests are read without following a
-    link.
+    "affected", other subjects' included). The manifests are found and named as the
+    retention window of the erasure does, at any depth and without following a link.
     """
-    from novafabric._capsule_fs import read_capsule_member_or_none
+    from novafabric.pii.dek.window import declaration, redaction_manifests
     from novafabric.pii.erasure_audit import subject_audit_ref
 
     ref = subject_audit_ref(subject_id)
     if ref is None:
         return None
-    capsule_ids: list[str] = []
-    if not capsule_dir.is_dir():
-        return capsule_ids
-    for manifest_path in sorted(capsule_dir.rglob("redaction_manifest.json")):
-        if in_store_tombstones(manifest_path.relative_to(capsule_dir)):
-            continue
-        try:
-            text = read_capsule_member_or_none(manifest_path, operation="nova pii erase")
-            data = json.loads(text) if text else None
-        except (OSError, ValueError, RecursionError):
-            continue
-        if not isinstance(data, dict) or not isinstance(data.get("entries"), list):
-            continue
-        if any(
-            isinstance(e, dict) and e.get("subject_id_hmac") == ref for e in data["entries"]
-        ):
-            capsule_ids.append(str(data.get("capsule_id") or manifest_path.parent.name))
-    return capsule_ids
+    found = (declaration(path) for path in redaction_manifests(capsule_dir))
+    return [name for name, refs in filter(None, found) if ref in refs]
 
 
 @app.command("erase")

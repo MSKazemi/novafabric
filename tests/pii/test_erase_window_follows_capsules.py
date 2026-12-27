@@ -138,7 +138,7 @@ def test_a_capsule_of_unknown_age_keeps_the_key(
 ) -> None:
     damage(_capsule(home, "run-old", OLD))
     receipt = _deferred(store)
-    assert f"capsule run-old {said}" in receipt.reason
+    assert f"capsule run-old in {home / 'capsules'} {said}" in receipt.reason
     assert receipt.earliest_erasure_at > NOW
 
 
@@ -173,6 +173,80 @@ def test_a_key_without_a_record_of_use_goes_by_its_capsules(
 def test_a_key_without_a_record_of_use_or_a_capsule_is_kept(store: DEKStore) -> None:
     _without_use_record(store)
     assert "no capsule that uses the key was found" in _deferred(store).reason
+
+
+@pytest.mark.parametrize(
+    "folders",
+    [["renamed"], ["group/run-old"], ["run-a", "run-a/sub/run-old"]],
+    ids=["renamed", "grouped", "nested"],
+)
+def test_old_capsules_are_found_under_any_name_and_at_any_depth(
+    home: Path, folders: list[str]
+) -> None:
+    for folder in folders:
+        capsule = _capsule(home, folder, OLD)
+        said = json.loads((capsule / "redaction_manifest.json").read_text())
+        said["capsule_id"] = "run-old" if folder != "run-a" else "run-a"
+        (capsule / "redaction_manifest.json").write_text(json.dumps(said))
+    done = CliRunner().invoke(app, ["pii", "erase", SUBJECT])
+    assert done.exit_code == 0, done.output
+    assert "run-old" in json.loads(done.stdout)["capsule_ids_affected"]
+
+
+def test_a_new_capsule_below_another_keeps_the_key(home: Path, store: DEKStore) -> None:
+    _capsule(home, "run-a", OLD)
+    child = _capsule(home, "run-a/sub/child", NOW)
+    assert f"Capsule {child} was created at" in _deferred(store).reason
+
+
+def test_a_capsule_that_arrives_deeper_down_keeps_the_key(
+    home: Path, store: DEKStore
+) -> None:
+    _capsule(home, "group/run-old", OLD)
+
+    def meanwhile(_: ErasureReceipt) -> tuple[str, str]:
+        _capsule(home, "group/run-late", datetime.now(timezone.utc))
+        return "note-1", "{}"
+
+    receipt = store.erase_subject(SUBJECT, [], 6, before_destroy=meanwhile)
+    assert isinstance(receipt, ErasureDeferredReceipt)
+
+
+def test_a_nested_redaction_manifest_counts_only_as_a_capsule_would(
+    home: Path, store: DEKStore
+) -> None:
+    capsule = _capsule(home, "run-old", OLD)
+    (capsule / "out").mkdir()
+    (capsule / "out" / "redaction_manifest.json").write_text("a workload's own file")
+    bare = _capsule(home, "run-old/bare", OLD)
+    (bare / "capsule.yaml").unlink()
+    assert f"{bare} has a redaction_manifest.json and no capsule" in _deferred(store).reason
+    (bare / "redaction_manifest.json").unlink()
+    assert isinstance(store.erase_subject(SUBJECT, ["run-old"], 6), ErasureReceipt)
+
+
+@pytest.mark.parametrize("damaged", [b"\x00", "unknown"], ids=["blob", "text"])
+def test_the_next_use_replaces_a_damaged_record(store: DEKStore, damaged: object) -> None:
+    with store._conn:
+        store._conn.execute("UPDATE dek_last_used SET last_used_at = ?", (damaged,))
+    store.get_or_create_dek(SUBJECT)
+    used = store._conn.execute("SELECT last_used_at FROM dek_last_used").fetchone()[0]
+    assert datetime.fromisoformat(used) >= NOW
+
+
+def test_a_row_is_not_removed_while_its_capsule_is_new(home: Path, store: DEKStore) -> None:
+    _capsule(home, "run-new", NOW)
+    with store._conn:
+        store._conn.execute("UPDATE data_subject_deks SET tenant_id = x'ff'")
+    runner = CliRunner()
+    listed = runner.invoke(app, ["pii", "dek-rows", "list", "--json"])
+    [row] = json.loads(listed.stdout)["rows"]
+    done = runner.invoke(
+        app,
+        ["pii", "dek-rows", "remove", row["row_id"], "--no-erasure-record", "--confirm"],
+    )
+    assert done.exit_code == 1, done.output
+    assert "Capsule run-new was created at" in done.output
 
 
 def test_without_the_pepper_an_old_key_without_a_record_of_use_is_kept(
@@ -250,13 +324,7 @@ def test_the_routes_defer_for_the_same_reason(home: Path, tmp_path: Path, route:
     assert "Capsule run-new was created at" in receipt["reason"]
 
 
-@pytest.mark.parametrize(("age", "preview", "applied"), [
-    (OLD, "dry-run", "applied"),
-    (NOW - timedelta(days=30), "deferred", "deferred"),
-], ids=["old", "inside-the-window"])
-def test_a_preview_of_a_sweep_agrees_with_apply(
-    home: Path, age: datetime, preview: str, applied: str
-) -> None:
+def _shred_policy(home: Path) -> None:
     policy = home / "registries" / "reg" / "retention-policy.yaml"
     policy.parent.mkdir(parents=True)
     policy.write_text(
@@ -264,6 +332,16 @@ def test_a_preview_of_a_sweep_agrees_with_apply(
         "bindings:\n  - id: shred\n    match: {age: PT0S}\n    window: P1D\n"
         "    action: crypto-shred\n"
     )
+
+
+@pytest.mark.parametrize(("age", "preview", "applied"), [
+    (OLD, "dry-run", "applied"),
+    (NOW - timedelta(days=30), "deferred", "deferred"),
+], ids=["old", "inside-the-window"])
+def test_a_preview_of_a_sweep_agrees_with_apply(
+    home: Path, age: datetime, preview: str, applied: str
+) -> None:
+    _shred_policy(home)
     _capsule(home, "run-1", age)
 
     def outcomes(*command: str) -> list[str]:
@@ -275,3 +353,34 @@ def test_a_preview_of_a_sweep_agrees_with_apply(
     assert outcomes("plan") == [preview]
     assert outcomes("apply", "--dry-run") == [preview]
     assert outcomes("apply", "--yes") == [applied]
+
+
+def test_status_counts_a_deferred_shred_as_one_apply_would_not_do(home: Path) -> None:
+    _shred_policy(home)
+    _capsule(home, "run-1", NOW - timedelta(days=30))
+    done = CliRunner().invoke(app, ["retention", "status", "-r", "reg", "--json"])
+    assert done.exit_code == 0, done.output
+    [row] = json.loads(done.stdout)["bindings"]
+    assert (row["due_now"], row["due_now_refused"]) == (1, 1)
+
+
+def test_a_sweep_reads_the_stores_once_for_all_its_capsules(
+    home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from novafabric.pii.dek import window
+
+    _shred_policy(home)
+    for run_id in ("run-1", "run-2", "run-3"):
+        _capsule(home, run_id, NOW - timedelta(days=30))
+    reads: list[int] = []
+    real = window.look
+
+    def look(*stores: list[Path]) -> window.Looked:
+        reads.append(1)
+        return real(*stores)
+
+    monkeypatch.setattr(window, "look", look)
+    done = CliRunner().invoke(app, ["retention", "apply", "-r", "reg", "--yes", "--json"])
+    assert done.exit_code == 0, done.output
+    assert [r["outcome"] for r in json.loads(done.stdout)["due"]] == ["deferred"] * 3
+    assert len(reads) == 2  # the preview before the confirmation, then the pass
