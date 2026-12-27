@@ -28,6 +28,7 @@ def store(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> DEKStore:
     deks.get_or_create_dek(SUBJECT)
     created = datetime.now(timezone.utc) - timedelta(days=300)
     deks._conn.execute("UPDATE data_subject_deks SET created_at = ?", (created.isoformat(),))
+    deks._conn.execute("UPDATE dek_last_used SET last_used_at = ?", (created.isoformat(),))
     deks._conn.commit()
     return deks
 

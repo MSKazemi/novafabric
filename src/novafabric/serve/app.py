@@ -13506,10 +13506,7 @@ def create_app(
                 "DEK destroyed (experimental): PII captured with --pii-subject is now "
                 "unreadable; PII captured without it was never encrypted."
                 if erased
-                else (
-                    f"Erasure deferred — within {retention_months}-month Art.17(3)(b) "
-                    "retention window. Retry after earliest_erasure_at."
-                )
+                else f"Erasure deferred. {getattr(receipt, 'reason', '')}".rstrip()
             )
             more = receipt.unreadable_keys if isinstance(receipt, ErasureReceipt) else None
             if more:

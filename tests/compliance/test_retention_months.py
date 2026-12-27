@@ -46,6 +46,7 @@ def test_the_erasure_gate_holds_a_key_for_calendar_months(
     store = dek_store.DEKStore(tmp_path / "dek.db")
     store.get_or_create_dek("s@example.com")
     store._conn.execute("UPDATE data_subject_deks SET created_at = ?", (created.isoformat(),))
+    store._conn.execute("UPDATE dek_last_used SET last_used_at = ?", (created.isoformat(),))
     store._conn.commit()
 
     receipt = store.erase_subject("s@example.com", capsule_ids=[], retention_months=6)

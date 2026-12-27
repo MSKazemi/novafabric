@@ -38,6 +38,7 @@ from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from fnmatch import fnmatchcase
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from novafabric._capsule_fs import CapsuleRootChangedError
 from novafabric._safe_path import atomic_write_bytes, safe_child
@@ -82,6 +83,9 @@ from novafabric.retention.sweep import (
     within_retention,
 )
 from novafabric.server import capsule_delete
+
+if TYPE_CHECKING:
+    from novafabric.pii.dek.window import Looked
 
 log = logging.getLogger(__name__)
 
@@ -253,6 +257,8 @@ class SweepExecutor:
         #: Raises to stop the reading of a capsule's text; only a preview has one.
         self._probe_check = probe_check
         self._dry_run = False
+        #: The capsules of the stores, read once by a preview for the retention window.
+        self._looked: Looked | None = None
         #: :meth:`_staying` of a preview.
         self._staying_items: list[SweepItem] | None = None
         #: :meth:`_due_subjects`, found once in a pass.
@@ -375,6 +381,7 @@ class SweepExecutor:
         self._keys, self._keys_read, self._opened = None, False, {}
         self._due_ids = None
         self._dry_run, self._staying_items = dry_run, None
+        self._looked = None
         self._over_limit, self.keys_unreadable = set(), False
         records: list[RetentionActionRecord] = []
         applied_count = 0
@@ -596,6 +603,8 @@ class SweepExecutor:
             )
             if refusal is not None:
                 return self._record(decision, SweepOutcome.SKIPPED, reason=refusal)
+            if decision.action is RetentionAction.CRYPTO_SHRED:
+                return self._previewed_shred(decision)
             return self._record(decision, SweepOutcome.DRY_RUN)
 
         try:
@@ -612,6 +621,71 @@ class SweepExecutor:
             return self._record(
                 decision, SweepOutcome.ERROR, reason=f"delete_check_failed: {exc}"
             )
+
+    def _previewed_shred(self, decision: PlannedDecision) -> RetentionActionRecord:
+        """*decision* as apply would record it under the Art.17(3)(b) retention window."""
+        from novafabric.pii.dek import window  # noqa: PLC0415
+        from novafabric.pii.erasure_queue import retention_months_from_env  # noqa: PLC0415
+
+        months = self._retention_months
+        if months is None:
+            try:
+                months = retention_months_from_env()
+            except ValueError:  # apply destroys no key then
+                return self._record(
+                    decision, SweepOutcome.SKIPPED, reason="retention_window_unreadable"
+                )
+        subjects = self._subjects_of(decision.item)
+        keys = {key.subject_id: key for key in self._subject_keys()}
+        for subject_id in subjects if months else []:
+            key = keys.get(subject_id)
+            if key is None:
+                continue  # apply finds no key to destroy
+            if self._looked is None:
+                self._looked = window.look(
+                    *window.stores_of(self._hold_roots, self._capsule_dirs(decision.item))
+                )
+            deferral = window.judge(
+                subject_id,
+                self._looked,
+                months=months,
+                now=datetime.now(timezone.utc),
+                key_made=key.created_at,
+                last_used=key.last_used_at,
+                last_use_unreadable=key.last_use_unreadable,
+                capsule_ids=self._receipt_capsules(decision.item, subject_id),
+                known_subjects=keys,
+                pepper=self._pepper,
+            )
+            if deferral is not None:
+                return self._record(
+                    decision, SweepOutcome.DEFERRED, reason="art17_retention_window"
+                )
+        return self._record(decision, SweepOutcome.DRY_RUN)
+
+    def _capsule_dirs(self, item: SweepItem) -> list[Path]:
+        """The stores of the capsules that this sweep has read."""
+        return list(
+            dict.fromkeys(
+                i.path.parent for i in (item, *self._shred_siblings) if i.path is not None
+            )
+        )
+
+    def _receipt_capsules(self, item: SweepItem, subject_id: str) -> list[str]:
+        """The capsules that the receipt of the shred of *item* lists, *item* first.
+
+        One key covers every capsule of its subject. The receipt lists them, so that a later
+        record of any of them can name it: a restore learns the subject from a receipt only.
+        """
+        due = [d.item for d in self._due_shreds().values()]
+        siblings = {
+            s.item_id
+            for s in (
+                *self._carrying(due, item, [subject_id]),
+                *self._opening(due, item, [subject_id]),
+            )
+        }
+        return [item.item_id, *sorted(siblings)]
 
     def _check_and_apply(
         self, decision: PlannedDecision, hold: _PurgeHold
@@ -1327,16 +1401,7 @@ class SweepExecutor:
     ) -> RetentionActionRecord:
         item_id = decision.item.item_id
         done: list[RetentionActionRecord] = []
-        # One key covers every capsule of its subject. The receipt lists them, so that a later
-        # record of any of them can name it: a restore learns the subject from a receipt only.
-        due = [d.item for d in self._due_shreds().values()]
-        siblings = {
-            s.item_id
-            for s in (
-                *self._carrying(due, decision.item, [subject_id]),
-                *self._opening(due, decision.item, [subject_id]),
-            )
-        }
+        capsule_ids = self._receipt_capsules(decision.item, subject_id)
 
         def before_destroy(_: ErasureReceipt) -> tuple[str, str]:
             self._check_earlier(decision, [subject_id])
@@ -1350,9 +1415,10 @@ class SweepExecutor:
         try:
             result = store.erase_subject(
                 subject_id=subject_id,
-                capsule_ids=[item_id, *sorted(siblings)],
+                capsule_ids=capsule_ids,
                 retention_months=self._retention_months,
                 hold_roots=self._hold_roots,
+                capsule_dirs=self._capsule_dirs(decision.item),
                 before_destroy=before_destroy,
             )
         except _KeyStillNeededError as exc:

@@ -760,7 +760,8 @@ nova pii status <capsule-id-or-path>
 ```
 
 On a new capsule, `nova pii erase` prints `Erasure deferred` and destroys nothing: by default the
-key is kept until 6 months after it was created (the retention window of GDPR Art. 17(3)(b)). To see
+key is kept until 6 months after the newest capsule that uses it (the retention window of GDPR
+Art. 17(3)(b), [how it is counted](../cli-reference.md#pii-erase-window)). To see
 the erasure itself while you try this out, add `--retention-months 0`; `nova pii status` then shows the
 subject as `erased`. A subject whose runs held no detected PII has no key, and `erase` exits `1`
 with `No DEK found`.

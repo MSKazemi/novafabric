@@ -1,0 +1,18 @@
+---
+section: Fixed
+---
+
+- **The retention window of `nova pii erase` now runs from the newest capsule that uses the
+  subject's key, not from the day the key was made** (experimental). A key made long ago was
+  destroyed although capsules captured with it were only days or seconds old, by the command, both
+  erasure routes of `nova serve` and the console. `dek.db` now records when each key was last given
+  to a capture, so a capsule stored in another directory or still being captured counts too, and the
+  capsules are looked at again right before the key is destroyed. Where the age cannot be
+  established (a capsule that cannot be read, has no date or is not in the store; a date in the
+  future), the erasure is deferred and the receipt's `reason` says why.
+  `nova retention plan` and `apply --dry-run` now show a crypto-shred inside the window as
+  `deferred`, as `apply` records it.
+  **Upgrade:** a key made by an earlier release has no record of its use. Its erasure is deferred
+  when no capsule of the subject can be found, or without `NOVA_PII_PEPPER`; capsules of such a key
+  that were written outside the searched stores are not seen. Pass `--retention-months 0` when no
+  window applies.

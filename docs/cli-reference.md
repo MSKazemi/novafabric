@@ -8082,6 +8082,30 @@ dashboard display the stored `[NFPII:v1:…]` token unchanged (no surface decryp
 not affected. Writes an `ErasureReceipt` (immediate) or
 `ErasureDeferredReceipt` (Art.17(3)(b) retention window still active).
 
+<a id="pii-erase-window"></a>**The window runs from the newest capsule that uses the key**
+(experimental), not from the day the key was made: a subject first seen years ago can have text
+captured today. The newest of these decides:
+
+- the `created_at` of every capsule that carries the subject's PII, or may (and, for a sealed
+  capsule, the signed date). The capsule stores searched are `--capsule-dir` and the configured
+  one; `nova serve` searches its own, and `nova retention apply` the swept one;
+- the last time a capture was given the key, which `dek.db` records. It covers a capsule written
+  to another directory (`nova capture --output-dir`) and one that is still being captured;
+- the day the key was made.
+
+The erasure is also deferred when the age cannot be established: a capsule in a searched store
+cannot be read or has no date (whose it is cannot be told either), a capsule named in the request
+is not in a searched store, or the record of the key's use cannot be read. A key made by an earlier
+release has no such record, so it is deferred too when no capsule of the subject is found, when a
+store that should be there is not, or when `NOVA_PII_PEPPER` is not set; **capsules of such a key
+that were written outside the searched stores are not seen.** A date in the future defers until
+the window after that date. Without the pepper, and for a subject reference that no known subject
+explains, a capsule counts as possibly this subject's. The receipt's `reason` names the capsule or
+date that decides, and `earliest_erasure_at` is, where the age is unknown, the soonest it could be:
+waiting does not repair an unreadable capsule. The capsules are looked at again right before the
+key is destroyed, so one that arrives meanwhile defers the erasure. `--retention-months 0` means
+that no window applies, and none of this is checked.
+
 **Legal holds win (GDPR Art.17(3)(e)).** While any legal hold is active
 (`nova hold create` or `POST /api/holds`, in any registry; a damaged hold
 ledger counts as a hold), the DEK is **not** destroyed: the command writes an
@@ -8111,7 +8135,7 @@ Options:
 - `--output, -o PATH` — path to write the `ErasureReceipt` JSON (default: stdout; status lines go to stderr, so
   `nova pii erase X > receipt.json` is a valid receipt)
 - `--capsule-dir PATH` — search for redaction manifests here (default: where `nova capture` writes — `$NOVAFABRIC_CAPSULE_DIR`, else `$NOVAFABRIC_HOME/capsules/`; before 2026-10-23 the env var was ignored, so an erasure in the Docker layout scanned an empty directory)
-- `--retention-months INT` — Art.17(3)(b) retention window in months (default: `NOVA_AI_ACT_RETENTION_MONTHS`, else `6`, the AI Act's log floor under Art. 19(1) / Art. 26(6); a value of that variable that is not a whole number from 0 to 1200 erases nothing). A provider may pass `120`, the Art. 18(1) period for the provider's *documentation*; that is not a log-retention duty
+- `--retention-months INT` — Art.17(3)(b) retention window in months, [counted from the newest capsule of the key](#pii-erase-window); `0` = none (default: `NOVA_AI_ACT_RETENTION_MONTHS`, else `6`, the AI Act's log floor under Art. 19(1) / Art. 26(6); a value of that variable that is not a whole number from 0 to 1200 erases nothing). A provider may pass `120`, the Art. 18(1) period for the provider's *documentation*; that is not a log-retention duty
 
 The window and its source (the option, the variable or the default) are printed on stderr before
 anything is destroyed.
@@ -14661,7 +14685,8 @@ from the stores it names. `nova capsule
 delete` and the server delete routes remove the same rows); they also remove the run from the
 local knowledge graph and its ingest tracker (experimental; what stays is listed under
 [`nova capsule delete`](#nova-capsule-delete-capsule-id)); a crypto-shred inside the Art.17(3)(b) window is
-`deferred`. Every decision — including every skip — appends one hash-chained
+`deferred`, and `plan` and `apply --dry-run` show it so (experimental). The window is judged
+[as for `nova pii erase`](#pii-erase-window), from the newest capsule of the key. Every decision — including every skip — appends one hash-chained
 `retention.action` audit entry (`schemas/retention-action-record.schema.json`):
 deletion is itself evidence.
 
@@ -14887,7 +14912,7 @@ Options:
 - `--action NAME` — only consider bindings with this action
 - `--limit N` — bound the number of applied actions per pass (the rest carries over)
 - `--principal TEXT` — acting identity recorded in evidence entries (default: `cli-user`)
-- `--retention-months N` — Art.17(3)(b) minimum window for crypto-shred (default: `NOVA_AI_ACT_RETENTION_MONTHS`, else 6; an unreadable value stops a run that would shred). When a shred is due, the window and its source are printed on stderr before the confirmation. The shred applies to PII captured with `--pii-subject`
+- `--retention-months N` — Art.17(3)(b) minimum window for crypto-shred, [counted from the newest capsule of the key](#pii-erase-window) (default: `NOVA_AI_ACT_RETENTION_MONTHS`, else 6; an unreadable value stops a run that would shred). When a shred is due, the window and its source are printed on stderr before the confirmation. The shred applies to PII captured with `--pii-subject`
 - `--include-sealed` — let a `purge` delete NovaSeal-sealed capsules (default: skipped,
   `sealed_capsule`); each record then carries `seal_root_digest`
 - `--json` — machine-readable output

@@ -591,7 +591,9 @@ class _Sweep:
         """
         return sorted(str(u.path.absolute()) for u in self.unreadable)
 
-    def preview(self, registry: str, plan: list[PlannedDecision]) -> list[RetentionActionRecord]:
+    def preview(
+        self, registry: str, plan: list[PlannedDecision], retention_months: int | None = None
+    ) -> list[RetentionActionRecord]:
         """Dry-run *plan* over apply's own inventory: shows the skips apply would make.
 
         The excluded items are shown as if the policy included them: beside the others,
@@ -605,6 +607,7 @@ class _Sweep:
             hold_roots=self.locations,
             pepper=_pii_pepper(),
             read_keys=_subject_keys,
+            retention_months=retention_months,
         )
         records = executor.execute(
             self.plan if excluded else plan,
@@ -1226,7 +1229,7 @@ def apply_cmd(
             "Stop what is using the database and run VACUUM on it.",
             err=True,
         )
-    excluded = sweep.preview(registry, sweep.excluded)
+    excluded = sweep.preview(registry, sweep.excluded, retention_months)
     mode = "dry-run" if dry_run else "apply"
     _emit_records(
         records, registry=registry, mode=mode, json_out=json_out,

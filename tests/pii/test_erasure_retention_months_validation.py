@@ -40,8 +40,13 @@ H = {"host": "127.0.0.1:4321", "authorization": f"Bearer {TOKEN}"}
 def home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     h = tmp_path / "home"
     (h / "capsules" / RUN).mkdir(parents=True)
+    # Older than the default window: the age of the key and of its use decide each test.
+    captured = datetime.now(timezone.utc) - timedelta(days=300)
+    (h / "capsules" / RUN / "capsule.yaml").write_text(
+        f"run_id: {RUN}\ncreated_at: '{captured.isoformat()}'\n"
+    )
     (h / "capsules" / RUN / "redaction_manifest.json").write_text(
-        json.dumps({"capsule_id": RUN})
+        json.dumps({"capsule_id": RUN, "entries": []})
     )
     cwd = tmp_path / "cwd"
     cwd.mkdir()
@@ -81,6 +86,7 @@ def _age_dek(home: Path, days: int) -> None:
     conn = sqlite3.connect(home / "dek.db")
     with conn:
         conn.execute("UPDATE data_subject_deks SET created_at = ?", (created.isoformat(),))
+        conn.execute("UPDATE dek_last_used SET last_used_at = ?", (created.isoformat(),))
     conn.close()
 
 

@@ -68,6 +68,9 @@ def capsules(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     monkeypatch.setenv("NOVA_PII_PEPPER", PEPPER)
     monkeypatch.setenv("NOVAFABRIC_AUDIT_LOG_PATH", str(tmp_path / "audit.jsonl"))
     monkeypatch.delenv("NOVAFABRIC_CAPSULE_DIR", raising=False)
+    # These tests are about which capsules keep a key, not about the Art.17(3)(b) window,
+    # which a preview judges too and which the key made here is inside.
+    monkeypatch.setenv("NOVA_AI_ACT_RETENTION_MONTHS", "0")
     store = DEKStore(home / "dek.db")
     store.get_or_create_dek(SUBJECT)
     store.close()

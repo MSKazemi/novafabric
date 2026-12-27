@@ -936,7 +936,7 @@ key and decide by hand. Otherwise:
 - **The shred was logged after the set was taken:** the key in the set is the destroyed one. Destroy
   it in the restored home before anything reads it:
   `NOVAFABRIC_HOME=<restored home> nova pii erase <subject> --retention-months 0`. Without the
-  option a key younger than the retention window is kept (deferred).
+  option a key used within the retention window is kept (deferred).
 - **The shred was logged before the set was taken:** the key was made after the shred. Keep it.
 
 Asking only whether the subject was captured again is not enough: it can have been captured again and

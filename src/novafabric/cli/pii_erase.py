@@ -162,8 +162,11 @@ def erase_cmd(
     capsules captured without --pii-subject is not encrypted and stays readable.
     WORM storage and NovaSeal manifest chains are not modified.
 
-    If the DEK was created within the Art.17(3)(b) retention window
-    (--retention-months), an ErasureDeferredReceipt is written instead (exit 0).
+    While the newest capsule that uses the DEK is within the Art.17(3)(b) retention
+    window (--retention-months), an ErasureDeferredReceipt is written instead (exit 0).
+    So is one when that cannot be established: a capsule cannot be read or found, or
+    a DEK of an earlier release has no capsule that can be found. The receipt says why.
+    0 months means that no window applies.
 
     Legal holds win (GDPR Art.17(3)(e)): while any legal hold is active
     (`nova hold create` or POST /api/holds, any registry), the DEK is kept and an
@@ -323,6 +326,7 @@ def erase_cmd(
             f"Earliest erasure: {result.earliest_erasure_at.isoformat()} "
             f"(retention_months={retention_months})"
         )
+        err_console.print(escape(result.reason), highlight=False, soft_wrap=True)
     elif isinstance(result, ErasureHeldReceipt):
         hold_ids = ", ".join(h.hold_id for h in result.holds)
         err_console.print(
