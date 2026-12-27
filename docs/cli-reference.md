@@ -2570,22 +2570,43 @@ and `--assert-no-regressions` exits **`2`** when nothing else differs.
   `$NOVAFABRIC_HOME/content-digest.key`, which capture creates when it first needs it. `nova diff`
   names a changed setting in `changed_params` and in the text report; it cannot show what changed.
   Other request fields are not compared.
-- Settings are compared only between runs whose digests were made under **one key**. Runs from two
-  installations, such as CI runners that keep no `NOVAFABRIC_HOME`, have `content_not_comparable:
-  "digest from another installation: request settings tools"`, and with nothing else different
-  `--assert-no-regressions` exits **`2`**. A setting set on one side only is still a change. A value
-  with no JSON form (tools passed as a generator or a `dict_values` view) is recorded without a
-  digest, is left unconsumed, and reads `digest unavailable`.
-- A capsule written before the digests were recorded is not read as changed: the report names the
-  settings in `request_settings_not_compared` (`settings` when the newer run set none), and that
-  note does not change the exit code. Re-capture the baseline to compare them.
+- Settings are compared only between runs whose digests were made under **one key**. Across two
+  keys they are neither equal nor changed: the report lists them in `request_settings_other_key`
+  and prints a note, and **the exit code follows the other comparisons**, so a changed tool
+  definition passes `--assert-no-regressions` there. A setting set on one side only is still a
+  change. CI runners that keep no `NOVAFABRIC_HOME` make a new key each job; see the step below.
+- A value with no JSON form (tools passed as a generator or a `dict_values` view) is recorded
+  without a digest and left unconsumed, and so is every setting when no key can be used. A capsule
+  written before the digests were recorded has none either. None of these reads as changed: the
+  report names the settings in `request_settings_not_compared` (`settings` when the newer run set
+  none), and that note does not change the exit code. Re-capture an older baseline to compare it.
+
+  **Comparing request settings in CI.** Give every job the key the baseline was captured with. On
+  the machine that captured the baseline, print it once and store the output as a CI secret:
+
+  ```bash
+  base64 < "${NOVAFABRIC_HOME:-$HOME/.novafabric}/content-digest.key"
+  ```
+
+  In the job, write it back before the first capture (here the secret is `NOVA_DIGEST_KEY`). The
+  file must hold exactly 32 bytes and be mode `0600`, or capture refuses it and records no digest:
+
+  ```bash
+  export NOVAFABRIC_HOME="$HOME/.novafabric"
+  mkdir -p -m 700 "$NOVAFABRIC_HOME"
+  (umask 077; printf '%s' "$NOVA_DIGEST_KEY" | base64 -d > "$NOVAFABRIC_HOME/content-digest.key")
+  ```
+
+  Treat it as a secret: with the key and a capsule, someone can test guesses of a setting's value
+  against its digest. The same key makes the other keyed content digests comparable too. A baseline
+  captured before the key was shared keeps its own key, so capture it again.
 - A rotated value of `authorization`, `authorization_token`, a `Proxy-Authorization`, `Cookie`,
   `X-API-Key` or `API-Key` field, or a URL's userinfo or credential query value, is not a change.
   Any other rotated secret reads as a changed setting. A raw HTTP call is also compared by a digest
   of its whole body, so there a rotated token in the body reads as changed.
 - A Bedrock `Converse` / `ConverseStream` request is compared by its `system`, `toolConfig` and
   `additionalModelRequestFields`, kept as keyed digests in
-  `extensions["io.novafabric.bedrock.request"]`. Captures from earlier versions hold the values
+  `extensions["io.novafabric.bedrock.request"]`, under the same key rules. Captures from earlier versions hold the values
   there: two of them are compared by value, and one of them against a new capture notes the shared
   names in `request_settings_not_compared`.
 - A pair in which either record dropped a tool call (`io.novafabric.tool_calls_dropped`), or in

@@ -51,7 +51,7 @@ def content_not_comparable_messages(report: DiffReport) -> list[str]:
 
 def not_recorded_messages(report: DiffReport) -> list[str]:
     """One sentence per stream or message a run left out at its capture level, and one
-    for the request settings an older capsule does not hold."""
+    per reason request settings were not compared."""
     messages = [
         f"{name}: content not recorded, not compared ({reason})"
         if reason != NOT_RECORDED
@@ -60,8 +60,15 @@ def not_recorded_messages(report: DiffReport) -> list[str]:
     ]
     if names := report.request_settings_not_compared:
         messages.append(
-            "request settings that one run did not record, not compared: "
+            "request settings that a run did not record (an older capsule, a value with no "
+            "JSON form such as a generator, or no digest key), not compared: "
             f"{', '.join(_shown(name) for name in names)}"
+        )
+    if names := report.request_settings_other_key:
+        messages.append(
+            "request settings digested under different content-digest keys, not compared: "
+            f"{', '.join(_shown(name) for name in names)}. To compare them, capture both runs "
+            "with the same $NOVAFABRIC_HOME/content-digest.key (32 bytes, mode 0600)"
         )
     return messages
 

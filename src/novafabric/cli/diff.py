@@ -866,10 +866,7 @@ def _why_incomplete(report: DiffReport) -> str:
             f"content was withheld ({', '.join(report.withheld_not_compared)}), so the runs "
             "cannot be shown to agree (exit 2)."
         )
-    from novafabric.diff._withheld import (  # noqa: PLC0415
-        REQUEST_NOT_RECORDED,
-        TOOL_CALLS_NOT_RECORDED,
-    )
+    from novafabric.diff._withheld import TOOL_CALLS_NOT_RECORDED  # noqa: PLC0415
 
     unrecorded = sum(
         1
@@ -880,17 +877,6 @@ def _why_incomplete(report: DiffReport) -> str:
         return (
             f"{unrecorded} model call(s) asked for tool calls that were not recorded "
             f"({TOOL_CALLS_NOT_RECORDED}), so the runs cannot be shown to agree (exit 2)."
-        )
-    oversized = sum(
-        1
-        for pair in report.model_call_pairs
-        if pair.get("content_not_comparable") == REQUEST_NOT_RECORDED
-    )
-    if oversized:
-        return (
-            f"{oversized} model call(s) sent a Converse system prompt and tool settings that "
-            f"were not kept ({REQUEST_NOT_RECORDED}), so the runs cannot be shown to agree "
-            "(exit 2)."
         )
     return (
         f"the content of {report.content_not_comparable_count} call(s) is held as keyed "

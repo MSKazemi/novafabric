@@ -5459,10 +5459,9 @@ def create_app(
             # Calls capture did not record, per side; absent when none is known lost.
             if "records_not_captured" in canonical:
                 response["records_not_captured"] = canonical["records_not_captured"]
-            if "request_settings_not_compared" in canonical:
-                response["request_settings_not_compared"] = canonical[
-                    "request_settings_not_compared"
-                ]
+            for note in ("request_settings_not_compared", "request_settings_other_key"):
+                if note in canonical:
+                    response[note] = canonical[note]
             if limit is not None or offset:
                 # Slices what is sent; every count above is of the whole comparison.
                 sliced = replace(

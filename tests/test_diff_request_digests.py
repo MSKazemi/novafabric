@@ -27,7 +27,7 @@ from novafabric.capture.hooks._otel_genai import (
 from novafabric.capture.hooks._urllib3 import Urllib3Hook
 from novafabric.cli.main import app
 from novafabric.diff._engine import DiffEngine
-from novafabric.diff._format import format_text
+from novafabric.diff._format import format_github_annotations, format_text
 
 runner = CliRunner()
 ROOT = Path(__file__).resolve().parents[1]
@@ -195,23 +195,70 @@ def test_a_parameter_named_like_a_credential_keeps_its_declaration() -> None:
     assert without_credentials(schema) == schema
 
 
-def test_a_record_from_another_installation_is_not_compared(
+def _made_at(
+    monkeypatch: pytest.MonkeyPatch, home: Path, body: dict[str, Any]
+) -> dict[str, Any]:
+    """The record of a run whose installation, and so its key, is at *home*."""
+    monkeypatch.setenv("NOVAFABRIC_HOME", str(home))
+    return _record(body)
+
+
+@pytest.mark.parametrize("second", ["low", "high"])
+def test_digests_under_another_key_are_noted_and_neither_equal_nor_changed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, second: str
+) -> None:
+    a, b = _pair(
+        tmp_path,
+        _made_at(monkeypatch, tmp_path / "one", {"reasoning_effort": "low"}),
+        _made_at(monkeypatch, tmp_path / "two", {"reasoning_effort": second}),
+    )
+
+    report = DiffEngine().compare(a, b)
+
+    assert report.has_changes is False
+    assert report.is_complete is True
+    assert report.request_settings_other_key == ["reasoning_effort"]
+    assert report.request_settings_not_compared == []
+    assert report.as_dict()["request_settings_other_key"] == ["reasoning_effort"]
+    text = format_text(report)
+    assert "different content-digest keys, not compared: reasoning_effort" in text
+    assert "content-digest.key (32 bytes, mode 0600)" in text
+    assert "content-digest.key" in format_github_annotations(report)
+    assert _gate(a, b).exit_code == 0
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        pytest.param({}, id="the setting was removed"),
+        pytest.param({"reasoning_effort": "low", "temperature": 0.5}, id="another difference"),
+    ],
+)
+def test_the_other_comparisons_still_decide_under_another_key(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, body: dict[str, Any]
+) -> None:
+    a, b = _pair(
+        tmp_path,
+        _made_at(monkeypatch, tmp_path / "one", {"reasoning_effort": "low"}),
+        _made_at(monkeypatch, tmp_path / "two", body),
+    )
+
+    assert _gate(a, b).exit_code == 1
+
+
+def test_a_shared_key_makes_two_installations_comparable(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    def made_at(home: str, effort: str) -> dict[str, Any]:
-        monkeypatch.setenv("NOVAFABRIC_HOME", str(tmp_path / home))
-        return _record({"reasoning_effort": effort})
+    first = _made_at(monkeypatch, tmp_path / "one", {"reasoning_effort": "low"})
+    (tmp_path / "two").mkdir(mode=0o700)
+    shared = tmp_path / "two" / "content-digest.key"
+    shared.write_bytes((tmp_path / "one" / "content-digest.key").read_bytes())
+    shared.chmod(0o600)
+    second = _made_at(monkeypatch, tmp_path / "two", {"reasoning_effort": "high"})
+    a, b = _pair(tmp_path, first, second)
 
-    for n, (first, second) in enumerate([("low", "low"), ("low", "high")]):
-        a, b = _pair(tmp_path / str(n), made_at("one", first), made_at("two", second))
-
-        report = DiffEngine().compare(a, b)
-        assert report.has_changes is False
-        assert report.is_complete is False
-        assert _gate(a, b).exit_code == 2
-        assert report.model_call_pairs[0]["content_not_comparable"] == (
-            "digest from another installation: request settings reasoning_effort"
-        )
+    assert DiffEngine().compare(a, b).request_settings_other_key == []
+    assert _gate(a, b).exit_code == 1
 
 
 @pytest.mark.parametrize(
@@ -230,9 +277,11 @@ def test_tools_with_no_json_form_are_not_compared_and_not_consumed(
 
     assert record["extensions"][SETTINGS]["digests"] == {"tools": None}
     assert list(tools) == [{"name": "read_file"}]
-    assert _gate(a, b).exit_code == 2
-    (pair,) = DiffEngine().compare(a, b).model_call_pairs
-    assert pair["content_not_comparable"] == "digest unavailable: request settings tools"
+    report = DiffEngine().compare(a, b)
+    assert report.has_changes is False
+    assert report.request_settings_not_compared == ["tools"]
+    assert "a value with no JSON form such as a generator" in format_text(report)
+    assert _gate(a, b).exit_code == 0
 
 
 def test_no_key_records_the_name_and_no_digest(

@@ -60,7 +60,6 @@ from novafabric.diff._withheld import (
     NOT_COMPARABLE_OTHER_KEY,
     NOT_COMPARABLE_UNAVAILABLE,
     NOT_RECORDED,
-    REQUEST_NOT_RECORDED,
     TOOL_CALLS_NOT_RECORDED,
     error_not_compared,
     error_note,
@@ -608,35 +607,32 @@ _MAX_TOKENS = "gen_ai.request.max_tokens"
 Digests = tuple[str | None, dict[str, Any]]
 
 
-def _compare_digests(a: Digests, b: Digests) -> tuple[list[str], list[str]]:
-    """``(changed, not_comparable)`` setting names and reasons of two digest records.
+def _compare_digests(a: Digests, b: Digests) -> tuple[list[str], list[str], list[str]]:
+    """``(changed_params, not_recorded, other_key)`` of two digest records.
 
-    A setting on one side only was changed whatever the keys are. One on both sides is
-    compared only when both digests exist and were made under one key.
+    A setting on one side only was changed, whatever the keys are: the names say so.
+    One on both sides is compared only when both digests exist under one key.
     """
     (key_a, digests_a), (key_b, digests_b) = a, b
     changed: list[str] = []
-    unknown: dict[str, list[str]] = {}
+    not_recorded: list[str] = []
+    other_key: list[str] = []
     for name in sorted((digests_a.keys() | digests_b.keys()) - {_LIMIT_SPELLING}):
         if (name in digests_a) != (name in digests_b):
-            changed.append(name)
+            changed.append(f"gen_ai.request.{name}")
         elif not digests_a[name] or not digests_b[name]:
-            unknown.setdefault(NOT_COMPARABLE_UNAVAILABLE, []).append(name)
+            not_recorded.append(name)
         elif key_a != key_b:
-            unknown.setdefault(NOT_COMPARABLE_OTHER_KEY, []).append(name)
+            other_key.append(name)
         elif digests_a[name] != digests_b[name]:
-            changed.append(name)
-    # The reason first: a long list of names is cut in the text report.
-    reasons = [
-        f"{reason}: request settings {', '.join(names)}" for reason, names in unknown.items()
-    ]
-    return [f"gen_ai.request.{name}" for name in changed], reasons
+            changed.append(f"gen_ai.request.{name}")
+    return changed, not_recorded, other_key
 
 
 def _compare_settings(
     a: dict[str, Any], b: dict[str, Any], changed_params: list[str]
 ) -> tuple[list[str], list[str], list[str]]:
-    """``(changed_params, not_recorded, not_comparable)`` with the settings of two calls.
+    """``(changed_params, not_recorded, other_key)`` with the settings of two calls.
 
     A record from before the settings were kept says nothing about them, so they are
     named as not compared rather than as changed, and so is a limit it did not record
@@ -645,8 +641,8 @@ def _compare_settings(
     settings_a = read_digests(_extension(a, REQUEST_SETTINGS_EXT))
     settings_b = read_digests(_extension(b, REQUEST_SETTINGS_EXT))
     if settings_a is not None and settings_b is not None:
-        differing, reasons = _compare_digests(settings_a, settings_b)
-        return sorted([*changed_params, *differing]), [], reasons
+        differing, not_recorded, other_key = _compare_digests(settings_a, settings_b)
+        return sorted([*changed_params, *differing]), not_recorded, other_key
     for old, new in ((a, settings_b), (b, settings_a)):
         if new is not None:
             not_compared = set(new[1])
@@ -665,8 +661,8 @@ _CONVERSE_SURFACES = (BEDROCK_CONVERSE_SURFACE, BEDROCK_CONVERSE_STREAM_SURFACE)
 def _compare_bedrock_request(
     a: dict[str, Any], b: dict[str, Any]
 ) -> tuple[list[str], list[str], list[str]]:
-    """``(changed_params, not_recorded, not_comparable)`` for a Converse request beside
-    its messages.
+    """``(changed_params, not_recorded, other_key)`` for a Converse request beside its
+    messages.
 
     ``system``, ``toolConfig`` and ``additionalModelRequestFields`` are kept in an
     extension of their own: as keyed digests, and in older captures as sent.
@@ -676,8 +672,7 @@ def _compare_bedrock_request(
     found = [_extension(r, BEDROCK_REQUEST_EXT) for r in (a, b)]
     digests_a, digests_b = (read_digests(value) for value in found)
     if digests_a is not None and digests_b is not None:
-        changed, reasons = _compare_digests(digests_a, digests_b)
-        return changed, [], reasons
+        return _compare_digests(digests_a, digests_b)
     if digests_a is None and digests_b is None:
         if _native_withheld_block(a) is not None or _native_withheld_block(b) is not None:
             return [], [], []  # compared by keyed digest only
@@ -687,7 +682,7 @@ def _compare_bedrock_request(
         )
         omitted_a, omitted_b = "omitted" in kept_a, "omitted" in kept_b
         if omitted_a and omitted_b:
-            return [], [], [REQUEST_NOT_RECORDED]
+            return [], ["settings"], []
         if omitted_a or omitted_b:  # one request is over the limit and the other is not
             keys = sorted(kept_b if omitted_a else kept_a) or ["settings"]
         else:
@@ -1071,7 +1066,7 @@ class DiffEngine:
                 provider_changed = a.get("gen_ai.system") != b.get("gen_ai.system")
                 # Sampling parameters are part of the request too: a temperature
                 # or seed change can alter every response (ADR-0303 Am. 2).
-                changed_params, not_compared, not_comparable = _compare_settings(
+                changed_params, not_compared, other_key = _compare_settings(
                     a, b, _changed_params(a, b)
                 )
                 bedrock = _compare_bedrock_request(a, b)
@@ -1079,7 +1074,9 @@ class DiffEngine:
                 report.request_settings_not_compared = sorted(
                     {*report.request_settings_not_compared, *not_compared, *bedrock[1]}
                 )
-                not_comparable = [*not_comparable, *bedrock[2]]
+                report.request_settings_other_key = sorted(
+                    {*report.request_settings_other_key, *other_key, *bedrock[2]}
+                )
                 req_a = {
                     "model": a.get("gen_ai.request.model"),
                     "messages": a.get("gen_ai.request.messages"),
@@ -1133,8 +1130,6 @@ class DiffEngine:
                 resp_changed = resp_changed or beside_changed
                 if calls_not_recorded:
                     content.setdefault("content_not_comparable", TOOL_CALLS_NOT_RECORDED)
-                if not_comparable:
-                    content.setdefault("content_not_comparable", "; ".join(not_comparable))
                 changed = (
                     req_changed
                     or resp_changed

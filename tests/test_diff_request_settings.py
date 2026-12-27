@@ -283,7 +283,7 @@ def test_the_same_converse_request_still_passes(
     jsonschema.validate(record, CALL_SCHEMA)
 
 
-def test_older_converse_captures_that_dropped_a_large_request_are_not_a_pass(
+def test_older_converse_captures_that_dropped_a_large_request_are_noted(
     tmp_path: Path,
 ) -> None:
     record = _converse(tmp_path / "1", system=[{"text": "be careful"}])
@@ -292,7 +292,10 @@ def test_older_converse_captures_that_dropped_a_large_request_are_not_a_pass(
     }
     a, b = _pair(tmp_path, record, record)
 
-    assert _gate(a, b).exit_code == 2
+    report = DiffEngine().compare(a, b)
+    assert report.has_changes is False
+    assert report.request_settings_not_compared == ["settings"]
+    assert _gate(a, b).exit_code == 0
 
 
 def test_an_invoke_model_request_keeps_its_tool_settings() -> None:

@@ -42,9 +42,12 @@ class DiffReport:
     #: were not recorded: ``model_calls`` / ``tool_calls`` (with ``*_uncertain`` for the
     #: part not known to be lost), or ``report_unreadable`` when the report cannot say.
     records_not_captured: dict[str, dict[str, int]] = field(default_factory=dict)
-    #: Request settings one side of a pair did not record at all (a capsule written
-    #: before they were kept). A note only, as :attr:`not_recorded`.
+    #: Request settings one side of a pair did not record in comparable form (an older
+    #: capsule, a value with no JSON form, no digest key). A note only, as :attr:`not_recorded`.
     request_settings_not_compared: list[str] = field(default_factory=list)
+    #: Request settings whose two digests were made under different content-digest keys.
+    #: A note only: CI runners rarely keep a key, and they are neither equal nor changed.
+    request_settings_other_key: list[str] = field(default_factory=list)
     #: What a content policy withheld outside the model and tool calls and is not shown
     #: to be equal -> why (``diff._withheld``). Internal and experimental, as the policy.
     withheld_not_compared: dict[str, str] = field(default_factory=dict)
@@ -243,6 +246,8 @@ class DiffReport:
             document["not_recorded"] = dict(self.not_recorded)
         if self.request_settings_not_compared:
             document["request_settings_not_compared"] = list(self.request_settings_not_compared)
+        if self.request_settings_other_key:
+            document["request_settings_other_key"] = list(self.request_settings_other_key)
         return document
 
     def write(self, output_path: Path) -> None:

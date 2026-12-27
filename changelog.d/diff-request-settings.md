@@ -8,10 +8,12 @@ section: Fixed
   `additionalModelRequestFields` and the Bedrock Converse system prompt. Before, a change in any
   of them compared as identical and passed `--assert-no-regressions`. Capsules hold a keyed
   digest of each setting, never its value, so `nova diff` names the changed setting and cannot
-  show the change. Digests made under different content-digest keys are not comparable: between
-  two installations, such as CI runners that keep no `NOVAFABRIC_HOME`, the gate now exits `2`
-  for runs that set any of these. A capsule from an earlier version does not read as changed:
-  the report notes what was not compared, so re-capture a baseline to compare it.
+  show the change. Digests made under different content-digest keys are not comparable: the report
+  says so, lists the settings in `request_settings_other_key`, and the exit code follows the other
+  comparisons. CI runners that keep no `NOVAFABRIC_HOME` need the shared key step in the CLI
+  reference, or a changed tool definition passes the gate there. A capsule from an earlier
+  version does not read as changed: the report notes what was not compared, so re-capture a
+  baseline to compare it.
 - **Changed:** a Bedrock Converse capture keeps keyed digests of `system`, `toolConfig` and
   `additionalModelRequestFields` in `extensions["io.novafabric.bedrock.request"]`, no longer
   their values. Capsules already captured keep what they hold.
