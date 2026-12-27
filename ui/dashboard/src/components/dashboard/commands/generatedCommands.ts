@@ -1412,7 +1412,7 @@ const COMPACT: readonly CompactCommand[] = [
     ["asset", "", {"required": true}],
     ["label", "", {"required": true}],
     ["--required-approvals", "Distinct checker approvals required before a move applies.", {"type": "number", "defaultValue": "1"}],
-    ["--policy-ref", "Path of a Rego policy (ADR-0019) that must allow the move. Absent = built-in default (distinct-approver invariants)."],
+    ["--policy-ref", "Path of a Rego policy (ADR-0019) that must allow the move. A relative path is stored as absolute; an empty value is refused. Absent = built-in default (distinct-approver invariants)."],
     ["--note", "Free-text rationale recorded on the config."],
     ["--unprotect", "Revert the label to free ADR-0113 behaviour. On a protected label this is proposed, not applied: it needs maker-checker approval.", {"type": "toggle"}],
     ["--identity", "Maker identity for a relaxation (--unprotect, fewer approvals, or a different --policy-ref on a protected label). Proposer identity. It must name an existing keyring key (create one with `nova promote keygen --identity NAME`; none is created here) that the signer trust list ($NOVAFABRIC_PROMOTE_SIGNERS, default $NOVAFABRIC_HOME/promote-signers.yaml) binds to this identity with the 'proposer' role. Defaults to the OS user.", {"defaultValue": ""}],
