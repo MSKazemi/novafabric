@@ -1,14 +1,13 @@
-"""Text that holds a byte that is not UTF-8 is still text, and a quoted API key is masked.
+"""A file with very few bytes that are not text is also read by the name rules, and a quoted
+API key is masked.
 
-A real binary keeps the drop-only rules: it cannot be rewritten in place.
+Any other file that is not clean UTF-8 is handled as a binary, and a key still drops one.
 """
 
 from __future__ import annotations
 
-import io
+import hashlib
 import json
-import tarfile
-import zipfile
 from pathlib import Path
 
 import pytest
@@ -69,52 +68,47 @@ def test_a_value_with_a_bad_byte_is_masked_whole(tmp_path: Path) -> None:
     assert finding["byte_length"] == len(b"p\xe4ss") + len(_VALUE)
 
 
-def _tar(data: bytes) -> bytes:
-    packed = io.BytesIO()
-    with tarfile.open(fileobj=packed, mode="w") as tar:
-        info = tarfile.TarInfo("a.env")
-        info.size = len(data)
-        tar.addfile(info, io.BytesIO(data))
-    return packed.getvalue()
-
-
-def _zip(data: bytes) -> bytes:
-    packed = io.BytesIO()
-    with zipfile.ZipFile(packed, "w") as archive:
-        archive.writestr("a.env", data)
-    return packed.getvalue()
-
-
+_DIGEST = hashlib.sha256(b"x").hexdigest().encode()
+_KEY_ID = ("ghp_" + "a1B2c3D4e5F6g7H8i9J0k1L2m3N4o5P6q7R8").encode()
+#: Binaries with no header that tells what they are. Each holds a run that a shape-only rule
+#: matches, so reading one by those rules would rewrite it.
 _BINARIES = {
-    "tar": _tar(_LINE),
-    "zip": _zip(_LINE),
-    "elf": b"\x7fELF\x02\x01\x01\x00" + _LINE,
-    "pdf": b"%PDF-1.7\n%\xe2\xe3\xcf\xd3\n" + _LINE,
-    "png": b"\x89PNG\r\n\x1a\n\x00\x00" + _LINE,
+    "nearly all text": b"\n\x80\x01" + (b"digest " + _DIGEST + b" ") * 40,
+    "length-prefixed": b"".join(b"\xd9\x40" + _DIGEST for _ in range(40)),
+    "16-bit samples": b"\x08\x00" * 100_000 + _DIGEST,
+    "control-heavy": b"\x00\x08\x1b\x01" * 100_000,
+    "nearly all text, over the scan limit": b"\x00" + b"\x08a" * 200_000,
+    "named value among many bad bytes": bytes(range(256)) * 4 + b"\n" + _LINE,
 }
 
 
-@pytest.mark.parametrize("ref", ["outputs/blob", "outputs/stdout.txt"])
+@pytest.mark.parametrize("ref", ["outputs/blob", "outputs/stdout.txt", "inputs/frame.raw"])
 @pytest.mark.parametrize("kind", sorted(_BINARIES))
-def test_a_binary_of_a_known_format_is_left_as_it_is(
-    tmp_path: Path, kind: str, ref: str
-) -> None:
+def test_a_binary_with_no_key_is_left_as_it_is(tmp_path: Path, kind: str, ref: str) -> None:
     after, proof = _scan(tmp_path, ref, _BINARIES[kind])
     assert after == _BINARIES[kind]
+    assert proof["findings"] == []
     assert proof["targets"][-1]["binary"] is True  # type: ignore[index]
 
 
-@pytest.mark.parametrize("data", [b"\x00\x00\x00" + _LINE, b"a\xff" + b"\x01\x02\x03" * 8 + _LINE])
-def test_an_unknown_binary_that_is_no_output_stream_is_left(tmp_path: Path, data: bytes) -> None:
-    after, proof = _scan(tmp_path, "outputs/blob", data)
-    assert after == data
-    assert proof["targets"][-1]["binary"] is True  # type: ignore[index]
+@pytest.mark.parametrize("large", [False, True])
+@pytest.mark.parametrize("before", [b"caf\xe9\n", b"a\x00b\n"])
+def test_a_key_still_drops_a_file_with_a_bad_byte(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, before: bytes, large: bool
+) -> None:
+    """Also what no rule reads beside the key is gone with it."""
+    if large:
+        monkeypatch.setattr(secrets, "MAX_ARTIFACT_SCAN_BYTES", 8)
+    data = before + b"DB_PWD=" + _VALUE.encode() + b"\n" + _KEY_ID + b"\n"
+    after, proof = _scan(tmp_path, "outputs/stdout.txt", data)
+    assert after is None
+    assert [f["rule_id"] for f in proof["findings"]] == ["github-token"]  # type: ignore[attr-defined]
 
 
-def test_an_output_stream_stays_text_after_binary_output(tmp_path: Path) -> None:
-    noise = bytes(range(256)) * 20
-    after, _ = _scan(tmp_path, "outputs/stdout.txt", _LINE + noise)
-    assert after == _MASKED + noise
+def test_nul_separated_lines_are_masked(tmp_path: Path) -> None:
+    env = b"".join(b"NAME_%d=/usr/local/some/dir/value\x00" % i for i in range(60))
+    after, _ = _scan(tmp_path, "outputs/stdout.txt", env + _LINE)
+    assert after == env + _MASKED
 
 
 @pytest.mark.parametrize(

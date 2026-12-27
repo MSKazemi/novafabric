@@ -806,13 +806,16 @@ and the capsule then cannot be re-run.
 ### Text with bytes that are not UTF-8
 
 (Works today.) A file under `inputs/` or `outputs/`, or another scanned file, that holds a NUL or a byte that is not
-UTF-8 is still read as text by every rule, and masked in place with all its other bytes unchanged, unless it is a
-binary. It is one when it starts as a known binary format (images, archives, executables, PDF, SQLite, Parquet,
-NumPy, pickle and others). A file other than `outputs/stdout.txt` and `outputs/stderr.txt` is also one when it
-starts with NUL or a control byte, or holds many control or `0xFF` bytes. A binary is never rewritten: only the
-rules for key formats read it, and a match drops it. So a value that only its name marks as a secret is kept in a
-binary. Binary output printed to stdout or stderr without a known header is read as text. That is slower, and a
-very long stretch of it with no white space and many control bytes is replaced by a `scan-limit` marker.
+UTF-8 is read as a binary: only the rules for key formats read it, and a match drops it. When none of them matches
+and the file is nearly all text, the rules that go by a name (`named-secret-value`, `password-field`,
+`credential-field`, `api-key-field`) read it too, and mask in place with all other bytes unchanged. The rules that
+know a key only by its length (Cohere, Together, Mistral) do not.
+
+Nearly all text means at most 8 bytes, plus 1 byte in 25, that are NUL, a control byte or not UTF-8. So an output
+with an odd accented word in Latin-1, or NUL-separated lines such as an environment dump, is covered. A file over
+that stays as it is, and keeps a value that only its name marks as a secret. That includes most Latin-1 text in
+French or German, UTF-16 text, and output where a binary dump follows the text. A binary that is itself nearly all
+text can be rewritten where it holds a name with such a value.
 
 ### Size limits
 
