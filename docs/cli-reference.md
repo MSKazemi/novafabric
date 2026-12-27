@@ -13708,18 +13708,27 @@ hold placement out until the capsule is gone. So a hold reported as placed is no
 removal of a capsule it covers: a delete that had not reached that point is refused, and
 `nova hold create` and `POST /api/holds` wait for one that had. The command then warns that what
 was removed is not covered, and the `hold.create` audit entry carries `waited_for_delete`. A delete
-that cannot take a lock removes nothing.
+that cannot take a lock removes nothing, and `nova hold create` and `release` that cannot take one
+exit 1; each names the file and what to change. `POST /api/holds` and the release route answer `503`
+and write the file and remedy to the server log.
 
 A placement locks the registries of its own `NOVAFABRIC_HOME`. A delete locks every place it reads
 holds from: its own `$NOVAFABRIC_HOME/registries`, `./.novafabric/registries` and
 `<capsule store>/../registries`, so a process with another home waits too. The lock files,
 `.delete.lock` and `.delete-gate.lock`, need to be openable by every user that deletes or places
-holds there. A delete makes them, and the `registries` directory, only in directories of its own
-user, and never inside the capsule store.
+holds there, so a new lock file (also a ledger's `.holds.lock`) takes the read and write bits of its
+directory, whatever the umask. A delete makes them, and the `registries` directory, only in
+directories of its own user, and never inside the capsule store. A lock file made by an earlier
+release keeps its mode: give the users who share the directory read and write access to it. Do not
+remove a lock file while a delete or a hold command may be running. The files are empty; where
+`registries` is inside a git checkout, they can be listed in `.gitignore`.
 
 Limits: a hold placed through another home is not kept out when the delete could not lock that
 place, because it has no lock files and its directory is missing its parent, read-only or another
-user's; there is no lock on Windows; on shared storage, `flock` must be enforced between the hosts;
+user's; there is no lock on Windows; on shared storage, `flock` must be enforced between the hosts.
+Over NFS, Linux needs write access to a file for an exclusive lock: a delete that may only read
+another user's lock file takes it shared where that still keeps a placement out, and placing or
+releasing a hold needs write access (not yet tested on an NFS mount). Also,
 processes of an earlier release do not take the lock, so stop them when you upgrade. A hold placed
 by editing a retention policy (`legal_hold: true`) takes no lock. A crypto-shred
 (`nova pii erase`, the erasure routes, `nova retention apply`), tenant key revocation, and the

@@ -42,7 +42,8 @@ registries of its own ``NOVAFABRIC_HOME``; a delete locks every location it read
 holds from, because another process's home can be one of them. So a hold that was
 reported as placed there is seen by every delete that has not finished, and a placement
 made while one runs returns only after it. Not locked: a location that does not exist
-and that the delete may not make (:func:`deletion_guard`).
+and that the delete may not make (:func:`deletion_guard`). A lock that cannot be taken
+raises :class:`HoldLockError`, which names the file and what to change.
 
 **Fail closed.** A ledger line that cannot be parsed, or a ledger that cannot be read,
 is reported as an active hold with id ``__corrupt__:<registry>`` — "we could not read
@@ -68,7 +69,7 @@ from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, BinaryIO
+from typing import Any, BinaryIO, NamedTuple
 
 from novafabric import _paths
 from novafabric._lines import cut_text, split_lines
@@ -106,6 +107,42 @@ class InvalidRegistryNameError(HoldStoreError, ValueError):
 
 class HoldNotFoundError(HoldStoreError, LookupError):
     """No active hold with this id exists in any hold location."""
+
+
+class HoldLockError(OSError):
+    """A hold lock cannot be taken. Names the file and the remedy.
+
+    Removing a lock file is never the remedy: whoever has it open would no longer
+    exclude whoever opens the new one.
+    """
+
+
+_NO_ACCESS = (
+    "give this user read and write access to it and its directory, or have their owner do so"
+)
+_NO_LOCKS = "check that the filesystem's lock service runs and that it is mounted with locking"
+_NO_ROOM = "free space or raise the quota on that filesystem"
+_LOCK_REMEDIES = {
+    errno.EACCES: _NO_ACCESS,
+    errno.EPERM: _NO_ACCESS,
+    errno.EBADF: "over NFS an exclusive lock needs write access to the file: give this user that",
+    errno.ENOLCK: _NO_LOCKS,
+    errno.ENOSYS: _NO_LOCKS,
+    errno.EOPNOTSUPP: _NO_LOCKS,
+    errno.ENOSPC: _NO_ROOM,
+    errno.EDQUOT: _NO_ROOM,
+    errno.EROFS: "that filesystem is read-only: mount it for writing",
+}
+
+
+def _lock_refused(exc: OSError, path: Path) -> HoldLockError:
+    """*exc*, met while locking *path*, as the error that says what to change."""
+    remedy = _LOCK_REMEDIES.get(
+        exc.errno or 0, "check what is at that path: it must be one this user can open"
+    )
+    return HoldLockError(
+        exc.errno, f"the legal holds cannot be locked ({exc.strerror}); {remedy}", str(path)
+    )
 
 
 @dataclass(frozen=True)
@@ -873,19 +910,51 @@ def _ledger_lock(reg_dir: Path) -> Iterator[None]:
     except ImportError:  # pragma: no cover - non-POSIX
         yield
         return
-    reg_dir.mkdir(parents=True, exist_ok=True)
-    with (reg_dir / _LOCK_FILENAME).open("a") as handle:
-        fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
+    path = reg_dir / _LOCK_FILENAME
+    try:
+        reg_dir.mkdir(parents=True, exist_ok=True)
+        _share_new_lock(path)
+        handle = path.open("a")
+    except OSError as exc:
+        raise _lock_refused(exc, path) from exc
+    with handle:
+        try:
+            fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
+        except OSError as exc:
+            raise _lock_refused(exc, path) from exc
         try:
             yield
         finally:
             fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
 
 
+def _share_new_lock(path: Path) -> None:
+    """Make the lock file *path*, if it is not there, as open to others as its directory.
+
+    Whoever shares the directory must be able to lock the file, whatever the umask of
+    the user who came first; write access is what an exclusive lock needs over NFS.
+    Bits are only added, and only to a file made here.
+    """
+    try:
+        fd = os.open(path, os.O_RDWR | os.O_CREAT | os.O_EXCL, 0o666)
+    except OSError:
+        return  # it is there, or the open that follows says why it cannot be
+    try:
+        with contextlib.suppress(OSError):  # it keeps the umask's mode, which still locks
+            mode = stat.S_IMODE(os.fstat(fd).st_mode)
+            shared = mode | (stat.S_IMODE(os.stat(path.parent).st_mode) & 0o666)
+            if shared != mode:
+                os.fchmod(fd, shared)
+    finally:
+        os.close(fd)
+
+
 def _open_lock(path: Path, *, create: bool = True) -> int:
     """Open the lock file *path*; read-only where it cannot be written."""
     # A pipe planted at the name must not hang, nor a link choose what gets created.
     flags = getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_NOFOLLOW", 0)
+    if create:
+        _share_new_lock(path)
     try:
         return os.open(path, os.O_RDWR | (os.O_CREAT if create else 0) | flags, 0o666)
     except OSError as exc:
@@ -897,22 +966,51 @@ def _open_lock(path: Path, *, create: bool = True) -> int:
             raise exc from None
 
 
+class _Lock(NamedTuple):
+    """An open lock file."""
+
+    fd: int
+    path: Path
+
+
 @contextlib.contextmanager
-def _flocked(fd: int, *, exclusive: bool) -> Iterator[bool]:
-    """Hold ``flock`` on *fd*; yield whether it had to wait."""
+def _flocked(lock: _Lock, *, exclusive: bool) -> Iterator[bool]:
+    """Hold ``flock`` on *lock*; yield whether it had to wait."""
     import fcntl
 
     mode = fcntl.LOCK_EX if exclusive else fcntl.LOCK_SH
     waited = False
     try:
-        fcntl.flock(fd, mode | fcntl.LOCK_NB)
-    except BlockingIOError:
-        waited = True
-        fcntl.flock(fd, mode)
+        try:
+            fcntl.flock(lock.fd, mode | fcntl.LOCK_NB)
+        except BlockingIOError:
+            waited = True
+            fcntl.flock(lock.fd, mode)
+    except OSError as exc:
+        raise _lock_refused(exc, lock.path) from exc
     try:
         yield waited
     finally:
-        fcntl.flock(fd, fcntl.LOCK_UN)  # also for a forked child that has the file
+        fcntl.flock(lock.fd, fcntl.LOCK_UN)  # also for a forked child that has the file
+
+
+@contextlib.contextmanager
+def _delete_turn(gate: _Lock) -> Iterator[None]:
+    """Pass *gate*, shared where its descriptor cannot take it exclusively.
+
+    NFS emulates ``flock`` with byte-range locks, so an exclusive one needs a
+    descriptor open for writing (``EBADF``, flock(2)), which another user's lock file
+    may not give. The gate only orders arrivals: a placement is excluded by the shared
+    lock a delete takes next, and a shared gate still waits behind a placement.
+    """
+    with contextlib.ExitStack() as turn:
+        try:
+            turn.enter_context(_flocked(gate, exclusive=True))
+        except HoldLockError as exc:
+            if exc.errno != errno.EBADF:
+                raise
+            turn.enter_context(_flocked(gate, exclusive=False))
+        yield
 
 
 def _can_lock() -> bool:
@@ -931,18 +1029,21 @@ def _own_lock_root() -> Path:
     root = canonical_holds_root()
     check_export_directory(root)
     if _can_lock():
-        root.mkdir(parents=True, exist_ok=True)
+        try:
+            root.mkdir(parents=True, exist_ok=True)
+        except OSError as exc:
+            raise _lock_refused(exc, root) from exc
     return root
 
 
 def _lock_files(root: Path, opened: contextlib.ExitStack, *, own: bool, create: bool) -> (
-    tuple[int, int] | None
+    tuple[_Lock, _Lock] | None
 ):
     """``(gate, lock)`` of *root*, closed with *opened*; ``None``: it cannot be locked.
 
     Only the *own* root must be lockable.
     """
-    fds: list[int] = []
+    locks: list[_Lock] = []
     for name in (_DELETE_GATE_FILENAME, _DELETE_LOCK_FILENAME):
         path = root / name
         try:
@@ -950,11 +1051,11 @@ def _lock_files(root: Path, opened: contextlib.ExitStack, *, own: bool, create: 
         except OSError as exc:
             # A lock file that is there and does not open may be in use: refuse.
             if own or exc.errno not in _CANNOT_CREATE or os.path.lexists(path):
-                raise
+                raise _lock_refused(exc, path) from exc
             return None
         opened.callback(os.close, fd)
-        fds.append(fd)
-    return fds[0], fds[1]
+        locks.append(_Lock(fd, path))
+    return locks[0], locks[1]
 
 
 def _ours_to_write(directory: Path, store: Path | None) -> bool:
@@ -995,14 +1096,14 @@ def _ready_to_lock(root: Path, store: Path | None) -> bool:
         root.mkdir(exist_ok=True)
     except OSError as exc:
         if exc.errno not in _CANNOT_CREATE:
-            raise
+            raise _lock_refused(exc, root) from exc
         return False
     return True
 
 
 def _delete_locks(
     extra_roots: Iterable[Path], store: Path | None, opened: contextlib.ExitStack
-) -> list[tuple[int, int]]:
+) -> list[tuple[_Lock, _Lock]]:
     """``(gate, lock)`` of every location a delete locks, in the order all deletes use."""
     own_root = _own_lock_root()
     if not _can_lock():
@@ -1044,14 +1145,15 @@ def deletion_guard(
     read-only or another user's.
 
     Raises:
-        OSError: a lock cannot be taken, so nothing may be deleted.
+        HoldLockError: a lock cannot be taken, so nothing may be deleted.
+        OSError: a location cannot be examined, so nothing may be deleted.
     """
     if getattr(_guarded, "held", False):
         yield  # a second pass of the gate would wait behind a placement that waits for us
         return
     with contextlib.ExitStack() as held:
         for gate, lock in _delete_locks(extra_roots, store, held):
-            with _flocked(gate, exclusive=True):
+            with _delete_turn(gate):
                 held.enter_context(_flocked(lock, exclusive=False))
         _guarded.held = True
         try:
@@ -1166,6 +1268,7 @@ def place_hold(
 
     Raises:
         HoldAuditUnavailableError: the audit log takes no entry; no hold was placed.
+        HoldLockError: a lock cannot be taken; no hold was placed.
         InvalidRegistryNameError: *registry* is not a single safe path component.
         ValueError: *reason* is blank or holds a lone surrogate, or *duration_days* is
             negative.
@@ -1282,6 +1385,7 @@ def release_hold(
 
     Raises:
         HoldAuditUnavailableError: the audit log takes no entry; nothing was released.
+        HoldLockError: a ledger cannot be locked; it and those after it were not released.
         InvalidRegistryNameError: *hold_id* contains a path separator or ``..``.
         HoldNotFoundError: no active hold with this id exists anywhere.
         StoredRecordError: no ledger that can be read holds it, and one is not UTF-8
