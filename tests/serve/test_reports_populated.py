@@ -74,6 +74,25 @@ def test_eval_regression_populated_and_score_parsing(tmp_path: Path) -> None:
     assert by_suite[("swe", "2026-05-03T00:00:00Z")]["score"] is None
 
 
+@pytest.mark.parametrize(
+    "stored", ["NaN", "Infinity", "1e999", "1" + "0" * 400, "true", '"0.9"']
+)
+def test_eval_regression_answers_no_score_for_what_is_not_a_finite_number(
+    tmp_path: Path, stored: str
+) -> None:
+    db = _db(tmp_path)
+    _make_eval_db(db)
+    con = sqlite3.connect(str(db))
+    con.execute(
+        "INSERT INTO eval_results VALUES ('bad', 1, ?, '2026-05-04T00:00:00Z', '0.51.0')",
+        (f'{{"score": {stored}}}',),
+    )
+    con.commit()
+    con.close()
+    _, rows = report_eval_regression(db, suite="bad")
+    assert [r["score"] for r in rows] == [None]
+
+
 def test_eval_regression_filters(tmp_path: Path) -> None:
     db = _db(tmp_path)
     _make_eval_db(db)

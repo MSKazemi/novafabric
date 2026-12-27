@@ -812,7 +812,8 @@ def report_eval_regression(
         for r in rows:
             score_raw = r["score_json"]
             try:
-                score = _json.loads(score_raw).get("score") if score_raw else None
+                # A NaN or infinity could not be written as JSON, so the whole report failed.
+                score = finite_number(_json.loads(score_raw).get("score")) if score_raw else None
             except Exception:  # noqa: BLE001
                 score = None
             out.append({
