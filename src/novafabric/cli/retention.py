@@ -844,6 +844,13 @@ def _emit_records(
             "tell which subject a capsule names (pii_pepper_unavailable).",
             err=True,
         )
+    if any((r.reason or "").startswith("inventory_incomplete") for r in records):
+        typer.echo(
+            "Note: a capsule that cannot be examined can stop the crypto-shred of any subject "
+            "(inventory_incomplete), not only its own. Repair each named capsule, or delete or "
+            "purge it, then run again; --json lists them under unknown_subjects.",
+            err=True,
+        )
     notice = sweep.notice(registry)
     if json_out:
         payload = plan_record(

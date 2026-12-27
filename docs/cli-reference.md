@@ -14915,7 +14915,9 @@ dashboard show the stored token, which can no longer be opened. Know before you 
   `apply` destroys a key, it tries the key on the text of each capsule that stays and names an HMAC
   that no key has under the current pepper. When the key opens a value, the item is `skipped`
   (`subject_in_retained_capsule`); when a file of such a capsule cannot be read, it is `skipped`
-  (`inventory_incomplete`), and the log names the capsule and the file. The files are read a line
+  (`inventory_incomplete`), and the log names the capsule and the file. Nobody can tell whose text
+  such a capsule holds, so it stops the shred of every subject, not only of the one it names; `plan`
+  and `apply` say so on stderr *(works today)*. The files are read a line
   at a time: a line, or a YAML or JSON document such as `env.lock`, of more than 16 MiB counts as
   one that cannot be read, and the reason says `(a file is over the read limit)`. `plan` and `apply --dry-run`
   show the same. When they cannot read the keys of `dek.db` without writing it, they warn and show
