@@ -740,9 +740,9 @@ def redact_cmd(
     evidence_digests entry is listed again with its new digest, so propose the
     capsule again afterwards. A file that did not match stays as listed and is
     named. Running this again also lists the files an older release's redaction
-    rewrote, where its redaction proof accounts for the difference. The proof is
-    not signed: those files are named and its unsafe_skips printed, so check them
-    before you propose the capsule.
+    rewrote, where its redaction proof accounts for the difference. The proof has
+    no signature: those files are named and its unsafe_skips printed, so check
+    them before you propose the capsule.
 
     While a legal hold is active, a retention binding with legal_hold: true
     matches the capsule, or a WORM lock is on the run, nothing is changed
