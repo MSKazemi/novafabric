@@ -43,7 +43,8 @@ def test_not_served_lines_escape_the_tool_name() -> None:
     record = {
         "tool_name": EVIL, "transport": "python",
         "extensions": {
-            "io.novafabric.tool_surface": "langchain.tool.observed",
+            "io.novafabric.tool_surface": "langchain.tool",
+            "io.novafabric.langchain_tool_seam": "observed",
             "io.novafabric.result_codec": "not-servable",
             "io.novafabric.not_servable_reason": EVIL,
         },
