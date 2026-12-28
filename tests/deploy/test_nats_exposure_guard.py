@@ -24,6 +24,9 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 LOOPBACK = ("127.0.0.1", "localhost", "[::1]", "::1")
 # Records of what earlier releases shipped; they are not instructions.
 HISTORY = ("CHANGELOG.md", "SECURITY.md", "docs/releases/", "changelog.d/", "tests/")
+# Folders that are never in a build or an image (.dockerignore lists them): working
+# records and research runs, not setups that a user is shipped or told to follow.
+NOT_SHIPPED = (".claude/", ".note", "data/", "design/", "experiments/", "papers/")
 
 
 def _tracked() -> list[str]:
@@ -33,7 +36,11 @@ def _tracked() -> list[str]:
         ).stdout
     except (OSError, subprocess.CalledProcessError):
         pytest.skip("needs a git checkout")
-    return [p for p in out.decode().split("\0") if p and (REPO_ROOT / p).is_file()]
+    return [
+        p
+        for p in out.decode().split("\0")
+        if p and not p.startswith(NOT_SHIPPED) and (REPO_ROOT / p).is_file()
+    ]
 
 
 def _read(path: str) -> str:
