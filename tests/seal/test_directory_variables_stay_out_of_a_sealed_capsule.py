@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import os
 import sys
 from collections.abc import Callable
 from pathlib import Path
@@ -156,9 +157,18 @@ def _daemon() -> None:
     from novafabric._paths import daemon_socket_path
     from novafabric.daemon.server import CaptureDaemon
 
-    daemon = CaptureDaemon(daemon_socket_path())
-    daemon.bind()
-    daemon.close()
+    # A unix socket path is limited to about 107 bytes, which a temporary folder can
+    # pass before the seal is looked at: bind it from the folder that holds the capsule.
+    socket_path = daemon_socket_path()
+    holder = Path(os.environ["NOVAFABRIC_HOME"]).parents[1]
+    back = os.getcwd()
+    os.chdir(holder)
+    try:
+        daemon = CaptureDaemon(socket_path.relative_to(holder))
+        daemon.bind()
+        daemon.close()
+    finally:
+        os.chdir(back)
 
 
 def _signing_key() -> None:
