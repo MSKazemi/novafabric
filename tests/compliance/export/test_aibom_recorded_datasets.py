@@ -539,7 +539,7 @@ def test_the_generate_route_counts_what_did_not_fit(
     with TestClient(server) as client:
         answer = client.post(
             "/api/aibom/generate",
-            headers={"Authorization": "Bearer t"},
+            headers={"Authorization": "Bearer t", "Host": "localhost"},
             json={"all": True},
         ).json()
 
