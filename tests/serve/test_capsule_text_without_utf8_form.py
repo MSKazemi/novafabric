@@ -160,7 +160,6 @@ _NIS2 = "/api/compliance/nis2?run_id=r1&incident_id=i"
         (_ANNEX, {"exit_code": _HALF}),
         (_ANNEX, {"novafabric_version": _HALF}),
         (_ANNEX, {"created_at": _HALF}),
-        (_NIS2, {"created_at": _HALF}),
         ("/api/governance/classify?run_id=r1", {"asset": _ASSET}),
     ],
 )
@@ -180,11 +179,10 @@ def test_a_compliance_view_is_answered(
     [
         ("/api/compliance/euaiact/export", {"status": _HALF}),
         ("/api/compliance/export/c2pa", {"status": _HALF}),
-        ("/api/compliance/export/nist-rmf", {"status": _HALF}),
         ("/api/compliance/export/ropa", {"run_id": _HALF}),
         ("/api/compliance/export/aibom", {"model": _HALF, "run_id": _HALF}),
     ],
-    ids=["euaiact", "c2pa", "nist-rmf", "ropa", "aibom"],
+    ids=["euaiact", "c2pa", "ropa", "aibom"],
 )
 def test_a_compliance_export_is_answered(
     tmp_path: Path, client: TestClient, url: str, fields: dict[str, str]
@@ -195,6 +193,26 @@ def test_a_compliance_export_is_answered(
 
     assert resp.status_code == 200, resp.text
     assert "\ufffd" in resp.text
+
+
+@pytest.mark.parametrize(
+    ("method", "url", "fields"),
+    [
+        ("GET", _NIS2, {"created_at": _HALF}),
+        ("POST", "/api/compliance/export/nist-rmf", {"status": _HALF}),
+    ],
+    ids=["nis2", "nist-rmf"],
+)
+def test_a_report_that_carries_none_of_the_text_is_answered(
+    tmp_path: Path, client: TestClient, method: str, url: str, fields: dict[str, str]
+) -> None:
+    """NIS2 does not take the detection time from the capsule, and no NIST AI RMF
+    score reads the run status, so neither answer has the text to show."""
+    _capsule(tmp_path, **fields)
+
+    resp = client.request(method, url, json=None if method == "GET" else {"run_id": "r1"})
+
+    assert resp.status_code == 200, resp.text
 
 
 def _unnamable_capsule(tmp_path: Path) -> None:
