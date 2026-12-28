@@ -15,6 +15,7 @@ Pinned here, for ``nova capsule delete``, a retention purge and the delete route
 from __future__ import annotations
 
 import os
+import sqlite3
 import threading
 from collections.abc import Callable
 from datetime import datetime, timedelta, timezone
@@ -455,6 +456,8 @@ def test_the_backup_does_not_take_delete_locks_for_a_ledger(
     with deletion_guard():
         pass
     assert (Path.cwd() / ".novafabric" / "registries" / ".delete.lock").is_file()
+    home.mkdir(exist_ok=True)
+    sqlite3.connect(home / "registry.db").close()  # a local backup needs one
 
     result = create_backup(tmp_path / "set.tar.gz", home=home)
 
