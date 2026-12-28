@@ -45,6 +45,17 @@ def _rows(conn: sqlite3.Connection) -> list[tuple[Any, ...]]:
     return [tuple(r) for r in conn.execute("SELECT * FROM runs_cache ORDER BY run_id")]
 
 
+def _log_writes(conn: sqlite3.Connection) -> None:
+    """Note ``(table, run_id)`` of every row written from here on."""
+    conn.execute("CREATE TEMP TABLE written (tbl TEXT, run_id TEXT)")
+    for table in ("runs_cache", "capsule_index_state", "capsule_docs"):
+        for event, row in (("INSERT", "NEW"), ("UPDATE", "NEW"), ("DELETE", "OLD")):
+            conn.execute(
+                f"CREATE TEMP TRIGGER log_{table}_{event} AFTER {event} ON {table} "
+                f"BEGIN INSERT INTO written VALUES ('{table}', {row}.run_id); END"
+            )
+
+
 @pytest.fixture()
 def capsules(tmp_path: Path) -> Path:
     for i in range(RUNS):
@@ -130,7 +141,7 @@ def test_a_changed_manifest_is_refreshed_and_only_that_row(
     conn: sqlite3.Connection, capsules: Path, field: str, value: Any, stored: Any
 ) -> None:
     before = {r[0]: r for r in _rows(conn)}
-    changes = conn.total_changes
+    _log_writes(conn)
     _write(capsules, 7, **{field: value})
     index_runs(capsules, conn, incremental=False)
     after = {r[0]: r for r in _rows(conn)}
@@ -138,7 +149,10 @@ def test_a_changed_manifest_is_refreshed_and_only_that_row(
     row = conn.execute(f"SELECT {column} FROM runs_cache WHERE run_id = 'run-07'").fetchone()
     assert row[0] == stored
     assert {k for k in after if after[k] != before[k]} == {"run-07"}
-    assert conn.total_changes == changes + 1
+    written = [tuple(r) for r in conn.execute("SELECT tbl, run_id FROM written")]
+    # One write of the runs index; the content index reads the changed capsule again.
+    assert [run for table, run in written if table == "runs_cache"] == ["run-07"]
+    assert {run for _, run in written} == {"run-07"}
 
 
 @pytest.mark.parametrize(
