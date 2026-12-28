@@ -173,6 +173,7 @@ def test_no_compliance_report_says_complete(tmp_path: Path, broken: bool) -> Non
         "processing_purposes": ["p"],
         "legal_basis": "b",
         "data_subject_categories": ["s"],
+        "personal_data_categories": ["c"],
     }
     (capsule / "redaction-manifest.json").write_text('{"entries": []}', encoding="utf-8")
     ropa = GDPRRoPAExporter(config).build_ropa_entry(capsule)
