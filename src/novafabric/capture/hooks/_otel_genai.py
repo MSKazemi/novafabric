@@ -218,10 +218,8 @@ def extract_request_attributes(
         reply, when there is one, names the model)
       - ``gen_ai.request.messages``  (defaults to ``[]``)
       - ``gen_ai.response.choices``  (defaults to ``[]``)
-      - ``gen_ai.usage.input_tokens``  (defaults to 0)
-      - ``gen_ai.usage.output_tokens``  (defaults to 0)
-      - ``nova.usage``  (``{}``: no count reported, so both 0s are filler; the
-        hook that reads the reply's usage replaces it)
+      - ``nova.usage``  (``{}``: no count reported; the hook that reads the
+        reply's usage replaces it, see :func:`record_usage`)
       - ``endpoint``  (the request URL)
     """
     if not isinstance(body, dict):
@@ -249,8 +247,6 @@ def extract_request_attributes(
         "gen_ai.response.model": model,
         "gen_ai.request.messages": messages,
         "gen_ai.response.choices": [],
-        "gen_ai.usage.input_tokens": 0,
-        "gen_ai.usage.output_tokens": 0,
         "nova.usage": {},
         "endpoint": _url_for_record(url),
     }
@@ -301,6 +297,16 @@ def extract_request_attributes(
     attrs["extensions"][REQUEST_SETTINGS_EXT] = digest_settings(settings)
 
     return attrs
+
+
+def record_usage(record: dict[str, Any], block: dict[str, Any] | None) -> None:
+    """Write the ``nova.usage`` *block* of a reply and, beside it, the
+    ``gen_ai.usage.*`` count of each side it states. A count the provider did not
+    report gets no field; a reported 0 stays 0."""
+    record["nova.usage"] = block or {}
+    for name in ("input_tokens", "output_tokens"):
+        if block and name in block:
+            record[f"gen_ai.usage.{name}"] = block[name]
 
 
 def build_record_envelope(

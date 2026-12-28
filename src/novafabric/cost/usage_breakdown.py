@@ -30,7 +30,7 @@ from collections.abc import Mapping
 
 from pydantic import BaseModel
 
-from novafabric.cost.pricing_catalog import usage_incomplete
+from novafabric.cost.pricing_catalog import measured_tokens, usage_incomplete
 from novafabric.cost.usage_types import NAMED_USAGE_FIELDS
 
 #: Named fields that are provider aggregates, excluded from composition (avoids double-counting).
@@ -146,10 +146,12 @@ def distinct_token_count(record: Mapping[str, object]) -> tuple[int | None, str 
 
     legacy = [_as_int(record.get(f"gen_ai.usage.{f}")) for f in ("input_tokens", "output_tokens")]
     if not usage and not any(legacy):
-        # The capture hook writes 0/0 when the provider sent no usage.
+        # No count, or the 0/0 an older capture hook wrote when the provider sent none.
         return None, "token counts not captured"
     input_tokens = _as_int(usage.get("input_tokens", legacy[0]))
     output_tokens = _as_int(usage.get("output_tokens", legacy[1]))
+    if output_tokens is None:  # an embeddings call returns none: measured as 0
+        output_tokens = measured_tokens(record)[1]
     if input_tokens is None or output_tokens is None or usage_incomplete(record):
         return None, "token counts not captured"
 

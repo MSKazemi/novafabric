@@ -164,8 +164,9 @@ _REQUIRED_TEXT: Final[tuple[str, ...]] = (
     "gen_ai.response.model",
 )
 #: Required numeric fields: kept when a number, else 0.
-_REQUIRED_NUMBERS: Final[tuple[str, ...]] = (
-    "duration_ms",
+_REQUIRED_NUMBERS: Final[tuple[str, ...]] = ("duration_ms",)
+#: Token counts: kept when a number, else left out; 0 would claim a measurement.
+_TOKEN_COUNTS: Final[tuple[str, ...]] = (
     "gen_ai.usage.input_tokens",
     "gen_ai.usage.output_tokens",
 )
@@ -282,6 +283,12 @@ def _usage(value: Mapping[str, Any]) -> dict[str, Any]:
     if extra or value.get("extra") == {}:
         kept["extra"] = extra
     return kept
+
+
+def _say_unreported(out: dict[str, Any]) -> None:
+    """A record that leaves out a token count must carry ``nova.usage``."""
+    if any(key not in out for key in _TOKEN_COUNTS):
+        out.setdefault("nova.usage", {})
 
 
 def _chars(value: Any) -> int:
@@ -514,9 +521,15 @@ def _minimized(
             out[key] = 0
             if key in record:
                 withhold(key, value)
+    for key in _TOKEN_COUNTS:
+        value = record.get(key)
+        if isinstance(value, (int, float)) and not isinstance(value, bool):
+            out[key] = value
+        elif key in record:
+            withhold(key, value)
     out[_MESSAGES] = []
     out[_CHOICES] = []
-    handled = {*_REQUIRED_TEXT, *_REQUIRED_NUMBERS, _MESSAGES, _CHOICES}
+    handled = {*_REQUIRED_TEXT, *_REQUIRED_NUMBERS, *_TOKEN_COUNTS, _MESSAGES, _CHOICES}
     for key, value in record.items():
         if key in handled:
             continue
@@ -539,6 +552,7 @@ def _minimized(
             withhold("error.message", value)
         elif key != "extensions":
             withhold(key, value, committed=key not in DELIVERY_FIELDS, listed=field_name(key))
+    _say_unreported(out)
     extensions: dict[str, Any] = {}
     raw_extensions = record.get("extensions")
     if isinstance(raw_extensions, dict):
@@ -604,10 +618,15 @@ def _skeleton(record: Any, policy: RunContentPolicy) -> dict[str, Any]:
     for key in _REQUIRED_NUMBERS:
         value = source.get(key)
         out[key] = value if isinstance(value, int) and not isinstance(value, bool) else 0
+    for key in _TOKEN_COUNTS:
+        value = source.get(key)
+        if isinstance(value, int) and not isinstance(value, bool):
+            out[key] = value
     usage = source.get("nova.usage")
     # Without a block the record's own 0s would read as they do in an older capsule.
     if isinstance(usage, dict):
         out["nova.usage"] = _usage(usage)
+    _say_unreported(out)
     out[_MESSAGES] = []
     out[_CHOICES] = []
     if out["status"] not in ("success", "error"):

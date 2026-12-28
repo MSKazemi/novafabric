@@ -40,6 +40,7 @@ from novafabric.capture._request_digests import digest_settings
 from novafabric.capture.hooks._aws_eventstream import Decoder, Message
 from novafabric.capture.hooks._finish_reason import attach_provider_finish_reasons
 from novafabric.capture.hooks._ollama import RESPONSE_NOT_RECORDED_EXT
+from novafabric.capture.hooks._otel_genai import record_usage
 from novafabric.capture.hooks._sdk_streams import API_SURFACE_EXT, attach_stream_info
 from novafabric.capture.hooks._stream_body import (
     PADDING_FIELD,
@@ -346,10 +347,6 @@ class StreamFolder:
 # ── the record ──────────────────────────────────────────────────────────────
 
 
-def _count(value: Any) -> int:
-    return value if isinstance(value, int) and not isinstance(value, bool) and value >= 0 else 0
-
-
 def _tool_refs(
     folded: Folded, streamed: bool
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]], int]:
@@ -442,9 +439,7 @@ def apply_response(
     if finish is not None:
         record["gen_ai.response.finish_reasons"] = [finish]
         attach_provider_finish_reasons(record, [str(folded.stop_reason)], [finish])
-    record["gen_ai.usage.input_tokens"] = _count(folded.usage.get("inputTokens"))
-    record["gen_ai.usage.output_tokens"] = _count(folded.usage.get("outputTokens"))
-    record["nova.usage"] = usage_from_bedrock(folded.usage)
+    record_usage(record, usage_from_bedrock(folded.usage))
     if folded.final is not None:
         extensions[BEDROCK_FINAL_EXT] = folded.final
     note_dropped_tool_calls(record, dropped)

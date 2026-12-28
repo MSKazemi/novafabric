@@ -27,9 +27,9 @@ class TestExtractRequestAttributes:
         assert attrs["gen_ai.response.model"] == "gpt-4o"
         assert attrs["gen_ai.request.messages"] == []
         assert attrs["gen_ai.response.choices"] == []
-        assert attrs["gen_ai.usage.input_tokens"] == 0
-        assert attrs["gen_ai.usage.output_tokens"] == 0
-        assert attrs["nova.usage"] == {}  # so both 0s read as "not reported"
+        assert "gen_ai.usage.input_tokens" not in attrs  # nothing reported, no filler 0
+        assert "gen_ai.usage.output_tokens" not in attrs
+        assert attrs["nova.usage"] == {}
         assert attrs["endpoint"] == "https://api.openai.com/v1/chat/completions"
 
     def test_temperature_extracted_when_present(self) -> None:

@@ -16391,17 +16391,20 @@ model-call record as an additive `nova.usage` block — `cached_tokens`
 `total_tokens`, plus an open `extra` map for provider usage types NovaFabric does
 not yet name. Values are copied verbatim from the provider payload (never
 re-tokenized locally); an absent field means *not reported*, never zero. The
-older `gen_ai.usage.input_tokens` and `gen_ai.usage.output_tokens` fields differ:
-a captured call's record always holds them, so they read 0 when the provider sent
-nothing, while `nova.usage` omits the count. Every new record has the block (works
-today): `{}` means that no count was reported. That holds for the SDK and HTTP hooks,
-Ollama and Bedrock included, `nova api-proxy` and OTLP ingest; a third-party hook plugin
-writes its own record and may leave it out. Readers treat a 0 that the block does not
-state as unknown (works today): the capsule viewer, the dashboard's token fields, the
-`nova query` index, the OTel GenAI and OTLP export, the spool events, the AIBOM, cost and
-budgets. The one exception is a reply whose total equals its input: its output is 0.
-A record with no block is from an older version and reads as before: a 0 output beside
-a reported input counts as measured. At
+older `gen_ai.usage.input_tokens` and `gen_ai.usage.output_tokens` fields follow the
+same rule (works today): a count the provider did not send has no field, and a reported
+0 stays 0. Every new record has the block (works today): `{}` means that no count was
+reported. That holds for the SDK and HTTP hooks, Ollama and Bedrock included,
+`nova api-proxy` and OTLP ingest; a third-party hook plugin writes its own record and
+may leave it out. Records from earlier versions hold 0 where nothing was sent, so
+readers still treat a 0 that the block does not state as unknown (works today): the
+capsule viewer, the dashboard's token fields, the `nova query` index, the OTel GenAI and
+OTLP export, the spool events, the AIBOM, cost and budgets. A reply whose total equals
+its input has no output: it reads as 0. A record with no block is from an older version
+still and reads as before: a 0 output beside a reported input counts as measured.
+Mocked replay still serves 0 for a count the record does not hold, because the provider
+SDKs' reply types require a number. A tool that reads `model-calls.jsonl` itself must
+allow the two fields to be absent. At
 capsule finalize the per-type sums are rolled up into an optional `usage_totals`
 block in `capsule.yaml` — all offline, no server required. A `model-calls.jsonl`
 line that is not valid JSON, or a count that is negative, not an integer or past the
@@ -16420,8 +16423,8 @@ recorded cost are priced from the merged local pricing catalog and labeled
 `basis=estimated`; models absent from every catalog layer stay `unpriced`
 (cost 0.0, exactly the pre-catalog behavior). Row amounts and totals are summed
 at full precision and rounded to 6 decimal places only when printed.
-A `0`/`0` token pair with no `nova.usage` count means the provider sent no usage, so
-the call is `unpriced`. So is a cut stream, or a call with only one of the two counts:
+A call with no token counts (or, from an earlier version, a `0`/`0` pair with no
+`nova.usage` count) is one the provider sent no usage for, so it is `unpriced`. So is a cut stream, or a call with only one of the two counts:
 its counts are only part of the call (an embeddings call has no output tokens and is priced). `unpriced_calls` (JSON) counts the calls in no total; when it
 is not zero the totals are lower bounds, and the table adds a `partial:` line.
 

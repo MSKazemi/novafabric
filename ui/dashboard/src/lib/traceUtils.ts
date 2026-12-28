@@ -145,10 +145,10 @@ export interface NormalizedToolCall {
 /**
  * A model call's token count, or undefined when it was not reported.
  *
- * The rule of `measured_tokens` in `cost/pricing_catalog.py`: `gen_ai.usage.*` is
- * required, so capture writes 0 when the provider sent nothing. `nova.usage` holds only
- * the counts that were sent; a 0 it does not state is unknown. A record without the
- * block is from an older version and is shown as recorded.
+ * The rule of `measured_tokens` in `cost/pricing_catalog.py`: capture leaves out the
+ * field of a count the provider did not send. Older versions wrote 0 there, and
+ * `nova.usage` holds only the counts that were sent, so a 0 it does not state is unknown.
+ * A record without the block is from an older version still and is shown as recorded.
  */
 export function measuredTokens(
   raw: Record<string, unknown>,
@@ -163,7 +163,7 @@ export function measuredTokens(
   if (stated !== undefined || name === 'input_tokens') return stated;
   // An embeddings reply has no output: its total is its input.
   const total = count(block.total_tokens);
-  return recorded === 0 && total !== undefined && total === count(block.input_tokens) ? 0 : undefined;
+  return total !== undefined && total === count(block.input_tokens) ? 0 : undefined;
 }
 
 // ─── Normalisers ──────────────────────────────────────────────────────────────

@@ -17,6 +17,7 @@ from novafabric.capture.hooks._lifecycle import MODEL_CALLS, tracked
 from novafabric.capture.hooks._otel_genai import (
     build_record_envelope,
     extract_request_attributes,
+    record_usage,
 )
 from novafabric.capture.hooks._sdk_errors import (
     SDK_ERROR_EXT,
@@ -438,9 +439,7 @@ class OpenAIHook:
         if choice and choice["finish_reason"] is not None:
             record["gen_ai.response.finish_reasons"] = [choice["finish_reason"]]
         usage = _get(response, "usage")
-        record["gen_ai.usage.input_tokens"] = int(_get(usage, "input_tokens") or 0)
-        record["gen_ai.usage.output_tokens"] = int(_get(usage, "output_tokens") or 0)
-        record["nova.usage"] = usage_from_openai_responses(usage) or {}
+        record_usage(record, usage_from_openai_responses(usage))
         if returned_failed:
             error = _get(response, "error")
             record["error"] = {
@@ -545,14 +544,8 @@ class OpenAIHook:
         # Response-side fields the SDK lets us populate richly.
         record["gen_ai.response.model"] = getattr(response, "model", record["gen_ai.request.model"])
         record["gen_ai.response.choices"] = choices
-        record["gen_ai.usage.input_tokens"] = (
-            getattr(usage, "prompt_tokens", 0) if usage else 0
-        )
-        record["gen_ai.usage.output_tokens"] = (
-            getattr(usage, "completion_tokens", 0) if usage else 0
-        )
         # ADR-0132: the counts the provider reported, verbatim, and only those.
-        record["nova.usage"] = usage_from_openai(usage) or {}
+        record_usage(record, usage_from_openai(usage))
         # One finish reason per choice, so written only when every choice
         # delivered one (the attribute is optional in OTel GenAI).
         delivered_reasons = [f for f in finish_reasons if f is not None]

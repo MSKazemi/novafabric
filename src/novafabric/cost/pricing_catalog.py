@@ -527,11 +527,12 @@ def _prices_tokens(entry: PricingEntry, usage_type: str) -> bool:
 def measured_tokens(record: Mapping[str, Any]) -> tuple[int | None, int | None]:
     """A record's ``(input, output)`` token counts; ``None`` for one not reported.
 
-    ``gen_ai.usage.*`` is required by the schema, so the capture hooks write 0
-    when the provider sent nothing. ``nova.usage`` says which: a 0 it does not state
-    was not reported, unless the reply's total equals its input. A record without the
-    block is from an older version; there the output 0 of a call that reported input
-    is read as a measurement. Use this wherever a count is shown, sent on or summed.
+    Capture leaves out the ``gen_ai.usage.*`` field of a count the provider did not
+    send. Older versions wrote 0 there, and ``nova.usage`` says which: a 0 it does not
+    state was not reported. In both, a reply whose total equals its input has no
+    output: 0. A record without the block is from an older version still; there the
+    output 0 of a call that reported input is read as a measurement. Use this
+    wherever a count is shown, sent on or summed.
     """
     found = record.get("nova.usage")
     has_block = isinstance(found, Mapping)
@@ -546,7 +547,7 @@ def measured_tokens(record: Mapping[str, Any]) -> tuple[int | None, int | None]:
         stated = _as_count(block.get(name))
         if scalar:
             return scalar
-        if scalar is None or stated is not None:
+        if stated is not None or (scalar is None and not has_block):
             return stated
         if name == "output_tokens" and not cut:
             if has_block:
@@ -554,7 +555,7 @@ def measured_tokens(record: Mapping[str, Any]) -> tuple[int | None, int | None]:
                 same = total is not None and total == _as_count(block.get("input_tokens"))
                 return 0 if same else None
             return 0 if _as_count(record.get("gen_ai.usage.input_tokens")) else None
-        return None  # a model call has input: this 0 is the writer's filler
+        return None  # a model call has input: a 0 here is an older writer's filler
 
     return count("input_tokens"), count("output_tokens")
 
