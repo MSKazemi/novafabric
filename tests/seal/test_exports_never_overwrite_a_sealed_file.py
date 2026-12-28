@@ -115,8 +115,21 @@ def test_a_named_output_may_still_add_a_file_the_seal_does_not_cover(tmp_path: P
 
 
 def test_an_unsealed_capsule_is_written_as_before(tmp_path: Path) -> None:
-    capsule = _capture(tmp_path, _MODEL_CALL + _JOB_RECEIPT, mark_provenance=True)
+    capsule = _capture(tmp_path, _MODEL_CALL + _JOB_RECEIPT)
 
     for args in (["energy", "attest", str(capsule)], ["export-c2pa", str(capsule)]):
         result = runner.invoke(app, args)
         assert result.exit_code == 0, result.output
+
+
+def test_an_unsealed_capsule_keeps_a_marker_its_manifest_lists(tmp_path: Path) -> None:
+    capsule = _capture(tmp_path, _MODEL_CALL, mark_provenance=True)
+    before = (capsule / MARKER).read_bytes()
+
+    result = runner.invoke(app, ["export-c2pa", str(capsule)])
+
+    assert result.exit_code == 1, result.output
+    assert (capsule / MARKER).read_bytes() == before
+    outside = tmp_path / "manifest.json"
+    result = runner.invoke(app, ["export-c2pa", str(capsule), "--output", str(outside)])
+    assert result.exit_code == 0 and outside.is_file(), result.output
