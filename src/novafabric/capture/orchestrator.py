@@ -54,6 +54,7 @@ from novafabric.capture.finalize import (
     finalize_capsule,
     record_unsealed,
     seal_capsule,
+    settle_masked_media,
     write_redacted_manifest,
 )
 from novafabric.capture.git_context import git_context
@@ -873,6 +874,9 @@ class CaptureOrchestrator:
             proof["masker_findings"] = masker_findings
             proof["masker_errors"] = masker_errors
             proof = recompute_chain_hash(proof)
+        # A stored media blob may just have been masked: its references follow,
+        # before the manifest lists it.
+        proof = settle_masked_media(capsule_dir, scanner, proof)
         # redaction-proof.json is written once, after the manifest and the
         # late-written files (lineage.jsonl) are scanned too — see below.
 

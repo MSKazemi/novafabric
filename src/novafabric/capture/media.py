@@ -33,6 +33,9 @@ kept on the part.
 
 Parts that reference media by URL (no inline bytes at the boundary) are left
 untouched — NovaFabric never fetches content just to hash it (spec §Edge cases).
+
+A stored blob is scanned for secrets like any other capsule file, so its reference
+follows what the scan did (:func:`reconcile_masked_media`).
 """
 
 from __future__ import annotations
@@ -46,7 +49,7 @@ import logging
 import os
 import re
 from pathlib import Path
-from typing import Any, Iterator
+from typing import Any, Iterator, Mapping
 
 from novafabric._capsule_fs import (
     CapsuleEntryError,
@@ -54,9 +57,10 @@ from novafabric._capsule_fs import (
     make_capsule_dir,
     read_required_capsule_file,
     read_required_capsule_member,
+    remove_capsule_file,
     replace_capsule_file,
 )
-from novafabric._lines import parse_jsonl_text
+from novafabric._lines import parse_jsonl_text, split_lines
 
 #: Opt-in gate for byte capture (ADR-0125 D2). Set by the orchestrator when
 #: ``nova capture --capture-media`` is passed; read in the workload subprocess
@@ -76,6 +80,8 @@ MEDIA_TYPES: tuple[str, ...] = ("image", "audio", "video", "document")
 
 _ULID_RE = re.compile(r"^[0-7][0-9A-HJKMNP-TV-Z]{25}\Z")
 _CONTENT_HASH_RE = re.compile(r"^sha256:[0-9a-f]{64}\Z")
+#: A blob as :func:`_store_blob` names it: the hex digest of its bytes, and an extension.
+_BLOB_REF_RE = re.compile(r"^outputs/([0-9a-f]{64})\.([a-z0-9]+)\Z")
 _DATA_URL_RE = re.compile(r"^data:([a-z]+/[A-Za-z0-9.+-]+);base64,(.*)$", re.DOTALL)
 
 #: media_type → blob filename extension (fallback: ``bin``).
@@ -432,7 +438,7 @@ def _iter_content_media(content: Any) -> Iterator[dict[str, Any]]:
         pending.append(part.get("guardContent"))
 
 
-def _iter_message_media(messages: Any) -> Iterator[dict[str, Any]]:
+def iter_message_media(messages: Any) -> Iterator[dict[str, Any]]:
     """Yield the MediaPart blocks of a message list."""
     if isinstance(messages, list):
         for message in messages:
@@ -442,12 +448,12 @@ def _iter_message_media(messages: Any) -> Iterator[dict[str, Any]]:
 
 def _iter_record_media(record: dict[str, Any]) -> Iterator[dict[str, Any]]:
     """Yield every MediaPart block embedded in one model-call record."""
-    yield from _iter_message_media(record.get("gen_ai.request.messages"))
+    yield from iter_message_media(record.get("gen_ai.request.messages"))
     choices = record.get("gen_ai.response.choices")
     if isinstance(choices, list):
         for choice in choices:
             if isinstance(choice, dict):
-                yield from _iter_message_media([choice.get("message")])
+                yield from iter_message_media([choice.get("message")])
 
 
 def converse_comparison_form(messages: Any) -> Any:
@@ -460,10 +466,10 @@ def converse_comparison_form(messages: Any) -> Any:
     """
     rewritten = _process_messages(messages, Path(), False)  # no bytes, so no directory
     messages = messages if rewritten is None else rewritten
-    if next(_iter_message_media(messages), None) is None:
+    if next(iter_message_media(messages), None) is None:
         return messages
     out = copy.deepcopy(messages)
-    for media in _iter_message_media(out):
+    for media in iter_message_media(out):
         media["blob_ref"] = None
     return out
 
@@ -564,6 +570,112 @@ def verify_media_blobs(capsule_dir: Path) -> list[str]:
                 f"recorded {recorded} != stored {actual}"
             )
     return errors
+
+
+def _masked_blobs(
+    capsule_dir: Path, records: list[dict[str, Any]], proof: Mapping[str, Any]
+) -> dict[str, bytes | None]:
+    """``blob_ref`` -> what is left of each stored blob masking changed (``None``: nothing).
+
+    Only a blob the scan read exactly as recorded, per the redaction proof's
+    ``hash_before_redaction``: one that differed already is not repaired, so it
+    stays an integrity error.
+    """
+    read_as = {
+        str(t.get("ref")): t.get("hash_before_redaction")
+        for t in proof.get("targets", [])
+        if isinstance(t, dict)
+    }
+    changed: dict[str, bytes | None] = {}
+    for record in records:
+        for media in _iter_record_media(record):
+            ref, recorded = media.get("blob_ref"), media.get("content_hash")
+            if not isinstance(ref, str):
+                continue
+            named = _BLOB_REF_RE.match(ref)
+            if named is None or recorded != f"sha256:{named[1]}" or read_as.get(ref) != recorded:
+                continue
+            try:
+                data = read_required_capsule_file(
+                    capsule_dir, ref, operation="media masking"
+                )
+            except CapsuleRequiredFileError:
+                continue  # left as recorded: ``nova validate`` reports it
+            if data is None or hashlib.sha256(data).hexdigest() != named[1]:
+                changed[ref] = data
+    return changed
+
+
+def _model_call_lines(capsule_dir: Path) -> list[tuple[str, dict[str, Any] | None]]:
+    """``(line, record)`` for every line of ``model-calls.jsonl``, endings kept."""
+    text = read_required_capsule_member(
+        capsule_dir / "model-calls.jsonl", operation="media masking",
+        errors="surrogateescape",
+    )
+    lines: list[tuple[str, dict[str, Any] | None]] = []
+    for line in split_lines(text or "", keepends=True):
+        parsed = parse_jsonl_text(line)[0]
+        lines.append((line, parsed[0][1] if parsed else None))
+    return lines
+
+
+def masked_media_refs(capsule_dir: Path, proof: Mapping[str, Any]) -> list[str]:
+    """The stored blobs that masking rewrote and that are still in the capsule."""
+    records = [r for _, r in _model_call_lines(capsule_dir) if r is not None]
+    changed = _masked_blobs(capsule_dir, records, proof)
+    return [ref for ref, data in changed.items() if data is not None]
+
+
+def reconcile_masked_media(capsule_dir: Path, proof: Mapping[str, Any]) -> list[str]:
+    """Make each media reference agree with the blob masking left; return the old refs.
+
+    A rewritten blob is moved to the name of its new bytes, and every part that
+    referenced it takes the new ``content_hash``, ``byte_size`` and ``blob_ref``.
+    A dropped blob leaves a reference without bytes (``blob_ref: null``) that
+    keeps the hash and size of what the model saw. Both are ``redacted: true``.
+    Call it after the secret scan and the maskers, before the manifest lists the
+    blobs (:func:`collect_media_artifacts`).
+    """
+    lines = _model_call_lines(capsule_dir)
+    records = [r for _, r in lines if r is not None]
+    changed = _masked_blobs(capsule_dir, records, proof)
+    if not changed:
+        return []
+
+    moved: dict[str, str] = {}
+    for ref, data in changed.items():
+        if data is not None:
+            moved[ref] = f"outputs/{hashlib.sha256(data).hexdigest()}{Path(ref).suffix}"
+            # The new name first: a stop here leaves the old reference reportable.
+            replace_capsule_file(capsule_dir, moved[ref], data, operation="media masking")
+
+    out: list[str] = []
+    for line, record in lines:
+        parts = [] if record is None else [
+            m for m in _iter_record_media(record) if m.get("blob_ref") in changed
+        ]
+        if not parts:
+            out.append(line)
+            continue
+        for media in parts:
+            old = media["blob_ref"]
+            data = changed[old]
+            media["redacted"] = True
+            media["blob_ref"] = moved.get(old)
+            if data is not None:
+                media["content_hash"] = f"sha256:{hashlib.sha256(data).hexdigest()}"
+                media["byte_size"] = len(data)
+        out.append(json.dumps(record) + line[len(line.rstrip("\r\n")):])
+    replace_capsule_file(
+        capsule_dir, "model-calls.jsonl",
+        "".join(out).encode("utf-8", errors="surrogateescape"),
+        operation="media masking",
+    )
+
+    for ref, data in changed.items():
+        if data is not None and ref not in moved.values():
+            remove_capsule_file(capsule_dir, ref, operation="media masking")
+    return list(changed)
 
 
 def _media_part_validator() -> Any:

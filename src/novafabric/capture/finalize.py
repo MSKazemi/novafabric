@@ -107,6 +107,37 @@ def _sha256(data: bytes) -> str:
     return "sha256:" + hashlib.sha256(data).hexdigest()
 
 
+def settle_masked_media(
+    capsule_dir: Path, scanner: SecretScannerV0, proof: dict[str, Any]
+) -> dict[str, Any]:
+    """Make media references agree with the blobs the scan and the maskers changed.
+
+    A rewritten blob is scanned once more first (masking one of two keys written
+    together can uncover the other), so the name it takes is of its final bytes.
+    Fail-open: a failure is logged and leaves a mismatch ``nova validate`` reports.
+    Returns the proof, with that second scan folded in.
+    """
+    from novafabric.capture.media import (  # noqa: PLC0415
+        masked_media_refs,
+        reconcile_masked_media,
+    )
+
+    try:
+        for ref in masked_media_refs(capsule_dir, proof):
+            targets, findings, _removed = scanner.scan_and_redact_refs(
+                [(ref, "output-artifact")]
+            )
+            for target in targets:
+                proof = scanner.fold_rescan(proof, target, findings)
+        reconcile_masked_media(capsule_dir, proof)
+    except Exception as exc:  # noqa: BLE001 -- never fails the capture
+        logger.warning(
+            "novafabric: media references not updated after masking (%s)",
+            type(exc).__name__,
+        )
+    return proof
+
+
 def extend_masker_results(
     proof: dict[str, Any],
     findings: list[dict[str, Any]],
@@ -737,6 +768,7 @@ def _finalize_written_capsule(
             if masking_pipeline is not None:
                 findings, errors = masking_pipeline.run(capsule_dir, run_id=run_id)
                 scanned = extend_masker_results(scanned, findings, errors)
+            scanned = settle_masked_media(capsule_dir, scanner, scanned)
             # With maskers, ``proof`` stays unset until the manifest is masked too:
             # a capsule not masked that far counts as unscanned (see above).
             if masking_pipeline is None:

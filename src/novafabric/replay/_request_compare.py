@@ -55,7 +55,7 @@ from novafabric.capture.hooks._otel_genai import (
     _with_system,
 )
 from novafabric.capture.hooks._tool_call_refs import parse_tool_arguments
-from novafabric.capture.media import converse_comparison_form
+from novafabric.capture.media import converse_comparison_form, iter_message_media
 from novafabric.pii.envelope import TOKEN_RE
 from novafabric.replay._recorded_pack import pack_of
 from novafabric.replay._served_answer import served_answer
@@ -474,6 +474,12 @@ def rewritten_at_capture(record: Mapping[str, Any]) -> tuple[bool, bool]:
 
     def side(name: str, key: str) -> bool:
         if name in marked:
+            return True
+        # A stored media blob that was masked: its hash and size are not what was sent.
+        if name == REQUEST_SIDE and any(
+            media.get("redacted") and media.get("blob_ref")
+            for media in iter_message_media(record.get(key))
+        ):
             return True
         return TOKEN_RE.search(json.dumps(record.get(key), default=str)) is not None
 

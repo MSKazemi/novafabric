@@ -1084,6 +1084,13 @@ still holds the bytes matches one that holds references. Media in a Converse
 *response* is not externalised: it stays in the record's
 `io.novafabric.bedrock.*` extensions.
 
+A stored blob is scanned for secrets like any other capsule file, and at the end
+of a capture its references follow the result. A masked text blob is stored under
+the SHA-256 of the masked bytes, with `content_hash`, `byte_size` and `blob_ref`
+updated and `redacted: true`; a mocked replay then does not compare that request.
+A dropped binary blob leaves `blob_ref: null` and `redacted: true`, keeping the
+hash and size of the original bytes.
+
 ```bash
 nova media list <capsule-dir>          # table: type, media_type, hash, bytes, blob_ref, redacted
 nova media list --json <capsule-dir>   # machine-readable, one object per media part

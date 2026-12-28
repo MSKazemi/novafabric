@@ -373,6 +373,9 @@ def _redact_capsule(
             proof["masker_findings"] = []
             proof["masker_errors"] = withheld
             proof = recompute_chain_hash(proof)
+        from novafabric.capture.finalize import settle_masked_media  # noqa: PLC0415
+
+        proof = settle_masked_media(capsule, scanner, proof)
         proof = scanner.residual_scan(proof)
         atomic_write_bytes(
             capsule / PROOF_NAME,
