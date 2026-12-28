@@ -32,7 +32,7 @@ const COMPACT: readonly CompactCommand[] = [
     ["--citations", "NF-056: bind each model/dataset component to its source capsule/evidence digest (+ ADR-0097 inclusion proof when present). Default off (byte-stable).", {"type": "toggle"}],
     ["--tlp", "NF-056: TLP 2.0 distribution marker (TLP:CLEAR|GREEN|AMBER|AMBER+STRICT|RED). Default: none."],
     ["--model-card", "NF-056: add a model-card externalReference to each model component. 'auto' derives a registry URI; or pass an explicit path/URI. Default: none."],
-    ["--include-datasets", "Emit type:data dataset components from lineage (default on).", {"type": "toggle", "defaultValue": "true", "offFlag": "--no-include-datasets"}],
+    ["--include-datasets", "Emit type:data components for the datasets the run recorded (default on).", {"type": "toggle", "defaultValue": "true", "offFlag": "--no-include-datasets"}],
   ]],
   ["aibom status", "audit", "Show how many capsules have a valid aibom.json.", [
     ["--capsules-dir", "Directory containing capsules. Default: $NOVAFABRIC_CAPSULE_DIR or $NOVAFABRIC_HOME/capsules."],
@@ -176,6 +176,7 @@ const COMPACT: readonly CompactCommand[] = [
     ["--profile", "Compliance profile ID: nist-ai-rmf, eu-ai-act-high-risk, gdpr, soc2-type2, iso42001, scientific-reproducibility. Or a path to a custom profile YAML.", {"defaultValue": "nist-ai-rmf"}],
     ["--output", "Output ZIP path"],
     ["--require-seal", "Score only files a verifying seal covers, also where sealing is not configured (it is always so where it is)", {"type": "toggle"}],
+    ["--allow-unsafe-skips", "Include capsules whose redaction-proof.json records unsafe_skips or is not usable (as nova export-blob).", {"type": "toggle"}],
   ]],
   ["audit coverage", "audit", "Show regulatory control coverage for a data directory (CI gate).", [
     ["--data-dir", "Data root holding a capsules/ directory. Default: the capsules `nova capture` writes ($NOVAFABRIC_CAPSULE_DIR, else $NOVAFABRIC_HOME/capsules)."],
@@ -313,10 +314,10 @@ const COMPACT: readonly CompactCommand[] = [
     ["--report", "Write the RebuildReport JSON here"],
   ]],
   ["comment add", "debug", "Append an immutable comment to a capsule's comments.jsonl (experimental).", [
-    ["--subject", "Annotated object: a capsule directory path or a sha256:<hex> digest.", {"required": true}],
+    ["--subject", "Annotated object: a capsule directory path, a sha256:<hex> digest, or asset://<type>/<name>@<version> of a registered asset.", {"required": true}],
     ["--body", "Free-text comment body (secret-scanned).", {"required": true}],
     ["--author", "Author identity (default: local username)."],
-    ["--kind", "What the subject addresses: capsule | span | run | score | asset.", {"type": "select", "defaultValue": "capsule", "options": ["", "capsule", "span", "run", "score", "asset"]}],
+    ["--kind", "What the subject addresses: capsule | span | run | score | asset. Default: asset for an asset:// subject, else capsule.", {"type": "select", "defaultValue": "", "options": ["", "capsule", "span", "run", "score", "asset"]}],
     ["--reply-to", "comment_id this comment replies to (or supersedes)."],
     ["--tag", "Optional label; repeatable. (repeatable — add more in your terminal)"],
     ["--tombstone", "Retract the comment named by --reply-to (append-only delete).", {"type": "toggle"}],
@@ -942,7 +943,7 @@ const COMPACT: readonly CompactCommand[] = [
     ["--worm-retention-days", "Retention window in days for --worm (default: 365).", {"type": "number", "defaultValue": "365"}],
     ["--strict", "A seal that exists must cover everything. Refuse (exit 1, nothing written) a member holding any file its seal does not cover: added after sealing, or sealed before per-file digests. Without it, added files are left out and listed, and the older seal is recorded. An unsealed member still exports.", {"type": "toggle"}],
     ["--allow-unsafe-skips", "Permit export when a member's redaction-proof.json records unsafe_skips entries (mirrors nova export-evidence).", {"type": "toggle"}],
-    ["--out", "Also write a local copy of export-manifest.json to this path."],
+    ["--out", "Also write a local copy of export-manifest.json to this path. That copy holds no member blobs: verify it with --dest <the export destination>."],
     ["--public-key-out", "Write the signer's public key PEM here, for out-of-band distribution to manifest verifiers."],
   ]],
   ["export-c2pa", "audit", "Export a C2PA v2.3 provenance manifest from a capsule.", [
@@ -1018,6 +1019,7 @@ const COMPACT: readonly CompactCommand[] = [
     ["--data-dir", "Capsule data directory containing capsule.yaml and payload files.", {"required": true}],
     ["--contact-email", "Optional contact email written to bag-info.txt.", {"defaultValue": ""}],
     ["--no-audit-report", "Exclude audit-report.json from the bag payload even if present.", {"type": "toggle"}],
+    ["--allow-unsafe-skips", "Permit export when redaction-proof.json records unsafe_skips or is not usable (as nova export-blob).", {"type": "toggle"}],
   ]],
   ["export-examiner iso42001", "audit", "Export an ISO/IEC 42001 AI Management System evidence package.", [
     ["--output", "Output path for the ISO 42001 evidence package ZIP.", {"required": true}],
@@ -1056,6 +1058,7 @@ const COMPACT: readonly CompactCommand[] = [
     ["--output", "Path to write the NIS2 incident report JSON file.", {"required": true}],
     ["--incident-id", "Operator-assigned incident identifier.", {"required": true}],
     ["--phase", "NIS2 reporting phase: 1 (initial, ≤24h) | 2 (detailed, ≤72h) | 3 (final, ≤1 month).", {"type": "number", "defaultValue": "1"}],
+    ["--detected-at", "When the incident was first detected: ISO 8601 with a UTC offset, such as 2026-06-12T10:00:00+02:00. Without it first_detection_timestamp is missing."],
   ]],
   ["export-nist-rmf", "audit", "Export a NIST AI RMF 1.0 risk report from a capsule.", [
     ["capsule-dir", "", {"required": true}],
@@ -1093,6 +1096,7 @@ const COMPACT: readonly CompactCommand[] = [
   ["export-rocrate", "audit", "Export a capsule as an RO-Crate v1.1 ZIP archive.", [
     ["capsule-dir", "", {"required": true}],
     ["--output", "Output ZIP file path (default: <capsule_dir>.rocrate.zip)"],
+    ["--allow-unsafe-skips", "Permit export when redaction-proof.json records unsafe_skips or is not usable (as nova export-blob).", {"type": "toggle"}],
   ]],
   ["export-rocrate-science", "audit", "Export a science capsule as a Workflow-Run-RO-Crate science profile (NF-324).", [
     ["--capsule", "Capsule directory or run id.", {"required": true}],
@@ -1101,6 +1105,7 @@ const COMPACT: readonly CompactCommand[] = [
     ["--doi", "DOI of the research object."],
     ["--orcid", "Contributor ORCID iD (repeatable). Recorded as reference. (repeatable — add more in your terminal)"],
     ["--ror", "Organisation ROR id (repeatable). (repeatable — add more in your terminal)"],
+    ["--allow-unsafe-skips", "Permit export when redaction-proof.json records unsafe_skips or is not usable (as nova export-blob).", {"type": "toggle"}],
     ["--json", "Print the fair_binding record as JSON.", {"type": "toggle"}],
   ]],
   ["export-ropa", "audit", "Export a GDPR Art.30 Records of Processing Activities entry from a capsule.", [
@@ -1408,7 +1413,7 @@ const COMPACT: readonly CompactCommand[] = [
     ["asset", "", {"required": true}],
     ["label", "", {"required": true}],
     ["--required-approvals", "Distinct checker approvals required before a move applies.", {"type": "number", "defaultValue": "1"}],
-    ["--policy-ref", "Path of a Rego policy (ADR-0019) that must allow the move. Absent = built-in default (distinct-approver invariants)."],
+    ["--policy-ref", "Path of a Rego policy (ADR-0019) that must allow the move. A relative path is stored as absolute; an empty value is refused. Absent = built-in default (distinct-approver invariants)."],
     ["--note", "Free-text rationale recorded on the config."],
     ["--unprotect", "Revert the label to free ADR-0113 behaviour. On a protected label this is proposed, not applied: it needs maker-checker approval.", {"type": "toggle"}],
     ["--identity", "Maker identity for a relaxation (--unprotect, fewer approvals, or a different --policy-ref on a protected label). Proposer identity. It must name an existing keyring key (create one with `nova promote keygen --identity NAME`; none is created here) that the signer trust list ($NOVAFABRIC_PROMOTE_SIGNERS, default $NOVAFABRIC_HOME/promote-signers.yaml) binds to this identity with the 'proposer' role. Defaults to the OS user.", {"defaultValue": ""}],
@@ -1505,7 +1510,7 @@ const COMPACT: readonly CompactCommand[] = [
   ["lineage root-cause", "audit", "Rank upstream lineage nodes by root-cause likelihood for a failed run.", [
     ["run-id", "", {"required": true}],
     ["--depth", "Max provenance depth.", {"type": "number", "defaultValue": "5"}],
-    ["--capsule-dir", "Capsule storage dir for ADR-0084 step-level taxonomy (defaults to none: lineage payload cues only)."],
+    ["--capsule-dir", "Capsule storage dir: run status and error for the ranking, and ADR-0084 step-level taxonomy (defaults to none: lineage payload cues only)."],
     ["--output", "Output format.", {"type": "select", "defaultValue": "text", "options": ["", "text", "json"]}],
   ]],
   ["lineage time-travel", "audit", "Show lineage edges as they existed at a specific UTC timestamp.", [
@@ -1571,7 +1576,8 @@ const COMPACT: readonly CompactCommand[] = [
     ["--capsule-dir", "Active capsule directory. Falls back to $NOVAFABRIC_CAPSULE_DIR."],
     ["--span-id", "Parent OTel span id (16 hex chars). Falls back to $NOVAFABRIC_SPAN_ID, then to '0'*16."],
     ["--listen", "HTTP mode: bind a TCP listener at host:port (e.g. 127.0.0.1:8765). When set, --upstream-url is required and the trailing COMMAND is ignored."],
-    ["--upstream-url", "HTTP mode: upstream MCP server URL (e.g. http://localhost:9000/mcp). Required with --listen."],
+    ["--upstream-url", "HTTP mode: upstream MCP server URL, requested exactly as given (e.g. http://localhost:9000/mcp). Required with --listen."],
+    ["--upstream-timeout", "HTTP mode: timeout in seconds for each upstream read, not the whole call (default: 3600). Connecting gives up after at most 5s per address; a message that expects no reply waits at most 60s.", {"type": "number"}],
     ["--allowed-host", "HTTP mode: also answer requests addressed to this host name (no port). Loopback names and the --listen host are always answered. Repeatable. (repeatable — add more in your terminal)"],
   ]],
   ["media list", "debug", "List every content-addressed media part recorded on the capsule's model calls.", [
@@ -1936,7 +1942,7 @@ const COMPACT: readonly CompactCommand[] = [
     ["--output-dir", "Base dir for replay output (default: $NOVAFABRIC_HOME/replays)"],
     ["--intervention-file", "InterventionSpec YAML for --mode intervention (experimental, ADR-0086)"],
     ["--environment", "Experimental (ADR-0126): only replay a capsule that recorded this deployment_environment (e.g. staging). Exit 2, before anything runs, if it recorded another value or none."],
-    ["--permissive", "mocked mode (ADR-0300): do NOT fail on divergence. A model call with no recorded response gets an empty reply, unsupported model surfaces and unanswered model requests run LIVE (printed and counted), an unmatched intercepted tool call runs live only if an --allow-* flag permits its mutation class (MCP: --allow-unknown-mutation; record.tool, Google ADK, OpenAI Agents, LangChain and Pydantic AI tools: their declared class, LangChain and Agents tools not passed through wrap_tools: unknown), never if replay.yaml says `allow: false`, and unconsumed recordings are only reported. Default is fail-closed.", {"type": "toggle"}],
+    ["--permissive", "mocked mode (ADR-0300): do NOT fail on divergence. A model call with no recorded response gets an empty reply, unsupported model surfaces and unanswered model requests run LIVE (printed and counted), an unmatched intercepted tool call runs live only if an --allow-* flag permits its mutation class (MCP: --allow-unknown-mutation; record.tool, Google ADK, OpenAI Agents, LangChain and Pydantic AI tools: their declared class, LangChain and Agents tools not passed through wrap_tools: unknown), never if replay.yaml says `allow: false`, and unconsumed recordings are only reported. Default is fail-closed. intervention mode: send a model request with no recorded answer, and start although replay.yaml says `allow: false` (that mode intercepts no tool).", {"type": "toggle"}],
     ["--allow-request-changes", "mocked mode only: a replayed model request whose model or messages differ from the recorded one is only reported (advisory model_request_content check), instead of failing the replay. Use it when you changed a prompt or model on purpose.", {"type": "toggle"}],
     ["--require-faithful", "mocked mode only, experimental (ADR-0321): exit 4 unless the replay's fidelity verdict is `faithful` -- the replay reproduced the recorded exit code, stdout (UUIDs masked), every file it wrote, renamed or removed, and the call sequence, with no divergence and no live call that replay can observe, in a launched Python process it observed, with something beyond the exit code compared. Anything required that was not compared or not observed (a file a served tool wrote, a capsule with no file record) is `not_compared`, exit 4 -- and exit 0 when it is, even for a faithful replay of a run that failed. Network observation coverage that is not complete (for example a request made through grpc or uvloop) is `not_compared` too, exit 4. A replay refused before it ran keeps its refusal code.", {"type": "toggle"}],
     ["--hermetic", "mocked mode only, experimental, Linux (ADR-0322): run the replayed process tree in a sandbox -- no network beyond its own loopback (host services included), host filesystem read-only except a private copy of the working directory (discarded afterwards, the directory itself is not written) and a temporary directory of the replay; served model/tool calls still work. Uses bubblewrap (host socket dirs masked) or, where user namespaces are restricted (stock Ubuntu 24.04), Landlock + seccomp (no TCP at all, loopback included; no UDP or Unix sockets; permissions and timestamps can still be changed there); the result names the mechanism and what it enforces. Refused with exit 5 (error.type HermeticUnavailable), before anything runs, if no backend can be set up here; never run un-isolated.", {"type": "toggle"}],
@@ -2005,6 +2011,7 @@ const COMPACT: readonly CompactCommand[] = [
   ["rollback", "govern", "Roll back an asset to its most recent production version.", [
     ["asset-name", "", {"required": true}],
     ["--to", "Explicit target version to restore (e.g. v1.8.0). If omitted, the most recent previous production version is used, skipping any that an earlier rollback withdrew or an operator archived. A version the registry never recorded in production needs an explicit 'promote_direct' policy allow, like `nova promote direct` (ADR-0312)."],
+    ["--type", "Asset type to roll back. Needed only when the name has a version in production in more than one type and --to is not given.", {"type": "select", "defaultValue": "", "options": ["", "model", "agent", "prompt", "tool", "dataset", "evaluation", "deployment"]}],
     ["--actor", "Identity of the operator performing the rollback (for audit trail).", {"defaultValue": "cli-user"}],
     ["--db", "Override the registry DB path (default: NOVAFABRIC_DB_PATH, else $NOVAFABRIC_HOME/registry.db)"],
   ]],
@@ -2186,7 +2193,7 @@ const COMPACT: readonly CompactCommand[] = [
     ["--status", "Filter by run status."],
     ["--stream", "Restrict to one stream: model-call-messages|tool-call-arguments|trace|capsule-yaml."],
     ["--reindex", "Backfill/repair the content index from the capsule directory instead of searching (idempotent).", {"type": "toggle"}],
-    ["--all", "With --reindex: force re-extraction of every capsule, even ones already indexed.", {"type": "toggle"}],
+    ["--all", "With --reindex: force re-extraction of every capsule, even ones already indexed, rebuild the index so that removed text is gone from it, and compact the local databases (stop every server first).", {"type": "toggle"}],
     ["--capsule-dir", "Capsule directory (default: standard)."],
     ["--db-path", "Registry DB path (default: standard)."],
   ]],
@@ -2221,28 +2228,33 @@ const COMPACT: readonly CompactCommand[] = [
     ["--workspace", "Optional workspace scope (ADR-0178)."],
     ["--expires-in", "Optional key lifetime (e.g. 90d). Default: no expiry."],
     ["--created-by", "Actor recorded in the audit log.", {"defaultValue": "cli"}],
-    ["--db-path", "SQLite DB path. Defaults to registry default."],
+    ["--db-path", "SQLite DB path. Default: the server config's db_path, else the registry default."],
+    ["--config", "Server YAML config (as for `nova server start`; default ~/.config/novafabric/server.yaml). Its db_path names the registry when --db-path is not given."],
   ]],
   ["server api-key list", "infra", "List API keys — metadata only, never secrets or hashes (ADR-0193).", [
     ["--json", "Emit the keys as a JSON array for tooling.", {"type": "toggle"}],
-    ["--db-path", "SQLite DB path. Defaults to registry default."],
+    ["--db-path", "SQLite DB path. Default: the server config's db_path, else the registry default."],
+    ["--config", "Server YAML config (as for `nova server start`; default ~/.config/novafabric/server.yaml). Its db_path names the registry when --db-path is not given."],
   ]],
   ["server api-key revoke", "infra", "Revoke an API key by key_id — effective immediately (ADR-0193).", [
     ["key-id", "", {"required": true}],
     ["--revoked-by", "Actor recorded in the audit log.", {"defaultValue": "cli"}],
-    ["--db-path", "SQLite DB path. Defaults to registry default."],
+    ["--db-path", "SQLite DB path. Default: the server config's db_path, else the registry default."],
+    ["--config", "Server YAML config (as for `nova server start`; default ~/.config/novafabric/server.yaml). Its db_path names the registry when --db-path is not given."],
   ]],
   ["server api-key rotate", "infra", "Rotate an API key: mint a successor and print it ONCE (ADR-0193 D3).", [
     ["key-id", "", {"required": true}],
     ["--overlap-seconds", "Overlap window (seconds) during which BOTH keys stay valid. Default: NOVA_API_KEY_ROTATE_OVERLAP_S or 86400 (24h).", {"type": "number"}],
     ["--rotated-by", "Actor recorded in the audit log.", {"defaultValue": "cli"}],
-    ["--db-path", "SQLite DB path. Defaults to registry default."],
+    ["--db-path", "SQLite DB path. Default: the server config's db_path, else the registry default."],
+    ["--config", "Server YAML config (as for `nova server start`; default ~/.config/novafabric/server.yaml). Its db_path names the registry when --db-path is not given."],
   ]],
   ["server assign-role", "infra", "Record a role for a user (reader, writer, admin, or auditor).", [
     ["user", "", {"required": true}],
     ["role", "", {"required": true}],
     ["--assigned-by", "Who is making the assignment.", {"defaultValue": "cli"}],
-    ["--db-path", "SQLite DB path. Defaults to registry default."],
+    ["--db-path", "SQLite DB path. Default: the server config's db_path, else the registry default."],
+    ["--config", "Server YAML config (as for `nova server start`; default ~/.config/novafabric/server.yaml). Its db_path names the registry when --db-path is not given."],
   ]],
   ["server flush-jwks-cache", "infra", "Force the running server to re-fetch its JWKS from the OIDC provider.", [
     ["--server", "Server URL.", {"defaultValue": "http://localhost:7433"}],
@@ -2257,13 +2269,14 @@ const COMPACT: readonly CompactCommand[] = [
   ["server list-scim-events", "infra", "List the append-only SCIM provisioning audit trail (ADR-0139 D5).", [
     ["--subject", "Filter the trail to one subject (userName)."],
     ["--json", "Emit the events as a JSON array for tooling.", {"type": "toggle"}],
-    ["--db-path", "SQLite DB path. Defaults to registry default."],
+    ["--db-path", "SQLite DB path. Default: the server config's db_path, else the registry default."],
+    ["--config", "Server YAML config (as for `nova server start`; default ~/.config/novafabric/server.yaml). Its db_path names the registry when --db-path is not given."],
   ]],
   ["server revoke-role", "infra", "Revoke a user's role on the NovaFabric server.", [
     ["user", "", {"required": true}],
     ["role", "", {"required": true}],
-    ["--db-path", "SQLite DB path. Defaults to registry default."],
-    ["--config", "Server YAML config (as for `nova server start`; default ~/.config/novafabric/server.yaml). Its `oidc:` block decides whether revoking the last admin row is a lockout."],
+    ["--db-path", "SQLite DB path. Default: the server config's db_path, else the registry default."],
+    ["--config", "Server YAML config (as for `nova server start`; default ~/.config/novafabric/server.yaml). Its db_path names the registry when --db-path is not given, and its `oidc:` block decides whether revoking the last admin row is a lockout."],
   ]],
   ["server revoke-token", "infra", "Revoke an offline token by its token ID.", [
     ["token-id", "", {"required": true}],
@@ -2323,6 +2336,7 @@ const COMPACT: readonly CompactCommand[] = [
     ["--output", "Path of the bundle ZIP to write.", {"required": true}],
     ["--session-dir", "Root directory holding session manifests. Defaults to $NOVAFABRIC_SESSION_DIR, then $NOVAFABRIC_HOME/sessions."],
     ["--capsule-dir", "Extra base directory searched as <capsule-dir>/<run_id> for members whose recorded path no longer resolves. Defaults to the default capsule directory."],
+    ["--allow-unsafe-skips", "Permit export of member capsules whose redaction-proof.json records unsafe_skips, or that have no usable proof (as nova export-blob).", {"type": "toggle"}],
     ["--json", "Emit the export report as JSON.", {"type": "toggle"}],
   ]],
   ["session import", "debug", "Verify a session bundle, then add it to the local sessions root.", [
@@ -2355,6 +2369,7 @@ const COMPACT: readonly CompactCommand[] = [
     ["--from", "First turn (sequence, inclusive) of a contiguous sub-range.", {"type": "number"}],
     ["--to", "Last turn (sequence, inclusive) of a contiguous sub-range.", {"type": "number"}],
     ["--turn-mode", "Pin one turn's mode as SEQ=MODE (repeatable), e.g. --turn-mode 2=forensic. Other turns use --mode. (repeatable — add more in your terminal)"],
+    ["--require-faithful", "mocked turns only, experimental (ADR-0321): exit 4 unless every selected turn was replayed and its fidelity verdict is `faithful`, with the same meaning as on `nova replay` -- and exit 0 when it is, even for a faithful replay of a run that failed. Turns left out after a halt fail it; --on-divergence continue replays them. A refused turn keeps exit 1. Turn statuses and the session verdict do not change.", {"type": "toggle"}],
     ["--dry-run", "Print the plan (turn order, per-turn effective mode, member integrity, mutating-tool exposure) without executing or writing anything.", {"type": "toggle"}],
   ]],
   ["session show", "debug", "Show the ordered turns of a session, with aggregate stats.", [
@@ -2480,13 +2495,13 @@ const COMPACT: readonly CompactCommand[] = [
     ["--home", "NovaFabric home dir for Sigstore bundle lookup (default: ~/.novafabric).", {"defaultValue": ""}],
     ["--public-key", "PEM-encoded ed25519 public key of the export signer (required when verifying an export-manifest.json; for an Evidence Bundle ZIP, the key every attestation must be signed with)."],
     ["--pq-public-key", "Experimental. PEM ML-DSA-65 public key: an Evidence Bundle ZIP must have a <bundle>.mldsa.json signed by it, or verification fails."],
-    ["--dest", "Override the destination to read exported member blobs from (export-manifest verification only; default: the manifest's recorded dest, falling back to the manifest's own directory)."],
+    ["--dest", "Read exported member blobs from this directory or s3:// URI (export-manifest verification only; default: the folder the manifest is in. The destination the manifest records is never read on its own)."],
     ["--ca-bundle", "Operator CA bundle (concatenated PEM) to validate the DSSE signer certificate chain against, offline (ADR-0055, experimental; local backend only). Overrides ca_bundle in novaseal.yaml. A chain that does not reach a bundle anchor fails verification."],
     ["--crl-dir", "Directory of operator-synced CRLs (DER or PEM) to revocation-check the validated signer chain against, offline — never fetched (ADR-0070 §3, experimental). Requires --ca-bundle (or ca_bundle in novaseal.yaml); overrides crl_dir in novaseal.yaml. A revoked certificate always fails; a missing/stale/invalid CRL is a visible warning unless --crl-strict."],
     ["--crl-strict", "With --crl-dir: also fail when a chain certificate has no CRL, only a stale CRL, or only CRLs whose signature does not verify (ADR-0070 crl_strict). Also enabled by crl_strict: true in novaseal.yaml.", {"type": "toggle"}],
     ["--tsa-ca-bundle", "Operator TSA CA bundle (concatenated PEM). When the capsule or Evidence Bundle carries an RFC 3161 token (manifest.dsse.tsr), also verify its CMS signature, the TSA certificate's critical id-kp-timeStamping EKU, the message imprint, and the chain to this bundle at the token's genTime, offline (ADR-0070 §1, experimental). With TSA anchors set, a missing or empty token FAILS (it is not covered by the DSSE signature). Overrides tsa_ca_certs in novaseal.yaml; --crl-dir/--crl-strict also apply to this chain (revocation as of genTime, CRL freshness judged now)."],
     ["--json", "Print one JSON object instead of the text report (capsule directories and Evidence Bundle ZIPs, local backend). Carries identity_trust and timestamp_ok (null when the capsule has no RFC 3161 token) — ADR-0301, timestamp_trust (anchored|unanchored|absent|invalid), sealer_log and unanchored_claims. Exit code is unchanged.", {"type": "toggle"}],
-    ["--strict", "Also exit 1 when a passing check rests on something no anchor you trust vouches for (capsule directories, local backend): a self-asserted signer (no --ca-bundle), a timestamp whose TSA is not anchored (no --tsa-ca-bundle / tsa_ca_certs), Merkle inclusion shown only by the proof the capsule carries or not checked, or sealer_log=unverifiable-other-version; and exit 1 when the capsule holds a file the seal does not cover. Listed as unanchored_claims. On an export-manifest.json: exit 1 when a member holds anything its seal does not cover, or carries capture_incomplete or capture_tampered.", {"type": "toggle"}],
+    ["--strict", "Also exit 1 when a passing check rests on something no anchor you trust vouches for (capsule directories, local backend): a self-asserted signer (no --ca-bundle), a timestamp whose TSA is not anchored (no --tsa-ca-bundle / tsa_ca_certs), Merkle inclusion shown only by the proof the capsule carries or not checked, or sealer_log=unverifiable-other-version; and exit 1 when the capsule holds a file the seal does not cover. Listed as unanchored_claims. On an export-manifest.json: exit 1 when a member holds anything its seal does not cover, or carries capture_incomplete or capture_tampered, or when a blob is a symbolic link.", {"type": "toggle"}],
     ["--ledger-pubkey", "With --strict: PEM ed25519 public key of the accountability-ledger signer. Lists .ledger/ as a verified post-seal attachment, not as uncovered, when its checkpoint names this capsule's seal, the signature verifies with this key and every file under .ledger/ is one the checkpoint names, unchanged."],
   ]],
   ["verify-envelope", "audit", "Verify a DSSE envelope's Ed25519 signature (exit non-zero on failure).", [
