@@ -5,6 +5,7 @@ import json
 from pathlib import Path
 
 import pytest
+from _help_assert import assert_flag_in_help
 from fastapi.testclient import TestClient
 from typer.testing import CliRunner, Result
 
@@ -196,4 +197,4 @@ def test_known_and_empty_filter_values_are_accepted(tmp_path: Path) -> None:
 def test_the_help_example_names_a_real_type() -> None:
     result = runner.invoke(app, ["list", "--help"])
 
-    assert "--type agent" in result.output
+    assert_flag_in_help(result, "--type agent")
