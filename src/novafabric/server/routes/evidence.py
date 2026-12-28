@@ -224,6 +224,8 @@ def _export_bundle(
                 allow_unsafe_skips=allow_unsafe_skips,
                 require_seal=require_seal,
                 workspace=work,
+                # The export policy and its audit entry name the caller, not the default "cli".
+                actor=auth.subject,
             )
             out = builder.build()
         size = out.stat().st_size if out.exists() else 0
