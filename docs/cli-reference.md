@@ -4881,7 +4881,7 @@ exits `2`: make the folder readable and run it again. The scan at the end of `no
 instead, and the proof names such a folder as skipped.
 
 **Capsules that were never sealed (works today).** Their `capsule.yaml` lists the evidence files in
-`evidence_digests`, and [`nova seal verify`](#nova-seal-verify-capsule_id) reads the files against
+`evidence_digests`, and [`nova seal verify`](#nova-seal-verify-capsule-id---offline) reads the files against
 that list. `nova redact` and the redact route of `nova serve` list again, with its new digest, each
 file they rewrote that matched its entry before the rewrite, and `redaction-proof.json`, which every
 run rewrites. `capsule.yaml` then differs from the one an earlier proposal signed, so **propose and
