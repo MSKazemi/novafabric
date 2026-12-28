@@ -263,5 +263,5 @@ def test_help_says_what_reproduced_does_not_check() -> None:
     result = runner.invoke(app, ["session", "replay", "--help"])
 
     assert result.exit_code == 0
-    assert_flag_in_help(result.output, "--require-faithful")
+    assert_flag_in_help(result, "--require-faithful")
     assert "does not compare" in _flat(result.output)
