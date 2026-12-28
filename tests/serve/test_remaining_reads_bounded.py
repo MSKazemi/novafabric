@@ -77,6 +77,8 @@ def _run(tmp_path: Path, name: str = RUN) -> Path:
     cdir = tmp_path / "runs" / name
     cdir.mkdir(parents=True)
     (cdir / "capsule.yaml").write_text(MANIFEST.replace(RUN, name), encoding="utf-8")
+    # An export takes a capsule that has a usable redaction proof.
+    (cdir / "redaction-proof.json").write_text('{"findings": []}', encoding="utf-8")
     return cdir
 
 
