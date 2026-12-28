@@ -7904,8 +7904,15 @@ def create_app(
         taken = Path(configured) if configured else _nf_paths.registry_db_path()
         return () if taken.absolute() == used.absolute() else (("--db-path", used.absolute()),)
 
-    def _role_command(command: str, subject: str, role: str) -> str:
-        return nova_command(command, subject, role, options=_role_command_options())
+    def _assign_role_command(subject: str, role: str) -> str:
+        return nova_command(
+            "nova server assign-role", subject, role, options=_role_command_options()
+        )
+
+    def _revoke_role_command(subject: str, role: str) -> str:
+        return nova_command(
+            "nova server revoke-role", subject, role, options=_role_command_options()
+        )
 
     @app.get("/api/admin/roles", dependencies=[Depends(verify_token)])
     async def list_roles_endpoint(
@@ -7988,9 +7995,7 @@ def create_app(
         audit.append(
             action="assign_role",
             args={"subject": body.subject, "role": role_enum.value},
-            cli_equivalent=_role_command(
-                "nova server assign-role", body.subject, role_enum.value
-            ),
+            cli_equivalent=_assign_role_command(body.subject, role_enum.value),
             actor_token_fp=actor_fp,
             result="ok",
             resource=f"role_assignment:{body.subject}",
@@ -8031,7 +8036,7 @@ def create_app(
             audit.append(
                 action="revoke_role",
                 args={"subject": subject, "role": role},
-                cli_equivalent=_role_command("nova server revoke-role", subject, role),
+                cli_equivalent=_revoke_role_command(subject, role),
                 actor_token_fp=actor_fp,
                 result="error",
                 error=str(e),
@@ -8042,7 +8047,7 @@ def create_app(
             audit.append(
                 action="revoke_role",
                 args={"subject": subject, "role": role},
-                cli_equivalent=_role_command("nova server revoke-role", subject, role),
+                cli_equivalent=_revoke_role_command(subject, role),
                 actor_token_fp=actor_fp,
                 result="error",
                 error="not found",
@@ -8055,7 +8060,7 @@ def create_app(
         audit.append(
             action="revoke_role",
             args={"subject": subject, "role": role},
-            cli_equivalent=_role_command("nova server revoke-role", subject, role),
+            cli_equivalent=_revoke_role_command(subject, role),
             actor_token_fp=actor_fp,
             result="ok",
             resource=f"role_assignment:{subject}",
