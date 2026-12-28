@@ -493,7 +493,8 @@ def _refused_capsule(limit: str, monkeypatch: pytest.MonkeyPatch) -> bytes:
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w") as zf:
         # One unusable line, then enough values to pass the lowered limit.
-        zf.writestr("lineage.jsonl", "not json\n" + '{"source": {"a": [1, 2]}}\n' * 3)
+        line = '{"source": {"ref": "a", "x": [1, 2]}, "target": {"ref": "b"}}\n'
+        zf.writestr("lineage.jsonl", "not json\n" + line * 3)
     monkeypatch.setattr(kit, limit, {"MAX_LINEAGE_VALUES": 10}.get(limit, 2))
     return buf.getvalue()
 
@@ -582,6 +583,7 @@ def test_migrate_keeps_node_kinds_from_parquet(
         table = pq.read_table(source).drop_columns(["source_node", "target_node"])
         pq.write_table(table, source)
     target = MagicMock()
+    target.edge_records.return_value = {}  # a target that holds no edge yet
     _call_migrate(source, target, validate=False, commit=True)
     written = target.insert.call_args.args[0]
     assert written.source == {"kind": "run", "run_id": "r1"}
