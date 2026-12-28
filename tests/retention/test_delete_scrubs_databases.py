@@ -56,7 +56,10 @@ def home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
         (capsule / "capsule.json").write_text(json.dumps(
             {"run_id": run_id, "created_at": created, "metadata": {"tags": "trade"}}
         ))
-        (capsule / "capsule.yaml").write_text(f"run_id: {run_id}\ncommand: [{WORD}]\n")
+        # The delete guard measures the age from capsule.yaml; without it a capsule is kept.
+        (capsule / "capsule.yaml").write_text(
+            f"run_id: {run_id}\ncreated_at: '{created}'\ncommand: [{WORD}]\n"
+        )
     conn = get_connection(home / "registry.db")
     try:
         init_schema(conn)
