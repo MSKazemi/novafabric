@@ -178,14 +178,13 @@ def test_the_run_verdict_names_no_hidden_file(tmp_path: Path, scope: str) -> Non
     _seal(capsule, tmp_path)
     (capsule / CHANGED).write_text("changed after sealing")
     _plant(capsule, (ADDED,))
-    (capsule / LINK).symlink_to(tmp_path)
     client = _client(tmp_path)
     url = f"/api/runs/{capsule.name}/verify"
 
     whole = _post(client, url, "admin")
     shown = _post(client, url, scope)
 
-    for name in (CHANGED, ".planted-added", LINK):
+    for name in (CHANGED, ".planted-added"):
         assert name in json.dumps(whole)
     assert "planted" not in json.dumps(shown)
     for key in ("errors", "binding_errors", "not_covered_by_seal", "special_entries"):
@@ -267,3 +266,19 @@ def test_the_recorded_reason_of_an_unseal_names_no_hidden_file(tmp_path: Path) -
     assert "planted" not in json.dumps(shown)
     assert shown["unseal"]["command"] == "nova redact"
     assert shown["unseal"]["seal_moved_to"] == kept
+
+
+@pytest.mark.parametrize("scope", BELOW_ADMIN)
+def test_the_refusal_of_a_linked_capsule_names_no_hidden_file(tmp_path: Path, scope: str) -> None:
+    capsule = _capsule(tmp_path)
+    (capsule / LINK).symlink_to(tmp_path)
+    client = _client(tmp_path)
+    url = f"/api/runs/{capsule.name}/verify"
+
+    whole = client.post(url, headers=_headers("admin"))
+    shown = client.post(url, headers=_headers(scope))
+
+    assert whole.status_code == shown.status_code == 403
+    assert LINK in whole.json()["detail"]
+    assert "planted" not in shown.text
+    assert PLACEHOLDER in shown.json()["detail"]

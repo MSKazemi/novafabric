@@ -66,6 +66,22 @@ _T = TypeVar("_T")
 
 ULID_RE = re.compile(r"^[0-9A-HJKMNP-TV-Z]{26}$")
 
+class TopLevelEntryRefusal(HTTPException):
+    """403 for a link or a special file at a capsule's top level, naming the entries."""
+
+    def __init__(self, names: list[str], say: Callable[[str], str]) -> None:
+        self._names = names[:20]
+        self._say = say
+        super().__init__(status_code=403, detail=say(", ".join(self._names)))
+
+    def detail_below_admin(self) -> str:
+        """:attr:`detail` for a caller below ``admin``: hidden names are placeholders."""
+        from novafabric.serve.hidden_names import HiddenNames  # noqa: PLC0415
+
+        hidden = HiddenNames()
+        return self._say(", ".join(hidden.capsule_file(name) for name in self._names))
+
+
 def refuse_top_level_links(cdir: Path) -> Path:
     """Refuse (403) a capsule whose top level holds a symbolic link or a special file.
 
@@ -93,11 +109,11 @@ def refuse_top_level_links(cdir: Path) -> Path:
         logger.warning(
             "capsule_symlink_refused", extra={"capsule": str(cdir), "links": linked[:20]}
         )
-        raise HTTPException(
-            status_code=403,
-            detail=(
+        raise TopLevelEntryRefusal(
+            linked,
+            lambda names: (
                 f"capsule holds {len(linked)} symlink(s) at its top level "
-                f"({', '.join(linked[:20])}); nova serve never follows a link in a capsule"
+                f"({names}); nova serve never follows a link in a capsule"
             ),
         )
     if special:
@@ -106,12 +122,11 @@ def refuse_top_level_links(cdir: Path) -> Path:
             "capsule_special_file_refused",
             extra={"capsule": str(cdir), "entries": special[:20]},
         )
-        raise HTTPException(
-            status_code=403,
-            detail=(
+        raise TopLevelEntryRefusal(
+            special,
+            lambda names: (
                 f"capsule holds {len(special)} special file(s) at its top level "
-                f"({', '.join(special[:20])}); a capsule holds only regular files "
-                "and directories"
+                f"({names}); a capsule holds only regular files and directories"
             ),
         )
     return cdir

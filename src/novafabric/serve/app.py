@@ -136,6 +136,7 @@ from novafabric.serve.browser_session import (
 from novafabric.serve.capsule_access import (
     RUN_CHANGED,
     ContextThreadPoolExecutor,
+    TopLevelEntryRefusal,
     held_identity,
     held_while_written,
     hold_capsule,
@@ -1744,6 +1745,13 @@ def create_app(
     ) -> JSONResponse:
         logger.warning("refused: %s", exc)
         return JSONResponse(status_code=409, content={"detail": SEALED_DIRECTORY_REFUSAL})
+
+    @app.exception_handler(TopLevelEntryRefusal)
+    async def top_level_entry_refused(
+        request: Request, exc: TopLevelEntryRefusal
+    ) -> JSONResponse:
+        detail = exc.detail if full_paths(request) else exc.detail_below_admin()
+        return JSONResponse(status_code=exc.status_code, content={"detail": detail})
 
     @app.exception_handler(YamlLimitError)
     async def yaml_document_refused(request: Request, exc: YamlLimitError) -> JSONResponse:
