@@ -823,8 +823,10 @@ class TestCli:
              "--db-path", str(db)],
         )
         assert result.exit_code == 1, result.output
-        registry, error = result.stderr.splitlines()
+        # Which file, that it is a new one, and then the refusal on one line.
+        registry, note, error = result.stderr.splitlines()
         assert registry.startswith("Registry: ")
+        assert note.startswith("note: this file does not exist")
         assert error.startswith("the workspace name is empty"), result.stderr
         assert KEY_PREFIX not in result.output
         assert list_keys(db_path=db) == []
