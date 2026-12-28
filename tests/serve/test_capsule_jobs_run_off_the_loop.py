@@ -98,7 +98,7 @@ def client(tmp_path: Path) -> TestClient:
     for name, run_id in ((RUN_ID, RUN_ID), ("renamed-run", OTHER_RUN_ID)):
         (runs / name).mkdir(parents=True)
         (runs / name / "capsule.yaml").write_text(manifest_text(run_id))
-        (runs / name / "redaction-proof.json").write_text("{}")
+        (runs / name / "redaction-proof.json").write_text('{"findings": []}')
     app = create_app(
         token=TOKEN, capsule_dir=runs, db_path=tmp_path / "r.db", topology_enabled=True
     )
@@ -116,9 +116,10 @@ def test_no_manifest_is_parsed_on_the_event_loop(
     body: dict[str, Any] | None,
     status: int,
 ) -> None:
-    parses = record_parses(monkeypatch)
-
     with client:
+        # Recorded once the server is up: the startup index, which reads every manifest,
+        # ends before a request is served and would satisfy ``assert parses`` for any route.
+        parses = record_parses(monkeypatch)
         answer = client.request(method, url, json=body, headers=HEADERS)
 
     assert answer.status_code == status, answer.text
