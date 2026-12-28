@@ -87,9 +87,8 @@ _LINEAGE_EDGE = {
     "source": {
         "kind": "artifact",
         "artifact_ref": {"capsule_run_id": RUN, "path": "inputs/data.csv"},
-        "ref": {"path": "inputs/data.csv"},
     },
-    "target": {"kind": "run", "run_id": RUN, "ref": {"run_id": RUN}},
+    "target": {"kind": "run", "run_id": RUN},
     "direction": "source_to_target",
     "created_at": CREATED,
     "emitter": {"name": "novafabric", "version": "0.0.0"},
