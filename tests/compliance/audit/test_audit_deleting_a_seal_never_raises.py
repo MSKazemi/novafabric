@@ -233,6 +233,7 @@ def test_the_gates_of_a_default_install_do_not_change(
 def test_report_and_bundle_honour_require_seal(command: str, tmp_path: Path) -> None:
     (tmp_path / "capsules").mkdir()
     capsule = _unsealed_capsule(tmp_path / "capsules")
+    (capsule / "redaction-proof.json").write_text("{}")  # the bundle copies redacted files only
     out = tmp_path / "out"
 
     result = runner.invoke(

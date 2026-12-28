@@ -765,6 +765,7 @@ def test_the_bag_carries_every_capsule_file(tmp_path: Path) -> None:
     cap = _unsealed_capsule(tmp_path, "cap-full")
     (cap / "outputs").mkdir()
     (cap / "outputs" / "stdout.txt").write_bytes(b"hello\n")
+    (cap / "redaction-proof.json").write_text("{}")  # no proof, no export
     seal_in_place(cap, tmp_path / "seal-work")
     files = {
         path.relative_to(cap).as_posix(): path.read_bytes()

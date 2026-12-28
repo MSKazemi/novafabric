@@ -96,7 +96,8 @@ def test_provenance_export_refuses_a_seal_that_does_not_verify(
         collect_capsule_facts,
         collect_trail_facts,
         lambda cap: export_c2pa(cap, cap.parent / "gate.c2pa"),
-        lambda cap: export_ro_crate(cap, cap.parent / "gate.zip"),
+        # No redaction proof in this capsule; the seal is what is under test.
+        lambda cap: export_ro_crate(cap, cap.parent / "gate.zip", allow_unsafe_skips=True),
     ],
     ids=["adverse-action", "cat", "c2pa", "ro-crate"],
 )

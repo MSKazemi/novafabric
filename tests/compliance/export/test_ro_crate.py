@@ -67,6 +67,8 @@ class TestRoCrateIdentifierIsTheRunId:
         bare.mkdir()
         (bare / "trace.jsonl").touch()
         (bare / "redaction-proof.json").write_text("{}")
+        # Without this, files with no manifest are an unfinished, unredacted capture.
+        (bare / "recovered.json").write_text("{}")
         out = tmp_path / "bare.rocrate.zip"
         export_ro_crate(bare, out)
         assert self._root(out)["identifier"] == "bare-capsule"
