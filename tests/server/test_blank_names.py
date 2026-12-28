@@ -231,11 +231,9 @@ def test_the_dashboard_refuses_a_subject_with_a_lone_surrogate(
 def test_the_dashboard_lists_a_stored_subject_that_is_not_utf8(
     db: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from novafabric.registry.store import get_db_path
-
     dashboard = _dashboard(db, tmp_path, monkeypatch)
-    rbac_store.assign_role("alice", "reader", "test")
-    _run(get_db_path(), f"INSERT INTO role_assignments VALUES ({NOT_UTF8}, 'reader', 't', 'now')")
+    rbac_store.assign_role("alice", "reader", "test", db_path=db)
+    _run(db, f"INSERT INTO role_assignments VALUES ({NOT_UTF8}, 'reader', 't', 'now')")
 
     answer = dashboard.get("/api/admin/roles")
 

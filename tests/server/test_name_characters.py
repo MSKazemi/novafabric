@@ -338,8 +338,8 @@ def test_the_dashboard_removes_a_role_of_the_name(
     db: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, name: str
 ) -> None:
     dashboard = make_dashboard(db, tmp_path, monkeypatch)
-    # Where the dashboard's own role routes read and write.
-    rbac_store.assign_role(name, "reader", "test")
+    # The registry the dashboard was started on: its role routes read and write it.
+    rbac_store.assign_role(name, "reader", "test", db_path=db)
 
     answer = dashboard.delete(_role_path("/api/admin/roles", name))
 
