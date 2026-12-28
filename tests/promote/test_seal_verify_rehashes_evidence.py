@@ -160,10 +160,18 @@ def test_a_signed_manifest_with_a_repeated_key_fails(tmp_path: Path) -> None:
 def test_a_manifest_that_lists_no_files_says_not_checked(
     tmp_path: Path, digests: dict[str, Any] | None
 ) -> None:
-    result = _verify(tmp_path, _capsule(tmp_path, evidence_digests=digests))
+    capsule = _capsule(tmp_path, evidence_digests=digests)
+    (capsule / "trace.jsonl").unlink()  # no file that a *_ref field names is there
+    result = _verify(tmp_path, capsule)
     assert (result.passed, result.evidence_checked) == (True, False), result.message
     assert "evidence files not checked" in result.message
     assert result.evidence_not_checked
+
+
+def test_an_empty_digest_map_beside_a_referenced_file_fails(tmp_path: Path) -> None:
+    result = _verify(tmp_path, _capsule(tmp_path, evidence_digests={}))
+    assert (result.passed, result.exit_code) == (False, 10)
+    assert "added after the capsule was finalised (1): trace.jsonl" in result.message
 
 
 def test_without_a_capsule_the_files_are_not_checked(tmp_path: Path) -> None:
