@@ -28,6 +28,7 @@ import yaml
 
 from novafabric._capsule_fs import CapsuleEntryError, read_capsule_file
 from novafabric._capsule_manifest import parse_manifest_bytes
+from novafabric._decode_error import without_document
 from novafabric._oneline import visible
 
 from ._dir_lock import directory_key, held_directories
@@ -320,7 +321,7 @@ def _write(capsule_dir: Path, manifest: dict[str, Any]) -> None:
             raise RelistError(f"{_KEY} cannot be replaced without changing the rest")
         write_capsule_manifest(capsule_dir, text)
     except (UnsealError, ManifestWriteError, OSError, ValueError, yaml.YAMLError) as exc:
-        raise RelistError(str(exc)) from exc
+        raise RelistError(str(exc)) from without_document(exc)
 
 
 def shown_names(files: Iterable[str]) -> list[str]:
