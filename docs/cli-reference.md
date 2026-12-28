@@ -8244,7 +8244,8 @@ captured today. The newest of these decides:
   to another directory (`nova capture --output-dir`) and one that is still being captured;
 - the day the key was made.
 
-The erasure is also deferred when the age cannot be established: a capsule in a searched store
+The erasure of a subject's key (made for `nova capture --pii-subject`) is also deferred when the
+age cannot be established: a capsule in a searched store
 cannot be read or has no date (whose it is cannot be told either, so it defers every subject), a
 folder cannot be listed (the `lost+found` of a file system is left out), a `redaction_manifest.json`
 that names the subject, or cannot be read, is in no capsule folder and has no capsule manifest

@@ -151,7 +151,7 @@ differences remain:
 | It exports capsules without a redaction proof, runs tools that `replay.yaml` denies in an intervention, scores a run with no response text `1.0`, and passes a `nova diff` gate on lost or uncompared calls. | do not rely on those gates |
 | It accepts a second spelling of a version, a blank `--policy-ref`, and reads a relative one from the approver's directory. | protected labels and versions added after you went back |
 | It takes no delete lock. | stop every process of this release first |
-| It counts the retention window of an erasure from the day the key was made, so it can destroy a key whose capsules are new (experimental). | do not erase data subjects with it |
+| It counts the retention window of an erasure from the day the key was made, so it can destroy a key whose capsules are new (experimental). | do not erase subjects captured with `--pii-subject` with it |
 | It does not record the use of a key. After you upgrade again, the record is as old as the last use by this release: what the earlier one captured into a folder that is not searched is not seen. | if it captured with `--pii-subject` into such a folder, do not erase that subject until the window has passed |
 
 ---
