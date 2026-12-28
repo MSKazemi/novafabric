@@ -73,7 +73,18 @@ def test_diff(client: TestClient, db: Path) -> None:
     assert not r.json()["identical"]
 
 
-@pytest.mark.parametrize("name", ["org%2F..%2Fx", "..%2Fx", "org%5Cx%2Fy", "a%2Fb%00"])
+@pytest.mark.parametrize("name", ["org%2F..%2Fx", "..%2Fx"])
+def test_no_route_takes_a_diff_of_a_name_with_dot_segments(
+    client: TestClient, name: str
+) -> None:
+    r = client.get(
+        f"/api/assets/{name}/diff?from_version=1.0.0&to_version=2.0.0", headers=H
+    )
+
+    assert r.status_code == 404, r.text
+
+
+@pytest.mark.parametrize("name", ["org%5Cx%2Fy", "a%2Fb%00"])
 def test_diff_still_refuses_a_name_that_reads_as_an_escape(
     client: TestClient, name: str
 ) -> None:

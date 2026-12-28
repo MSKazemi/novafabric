@@ -71,8 +71,12 @@ def test_route_refuses_an_id_that_is_not_one_segment(
     client: TestClient, capsule_dir: Path, method: str, template: str, bad: str
 ) -> None:
     r = client.request(method, template.format(id=bad), headers=H)
-    assert r.status_code == 400, r.text
-    assert r.json()["detail"].startswith("invalid ")
+    if template.startswith("/api/assets/{id}/") and bad.lower() == "%2e":
+        # No route matches a dot segment in an asset name, so that none redirects to one.
+        assert r.status_code == 404, r.text
+    else:
+        assert r.status_code == 400, r.text
+        assert r.json()["detail"].startswith("invalid ")
     assert (capsule_dir / "keep-me" / "capsule.yaml").is_file()
 
 
