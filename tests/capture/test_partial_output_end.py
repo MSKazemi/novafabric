@@ -262,9 +262,12 @@ def test_a_withheld_stream_is_left_as_the_stage_left_it(
 ) -> None:
     from novafabric.pii.capture_stage import SubjectEnvelopeStage
 
-    _lower_the_cap(monkeypatch, len(_LINES) + 10)
+    # One line over the scan's bound: the stage cannot protect it, so it withholds the file.
+    line = "ok word " * 20
+    _lower_the_cap(monkeypatch, len(line) + 10)
+    monkeypatch.setattr(secrets, "MAX_ARTIFACT_SCAN_BYTES", len(line) - 10)
     result = _capture(
-        tmp_path, (_LINES + _TOKEN + "\n").encode(),
+        tmp_path, (line + _TOKEN + "\n").encode(),
         masking_pipeline=SubjectEnvelopeStage(_ADDRESS, pepper=b"p" * 16),
     )
 
