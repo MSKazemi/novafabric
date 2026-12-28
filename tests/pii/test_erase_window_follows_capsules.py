@@ -638,7 +638,7 @@ def test_a_sweep_reads_the_stores_once_for_all_its_capsules(
     monkeypatch.setattr(window, "look", look)
     done = CliRunner().invoke(app, ["retention", "apply", "-r", "reg", "--yes", "--json"])
     assert done.exit_code == 0, done.output
-    assert [r["outcome"] for r in json.loads(done.stdout)["due"]] == ["deferred"] * 3
+    assert [r["outcome"] for r in json.loads(done.stdout)["held"]] == ["deferred"] * 3
     assert len(reads) == 2  # the preview before the confirmation, then the pass
 
 
