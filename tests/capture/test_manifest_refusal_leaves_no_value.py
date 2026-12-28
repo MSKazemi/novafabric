@@ -184,7 +184,10 @@ def test_a_value_only_its_line_names_is_masked(tmp_path: Path, case: str) -> Non
     plain = hashlib.sha256(_fast_yaml.dump(original).encode()).hexdigest()
     assert target["hash_before_redaction"] != f"sha256:{plain}"
     text = scanner.assert_manifest_clean(redacted)
-    assert _SHAPED not in text and _MASKED in text
+    # A key that says it holds an API key is masked by its field rule; the finding still
+    # names the rule that read the manifest's text.
+    marker = "[REDACTED:api-key-field]" if case == "api key" else _MASKED
+    assert _SHAPED not in text and marker in text
     assert "named-secret-value" in {f["rule_id"] for f in findings}
 
 

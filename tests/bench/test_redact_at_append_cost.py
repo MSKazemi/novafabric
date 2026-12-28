@@ -126,7 +126,7 @@ _ANCHORS = (
     r"|(?i:key|token|secret|password|sig|signature|code|x-amz-credential)(?:=|%(?:25)*3[dD])"
     r"|(?i:pass(?:word|wd|phrase)|secret|token|key)[ \t]{0,4}[:=]"
     r"|(?i:pass(?:word|wd|phrase))\\{0,8}[\"']"
-    r"|(?i:token|secret)\\{0,8}[\"']"
+    r"|(?i:token|secret|api[_\-]?key)\\{0,8}[\"']"
     r"|://[^\s/?#\"<>\\]*[:@]|%(?:25)*3[aA](?:%(?:25)*2[fF]|/){2}"
     r"|[A-Za-z0-9]{32}"
 )
@@ -175,6 +175,7 @@ _POSITIVES = {
     "named-secret-value": ("client_" + "secret: Zq7Rt9Lm2Nb4Vc6Xz8Qw1Er3Ty5U"),
     "password-field": ('{"pass' + 'word": "Zq7Rt9Lm2Nb4Vc6Xz8Qw1"}'),
     "credential-field": ('{"access' + 'Token": "Zq7Rt9Lm2Nb4Vc6Xz8Qw1"}'),
+    "api-key-field": ('{"api' + 'Key": "Zq7Rt9Lm2Nb4Vc6Xz8Qw1"}'),
     "split-bearer-token": ("Auth" + "orization: Bearer ab'Zq7Rt9Lm2Nb4Vc6Xz8Qw1"),
     "split-api-key": ("s" + "k-ab'Zq7Rt9Lm2Nb4Vc6Xz8Qw1"),
 }

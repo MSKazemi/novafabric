@@ -80,7 +80,7 @@ _NOT_AFTER_A_NAME = {
     "private-key", "bearer-token", "url-access-token", "url-credential", "url-password",
     "url-token-userinfo", "aws-secret-access-key", "named-secret-value",
     "encoded-url-credential", "encoded-url-password", "password-field",
-    "credential-field", "split-bearer-token", "split-api-key",
+    "credential-field", "api-key-field", "split-bearer-token", "split-api-key",
 }
 
 

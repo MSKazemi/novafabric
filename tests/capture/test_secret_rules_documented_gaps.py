@@ -49,7 +49,7 @@ UNDETECTED: dict[str, tuple[str, str]] = {
     "named-value-that-is-short": ("password=" + "hunter2", "shorter than 8 characters"),
     "named-value-with-a-dollar": ("password=" + "$ecret99word", "starts with any other character"),
     "named-value-under-a-quoted-key": (
-        '{"api_key": "' + "hunter2Correct!" + '"}', "a quoted name"
+        '{"secret": "' + "hunter2Correct!" + '"}', "a quoted name"
     ),
     "named-value-in-a-pair": (
         '{"name": "DB_PASSWORD", "value": "' + "hunter2Correct!" + '"}', "a `name` / `value` pair"
