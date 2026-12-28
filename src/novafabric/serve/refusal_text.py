@@ -25,6 +25,7 @@ _PATH_DETAILS = frozenset({"worm_db", "policy", "policies", "reason"})
 _UNCHANGEABLE = {
     "retention_policy_unavailable": "Change blocked: a retention policy cannot be read.",
     "worm_state_unavailable": "Change blocked: a WORM database cannot be read.",
+    "hold_lock_unavailable": "Change blocked: the legal holds cannot be locked and read.",
 }
 
 

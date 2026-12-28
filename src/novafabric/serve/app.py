@@ -24,7 +24,7 @@ import tempfile
 import threading
 import time
 from collections.abc import AsyncGenerator, Callable, Iterable, Iterator, Mapping, Sequence, Sized
-from contextlib import asynccontextmanager, contextmanager
+from contextlib import ExitStack, asynccontextmanager, contextmanager
 from contextvars import copy_context
 from dataclasses import replace
 from pathlib import Path
@@ -7023,6 +7023,7 @@ def create_app(
         from novafabric.server.capsule_delete import (  # noqa: PLC0415
             DeleteBlockedError,
             check_rewritable,
+            rewrite_guard,
         )
 
         try:
@@ -7104,7 +7105,7 @@ def create_app(
                     prior = _read_proof(proof_path)
                 except Exception as e:  # noqa: BLE001 — typer.Exit from the CLI helper
                     raise _PriorProofUnusableError(repr(e)) from e
-            with StagedRedaction(cdir) as staged:
+            with StagedRedaction(cdir) as staged, ExitStack() as held:
                 scanner = SecretScannerV0(
                     capsule_dir=cdir,
                     run_id=proof_run_id,
@@ -7113,8 +7114,9 @@ def create_app(
                 )
                 with time_limit(redact_time_limit):
                     proof = scanner.scan_and_redact()
-                # The scan can be long: a hold or a writer may have come since.
-                check_rewritable(cdir, locations=hold_locations)
+                # The scan can be long: a hold or a writer may have come since. Holds
+                # are kept out from here until the copies are cleared.
+                held.enter_context(rewrite_guard(cdir, locations=hold_locations))
                 staged.check_unchanged()
                 if _proof_as_it_is(proof_path) != proof_before:
                     raise CapsuleChangedError("the redaction proof changed during the scan")

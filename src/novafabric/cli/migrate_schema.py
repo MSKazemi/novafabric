@@ -23,6 +23,7 @@ from __future__ import annotations
 import json
 import os
 import stat
+from contextlib import ExitStack
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Annotated, List, Optional
@@ -302,10 +303,21 @@ def migrate_capsule(
     # ── Apply changes ─────────────────────────────────────────────────────
     # The manifest goes last: its new schema_version makes a re-run skip the
     # capsule, so it is written only once everything else is done.
+    from novafabric.server.capsule_delete import (  # noqa: PLC0415 - heavy
+        DeleteBlockedError,
+        rewrite_guard,
+    )
+
     try:
-        with recorded_rewrite(
-            capsule_dir, command="nova migrate-schema", actor="cli-user"
-        ) as entry:
+        with (
+            recorded_rewrite(
+                capsule_dir, command="nova migrate-schema", actor="cli-user"
+            ) as entry,
+            ExitStack() as held,
+        ):
+            # A hold may have been placed since the check above: it is read again,
+            # and none is placed until the last write.
+            held.enter_context(rewrite_guard(capsule_dir, locations=locations))
             entry["changes"] = actions_taken
             entry["backup"] = backup
             entry["replaced_manifest_sha256"] = sha256_required_capsule_file(
@@ -334,6 +346,14 @@ def migrate_capsule(
                     mode=stat.S_IMODE(os.lstat(manifest_path).st_mode),
                 )
 
+    except DeleteBlockedError as exc:
+        return _CapsuleResult(
+            capsule_id=capsule_id,
+            old_version=old_version,
+            action="error",
+            result=f"not changed: {exc}",
+            failed=True,
+        )
     except (
         OSError,
         CapsuleEntryError,

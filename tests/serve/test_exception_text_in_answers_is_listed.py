@@ -272,6 +272,12 @@ REVIEWED: dict[str, str] = {
     "server/capsule_delete.py::_unheld::OSError": (
         "replaced by the delete routes (delete_refusal, withheld_text)"
     ),
+    "server/capsule_delete.py::rewrite_guard::ManifestWriteError": (
+        "the redact route answers a fixed sentence for hold_lock_unavailable (change_refusal)"
+    ),
+    "server/capsule_delete.py::rewrite_guard::OSError": (
+        "the redact route answers a fixed sentence for hold_lock_unavailable (change_refusal)"
+    ),
     "server/capsule_delete.py::check_deletable::OSError": (
         "only the operating system's sentence for a folder it cannot look into (strerror), "
         "which names no file"

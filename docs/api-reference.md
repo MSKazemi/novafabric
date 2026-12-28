@@ -463,7 +463,8 @@ earlier text is left in their files.
 `redaction-proof.json` that is not a regular file holding a redaction proof with a findings list.
 
 It also answers **409** and writes nothing while a legal hold is active in any registry, a WORM lock is
-on the run, or one of the two cannot be read (experimental).
+on the run, one of the two cannot be read, or the holds cannot be locked (experimental). A hold placed
+after the scan [waits until the writes are done](cli-reference.md#hold-and-running-delete).
 
 `POST /api/runs/{run_id}/redact` rewrites the capsule in place, so its body takes `confirmed` and nothing
 else: a field it does not know (`dry_run`, say) is refused with **422** and nothing is redacted. The scan

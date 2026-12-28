@@ -198,6 +198,10 @@ revocation appends one `tenant_key.revoke` entry to the hash-chained audit log b
 key is deleted; when the log cannot take it, the key stays. Pass `actor="<name>"` to say who
 revoked it.
 
+A hold placed while a key is being deleted
+[waits until the revocation has finished](../cli-reference.md#hold-and-running-delete) and is told so
+(experimental). When the holds cannot be locked, the call raises `HoldLockError` and changes nothing.
+
 > **Deleting `<tenant>.kek` by hand is not revocation.** A process that never
 > loaded that key treats the tenant as one without a KEK: its new capsules are
 > wrapped under the **default** KEK, with no warning or log line, and anyone

@@ -411,20 +411,38 @@ def _unseal(capsule_dir: Path, reason: str) -> UnsealEvent:
     return event
 
 
-def _refuse_when_held(capsule_dir: Path) -> None:
-    """Exit 2 when a legal hold or WORM lock keeps the capsule as it is, or may do so."""
-    from novafabric.server.capsule_delete import (  # noqa: PLC0415 - heavy
-        DeleteBlockedError,
-        check_rewritable,
-    )
+@contextmanager
+def _exit_when_held() -> Iterator[None]:
+    """Exit 2 with the refusal of a legal hold or WORM lock raised in the block."""
+    from novafabric.server.capsule_delete import DeleteBlockedError  # noqa: PLC0415 - heavy
 
     try:
-        check_rewritable(capsule_dir)
+        yield
     except DeleteBlockedError as exc:
         console.print(
             f"[red]✗[/red] {escape(str(exc))} Nothing was changed.", soft_wrap=True
         )
         raise typer.Exit(code=2) from None
+
+
+def _refuse_when_held(capsule_dir: Path) -> None:
+    """Exit 2 when a legal hold or WORM lock keeps the capsule as it is, or may do so."""
+    from novafabric.server.capsule_delete import check_rewritable  # noqa: PLC0415 - heavy
+
+    with _exit_when_held():
+        check_rewritable(capsule_dir)
+
+
+def _keep_holds_out(held: contextlib.ExitStack, capsule_dir: Path) -> None:
+    """Read the holds again, and let none be placed until *held* closes; exit 2 if refused.
+
+    Called after the scan and before the first write, so a placement waits only for
+    the writes.
+    """
+    from novafabric.server.capsule_delete import rewrite_guard  # noqa: PLC0415 - heavy
+
+    with _exit_when_held():
+        held.enter_context(rewrite_guard(capsule_dir))
 
 
 @contextmanager
@@ -836,7 +854,8 @@ def redact_cmd(
                     "decided_at": now,
                 })
         proof = recompute_chain_hash(proof)
-        with _recorded(capsule_dir) as entry:
+        with _recorded(capsule_dir) as entry, contextlib.ExitStack() as held:
+            _keep_holds_out(held, capsule_dir)
             entry["cleared_unsafe_skips"] = clear_unsafe_skips
             entry["replaced_unsafe_skips"] = len(skips_before) if clear_unsafe_skips else 0
             entry["marked_unsafe_skips"] = len(mark_unsafe_skip)
@@ -885,7 +904,7 @@ def redact_cmd(
         manifest = manifest_after_unseal(capsule_dir) if sealed or unfinished else None
 
         try:
-            with StagedRedaction(capsule_dir) as staged:
+            with StagedRedaction(capsule_dir) as staged, contextlib.ExitStack() as held:
                 scanner = SecretScannerV0(
                     capsule_dir=capsule_dir,
                     run_id=run_id,
@@ -895,8 +914,9 @@ def redact_cmd(
                 )
                 with time_limit(limit):
                     proof = scanner.scan_and_redact()
-                # The scan can be long: a hold or a writer may have come since.
-                _refuse_when_held(capsule_dir)
+                # The scan can be long: a hold or a writer may have come since. Holds
+                # are kept out from here until the copies are cleared.
+                _keep_holds_out(held, capsule_dir)
                 staged.check_unchanged()
                 # A mark made during the scan is not in the proof about to be written.
                 if _proof_as_it_is(proof_path) != proof_before:

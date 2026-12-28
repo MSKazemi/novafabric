@@ -692,6 +692,44 @@ def check_rewritable(
         raise _worm_refusal(capsule.name, lock, "Change")
 
 
+@contextmanager
+def rewrite_guard(capsule: Path, *, locations: HoldLocations | None = None) -> Iterator[None]:
+    """:func:`check_rewritable`, and let no hold be placed until the block ends.
+
+    Enter it before the first write and leave it after the last one, so that the
+    earlier checks of the caller need not count. It takes the lock that deletes take
+    (:func:`~novafabric.retention.holds.deletion_guard`), with the directory *capsule*
+    is in as its store. Order: inside the room for the audit entry, outside
+    :func:`~novafabric.capsule._relist.relist_lock`.
+
+    Raises:
+        DeleteBlockedError: a hold or WORM lock keeps the capsule, or the holds cannot
+            be locked and read (``hold_lock_unavailable``). Nothing was changed.
+    """
+    from novafabric.capsule._manifest_write import ManifestWriteError  # noqa: PLC0415
+    from novafabric.retention.holds import HoldLocations, deletion_guard  # noqa: PLC0415
+
+    if capsule.name in ("", ".."):  # as :func:`check_rewritable` names it
+        capsule = Path(os.path.realpath(capsule))
+    if locations is None:
+        from novafabric._paths import default_capsule_dir  # noqa: PLC0415
+
+        locations = HoldLocations(default_capsule_dir())
+    with ExitStack() as held:
+        try:
+            held.enter_context(
+                deletion_guard(_hold_roots(capsule.parent, locations), store=capsule.parent)
+            )
+            check_rewritable(capsule, locations=locations)
+        except (OSError, ManifestWriteError) as exc:
+            raise DeleteBlockedError(
+                f"Change blocked: the legal holds cannot be locked and read: {exc}.",
+                code="hold_lock_unavailable",
+                details={},
+            ) from exc
+        yield
+
+
 def check_retention_window(
     capsule_dir: Path,
     run_id: str,

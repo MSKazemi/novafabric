@@ -4976,6 +4976,9 @@ rewrote has to be restored from your own backup first.
 it follows the same limits as `nova capsule delete`: while a legal hold is active in any registry, a
 WORM lock is on the run, or one of the two cannot be read, it exits `2` and changes nothing. No flag
 overrides this, `--force-unseal` included. The retention window does not apply, because the capsule stays.
+The holds are read again after the scan, and a hold placed from then on
+[waits until the writes are done](#hold-and-running-delete). When the holds cannot be locked, it
+exits `2` and changes nothing.
 
 **Audit entry** (experimental). Every change appends one `capsule.rewrite` entry to the hash-chained
 audit log: the capsule, the number of findings, the files that were redacted (the first 20 names and
@@ -12462,7 +12465,9 @@ Batch-migrates capsule directories from schema v0 to v1.0.0. Walks every capsule
 
 The same holds for a capsule under a legal hold (any registry) or a WORM lock, and when one of the two
 cannot be read (experimental): it is not changed, with or without `--backup`. Release the hold, or use
-`nova migrate`.
+`nova migrate`. A hold placed while a capsule is being changed
+[waits until that capsule is done](#hold-and-running-delete); the capsules after it are then held. A
+capsule whose holds cannot be locked is not changed and is reported as failed.
 
 Each capsule that is changed gets one `capsule.rewrite` entry in the hash-chained audit log, with the
 changes and the SHA-256 of the replaced `manifest.json` (experimental). When the log cannot take the
@@ -14311,19 +14316,25 @@ the dashboard or API blocks this CLI. Holds written before this store existed â€
 every deletion gate and can still be listed and released; nothing is moved. The registry
 name must be a single path component (no `/`, `\` or `..`; exit 1 otherwise).
 
-<a id="hold-and-running-delete"></a>**A delete that is running** (experimental). Every capsule delete and purge
+<a id="hold-and-running-delete"></a>**A delete or rewrite that is running** (experimental). Every capsule delete and purge
 (`nova capsule delete`, `nova retention apply`, the delete routes of `nova server` and
-`nova serve`, the run-index delete) reads the holds once more right before it removes, and keeps
-hold placement out until the capsule is gone. So a hold reported as placed is not followed by the
-removal of a capsule it covers: a delete that had not reached that point is refused, and
-`nova hold create` and `POST /api/holds` wait for one that had. The command then warns that what
-was removed is not covered, and the `hold.create` audit entry carries `waited_for_delete`. A delete
-that cannot take a lock removes nothing, and `nova hold create` and `release` that cannot take one
+`nova serve`, the run-index delete), `nova redact`, the redact route of `nova serve`,
+`nova migrate-schema` and tenant key revocation (`revoke_tenant_kek`) read the holds once more right
+before they remove or replace, and keep hold placement out until they have finished. So a hold
+reported as placed is not followed by the removal or the rewrite of what it covers: one that had not
+reached that point is refused, and `nova hold create` and `POST /api/holds` wait for one that had.
+The command then warns that what was removed or replaced is not covered, and the `hold.create` audit
+entry carries `waited_for_delete` (also after a rewrite). A redaction scans before it takes the
+lock, so a placement does not wait for the scan. A delete, rewrite or revocation that cannot take a
+lock changes nothing, and `nova hold create` and `release` that cannot take one
 exit 1; each names the file and what to change. `nova hold create` exits 2 instead when
 `NOVAFABRIC_HOME` itself cannot be written, as other first writes do. `POST /api/holds` and the release route answer `503`
 and write the file and remedy to the server log.
 
-A placement locks the registries of its own `NOVAFABRIC_HOME`. A delete locks every place it reads
+A placement locks the registries of its own `NOVAFABRIC_HOME`. Below, "delete" also means a
+redaction, a migration or a key revocation. For the first two, the folder the capsule is in counts
+as its capsule store, so for a capsule outside your store a `registries` folder with the lock files
+may appear one level above that folder. A delete locks every place it reads
 holds from: its own `$NOVAFABRIC_HOME/registries`, `./.novafabric/registries` and
 `<capsule store>/../registries`, so a process with another home waits too. The lock files,
 `.delete.lock` and `.delete-gate.lock`, need to be openable by every user that deletes or places
@@ -14342,9 +14353,11 @@ another user's lock file takes it shared where that still keeps a placement out,
 releasing a hold needs write access (not yet tested on an NFS mount). Also,
 processes of an earlier release do not take the lock, so stop them when you upgrade. A hold placed
 by editing a retention policy (`legal_hold: true`) takes no lock. A crypto-shred
-(`nova pii erase`, the erasure routes, `nova retention apply`), tenant key revocation, and the
-commands that change a capsule's files in place (`redact`, `migrate-schema` and those below) read
-the holds before they act but do not keep placement out.
+(`nova pii erase`, the erasure routes, `nova retention apply`), `nova doctor --recover`, the
+[commands that rewrite `capsule.yaml`](#commands-that-rewrite-capsuleyaml) and
+[the other commands that replace a file of a capsule](#what-a-hold-keeps) read the holds before they
+act but do not keep placement out: a hold placed while one of them runs can be reported as placed
+and still be followed by the change.
 
 <a id="what-a-hold-keeps"></a>**What a hold keeps in a capsule** (experimental). A hold does not stop a
 command that only adds a file or appends a record, such as a comment or a score; what was recorded
