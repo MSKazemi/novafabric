@@ -466,6 +466,9 @@ _CAPSULE_WRITERS: dict[str, tuple[str, ...]] = {
         "capture/event_recorder.py:finalize_health",
         "capture/file_effects.py:_write_handoff",
         "capture/media.py:_store_blob",
+        # settle_masked_media runs it for finalize_capsule before the seal, and for
+        # the recovery of a killed run, which is never sealed.
+        "capture/media.py:reconcile_masked_media",
         "capture/orchestrator.py:_emit_otel_genai_spans",
         "capture/orchestrator.py:_mark_content_provenance",
         # The scanner's direct write; a redaction holds its writes instead (below).
