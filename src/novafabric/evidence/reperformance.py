@@ -166,8 +166,9 @@ def verdict_for(result: ReplayResult, *, binding: dict[str, Any] | None = None) 
     ``mocked`` replay makes one (its ``fidelity`` block, ADR-0321, compares the
     replayed process with the recorded run), so:
 
-    - a replay that did not succeed is ``mismatch``, except ``semantic``: it executes
-      nothing, and fails only when a limit cut its comparison, so it found no difference;
+    - a replay that did not succeed is ``mismatch``, except a ``semantic`` ``failure``: that
+      mode executes nothing, and fails only when a limit cut its comparison, so it found no
+      difference;
     - ``mocked`` with a ``faithful`` fidelity verdict whose required checks all compared and
       agreed, and whose comparison is bound (*binding*, from :func:`derive_binding`) to the
       original and replay capsules, is ``semantic-match``, unless the result says its network
@@ -177,7 +178,8 @@ def verdict_for(result: ReplayResult, *, binding: dict[str, Any] | None = None) 
       and execute nothing; ``intervention`` changes the inputs; ``mocked`` with no
       completed or no bound comparison) is ``not-compared``.
     """
-    if result.status != "success" and result.mode != "semantic":
+    cut_comparison = result.mode == "semantic" and result.status == "failure"
+    if result.status != "success" and not cut_comparison:
         return "mismatch"
     if result.mode == "mocked":
         fidelity = _bound_fidelity(result, binding)
