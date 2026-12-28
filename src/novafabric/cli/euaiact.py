@@ -155,7 +155,7 @@ def euaiact_export_cmd(
             Console(emoji=False, stderr=True).print(
                 f"Warning: {int(damaged['count'])} of them may be damaged capsules (capsule "
                 f"records or a seal but no capsule.yaml, or unreadable): "
-                f"{escape(shown)}{more}",
+                f"{escape(shown)}{escape(more)}",
                 soft_wrap=True,
             )
 
