@@ -37,8 +37,6 @@ CANNOT_KNOW = {
         "gen_ai.response.model",
         "gen_ai.request.messages",
         "gen_ai.response.choices",
-        "gen_ai.usage.input_tokens",
-        "gen_ai.usage.output_tokens",
     },
     "tool": {
         "started_at",

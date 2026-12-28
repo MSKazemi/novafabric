@@ -7,46 +7,70 @@
   "type": "object",
   "additionalProperties": false,
   "required": [
-    "schema_version",
-    "tool_call_id",
-    "tool_name"
+    "tool_call_id"
   ],
   "allOf": [
     {
-      "$comment": "ADR-0321 (additive, optional). A record marked extensions['io.novafabric.replay_placeholder'] is a replay capsule placeholder for a call a mocked replay did not serve (it ran live, was refused, or matched nothing): it carries only what the replay observed, so the fields it could not observe are not required. Every record without the mark needs every field, exactly as before.",
+      "$comment": "Additive. An MCP exchange record (kind 'mcp' with an mcp_exchange_id and no tool_name) is written beside the tool calls and is not one, so it needs its own fields instead of theirs. Every other record is validated as before.",
       "if": {
         "required": [
-          "extensions"
+          "kind",
+          "mcp_exchange_id"
         ],
-        "properties": {
-          "extensions": {
-            "required": [
-              "io.novafabric.replay_placeholder"
-            ]
-          }
+        "not": {
+          "required": [
+            "tool_name"
+          ]
         }
+      },
+      "then": {
+        "required": [
+          "mcp_method",
+          "round",
+          "direction",
+          "mutates"
+        ]
       },
       "else": {
         "required": [
           "schema_version",
-          "tool_call_id",
-          "parent_span_id",
-          "started_at",
-          "finished_at",
-          "duration_ms",
-          "tool_name",
-          "tool_version",
-          "tool_provider",
-          "transport",
-          "mutates",
-          "mutation_class",
-          "arguments",
-          "arguments_schema_ref",
-          "result",
-          "result_schema_ref",
-          "status",
-          "agent_call_id"
-        ]
+          "tool_name"
+        ],
+        "$comment": "ADR-0321 (additive, optional). A record marked extensions['io.novafabric.replay_placeholder'] is a replay capsule placeholder for a call a mocked replay did not serve (it ran live, was refused, or matched nothing): it carries only what the replay observed, so the fields it could not observe are not required. Every record without the mark needs every field, exactly as before.",
+        "if": {
+          "required": [
+            "extensions"
+          ],
+          "properties": {
+            "extensions": {
+              "required": [
+                "io.novafabric.replay_placeholder"
+              ]
+            }
+          }
+        },
+        "else": {
+          "required": [
+            "schema_version",
+            "tool_call_id",
+            "parent_span_id",
+            "started_at",
+            "finished_at",
+            "duration_ms",
+            "tool_name",
+            "tool_version",
+            "tool_provider",
+            "transport",
+            "mutates",
+            "mutation_class",
+            "arguments",
+            "arguments_schema_ref",
+            "result",
+            "result_schema_ref",
+            "status",
+            "agent_call_id"
+          ]
+        }
       }
     }
   ],
@@ -241,6 +265,41 @@
         }
       ],
       "description": "model_call_id in model-calls.jsonl that triggered this tool. Null if not model-driven."
+    },
+    "kind": {
+      "const": "mcp",
+      "description": "Additive, optional. Present on an MCP exchange record: an input request of a multi round-trip exchange (elicitation, sampling, roots) or the response to it. Such a record is not a tool call and has no tool_name."
+    },
+    "mcp_method": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Additive, optional. On an exchange record: what was asked, e.g. 'elicitation/create'."
+    },
+    "mcp_exchange_id": {
+      "$ref": "#/$defs/Ulid",
+      "description": "Additive, optional. On an exchange record: shared by the records of one exchange."
+    },
+    "round": {
+      "type": "integer",
+      "minimum": 1,
+      "description": "Additive, optional. On an exchange record: which request/response pair of the exchange, from 1."
+    },
+    "direction": {
+      "type": "string",
+      "enum": [
+        "client_to_server",
+        "server_to_client"
+      ],
+      "description": "Additive, optional. On an exchange record: who sent the message."
+    },
+    "payload_digest": {
+      "type": "string",
+      "pattern": "^(sha256|hmac-sha256):[0-9A-Fa-f]{64}$",
+      "description": "Additive, optional. On an exchange record: digest of the request or response; the record does not hold the content."
+    },
+    "mcp_protocol_version": {
+      "type": "string",
+      "description": "Additive, optional. On an exchange record: the negotiated MCP protocol version."
     },
     "mcp": {
       "$ref": "#/$defs/McpEnvelope",

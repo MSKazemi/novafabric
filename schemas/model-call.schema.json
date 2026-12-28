@@ -20,9 +20,28 @@
     "gen_ai.operation.name",
     "gen_ai.request.messages",
     "gen_ai.response.choices",
-    "gen_ai.usage.input_tokens",
-    "gen_ai.usage.output_tokens",
     "status"
+  ],
+  "allOf": [
+    {
+      "$comment": "A record imported over OTLP leaves out a token count its source did not report. gen_ai.usage.input_tokens and output_tokens may each be absent only when nova.usage is there and does not state that count, so the absence is said, never silent. Every other record needs both, as before. Additive: no record that was valid is refused.",
+      "anyOf": [
+        {"required": ["gen_ai.usage.input_tokens"]},
+        {
+          "required": ["nova.usage"],
+          "properties": {"nova.usage": {"not": {"required": ["input_tokens"]}}}
+        }
+      ]
+    },
+    {
+      "anyOf": [
+        {"required": ["gen_ai.usage.output_tokens"]},
+        {
+          "required": ["nova.usage"],
+          "properties": {"nova.usage": {"not": {"required": ["output_tokens"]}}}
+        }
+      ]
+    }
   ],
   "properties": {
     "schema_version": {

@@ -218,6 +218,41 @@
       ],
       "description": "model_call_id in model-calls.jsonl that triggered this tool. Null if not model-driven."
     },
+    "kind": {
+      "const": "mcp",
+      "description": "Additive, optional. Present on an MCP exchange record: an input request of a multi round-trip exchange (elicitation, sampling, roots) or the response to it. Such a record is not a tool call and has no tool_name."
+    },
+    "mcp_method": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Additive, optional. On an exchange record: what was asked, e.g. 'elicitation/create'."
+    },
+    "mcp_exchange_id": {
+      "$ref": "#/$defs/Ulid",
+      "description": "Additive, optional. On an exchange record: shared by the records of one exchange."
+    },
+    "round": {
+      "type": "integer",
+      "minimum": 1,
+      "description": "Additive, optional. On an exchange record: which request/response pair of the exchange, from 1."
+    },
+    "direction": {
+      "type": "string",
+      "enum": [
+        "client_to_server",
+        "server_to_client"
+      ],
+      "description": "Additive, optional. On an exchange record: who sent the message."
+    },
+    "payload_digest": {
+      "type": "string",
+      "pattern": "^(sha256|hmac-sha256):[0-9A-Fa-f]{64}$",
+      "description": "Additive, optional. On an exchange record: digest of the request or response; the record does not hold the content."
+    },
+    "mcp_protocol_version": {
+      "type": "string",
+      "description": "Additive, optional. On an exchange record: the negotiated MCP protocol version."
+    },
     "mcp": {
       "$ref": "#/$defs/McpEnvelope",
       "description": "MCP-specific fields. Required when transport is 'mcp'."
