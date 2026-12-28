@@ -22,7 +22,7 @@ from typer.testing import CliRunner
 from novafabric.cli.main import app
 from novafabric.query import content_index as ci
 from novafabric.query.indexer import scan_capsule
-from novafabric.registry.runs_cache import build_runs_index
+from novafabric.registry.runs_cache import build_runs_index, ensure_runs_cache
 from novafabric.serve import capsule_loader
 from novafabric.serve.capsule_watcher import CapsuleWatcher
 
@@ -221,6 +221,7 @@ def test_the_runs_scan_marks_a_capsule_it_cannot_read(
     bad.mkdir()
     (bad / "capsule.yaml").write_text("- not a mapping\n")
     _capsule(store, "b-good", "secondword")
+    ensure_runs_cache(conn)  # as every caller of the runs scan does
 
     build_runs_index(store, conn)
     build_runs_index(store, conn)  # a poll meets it again

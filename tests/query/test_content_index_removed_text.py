@@ -33,7 +33,7 @@ from novafabric.lineage._importer import index_capsule_lineage
 from novafabric.lineage._store import LineageStore
 from novafabric.query import content_index as ci
 from novafabric.registry.redaction_purge import forget_redacted_text
-from novafabric.registry.runs_cache import prune_gone_runs_under
+from novafabric.registry.runs_cache import ensure_runs_cache, prune_gone_runs_under
 from novafabric.registry.store import get_connection
 
 pytestmark = pytest.mark.skipif(not ci.fts5_available(), reason="sqlite build lacks FTS5")
@@ -290,6 +290,7 @@ def test_the_merge_finishes_while_other_runs_are_indexed(
     for n in range(20):
         _capsule(store, f"run-{n}", words)
     conn = connect_sqlite(home / "registry.db")
+    ensure_runs_cache(conn)  # the search below does not create it
     for cap in sorted(store.iterdir()):
         ci.index_capsule(conn, cap, cap.name)
     assert ci.delete_run(conn, "run-secret") > 0
