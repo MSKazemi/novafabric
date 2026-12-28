@@ -112,7 +112,11 @@ def test_unknown_evidence_type_is_rejected_at_load(tmp_path: Path) -> None:
 def test_known_evidence_types_match_the_engine_checkers() -> None:
     from novafabric.compliance.audit import engine
 
-    assert set(engine.KNOWN_EVIDENCE_TYPES) == set(engine._EVIDENCE_CHECKERS)
+    # `answered_model_calls` is how the engine reads `model_calls` for an evaluation
+    # control; a profile may not name it.
+    assert set(engine.KNOWN_EVIDENCE_TYPES) == (
+        set(engine._EVIDENCE_CHECKERS) - {"answered_model_calls"}
+    )
     assert "tool_calls" in engine.KNOWN_EVIDENCE_TYPES
 
 
