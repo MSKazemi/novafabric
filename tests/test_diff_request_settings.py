@@ -20,7 +20,7 @@ from typer.testing import CliRunner
 from novafabric.capture._content_policy import ContentRetention
 from novafabric.capture._content_projection import apply_content_policy
 from novafabric.capture.capsule import CapsuleWriter
-from novafabric.capture.hooks._bedrock import BEDROCK_CONVERSE_SURFACE, MAX_VERBATIM_BYTES
+from novafabric.capture.hooks._bedrock import BEDROCK_CONVERSE_SURFACE, MAX_VERBATIM_BYTES, BodySink
 from novafabric.capture.hooks._otel_genai import (
     build_record_envelope,
     extract_request_attributes,
@@ -232,13 +232,23 @@ def test_a_run_without_any_setting_does_not_pass_an_older_capsule_silently(
 CONVERSE_URL = "https://bedrock-runtime.us-east-1.amazonaws.com/model/m/converse"
 
 
+_CONVERSE_REPLY = {
+    "output": {"message": {"role": "assistant", "content": [{"text": "done"}]}},
+    "stopReason": "end_turn",
+    "usage": {"inputTokens": 1, "outputTokens": 1, "totalTokens": 2},
+}
+
+
 def _converse(root: Path, **extras: Any) -> dict[str, Any]:
-    """One Converse call as the urllib3 hook records it."""
+    """One Converse call and its reply, as the urllib3 hook records them."""
     writer = CapsuleWriter(run_id="01HXAY7M5JZ8R7K4P9DPBYK2WX", base_dir=root)
     writer.open()
     body = {"messages": [{"role": "user", "content": [{"text": "do it"}]}], **extras}
+    reply = BodySink(BEDROCK_CONVERSE_SURFACE, 200, "")
+    reply.feed(json.dumps(_CONVERSE_REPLY).encode())
     Urllib3Hook(writer, "0" * 16)._write_bedrock(
-        BEDROCK_CONVERSE_SURFACE, CONVERSE_URL, body, 200, "2026-01-01T00:00:00Z", 1
+        BEDROCK_CONVERSE_SURFACE, CONVERSE_URL, body, 200, "2026-01-01T00:00:00Z", 1,
+        sink=reply,
     )
     return json.loads((writer.capsule_dir / "model-calls.jsonl").read_text())
 
