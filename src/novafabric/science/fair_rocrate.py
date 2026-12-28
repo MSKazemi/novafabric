@@ -690,6 +690,9 @@ def export_science_rocrate(
         UnsafeSkipsExportError: ``redaction-proof.json`` records ``unsafe_skips``
             or is not usable, and *allow_unsafe_skips* is not set.
     """
+    from novafabric.capsule._manifest_write import check_export_directory  # noqa: PLC0415
+
+    check_export_directory(out_dir)  # before the capsule is read or copied
     # On the capsule itself, not the view, which lacks an uncovered proof.
     refuse = functools.partial(
         refuse_unredacted,
@@ -708,9 +711,6 @@ def _export_science_view(
     pids: PersistentIdentifiers | None,
     refuse: Callable[[], None],
 ) -> ScienceCrateExport:
-    from novafabric.capsule._manifest_write import check_export_directory  # noqa: PLC0415
-
-    check_export_directory(out_dir)
     manifest = _read_manifest(capsule_dir)
     check_receipt_block(manifest)
     facet = facet_from_capsule(manifest)
