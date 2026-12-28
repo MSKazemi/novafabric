@@ -56,7 +56,8 @@ COMMANDS: dict[str, tuple[str, int]] = {
     ),
     "assure-baseline verify": ("--pin {doc} --capsule {cap} --run {run}", 2),
     "audit bundle": ("--data-dir {data} --output {out}/audit.zip", 0),
-    "audit coverage": ("--data-dir {data}", 0),
+    # 1: below the default threshold, because the capsule holds no score or eval result
+    "audit coverage": ("--data-dir {data}", 1),
     "audit map": ("--data-dir {data} --capsule {run}", 0),
     "audit report": ("--data-dir {data} --output {out}/report.json", 0),
     "capture-ui verify": ("--capsule {cap}", 0),
