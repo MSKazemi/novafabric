@@ -8,7 +8,9 @@ read ends, and the SigV4 headers never reach the record.
 
 from __future__ import annotations
 
+import base64
 import gzip
+import hashlib
 import json
 import threading
 import types
@@ -26,6 +28,13 @@ from novafabric.capture.hooks import _urllib3
 from novafabric.capture.hooks._aws_eventstream import encode_message
 from novafabric.capture.hooks._url_registry import load_url_registry
 from novafabric.capture.hooks._urllib3 import Urllib3Hook
+from novafabric.capture.media import (
+    MEDIA_CAPTURE_ENV,
+    MEDIA_MAX_BYTES_ENV,
+    collect_media_artifacts,
+    iter_media_parts,
+    verify_media_blobs,
+)
 
 urllib3 = pytest.importorskip("urllib3")
 
@@ -143,11 +152,8 @@ def hook(
 
 
 def _validate(record: dict[str, Any]) -> None:
-    """The record against the in-force schema -- except ``gen_ai.request.messages``,
-    which holds Bedrock-native content blocks (``{"text": ...}``, ``{"toolUse": ...}``)
-    verbatim, as before this change and as Anthropic's native blocks are kept; the
-    schema's ``ContentPart`` does not describe provider-native blocks."""
-    jsonschema.validate({**record, "gen_ai.request.messages": []}, _SCHEMA)
+    """The whole record against the in-force schema, Bedrock content blocks included."""
+    jsonschema.validate(record, _SCHEMA)
 
 
 def _records(tmp_path: Path) -> list[dict[str, Any]]:
@@ -423,3 +429,113 @@ def test_request_extras_are_kept_as_digests_whatever_their_size() -> None:
     assert len(big["digests"]["system"]) == 64
     assert "xxxx" not in str(big)
     assert request_extension({"messages": []}) is None
+
+
+# ── inline media in a Converse request (ADR-0125) ────────────────────────────
+
+#: ``(kind, format, media_type, bytes)`` of each inline block of :data:`MEDIA_REQUEST`.
+INLINE = [
+    ("image", "png", "image/png", b"\x89PNG-message-image"),
+    ("document", "csv", "text/csv", b"name,value\nmessage,1"),
+    ("video", "three_gp", "video/3gpp", b"message-video-bytes"),
+    ("audio", "mp3", "audio/mpeg", b"message-audio-bytes"),
+    ("image", "jpeg", "image/jpeg", b"guard-content-image"),
+    ("image", "webp", "image/webp", b"tool-result-image"),
+    ("document", "not-a-format", "application/octet-stream", b"tool-result-document"),
+]
+
+
+def _b64(raw: bytes) -> str:
+    return base64.b64encode(raw).decode()
+
+
+def _block(at: int, **extra: Any) -> dict[str, Any]:
+    kind, fmt, _media_type, raw = INLINE[at]
+    return {kind: {"format": fmt, "source": {"bytes": _b64(raw)}, **extra}}
+
+
+MEDIA_REQUEST: list[dict[str, Any]] = [
+    {"role": "user", "content": [
+        {"text": "look"}, _block(0), _block(1, name="report", context="the numbers"),
+        _block(2), _block(3), {"guardContent": _block(4)},
+        {"image": {"format": "png", "source": {"s3Location": {"uri": "s3://b/k.png"}}}},
+    ]},
+    {"role": "assistant", "content": [
+        {"toolUse": {"toolUseId": "t1", "name": "f", "input": {}}},
+    ]},
+    {"role": "user", "content": [{"toolResult": {
+        "toolUseId": "t1", "status": "success",
+        "content": [{"text": "see"}, _block(5), _block(6, name="out")],
+    }}]},
+]
+
+
+def _post_media(base: str) -> None:
+    urllib3.PoolManager().request(
+        "POST", base + "/model/m/converse",
+        body=json.dumps({"messages": MEDIA_REQUEST}).encode(),
+    )
+
+
+@pytest.mark.parametrize("stored", [False, True])
+def test_inline_converse_media_is_recorded_as_references(
+    tmp_path: Path, base: str, monkeypatch: pytest.MonkeyPatch, stored: bool
+) -> None:
+    monkeypatch.setenv("AWS_ENDPOINT_URL_BEDROCK_RUNTIME", base)
+    if stored:
+        monkeypatch.setenv(MEDIA_CAPTURE_ENV, "1")
+    else:
+        monkeypatch.delenv(MEDIA_CAPTURE_ENV, raising=False)
+    writer = CapsuleWriter(run_id=RUN_ID, base_dir=tmp_path)
+    writer.open()
+    h = Urllib3Hook(writer=writer, parent_span_id="0" * 16)
+    h.install()
+    try:
+        _post_media(base)
+    finally:
+        h.uninstall()
+
+    (record,) = _records(tmp_path)
+    text = json.dumps(record)
+    for *_rest, raw in INLINE:
+        assert _b64(raw) not in text
+    _validate(record)
+
+    capsule = tmp_path / RUN_ID
+    parts = [media for _, media in iter_media_parts(capsule)]
+    assert [(m["type"], m["media_type"], m["content_hash"], m["byte_size"]) for m in parts] == [
+        (kind, media_type, "sha256:" + hashlib.sha256(raw).hexdigest(), len(raw))
+        for kind, _fmt, media_type, raw in INLINE
+    ]
+    if stored:
+        assert [(capsule / m["blob_ref"]).read_bytes() for m in parts] == [i[3] for i in INLINE]
+        assert len(collect_media_artifacts(capsule)) == len(INLINE)
+    else:
+        assert [m["blob_ref"] for m in parts] == [None] * len(INLINE)
+        assert not list(capsule.glob("outputs/*"))
+    assert verify_media_blobs(capsule) == []
+
+    user, assistant, tool = record["gen_ai.request.messages"]
+    assert user["content"][0] == {"text": "look"}
+    # What a document block says beside its bytes stays.
+    assert user["content"][2]["name"] == "report"
+    assert user["content"][2]["context"] == "the numbers"
+    # A guardrail marker stays around its image; a location is not inline content.
+    assert user["content"][5]["guardContent"]["type"] == "image"
+    assert user["content"][6] == MEDIA_REQUEST[0]["content"][6]
+    assert assistant == MEDIA_REQUEST[1]
+    result = tool["content"][0]["toolResult"]
+    assert (result["toolUseId"], result["status"]) == ("t1", "success")
+    assert result["content"][0] == {"text": "see"}
+
+
+def test_converse_media_above_the_cap_is_a_reference_without_bytes(
+    hook: Urllib3Hook, base: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv(MEDIA_MAX_BYTES_ENV, "4")
+    _post_media(base)
+    (record,) = _records(tmp_path)
+    assert all(_b64(raw) not in json.dumps(record) for *_rest, raw in INLINE)
+    assert [m["blob_ref"] for _, m in iter_media_parts(tmp_path / RUN_ID)] == (
+        [None] * len(INLINE)
+    )

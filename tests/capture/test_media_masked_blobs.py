@@ -1,0 +1,301 @@
+"""A secret inside a stored media blob: record, manifest and blob agree after masking.
+
+The seal-time secret scan rewrites a text blob (or drops a binary one). The media
+reference and the manifest ``Artifact`` have to follow, or ``nova validate`` fails on
+a capsule NovaFabric itself wrote. Fake keys are built from two pieces.
+"""
+
+from __future__ import annotations
+
+import base64
+import hashlib
+import json
+import sys
+import textwrap
+from pathlib import Path
+from typing import Any
+
+import pytest
+import yaml
+from typer.testing import CliRunner
+
+from novafabric.capture.capsule import CapsuleWriter
+from novafabric.capture.finalize import finalize_in_process_capsule
+from novafabric.capture.media import (
+    MEDIA_CAPTURE_ENV,
+    reconcile_masked_media,
+    verify_media_blobs,
+)
+from novafabric.capture.orchestrator import CaptureOrchestrator
+from novafabric.capture.recover import redact_after_failed_finalise
+from novafabric.cli.main import app
+from novafabric.replay._request_compare import rewritten_at_capture
+
+runner = CliRunner()
+RUN_ID = "01HXMASKEDMEDIA00000000000"
+
+KEY = "ghp_" + "a1B2c3D4e5F6g7H8i9J0k1L2m3N4o5P6q7R8"
+TEXT_DOC = f"deploy notes\ntoken {KEY}\nend\n".encode()
+BINARY_DOC = b"\x89PNG\r\n\x1a\n\x00\x00 " + KEY.encode() + b" \x00\x00"
+
+WORKLOAD = textwrap.dedent(
+    """\
+    import base64, os
+    from pathlib import Path
+    from novafabric.capture.capsule import CapsuleWriter
+
+    capsule_dir = Path(os.environ["NOVAFABRIC_CAPSULE_DIR"])
+    w = CapsuleWriter(run_id=capsule_dir.name, base_dir=capsule_dir.parent)
+    w._dir = capsule_dir
+    doc = base64.b64decode({doc!r})
+    part = {{"type": "document", "source": {{
+        "type": "base64", "media_type": "text/plain",
+        "data": base64.b64encode(doc).decode()}}}}
+    for call in ("01HXCA7700000000000000MED1", "01HXCA7700000000000000MED2"):
+        w.append_model_call({{
+            "schema_version": "0.1.0",
+            "model_call_id": call,
+            "gen_ai.system": "anthropic",
+            "gen_ai.request.model": "claude-x",
+            "gen_ai.request.messages": [{{"role": "user", "content": [part, part]}}],
+            "gen_ai.response.choices": [],
+            "status": "success",
+        }})
+    """
+)
+
+
+@pytest.fixture
+def sealing(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    home = tmp_path / "home"
+    monkeypatch.setenv("NOVAFABRIC_HOME", str(home))
+    done = runner.invoke(app, ["seal", "init", "--home", str(home)])
+    assert done.exit_code == 0, done.output
+
+
+def _capture_doc(tmp_path: Path, doc: bytes) -> Path:
+    script = tmp_path / "workload.py"
+    script.write_text(WORKLOAD.format(doc=base64.b64encode(doc).decode()))
+    result = CaptureOrchestrator(base_dir=tmp_path / "runs", capture_media=True).run(
+        command=[sys.executable, str(script)]
+    )
+    assert result.exit_code == 0
+    assert result.sealed
+    return result.capsule_dir
+
+
+def _media(capsule: Path) -> list[dict[str, Any]]:
+    found: list[dict[str, Any]] = []
+    for line in (capsule / "model-calls.jsonl").read_text().splitlines():
+        for message in json.loads(line)["gen_ai.request.messages"]:
+            found += [p["media"] for p in message["content"] if "media" in p]
+    return found
+
+
+def _outputs(capsule: Path) -> list[dict[str, Any]]:
+    outputs: list[dict[str, Any]] = yaml.safe_load((capsule / "capsule.yaml").read_text())[
+        "outputs"
+    ]
+    return outputs
+
+
+def _assert_clean_and_valid(capsule: Path) -> None:
+    for path in capsule.rglob("*"):
+        if path.is_file():
+            assert KEY.encode() not in path.read_bytes(), path
+    for command in ("validate", "verify"):
+        done = runner.invoke(app, [command, str(capsule)])
+        assert done.exit_code == 0, done.output
+
+
+def _assert_agrees(capsule: Path, parts: list[dict[str, Any]]) -> None:
+    """Every part, the one blob and the one manifest entry name the same bytes."""
+    (blob,) = (capsule / "outputs").glob("*.*")
+    data = blob.read_bytes()
+    digest = hashlib.sha256(data).hexdigest()
+    assert blob.stem == digest
+    for part in parts:
+        assert part["content_hash"] == f"sha256:{digest}"
+        assert part["byte_size"] == len(data)
+        assert part["blob_ref"] == f"outputs/{blob.name}"
+        assert part["redacted"] is True
+    (artifact,) = _outputs(capsule)
+    assert artifact["path"] == f"outputs/{blob.name}"
+    assert artifact["content_hash"] == f"sha256:{digest}"
+    assert artifact["size_bytes"] == len(data)
+
+
+@pytest.mark.usefixtures("sealing")
+def test_a_masked_text_blob_is_readdressed_for_every_reference(tmp_path: Path) -> None:
+    capsule = _capture_doc(tmp_path, TEXT_DOC)
+
+    parts = _media(capsule)
+    assert len(parts) == 4
+    _assert_agrees(capsule, parts)
+    _assert_clean_and_valid(capsule)
+
+
+@pytest.mark.usefixtures("sealing")
+def test_a_dropped_binary_blob_leaves_a_reference_without_bytes(tmp_path: Path) -> None:
+    capsule = _capture_doc(tmp_path, BINARY_DOC)
+
+    for part in _media(capsule):
+        assert part["blob_ref"] is None
+        assert part["redacted"] is True
+        # The bytes are gone; what the model saw is still identified.
+        assert part["content_hash"] == f"sha256:{hashlib.sha256(BINARY_DOC).hexdigest()}"
+        assert part["byte_size"] == len(BINARY_DOC)
+    assert _outputs(capsule) == []
+    _assert_clean_and_valid(capsule)
+
+
+@pytest.mark.usefixtures("sealing")
+def test_a_blob_without_a_secret_is_left_as_captured(tmp_path: Path) -> None:
+    doc = b"nothing to mask here\n"
+    capsule = _capture_doc(tmp_path, doc)
+
+    digest = hashlib.sha256(doc).hexdigest()
+    for part in _media(capsule):
+        assert part["content_hash"] == f"sha256:{digest}"
+        assert part["redacted"] is False
+    assert (capsule / "outputs" / f"{digest}.bin").read_bytes() == doc
+    _assert_clean_and_valid(capsule)
+
+
+@pytest.mark.usefixtures("sealing")
+def test_a_masked_converse_blob_validates_and_verifies(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    pytest.importorskip("boto3")
+    from _bedrock_agent import write_agent
+
+    agent = write_agent(tmp_path)
+    for var in ("AWS_ENDPOINT_URL_BEDROCK_RUNTIME", "AWS_ENDPOINT_URL_BEDROCK",
+                "AWS_ENDPOINT_URL", "AWS_PROFILE", "AWS_ACCESS_KEY_ID",
+                "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN"):
+        monkeypatch.delenv(var, raising=False)
+    monkeypatch.setenv("AWS_CONFIG_FILE", str(tmp_path / "no-aws-config"))
+    monkeypatch.setenv("AWS_SHARED_CREDENTIALS_FILE", str(tmp_path / "no-aws-credentials"))
+    monkeypatch.setenv("AWS_EC2_METADATA_DISABLED", "true")
+    monkeypatch.setenv("AGENT_OUT", str(tmp_path / "out.json"))
+    monkeypatch.setenv("AGENT_SIDE", str(tmp_path / "side.log"))
+    monkeypatch.setenv("AGENT_PLAN", json.dumps([{"op": "converse", "media": True}]))
+    monkeypatch.setenv("BEDROCK_IMAGE", TEXT_DOC.decode())
+
+    runs = tmp_path / "runs"
+    done = runner.invoke(
+        app,
+        ["capture", "--capture-media", "--output-dir", str(runs), sys.executable, str(agent)],
+    )
+    assert done.exit_code == 0, done.output
+    (capsule,) = [p for p in runs.iterdir() if (p / "capsule.yaml").exists()]
+
+    parts = _media(capsule)
+    assert parts
+    _assert_agrees(capsule, parts)
+    _assert_clean_and_valid(capsule)
+
+
+def _raw_capsule(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> CapsuleWriter:
+    """A capsule as a workload leaves it: a model call and its blob, not yet scanned."""
+    monkeypatch.setenv(MEDIA_CAPTURE_ENV, "1")
+    writer = CapsuleWriter(run_id=RUN_ID, base_dir=tmp_path / "runs")
+    writer.open()
+    writer.append_model_call({
+        "schema_version": "0.1.0",
+        "model_call_id": "01HXCA7700000000000000MED1",
+        "gen_ai.system": "anthropic",
+        "gen_ai.request.model": "claude-x",
+        "gen_ai.request.messages": [{"role": "user", "content": [{
+            "type": "document",
+            "source": {"type": "base64", "media_type": "text/plain",
+                       "data": base64.b64encode(TEXT_DOC).decode()},
+        }]}],
+        "gen_ai.response.choices": [],
+        "status": "success",
+    })
+    return writer
+
+
+def _assert_media_agrees_without_key(capsule: Path) -> None:
+    (part,) = _media(capsule)
+    assert part["redacted"] is True
+    assert verify_media_blobs(capsule) == []
+    for path in capsule.rglob("*"):
+        if path.is_file():
+            assert KEY.encode() not in path.read_bytes(), path
+
+
+def test_an_in_process_capsule_reconciles_its_masked_blob(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    writer = _raw_capsule(tmp_path, monkeypatch)
+    finalize_in_process_capsule(
+        writer.capsule_dir,
+        {"schema_version": "0.1.0", "run_id": RUN_ID, "outputs": []},
+        run_id=RUN_ID, writer=writer,
+    )
+    _assert_media_agrees_without_key(writer.capsule_dir)
+
+
+def test_a_recovered_capsule_reconciles_its_masked_blob(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    writer = _raw_capsule(tmp_path, monkeypatch)
+    outcome = redact_after_failed_finalise(RUN_ID, writer.capsule_dir)
+    assert outcome.status != "failed"
+    _assert_media_agrees_without_key(writer.capsule_dir)
+
+
+def _stored_part(capsule: Path, data: bytes) -> dict[str, Any]:
+    digest = hashlib.sha256(data).hexdigest()
+    return {
+        "type": "document", "media_type": "text/plain", "content_hash": f"sha256:{digest}",
+        "byte_size": len(data), "redacted": False, "blob_ref": f"outputs/{digest}.bin",
+    }
+
+
+def _write_call(capsule: Path, media: dict[str, Any]) -> str:
+    text = json.dumps({"gen_ai.request.messages": [
+        {"role": "user", "content": [{"type": "document", "media": media}]}
+    ]}) + "\n"
+    (capsule / "model-calls.jsonl").write_text(text)
+    return text
+
+
+@pytest.mark.parametrize("hash_before", ["sha256:" + "0" * 64, None])
+def test_a_blob_the_scan_did_not_read_as_recorded_is_not_repaired(
+    tmp_path: Path, hash_before: str | None
+) -> None:
+    """A blob that differed before the scan (or was never scanned) stays an error."""
+    media = _stored_part(tmp_path, b"as recorded")
+    text = _write_call(tmp_path, media)
+    (tmp_path / "outputs").mkdir()
+    (tmp_path / media["blob_ref"]).write_bytes(b"changed by someone")
+    targets = [] if hash_before is None else [
+        {"ref": media["blob_ref"], "hash_before_redaction": hash_before}
+    ]
+
+    assert reconcile_masked_media(tmp_path, {"targets": targets}) == []
+    assert (tmp_path / "model-calls.jsonl").read_text() == text
+    assert (tmp_path / media["blob_ref"]).read_bytes() == b"changed by someone"
+
+
+def test_a_blob_ref_outside_the_blob_store_is_never_touched(tmp_path: Path) -> None:
+    media = {**_stored_part(tmp_path, b"x"), "blob_ref": "env.lock"}
+    text = _write_call(tmp_path, media)
+    (tmp_path / "env.lock").write_text("changed")
+    proof = {"targets": [{"ref": "env.lock", "hash_before_redaction": media["content_hash"]}]}
+
+    assert reconcile_masked_media(tmp_path, proof) == []
+    assert (tmp_path / "model-calls.jsonl").read_text() == text
+    assert (tmp_path / "env.lock").read_text() == "changed"
+
+
+def test_replay_does_not_compare_a_request_whose_stored_media_was_masked() -> None:
+    media = {"type": "document", "redacted": True, "blob_ref": "outputs/x.bin"}
+    record = {"gen_ai.request.messages": [{"role": "user", "content": [{"media": media}]}]}
+    assert rewritten_at_capture(record) == (True, False)
+    # Withheld bytes keep the original hash and size, so they still compare.
+    media["blob_ref"] = None
+    assert rewritten_at_capture(record) == (False, False)

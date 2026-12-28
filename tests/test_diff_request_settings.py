@@ -292,14 +292,118 @@ def test_the_same_converse_request_still_passes(
     assert SETTINGS not in record["extensions"]
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=jsonschema.ValidationError,
-    reason="known gap: a Converse content block is recorded as sent, without the 'type' "
-    "the model-call schema requires",
-)
+SCHEMA_COPIES = [
+    pytest.param(json.loads((ROOT / copy / "model-call.schema.json").read_text()), id=copy)
+    for copy in ("schemas", "src/novafabric/schemas", "ui/dashboard/src/data/schemas")
+]
+_BYTES = {"format": "png", "source": {"bytes": "aGk="}}
+_TOOL_USE = {"toolUseId": "t1", "name": "read_file", "input": {"path": "a"}}
+_TOOL_RESULT = {"toolUseId": "t1", "content": [{"text": "ok"}], "status": "success"}
+
+#: One block per member of the Converse ``ContentBlock`` union, as AWS documents it.
+CONVERSE_BLOCKS: dict[str, Any] = {
+    "text": "do it",
+    "image": _BYTES,
+    "document": {"name": "notes", "source": {"text": "hi"}},
+    "video": _BYTES,
+    "audio": _BYTES,
+    "toolUse": _TOOL_USE,
+    "toolResult": _TOOL_RESULT,
+    "guardContent": {"text": {"text": "check me"}},
+    "cachePoint": {"type": "default"},
+    "reasoningContent": {"reasoningText": {"text": "because", "signature": "s"}},
+    "citationsContent": {"content": [{"text": "cited"}]},
+    "searchResult": {"source": "s", "title": "t", "content": [{"text": "x"}]},
+    "toolAddition": {"tool": {"name": "read_file"}},
+    "toolRemoval": {"tool": {"name": "read_file"}},
+}
+
+
 def test_a_converse_record_fits_the_model_call_schema(tmp_path: Path) -> None:
     jsonschema.validate(_converse(tmp_path), CALL_SCHEMA)
+
+
+def test_a_converse_tool_turn_fits_the_model_call_schema(tmp_path: Path) -> None:
+    messages = [
+        {"role": "user", "content": [{"text": "read a"}]},
+        {"role": "assistant", "content": [{"toolUse": _TOOL_USE}]},
+        {"role": "user", "content": [{"toolResult": _TOOL_RESULT}]},
+    ]
+    record = _converse(tmp_path, messages=messages)
+
+    assert record["gen_ai.request.messages"] == messages
+    jsonschema.validate(record, CALL_SCHEMA)
+
+
+def _with_block(schema: dict[str, Any], block: Any) -> dict[str, Any]:
+    record = _record({})
+    if "pattern" in schema["properties"]["schema_version"]:  # the v1.0 target in schemas/
+        record["schema_version"] = "1.0.0"
+    record.update({"gen_ai.response.model": "m", "gen_ai.response.choices": [],
+                   "gen_ai.usage.input_tokens": 1, "gen_ai.usage.output_tokens": 1})
+    record["gen_ai.request.messages"] = [{"role": "user", "content": [block]}]
+    return record
+
+
+@pytest.mark.parametrize("schema", SCHEMA_COPIES)
+@pytest.mark.parametrize("key", CONVERSE_BLOCKS)
+def test_each_converse_block_fits_every_schema_copy(schema: dict[str, Any], key: str) -> None:
+    jsonschema.validate(_with_block(schema, {key: CONVERSE_BLOCKS[key]}), schema)
+
+
+@pytest.mark.parametrize("schema", SCHEMA_COPIES)
+@pytest.mark.parametrize(
+    "block",
+    [
+        {"type": "text", "text": "x"},
+        {"type": "image", "source": {"kind": "url", "uri": "https://example.test/a.png"}},
+        {"type": "text", "text": "x", "cache_control": {"type": "ephemeral"}},
+    ],
+)
+def test_a_block_that_was_valid_before_stays_valid(
+    schema: dict[str, Any], block: dict[str, Any]
+) -> None:
+    jsonschema.validate(_with_block(schema, block), schema)
+
+
+@pytest.mark.parametrize("schema", SCHEMA_COPIES)
+@pytest.mark.parametrize(
+    "block",
+    [
+        {},
+        {"txt": "x"},
+        {"toolresult": _TOOL_RESULT},
+        {"text": "x", "toolUse": _TOOL_USE},
+        {"text": "x", "extra": 1},
+        {"text": 5},
+        {"text": None},
+        {"toolUse": {}},
+        {"toolUse": {"name": "read_file", "input": {}}},
+        {"toolResult": {"toolUseId": "t1"}},
+        {"image": {"format": "png"}},
+        {"reasoningContent": {}},
+        {"citationsContent": "x"},
+        {"type": "bogus"},
+        {"type": "tool_use", "toolUse": _TOOL_USE},
+        {"source": {"kind": "inline"}},
+        {"type": "image", "source": {}},
+        "a bare string",
+    ],
+)
+def test_a_malformed_block_is_rejected(schema: dict[str, Any], block: Any) -> None:
+    jsonschema.validate(_with_block(schema, {"type": "text", "text": "x"}), schema)
+    with pytest.raises(jsonschema.ValidationError):
+        jsonschema.validate(_with_block(schema, block), schema)
+
+
+def test_the_schema_names_every_converse_block_the_aws_sdk_knows() -> None:
+    botocore_session = pytest.importorskip("botocore.session")
+    model = botocore_session.get_session().get_service_model("bedrock-runtime")
+    documented = set(model.shape_for("ContentBlock").members)
+    named = set(CALL_SCHEMA["$defs"]["ConverseContentBlock"]["properties"])
+
+    assert documented <= named
+    assert named == set(CONVERSE_BLOCKS)
 
 
 def test_older_converse_captures_that_dropped_a_large_request_are_noted(

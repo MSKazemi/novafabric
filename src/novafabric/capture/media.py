@@ -25,21 +25,31 @@ Contract (ADR-0125 D1–D4):
 - **Fail-open.** Any error in the media path leaves the part untouched and
   never blocks the captured workload.
 
+An AWS Bedrock Converse block has no ``type`` (``{"image": {"format": …,
+"source": {"bytes": …}}}``). It is rewritten to the same part, wherever Converse
+puts one: in a message, in ``toolResult.content``, or as ``guardContent.image``.
+What the block says beside its bytes (a document's ``name`` and ``context``) is
+kept on the part.
+
 Parts that reference media by URL (no inline bytes at the boundary) are left
 untouched — NovaFabric never fetches content just to hash it (spec §Edge cases).
+
+A stored blob is scanned for secrets like any other capsule file, so its reference
+follows what the scan did (:func:`reconcile_masked_media`).
 """
 
 from __future__ import annotations
 
 import base64
 import binascii
+import copy
 import hashlib
 import json
 import logging
 import os
 import re
 from pathlib import Path
-from typing import Any, Iterator
+from typing import Any, Iterator, Mapping
 
 from novafabric._capsule_fs import (
     CapsuleEntryError,
@@ -47,9 +57,10 @@ from novafabric._capsule_fs import (
     make_capsule_dir,
     read_required_capsule_file,
     read_required_capsule_member,
+    remove_capsule_file,
     replace_capsule_file,
 )
-from novafabric._lines import parse_jsonl_text
+from novafabric._lines import parse_jsonl_text, split_lines
 
 #: Opt-in gate for byte capture (ADR-0125 D2). Set by the orchestrator when
 #: ``nova capture --capture-media`` is passed; read in the workload subprocess
@@ -69,6 +80,8 @@ MEDIA_TYPES: tuple[str, ...] = ("image", "audio", "video", "document")
 
 _ULID_RE = re.compile(r"^[0-7][0-9A-HJKMNP-TV-Z]{25}\Z")
 _CONTENT_HASH_RE = re.compile(r"^sha256:[0-9a-f]{64}\Z")
+#: A blob as :func:`_store_blob` names it: the hex digest of its bytes, and an extension.
+_BLOB_REF_RE = re.compile(r"^outputs/([0-9a-f]{64})\.([a-z0-9]+)\Z")
 _DATA_URL_RE = re.compile(r"^data:([a-z]+/[A-Za-z0-9.+-]+);base64,(.*)$", re.DOTALL)
 
 #: media_type → blob filename extension (fallback: ``bin``).
@@ -95,6 +108,32 @@ _AUDIO_FORMAT_MEDIA_TYPE: dict[str, str] = {
     "flac": "audio/flac",
     "ogg": "audio/ogg",
     "pcm16": "audio/L16",
+}
+
+#: Bedrock Converse block ``format`` → IANA media type, per block kind. A format
+#: not listed here is still externalised, as ``application/octet-stream``.
+_CONVERSE_MEDIA_TYPES: dict[str, dict[str, str]] = {
+    "image": {
+        "png": "image/png", "jpeg": "image/jpeg", "gif": "image/gif", "webp": "image/webp",
+    },
+    "document": {
+        "pdf": "application/pdf", "csv": "text/csv", "html": "text/html",
+        "txt": "text/plain", "md": "text/markdown", "doc": "application/msword",
+        "docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        "xls": "application/vnd.ms-excel",
+        "xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    },
+    "video": {
+        "mkv": "video/x-matroska", "mov": "video/quicktime", "mp4": "video/mp4",
+        "webm": "video/webm", "flv": "video/x-flv", "mpeg": "video/mpeg",
+        "mpg": "video/mpeg", "wmv": "video/x-ms-wmv", "three_gp": "video/3gpp",
+    },
+    "audio": {
+        "mp3": "audio/mpeg", "mpeg": "audio/mpeg", "mpga": "audio/mpeg", "opus": "audio/opus",
+        "wav": "audio/wav", "aac": "audio/aac", "x-aac": "audio/aac", "flac": "audio/flac",
+        "mp4": "audio/mp4", "m4a": "audio/mp4", "ogg": "audio/ogg", "webm": "audio/webm",
+        "mkv": "audio/x-matroska", "mka": "audio/x-matroska", "pcm": "audio/L16",
+    },
 }
 
 _MEDIA_TYPE_RE = re.compile(r"^[a-z]+/[A-Za-z0-9.+-]+\Z")
@@ -194,6 +233,35 @@ def _extract_inline_media(part: dict[str, Any]) -> tuple[str, str, bytes] | None
     return None
 
 
+def _extract_converse_media(
+    part: dict[str, Any],
+) -> tuple[str, str, bytes, dict[str, Any]] | None:
+    """``(kind, media_type, raw_bytes, beside)`` for an inline Converse media block.
+
+    A Converse block has exactly one member, named by the kind. *beside* is what
+    that member holds other than ``format`` and ``source``. ``None`` for a source
+    that is not inline ``bytes`` (``s3Location``, a document's ``text``).
+    """
+    if len(part) != 1:
+        return None
+    ((kind, block),) = part.items()
+    if kind not in MEDIA_TYPES or not isinstance(block, dict):
+        return None
+    source = block.get("source")
+    data = source.get("bytes") if isinstance(source, dict) else None
+    if isinstance(data, str):
+        raw = _b64decode(data)
+    else:
+        raw = bytes(data) if isinstance(data, (bytes, bytearray)) else None
+    if raw is None:
+        return None
+    media_type = _CONVERSE_MEDIA_TYPES[kind].get(
+        str(block.get("format")), "application/octet-stream"
+    )
+    beside = {k: v for k, v in block.items() if k not in ("format", "source")}
+    return kind, media_type, raw, beside
+
+
 def _store_blob(
     capsule_dir: Path, hex_digest: str, raw: bytes, media_type: str
 ) -> str | None:
@@ -242,6 +310,31 @@ def _media_reference_part(
     }
 
 
+def _rewrite_part(
+    part: dict[str, Any], capsule_dir: Path, capture_bytes: bool
+) -> dict[str, Any] | None:
+    """*part* with its inline media as references; ``None`` when it holds none."""
+    found = _extract_inline_media(part)
+    if found is not None:
+        return _media_reference_part(*found, capsule_dir, capture_bytes)
+    converse = _extract_converse_media(part)
+    if converse is not None:
+        kind, media_type, raw, beside = converse
+        reference = _media_reference_part(kind, media_type, raw, capsule_dir, capture_bytes)
+        return {**beside, **reference}
+    result = part.get("toolResult")
+    if isinstance(result, dict):
+        content = _process_content(result.get("content"), capsule_dir, capture_bytes)
+        if content is None:
+            return None
+        return {**part, "toolResult": {**result, "content": content}}
+    guard = part.get("guardContent")
+    if isinstance(guard, dict) and isinstance(guard.get("image"), dict):
+        image = _rewrite_part({"image": guard["image"]}, capsule_dir, capture_bytes)
+        return None if image is None else {**part, "guardContent": image}
+    return None
+
+
 def _process_content(
     content: Any, capsule_dir: Path, capture_bytes: bool
 ) -> list[Any] | None:
@@ -258,18 +351,12 @@ def _process_content(
     for part in content:
         if isinstance(part, dict):
             try:
-                found = _extract_inline_media(part)
-            except Exception:  # noqa: BLE001 — fail-open per part
-                found = None
-            if found is not None:
-                kind, media_type, raw = found
-                try:
-                    part = _media_reference_part(
-                        kind, media_type, raw, capsule_dir, capture_bytes
-                    )
-                    changed = True
-                except Exception:  # noqa: BLE001 — leave the part untouched
-                    pass
+                rewritten = _rewrite_part(part, capsule_dir, capture_bytes)
+            except Exception:  # noqa: BLE001 — fail-open: leave the part untouched
+                rewritten = None
+            if rewritten is not None:
+                part = rewritten
+                changed = True
         out.append(part)
     return out if changed else None
 
@@ -333,25 +420,66 @@ def annotate_model_call_media(
                 }
 
 
+def _iter_content_media(content: Any) -> Iterator[dict[str, Any]]:
+    """Yield the MediaPart blocks of one message content, in order, including those
+    under a Converse ``toolResult.content`` or ``guardContent``."""
+    pending = list(reversed(content)) if isinstance(content, list) else []
+    while pending:  # a stack, not recursion: a capsule's nesting is untrusted
+        part = pending.pop()
+        if not isinstance(part, dict):
+            continue
+        if isinstance(part.get("media"), dict):
+            yield part["media"]
+            continue
+        result = part.get("toolResult")
+        nested = result.get("content") if isinstance(result, dict) else None
+        if isinstance(nested, list):
+            pending.extend(reversed(nested))
+        pending.append(part.get("guardContent"))
+
+
+def iter_message_media(messages: Any) -> Iterator[dict[str, Any]]:
+    """Yield the MediaPart blocks of a message list."""
+    if isinstance(messages, list):
+        for message in messages:
+            if isinstance(message, dict):
+                yield from _iter_content_media(message.get("content"))
+
+
 def _iter_record_media(record: dict[str, Any]) -> Iterator[dict[str, Any]]:
     """Yield every MediaPart block embedded in one model-call record."""
-    contents: list[Any] = []
-    messages = record.get("gen_ai.request.messages")
-    if isinstance(messages, list):
-        contents.extend(
-            m.get("content") for m in messages if isinstance(m, dict)
-        )
+    yield from iter_message_media(record.get("gen_ai.request.messages"))
     choices = record.get("gen_ai.response.choices")
     if isinstance(choices, list):
         for choice in choices:
-            if isinstance(choice, dict) and isinstance(choice.get("message"), dict):
-                contents.append(choice["message"].get("content"))
-    for content in contents:
-        if not isinstance(content, list):
-            continue
-        for part in content:
-            if isinstance(part, dict) and isinstance(part.get("media"), dict):
-                yield part["media"]
+            if isinstance(choice, dict):
+                yield from iter_message_media([choice.get("message")])
+
+
+def converse_comparison_form(messages: Any) -> Any:
+    """Bedrock Converse *messages* as they are compared: media by its content.
+
+    Inline bytes (a request just sent, or a capture made before Converse media was
+    externalised) become the reference capture records, and ``blob_ref`` -- which
+    says only whether the bytes were stored -- is cleared. Nothing is written, and
+    *messages* is not modified.
+    """
+    rewritten = _process_messages(messages, Path(), False)  # no bytes, so no directory
+    messages = messages if rewritten is None else rewritten
+    if next(iter_message_media(messages), None) is None:
+        return messages
+    out = copy.deepcopy(messages)
+    for media in iter_message_media(out):
+        media["blob_ref"] = None
+    return out
+
+
+def compared_request_messages(record: dict[str, Any]) -> Any:
+    """``gen_ai.request.messages`` of *record* as ``nova diff`` compares them."""
+    messages = record.get("gen_ai.request.messages")
+    if record.get("gen_ai.system") == "aws.bedrock":
+        return converse_comparison_form(messages)
+    return messages
 
 
 def iter_media_parts(capsule_dir: Path) -> Iterator[tuple[str | None, dict[str, Any]]]:
@@ -442,6 +570,112 @@ def verify_media_blobs(capsule_dir: Path) -> list[str]:
                 f"recorded {recorded} != stored {actual}"
             )
     return errors
+
+
+def _masked_blobs(
+    capsule_dir: Path, records: list[dict[str, Any]], proof: Mapping[str, Any]
+) -> dict[str, bytes | None]:
+    """``blob_ref`` -> what is left of each stored blob masking changed (``None``: nothing).
+
+    Only a blob the scan read exactly as recorded, per the redaction proof's
+    ``hash_before_redaction``: one that differed already is not repaired, so it
+    stays an integrity error.
+    """
+    read_as = {
+        str(t.get("ref")): t.get("hash_before_redaction")
+        for t in proof.get("targets", [])
+        if isinstance(t, dict)
+    }
+    changed: dict[str, bytes | None] = {}
+    for record in records:
+        for media in _iter_record_media(record):
+            ref, recorded = media.get("blob_ref"), media.get("content_hash")
+            if not isinstance(ref, str):
+                continue
+            named = _BLOB_REF_RE.match(ref)
+            if named is None or recorded != f"sha256:{named[1]}" or read_as.get(ref) != recorded:
+                continue
+            try:
+                data = read_required_capsule_file(
+                    capsule_dir, ref, operation="media masking"
+                )
+            except CapsuleRequiredFileError:
+                continue  # left as recorded: ``nova validate`` reports it
+            if data is None or hashlib.sha256(data).hexdigest() != named[1]:
+                changed[ref] = data
+    return changed
+
+
+def _model_call_lines(capsule_dir: Path) -> list[tuple[str, dict[str, Any] | None]]:
+    """``(line, record)`` for every line of ``model-calls.jsonl``, endings kept."""
+    text = read_required_capsule_member(
+        capsule_dir / "model-calls.jsonl", operation="media masking",
+        errors="surrogateescape",
+    )
+    lines: list[tuple[str, dict[str, Any] | None]] = []
+    for line in split_lines(text or "", keepends=True):
+        parsed = parse_jsonl_text(line)[0]
+        lines.append((line, parsed[0][1] if parsed else None))
+    return lines
+
+
+def masked_media_refs(capsule_dir: Path, proof: Mapping[str, Any]) -> list[str]:
+    """The stored blobs that masking rewrote and that are still in the capsule."""
+    records = [r for _, r in _model_call_lines(capsule_dir) if r is not None]
+    changed = _masked_blobs(capsule_dir, records, proof)
+    return [ref for ref, data in changed.items() if data is not None]
+
+
+def reconcile_masked_media(capsule_dir: Path, proof: Mapping[str, Any]) -> list[str]:
+    """Make each media reference agree with the blob masking left; return the old refs.
+
+    A rewritten blob is moved to the name of its new bytes, and every part that
+    referenced it takes the new ``content_hash``, ``byte_size`` and ``blob_ref``.
+    A dropped blob leaves a reference without bytes (``blob_ref: null``) that
+    keeps the hash and size of what the model saw. Both are ``redacted: true``.
+    Call it after the secret scan and the maskers, before the manifest lists the
+    blobs (:func:`collect_media_artifacts`).
+    """
+    lines = _model_call_lines(capsule_dir)
+    records = [r for _, r in lines if r is not None]
+    changed = _masked_blobs(capsule_dir, records, proof)
+    if not changed:
+        return []
+
+    moved: dict[str, str] = {}
+    for ref, data in changed.items():
+        if data is not None:
+            moved[ref] = f"outputs/{hashlib.sha256(data).hexdigest()}{Path(ref).suffix}"
+            # The new name first: a stop here leaves the old reference reportable.
+            replace_capsule_file(capsule_dir, moved[ref], data, operation="media masking")
+
+    out: list[str] = []
+    for line, record in lines:
+        parts = [] if record is None else [
+            m for m in _iter_record_media(record) if m.get("blob_ref") in changed
+        ]
+        if not parts:
+            out.append(line)
+            continue
+        for media in parts:
+            old = media["blob_ref"]
+            data = changed[old]
+            media["redacted"] = True
+            media["blob_ref"] = moved.get(old)
+            if data is not None:
+                media["content_hash"] = f"sha256:{hashlib.sha256(data).hexdigest()}"
+                media["byte_size"] = len(data)
+        out.append(json.dumps(record) + line[len(line.rstrip("\r\n")):])
+    replace_capsule_file(
+        capsule_dir, "model-calls.jsonl",
+        "".join(out).encode("utf-8", errors="surrogateescape"),
+        operation="media masking",
+    )
+
+    for ref, data in changed.items():
+        if data is not None and ref not in moved.values():
+            remove_capsule_file(capsule_dir, ref, operation="media masking")
+    return list(changed)
 
 
 def _media_part_validator() -> Any:

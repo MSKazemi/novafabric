@@ -40,6 +40,7 @@ from novafabric.capture.hooks._tool_call_refs import (
     OTHER_TOOL_CALLS_EXT,
     TOOL_CALLS_DROPPED_EXT,
 )
+from novafabric.capture.media import compared_request_messages
 from novafabric.capture.record_roles import logical_model_calls
 from novafabric.diff._align import align_model_calls, align_tool_calls
 from novafabric.diff._assets import compare_assets, compare_skill_files
@@ -1092,11 +1093,11 @@ class DiffEngine:
                 )
                 req_a = {
                     "model": a.get("gen_ai.request.model"),
-                    "messages": a.get("gen_ai.request.messages"),
+                    "messages": compared_request_messages(a),
                 }
                 req_b = {
                     "model": b.get("gen_ai.request.model"),
-                    "messages": b.get("gen_ai.request.messages"),
+                    "messages": compared_request_messages(b),
                 }
                 resp_a = a.get("gen_ai.response.choices", [])
                 resp_b = b.get("gen_ai.response.choices", [])

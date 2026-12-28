@@ -16,7 +16,9 @@ parses the bytes NovaFabric serves).
 
 Plan steps: ``{"op": "converse" | "stream" | "invoke" | "list_models", "tools": bool,
 "tool_result": str (send a toolResult turn after a toolUse answer), "model": str,
-"abandon": bool, "client": "boto3" | "langchain", "catch": bool}``.
+"abandon": bool, "client": "boto3" | "langchain", "catch": bool, "media": bool (an
+inline image in the first message and in the toolResult; its bytes are
+``BEDROCK_IMAGE``)}``.
 """
 
 from __future__ import annotations
@@ -164,6 +166,13 @@ TOOL_CONFIG = {"tools": [{"toolSpec": {"name": "get_weather", "description": "we
                "inputSchema": {"json": {"type": "object",
                                         "properties": {"city": {"type": "string"}}}}}}]}
 TOOL_RESULT = os.environ.get("BEDROCK_TOOL_RESULT", "sunny")
+IMAGE = os.environ.get("BEDROCK_IMAGE", "inline-image-bytes").encode()
+
+
+def _media(step):
+    if not step.get("media"):
+        return []
+    return [{"image": {"format": "png", "source": {"bytes": IMAGE}}}]
 
 
 def _client(service="bedrock-runtime"):
@@ -223,13 +232,14 @@ def boto(step):
         res = client.invoke_model(modelId=step.get("model", MODEL),
                                   body=json.dumps({"prompt": "hi"}))
         return json.loads(res["body"].read())
-    messages = [{"role": "user", "content": [{"text": "hi"}]}]
+    messages = [{"role": "user", "content": [{"text": "hi"}, *_media(step)]}]
     first = _call(client, step, messages)
     if "tool_result" not in step:
         return first
     tool = [b["toolUse"] for b in _assistant_from(first)["content"] if "toolUse" in b][0]
     messages += [_assistant_from(first), {"role": "user", "content": [{"toolResult": {
-        "toolUseId": tool["toolUseId"], "content": [{"text": TOOL_RESULT}]}}]}]
+        "toolUseId": tool["toolUseId"],
+        "content": [{"text": TOOL_RESULT}, *_media(step)]}}]}]
     return {"first": first, "second": _call(client, step, messages)}
 
 

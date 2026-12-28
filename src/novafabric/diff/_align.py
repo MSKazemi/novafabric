@@ -35,6 +35,7 @@ from itertools import accumulate
 from typing import Any
 
 from novafabric.capture._tool_codec import CONTENT_EXT, is_withheld_tool_record
+from novafabric.capture.media import compared_request_messages
 
 _log = logging.getLogger(__name__)
 
@@ -67,7 +68,7 @@ def _request_key(call: Call) -> str:
     request = {
         "system": call.get("gen_ai.system"),
         "model": call.get("gen_ai.request.model"),
-        "messages": call.get("gen_ai.request.messages"),
+        "messages": compared_request_messages(call),
     }
     return hashlib.sha256(
         json.dumps(request, sort_keys=True, default=str).encode()

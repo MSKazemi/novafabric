@@ -756,7 +756,10 @@ guardrail and content-filter stops → `content_filter`; the raw value is kept),
 `"aws.bedrock.converse_stream"`. The request side gets `gen_ai.request.model`
 from the URL (`/model/<modelId>/converse`, URL-decoded, e.g.
 `qwen.qwen3-32b-v1:0`), `inferenceConfig` as the sampling attributes, the
-`messages` verbatim (Bedrock content blocks), and a keyed digest of each of
+`messages` as sent (Bedrock content blocks, which have no `type`;
+`model-call.schema.json` accepts an object with exactly one Converse
+`ContentBlock` member), except that inline media becomes a
+[media reference](../cli-reference.md#nova-media-experimental-adr-0125), and a keyed digest of each of
 `system` / `toolConfig` / `additionalModelRequestFields`, never the value, under
 `io.novafabric.bedrock.request` (captures from earlier versions hold the values).
 botocore reads the body itself, so the hook never does: it copies the bytes as
@@ -1371,8 +1374,9 @@ and the item ids of a Responses reply may differ.
 **Not compared** (a change there is not detected): a value that a secret rule
 [masked](#masked-values), also when it is no secret; tool definitions and sampling
 parameters; Bedrock `system`; an Anthropic `system` added to a request whose
-record holds none. A request that cannot be compared (inline media, a capsule
-without request messages, a record a masker or a PII token rewrote at capture,
+record holds none. A request that cannot be compared (inline media, except in
+a Bedrock Converse request, which is compared by the media's type, size and
+SHA-256; a capsule without request messages, a record a masker or a PII token rewrote at capture,
 and every call served after a reply rewritten that way) makes the check `null`
 unless another request differs, so the verdict is `not_compared`.
 
