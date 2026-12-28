@@ -14304,7 +14304,8 @@ removal of a capsule it covers: a delete that had not reached that point is refu
 `nova hold create` and `POST /api/holds` wait for one that had. The command then warns that what
 was removed is not covered, and the `hold.create` audit entry carries `waited_for_delete`. A delete
 that cannot take a lock removes nothing, and `nova hold create` and `release` that cannot take one
-exit 1; each names the file and what to change. `POST /api/holds` and the release route answer `503`
+exit 1; each names the file and what to change. `nova hold create` exits 2 instead when
+`NOVAFABRIC_HOME` itself cannot be written, as other first writes do. `POST /api/holds` and the release route answer `503`
 and write the file and remedy to the server log.
 
 A placement locks the registries of its own `NOVAFABRIC_HOME`. A delete locks every place it reads
