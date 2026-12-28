@@ -461,6 +461,11 @@ the job. It does not silently submit a job that will produce empty capsules.
 orchestrator and exported by the batch script the runner pipes to `sbatch`. Do not
 set them manually when using `nova capture`.
 
+When the capsule directory was given as a relative path, the orchestrator also sets
+`NOVAFABRIC_CAPSULE_DIR_AS_NAMED` (not for the `docker` and `kubernetes` runners), so
+that the workload still finds its capsule after it renames its own directory.
+NovaFabric sets and reads it; do not set it yourself.
+
 #### runner_options for SlurmRunner
 
 Pass each with `--runner-option key=value`:
