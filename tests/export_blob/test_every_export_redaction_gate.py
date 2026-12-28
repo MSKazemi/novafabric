@@ -113,6 +113,7 @@ def test_refused_with_nothing_written(name: str, state: str, tmp_path: Path) -> 
 def test_the_waiver_exports_it(name: str, state: str, tmp_path: Path) -> None:
     capsule = _capsule(tmp_path)
     argv = EXPORTS[name](capsule, tmp_path)
+    (tmp_path / "out").mkdir(exist_ok=True)  # `audit bundle` makes no folder, as `open` does
     _set_proof(capsule, PROOFS[state][0])
 
     result = runner.invoke(app, [*argv, WAIVER])
@@ -123,7 +124,10 @@ def test_the_waiver_exports_it(name: str, state: str, tmp_path: Path) -> None:
 
 @pytest.mark.parametrize("name", EXPORTS)
 def test_a_redacted_capsule_needs_no_waiver(name: str, tmp_path: Path) -> None:
-    result = runner.invoke(app, EXPORTS[name](_capsule(tmp_path), tmp_path))
+    argv = EXPORTS[name](_capsule(tmp_path), tmp_path)
+    (tmp_path / "out").mkdir(exist_ok=True)
+
+    result = runner.invoke(app, argv)
 
     assert result.exit_code == 0, result.output
     assert _written(tmp_path)
