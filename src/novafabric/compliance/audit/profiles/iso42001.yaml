@@ -76,6 +76,7 @@ controls:
         description: PII scan evidence showing assessment of personal data impact
 
   - id: ISO42-9.1-MONITORING-EVAL
+    asks_about: evaluation
     title: Monitoring and evaluating performance (§9.1)
     description: >
       Per-run records of model calls and, optionally, lineage that can feed the
@@ -89,6 +90,7 @@ controls:
         description: Lineage for tracing evaluation history
 
   - id: ISO42-10.1-CONTINUAL-IMPROVEMENT
+    asks_about: evaluation
     title: Improving over time (§10.1)
     description: >
       Historical run records and, optionally, policy decisions that support analysis

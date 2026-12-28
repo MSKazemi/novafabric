@@ -34,7 +34,7 @@ from novafabric.server.resource_schemas import (
     ServiceAccountDisabled,
     ServiceAccountListResponse,
 )
-from novafabric.server.route_audit import audited, issued
+from novafabric.server.route_audit import actor_of, audited, chained, issued
 from novafabric.server.schemas import answers
 from novafabric.server.step_up import require_step_up
 
@@ -49,10 +49,6 @@ class CreateServiceAccountRequest(BaseModel):
     name: str = Field(..., min_length=1, max_length=64, pattern=_NAME_PATTERN)
     description: str = Field(default="", max_length=1024)
     expires_in_days: int = Field(default=90, ge=1, le=3650)
-
-
-def _actor_fp(auth: AuthContext) -> str:
-    return auth.subject[:8] if auth.subject else "anonymous"
 
 
 def _offline_key_path(request: Request) -> Path:
@@ -84,13 +80,57 @@ def _signing_key_path(request: Request) -> Path:
     return signing_key_path(key_path)
 
 
+def _take_back_account(
+    account_id: str,
+    name: str,
+    token_id: str | None,
+    *,
+    failure: str,
+    actor: str,
+    db_path: Path | None,
+) -> None:
+    """Remove a new account that got no token, and record which way that went.
+
+    The account is committed first, because its unique name is what refuses a second
+    create before a token exists.
+    """
+    subject = f"{workspace_store.SERVICE_ACCOUNT_SUBJECT_PREFIX}{name}"
+    entry: dict[str, Any] = {"subject": subject, "token_id": token_id, "error": failure}
+    try:
+        workspace_store.delete_service_account(account_id, db_path=db_path)
+    except Exception as exc:  # noqa: BLE001 — the caller gets the first failure
+        logger.error(
+            "service account %s got no token and could not be removed (%s): "
+            "disable it with POST /v0/service-accounts/%s/disable",
+            account_id,
+            type(exc).__name__,
+            account_id,
+        )
+        chained("service_account.create", actor=actor, resource_id=account_id, details=entry)
+    else:
+        chained(
+            "service_account.disable",
+            actor=actor,
+            resource_id=account_id,
+            details={**entry, "withdrawn": True},
+        )
+    audit.append(
+        action="create_service_account",
+        args={"name": name, "subject": subject},
+        cli_equivalent=f"POST /v0/service-accounts {name}",
+        actor_token_fp=actor,
+        result="error",
+        error=failure,
+    )
+
+
 @router.post(
     "",
     status_code=201,
     dependencies=[Depends(require_step_up("role.assign"))],
     responses=answers(201, ServiceAccountCreated, 400, 409),
 )
-@audited("create_service_account")
+@audited("create_service_account", logs=("dashboard", "chained"))
 async def create_service_account(
     body: CreateServiceAccountRequest,
     request: Request,
@@ -117,25 +157,50 @@ async def create_service_account(
     except workspace_store.SlugConflictError as exc:
         raise ConflictError(str(exc)) from exc
 
-    subject = f"{workspace_store.SERVICE_ACCOUNT_SUBJECT_PREFIX}{body.name}"
-    token = issue_token(subject, [], body.expires_in_days, key_path)
-    token_id: str = jwt.decode(token, options={"verify_signature": False})["jti"]
-    workspace_store.set_service_account_token(account["id"], token_id, db_path=db_path)
-    account["token_jti"] = token_id
     made = account["id"]
+    subject = f"{workspace_store.SERVICE_ACCOUNT_SUBJECT_PREFIX}{body.name}"
+    token_id: str | None = None
+    try:
+        token = issue_token(subject, [], body.expires_in_days, key_path)
+        token_id = jwt.decode(token, options={"verify_signature": False})["jti"]
+        workspace_store.set_service_account_token(made, token_id, db_path=db_path)
+    except Exception as exc:
+        _take_back_account(
+            made,
+            body.name,
+            token_id,
+            failure=type(exc).__name__,
+            actor=actor_of(auth),
+            db_path=db_path,
+        )
+        raise
+    account["token_jti"] = token_id
+    entry = {"subject": subject, "token_id": token_id}
+
+    def withdraw() -> None:
+        workspace_store.delete_service_account(made, db_path=db_path)
+        # The chain may hold the creation although another record was lost.
+        chained(
+            "service_account.disable",
+            actor=actor_of(auth),
+            resource_id=made,
+            details={**entry, "withdrawn": True},
+        )
+
     issued(
-        lambda: workspace_store.delete_service_account(made, db_path=db_path),
+        withdraw,
         done="the service account was removed and its token discarded",
         remedy=f"disable it with POST /v0/service-accounts/{made}/disable",
         account_id=made,
         token_id=token_id,
     )
+    chained("service_account.create", actor=actor_of(auth), resource_id=made, details=entry)
 
     audit.append(
         action="create_service_account",
         args={"name": body.name, "subject": subject, "token_id": token_id},
         cli_equivalent=f"POST /v0/service-accounts {body.name}",
-        actor_token_fp=_actor_fp(auth),
+        actor_token_fp=actor_of(auth),
         result="ok",
     )
     return {
@@ -160,7 +225,9 @@ async def list_service_accounts(
 @router.post(
     "/{account_id}/disable", responses=answers(200, ServiceAccountDisabled, 404)
 )
-@audited("disable_service_account", takes_access_away=True)
+@audited(
+    "disable_service_account", logs=("dashboard", "chained"), takes_access_away=True
+)
 async def disable_service_account(
     account_id: str,
     request: Request,
@@ -185,10 +252,20 @@ async def disable_service_account(
         raise NotFoundError(f"service account {account_id!r} not found")
 
     account = workspace_store.disable_service_account(account_id, db_path=db_path)
+    token_jti = account["token_jti"]
+    # Recorded as soon as it is done: a failure below must not leave it unrecorded.
+    chained(
+        "service_account.disable",
+        actor=actor_of(auth),
+        resource_id=account_id,
+        details={
+            "subject": f"{workspace_store.SERVICE_ACCOUNT_SUBJECT_PREFIX}{account['name']}",
+            "token_id": token_jti,
+        },
+    )
 
     file_revoked = False
     registry_revoked = False
-    token_jti = account["token_jti"]
     if token_jti:
         try:
             offline_revocations.revoke(
@@ -223,7 +300,7 @@ async def disable_service_account(
             "registry_revoked": registry_revoked,
         },
         cli_equivalent=f"POST /v0/service-accounts/{account_id}/disable",
-        actor_token_fp=_actor_fp(auth),
+        actor_token_fp=actor_of(auth),
         result="ok",
     )
     return {

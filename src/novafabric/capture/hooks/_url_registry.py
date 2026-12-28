@@ -42,6 +42,7 @@ from pydantic import BaseModel, Field, ValidationError, model_validator
 
 from novafabric import _bounded_yaml
 from novafabric import _paths as _nf_paths
+from novafabric._bounded_read import read_regular_text
 
 logger = logging.getLogger(__name__)
 
@@ -248,7 +249,7 @@ def _resolve_path(_override_path: Path | str | None) -> Path | None:
 
 
 def _load_from(path: Path) -> UrlRegistry:
-    raw: Any = _bounded_yaml.safe_load(path.read_text())
+    raw: Any = _bounded_yaml.safe_load(read_regular_text(path))
     if raw is None:
         return UrlRegistry(patterns=[])
     return UrlRegistry.model_validate(raw)

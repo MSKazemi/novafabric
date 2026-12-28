@@ -1109,3 +1109,139 @@ def test_a_replay_claim_is_not_ok_without_a_capsule_manifest(
     assert not verdict.subject_failures and not verdict.artifact_failures
     assert not verdict.ok and verify_exit_code(verdict) == 7
     assert "no capsule.yaml" in verdict.stale_failures[0]
+
+
+# ---------------------------------------------------------------------------
+# A file the read scope is not served: the answer does not depend on it
+# ---------------------------------------------------------------------------
+
+#: Nothing serves these to the read scope, so the check must not say what they hold.
+NOT_SERVED = (
+    ".env",
+    ".ledger/checkpoint.json",
+    "inputs/.env",
+    "outputs/nested/report.txt",
+    "attestations/other.json",
+    "eval-results/nested/a.json",
+    "notes/private.txt",
+)
+#: The file route's files, and the places a compiled case names.
+SERVED = (
+    "report.txt",
+    "inputs/data.csv",
+    "outputs/report.txt",
+    "eval-results/a.json",
+    "criterion-bindings.json",
+    ".seal/manifest.dsse",
+)
+
+
+def _write(run: Path, member: str, content: bytes) -> None:
+    path = run / member
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(content)
+
+
+def _naming_one(
+    server: _Server, member: str, content: bytes, *, supported: bool = False
+) -> dict[str, Any]:
+    """The whole answer for a case whose evidence names *member* with the digest of *content*.
+
+    With *supported*, the replay claim is stored SUPPORTED on it, so that it is read whole.
+    """
+
+    def named(document: dict[str, Any]) -> None:
+        for node in document["nodes"]:
+            if node["node_type"] != "evidence":
+                continue
+            node["artifact_ref"]["path_in_bundle"] = member
+            node["artifact_ref"]["sha256"] = "sha256:" + hashlib.sha256(content).hexdigest()
+            if supported and node["evidence_kind"] == "replay_attestation":
+                claim = next(n for n in document["nodes"] if n["node_type"] == "claim")
+                claim["backing_state"] = "SUPPORTED"
+                claim["evidence_ids"] = [node["id"]]
+
+    response = _case_with(server, named)
+    return {"status": response.status_code, **response.json()}
+
+
+@pytest.mark.parametrize("member", NOT_SERVED)
+def test_a_file_that_is_not_served_answers_as_one_that_is_not_there(
+    server: _Server, member: str
+) -> None:
+    absent = _naming_one(server, member, CANARY.encode())
+    _write(server.run, member, CANARY.encode())
+
+    matching = _naming_one(server, member, CANARY.encode())
+    other = _naming_one(server, member, b"a wrong guess")
+
+    assert absent == matching == other
+    assert absent["status"] == 200
+    assert all("refused" in text for text in absent["result"]["artifact_failures"])
+    assert any("refused without being looked at" in text for text in absent["warnings"])
+
+
+@pytest.mark.parametrize("member", NOT_SERVED)
+def test_a_replay_claim_does_not_read_a_file_that_is_not_served(
+    server: _Server, monkeypatch: pytest.MonkeyPatch, member: str
+) -> None:
+    # Over the limit, a file that is read is told apart from one that is not there.
+    monkeypatch.setattr(console_upload, "_MAX_ATTESTATION_BYTES", 10)
+    content = _statement({"match": "exact", "replay_mode": "exact"})
+    absent = _naming_one(server, member, content, supported=True)
+    _write(server.run, member, content)
+
+    present = _naming_one(server, member, content, supported=True)
+
+    assert absent == present
+    assert absent["status"] == 200
+
+
+@pytest.mark.parametrize(
+    "member", ["attestations", "outputs/folder", "inputs/folder", "folder"]
+)
+def test_a_folder_answers_as_a_name_that_is_not_there(server: _Server, member: str) -> None:
+    if member != "attestations":
+        absent = _naming_one(server, member, b"x")
+        (server.run / member).mkdir(parents=True)
+    else:
+        absent = _naming_one(server, "attestationz", b"x")
+
+    there = _naming_one(server, member, b"x")
+
+    said = [text.replace(member, "attestationz") for text in there["result"]["artifact_failures"]]
+    wanted = [
+        text.replace(member, "attestationz") for text in absent["result"]["artifact_failures"]
+    ]
+    assert said == wanted
+    assert all("missing artifact" in text for text in said)
+
+
+@pytest.mark.parametrize("member", SERVED)
+def test_a_served_file_is_still_compared(server: _Server, member: str) -> None:
+    missing = _naming_one(server, member, b"content")["result"]["artifact_failures"]
+    _write(server.run, member, b"content")
+
+    matching = _naming_one(server, member, b"content")
+    other = _naming_one(server, member, b"something else")["result"]["artifact_failures"]
+
+    assert missing and all("missing artifact" in text for text in missing)
+    assert matching["result"]["artifact_failures"] == []
+    assert not any("without being looked at" in text for text in matching["warnings"])
+    assert other and all("digest mismatch" in text for text in other)
+
+
+def test_the_command_still_compares_any_file_of_the_run(server: _Server) -> None:
+    _write(server.run, "notes/private.txt", b"content")
+    case = SafetyCaseCompiler().build(server.run, "clymer-generic-v0")
+    replay, _ = _replay_claim(case)
+    ref = replay.artifact_ref.model_copy(
+        update={
+            "path_in_bundle": "notes/private.txt",
+            "sha256": "sha256:" + hashlib.sha256(b"content").hexdigest(),
+        }
+    )
+    extra = replay.model_copy(update={"id": "mine", "artifact_ref": ref})
+    case = case.model_copy(update={"nodes": [*case.nodes, extra]}).with_case_hash()
+
+    assert not verify_safety_case(case, server.run).artifact_failures

@@ -558,6 +558,30 @@ def _worm_refusal(run_id: str, lock: WormHold, what: str = "Deletion") -> Delete
     return DeleteBlockedError(message, code=WORM_HOLD, details=details)
 
 
+def refuse_held(
+    capsule_dir: Path, run_id: str, *, locations: HoldLocations | None = None
+) -> None:
+    """Raise :class:`DeleteBlockedError` if a legal hold keeps the capsule *run_id*.
+
+    The holds of every registry and those of ``legal_hold`` retention bindings. The first
+    check of :func:`check_deletable`, and the one :func:`execute_delete` repeats.
+    """
+    holds = active_hold_ids(capsule_dir, locations=locations)
+    if holds:
+        raise DeleteBlockedError(
+            f"Deletion blocked by {len(holds)} active legal hold(s).",
+            code="legal_hold_active",
+            details={"hold_ids": holds[:3]},
+        )
+    if bound := binding_holds(capsule_dir, run_id, locations=locations):
+        raise DeleteBlockedError(
+            f"Deletion blocked by the legal hold of retention binding(s): "
+            f"{', '.join(bound[:3])}.",
+            code="legal_hold_active",
+            details={"hold_ids": bound[:3]},
+        )
+
+
 def check_deletable(
     capsule_dir: Path,
     run_id: str,
@@ -583,20 +607,7 @@ def check_deletable(
     *locations* is required when *capsule_dir* is not the store as the operator
     configured it: what lies beside the configured one is searched through it.
     """
-    holds = active_hold_ids(capsule_dir, locations=locations)
-    if holds:
-        raise DeleteBlockedError(
-            f"Deletion blocked by {len(holds)} active legal hold(s).",
-            code="legal_hold_active",
-            details={"hold_ids": holds[:3]},
-        )
-    if bound := binding_holds(capsule_dir, run_id, locations=locations):
-        raise DeleteBlockedError(
-            f"Deletion blocked by the legal hold of retention binding(s): "
-            f"{', '.join(bound[:3])}.",
-            code="legal_hold_active",
-            details={"hold_ids": bound[:3]},
-        )
+    refuse_held(capsule_dir, run_id, locations=locations)
     lock = active_worm_hold(capsule_dir, run_id, locations=locations)
     if lock is not None:
         raise _worm_refusal(run_id, lock)
@@ -1211,6 +1222,7 @@ def execute_delete(
     known: RunIdDirs | None = None,
     audit_path: Path | None = None,
     identity: tuple[int, int] | None = None,
+    locations: HoldLocations | None = None,
 ) -> DeleteOutcome:
     """Remove the capsule and both derived indexes, in a recoverable order.
 
@@ -1270,6 +1282,15 @@ def execute_delete(
     *run_id* must be one safe path segment (:func:`is_valid_run_id`), so the
     path removed is always a direct child of *capsule_dir*. Routes check it
     first; this check is the last line before the filesystem is touched.
+
+    **Holds are read again here** (:func:`refuse_held`, with *locations* as for
+    :func:`check_deletable`), under :func:`~novafabric.retention.holds.deletion_guard`,
+    which is kept until the capsule is gone. The caller's earlier checks do not count:
+    a hold may have been placed since.
+
+    Raises:
+        DeleteBlockedError: a legal hold keeps the capsule; nothing was changed.
+        DeleteFailedError: see above; also when the holds cannot be locked and read.
     """
     if not is_valid_run_id(run_id):
         raise DeleteFailedError(
@@ -1289,11 +1310,33 @@ def execute_delete(
             code="delete_inconsistent_pending",
             details={"stage": "pending", "tombstone": str(pending[0])},
         )
-    with _room_for_entry(run_id, audit_path):
+    with _room_for_entry(run_id, audit_path), _unheld(capsule_dir, run_id, locations):
         return _delete_in_order(
             capsule_dir, run_id, conn, store, tenant_id, actor, audit_log, drop_rows, known,
             identity,
         )
+
+
+@contextmanager
+def _unheld(capsule_dir: Path, run_id: str, locations: HoldLocations | None) -> Iterator[None]:
+    """Refuse a held capsule, and let no hold be placed until the block ends."""
+    from novafabric.capsule._manifest_write import ManifestWriteError  # noqa: PLC0415
+    from novafabric.retention.holds import deletion_guard  # noqa: PLC0415
+
+    with ExitStack() as held:
+        try:
+            held.enter_context(
+                deletion_guard(_hold_roots(capsule_dir, locations), store=capsule_dir)
+            )
+            refuse_held(capsule_dir, run_id, locations=locations)
+        except (OSError, ManifestWriteError) as exc:
+            raise DeleteFailedError(
+                f"capsule '{run_id}' was not deleted: the legal holds cannot be locked "
+                f"and read again: {exc}",
+                code="delete_failed",
+                details={"stage": "holds"},
+            ) from exc
+        yield
 
 
 @contextmanager

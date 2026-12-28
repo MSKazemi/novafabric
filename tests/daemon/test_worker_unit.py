@@ -3,12 +3,11 @@ import signal
 import socket
 import threading
 import time
-from types import SimpleNamespace
 
 import pytest
 
 from novafabric.daemon import worker as worker_mod
-from novafabric.daemon.protocol import write_frame
+from novafabric.daemon.protocol import send_fds, write_frame
 
 _JOIN_S = 30.0
 """Generous on purpose: `join` returns the moment the thread ends, so a large
@@ -96,18 +95,16 @@ def _run_worker_in_process(monkeypatch, request):
     """`run_worker` with its process-wide effects stubbed; returns the env it applied."""
     applied = {}
 
-    class _Orchestrator:
-        def __init__(self, **kwargs):
-            pass
-
-        def run(self, command):
-            return SimpleNamespace(exit_code=0, run_id="r", capsule_dir="c")
-
-    monkeypatch.setattr(worker_mod, "recv_fds", lambda *a: [0, 1, 2])
-    monkeypatch.setattr(worker_mod.os, "dup2", lambda src, target: None)
+    request = {
+        "umask": 0o022, "gid": os.getegid(), "groups": sorted(os.getgroups()), **request
+    }
+    monkeypatch.setattr(worker_mod, "_adopt_stdio", lambda fds: None)
+    monkeypatch.setattr(worker_mod.os, "umask", lambda mask: 0)
     monkeypatch.setattr(worker_mod, "_apply_env", lambda env: applied.update(env=env))
+    monkeypatch.setattr(worker_mod, "_adopt_signals", lambda ignored: None)
+    monkeypatch.setattr(worker_mod, "_await_start", lambda conn: [0, 1, 2])
     monkeypatch.setattr(worker_mod, "_start_cancel_watcher", lambda *a: None)
-    monkeypatch.setattr(worker_mod, "CaptureOrchestrator", _Orchestrator)
+    monkeypatch.setattr(worker_mod, "_run_capture", lambda command: 0)
     monkeypatch.setattr(worker_mod, "write_frame", lambda *a: None)
     monkeypatch.setattr(worker_mod.os, "chdir", lambda path: None)
     monkeypatch.setattr(worker_mod.os, "setpgrp", lambda: None)
@@ -169,3 +166,95 @@ def test_only_a_second_signal_frame_kills_during_finalisation(
         done.set()
         a.close()
         b.close()
+
+
+@pytest.mark.parametrize("reply", [{"op": "start"}, None, {"op": "signal", "signum": 2}])
+def test_only_start_lets_the_run_begin(reply):
+    ours, theirs = socket.socketpair()
+    devnull = os.open(os.devnull, os.O_RDWR)
+    with ours, theirs:
+        send_fds(ours, [devnull, devnull, devnull])
+        if reply is None:
+            ours.shutdown(socket.SHUT_WR)  # the client stopped waiting
+        else:
+            write_frame(ours, reply)
+        fds = worker_mod._await_start(theirs)
+    os.close(devnull)
+    if reply == {"op": "start"}:
+        assert fds is not None and len(fds) == 3
+        for fd in fds:
+            os.close(fd)
+    else:
+        assert fds is None
+
+
+def test_a_client_that_has_gone_starts_nothing():
+    ours, theirs = socket.socketpair()
+    ours.close()
+    with theirs:
+        assert worker_mod._await_start(theirs) is None
+
+
+@pytest.fixture
+def _restored_signals():
+    names = (signal.SIGHUP, signal.SIGINT, signal.SIGQUIT, signal.SIGTERM)
+    previous = {sig: signal.getsignal(sig) for sig in names}
+    yield
+    for sig, handler in previous.items():
+        signal.signal(sig, handler)
+
+
+def test_the_run_takes_the_callers_signals_not_the_daemons(_restored_signals):
+    signal.signal(signal.SIGINT, signal.SIG_IGN)  # a daemon started in the background
+    worker_mod._adopt_signals([])
+    assert signal.getsignal(signal.SIGINT) is signal.default_int_handler
+    assert signal.getsignal(signal.SIGTERM) is signal.SIG_DFL
+    worker_mod._adopt_signals([int(signal.SIGINT), int(signal.SIGHUP)])
+    assert signal.getsignal(signal.SIGINT) is signal.SIG_IGN
+    assert signal.getsignal(signal.SIGHUP) is signal.SIG_IGN
+    assert signal.getsignal(signal.SIGQUIT) is signal.SIG_DFL
+
+
+def test_a_cancel_uses_a_signal_the_run_does_not_ignore(_restored_signals):
+    signal.signal(signal.SIGTERM, signal.SIG_IGN)
+    signal.signal(signal.SIGHUP, signal.SIG_DFL)
+    assert worker_mod._deliverable(int(signal.SIGTERM)) == int(signal.SIGHUP)
+    assert worker_mod._deliverable(int(signal.SIGINT)) == int(signal.SIGINT)
+
+
+@pytest.mark.parametrize(
+    ("change", "reason"),
+    [
+        ({}, None),
+        ({"umask": None}, "bad-request"),
+        ({"umask": True}, "bad-request"),
+        ({"umask": 0o1000}, "bad-request"),
+        ({"gid": -1}, "different-groups"),
+        ({"groups": [-1]}, "different-groups"),
+    ],
+    ids=["same", "no-umask", "not-a-number", "out-of-range", "other-gid", "other-groups"],
+)
+def test_a_run_that_would_not_match_a_direct_capture_is_refused(
+    tmp_path, monkeypatch, change, reason
+):
+    monkeypatch.chdir(tmp_path)
+    request = {
+        "umask": 0o077, "gid": os.getegid(), "groups": sorted(os.getgroups()), **change
+    }
+    assert worker_mod._refusal(request) == reason
+
+
+@pytest.mark.parametrize(
+    ("exc", "status"),
+    [
+        (SystemExit(None), 0),
+        (SystemExit(0), 0),
+        (SystemExit(7), 7),
+        (SystemExit("no"), 1),
+        (KeyboardInterrupt(), 130),
+        (RuntimeError("quoted content"), 1),
+    ],
+)
+def test_the_exit_status_is_that_of_a_direct_capture(capsys, exc, status):
+    assert worker_mod._exit_status(exc) == status
+    assert "quoted content" not in capsys.readouterr().err

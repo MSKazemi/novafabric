@@ -2,8 +2,10 @@
 
 ``run_worker`` MUST be called only in a forked child: it rebinds stdio onto the
 caller's passed fds, creates a fresh process group, and may signal that group on
-cancellation. It runs the existing ``CaptureOrchestrator`` verbatim, so a capsule
-produced via the daemon is identical to one from a direct ``nova capture``.
+cancellation. It takes on the caller's working directory, environment, umask and
+signal dispositions, then runs ``nova capture --no-daemon``, so the capsule, its
+file modes, the messages and the exit status are those of a direct capture. A run
+it cannot make so is refused before the workload starts.
 """
 
 from __future__ import annotations
@@ -17,13 +19,10 @@ import threading
 import time
 from typing import Any
 
-from novafabric._paths import default_capsule_dir
 from novafabric.capture._finalise_guard import EXIT_STATUS_ATTR, finalisation_started
-from novafabric.capture.orchestrator import CaptureOrchestrator
 from novafabric.daemon.client import has_project_masking_config
 from novafabric.daemon.protocol import read_frame, recv_fds, write_frame
 from novafabric.runners._local import INTERRUPT_GRACE_S
-from novafabric.runners._types import process_exit_status
 
 #: How long a cancelled worker gets before its whole group is SIGKILLed. The
 #: SIGTERM reaches the orchestrator, whose local runner forwards it to the
@@ -31,6 +30,54 @@ from novafabric.runners._types import process_exit_status
 #: be longer, or a workload that ignores SIGTERM outlives the worker that was
 #: supervising it (review capture-runners-03).
 _GRACE_KILL_S = INTERRUPT_GRACE_S + 5.0
+
+#: How long a ready worker waits for the client's stdio and ``start``, which follow at once.
+START_TIMEOUT_S = 30.0
+
+
+def _await_start(conn: socket.socket) -> list[int] | None:
+    """Say ``ready``; return the caller's stdin/stdout/stderr once ``start`` follows.
+
+    ``None`` means the workload must not run: a client that stopped waiting (a stalled
+    daemon) has closed the connection and runs the command itself, so running it here
+    would run it twice.
+    """
+    fds: list[int] = []
+    try:
+        conn.settimeout(START_TIMEOUT_S)
+        write_frame(conn, {"event": "ready"})
+        fds = recv_fds(conn, 3)
+        if len(fds) == 3:
+            msg = read_frame(conn)
+            conn.settimeout(None)
+            if isinstance(msg, dict) and msg.get("op") == "start":
+                return fds
+    except (OSError, ValueError, RecursionError):
+        pass
+    for fd in fds:
+        os.close(fd)
+    return None
+
+
+def _adopt_signals(ignored: object) -> None:
+    """Give the run the caller's signal dispositions, not the daemon's.
+
+    A daemon started in the background ignores SIGINT. A worker that kept that could
+    not be interrupted, and handed the same to the workload.
+    """
+    numbers = {n for n in ignored if isinstance(n, int)} if isinstance(ignored, list) else set()
+    for name in ("SIGHUP", "SIGINT", "SIGQUIT", "SIGTERM"):
+        sig = getattr(signal, name)
+        default = signal.default_int_handler if sig == signal.SIGINT else signal.SIG_DFL
+        signal.signal(sig, signal.SIG_IGN if sig in numbers else default)
+
+
+def _deliverable(signum: int) -> int:
+    """*signum*, or one the worker does not ignore: a cancel must still reach the run."""
+    for candidate in (signum, signal.SIGTERM, signal.SIGHUP, signal.SIGINT):
+        if signal.getsignal(candidate) is not signal.SIG_IGN:
+            return int(candidate)
+    return signum
 
 
 def _apply_env(env: dict[str, str]) -> None:
@@ -91,7 +138,7 @@ def _start_cancel_watcher(
             connected = msg is not None
             if deadline is None:
                 try:
-                    os.killpg(os.getpgrp(), _requested_signal(msg))
+                    os.killpg(os.getpgrp(), _deliverable(_requested_signal(msg)))
                 except OSError:
                     return
                 deadline = time.monotonic() + _GRACE_KILL_S
@@ -109,6 +156,63 @@ def _start_cancel_watcher(
     return thread
 
 
+def _adopt_stdio(fds: list[int]) -> None:
+    """Make the caller's descriptors this process's stdin, stdout and stderr."""
+    for target, src in zip((0, 1, 2), fds, strict=True):
+        os.dup2(src, target)
+    for src in fds:
+        if src not in (0, 1, 2):
+            os.close(src)
+    # New text streams: the daemon's were set up, and buffered, for its own files.
+    sys.stdout, sys.stderr = (
+        open(fd, "w", buffering=1, encoding="utf-8", errors="backslashreplace", closefd=False)
+        for fd in (1, 2)
+    )
+
+
+def _flush_output() -> None:
+    for stream in (sys.stdout, sys.stderr, sys.__stdout__, sys.__stderr__):
+        try:
+            if stream is not None:
+                stream.flush()
+        except (OSError, ValueError):  # the caller's end is closed
+            pass
+
+
+def _refusal(request: dict[str, Any]) -> str | None:
+    """Why this worker cannot run the request as a direct capture would, or ``None``."""
+    # The worker runs no maskers; the client runs such a run itself (ADR-0135).
+    if has_project_masking_config():
+        return "project-masking-config"
+    umask = request.get("umask")
+    if type(umask) is not int or not 0 <= umask <= 0o777:
+        return "bad-request"
+    # Files would belong to the daemon's groups, whose members could then read them.
+    if request.get("gid") != os.getegid() or request.get("groups") != sorted(os.getgroups()):
+        return "different-groups"
+    return None
+
+
+def _run_capture(command: list[str]) -> int:
+    """``nova capture --no-daemon`` on *command*, in this process; return its exit status.
+
+    The command line itself, so that the result, the warnings and the error messages
+    are those of a direct capture.
+    """
+    from rich.console import Console  # noqa: PLC0415
+
+    from novafabric.cli import capture as capture_cli  # noqa: PLC0415
+    from novafabric.cli.main import app  # noqa: PLC0415
+
+    # The module's console was made for the daemon's terminal and environment.
+    capture_cli.console = Console(emoji=False)
+    try:
+        app.only("capture")(["capture", "--no-daemon", "--", *command], prog_name="nova")
+    except BaseException as exc:
+        return _exit_status(exc)
+    return 0
+
+
 def run_worker(conn: socket.socket, request: dict[str, Any]) -> int:  # pragma: no cover
     """Execute one capture run; return its exit code. Forked-child only.
 
@@ -123,22 +227,11 @@ def run_worker(conn: socket.socket, request: dict[str, Any]) -> int:  # pragma: 
     if env is None:  # an empty environment is the caller's, and stays empty
         env = dict(os.environ)
 
-    fds = recv_fds(conn, 3)
-    if len(fds) != 3:
-        # The client gave up before it had sent everything, and runs the command itself:
-        # running it here too would run it twice.
-        return 1
-    for target, src in zip((0, 1, 2), fds, strict=True):
-        os.dup2(src, target)
-    for src in fds:
-        if src not in (0, 1, 2):
-            os.close(src)
-
     _apply_env(env)
+    _adopt_signals(request.get("ignored_signals"))
     try:
         os.chdir(cwd)
-        # The worker runs no maskers; the client runs such a run itself (ADR-0135).
-        refusal = "project-masking-config" if has_project_masking_config() else None
+        refusal = _refusal(request)
     except OSError:
         refusal = "working-directory-unavailable"  # its masking config is unknown
     if refusal is not None:
@@ -146,44 +239,35 @@ def run_worker(conn: socket.socket, request: dict[str, Any]) -> int:  # pragma: 
         # `nova capture --no-daemon`, as for any other refusal.
         write_frame(conn, {"event": "error", "reason": refusal})
         return 1
+    os.umask(request["umask"])  # before the first file of the run
+    fds = _await_start(conn)
+    if fds is None:
+        return 1
+    _adopt_stdio(fds)
     os.setpgrp()  # isolate the workload's process group for clean cancellation
 
     done = threading.Event()
     _start_cancel_watcher(conn, done, finalisation_started)
-
-    # A directory with a masking config was refused above: no masker applies.
-    orch = CaptureOrchestrator(base_dir=default_capsule_dir(), maskers_resolved=True)
     try:
-        result = orch.run(command)
-    except BaseException as exc:
-        # The client learns its status from this frame only: without it a failed
-        # workload's code was lost and the run read as a dropped connection.
-        code = _failure_status(exc)
-        try:
-            write_frame(conn, {"event": "exit", "code": code})
-        except OSError:  # the client has gone
-            pass
-        return code
+        code = _run_capture(command)
     finally:
         done.set()
 
-    write_frame(
-        conn,
-        {
-            "event": "exit",
-            "code": process_exit_status(int(result.exit_code)),
-            "run_id": result.run_id,
-            "capsule_dir": str(result.capsule_dir),
-        },
-    )
-    return process_exit_status(int(result.exit_code))
+    _flush_output()  # all of it before the client, told the status, exits
+    try:
+        write_frame(conn, {"event": "exit", "code": code})
+    except OSError:  # the client has gone
+        pass
+    return code
 
 
-def _failure_status(exc: BaseException) -> int:
+def _exit_status(exc: BaseException) -> int:
     """The status a direct ``nova capture`` would exit with for *exc*, said on stderr."""
     if isinstance(exc, KeyboardInterrupt):
         return 130
     if isinstance(exc, SystemExit):
+        if exc.code is None:
+            return 0
         return exc.code if isinstance(exc.code, int) else 1
     # The type only: the message of an unexpected error may quote run content.
     print(f"[novafabric] ✗ nova capture stopped: {type(exc).__name__}", file=sys.stderr, flush=True)

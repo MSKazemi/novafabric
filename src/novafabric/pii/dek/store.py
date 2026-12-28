@@ -24,7 +24,8 @@ Design per ADR-0069:
   in capsule records becomes permanently unrecoverable without touching WORM storage
   (experimental: for PII captured with --pii-subject, ADR-0314).
 - Art.17(3)(b) retention window: erasure within the configured retention period produces
-  an ErasureDeferredReceipt rather than an ErasureReceipt.
+  an ErasureDeferredReceipt rather than an ErasureReceipt. The period runs from the newest
+  capsule that uses the key, and in doubt it has not passed (:mod:`novafabric.pii.dek.window`).
 
 Security:
 - No plaintext DEK is ever logged or returned to the caller beyond the initial creation.
@@ -40,7 +41,7 @@ import os
 import sqlite3
 import stat
 import threading
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Sequence
 from contextlib import closing, suppress
 from datetime import datetime, timezone
 from pathlib import Path
@@ -57,12 +58,13 @@ from novafabric._sqlite_util import (
     refuse_database_in_sealed_capsule,
 )
 from novafabric._stored_record import StoredRecordError, reading_stored_record, text_or_bytes
-from novafabric.compliance._retention import retention_ends
 from novafabric.pii._private_sqlite import prepare_private_database
 from novafabric.registry.read_only import open_in_use
 
 if TYPE_CHECKING:
+    from novafabric.pii.dek import window
     from novafabric.pii.dek.row_copies import RowCopies
+    from novafabric.pii.dek.window import Deferral
 
 logger = logging.getLogger(__name__)
 
@@ -92,6 +94,14 @@ class DataSubjectDEK(BaseModel):
     )
     created_at: datetime = Field(..., description="UTC timestamp of key creation")
     tenant_id: str = Field(default="default", description="Tenant namespace")
+    last_used_at: datetime | None = Field(
+        default=None,
+        description="When a capture was last given the key; only :meth:`DEKStore.read_keys` "
+        "and :func:`read_keys_without_writing` fill it",
+    )
+    last_use_unreadable: bool = Field(
+        default=False, description="That record is there and cannot be read"
+    )
 
     model_config = {"frozen": True}
 
@@ -189,7 +199,7 @@ class ErasureReceipt(BaseModel):
 
 
 class ErasureDeferredReceipt(BaseModel):
-    """Erasure deferred because the capsule is within the Art.17(3)(b) retention window."""
+    """Erasure deferred: the Art.17(3)(b) retention window has not passed, or may not have."""
 
     subject_id: str = Field(..., description="Data subject whose erasure was deferred")
     requested_at: datetime = Field(..., description="UTC timestamp of the erasure request")
@@ -318,6 +328,14 @@ CREATE TABLE IF NOT EXISTS unrecorded_erasures (
 )
 """
 
+#: When each key was last given to a capture, by :func:`dek_fingerprint`: no subject is in it.
+_USES_DDL = """
+CREATE TABLE IF NOT EXISTS dek_last_used (
+    dek_fingerprint TEXT PRIMARY KEY,
+    last_used_at    TEXT NOT NULL
+)
+"""
+
 _DDL = """
 CREATE TABLE IF NOT EXISTS data_subject_deks (
     subject_id  TEXT PRIMARY KEY,
@@ -325,7 +343,7 @@ CREATE TABLE IF NOT EXISTS data_subject_deks (
     dek_hex     TEXT NOT NULL,
     created_at  TEXT NOT NULL
 );
-""" + _NOTES_DDL + ";"
+""" + _NOTES_DDL + ";" + _USES_DDL + ";"
 
 
 #: Domain tag of :func:`dek_fingerprint`; a new derivation gets a new tag.
@@ -404,6 +422,36 @@ def _read_subjects(conn: sqlite3.Connection) -> tuple[list[DEKSubjectRecord], in
     return records, damaged
 
 
+def _last_use(
+    conn: sqlite3.Connection, dek_hexes: Iterable[str]
+) -> tuple[datetime | None, bool]:
+    """The newest recorded use of any of the keys, and whether a record cannot be read.
+
+    A store of an older release has no record, and it is not given one by being read.
+    """
+    table = "SELECT 1 FROM sqlite_master WHERE name = 'dek_last_used'"
+    if not conn.execute(table).fetchone():
+        return None, False
+    newest: datetime | None = None
+    damaged = False
+    for dek_hex in dek_hexes:
+        try:
+            row = conn.execute(
+                "SELECT CAST(last_used_at AS BLOB) FROM dek_last_used WHERE dek_fingerprint = ?",
+                (dek_fingerprint(dek_hex),),
+            ).fetchone()
+            if row is None:
+                continue
+            used = datetime.fromisoformat(row[0].decode("ascii"))
+        except (AttributeError, ValueError):  # no text, or no date
+            damaged = True
+            continue
+        if used.tzinfo is None:
+            used = used.replace(tzinfo=timezone.utc)
+        newest = used if newest is None else max(newest, used)
+    return newest, damaged
+
+
 def _read_keys(conn: sqlite3.Connection) -> list[DataSubjectDEK]:
     """The keys of the rows that can be read."""
     conn.text_factory = text_or_bytes
@@ -413,7 +461,11 @@ def _read_keys(conn: sqlite3.Connection) -> list[DataSubjectDEK]:
     keys: list[DataSubjectDEK] = []
     for row in rows.fetchall():
         with suppress(StoredRecordError):
-            keys.append(_readable_dek(row))
+            key = _readable_dek(row)
+            used, damaged = _last_use(conn, [key.dek_hex])
+            keys.append(
+                key.model_copy(update={"last_used_at": used, "last_use_unreadable": damaged})
+            )
     return keys
 
 
@@ -502,6 +554,27 @@ def _held_receipt(
     )
 
 
+def _deferred_receipt(
+    subject_id: str, deferral: Deferral, retention_months: int, now: datetime
+) -> ErasureDeferredReceipt:
+    logger.info(
+        "dek_erasure_deferred",
+        extra={
+            "event": "dek_erasure_deferred",
+            "subject_sha256_prefix": _subject_hash_prefix(subject_id),
+            "earliest_erasure_at": deferral.earliest_erasure_at.isoformat(),
+            "retention_months": retention_months,
+        },
+    )
+    return ErasureDeferredReceipt(
+        subject_id=subject_id,
+        requested_at=now,
+        earliest_erasure_at=deferral.earliest_erasure_at,
+        reason=deferral.reason,
+        retention_months=retention_months,
+    )
+
+
 def _unrecorded_rows(conn: sqlite3.Connection) -> list[tuple[str, bytes, bytes]]:
     cur = conn.execute(
         "SELECT CAST(record_id AS BLOB), CAST(receipt_json AS BLOB), "
@@ -560,7 +633,9 @@ class DEKStore:
         """Return the existing DEK for *subject_id*, or generate and store a new one.
 
         Idempotent: repeated calls with the same *subject_id* return the same DEK
-        (as long as the DEK has not been erased).
+        (as long as the DEK has not been erased). Each call records that the key is in
+        use now, in the same transaction, which the retention window of an erasure counts
+        from: a capture asks for the key before it writes text under it.
 
         Args:
             subject_id: Data subject identifier.
@@ -599,6 +674,21 @@ class DEKStore:
                         f"DEK insertion succeeded but row not found for subject_id={subject_id!r}. "
                         "This is a bug in DEKStore."
                     )
+                key = _readable_dek(row)
+                # A clock that was ahead keeps its later time: the safe side.
+                self._conn.execute(
+                    "INSERT INTO dek_last_used (dek_fingerprint, last_used_at) VALUES (?, ?) "
+                    "ON CONFLICT (dek_fingerprint) DO UPDATE SET "
+                    # What is no time (a damaged record) would sort after every time.
+                    "last_used_at = CASE WHEN typeof(last_used_at) = 'text' "
+                    "AND julianday(last_used_at) IS NOT NULL "
+                    "THEN max(last_used_at, excluded.last_used_at) "
+                    "ELSE excluded.last_used_at END",
+                    (
+                        dek_fingerprint(key.dek_hex),
+                        candidate_at.isoformat(timespec="microseconds"),
+                    ),
+                )
 
             created = row[2] == candidate_hex
 
@@ -613,7 +703,7 @@ class DEKStore:
                 },
             )
 
-        return _readable_dek(row)
+        return key
 
     def get_dek(self, subject_id: str) -> DataSubjectDEK | None:
         """Return the DEK for *subject_id*, or ``None`` if erased or not found.
@@ -678,6 +768,8 @@ class DEKStore:
         retention_months: int | None = None,
         *,
         hold_roots: Iterable[Path] = (),
+        capsule_dirs: Iterable[Path] = (),
+        look: Callable[[Sequence[Path], Sequence[Path]], window.Looked] | None = None,
         before_destroy: Callable[[ErasureReceipt], tuple[str, str] | None] | None = None,
     ) -> ErasureReceipt | ErasureDeferredReceipt | ErasureHeldReceipt:
         """Destroy the DEK for *subject_id* (experimental, ADR-0314; --pii-subject PII only).
@@ -687,9 +779,16 @@ class DEKStore:
         as a serve capsule base), returns an :class:`ErasureHeldReceipt` and keeps
         the DEK. There is no override. A damaged hold ledger counts as a hold.
 
-        If the DEK was created within the Art.17(3)(b) retention window
-        (``retention_months``), returns an :class:`ErasureDeferredReceipt`
-        without modifying the DEK.
+        If the newest use of the DEK is within the Art.17(3)(b) retention window
+        (``retention_months``), or that cannot be established, returns an
+        :class:`ErasureDeferredReceipt` without modifying the DEK
+        (:mod:`novafabric.pii.dek.window`). The use is that of a capsule that carries the
+        subject, or may, in the stores of *hold_roots*, *capsule_dirs* and the configured
+        one, or the last time a capture was given the DEK. It is judged again before the DEK
+        is destroyed, and a capture that takes the DEK after that is seen under the write
+        lock that it needs for the DEK. The holds are read after that second judgement, which
+        can take long, and the legal-hold ledgers once more under the write lock. What arrives
+        at the top level of a store during *before_destroy* is listed and judged too.
 
         Otherwise: rewrites the store without its free space, where an older copy of the
         DEK can be (:func:`drop_old_key_copies`), overwrites the DEK bytes with
@@ -713,12 +812,18 @@ class DEKStore:
                          (recorded in the receipt; no capsule data is touched).
             retention_months: Minimum retention window in months. ``None`` means
                               ``NOVA_AI_ACT_RETENTION_MONTHS``, else 6, as in
-                              ``nova pii erase``.
+                              ``nova pii erase``. ``0``: no window.
+            capsule_dirs: further capsule stores to search for the subject's capsules.
+            look: how the stores are read for the window, default :func:`window.look`. A sweep
+                  passes one that reads them once for all its keys; the check before the
+                  DEK is destroyed reads what changed since.
             before_destroy: Called right before the DEK is destroyed, with the receipt
                             that is returned after it (which can have
-                            ``other_dek_fingerprints`` and ``key_text_may_remain`` too),
-                            and only then: not for a DEK that
-                            is held or deferred. What it raises keeps the DEK. The
+                            ``other_dek_fingerprints`` and ``key_text_may_remain`` too).
+                            Not called for a DEK that the holds or the window keep by then.
+                            The DEK can still be kept after it, for a hold, a capture or a
+                            capsule that arrives meanwhile, so it must record nothing
+                            itself. What it raises keeps the DEK. The
                             ``(record_id, record_json)`` it returns is kept with the
                             receipt, in the transaction that deletes the DEK, until
                             :meth:`forget_erasure`; see :meth:`unrecorded_erasures`.
@@ -750,7 +855,12 @@ class DEKStore:
         else:
             retention_months = parse_retention_months(retention_months, default=0)
         now = datetime.now(timezone.utc)
-        from novafabric.pii.dek import row_copies  # noqa: PLC0415 - it imports this module
+        from novafabric.pii.dek import row_copies, window  # noqa: PLC0415 - they import this
+        from novafabric.retention.holds import HoldLocations  # noqa: PLC0415 - so does it
+
+        # Both checks of the holds and of the window read them, so they are read once here.
+        if not isinstance(hold_roots, HoldLocations):
+            hold_roots = tuple(hold_roots)
 
         home = self._db_path.parent
         with self._lock, self._conn:
@@ -801,7 +911,7 @@ class DEKStore:
                 return _held_receipt(subject_id, capsule_ids, holds, now)
 
             # No key in the error: it would put the subject's id in the server log.
-            deferred = False
+            made: datetime | None = None
             with reading_stored_record("a stored subject key"):
                 if row is not None and not isinstance(row[2], str):
                     raise TypeError("the key is not text")
@@ -814,38 +924,49 @@ class DEKStore:
                     )
                     if made is None:
                         raise TypeError("the time the key was made cannot be read")
-                    created_at = made
-                    retention_cutoff = retention_ends(created_at, retention_months)
-                    deferred = now < retention_cutoff
 
-            if deferred:
-                # Within retention window — defer erasure.
-                reason = (
-                    f"Capsule created at {created_at.isoformat()} is within the "
-                    f"{retention_months}-month Art.17(3)(b) retention window "
-                    "(EU AI Act log retention: Art.19(1) for providers, Art.26(6) for "
-                    f"deployers). Earliest erasure: {retention_cutoff.isoformat()}."
+            seen_stores = None
+            #: The keys whose recorded uses count: that of the row, or those of the copies.
+            used_keys = (
+                [row[2]] if row is not None
+                else [c.dek_hex for c in removed if c.dek_hex is not None]
+            )
+
+            def window_of(seen: window.Looked) -> Deferral | None:
+                used, damaged = _last_use(self._conn, used_keys)
+                return window.judge(
+                    subject_id,
+                    seen,
+                    months=retention_months,
+                    now=datetime.now(timezone.utc),
+                    key_made=made,
+                    last_used=used,
+                    last_use_unreadable=damaged,
+                    capsule_ids=capsule_ids,
+                    known_subjects=known,
                 )
-                logger.info(
-                    "dek_erasure_deferred",
-                    extra={
-                        "event": "dek_erasure_deferred",
-                        "subject_sha256_prefix": _subject_hash_prefix(subject_id),
-                        "earliest_erasure_at": retention_cutoff.isoformat(),
-                        "retention_months": retention_months,
-                    },
-                )
-                return ErasureDeferredReceipt(
-                    subject_id=subject_id,
-                    requested_at=now,
-                    earliest_erasure_at=retention_cutoff,
-                    reason=reason,
-                    retention_months=retention_months,
-                )
+
+            if retention_months:
+                read = look or window.look
+                seen_stores = read(*window.stores_of(hold_roots, capsule_dirs))
+                deferral = window_of(seen_stores)
+                if deferral is not None:
+                    return _deferred_receipt(subject_id, deferral, retention_months, now)
 
             # No transaction is open: Python begins one at the first change of a row.
             drop_old_key_copies(self._conn)
-            # That can wait for another program, and a hold placed meanwhile still wins.
+
+            # The window is judged again here: the stores are walked, which takes long for a
+            # large one. So it comes before the write lock, which a capture waits for, and
+            # before the holds are read, so that one placed during the walk still wins.
+            if seen_stores is not None:
+                judged_use = _last_use(self._conn, used_keys)
+                seen_stores = window.look_again(seen_stores)
+                deferral = window_of(seen_stores)
+                if deferral is not None:
+                    return _deferred_receipt(subject_id, deferral, retention_months, now)
+
+            # The walk, and the rewrite before it, can wait; a hold placed meanwhile wins.
             holds = active_erasure_holds(
                 hold_roots, subject_id=subject_id, known_subjects=known
             )
@@ -862,7 +983,41 @@ class DEKStore:
                 dek_fingerprint=fingerprint,
                 unreadable_keys=nameless or None,
             )
+
+            # Not under the write lock: a sweep asks its holds and locks again here, which
+            # can take longer than a capture waits for the lock. The key may still be kept
+            # after this, so nothing is recorded by it: the note is inserted below.
             note = before_destroy(receipt) if before_destroy is not None else None
+
+            # What was copied into a store meanwhile is judged too. A listing, not a walk:
+            # the walk would leave what was just asked about the holds and locks behind.
+            if seen_stores is not None:
+                seen_stores = window.arrivals(seen_stores)
+                deferral = window_of(seen_stores)
+                if deferral is not None:
+                    return _deferred_receipt(subject_id, deferral, retention_months, now)
+
+            # Only what is quick runs under the write lock: the last use, the hold ledgers
+            # and the destruction. A capture records its use of a key under that lock,
+            # before it writes text, so a record that is the one judged shows that none
+            # began since. No record: another erasure removed it, which the row shows below.
+            self._conn.execute("BEGIN IMMEDIATE")
+            if seen_stores is not None:
+                use = _last_use(self._conn, used_keys)
+                if use != judged_use and use != (None, False):
+                    self._conn.rollback()  # judged without the lock: it takes longer
+                    deferral = window_of(seen_stores)
+                    if deferral is None:
+                        raise RuntimeError(
+                            "the key was used while it was erased; repeat the erasure"
+                        )
+                    return _deferred_receipt(subject_id, deferral, retention_months, now)
+            # The lock can be waited for, so the hold ledgers are read once more. That reads
+            # no capsule; the holds of a retention binding do, and were read above.
+            holds = active_erasure_holds(hold_roots)
+            if holds:
+                self._conn.rollback()
+                return _held_receipt(subject_id, capsule_ids, holds, now)
 
             # Overwrite the DEK bytes before deleting (belt-and-suspenders). Only the DEK
             # that was read and checked: the receipt is about that one, and the checks take
@@ -881,7 +1036,6 @@ class DEKStore:
                     (subject_id,),
                 )
             else:
-                self._conn.execute("BEGIN IMMEDIATE")
                 if self._conn.execute(
                     "SELECT 1 FROM data_subject_deks WHERE subject_id = ?", (subject_id,)
                 ).fetchone():
@@ -899,6 +1053,14 @@ class DEKStore:
                 if c.dek_hex is not None and c.dek_hex.lower() not in kept
             )
             further.pop(fingerprint or "", None)
+            # The record of a key that another subject's row keeps stays with that key.
+            forgotten = list(further)
+            if fingerprint is not None and dek_hex is not None and dek_hex.lower() not in kept:
+                forgotten.append(fingerprint)
+            self._conn.executemany(
+                "DELETE FROM dek_last_used WHERE dek_fingerprint = ?",
+                [(name,) for name in forgotten],
+            )
             # Until they are deleted, the note counts those that go after the commit.
             receipt = receipt.model_copy(
                 update={

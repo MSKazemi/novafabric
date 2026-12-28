@@ -115,7 +115,7 @@ class TestVerifyEdges:
     def test_unresolvable_recorded_dest_is_incomplete(
         self, capsule_root: Path, tmp_path: Path, signer, public_pem: bytes
     ) -> None:
-        """A manifest honestly recording an unreachable scheme → INCOMPLETE, not a crash."""
+        """A named destination that cannot be opened → INCOMPLETE, not a crash."""
         from novafabric.export_blob.destinations import LocalDirDestination
 
         capsule = make_capsule(capsule_root, "run-a")
@@ -126,10 +126,9 @@ class TestVerifyEdges:
             [capsule], query=None, query_resolved_at="2026-07-14T00:00:00Z"
         )
         export_batch(selection, dest, signer)
-        # move the manifest away so the local fallback cannot kick in either
-        manifest = tmp_path / "elsewhere.json"
-        (dest_dir / MANIFEST_FILENAME).rename(manifest)
-        report = verify_export_manifest(manifest, public_pem)
+        report = verify_export_manifest(
+            dest_dir / MANIFEST_FILENAME, public_pem, dest_override="gcs://bucket/exports/"
+        )
         assert report.status is VerifyStatus.INCOMPLETE
         assert any("destination unavailable" in p for p in report.problems)
 

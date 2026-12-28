@@ -335,7 +335,10 @@ def _partial_and_whole(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
             (partial, "failure", "2026-01-01T00:00:00Z"),
             (whole, "success", "2026-02-01T00:00:00Z"),
         ):
-            upsert_run(conn, {"run_id": cap.name, "status": status, "created_at": created})
+            upsert_run(conn, {
+                "run_id": cap.name, "status": status, "created_at": created,
+                "capsule_path": str(cap.resolve()),  # as every writer of a row sets it
+            })
             ci.maybe_index_capsule(conn, cap, cap.name)
         conn.commit()
     finally:

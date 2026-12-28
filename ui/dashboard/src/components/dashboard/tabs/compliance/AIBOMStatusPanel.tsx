@@ -82,6 +82,13 @@ export default function AIBOMStatusPanel() {
             </p>
           )}
 
+          {(result.capsules_left_out ?? 0) > 0 && (
+            <p role="alert" className="text-[10px] text-[var(--color-status-failure)]">
+              {result.capsules_left_out} folder(s) lost capsule.yaml or cannot be read. They are in the
+              total and not covered.
+            </p>
+          )}
+
           {result.total_capsules > 0 && (
             <div className="space-y-1">
               <div className="h-2 rounded bg-[var(--color-bg-sunken)] overflow-hidden">

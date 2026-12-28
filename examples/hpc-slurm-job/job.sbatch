@@ -26,7 +26,6 @@ set -euo pipefail
 # it, and a batch job that silently writes its evidence somewhere else is
 # the one failure mode this example cannot afford. The flag is unambiguous.
 CAPSULE_DIR="${NOVAFABRIC_CAPSULE_OUT:-${SLURM_SUBMIT_DIR:-$PWD}/novafabric-capsules}"
-mkdir -p "${CAPSULE_DIR}"
 
 # Where the payload lives. This line is the one non-obvious thing in the file.
 #
@@ -51,10 +50,21 @@ fi
 # Note there is deliberately no --experiment here. That flag is A/B *attribution*
 # (ADR-0116) and requires --variant and --variant-source with it; it is not a
 # label for the job. Using it as one fails at the CLI.
-nova capture \
-    --output-dir "${CAPSULE_DIR}" \
-    --environment production \
-    -- \
-    python3 "${SCRIPT_DIR}/payload.py"
-
-echo "job.sbatch: capsules are under ${CAPSULE_DIR}"
+#
+# `nova capture` refuses to start the payload when it cannot write its capsule, so
+# check first: a capture problem must not cost you the job. Writing a directory is
+# the check, because an existing one can still be read-only or on a stale mount.
+if mkdir -p "${CAPSULE_DIR}" && write_test="$(mktemp -d "${CAPSULE_DIR}/.write-test.XXXXXX")"; then
+    # Neither the clean-up nor the warning below may stop the job under `set -e`:
+    # some storage allows create but not delete, and stderr can be on a full disk.
+    rmdir "${write_test}" || true
+    nova capture \
+        --output-dir "${CAPSULE_DIR}" \
+        --environment production \
+        -- \
+        python3 "${SCRIPT_DIR}/payload.py"
+    echo "job.sbatch: capsules are under ${CAPSULE_DIR}"
+else
+    echo "job.sbatch: capture is off, cannot write under ${CAPSULE_DIR}; no capsule" >&2 || true
+    exec python3 "${SCRIPT_DIR}/payload.py"
+fi

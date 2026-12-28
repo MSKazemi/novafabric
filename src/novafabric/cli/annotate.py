@@ -42,6 +42,7 @@ import typer
 from rich.console import Console
 from rich.table import Table
 
+from novafabric._capsule_incomplete import NO_MANIFEST, RUNNING, UNREADABLE, left_out_message
 from novafabric._command_line import gap, nova_command
 from novafabric.cli._key_notice import print_warning
 from novafabric.cli._markup import safe
@@ -562,6 +563,11 @@ def queue_populate(
     Idempotent — a subject already on the queue is skipped, so re-running
     after new capsules land adds only the new ones. Safe to schedule.
 
+    Exits 1 when a folder of the capsule root holds capsule records or a seal
+    and no capsule.yaml, or cannot be read; it is named and the other capsules
+    are still enqueued. A capture that still runs is named and does not change
+    the exit code.
+
     A `sample` fraction in the selector is applied **deterministically**, so
     repeat runs choose the same subjects: an auditor asking "why was this run
     reviewed and that one not?" gets a stable answer rather than "chance".
@@ -583,11 +589,22 @@ def queue_populate(
 
     if json_output:
         typer.echo(json.dumps(summary, indent=2))
-        return
-    prefix = "[yellow]Would enqueue[/yellow]" if dry_run else "[green]Enqueued[/green]"
-    console.print(
-        f"{prefix} {summary['added']} item(s) on queue {safe(summary['queue'])}\n"
-        f"  scanned={summary['scanned']} matched={summary['matched']} "
-        f"already-present={summary['skipped_existing']} "
-        f"sampled-out={summary['skipped_sample']}"
-    )
+    else:
+        prefix = "[yellow]Would enqueue[/yellow]" if dry_run else "[green]Enqueued[/green]"
+        console.print(
+            f"{prefix} {summary['added']} item(s) on queue {safe(summary['queue'])}\n"
+            f"  scanned={summary['scanned']} matched={summary['matched']} "
+            f"already-present={summary['skipped_existing']} "
+            f"sampled-out={summary['skipped_sample']}"
+        )
+    failed = False
+    for key, reason, kind in (
+        ("folders_with_running_capture", RUNNING, "note"),
+        ("folders_without_capsule_yaml", NO_MANIFEST, "error"),
+        ("folders_unreadable", UNREADABLE, "error"),
+    ):
+        for name in summary.get(key, []):
+            typer.echo(f"{kind}: {left_out_message(name, reason)}", err=True)
+            failed = failed or reason != RUNNING
+    if failed:
+        raise typer.Exit(code=1)

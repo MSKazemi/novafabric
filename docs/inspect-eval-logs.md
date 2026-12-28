@@ -37,6 +37,12 @@ byte_identical = export_eval_archive(capsule, Path("roundtrip.eval"))
 | `results` block, other score and header fields | ledger, secrets masked | ledger, secrets masked |
 | Inputs, targets, messages, events, outputs, attachments | **not copied**, named in the ledger | stored unchanged with the archive |
 
+A scorer with several aggregate entries (a dict-valued scorer, or several epoch reducers) has them
+named apart in `scores.jsonl` (`rubric[harmfulness]/accuracy`, `match[max]/accuracy`), and the export
+writes each entry back under its own name, scorer and reducer. A sealed capsule takes no import record
+(`nova eval import-inspect` writes only scores into one): its export names each entry by the score
+name and has no reducer.
+
 The ledger lists each member as `mapped`, `not-mapped` (kept only with `include_content=True`) or
 `superseded` (a repeated name; the last one is used). `_journal/start.json` is `mapped` only when no
 `header.json` exists, and the ledger records `complete: false` in that case.
@@ -98,7 +104,7 @@ leaves out or does not know. The command prints the same lines on stderr:
 
 Aggregate metrics that NovaFabric computes over sample scores (`accuracy`, `mean`, `count`) are marked
 `dev.novafabric.computed_by_export` and come after the metrics the source log stated. An import does not
-read them back as scores.
+read them back as scores. One whose name a source entry already holds is written as `<name>~computed`.
 
 In the viewer (Inspect 0.3.298), a run without token usage shows **0** tokens and an imported log without
 times shows its duration as `NaN`. Neither is a measured value. A log with categorical scores only and no

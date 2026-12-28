@@ -432,6 +432,22 @@ def _hermetic_novafabric_env(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) ->
 
 
 @pytest.fixture(autouse=True)
+def _default_serve_port_counts_as_free(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A developer's own ``nova serve`` on 4321 does not refuse the one a test runs.
+
+    Tests that run the command replace the server, so nothing binds the port. The check
+    itself is tested on ports a test takes (tests/cli/test_port_in_use_is_said_first.py),
+    and every port but the default still goes through it.
+    """
+    from novafabric.cli import serve
+
+    real = serve.address_in_use
+    monkeypatch.setattr(
+        serve, "address_in_use", lambda host, port: port != 4321 and real(host, port)
+    )
+
+
+@pytest.fixture(autouse=True)
 def _service_data_dir_warns_afresh() -> Iterator[None]:
     """The once-per-process warning latch of the seal bundle store directory starts and ends
     every test unset, so test order (and the order xdist gives a worker) never hides or fakes

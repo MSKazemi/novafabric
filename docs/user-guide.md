@@ -860,7 +860,10 @@ Standalone OTLP *logs* (`resourceLogs`) are ingested by `POST /api/otlp/v1/logs`
 separate sidecar store, `$NOVAFABRIC_OTLP_LOG_DIR` (default `$NOVAFABRIC_HOME/otlp-logs`), one
 JSONL stream per run (`novafabric.run_id` attribute), else per trace id, else per UTC day.
 Each record notes whether its run's capsule was `sealed`, `unsealed` or `absent` when the
-log arrived. The sidecar is correlation data, not sealed evidence. By default only
+log arrived. The sidecar is correlation data, not sealed evidence. Deleting or purging a run
+removes its per-run stream; streams per trace id or day, and records that arrive later, stay.
+Capsule stores that share one log store can lose a stream when a copied capsule is deleted.
+By default only
 metadata is kept: times, severity (mapped to `log_level` exactly as above), ids,
 `service.name`, attribute keys, and the body's type, length and keyed digest
 (`body.content_digest`: HMAC-SHA-256 under this installation's content-digest key, so
@@ -1106,11 +1109,11 @@ same object; the patched methods take exactly the arguments the framework's do, 
 call (sync or async) is one capsule — a captured call that makes another, such as `kickoff_async` running `kickoff`,
 records into the outer capsule.
 
-An A2A call that raises is recorded as a `failure` at once. An A2A stream you stop reading, or a
-Google ADK invocation cancelled from outside (a timeout, say), ends without the framework telling the
-adapter and is
-closed when the task that made it ends, as `status: partial` with
-`metadata.partial_reason` `cancelled` or `no_final_response`. An A2A call whose task
+An A2A call that raises is recorded as a `failure` at once. An A2A stream you stop reading ends without
+the framework telling the adapter and is closed when the task that made it ends, as `status: partial` with
+`metadata.partial_reason` `cancelled` or `no_final_response`. A Google ADK run that you cancel or stop
+reading before it finishes, or that ends without an answer, is `partial` as well
+([ADK statuses](cli-reference.md)). An A2A call whose task
 is still running or waiting for you when the response arrives is `partial` too, not a
 success ([A2A statuses](cli-reference.md)).
 
@@ -1490,8 +1493,10 @@ nova replay ~/.novafabric/capsules/01HX.../ --mode semantic
 ```
 
 Computes pairwise text similarity across model call responses using
-`difflib.SequenceMatcher`. Returns a `similarity_score` (0.0–1.0). No
-subprocess, no network. Useful for checking whether a run's responses are
+`difflib.SequenceMatcher`. Returns a `similarity_score` (0.0–1.0). There is no
+score with fewer than two responses or none with text (tool-call-only turns), and
+none past a [comparison limit](cli-reference.md#nova-replay-capsule), which
+exits 1. No subprocess, no network. Useful for checking whether a run's responses are
 internally consistent or vary significantly across calls — the pragmatic answer
 when the upstream LLM is remote and non-deterministic.
 
@@ -1589,7 +1594,7 @@ MCP call live.
 The safety-ladder flags classify the capsule's recorded tool calls for the
 `--dry-run` report, and any write-permitting rung (`--allow-mutating`,
 `--allow-external-side-effects` or `--allow-unknown-mutation`) adds an audited
-`replay_mutating` policy gate before the replay starts; a deny refuses the replay. Inside the replayed process they gate only the intercepted tool
+`replay_mutating` policy gate before the replay starts; a deny refuses the replay. With `opa` installed the built-in policy always denies, because `nova replay` sends no role: see [the policy gate](cli-reference.md#nova-replay-capsule). Inside the replayed process they gate only the intercepted tool
 surfaces (MCP, `record.tool` and, experimental, Google ADK tools through the tool
 plugin, and OpenAI Agents and LangChain tools through their `wrap_tools`) — an unmatched call under `--permissive`, and a `replay.yaml`
 `allow: true` override — and never stop a tool replay does not intercept:
@@ -1621,7 +1626,8 @@ on a tool recorded on a surface replay cannot intercept (HTTP, shell, an undecla
 function) cannot be enforced: a strict replay refuses to start
 (`ToolOverrideUnenforceable`, exit 3), and `--permissive` runs it and reports
 `override_unenforceable`. Each override's outcome is listed under
-`replay_contract.tool_overrides` in `replay_result.yaml`.
+`replay_contract.tool_overrides` in `replay_result.yaml`. An `intervention` replay
+intercepts no tool, so there any `allow: false` refuses the start unless `--permissive`.
 
 This is the mode for CI and regression testing: re-run the recorded command
 against its recorded responses and diff the result.
@@ -1844,6 +1850,9 @@ nova lineage import ~/.novafabric/capsules/01HX.../    # single capsule
 nova lineage import ~/.novafabric/capsules/            # all capsules in the directory
 ```
 
+A folder that holds capsule records and no `capsule.yaml` is named and not indexed, and the
+command exits 1. A capture that still runs is named and does not change the exit code.
+
 The graph is fully derivable from `lineage.jsonl` files in the capsule
 directories — losing the SQLite index is not data loss.
 
@@ -1884,7 +1893,9 @@ number and sends the rest. See [what the events hold](concepts.md#openlineage-in
 
 You can also trigger automatic emission at capture time by setting
 `OPENLINEAGE_URL` before running `nova capture` — the orchestrator will post
-events without an explicit `emit-openlineage` call.
+events without an explicit `emit-openlineage` call. A slow or unreachable endpoint does
+not stop the run: each POST has a
+[total deadline](concepts.md#openlineage-integration), and a failed one is a warning.
 
 **Custom run facets (experimental, NF-036/037).** Add `--with-facets` to attach
 NovaFabric's custom facets to the COMPLETE event — `novafabric_capsule` (capsule/run id
@@ -1958,8 +1969,10 @@ flush leaves it for redelivery — see the
 [CLI reference](cli-reference.md#nova-lineage-consume-experimental-cluster-scale)
 for the full flag list and delivery-semantics detail. An event whose `event_id` is
 present but not a string, or whose edge endpoint (`run_id`, `parent_run_id` or
-`artifact_id`) is not a string, is skipped, logged and counted as malformed; the
-rest of its batch is kept.
+`artifact_id`) is missing, empty or not a string, is skipped, logged and counted as
+malformed; the rest of its batch is kept. A `RunStarted` event whose
+`parent_run_id` is `null` or left out is a root run: it yields no edge and is not
+malformed.
 
 ## Trust layer
 
@@ -2011,6 +2024,12 @@ re-scans unless you clear them:
 ```bash
 nova redact <capsule> --clear-unsafe-skips
 ```
+
+The same refusal, with the same `--allow-unsafe-skips`, applies to `nova session export`,
+`nova export-rocrate`, `nova export-rocrate-science`, `nova audit bundle` and
+`nova export-examiner bagit`: see
+[the redaction gate](cli-reference.md#redaction-gate-of-the-capsule-exports). The dashboard cannot
+override it: after the refusal it shows the command to run.
 
 A `redaction-proof.json` that the capsule's seal does not cover is not evidence: `nova export-evidence`
 and `nova export-blob` refuse the capsule unless you pass `--allow-unsafe-skips`, and
@@ -2189,9 +2208,10 @@ capsule directory is allocated automatically under `.novafabric/runs/`.
 
 **HTTP mode (v0.6.3):** listens on a TCP port and forwards POST/SSE to an
 upstream HTTP MCP server. An SSE answer is relayed to the client as it arrives
-(progress notifications included); a JSON answer is sent whole. The proxy reads
-the upstream with a 60 s idle limit, so a tool that runs longer without sending
-progress notifications is cut off (recorded with status `timeout`). Only POST is
+(progress notifications included); a JSON answer is sent whole. Each upstream read
+has an idle limit of one hour (`--upstream-timeout` sets it); connecting gives up
+after at most 5 s per address. On Linux, a client that hangs up during an SSE reply
+ends that upstream request; a silent non-streaming call is still held until the limit. Only POST is
 proxied: a GET for a server-initiated stream, or a DELETE ending a session, gets
 `501`.
 
@@ -2427,7 +2447,8 @@ nova suggest-register --auto --min-confidence 0.8 --skip-types agent
 nova suggest-register 01HXAY7M5JZ8R7K4P9DPBYK2WX
 ```
 
-**Confidence levels:** models = 100% (every observed call), tools = 80% (min 2 calls),
+**Confidence levels:** models = 100% (every observed call), tools = 80% (min 2 calls,
+added up over the scanned capsules),
 agents = 70%. Post-capture, a one-line hint is printed when unregistered assets are
 detected. Disable with `NOVAFABRIC_SUGGEST=0`.
 
@@ -2594,7 +2615,12 @@ Designed for incident response — no manual registry queries needed.
 ```bash
 nova rollback my-agent --actor on-call-eng
 nova rollback my-agent --to v1.8.0 --actor on-call-eng   # explicit target
+nova rollback support --type model                       # the name has several types
 ```
+
+A rollback changes one asset type only: the type of the `--to` version, else the only type with a
+version of that name in production. With more than one, it writes nothing and asks for `--type`
+(works today).
 
 Steps performed in a single DB transaction:
 1. Find the current `production` version (error if none).

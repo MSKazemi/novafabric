@@ -305,3 +305,13 @@ def test_the_packages_a_capture_enters_still_export_their_names() -> None:
         env={"PATH": os.environ.get("PATH", ""), "PYTHONPATH": str(_SRC)},
     )
     assert done.returncode == 0, done.stderr
+
+
+def test_a_loaded_app_can_still_give_one_command() -> None:
+    """The capture daemon has the whole table; a run must not build all of it."""
+    import typer.main
+
+    from novafabric.cli.main import app
+
+    assert app.registered_commands  # loads the table
+    assert list(typer.main.get_command(app.only("capture")).commands) == ["capture"]

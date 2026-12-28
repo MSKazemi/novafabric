@@ -101,6 +101,46 @@ from novafabric.evidence.signing import verify_with_pem
 from novafabric.evidence.zip_layout import layout_problems
 
 
+def _line(template: str, *values: object) -> str:
+    """An error line that repeats *values* of the bundle: its author chose them.
+
+    The line reads as before; its ``plain`` wording repeats a value only when it is a
+    number, a name in the form of a name, or a line that has a plain wording itself
+    (:func:`_said`). ``BundleVerification.problems(quote_free_text=False)`` returns that.
+    """
+    from novafabric.trust.novaseal._quoted import Reason, shown_name  # noqa: PLC0415
+
+    def plain(value: object) -> object:
+        if isinstance(value, Reason):
+            return value.plain
+        return value if isinstance(value, int) else shown_name(value)
+
+    return Reason(template.format(*values), template.format(*map(plain, values)))
+
+
+def _run_id(value: object) -> object:
+    """A run id (or capsule hash) of the bundle, for :func:`_line`: plain only as an id.
+
+    Stricter than a file name. What is not text is left for :func:`_line` to decide.
+    """
+    from novafabric.trust.novaseal._quoted import (  # noqa: PLC0415
+        SHA256_HEX,
+        Reason,
+        shown_id,
+    )
+
+    if not isinstance(value, str):
+        return value
+    return Reason(value, value if SHA256_HEX.fullmatch(value) else shown_id(value))
+
+
+def _said(line: str) -> str:
+    """*line*, one NovaFabric worded, marked so that :func:`_line` repeats it."""
+    from novafabric.trust.novaseal._quoted import Reason, plain_line  # noqa: PLC0415
+
+    return Reason(line, plain_line(line))
+
+
 @dataclass
 class BundleSignatureReport:
     """Outcome of the signature, manifest-hash and subject checks."""
@@ -128,6 +168,9 @@ class BundleSignatureReport:
     #: What verified run statements record their capsule's seal not to cover. A note
     #: does not fail the bundle; a reader must not take the run as fully sealed.
     seal_notes: list[str] = field(default_factory=list)
+    #: The predicates those notes were written from, for a reader that may not be
+    #: told every file name in them.
+    run_predicates: list[dict[str, Any]] = field(default_factory=list)
     #: The capsule copies a verified run statement signs: ``run-capsule/``, or
     #: ``run-capsule/<run_id>/`` for each member of a capsule set.
     capsule_copies: list[str] = field(default_factory=list)
@@ -416,25 +459,27 @@ def verify_bundle_signatures(
         if envelopes.over():
             break
         if not isinstance(att, dict):
-            report.errors.append(f"attestation entry is not an object: {att!r:.60}")
+            report.errors.append(_line("attestation entry is not an object: {!r:.60}", att))
             continue
         path = att.get("path")
         if not isinstance(path, str):
-            report.errors.append(f"attestation path is not a string: {path!r:.60}")
+            report.errors.append(_line("attestation path is not a string: {!r:.60}", path))
             continue
         if path in listed_paths:
             # Refused before its subject is recomputed: that reads the whole capsule copy.
-            report.errors.append(f"attestation path is listed more than once: {path!r:.200}")
+            report.errors.append(
+                _line("attestation path is listed more than once: {!r:.200}", path)
+            )
             continue
         listed_paths.add(path)
         sig = by_envelope.get(path)
         if sig is None:
-            report.unsigned.append(path)
+            report.unsigned.append(_line("{}", path))
             continue
         cert_path = sig.get("certificate_path")
         detached = sig.get("signature_path")
         if path not in names or not isinstance(cert_path, str) or cert_path not in names:
-            report.bad_signatures.append(f"{path} (envelope or certificate missing)")
+            report.bad_signatures.append(_line("{} (envelope or certificate missing)", path))
             continue
         try:
             raw_envelope = bounded(path)
@@ -461,7 +506,12 @@ def verify_bundle_signatures(
             ValueError, KeyError, IndexError, TypeError, AttributeError,
             binascii.Error, UnsupportedAlgorithm, RecursionError,
         ) as exc:
-            report.bad_signatures.append(f"{path} ({type(exc).__name__}: {exc})")
+            from novafabric.trust.novaseal._quoted import Reason, shown_name  # noqa: PLC0415
+
+            kind = type(exc).__name__
+            report.bad_signatures.append(
+                Reason(f"{path} ({kind}: {exc})", f"{shown_name(path)} ({kind})")
+            )
             continue
         report.attestations_checked += 1
         report.signers[path] = fingerprint
@@ -469,7 +519,7 @@ def verify_bundle_signatures(
             report.signer_fingerprints.append(fingerprint)
         trusted = trusted_fps is None or fingerprint in trusted_fps
         if not trusted:
-            report.signer_not_trusted.append(path)
+            report.signer_not_trusted.append(_line("{}", path))
         problem = (
             _subject_problem(statement, att, capsule_hashes)
             or _content_problem(
@@ -479,7 +529,7 @@ def verify_bundle_signatures(
             or _members_statement_problem(statement, path, sig, report)
         )
         if problem:
-            report.bad_subjects.append(f"{path} ({problem})")
+            report.bad_subjects.append(_line("{} ({})", path, _said(problem)))
             continue
         if trusted:
             report.signed_members.update(
@@ -500,10 +550,13 @@ def verify_bundle_signatures(
                 if "members_statement" in predicate:
                     report.members_statement_promised = True
                 report.seal_notes.extend(seal_notes_of(predicate))
+                report.run_predicates.append(predicate)
                 if trusted:
                     claims, misplaced = _carried_claims(predicate, covered_copies[-1])
                     report.carried.update(claims)
-                    report.bad_subjects.extend(f"{path} ({why})" for why in misplaced)
+                    report.bad_subjects.extend(
+                        _line("{} ({})", path, _said(why)) for why in misplaced
+                    )
         elif predicate_type == PREDICATE_LINEAGE and trusted:
             report.signed_members.update(_lineage_candidates(statement, names))
         elif predicate_type == PREDICATE_BUNDLE_MEMBERS and trusted:
@@ -530,8 +583,13 @@ def verify_bundle_signatures(
     )
     if uncovered:
         report.bad_subjects.append(
-            f"{len(uncovered)} file(s) under {_CAPSULE_COPY} are not in a capsule copy that a "
-            f"verified run attestation signs (first: {uncovered[0]})"
+            _line(
+                "{} file(s) under {} are not in a capsule copy that a "
+                "verified run attestation signs (first: {})",
+                len(uncovered),
+                _CAPSULE_COPY,
+                uncovered[0],
+            )
         )
     if not report.signer_not_trusted:
         report.signed_members.update(n for n in names if in_covered_copy(n))
@@ -558,7 +616,9 @@ def _carried_claims(
             continue
         claimed = item["bundle_path"]
         if claimed != f"{own}{item.get('path')}":
-            misplaced.append(f"carried file claim {claimed!r} is not under its own run's {own}")
+            misplaced.append(
+                _line("carried file claim {!r} is not under its own run's {}", claimed, own)
+            )
         claims[claimed] = str(item.get("sha256", ""))
     return claims, misplaced
 
@@ -579,14 +639,18 @@ def carried_claim_problems(
     for path in sorted(carried):
         claimed = carried[path]
         if not path.startswith(_DERIVED) or ".." in path.split("/") or path.endswith("/"):
-            problems.append(f"carried file claim {path!r} is outside derived/")
+            problems.append(_line("carried file claim {!r} is outside derived/", path))
         elif path not in names:
-            problems.append(f"{path} is named as carried by a run statement, but is absent")
+            problems.append(
+                _line("{} is named as carried by a run statement, but is absent", path)
+            )
         elif digest_of(path) != claimed:
-            problems.append(f"{path} differs from the digest its run statement signs")
+            problems.append(_line("{} differs from the digest its run statement signs", path))
     for name in sorted(names):
         if name.startswith(_DERIVED) and not name.endswith("/") and name not in carried:
-            problems.append(f"{name} is not named by a verified run statement as carried")
+            problems.append(
+                _line("{} is not named by a verified run statement as carried", name)
+            )
     return problems
 
 
@@ -655,22 +719,26 @@ def _subject_label(entry: dict[str, Any]) -> str:
 def _subject_claim_problem(entry: object, signed: dict[str, _SignedRun]) -> str:
     """Why one manifest ``subject`` entry is not a run a verified statement signs."""
     if not isinstance(entry, dict) or not isinstance(entry.get("capsule_hash"), str):
-        return f"manifest subject entry has no capsule_hash: {entry!r:.80}"
-    label = _subject_label(entry)
+        return _line("manifest subject entry has no capsule_hash: {!r:.80}", entry)
+    label = _run_id(_subject_label(entry))
     digest = _bare(entry["capsule_hash"])
     run = signed.get(digest)
     if run is None:
-        return (
-            f"manifest subject {label} is not covered by a verified signed run "
-            "statement (manifest.json is unsigned; the run is not in the bundle's signatures)"
+        return _line(
+            "manifest subject {} is not covered by a verified signed run "
+            "statement (manifest.json is unsigned; the run is not in the bundle's signatures)",
+            label,
         )
     if "run_id" in entry and entry["run_id"] != run.run_id:
-        return f"manifest subject {label}: run_id ≠ the run_id the run statement signs"
+        return _line("manifest subject {}: run_id ≠ the run_id the run statement signs", label)
     path = entry.get("capsule_path_in_bundle")
     if path is not None and path != run.copy_prefix:
-        return (
-            f"manifest subject {label}: capsule_path_in_bundle {path!r:.80} ≠ the capsule "
-            f"copy its signed run statement covers ({run.copy_prefix})"
+        return _line(
+            "manifest subject {}: capsule_path_in_bundle {!r:.80} ≠ the capsule "
+            "copy its signed run statement covers ({})",
+            label,
+            path,
+            run.copy_prefix,
         )
     return ""
 
@@ -696,8 +764,8 @@ def _unsigned_claims(manifest: dict[str, Any], signed_runs: list[_SignedRun]) ->
         if isinstance(entry, dict) and isinstance(entry.get("capsule_hash"), str):
             digest = _bare(entry["capsule_hash"])
             if digest in seen:
-                label = _subject_label(entry)
-                problems.append(f"manifest subject {label} is listed more than once")
+                label = _run_id(_subject_label(entry))
+                problems.append(_line("manifest subject {} is listed more than once", label))
             seen.add(digest)
     if not entries and signed_runs:
         problems.append("manifest.json has no subject for the signed run statements")
@@ -705,7 +773,10 @@ def _unsigned_claims(manifest: dict[str, Any], signed_runs: list[_SignedRun]) ->
         top = manifest["run_id"]
         if not any(top == r.run_id for r in signed_runs):
             problems.append(
-                f"manifest run_id {top!r:.80} is not a run any verified run statement signs"
+                _line(
+                    "manifest run_id {!r:.80} is not a run any verified run statement signs",
+                    _run_id(top),
+                )
             )
     return problems
 
@@ -761,7 +832,7 @@ def _content_problem(
                 prefix = f"{_CAPSULE_COPY}{run_id}/"
             members = copies.get(prefix, [])
             if not members:
-                return f"the bundle has no capsule copy under {prefix}"
+                return _line("the bundle has no capsule copy under {}", prefix)
             # One member at a time: the copy holds the run's outputs, of any size.
             roots = _once(
                 hashed,
@@ -774,7 +845,9 @@ def _content_problem(
                 },
             )
             if not digests & roots:
-                return f"the capsule copy under {prefix} does not hash to the signed subject"
+                return _line(
+                    "the capsule copy under {} does not hash to the signed subject", prefix
+                )
             covered_copies.append(prefix)
         elif predicate_type == PREDICATE_LINEAGE:
             candidates = [f"lineage-subgraph/{run_id}/edges.jsonl"] if run_id else []
@@ -783,22 +856,26 @@ def _content_problem(
             if len(present) != 1:
                 return f"expected one lineage edges.jsonl for this run, found {len(present)}"
             if _once(hashed, present[0], lambda: _chunks_digest(chunks(present[0]))) not in digests:
-                return f"{present[0]} does not hash to the signed subject"
+                return _line("{} does not hash to the signed subject", present[0])
         elif predicate_type == PREDICATE_REDACTION:
             proof = _copied_file(statement, "redaction-proof.json", names)
             if proof is None:
                 return "the capsule copy has no redaction-proof.json"
             chain_hash = _once(hashed, proof, lambda: _chain_hash(read(proof)))
             if chain_hash not in digests:
-                return f"the chain_hash in {proof} is not the signed subject"
+                return _line("the chain_hash in {} is not the signed subject", proof)
         elif predicate_type == PREDICATE_ENERGY:
             receipts = _copied_file(statement, "energy-receipts.jsonl", names)
             if receipts is None:
                 return "the capsule copy has no energy-receipts.jsonl"
             if _once(hashed, receipts, lambda: _chunks_digest(chunks(receipts))) not in digests:
-                return f"{receipts} does not hash to the signed subject"
+                return _line("{} does not hash to the signed subject", receipts)
     except (KeyError, ValueError, OSError, RecursionError) as exc:
-        return f"cannot read the signed content ({type(exc).__name__}: {exc})"
+        # The exception can quote a member or a value: the plain line has its type only.
+        from novafabric.trust.novaseal._quoted import Reason  # noqa: PLC0415
+
+        read_error = f"cannot read the signed content ({type(exc).__name__}"
+        return Reason(f"{read_error}: {exc})", f"{read_error})")
     return ""
 
 
@@ -1006,29 +1083,36 @@ class BundleVerification:
             return "unanchored"
         return "untrusted" if self.signatures.signer_not_trusted else "anchored"
 
-    def problems(self) -> list[str]:
-        """One line per failed check, in recipe order — for an API ``errors`` list."""
+    def problems(self, *, quote_free_text: bool = True) -> list[str]:
+        """One line per failed check, in recipe order — for an API ``errors`` list.
+
+        *quote_free_text* False is for a caller that returns no text of the bundle's
+        author: a name not in the form of a name, a quoted manifest value and an
+        exception's message are left out.
+        """
+        from novafabric.trust.novaseal._quoted import plain_line  # noqa: PLC0415
         s = self.signatures
         out = list(self.container_problems)
-        out += [f"artifact modified: {p}" for p in self.modified]
-        out += [f"artifact missing: {p}" for p in self.missing]
-        out += [f"file not in manifest: {p}" for p in self.unlisted]
-        out += [f"duplicate archive member: {p}" for p in self.duplicate_members]
+        out += [_line("artifact modified: {}", p) for p in self.modified]
+        out += [_line("artifact missing: {}", p) for p in self.missing]
+        out += [_line("file not in manifest: {}", p) for p in self.unlisted]
+        out += [_line("duplicate archive member: {}", p) for p in self.duplicate_members]
         if not s.manifest_hash_ok:
             out.append("manifest_hash does not match the manifest")
-        out += [f"bad signature: {p}" for p in s.bad_signatures]
-        out += [f"unsigned attestation: {p}" for p in s.unsigned]
-        out += [f"subject: {p}" for p in s.bad_subjects]
-        out += [f"signer is not a trusted key: {p}" for p in s.signer_not_trusted]
+        out += [_line("bad signature: {}", _said(p)) for p in s.bad_signatures]
+        out += [_line("unsigned attestation: {}", _said(p)) for p in s.unsigned]
+        out += [_line("subject: {}", _said(p)) for p in s.bad_subjects]
+        out += [_line("signer is not a trusted key: {}", _said(p)) for p in s.signer_not_trusted]
         out += list(s.errors)
-        out += [f"members: {p}" for p in self.member_problems]
+        out += [_line("members: {}", _said(p)) for p in self.member_problems]
         out += self.incomplete_errors()
-        return out
+        # Plain ``str`` only: a caller may write these to a format that takes no subclass.
+        return [str(p) if quote_free_text else plain_line(p) for p in out]
 
     def incomplete_errors(self) -> list[str]:
         """One line per capsule copy of a capture that stopped part way."""
         message = incomplete_capsule_message("marker")
-        return [f"{copy}: {message}" for copy in self.incomplete_captures]
+        return [_line("{}: {}", copy, _said(message)) for copy in self.incomplete_captures]
 
 
 def _members_check(
@@ -1063,15 +1147,15 @@ def _members_check(
     members: dict[str, str] = predicate["members"]
     expected = files - {"manifest.json"} - MEMBERS_STATEMENT_FILES
     problems = [
-        f"{n} is not covered by the signed members statement"
+        _line("{} is not covered by the signed members statement", n)
         for n in sorted(expected - members.keys())
     ]
     problems += [
-        f"{n} is listed in the signed members statement but missing from the bundle"
+        _line("{} is listed in the signed members statement but missing from the bundle", n)
         for n in sorted(members.keys() - expected)
     ]
     problems += [
-        f"{n} differs from the digest the members statement signs"
+        _line("{} differs from the digest the members statement signs", n)
         for n in sorted(expected & members.keys())
         if digest_of(n) != members[n]
     ]
@@ -1275,7 +1359,7 @@ def _incomplete_captures(
                 continue
             why = too_large(member) if name == ".seal/manifest.dsse" else ""
             if why:
-                errors.append(f"{member} {why}; not checked")
+                errors.append(_line("{} {}; not checked", member, _said(why)))
             elif marked(read(member)):
                 found.append(copy)
                 break

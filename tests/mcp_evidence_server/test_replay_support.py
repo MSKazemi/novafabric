@@ -162,3 +162,32 @@ def test_a_call_line_that_is_not_json_is_counted_not_silently_skipped(runs: Path
     assert broken["modes"]["exact"]["status"] == "blocked"
     assert "call_lines_not_read" not in _codes(broken, "forensic")
     assert SECRET not in json.dumps(broken)
+
+
+_TOOL_ONLY = {"role": "assistant", "content": None, "tool_calls": [{"id": "t1"}]}
+_TEXT = {"role": "assistant", "content": "done"}
+
+
+@pytest.mark.parametrize(
+    ("messages", "note"),
+    [
+        ([], "no_score_fewer_than_two_responses"),
+        ([_TEXT], "no_score_fewer_than_two_responses"),
+        ([_TOOL_ONLY, _TOOL_ONLY], "no_score_no_response_text"),
+        ([_TOOL_ONLY, {"role": "assistant", "content": ""}], "no_score_no_response_text"),
+        ([_TOOL_ONLY, _TEXT], None),  # one text is enough for a score (0.0 against empty)
+        ([_TEXT, _TEXT], None),
+    ],
+)
+def test_the_semantic_note_says_when_no_score_can_be_had(
+    runs: Path, messages: list[dict[str, Any]], note: str | None
+) -> None:
+    capsule = _capsule(runs, command=["true"])
+    (capsule / "model-calls.jsonl").write_text(
+        "".join(
+            json.dumps({"gen_ai.response.choices": [{"message": message}]}) + "\n"
+            for message in messages
+        )
+    )
+    notes = _scope(runs).replay_support("r1")["modes"]["semantic"]["notes"]
+    assert [n for n in notes if n.startswith("no_score")] == ([note] if note else [])

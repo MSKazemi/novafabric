@@ -185,6 +185,29 @@ def test_semantic_replay_with_identical_model_calls(client: TestClient, capsule_
     assert result["matched_run_id"] == run_id
 
 
+def test_semantic_replay_past_the_pair_limit_returns_no_score(
+    client: TestClient, capsule_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The endpoint runs the bounded comparison of the CLI."""
+    from novafabric.replay import _semantic
+
+    monkeypatch.setattr(_semantic, "MAX_PAIRS", 1)
+    run_id = "01SEMANTICBOUND00000000000"
+    _make_capsule_with_model_calls(
+        capsule_dir, run_id, [_flat_call(f"01A{n}", "same") for n in range(3)]
+    )
+
+    resp = client.post(
+        f"/api/runs/{run_id}/replay/semantic", json={"confirmed": True}, headers=AUTH_HEADERS
+    )
+
+    assert resp.status_code == 200
+    result = resp.json()["result"]
+    assert result["status"] == "failure"
+    assert result.get("similarity_score") is None
+    assert result["divergence_reason"].startswith("incomplete comparison:")
+
+
 def test_semantic_replay_with_no_model_calls(client: TestClient, capsule_dir: Path) -> None:
     """Capsule with zero model calls → no similarity_score (it used to default to 1.0)."""
     run_id = "01SEMANTIC00NOMODELCALLS01"

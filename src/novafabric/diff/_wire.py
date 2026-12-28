@@ -112,7 +112,7 @@ def wire_response_view(record: dict[str, Any]) -> Any:
     """The comparable form of a generic-wire call's recorded response.
 
     ``None`` when no response body was recorded (``io.novafabric.response_not_recorded``):
-    two such calls compare equal, as two empty ``choices`` lists did before.
+    two such calls are not a change, and the engine reports their reply as not comparable.
     """
     response = _extensions(record).get(WIRE_RESPONSE_EXT)
     if not isinstance(response, dict):

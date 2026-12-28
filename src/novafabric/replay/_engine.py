@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import difflib
 import json
 import logging
 import os
@@ -20,6 +19,7 @@ import yaml
 from novafabric import _bounded_yaml
 from novafabric._capsule_fs import read_required_capsule_member
 from novafabric._capsule_manifest import CapsuleManifestError
+from novafabric._oneline import printable, visible
 from novafabric._paths import default_replays_dir
 from novafabric._record_limit import check_record_count
 from novafabric.audit import AuditEventType, AuditLog, resolve_audit_log_path
@@ -127,6 +127,7 @@ from novafabric.replay._request_compare import (
 )
 from novafabric.replay._result import ReplayResult, masked_by_maskers, write_replay_result
 from novafabric.replay._result_content import ResultContent, resolve_result_content
+from novafabric.replay._semantic import compare_responses
 from novafabric.replay._servability import (
     count_content_withheld,
     count_withheld_calls,
@@ -344,8 +345,8 @@ def _invocation_report(plan: ReexecutionPlan) -> str:
         return ""
     return (
         "Command (the recorded process invocation of an adapter capsule, ADR-0306 Q7):\n"
-        f"  {shlex.join(plan.command)}\n"
-        f"  cwd: {plan.cwd}\n"
+        f"  {visible(shlex.join(plan.command))}\n"
+        f"  cwd: {visible(plan.cwd)}\n"
         "  stdin: closed (/dev/null)\n\n"
     )
 
@@ -355,8 +356,9 @@ def _write_dry_run_report(result_dir: Path, text: str) -> None:
 
     A recorded tool name can hold a lone surrogate, which UTF-8 cannot; it is escaped.
     """
+    # Each line escapes its own capsule values; this is for one that does not.
     (result_dir / "dry_run_report.txt").write_text(
-        text, encoding="utf-8", errors="backslashreplace"
+        printable(text), encoding="utf-8", errors="backslashreplace"
     )
 
 
@@ -723,7 +725,7 @@ class ReplayEngine:
         )
         result_dir.mkdir(parents=True, exist_ok=True)
         if dry_run:
-            _write_dry_run_report(result_dir, f"REFUSED: {refusal}\n")
+            _write_dry_run_report(result_dir, f"REFUSED: {visible(refusal)}\n")
         write_replay_result(result, result_dir)
         return result
 
@@ -863,6 +865,7 @@ class ReplayEngine:
         if self._flags.mode == "intervention":
             return self._intervention(
                 manifest, run_id, model_calls, tool_calls, env_warnings,
+                evaluator,
                 recorded_model_records=recorded_model_records,
             )
 
@@ -925,6 +928,7 @@ class ReplayEngine:
         model_calls: list[dict[str, Any]],
         tool_calls: list[dict[str, Any]],
         env_warnings: list[Any],
+        evaluator: PolicyEvaluator,
         *,
         recorded_model_records: list[Any] | None = None,
     ) -> ReplayResult:
@@ -969,6 +973,37 @@ class ReplayEngine:
             )
             write_replay_result(refused, result_dir, self._masking)
             return refused
+
+        # No tool is intercepted here, so an allow=false cannot be held: a strict
+        # replay runs nothing, as `mocked` does for a transport it cannot intercept.
+        not_reexecuted = not_reexecutable_reason(manifest)
+        if not_reexecuted is None and evaluator.has_deny_override():
+            not_enforced = ReplayOverrideUnenforceableError(
+                evaluator.unheld_denies(tool_calls), intervention=True
+            )
+            if evaluator.intervention_refuses():
+                refused = ReplayResult(
+                    replay_id=replay_id,
+                    replay_of_run_id=run_id,
+                    mode="intervention",
+                    status="aborted",
+                    start_time=start,
+                    end_time=_now(),
+                    duration_ms=int((time.monotonic() - t0) * 1000),
+                    policy_flags_used=self._flags.active_flag_names(),
+                    env_warnings=[w.as_dict() for w in env_warnings],
+                    tool_calls_recorded=len(tool_calls),
+                    error=not_enforced.as_error(),
+                )
+                write_replay_result(refused, result_dir, self._masking)
+                return refused
+            env_warnings = [*env_warnings, EnvWarning(
+                field="replay.yaml",
+                recorded="allow: false",
+                current="",
+                severity="major",
+                message=f"{not_enforced.kind} (--permissive): {not_enforced}",
+            )]
 
         spec = load_intervention_spec(self._flags.intervention_file)
         mutated_model_calls, mutated_tool_calls, matched_index = apply_intervention(
@@ -1016,7 +1051,6 @@ class ReplayEngine:
         unserved = spec.target.stream == "model-calls" and _left_unserved(
             model_calls, mutated_model_calls, matched_index
         )
-        not_reexecuted = not_reexecutable_reason(manifest)
         if not_reexecuted is None:
             plan = require_reexecution_plan(manifest, "intervention")
             exit_code, run_error = self._run_mocked_subprocess(
@@ -1176,19 +1210,26 @@ class ReplayEngine:
         result_dir = self._base_dir / replay_id
         not_servable = not_servable or {}
 
-        report = evaluator.dry_run_report(tool_calls, unreadable=unreadable)
+        # Intervention answers from every recorded call and runs nothing, so it
+        # has no served tool call to cover another.
+        withheld: ReplayContentWithheldError | None = None
+        not_run: str | None = None
+        reason: str | None = None
+        if self._flags.mode == "intervention":
+            withheld = _withheld_refusal(recorded_model_records or [], tool_calls)
+            reason = not_reexecutable_reason(manifest)
+            if withheld is not None:
+                not_run = "the replay is refused because recorded content was withheld"
+            elif reason is not None:
+                not_run = "no command is re-executed"
+        report = evaluator.dry_run_report(tool_calls, unreadable=unreadable, not_run=not_run)
         # Say what the real run would do with a capsule that records no
         # command: `mocked` refuses it (same message, same error), and
         # `intervention` emits the counterfactual streams without re-running.
         refusal: dict[str, Any] | None = None
-        withheld: ReplayContentWithheldError | None = None
-        # Intervention answers from every recorded call and runs nothing, so it
-        # has no served tool call to cover another.
-        if self._flags.mode == "intervention":
-            withheld = _withheld_refusal(recorded_model_records or [], tool_calls)
-            if withheld is not None:
-                refusal = withheld.as_error()
-                report = f"REFUSED: {withheld}\n\n{report}"
+        if self._flags.mode == "intervention" and withheld is not None:
+            refusal = withheld.as_error()
+            report = f"REFUSED: {visible(withheld)}\n\n{report}"
         if self._flags.mode == "mocked":
             # ADR-0319: each recorded model call replay cannot serve would run live.
             coverage = evaluator.coverage(tool_calls)
@@ -1197,8 +1238,9 @@ class ReplayEngine:
             if unserved:
                 report += "Model calls mocked replay cannot serve (ADR-0319):\n" + "".join(
                     f"  [{_unserved_label(r, recorded_model_records or [])}] "
-                    f"model call ({system_of(r)}, "
-                    f"{endpoint_host(r) or 'host not recorded'}){_why_unserved(r)}\n"
+                    f"model call ({visible(system_of(r))}, "
+                    f"{visible(endpoint_host(r) or 'host not recorded')})"
+                    f"{visible(_why_unserved(r))}\n"
                     for r in unserved
                 )
             # ADR-0306 r3c: unservable model calls made inside a served tool call.
@@ -1207,8 +1249,9 @@ class ReplayEngine:
                 report += (
                     "Model calls inside a served tool call (never made, ADR-0306 r3c):\n"
                     + "".join(
-                        f"  [COVERED by {outer.get('tool_name')}] model call "
-                        f"({system_of(r)}, {endpoint_host(r) or 'host not recorded'})\n"
+                        f"  [COVERED by {visible(outer.get('tool_name'))}] model call "
+                        f"({visible(system_of(r))}, "
+                        f"{visible(endpoint_host(r) or 'host not recorded')})\n"
                         for r, outer in covered
                     )
                 )
@@ -1224,8 +1267,9 @@ class ReplayEngine:
             overrides = evaluator.override_report(tool_calls)
             if overrides:
                 report += "Tool overrides (replay.yaml):\n" + "".join(
-                    f"  {o['tool_name']}  allow={'true' if o['decision'] == 'allow' else 'false'}"
-                    f"  honoured={'yes' if o['honoured'] else 'no'}  ({o['reason']})\n"
+                    f"  {visible(o['tool_name'])}  "
+                    f"allow={'true' if o['decision'] == 'allow' else 'false'}"
+                    f"  honoured={'yes' if o['honoured'] else 'no'}  ({visible(o['reason'])})\n"
                     for o in overrides
                 )
             message = refusal_message(manifest, "mocked")
@@ -1245,34 +1289,39 @@ class ReplayEngine:
             )
             if message is not None:
                 refusal = {"type": CapsuleNotReplayableError.error_type, "message": message}
-                report = f"REFUSED: {message}\n\n{report}"
+                report = f"REFUSED: {visible(message)}\n\n{report}"
             elif surface_error is not None and not self._flags.permissive:
                 refusal = surface_error.as_error()
-                report = f"REFUSED: {surface_error}\n\n{report}"
+                report = f"REFUSED: {visible(surface_error)}\n\n{report}"
             elif withheld is not None:
                 refusal = withheld.as_error()
-                report = f"REFUSED: {withheld}\n\n{report}"
+                report = f"REFUSED: {visible(withheld)}\n\n{report}"
             elif tool_error is not None and not self._flags.permissive:
                 refusal = tool_error.as_error()
-                report = f"REFUSED: {tool_error}\n\n{report}"
+                report = f"REFUSED: {visible(tool_error)}\n\n{report}"
             elif unenforceable:
                 not_enforced = ReplayOverrideUnenforceableError(unenforceable)
                 if self._flags.permissive:
                     report = (
-                        f"WARNING ({not_enforced.kind}, --permissive): {not_enforced}\n\n{report}"
+                        f"WARNING ({not_enforced.kind}, --permissive): "
+                        f"{visible(not_enforced)}\n\n{report}"
                     )
                 else:
                     refusal = not_enforced.as_error()
-                    report = f"REFUSED: {not_enforced}\n\n{report}"
+                    report = f"REFUSED: {visible(not_enforced)}\n\n{report}"
             # Under --permissive these warn that a call runs; with content
             # withheld nothing runs, so they are not added.
             warns = message is None and withheld is None
             if surface_error is not None and self._flags.permissive and warns:
                 report = (
-                    f"WARNING ({surface_error.kind}, --permissive): {surface_error}\n\n{report}"
+                    f"WARNING ({surface_error.kind}, --permissive): "
+                    f"{visible(surface_error)}\n\n{report}"
                 )
             if tool_error is not None and self._flags.permissive and warns:
-                report = f"WARNING ({tool_error.kind}, --permissive): {tool_error}\n\n{report}"
+                report = (
+                    f"WARNING ({tool_error.kind}, --permissive): "
+                    f"{visible(tool_error)}\n\n{report}"
+                )
             if self._flags.hermetic:
                 # ADR-0322 D7: the dry run runs the same preflight as the real run.
                 try:
@@ -1287,7 +1336,7 @@ class ReplayEngine:
                 except HermeticUnavailableError as exc:
                     if refusal is None:
                         refusal = exc.as_error()
-                        report = f"REFUSED: {exc}\n\n{report}"
+                        report = f"REFUSED: {visible(exc)}\n\n{report}"
                 else:
                     report += (
                         f"Hermetic (ADR-0322): {sandbox.label()} preflight passed; the "
@@ -1301,13 +1350,24 @@ class ReplayEngine:
                         )
                         + "and the replay's temporary directory.\n"
                     )
-        elif self._flags.mode == "intervention":
-            reason = not_reexecutable_reason(manifest)
-            if reason is not None and refusal is None:
+        elif self._flags.mode == "intervention" and refusal is None:
+            if reason is not None:
                 report = (
-                    f"NOT RE-EXECUTED: {reason}; --mode intervention would emit "
+                    f"NOT RE-EXECUTED: {visible(reason)}; --mode intervention would emit "
                     f"the counterfactual streams only.\n\n{report}"
                 )
+            elif evaluator.has_deny_override():
+                not_enforced = ReplayOverrideUnenforceableError(
+                    evaluator.unheld_denies(tool_calls), intervention=True
+                )
+                if evaluator.intervention_refuses():
+                    refusal = not_enforced.as_error()
+                    report = f"REFUSED: {visible(not_enforced)}\n\n{report}"
+                else:
+                    report = (
+                        f"WARNING ({not_enforced.kind}, --permissive): {visible(not_enforced)}"
+                        f"\n\n{report}"
+                    )
 
         result = ReplayResult(
             replay_id=replay_id,
@@ -1350,7 +1410,6 @@ class ReplayEngine:
         replay_id = new_ulid()
         result_dir = self._base_dir / replay_id
 
-        # Extract response text from each model call and compute pairwise similarity.
         texts = []
         for mc in model_calls:
             # Records use flat OTel-GenAI keys (gen_ai.response.choices), the
@@ -1359,37 +1418,24 @@ class ReplayEngine:
             if choices:
                 content = choices[0].get("message", {}).get("content") or ""
                 texts.append(str(content))
-        if len(texts) >= 2:
-            pairs = [
-                difflib.SequenceMatcher(None, texts[i], texts[j]).ratio()
-                for i in range(len(texts))
-                for j in range(i + 1, len(texts))
-            ]
-            similarity_score: float | None = round(sum(pairs) / len(pairs), 4)
-            no_score_reason = None
-        else:
-            # A score needs two responses to compare. 1.0 here was a perfect
-            # score built from no data (review replay-lineage-registry-09).
-            similarity_score = None
-            no_score_reason = (
-                f"fewer than 2 model responses with text ({len(texts)}); "
-                "there is nothing to compare, so no similarity score"
-            )
+        similarity = compare_responses(texts)
 
         result = ReplayResult(
             replay_id=replay_id,
             replay_of_run_id=run_id,
             mode="semantic",
-            status="success",
+            # A cut comparison is not a success: exit 0 would read as a result.
+            status="failure" if similarity.incomplete else "success",
+            exit_code=1 if similarity.incomplete else None,
             start_time=start,
             end_time=_now(),
             duration_ms=int((time.monotonic() - t0) * 1000),
             policy_flags_used=["--mode=semantic"],
             env_warnings=[w.as_dict() for w in env_warnings],
             model_calls_mocked=len(model_calls),
-            similarity_score=similarity_score,
-            matched_run_id=run_id if similarity_score is not None else None,
-            divergence_reason=no_score_reason,
+            similarity_score=similarity.score,
+            matched_run_id=run_id if similarity.score is not None else None,
+            divergence_reason=similarity.reason,
             schema_drift=schema_drift or None,
         )
         write_replay_result(result, result_dir)

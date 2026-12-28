@@ -26,7 +26,10 @@ drainer (``ObjectCapsuleStore.start_wal_drainer()``).
 Bounds:
 
 - each tick drains at most ``max_per_tick`` WAL rows, and stops at the first
-  ``NovaSealUnavailable`` (the remaining rows would fail the same way);
+  ``NovaSealUnavailable``, or after two rows in a row for which the store gave
+  no answer (the remaining rows would fail the same way), or at a failed WAL
+  write; ticks work in rounds over the rows waiting when a round began, so new
+  rows cannot keep the drain from coming back to the oldest;
 - after a tick in which rows were tried and none drained, or the drain itself
   raised, the wait before the next tick grows exponentially, with jitter, up to
   ``max_backoff_s``; a tick that drains a row, or finds nothing pending, resets
@@ -36,8 +39,9 @@ Bounds:
 - ``stop()`` wakes the thread at once; a tick in progress finishes the row it
   is on and then returns.
 
-:func:`register_wal_signature_gauges` exposes the WAL backlog as two Prometheus
-gauges, sampled at scrape time, on a registry the caller owns.
+:func:`register_wal_signature_gauges` exposes the WAL backlog and the
+dead-lettered rows as three Prometheus gauges, sampled at scrape time, on a
+registry the caller owns.
 """
 
 from __future__ import annotations
@@ -65,6 +69,7 @@ _MAX_FAILURE_EXPONENT = 32
 
 PENDING_SIGNATURES_METRIC = "nova_object_store_pending_signatures"
 OLDEST_PENDING_METRIC = "nova_object_store_oldest_pending_signature_seconds"
+DEAD_LETTERED_METRIC = "nova_object_store_dead_lettered_signatures"
 
 
 class DrainResult(NamedTuple):
@@ -78,6 +83,8 @@ class _PendingSource(Protocol):
     def pending_signature_count(self) -> int: ...
 
     def oldest_pending_age_s(self) -> float | None: ...
+
+    def dead_lettered_count(self) -> int: ...
 
 
 def _is_finite_number(value: object) -> bool:
@@ -285,7 +292,8 @@ def register_wal_signature_gauges(store: _PendingSource, registry: CollectorRegi
 
     ``nova_object_store_pending_signatures`` (rows waiting for a signature) and
     ``nova_object_store_oldest_pending_signature_seconds`` (age of the oldest,
-    0 when none) are read from the WAL at scrape time. A WAL that cannot be
+    0 when none) and ``nova_object_store_dead_lettered_signatures`` (rows that are
+    no longer retried) are read from the WAL at scrape time. A WAL that cannot be
     read reports NaN, never 0. Pass a dedicated registry, not the
     prometheus-client global one; registering twice on one registry raises
     prometheus-client's duplicate-timeseries ``ValueError``.
@@ -311,6 +319,14 @@ def register_wal_signature_gauges(store: _PendingSource, registry: CollectorRegi
         registry=registry,
     )
     oldest.set_function(lambda: _sample(lambda: store.oldest_pending_age_s() or 0.0))
+
+    dead = Gauge(
+        DEAD_LETTERED_METRIC,
+        "Capsules whose WAL row was dead-lettered: uploaded, never committed and not "
+        "retried until requeued. NaN when the WAL cannot be read.",
+        registry=registry,
+    )
+    dead.set_function(lambda: _sample(lambda: float(store.dead_lettered_count())))
 
 
 def age_seconds(uploaded_at_iso: str, now: datetime | None = None) -> float:

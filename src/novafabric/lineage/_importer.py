@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import functools
 import json
+import os
 import sqlite3
 from dataclasses import dataclass
 from pathlib import Path
@@ -11,12 +12,14 @@ from typing import Any
 from novafabric._capsule_fs import read_required_capsule_member
 from novafabric.lineage._store import LineageRunHeldError, LineageStore
 from novafabric.lineage._types import (
+    DEFAULT_CONFIDENCE,
     LineageEdge,
     LineageNode,
     node_from_edge_dict,
     node_id_for,
     node_ref_for_run,
     unique_consumed,
+    with_artifact_run,
 )
 
 _SCHEMA_PATH = Path(__file__).parent.parent / "schemas" / "lineage-edge.schema.json"
@@ -71,30 +74,11 @@ def _edge_from_dict(record: dict[str, Any]) -> LineageEdge:
         direction=record.get("direction", "source_to_target"),
         created_at=record["created_at"],
         emitter=record.get("emitter", {"name": "novafabric", "version": "unknown"}),
-        confidence=record.get("confidence", "observed"),
+        confidence=record.get("confidence", DEFAULT_CONFIDENCE),
         capsule_run_id=record.get("capsule_run_id", ""),
         facets=record.get("facets"),
         evidence_refs=record.get("evidence_refs"),
     )
-
-
-def _with_artifact_run(node_dict: dict[str, Any], capsule_run_id: str) -> dict[str, Any]:
-    """*node_dict*, an artifact endpoint stamped with the capsule it belongs to.
-
-    An artifact ref without its own ``capsule_run_id`` belongs to the capsule being
-    imported. It is written into the endpoint itself, so the node row and the
-    edge's endpoint ids — both derived by :func:`node_from_edge_dict`, the one
-    definition of node identity — agree. (The importer used to fall back to the
-    capsule run while the store fell back to ``""``: the edge referenced a node
-    that did not exist and failed the foreign key.)
-    """
-    if node_dict.get("kind") != "artifact":
-        return node_dict
-    artifact_ref = dict(node_dict.get("artifact_ref") or {})
-    if artifact_ref.get("capsule_run_id"):
-        return node_dict
-    artifact_ref["capsule_run_id"] = capsule_run_id
-    return {**node_dict, "artifact_ref": artifact_ref}
 
 
 def _node_from_node_dict(node_dict: dict[str, Any], capsule_run_id: str) -> LineageNode:
@@ -128,6 +112,7 @@ def index_capsule_lineage(
     db_path: Path | None = None,
     *,
     run_id: str | None = None,
+    rewrite_nodes: bool = False,
 ) -> ImportResult:
     """Index *capsule_dir*'s ``lineage.jsonl`` into the lineage store.
 
@@ -135,6 +120,8 @@ def index_capsule_lineage(
     ``capsule.yaml``, and by the directory name only when the manifest names none
     (``run_id_from_folder``). A directory can be renamed, copied or unpacked under
     another name; its run stays the same.
+
+    *rewrite_nodes* replaces what the run's nodes hold too, for a redacted capsule.
     """
     folder = capsule_dir.name
     from_folder = False
@@ -161,7 +148,7 @@ def index_capsule_lineage(
     else:
         earlier = None  # captured just now: nothing was imported from it before
     try:
-        result = _index(capsule_dir, run_id or folder, earlier, db_path)
+        result = _index(capsule_dir, run_id or folder, earlier, db_path, rewrite_nodes)
     except UnicodeEncodeError:
         # A lone surrogate, which YAML and JSON can spell and SQLite cannot store. Only
         # this capsule is refused: an import goes on with the others.
@@ -173,7 +160,11 @@ def index_capsule_lineage(
 
 
 def _index(
-    capsule_dir: Path, capsule_run_id: str, folder: str | None, db_path: Path | None
+    capsule_dir: Path,
+    capsule_run_id: str,
+    folder: str | None,
+    db_path: Path | None,
+    rewrite_nodes: bool,
 ) -> ImportResult:
     """Index as *capsule_run_id*, replacing what an import by *folder* name stored."""
     lineage_path = capsule_dir / "lineage.jsonl"
@@ -201,11 +192,11 @@ def _index(
                 continue
             record: dict[str, Any] = json.loads(line)
             _require_valid_edge(record)
-            run_id_for_node = record.get("capsule_run_id", capsule_run_id)
+            run_id_for_node = record.get("capsule_run_id") or capsule_run_id
             record = {
                 **record,
-                "source": _with_artifact_run(record["source"], run_id_for_node),
-                "target": _with_artifact_run(record["target"], run_id_for_node),
+                "source": with_artifact_run(record["source"], run_id_for_node),
+                "target": with_artifact_run(record["target"], run_id_for_node),
             }
             edge = _edge_from_dict(record)
             edges.append(edge)
@@ -246,7 +237,11 @@ def _index(
     store = LineageStore(db_path=db_path)
     try:
         dropped = store.replace_capsule_lineage(
-            nodes=nodes, edges=edges, capsule_run_id=capsule_run_id, folder=folder
+            nodes=nodes,
+            edges=edges,
+            capsule_run_id=capsule_run_id,
+            folder=folder,
+            rewrite_nodes=rewrite_nodes,
         )
     except LineageRunHeldError as exc:
         return ImportResult(
@@ -286,6 +281,7 @@ def import_capsule_dir(
     """
     results: list[ImportResult] = []
     for entry in sorted(runs_dir.iterdir()):
-        if entry.is_dir() and (entry / "capsule.yaml").exists():
+        # os.path: Path.exists raises on an unreadable folder before Python 3.14.
+        if entry.is_dir() and os.path.exists(entry / "capsule.yaml"):
             results.append(index_capsule_lineage(entry, db_path=db_path))
     return results

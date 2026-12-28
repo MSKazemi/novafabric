@@ -17,6 +17,7 @@ import pytest
 pytest.importorskip("clickhouse_connect")
 
 from novafabric.evidence_fabric import clickhouse_accumulator as cha  # noqa: E402
+from novafabric.evidence_fabric._event_fields import MODEL_CALL_EVENT_TYPES  # noqa: E402
 
 _HOSTILE = "2024-01-01') OR 1=1 UNION SELECT name, 1, 1 FROM system.users --"
 
@@ -39,7 +40,7 @@ def test_the_sql_carries_no_user_value_and_the_parameter_is_bound(since: str) ->
     client = _client()
     cha.ClickHouseAccumulator(client=client).aggregate_cost_report(since)
     sql, params = _query_call(client)
-    assert params == {"since_iso": since}
+    assert params == {"since_iso": since, "call_types": list(MODEL_CALL_EVENT_TYPES)}
     assert "{since_iso:String}" in sql
     if since:
         assert since not in sql
@@ -59,7 +60,11 @@ def test_one_tenants_report_binds_the_tenant(tenant: str) -> None:
     client = _client()
     cha.ClickHouseAccumulator(client=client).aggregate_cost_report("2024-01-01", tenant=tenant)
     sql, params = _query_call(client)
-    assert params == {"since_iso": "2024-01-01", "tenant": tenant}
+    assert params == {
+        "since_iso": "2024-01-01",
+        "tenant": tenant,
+        "call_types": list(MODEL_CALL_EVENT_TYPES),
+    }
     assert "AND tenant = {tenant:String}" in sql
     assert tenant not in sql
 

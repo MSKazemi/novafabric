@@ -11,7 +11,8 @@ Nothing returned here holds a message value.
 
 A heuristic, not a proof: a request whose messages differ only in text written
 like a date or a time of day is told apart (:func:`differs_only_in_time`), since
-replay does not substitute the clock.
+replay does not substitute the clock. The heuristic yields to positive evidence
+that two replies were swapped (:meth:`RecordedRequests.swapped`).
 
 What differs only because of replay is not a difference. An earlier reply that
 the workload sends back is compared on what replay serves of it: text and tool
@@ -33,7 +34,7 @@ from __future__ import annotations
 import hashlib
 import json
 import re
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
 from typing import Any
 
 from novafabric._lines import split_lines
@@ -41,10 +42,14 @@ from novafabric.capture._jsonable import to_jsonable
 from novafabric.capture._tool_codec import redact_for_digest
 from novafabric.capture.hooks._ollama import OLLAMA_GENERATE_SURFACE
 from novafabric.capture.hooks._ollama import request_body as ollama_request_body
-from novafabric.capture.hooks._otel_genai import _responses_messages, _with_system
+from novafabric.capture.hooks._otel_genai import (
+    _responses_messages,
+    _with_system,
+)
 from novafabric.capture.hooks._tool_call_refs import parse_tool_arguments
 from novafabric.pii.envelope import TOKEN_RE
 from novafabric.replay._recorded_pack import pack_of
+from novafabric.replay._served_answer import served_answer
 
 #: Set in the replayed process by a mocked replay that fails on a changed request.
 REQUEST_CHANGES_ENV = "NOVAFABRIC_REPLAY_REQUEST_CHANGES"
@@ -242,21 +247,43 @@ def _without_repeated_system(messages: list[Any]) -> list[Any]:
     return messages
 
 
+def _recorded_messages(record: Mapping[str, Any], queue: str) -> list[Any] | None:
+    """The messages *record* holds, or ``None`` when they cannot be compared."""
+    recorded = record.get("gen_ai.request.messages")
+    if queue == OLLAMA_GENERATE_SURFACE and isinstance(recorded, list):
+        recorded = _without_repeated_system(recorded)
+    if not isinstance(recorded, list) or not recorded or _has_media(recorded):
+        return None
+    return recorded
+
+
+def _holds_system(recorded: list[Any]) -> bool:
+    return isinstance(recorded[0], dict) and recorded[0].get("role") == "system"
+
+
+def _sent_beside(
+    holds_system: bool, request: Mapping[str, Any], queue: str
+) -> list[Any] | None:
+    """The sent messages as read against a record that does or does not start with a
+    ``system`` message."""
+    live = _sent_messages(queue, request)
+    system = request.get("system")
+    if (live is not None and holds_system and queue != OLLAMA_GENERATE_SURFACE
+            and isinstance(system, (str, list)) and system):
+        live = [{"role": "system", "content": system}, *live]
+    return live
+
+
 def _sides(
     record: Mapping[str, Any], request: Mapping[str, Any], queue: str
 ) -> tuple[list[Any], list[Any]] | None:
     """``(recorded, sent)`` messages as compared, or ``None`` when they cannot be."""
-    recorded = record.get("gen_ai.request.messages")
-    if queue == OLLAMA_GENERATE_SURFACE and isinstance(recorded, list):
-        recorded = _without_repeated_system(recorded)
-    live = _sent_messages(queue, request)
-    if not isinstance(recorded, list) or not recorded or live is None or _has_media(recorded):
+    recorded = _recorded_messages(record, queue)
+    if recorded is None:
         return None
-    system = request.get("system")
-    first = recorded[0]
-    if (queue != OLLAMA_GENERATE_SURFACE and isinstance(system, (str, list)) and system
-            and isinstance(first, dict) and first.get("role") == "system"):
-        live = [{"role": "system", "content": system}, *live]
+    live = _sent_beside(_holds_system(recorded), request, queue)
+    if live is None:
+        return None
     pack = pack_of(record)
     return _view(queue, recorded, pack), _view(queue, live, pack)
 
@@ -308,6 +335,64 @@ def differs_only_in_time(
         return False
     recorded, sent = (_without_time_values(side) for side in sides)
     return _digest(recorded) == _digest(sent)
+
+
+class RecordedRequests:
+    """One queue's recorded requests, to ask whether two replies were swapped.
+
+    A queue answers by position, and a position names the call that *finished* there.
+    Calls in flight together may finish in another order than they were made, and are
+    then handed each other's replies. Overlapping in time is not evidence of that:
+    calls that overlap and finish in the order they were made keep their replies.
+    """
+
+    def __init__(self, records: list[dict[str, Any]], queue: str) -> None:
+        self._records = records
+        self._queue = queue
+        self._pack = next((p for r in records if (p := pack_of(r)) is not None), None)
+        #: ``(starts with a system message, digest of the messages)`` -> positions.
+        self._exact: dict[tuple[bool, str], list[int]] = {}
+        self._answers: dict[int, str] = {}
+        for index, record in enumerate(records):
+            recorded = _recorded_messages(record, queue)
+            if recorded is None or rewritten_at_capture(record)[0]:
+                continue
+            key = (_holds_system(recorded), _digest(_view(queue, recorded, self._pack)))
+            self._exact.setdefault(key, []).append(index)
+
+    def _equal(self, request: Mapping[str, Any]) -> Iterator[int]:
+        """The positions whose recorded model and messages are those of *request*."""
+        model = request.get("model")
+        for system in (False, True):
+            live = _sent_beside(system, request, self._queue)
+            if live is None:
+                continue
+            key = (system, _digest(_view(self._queue, live, self._pack)))
+            for index in self._exact.get(key, []):
+                recorded = self._records[index].get("gen_ai.request.model")
+                if model is None or str(model) == recorded:
+                    yield index
+
+    def _answer(self, index: int) -> str:
+        if index not in self._answers:
+            self._answers[index] = served_answer(self._records[index])
+        return self._answers[index]
+
+    def swapped(self, index: int, request: Mapping[str, Any]) -> bool:
+        """Whether *request*, which differs from the record at *index*, is exactly that
+        of a record with another answer whose call and the one at *index* finished in
+        the other order than they were made."""
+        own = self._records[index].get("started_at")
+        if not isinstance(own, str):
+            return False
+        for other in self._equal(request):
+            # Capture writes one fixed-width UTC form, so text order is time order.
+            started = self._records[other].get("started_at")
+            if (isinstance(started, str) and started != own
+                    and (started < own) != (other < index)
+                    and self._answer(other) != self._answer(index)):
+                return True
+        return False
 
 
 def _label(value: Any) -> str:

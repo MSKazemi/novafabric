@@ -56,8 +56,8 @@ comparing the replay with what the capsule recorded:
 Only ``stdout_normalized_sha256`` is normalised, and only by the versioned rule
 set the result names in ``normalization``; a timestamp the workload prints still
 makes its replay ``diverged``. A check that cannot be computed -- the capsule
-never recorded the data -- is ``equal: null``, and a verdict is never
-``faithful`` by default.
+never recorded the data, or recorded the output as incomplete -- is
+``equal: null``, and a verdict is never ``faithful`` by default.
 
 Pure functions over data the engine already holds, plus capsule reads that never
 follow a link (``novafabric._capsule_fs``); no import-time IO.
@@ -166,9 +166,10 @@ REQUIRED_CHECKS: tuple[str, ...] = (
 #: Checks reported only when they apply, and then required like the ones above:
 #: ``stream_bytes``, when a streamed call was served from the capsule;
 #: ``network_coverage``, when the replay cannot say that it saw every connection attempt;
-#: ``recorded_calls_read``, when lines of a recorded call stream could not be read.
+#: ``recorded_calls_read``, when lines of a recorded call stream could not be read;
+#: ``served_call_identity``, when served replies appear swapped between calls.
 REQUIRED_WHEN_PRESENT: tuple[str, ...] = (
-    "stream_bytes", "network_coverage", "recorded_calls_read",
+    "stream_bytes", "network_coverage", "recorded_calls_read", "served_call_identity",
 )
 
 #: ``finding`` of the ``file_effects`` check: every recorded file effect was compared
@@ -416,6 +417,13 @@ def _stored(capsule_dir: Path, rel: str) -> tuple[bytes | None, str | None, bool
     return data, None, True
 
 
+def _incomplete_names(recorded: object) -> set[str]:
+    """The streams ``metadata.incomplete_streams`` names; both when it names neither."""
+    both = {"stdout", "stderr"}
+    named = both & set(recorded.split(",")) if isinstance(recorded, str) else set()
+    return named or both
+
+
 def recorded_stream(
     capsule_dir: Path, manifest: dict[str, Any], rel: str, proof: dict[str, Any] | None
 ) -> StreamDigest:
@@ -430,6 +438,19 @@ def recorded_stream(
     mode = manifest.get("capture_mode")
     if mode != _OUTPUT_CAPTURE_MODE:
         return StreamDigest(None, f"capture_mode {mode!r} does not record the process output")
+    metadata = manifest.get("metadata")
+    if (
+        isinstance(metadata, dict)
+        and metadata.get("workload_output") == "incomplete"
+        and Path(rel).stem in _incomplete_names(metadata.get("incomplete_streams"))
+    ):
+        # A partial stream equals nothing the replay prints, or equals it only up to
+        # where it was cut.
+        return StreamDigest(
+            None,
+            "capture recorded this run's output as incomplete "
+            "(metadata.workload_output), so this stream is not compared",
+        )
     data, problem, present = _stored(capsule_dir, rel)
     digest = _sha(data) if data is not None else None
     if problem is not None:
@@ -1382,6 +1403,32 @@ def _records_read_check(unreadable: Mapping[str, int] | None) -> FidelityCheck |
     )
 
 
+def _served_identity_check(events: list[dict[str, Any]]) -> FidelityCheck | None:
+    """``None`` unless a served reply appears to be another recorded call's.
+
+    Where changed requests are allowed this is no divergence, so the check is ``null``:
+    the verdict is not ``faithful``, and nothing is reported unequal.
+    """
+    swapped = [
+        ev for ev in events if ev.get("event") == "model_request" and ev.get("swapped")
+    ]
+    if not swapped:
+        return None
+    listed = ", ".join(
+        f"{ev.get('surface')}:{ev.get('model_call_id')}" for ev in swapped[:5]
+    )
+    if len(swapped) > 5:
+        listed += f" (+{len(swapped) - 5} more)"
+    return FidelityCheck(
+        "served_call_identity", None,
+        note=(
+            f"{len(swapped)} served call(s) sent exactly another recorded call's request, "
+            "and the two calls finished in the other order than they were made, so their "
+            f"replies appear swapped: {listed}"
+        ),
+    )
+
+
 def served_recorded_call(events: list[dict[str, Any]]) -> bool:
     """Was at least one recorded model or tool call served from the capsule?"""
     return any(ev.get("event") in SERVED_EVENTS for ev in events)
@@ -1660,6 +1707,9 @@ def compute_fidelity(
     records_read = _records_read_check(unreadable)
     if records_read is not None:
         checks.append(records_read)
+    identity = _served_identity_check(events)
+    if identity is not None:
+        checks.append(identity)
     checks.append(_evidence_check(checks, events))
 
     not_run_kinds = {str(d.get("kind")) for d in report.divergences} & _NOT_RUN_DIVERGENCES
@@ -1680,6 +1730,8 @@ def compute_fidelity(
         fidelity.verdict = VERDICT_NOT_COMPARED
         if records_read is not None:
             fidelity.reason = records_read.note
+        elif identity is not None:
+            fidelity.reason = identity.note
         elif stream_bytes is not None and stream_bytes.equal is None:
             fidelity.reason = stream_bytes.note
         elif requests.enforced and requests.equal is None:

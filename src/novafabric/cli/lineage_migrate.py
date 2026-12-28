@@ -88,6 +88,8 @@ def migrate_cmd(
 
     Defaults to dry-run mode; pass --commit to write to the target store.
     Post-migration divergence check runs automatically unless --no-validate is set.
+    When the file cannot carry every edge field (one written by an earlier release
+    has no columns for some), the result reads "incomplete" and names them.
 
     --from-ocs is not implemented: NovaFabric has no reader for an on-disk
     ObjectCapsuleStore here, so it refuses (exit 1) and writes nothing rather
@@ -163,11 +165,19 @@ def migrate_cmd(
         raise typer.Exit(code=1) from exc
 
     committed = result["committed"]
+    not_carried = result.get("not_carried", [])
     console.print(
-        f"[green]ok[/green] loaded={result['loaded']} "
+        f"{'[yellow]incomplete[/yellow]' if not_carried else '[green]ok[/green]'} "
+        f"loaded={result['loaded']} "
         f"diverged={result['diverged']} "
         f"committed={'yes' if committed else 'no (dry-run)'}"
     )
+    if not_carried:
+        console.print(
+            f"  not carried: {safe(', '.join(not_carried))}. The lineage.jsonl of each "
+            "capsule is the complete record.",
+            soft_wrap=True,
+        )
 
 
 @lineage_store_app.command("profile")

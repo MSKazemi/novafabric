@@ -36,6 +36,17 @@ OPERATOR REQUIREMENT (gap-audit.md Domain 2 / BQ-013):
     ``put_object`` reports a lock only when it reads one back on the blob (a
     ``Locked`` blob immutability policy expiring no earlier than requested);
     otherwise ``locked_until_ms`` is ``None`` and ``lock_verified`` is False.
+    ``ObjectCapsuleStore`` commits nothing on such an answer, so by default a
+    container-level policy alone, which a blob's properties do not show, is
+    refused by ``put_capsule``. A deployment that relies on such a policy must
+    pass ``container_policy_retention=True``.
+
+    With that flag a blob that shows no policy of its own is accepted. Nothing is
+    verified for it: the adapter does not read the container's policy, so it
+    cannot tell whether one exists, is locked, or lasts long enough. The result
+    keeps ``lock_verified=False`` and a warning says so for each object. A failed
+    read, and a blob policy that is not ``Locked`` or ends too soon, are refused
+    with or without the flag.
 
 Requires: ``pip install novafabric[worm-azure]``
 """
@@ -53,6 +64,7 @@ from novafabric.object_capsule_store.worm.base import (
     ConditionalPutConflict,
     WormAdapter,
     WormPutResult,
+    lock_covers,
 )
 
 log = logging.getLogger(__name__)
@@ -84,6 +96,10 @@ class AzureWormAdapter(WormAdapter):
         container_name:    Azure Blob container name.
         connection_string: Azure storage connection string.
         client:            Optional pre-built ``ContainerClient`` (for testing).
+        container_policy_retention: Opt-in, default ``False``. Set it only when a
+                           locked container-level immutability policy enforces
+                           retention: a blob that shows no policy of its own is
+                           then accepted without any per-object verification.
     """
 
     def __init__(
@@ -91,8 +107,11 @@ class AzureWormAdapter(WormAdapter):
         container_name: str,
         connection_string: str = "",
         client: Any | None = None,
+        *,
+        container_policy_retention: bool = False,
     ) -> None:
         self._container = container_name
+        self._container_policy_retention = container_policy_retention
         if client is not None:
             self._container_client: Any = client
         else:
@@ -135,23 +154,41 @@ class AzureWormAdapter(WormAdapter):
                 ) from exc
             raise
         version_id: str = _version_id(resp)
-        until = self._read_back_lock(blob_client, key, locked_until)
+        until, no_blob_policy = self._read_back_lock(blob_client, key, locked_until)
+        accepted = no_blob_policy and self._container_policy_retention
+        if accepted:
+            self._warn_not_verified(key)
         return WormPutResult(
             key=key,
             confirmation_token=version_id,
             locked_until_ms=None if until is None else int(until.timestamp() * 1000),
             lock_verified=until is not None,
+            accepted_unverified=accepted,
         )
 
     @staticmethod
-    def _read_back_lock(blob_client: Any, key: str, wanted: datetime) -> datetime | None:
+    def _warn_not_verified(key: str) -> None:
+        log.warning(
+            "the lock of %s was NOT verified per object: the blob shows no immutability "
+            "policy of its own, and it is accepted because container_policy_retention is "
+            "set (the container's policy is not read)",
+            key,
+        )
+
+    @staticmethod
+    def _read_back_lock(
+        blob_client: Any, key: str, wanted: datetime
+    ) -> tuple[datetime | None, bool]:
         """The blob's own ``Locked`` immutability expiry, if it holds until *wanted*.
+
+        The second value is ``True`` only when the blob was read and shows no policy
+        of its own; a failed read is ``False``.
 
         This used to report ``now + retention_days`` for every put without looking:
         a container with no policy, an unlocked one, or a shorter one all claimed a
         lock. The blob's properties are read back instead; only a ``Locked`` policy
         expiring no earlier than requested counts (5 s of clock slack). Anything else
-        (no policy, ``Unlocked``, too short, or a failed read) returns ``None``, and
+        (no policy, ``Unlocked``, too short, or a failed read) gives no expiry, and
         the put reports ``locked_until_ms=None, lock_verified=False``.
 
         A container-level time-based policy is not visible on a blob's properties,
@@ -164,7 +201,27 @@ class AzureWormAdapter(WormAdapter):
             log.warning(
                 "could not read back the immutability policy of %s: %s", key, type(exc).__name__
             )
-            return None
+            return None, False
+        expiry = AzureWormAdapter._locked_expiry(props)
+        if expiry is None or expiry < wanted - timedelta(seconds=5):
+            return None, AzureWormAdapter._shows_no_policy(props)
+        return expiry, False
+
+    @staticmethod
+    def _shows_no_policy(props: Any) -> bool:
+        """True when the blob carries no lock of its own: no expiry, and no policy mode.
+
+        ``Mutable``, a mode only the service sends, says the same as no mode.
+        """
+        policy = getattr(props, "immutability_policy", None)
+        mode = getattr(policy, "policy_mode", None)
+        if getattr(policy, "expiry_time", None) is not None:
+            return False
+        return mode is None or (isinstance(mode, str) and mode.casefold() == "mutable")
+
+    @staticmethod
+    def _locked_expiry(props: Any) -> datetime | None:
+        """When the blob's ``Locked`` immutability policy ends, if it has one."""
         policy = getattr(props, "immutability_policy", None)
         mode = getattr(policy, "policy_mode", None)
         expiry = getattr(policy, "expiry_time", None)
@@ -174,9 +231,34 @@ class AzureWormAdapter(WormAdapter):
             return None
         if expiry.tzinfo is None:
             expiry = expiry.replace(tzinfo=timezone.utc)  # the service reports UTC
-        if expiry < wanted - timedelta(seconds=5):
-            return None
         return expiry
+
+    def confirm_lock(self, key: str, retention_days: int) -> bool | None:
+        """Read the blob's own ``Locked`` policy. A failed read raises.
+
+        ``None``, never ``True``, for a blob with no policy of its own that
+        ``container_policy_retention`` accepts.
+        """
+        props = self._container_client.get_blob_client(key).get_blob_properties()
+        if self._container_policy_retention and self._shows_no_policy(props):
+            self._warn_not_verified(key)
+            return None
+        stored_at = getattr(props, "creation_time", None)
+        expiry = self._locked_expiry(props)
+        return (
+            expiry is not None
+            and isinstance(stored_at, datetime)
+            and lock_covers(expiry, stored_at, retention_days)
+        )
+
+    def lock_refusal_hint(self, key: str) -> str:
+        if self._container_policy_retention:
+            return ""
+        return (
+            "A blob that shows no immutability policy of its own is accepted only with "
+            "AzureWormAdapter(container_policy_retention=True), for a container whose locked "
+            "policy enforces retention."
+        )
 
     def apply_identical(
         self,

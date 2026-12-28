@@ -53,7 +53,7 @@ class TestEdgesFromJsonl:
         jsonl = tmp_path / "edges.jsonl"
         _write_jsonl(jsonl, 1)
         table = edges_from_jsonl(jsonl)
-        assert len(table.schema) == 10
+        assert len(table.schema) == 15
 
     def test_edge_id_values(self, tmp_path: Path) -> None:
         jsonl = tmp_path / "edges.jsonl"
@@ -183,4 +183,4 @@ class TestJsonlToParquet:
         jsonl_to_parquet(jsonl, out)
         table = pq.read_table(str(out))
         assert table.num_rows == 0
-        assert len(table.schema) == 10
+        assert len(table.schema) == 15

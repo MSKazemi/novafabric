@@ -450,8 +450,9 @@ def test_lineage_over_a_limit_is_unreadable_not_loaded(
 
 
 def test_a_lineage_line_with_too_many_values_is_skipped(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(kit, "MAX_LINEAGE_LINE_VALUES", 5)
-    line = '{"source": {"a": [1, 2, 3, 4, 5]}}\n{}\n'
+    monkeypatch.setattr(kit, "MAX_LINEAGE_LINE_VALUES", 12)
+    short = '{"source": {"ref": "a"}, "target": {"ref": "b"}}'
+    line = '{"source": {"a": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]}}\n' + short + "\n"
     edges, skipped = kit._parse_lineage_jsonl(line, "r")
     assert (len(edges), skipped) == (1, 1)
 
@@ -475,7 +476,8 @@ def test_a_commit_over_a_total_writes_nothing_and_a_dry_run_counts(
 ) -> None:
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w") as zf:
-        zf.writestr("lineage.jsonl", "{}\n{}\n")
+        line = '{"source": {"ref": "a"}, "target": {"ref": "b"}}\n'
+        zf.writestr("lineage.jsonl", line * 2)
     ocs, dest = MagicMock(), MagicMock()
     ocs.list_capsules.return_value = ["u1", "u2"]
     ocs.get_capsule.return_value = buf.getvalue()
@@ -491,7 +493,8 @@ def _refused_capsule(limit: str, monkeypatch: pytest.MonkeyPatch) -> bytes:
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w") as zf:
         # One unusable line, then enough values to pass the lowered limit.
-        zf.writestr("lineage.jsonl", "not json\n" + '{"source": {"a": [1, 2]}}\n' * 3)
+        line = '{"source": {"ref": "a", "x": [1, 2]}, "target": {"ref": "b"}}\n'
+        zf.writestr("lineage.jsonl", "not json\n" + line * 3)
     monkeypatch.setattr(kit, limit, {"MAX_LINEAGE_VALUES": 10}.get(limit, 2))
     return buf.getvalue()
 
@@ -580,6 +583,7 @@ def test_migrate_keeps_node_kinds_from_parquet(
         table = pq.read_table(source).drop_columns(["source_node", "target_node"])
         pq.write_table(table, source)
     target = MagicMock()
+    target.edge_records.return_value = {}  # a target that holds no edge yet
     _call_migrate(source, target, validate=False, commit=True)
     written = target.insert.call_args.args[0]
     assert written.source == {"kind": "run", "run_id": "r1"}

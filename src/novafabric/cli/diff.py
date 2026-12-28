@@ -164,6 +164,7 @@ def _capsule_diff(
         format_github_annotations,
         format_text,
         malformed_line_messages,
+        not_captured_messages,
     )
 
     resolved: list[Path] = []
@@ -228,7 +229,11 @@ def _capsule_diff(
     # A skipped record line is never silent (ADR-0303 Am. 1): stderr in every
     # output format, so it reaches a CI log without corrupting JSON on stdout.
     # Likewise a pairing that is not exact.
-    for message in (*malformed_line_messages(report), *approximate_alignment_messages(report)):
+    for message in (
+        *malformed_line_messages(report),
+        *approximate_alignment_messages(report),
+        *not_captured_messages(report),
+    ):
         typer.echo(f"warning: {message}", err=True)
 
     # The comparison reads what is on disk now; say when that is not what was sealed.
@@ -666,7 +671,8 @@ def diff_cmd(
          (they are skipped, counted and warned about on stderr, so the
          comparison is incomplete; checked before any difference), or, with no
          other difference found, --assert-no-regressions read a capture that
-         did not finish, a recorded asset with an unresolved version, content
+         did not finish or that lost a model or tool call
+         (capture-health.json), a recorded asset with an unresolved version, content
          that cannot be compared, or an approximate alignment
       3  --significance found a significant regression (SPRT accept_h1)
     --media reports and never gates: 0 whatever it finds, 2 if it cannot run.
@@ -836,6 +842,13 @@ def _why_incomplete(report: DiffReport) -> str:
             "the alignment is approximate and listed no difference, which does not "
             "establish that the runs agree (exit 2)."
         )
+    if report.records_not_captured:
+        from novafabric.diff._format import not_captured_messages  # noqa: PLC0415
+
+        return (
+            f"{'; '.join(not_captured_messages(report))}. No difference found does not "
+            "establish that the runs agree (exit 2). Re-capture the run."
+        )
     if report.incomplete_captures:
         sides = " and ".join(side.upper() for side in report.incomplete_captures)
         return (
@@ -852,6 +865,31 @@ def _why_incomplete(report: DiffReport) -> str:
         return (
             f"content was withheld ({', '.join(report.withheld_not_compared)}), so the runs "
             "cannot be shown to agree (exit 2)."
+        )
+    from novafabric.diff._withheld import (  # noqa: PLC0415
+        REPLY_NOT_RECORDED,
+        TOOL_CALLS_NOT_RECORDED,
+    )
+
+    unrecorded = sum(
+        1
+        for pair in report.model_call_pairs
+        if pair.get("content_not_comparable") == TOOL_CALLS_NOT_RECORDED
+    )
+    if unrecorded:
+        return (
+            f"{unrecorded} model call(s) asked for tool calls that were not recorded "
+            f"({TOOL_CALLS_NOT_RECORDED}), so the runs cannot be shown to agree (exit 2)."
+        )
+    unanswered = sum(
+        1
+        for pair in report.model_call_pairs
+        if pair.get("content_not_comparable") == REPLY_NOT_RECORDED
+    )
+    if unanswered:
+        return (
+            f"{unanswered} model call(s) have no recorded reply ({REPLY_NOT_RECORDED}), "
+            "so the runs cannot be shown to agree (exit 2)."
         )
     return (
         f"the content of {report.content_not_comparable_count} call(s) is held as keyed "

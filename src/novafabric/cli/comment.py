@@ -21,6 +21,7 @@ import json
 from pathlib import Path
 
 import typer
+from pydantic import ValidationError
 
 from novafabric._capsule_fs import CapsuleEntryError
 from novafabric._oneline import printable
@@ -109,6 +110,54 @@ def _resolve_subject(
         raise typer.Exit(code=2) from exc
 
 
+def _require_known_asset(subject: str, reply_to: str | None) -> None:
+    """Exit 2 unless ``asset://<type>/<name>@<version>`` names something to comment on.
+
+    That is a registered asset of that type, or, with *reply_to*, a comment already on that
+    subject, so a thread on an asset since unregistered can still be answered or retracted.
+    """
+    from novafabric.registry import asset_comments as _asset_comments
+    from novafabric.registry.service import AssetNotFoundError, get_asset
+    from novafabric.registry.store import get_connection, init_schema
+
+    asset_type, _, ref = subject.removeprefix("asset://").partition("/")
+    name, _, version = ref.rpartition("@")
+    if not (asset_type and name and version):
+        typer.echo(
+            f"Error: subject {printable(subject)!r} is not an "
+            "asset://<type>/<name>@<version> reference.",
+            err=True,
+        )
+        raise typer.Exit(code=2)
+
+    db_path = _asset_comments.default_db_path()
+    conn = get_connection(db_path)
+    try:
+        init_schema(conn)
+        if reply_to is not None and any(
+            c.comment_id == reply_to for c in _asset_comments.read_comments(conn, subject)
+        ):
+            return
+    except ValueError as exc:  # a damaged row
+        typer.echo(f"Error: {exc}", err=True)
+        raise typer.Exit(code=1) from exc
+    finally:
+        conn.close()
+
+    try:
+        found = get_asset(name, version, db_path=db_path)["asset_type"]
+    except AssetNotFoundError as exc:
+        typer.echo(f"Error: {printable(str(exc))}", err=True)
+        raise typer.Exit(code=2) from exc
+    if found != asset_type:
+        typer.echo(
+            f"Error: {printable(ref)!r} is registered as type {found!r}, not "
+            f"{printable(asset_type)!r}.",
+            err=True,
+        )
+        raise typer.Exit(code=2)
+
+
 def _load_comments(digest: str, capsule_dir: Path | None) -> list[Comment]:
     """Read a subject's comments from whichever backend owns it.
 
@@ -144,16 +193,22 @@ def comment_add_cmd(
     subject: str = typer.Option(
         ...,
         "--subject",
-        help="Annotated object: a capsule directory path or a sha256:<hex> digest.",
+        help=(
+            "Annotated object: a capsule directory path, a sha256:<hex> digest, or "
+            "asset://<type>/<name>@<version> of a registered asset."
+        ),
     ),
     body: str = typer.Option(..., "--body", help="Free-text comment body (secret-scanned)."),
     author: str | None = typer.Option(
         None, "--author", help="Author identity (default: local username)."
     ),
-    kind: SubjectKind = typer.Option(
-        SubjectKind.CAPSULE.value,
+    kind: SubjectKind | None = typer.Option(
+        None,
         "--kind",
-        help="What the subject addresses: capsule | span | run | score | asset.",
+        help=(
+            "What the subject addresses: capsule | span | run | score | asset. "
+            "Default: asset for an asset:// subject, else capsule."
+        ),
     ),
     reply_to: str | None = typer.Option(
         None, "--reply-to", help="comment_id this comment replies to (or supersedes)."
@@ -198,6 +253,18 @@ def comment_add_cmd(
         typer.echo("Error: --tombstone requires --reply-to <comment_id>.", err=True)
         raise typer.Exit(code=2)
     digest, capsule_dir = _resolve_subject(subject, capsule)
+    is_asset = digest.startswith("asset://")
+    if kind is None:
+        kind = SubjectKind.ASSET if is_asset else SubjectKind.CAPSULE
+    elif is_asset is not (kind is SubjectKind.ASSET):
+        typer.echo(
+            f"Error: --kind {kind.value} does not match the subject: --kind asset goes "
+            "with an asset://<type>/<name>@<version> subject, and only with one.",
+            err=True,
+        )
+        raise typer.Exit(code=2)
+    if is_asset:
+        _require_known_asset(digest, reply_to)
     sealed = sealed_capsule_containing(capsule_dir) if capsule_dir is not None else None
     if sealed is not None:
         hint = "'--subject'" if capsule is None else "'--capsule'"
@@ -228,8 +295,13 @@ def comment_add_cmd(
             tombstone=tombstone,
             redaction_applied=redaction_applied,
         )
-    except ValueError as exc:
-        typer.echo(f"Error: invalid comment: {exc}", err=True)
+    except ValidationError as exc:
+        # Pydantic's own text quotes the whole input and links to its documentation.
+        reasons = "; ".join(
+            ": ".join(filter(None, [".".join(map(str, e["loc"])), e["msg"]]))
+            for e in exc.errors()
+        )
+        typer.echo(f"Error: invalid comment: {reasons}", err=True)
         raise typer.Exit(code=2) from exc
 
     if capsule_dir is None:  # asset:// subject — registry-backed (ADR-0121 P3)

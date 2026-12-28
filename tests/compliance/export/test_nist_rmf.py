@@ -19,7 +19,8 @@ def capsule_dir(tmp_path: Path) -> Path:
         "schema_version": "1.0.0",
         "run_id": "run-nist-001",
         "asset_id": "asset-nist-001",
-        "status": "production",
+        "status": "success",
+        "deployment_environment": "production",
         "capture_level": "standard",
     }
     with open(d / "capsule.yaml", "w") as f:

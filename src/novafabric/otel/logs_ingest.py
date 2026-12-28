@@ -115,6 +115,7 @@ __all__ = [
     "parse_otlp_logs_protobuf",
     "read_log_records",
     "register_otlp_logs_route",
+    "run_log_path",
 ]
 
 _log = logging.getLogger(__name__)
@@ -161,6 +162,13 @@ def default_log_store_dir() -> Path:
     from novafabric._paths import nova_home
 
     return nova_home() / "otlp-logs"
+
+
+def run_log_path(store_dir: Path, run_id: str) -> Path | None:
+    """``runs/<run_id>.jsonl`` under *store_dir*; None for an id no record is filed under."""
+    if not _RUN_ID_RE.fullmatch(run_id):
+        return None
+    return store_dir / "runs" / f"{run_id}.jsonl"
 
 
 def store_body_from_env() -> bool:

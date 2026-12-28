@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import os
+
 import typer
 from rich.console import Console
 from rich.table import Table
@@ -11,6 +13,7 @@ from novafabric.retention.binding_holds import DeclaredBindingHolds, declared_bi
 from novafabric.retention.holds import (
     HoldAuditUnavailableError,
     HoldLocations,
+    HoldLockError,
     HoldNotFoundError,
     HoldRecord,
     InvalidRegistryNameError,
@@ -38,6 +41,12 @@ def _exit_if_not_recorded(lost: list[str]) -> None:
         print_warning(message)
     if lost:
         raise typer.Exit(code=1)
+
+
+def _lock_exit_code() -> int:
+    """Exit 2 when the home itself cannot be written, as for any first write; else 1."""
+    home = _paths.nova_home()
+    return 2 if home.is_dir() and not os.access(home, os.W_OK) else 1
 
 
 @app.command("create")
@@ -76,6 +85,9 @@ def hold_create(
     except (InvalidRegistryNameError, ValueError, HoldAuditUnavailableError) as exc:
         console.print(f"[red]{escape(str(exc))}[/red]")
         raise typer.Exit(code=1) from None
+    except HoldLockError as exc:
+        console.print(f"[red]No hold was placed: {escape(str(exc))}[/red]", soft_wrap=True)
+        raise typer.Exit(code=_lock_exit_code()) from None
     console.print(
         f"[green]Hold created:[/green] {record.hold_id} on registry '{escape(registry)}'"
     )
@@ -184,6 +196,12 @@ def hold_release(
         release_hold(hold_id, actor="cli-user", not_recorded=lost.append)
     except (InvalidRegistryNameError, HoldNotFoundError, HoldAuditUnavailableError) as exc:
         console.print(f"[red]{escape(str(exc))}[/red]")
+        raise typer.Exit(code=1) from None
+    except HoldLockError as exc:  # an earlier ledger may already have been released
+        console.print(
+            f"[red]The release did not finish (see `nova hold list`): {escape(str(exc))}[/red]",
+            soft_wrap=True,
+        )
         raise typer.Exit(code=1) from None
     console.print(f"[green]Released hold:[/green] {escape(hold_id)}")
     _exit_if_not_recorded(lost)

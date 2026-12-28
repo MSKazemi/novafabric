@@ -12,6 +12,7 @@ pytest.importorskip("httpx")
 
 from fastapi.testclient import TestClient  # noqa: E402
 
+from novafabric._command_line import nova_command  # noqa: E402
 from novafabric.serve.app import create_app  # noqa: E402
 
 LOCALHOST_HEADERS = {"host": "127.0.0.1:4321"}
@@ -88,8 +89,9 @@ def test_list_includes_effective_now_flag(
     assert r.status_code == 200
     roles = r.json()["roles"]
     assert len(roles) == 1
-    # No OIDC configured → local mode → effective_now is True
-    assert roles[0]["effective_now"] is True
+    # A stored row grants nothing until the workspace/org model is in use.
+    assert roles[0]["effective_now"] is False
+    assert "not in force" in r.json()["message"]
 
 
 def test_list_effective_now_false_when_oidc_configured(
@@ -198,9 +200,12 @@ def test_assign_writes_audit_entry(
         and e["args"]["subject"] == "alice@example.com"
     ]
     assert len(matching) == 1
-    assert (
-        matching[0]["cli_equivalent"]
-        == "nova server assign-role alice@example.com writer"
+    # The dashboard's registry is not the default one, so the command names it.
+    assert matching[0]["cli_equivalent"] == nova_command(
+        "nova server assign-role",
+        "alice@example.com",
+        "writer",
+        options=[("--db-path", tmp_path / "registry.db")],
     )
     assert matching[0]["result"] == "ok"
     # A digest of the token (serve.auth.token_fingerprint), never a prefix of it.
@@ -297,8 +302,11 @@ def test_revoke_writes_audit_entry(
         and e["args"]["subject"] == "alice@example.com"
     ]
     assert len(matching) == 1
-    assert (
-        matching[0]["cli_equivalent"]
-        == "nova server revoke-role alice@example.com writer"
+    # The dashboard's registry is not the default one, so the command names it.
+    assert matching[0]["cli_equivalent"] == nova_command(
+        "nova server revoke-role",
+        "alice@example.com",
+        "writer",
+        options=[("--db-path", tmp_path / "registry.db")],
     )
     assert matching[0]["result"] == "ok"

@@ -461,6 +461,11 @@ the job. It does not silently submit a job that will produce empty capsules.
 orchestrator and exported by the batch script the runner pipes to `sbatch`. Do not
 set them manually when using `nova capture`.
 
+When the capsule directory was given as a relative path, the orchestrator also sets
+`NOVAFABRIC_CAPSULE_DIR_AS_NAMED` (not for the `docker` and `kubernetes` runners), so
+that the workload still finds its capsule after it renames its own directory.
+NovaFabric sets and reads it; do not set it yourself.
+
 #### runner_options for SlurmRunner
 
 Pass each with `--runner-option key=value`:
@@ -696,7 +701,7 @@ tested with a faked `kubectl`, not against a live cluster.
 > | `metadata.wire_capture: unavailable` | no capture hooks ran in the pod; a `model_call_count` or `tool_call_count` of `0` does not mean that no call was made |
 > | `metadata.wire_capture_reason` | the same, in words |
 > | `metadata.in_pod_capsule_sync: failed` | nothing was copied back from the pod, so anything written there is not in this capsule |
-> | `metadata.workload_output: incomplete` | `kubectl logs` failed, or no pod was found: `outputs/` does not hold the workload's whole output. The SLURM, PBS and LSF runners set the same key when a finished job's log file never appears |
+> | `metadata.workload_output: incomplete` | `kubectl logs` failed, or no pod was found: `outputs/` does not hold the workload's whole output. The other runners set the same key when output is missing, for example a job log that never appears or output over the 64 MiB cap ([what else](cli-reference.md#nova-capture-cmd)) |
 >
 > **Planned:** hooks that the runner itself puts into the pod. It is not implemented.
 >
@@ -855,12 +860,37 @@ way and pipes its script to `qsub` on stdin (works today, unit-tested only). It 
 `nova-<run>.pbs` in the capsule directory: a copy with the `extra_env` values and the values
 of `--password`/`--token`/`--api-key` style arguments masked, not the file that was submitted.
 
+With `slurm`, `pbs` and `lsf` the job's log files are in the capsule by default, beside the
+copies in `outputs/`. Secret redaction, `--masker` and `--pii-subject` apply to them, and to the
+kept `.pbs` script, as to any other file of the capsule. With `output_dir` set outside the
+capsule, the scheduler's files there are not part of it and are left as written (apart from the
+LSF job report masking above).
+
 If `sbatch`, `bsub`, `qsub` or `kubectl apply` rejects a job and its message quotes the
 script or manifest, those argument values are masked in the recorded stdout and stderr, as
 are `extra_env` values of 8 characters or more or under a credential-like name (works today).
 Arguments are single-quoted in both scripts, so the job
 sees them verbatim. For `slurm`, `pbs` and `lsf`, an `output_dir` that cannot be created
 is a setup failure and nothing is submitted.
+
+**Submit directory (works today, tested against stand-in scheduler commands).** A `slurm`
+or `pbs` job changes to the directory `nova capture` was run in before it runs the command.
+When the compute node cannot (the directory is not mounted there, for example), the command
+is **not** run, even if it uses only absolute paths: the job ends with status 127, its
+stderr names the directory, and the run is recorded as a failure with
+`error.type: WorkloadNotStarted`.
+
+An `lsf` job is checked differently, and is never moved (experimental: written from LSF's
+documented behaviour, not tried on a live cluster). LSF starts it in the submit directory,
+or where `DEFAULT_JOB_CWD` or `bsub -cwd` says, and uses `/tmp` on a host that lacks that
+directory. A job that is in `/tmp` and cannot enter the submit directory does not run the
+command and is recorded as above. A job in any other directory is not checked. So a site
+that starts jobs in `/tmp` on purpose must also make the submit directory available there.
+
+**Job logs.** The runners read a log only if it is a regular file. A symbolic link, a FIFO,
+a directory or an unreadable file at the log's path is not read: stderr in the capsule says
+why, and the run is marked `metadata.workload_output: incomplete`. `output_dir` itself can
+be a symbolic link.
 
 ```bash
 nova capture --runner lsf \
@@ -1147,8 +1177,24 @@ filesystem; check the capsule directory directly.
 
 ### Docker image pull fails
 
-`docker run` exit code 125 indicates a Docker daemon-level failure, which
-includes image pull errors. Check:
+`docker run` uses exit code 125 for its own failures, which include image pull errors.
+A workload can also exit with 125, so the runner reports a setup failure ("Workload never
+started") only when something shows that Docker failed (works today, tested against a
+stand-in `docker`):
+
+1. If the daemon's event log has a `start` event for the container (`docker events`), the
+   status is the workload's, whatever its stderr says.
+2. Without one, it is a setup failure when stderr has the client's own error line: one that
+   starts with `docker: `, `Error response from daemon: `, `See 'docker run --help'` or a
+   daemon connection error, or with `Error: ` when `docker --version` says it is Podman.
+3. Otherwise the run is recorded as a workload that exited with 125.
+
+A workload can print such a line too. The daemon keeps a limited number of events, so on a
+busy host the start event can be gone when it is read; a workload that then both exits 125
+and prints such a line is reported as a setup failure. The event query adds up to a few
+seconds to a run that exits 125.
+
+To check an image pull:
 
 ```bash
 docker pull myorg/agent-runtime:abc1234
@@ -1851,6 +1897,15 @@ neither `Conditions@NotOnOrAfter` nor `SubjectConfirmationData@NotOnOrAfter`
 `SubjectConfirmationData`, is checked against `clock_skew_seconds`. The SAML 2.0 Web
 Browser SSO profile already requires a bearer `SubjectConfirmationData` to carry
 `Recipient` and `NotOnOrAfter` (SAML Profiles §4.1.4.2), so a conforming IdP sends them.
+
+**What is logged.** An accepted or rejected assertion is recorded in the dashboard audit log
+with a SHA-256 hash of the subject, never the NameID itself. Rejections are recorded up to a
+limit per hour; see the [API reference](api-reference.md#audit-records-of-nova-server-routes-experimental).
+Releases before this change wrote the subject as it was; those lines stay in the log, so treat
+an existing `dashboard-audit.jsonl` as holding personal data.
+
+When an assertion has several `AudienceRestriction` elements, each one must name
+`sp_entity_id`.
 
 **Why it is off by default:** XML-DSIG signature verification (spec rules V1/V2)
 and the XXE-hardened parser (V10) require a SAML library, and ADR-0138 §D5 held

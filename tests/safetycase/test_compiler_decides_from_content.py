@@ -22,6 +22,7 @@ from typing import Any
 import pytest
 from _fidelity_blocks import agreeing_rows, bound
 
+from novafabric.evidence.completeness import compute_completeness
 from novafabric.evidence.intoto import dsse_sign, make_intoto_statement
 from novafabric.evidence.reperformance import REPERFORMANCE_PREDICATE_TYPE
 from novafabric.evidence.signing import LocalSigner, generate_keypair
@@ -118,6 +119,31 @@ def test_a_completeness_file_that_is_not_one_is_unknown(tmp_path: Path) -> None:
     cap = _capsule(tmp_path)
     _write(cap / "completeness.json", {"anything": True})
     assert _resolve(cap, "completeness_assertion").state is BackingState.UNKNOWN
+
+
+@pytest.mark.parametrize(
+    ("events", "dropped"),
+    [("3", 0), (True, 0), (3.0, 0), (3, False), (3, "0")],
+    ids=["string-count", "bool-count", "float-count", "bool-dropped", "string-dropped"],
+)
+def test_a_completeness_count_that_is_not_an_integer_is_unknown(
+    tmp_path: Path, events: object, dropped: object
+) -> None:
+    cap = _capsule(tmp_path)
+    _write(cap / "completeness.json", {
+        "run_id": RUN, "event_counts": {"model-calls": events},
+        "dropped_counts": {"model-calls": dropped}, "generated_at": "2026-10-24T00:00:00Z",
+    })
+    assert _resolve(cap, "completeness_assertion").state is BackingState.UNKNOWN
+
+
+def test_the_assertion_the_capture_writer_makes_is_supported(tmp_path: Path) -> None:
+    cap = _capsule(tmp_path)
+    (cap / "model-calls.jsonl").write_text('{"timestamp": "2026-10-24T00:00:00Z"}\n')
+    assertion = compute_completeness(cap, RUN)
+    assert assertion.time_window is not None  # a nested model must pass the strict reading
+    (cap / "completeness.json").write_text(assertion.model_dump_json())
+    assert _resolve(cap, "completeness_assertion").state is BackingState.SUPPORTED
 
 
 # ------------------------------------------------------------------- seal

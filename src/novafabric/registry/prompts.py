@@ -45,6 +45,7 @@ from pathlib import Path
 from typing import Any
 
 from novafabric.capture.key_notice import Warn, credential_warning, log_warning
+from novafabric.registry._version_text import version_identity
 from novafabric.registry.read_only import reading, stored_bytes
 from novafabric.registry.spec_diff import spec_field_diff
 from novafabric.registry.store import (
@@ -291,18 +292,29 @@ def _next_prompt_version(
     Counts the live rows **and** every ``asset_status_history`` row, so a version
     that was unregistered (its row deleted) is never handed to new content. Before
     review r6 this counted live rows only, and a retired production version number
-    was reissued with different content.
+    was reissued with different content. A number that another asset of this name
+    spells differently (``1.0.0`` for ``1``) is skipped too.
     """
     issued = [version for version, _ in existing]
+    taken = {
+        version_identity(str(raw))
+        for (raw,) in conn.execute(
+            "SELECT version FROM assets WHERE name = ?", (prompt_id,)
+        ).fetchall()
+    }
     for (raw,) in conn.execute(
         "SELECT DISTINCT version FROM asset_status_history WHERE asset_name = ?",
         (prompt_id,),
     ).fetchall():
+        taken.add(version_identity(str(raw)))
         try:
             issued.append(int(raw))
         except (TypeError, ValueError):
             continue  # a legacy SemVer prompt asset is not a managed version
-    return max(issued, default=0) + 1
+    number = max(issued, default=0) + 1
+    while version_identity(str(number)) in taken:
+        number += 1
+    return number
 
 
 def register_prompt_version(

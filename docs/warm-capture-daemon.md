@@ -35,10 +35,13 @@ per workload.
 │  • listens on  $NOVAFABRIC_HOME/run/capture.sock  (AF_UNIX, 0600)          │
 └───────────────┬────────────────────────────────────────────────────────────┘
                 │  per run:
-   novacap  ───►│  1. send {argv, cwd, env}   2. pass stdin/stdout/stderr (SCM_RIGHTS)
- (thin client)  │  3. parent os.fork()  ──►  worker (copy-on-write WARM, ~0 import)
-                │                              • dup2 your stdio onto the workload
-                │                              • run CaptureOrchestrator  (UNCHANGED)
+   novacap  ───►│  1. send {argv, cwd, env}
+ (thin client)  │  2. parent os.fork()  ──►  worker (copy-on-write WARM, ~0 import)
+                │◄─────────────────────────── ready
+                │  3. pass stdin/stdout/stderr (SCM_RIGHTS)
+                │  4. start ─────────────────► (nothing runs before this)
+                │                              • take your stdio and umask
+                │                              • run nova capture --no-daemon
                 │                              • write capsule + seal + lineage
                 │◄─────────────────────────── exit code
    exit(code) ◄─┘
@@ -48,9 +51,10 @@ Each run is served by a **fork** of the already-warm parent. The fork inherits
 all imported modules via copy-on-write, so the worker pays essentially **zero**
 import cost — and it is a full separate process, so it keeps NovaFabric's
 invariant **"one run = one process, one capsule = one writer."** The worker runs
-the *existing* `CaptureOrchestrator` unchanged, which is why a capsule produced
-through the daemon is **structurally identical** to one from a plain
-`nova capture` (verified by an automated fidelity test).
+`nova capture --no-daemon` itself, with your working directory, environment, umask
+and signal settings. The capsule, its file permissions, the printed result and
+warnings, and the exit status are therefore those of a plain `nova capture`
+(covered by automated fidelity tests).
 
 One difference: the worker does not run [operator maskers](cli-reference.md#nova-capture-cmd),
 so `novacap` ignores `.novafabric/masking.yaml`. Start a run that needs them with
@@ -119,9 +123,9 @@ flowchart TD
     P -- yes --> R{"daemon socket<br/>reachable?"}
     R -- no --> IP
     R -- yes --> N["exec novacap → daemon"]
-    N --> B{"daemon accepts<br/>the run?"}
-    B -- yes --> W["warm worker captures<br/>the run"]
-    B -- "busy or error" --> F["novacap exits 1<br/>workload NOT run<br/>(known gap, fix tracked)"]
+    N --> B{"worker answers ready<br/>within 10 s?"}
+    B -- yes --> W["novacap sends start;<br/>warm worker captures the run"]
+    B -- "no, refused or silent" --> IP
 ```
 
 ## 4. What it does — and does not — speed up (honest boundary)
@@ -163,28 +167,47 @@ forces an in-process run, and the daemon worker does not enable fast-emit. See [
 
 ## 5. Safety and security
 
+- **Permissions.** A run uses your umask, so its files are no more open than without
+  the daemon. If your group or supplementary groups differ from the daemon's (after
+  `newgrp` or `sg`, or because you joined a group after the daemon started), the
+  daemon refuses the run (`different-groups`) and it goes direct.
 - **Maskers.** The daemon runs no [custom maskers](developer-guide.md#writing-a-custom-pii-masker-adr-0135--experimental).
   In a directory with `.novafabric/masking.yaml`, `novacap` does not contact the daemon
   and runs `nova capture --no-daemon` instead, so such a run pays the cold start. A worker
   also refuses such a run (`project-masking-config`), and one whose working directory it
   cannot enter (`working-directory-unavailable`), before the workload starts.
-- **Never blocks the workload.** Socket missing or unreachable → the client falls
-  back to a direct `nova capture --no-daemon` run. If the daemon **refuses** the
+- **Never blocks the workload.** Socket missing or unreachable, or no answer within
+  10 seconds (a stopped or hung daemon) → the client falls back to a direct
+  `nova capture --no-daemon` run. A run started with stdin, stdout or stderr closed
+  (`>&-`) goes direct too, without contacting the daemon. If the daemon **refuses** the
   run — at the concurrency cap (`busy`), an unknown request (`bad-op`), or a
   socket owned by another user (`uid-denied`) — `novacap` prints a one-line
   `novacap: capture daemon refused the run (<reason>) …` warning on stderr and
-  runs the workload directly the same way. A refusal always arrives *before* the
-  daemon forks a worker, so the fallback never starts a second copy. Likewise,
-  `nova capture` with a reachable daemon but no runnable `novacap` on `PATH` warns
-  and captures in-process. There is no protocol-version check. A daemon crash does not kill in-flight runs (they are
-  independent processes); only *new* runs fall back.
-- **No silent re-runs.** If the daemon or its worker disappears *after* accepting
-  a run, `novacap` exits 1 with a `lost the capture daemon mid-run` warning and
+  runs the workload directly the same way. Likewise, `nova capture` with a reachable
+  daemon but no runnable `novacap` on `PATH` warns and captures in-process. A daemon
+  crash does not kill in-flight runs (they are independent processes); only *new*
+  runs fall back.
+- **Never runs the workload twice.** A run starts in two steps: the worker answers
+  `ready` and runs nothing until `novacap` sends `start`. Every fallback happens
+  before `start`, and a daemon that wakes up later finds the connection closed.
+  `novacap` passes your stdin/stdout/stderr only after `ready`, so a daemon that
+  does not answer holds none of your pipes: `novacap … | next-command` and
+  `$(novacap …)` end when the direct run ends.
+- **Old and new versions do not mix.** After an upgrade, a daemon that is still
+  running the previous version refuses the new client's request (`bad-op`) and the
+  run goes direct. Restart the daemon to get the warm start back.
+  **Before a downgrade to a release older than v0.107.0, stop the daemon**
+  (`nova daemon stop`): those clients take the newer daemon's `bad-op` answer as the
+  result and exit `1` without running the workload.
+- **No silent re-runs.** If the daemon or its worker disappears *after* `start`, `novacap` exits 1 with a `lost the capture daemon mid-run` warning and
   does **not** re-run the workload — it may already have had side effects.
   Re-run it yourself if that is safe.
 - **Cancellation, no orphans.** Each run is its own process group. Ctrl-C on
   `novacap` (or the client disconnecting) terminates the run's whole process group
   (SIGTERM, then SIGKILL after a short grace).
+- **Your signal settings, not the daemon's.** A run ignores SIGHUP, SIGINT, SIGQUIT
+  or SIGTERM only if `novacap` itself does, as with `nova capture`. A daemon started
+  in the background (which ignores SIGINT) does not pass that on.
 - **Local only.** The socket is an `AF_UNIX` socket under
   `$NOVAFABRIC_HOME/run/` (directory `0700`, socket `0600`, owned by the agent
   UID). Connections from other UIDs are rejected (`SO_PEERCRED`). The check runs
@@ -215,12 +238,22 @@ if that file is a socket you own. Otherwise it prints why and exits `1`. With a
 `NOVAFABRIC_CAPTURE_SOCKET` override, use a directory made for the socket, not
 your home directory or `/tmp`.
 
+A running daemon holds a lock on `<socket>.lock` beside the socket, so a second
+`nova daemon start` exits `1` instead of taking the socket over. The lock goes with
+the process; the file stays and needs no cleanup. On a filesystem without file
+locks the daemon starts without this guard. A unix socket path can be 107 bytes at
+most: with a longer `NOVAFABRIC_HOME`, set `NOVAFABRIC_CAPTURE_SOCKET` to a shorter
+path.
+
 ## 7. Troubleshooting
 
 - **`novacap` is no faster than `nova capture`.** Your workload is a
   nova-instrumented Python process, so cost #2 dominates — that's expected (see
   §4). Try a non-Python workload to see the #1 saving, or add `--fast-emit`
   (v0.54.0) to cut the unused-SDK part of #2.
+- **`nova daemon status` says "not answering".** A process holds the socket but did
+  not reply within 10 seconds (stopped, hung or badly overloaded). Runs go direct
+  meanwhile. Resume or kill that process, then start the daemon again.
 - **`nova daemon status` says "not running" but a socket file exists.** A stale
   socket from a crashed daemon. `nova daemon stop` removes a stale pidfile;
   delete the socket file if needed and `nova daemon start` again.
@@ -232,6 +265,8 @@ your home directory or `/tmp`.
   socket at that path belongs to another user's daemon, so `novacap` sent it
   nothing and ran the workload directly. Point `NOVAFABRIC_CAPTURE_SOCKET` (or
   `NOVAFABRIC_HOME`) at a path only you can write and start your own daemon there.
+- **`refused the run (different-groups)`.** The daemon runs with other groups than
+  your shell. Restart it from a session with the same groups.
 - **`refused the run (busy)`.** The daemon is at `--max-concurrency`; the run
   went direct. Raise the cap if this is routine.
 

@@ -474,6 +474,20 @@ def test_differences_outside_the_rule_set_still_diverge(
     assert "stdout_normalized_sha256" in fidelity.failing_checks
 
 
+def test_output_recorded_as_incomplete_is_not_compared(tmp_path: Path) -> None:
+    capsule = _capsule(tmp_path)
+    manifest = yaml.safe_load((capsule / "capsule.yaml").read_text())
+    manifest["metadata"] = {"workload_output": "incomplete"}
+    (capsule / "capsule.yaml").write_text(yaml.safe_dump(manifest))
+
+    fidelity = _verdict(capsule)
+    checks = {c["name"]: c for c in fidelity.as_dict()["checks"]}
+
+    assert checks["stdout_normalized_sha256"]["equal"] is None
+    assert "incomplete" in checks["stdout_normalized_sha256"]["note"]
+    assert fidelity.verdict != "faithful"
+
+
 def test_stderr_is_not_normalised(tmp_path: Path) -> None:
     capsule = _capsule(tmp_path)
     names = [c["name"] for c in _verdict(capsule).as_dict()["checks"]]

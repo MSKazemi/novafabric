@@ -340,10 +340,8 @@ class TestFieldTypes:
         assert all(isinstance(e["src"], str) and isinstance(e["dst"], str) for e in edges)
         assert consumer.malformed_events == 1
 
-    def test_a_missing_artifact_id_still_records_an_empty_endpoint(
-        self, consumer: LineageConsumer
-    ) -> None:
-        """Unchanged edge case: an absent artifact_id defaults to "" (a string)."""
+    def test_a_missing_artifact_id_is_malformed(self, consumer: LineageConsumer) -> None:
+        """It was recorded as "", one node that every such run shared."""
         event = {"event_id": "e", "event_type": "ArtifactProduced", "run_id": "r"}
-        assert [(e["src"], e["dst"]) for e in _run(consumer.run_once([event]))] == [("r", "")]
-        assert consumer.malformed_events == 0
+        assert _run(consumer.run_once([event])) == []
+        assert consumer.malformed_events == 1

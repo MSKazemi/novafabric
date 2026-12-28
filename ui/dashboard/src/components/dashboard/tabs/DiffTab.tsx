@@ -191,6 +191,11 @@ export function adaptDiffReport(raw: unknown): DiffReport {
   const sections = (wrapper.sections as Record<string, Record<string, number>> | undefined) ?? {};
   const sectionCounts = sections.model_calls;
   const totals = pageOf(wrapper)?.totals;
+  // Notes on what was not compared, copied as sent; absent ones stay absent.
+  const notes = Object.fromEntries(
+    (['records_not_captured', 'request_settings_not_compared', 'request_settings_other_key'] as const)
+      .flatMap(key => { const value = wrapper[key] ?? r[key]; return value ? [[key, value]] : []; }),
+  ) as Pick<DiffReport, 'records_not_captured' | 'request_settings_not_compared' | 'request_settings_other_key'>;
 
   return {
     schema_version: '0.1.0',
@@ -200,6 +205,7 @@ export function adaptDiffReport(raw: unknown): DiffReport {
     ...(approximate.length > 0 ? { approximate_alignment: approximate } : {}),
     ...(totals && nextOffset(wrapper, CALL_LISTS) !== null && typeof wrapper.content_not_comparable === 'number'
       ? { not_compared_total: wrapper.content_not_comparable } : {}),
+    ...notes,
     sections: {
       environment: { changes: envChanges.map(c => ({ field: c.field, before: c.before, after: c.after, severity: c.severity ?? 'minor' })) },
       model_calls: {

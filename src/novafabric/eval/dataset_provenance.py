@@ -233,12 +233,15 @@ def write_facet(capsule_dir: str | Path, facet: DatasetProvenanceFacet) -> Path:
     for depth in range(1, len(parts) + 1):
         make_capsule_dir(capsule_dir, PurePosixPath(*parts[:depth]), operation="write_facet")
     rel = facet_relpath(facet.name)
-    replace_capsule_file(
-        capsule_dir,
-        rel,
-        facet.model_dump_json(indent=2).encode("utf-8"),
-        operation="write_facet",
-    )
+    from novafabric.capsule._relist import relisted  # noqa: PLC0415
+
+    with relisted(capsule_dir / rel):
+        replace_capsule_file(
+            capsule_dir,
+            rel,
+            facet.model_dump_json(indent=2).encode("utf-8"),
+            operation="write_facet",
+        )
     return capsule_dir / rel
 
 

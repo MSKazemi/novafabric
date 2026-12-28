@@ -114,6 +114,73 @@ def read_worm_entries(
         raise WormDatabaseUnreadableError(db_path, f"{type(exc).__name__}: {exc}") from exc
 
 
+def merge_worm_database(incoming: Path, into: Path) -> tuple[int, int, list[str]]:
+    """Add the locks of *incoming*, a copy of a WORM database, to the database *into*.
+
+    A lock is only ever added or extended: a row missing in *into* is inserted, the
+    later ``locked_until`` wins and every hold id is kept. Stored bytes of a row that
+    *into* has are never replaced.
+
+    Returns:
+        ``(rows added, rows whose lock grew, ids stored with other bytes in *into*)``.
+
+    Raises:
+        WormDatabaseUnreadableError: either database cannot be read as one.
+        sqlite3.Error: *into* cannot be written.
+    """
+    read_worm_entries(incoming)  # both fail closed on damage before anything is written
+    read_worm_entries(into)
+    refuse_database_in_sealed_capsule(into)
+    source = sqlite3.connect(f"file:{quote(str(incoming.resolve()))}?mode=ro", uri=True)
+    try:
+        columns = {c[1] for c in source.execute(f"PRAGMA table_info({_TABLE})")}
+        holds = "hold_ids" if "hold_ids" in columns else "''"
+        rows = source.execute(
+            f"SELECT capsule_id, data, sha256, locked_until, {holds} FROM {_TABLE}"  # noqa: S608
+        ).fetchall()
+    finally:
+        source.close()
+    added = extended = 0
+    other_bytes: list[str] = []
+    conn = sqlite3.connect(into, timeout=READ_BUSY_TIMEOUT_S, isolation_level=None)
+    try:
+        conn.execute("BEGIN IMMEDIATE")  # closing without COMMIT rolls back
+        if "hold_ids" not in {c[1] for c in conn.execute(f"PRAGMA table_info({_TABLE})")}:
+            conn.execute(f"ALTER TABLE {_TABLE} ADD COLUMN hold_ids TEXT NOT NULL DEFAULT ''")
+        for capsule_id, data, sha256, locked_until, hold_ids in rows:
+            found = conn.execute(
+                f"SELECT sha256, locked_until, hold_ids FROM {_TABLE}"  # noqa: S608
+                " WHERE capsule_id = ?",
+                (capsule_id,),
+            ).fetchone()
+            if found is None:
+                conn.execute(
+                    f"INSERT INTO {_TABLE}"  # noqa: S608
+                    " (capsule_id, data, sha256, locked_until, hold_ids) VALUES (?,?,?,?,?)",
+                    (capsule_id, data, sha256, locked_until, hold_ids),
+                )
+                added += 1
+                continue
+            stored_sha, stored_until, stored_holds = found
+            if stored_sha != sha256:
+                other_bytes.append(str(capsule_id))
+            later = datetime.fromisoformat(locked_until) > datetime.fromisoformat(stored_until)
+            union = ",".join(
+                dict.fromkeys(h for h in f"{stored_holds},{hold_ids}".split(",") if h)
+            )
+            if later or union != stored_holds:
+                conn.execute(
+                    f"UPDATE {_TABLE} SET locked_until = ?, hold_ids = ?"  # noqa: S608
+                    " WHERE capsule_id = ?",
+                    (locked_until if later else stored_until, union, capsule_id),
+                )
+                extended += 1
+        conn.execute("COMMIT")
+    finally:
+        conn.close()
+    return added, extended, other_bytes
+
+
 _CREATE_SQL = """
 CREATE TABLE IF NOT EXISTS worm_capsules (
     capsule_id TEXT PRIMARY KEY,

@@ -38,6 +38,27 @@ HOOK_LOADER: str = textwrap.dedent("""\
         try:
             from pathlib import Path as _P
             from novafabric.capture.capsule import CapsuleWriter as _CW
+            # Before the program can change directory: the writer, the recorder and
+            # the exit-time hand-off of lost records all use this path. A relative one
+            # stays so when its absolute form cannot be reached.
+            _abs = str(_P(_capsule_dir).absolute())
+            if _os.path.isdir(_abs):
+                _capsule_dir = _abs
+            # The directory as the capture was given it, when that was relative: it
+            # still reaches the capsule after the program renames its own directory.
+            _named = _os.environ.get("NOVAFABRIC_CAPSULE_DIR_AS_NAMED", "")
+            if _named and _os.path.basename(_named) == _os.path.basename(_capsule_dir):
+                if not _os.path.isdir(_capsule_dir) and _os.path.isdir(_named):
+                    _capsule_dir = str(_P(_named).absolute())
+                    # A child that reads the variable (a capture proxy) must not
+                    # record into, and so recreate, the old path.
+                    _os.environ["NOVAFABRIC_CAPSULE_DIR"] = _capsule_dir
+                try:
+                    from novafabric._capsule_fs import alias_capsule_root as _acr
+                except ImportError:  # an older NovaFabric than this loader
+                    pass
+                else:
+                    _acr(_P(_capsule_dir), _named)
             _run_id = _P(_capsule_dir).name
             _w = _CW(run_id=_run_id, base_dir=_P(_capsule_dir).parent)
             _w._dir = _P(_capsule_dir)

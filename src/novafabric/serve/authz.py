@@ -231,6 +231,9 @@ def satisfies(held: Scope, required: Scope) -> bool:
 #   ``POST /api/policy/check`` is ``read`` for the *packaged* policies only:
 #   a request that carries its own Rego (``policy_source``) is refused below
 #   ``admin`` inside the route (:func:`require_held_scope`, serve-01).
+#   Likewise the RO-Crate, audit-bundle and BagIt exports are ``read``, and a
+#   body that sets ``allow_unsafe_skips`` needs ``operate``, the scope of the
+#   evidence export route that takes the same field.
 # * **a derived route is never weaker than its base.** An ``/export``,
 #   ``/download`` or format variant returns the same rows as the route it is
 #   derived from, so it needs at least that route's scope. Where one template

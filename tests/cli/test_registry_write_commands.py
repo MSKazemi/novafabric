@@ -75,15 +75,14 @@ def test_an_editor_given_with_arguments_edits_the_draft_that_is_registered(
     assert "edited" in list_assets(None, None)[0]["spec_json"]
 
 
-def test_the_first_registry_write_can_be_an_asset_comment() -> None:
+def test_a_comment_on_a_new_registry_is_refused_not_a_crash() -> None:
     subject = "asset://tool/thing@1.0.0"
     added = runner.invoke(
         app, ["comment", "add", "--subject", subject, "--kind", "asset", "--body", "hi"]
     )
-    listed = runner.invoke(app, ["comment", "list", "--subject", subject])
 
-    assert added.exit_code == 0, added.output
-    assert "hi" in listed.output
+    assert added.exit_code == 2, added.output
+    assert "not found" in added.output
 
 
 def test_listing_comments_on_a_new_registry_is_empty_not_a_crash() -> None:

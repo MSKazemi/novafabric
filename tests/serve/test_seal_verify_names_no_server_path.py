@@ -291,7 +291,10 @@ def _store_chain(
         signer: tuple[Path, Path],
         change: Callable[[dict[str, Any]], None],
     ) -> bytes:
-        envelope = json.loads(sign_promote_envelope(payload, kind, *signer))
+        # An expired signer is stored on purpose: verification has to refuse it.
+        envelope = json.loads(
+            sign_promote_envelope(payload, kind, *signer, require_usable_pair=False)
+        )
         change(envelope)
         return json.dumps(envelope).encode()
 
@@ -503,7 +506,12 @@ def test_a_signed_non_object_next_to_an_approved_proposal(
         RUN, sign_promote_envelope(payload, BYPASS_PAYLOAD_TYPE, *approver), later
     )
     body, text = _verify(tmp_path, surface)
-    assert body["passed"] is True and body["message"] == "SoD verification passed", text
+    assert body["passed"] is True, text
+    # RUN's capsule.yaml lists no evidence_digests, and the message says what that means.
+    assert body["message"] == (
+        "SoD verification passed; evidence files not checked: "
+        "capsule.yaml lists no evidence_digests"
+    ), text
 
     bundles.put_proposal(RUN, sign_promote_envelope(payload, PROPOSAL_PAYLOAD_TYPE, *approver))
     body, text = _verify(tmp_path, surface)

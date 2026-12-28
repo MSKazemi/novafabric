@@ -296,8 +296,22 @@ class C2PAManifestExporter:
                 "writing it would break the seal. Nothing was written. Write the export "
                 "outside the capsule with --output."
             )
-        from novafabric.capsule._manifest_write import say_uncovered  # noqa: PLC0415
+        from novafabric.capsule._manifest_write import (  # noqa: PLC0415
+            capsule_containing,
+            say_uncovered,
+        )
+        from novafabric.capsule._relist import listed_digests  # noqa: PLC0415
 
+        holder = capsule_containing(output_path.parent)
+        if holder is not None:
+            rel = Path(os.path.realpath(output_path.parent)) / output_path.name
+            if rel.relative_to(holder).as_posix() in listed_digests(holder):
+                raise ListedEvidenceError(
+                    f"capsule.yaml of {holder} lists {output_path.name} in evidence_digests "
+                    "(`nova capture --mark-provenance` writes it): an export does not replace "
+                    "evidence. Nothing was written. Write the export outside the capsule "
+                    "with --output."
+                )
         say_uncovered(output_path)
         doc = self.build_manifest(capsule_dir)
         data = json.dumps(doc, indent=2).encode("utf-8")
@@ -308,6 +322,10 @@ class C2PAManifestExporter:
             output_path.parent.mkdir(parents=True, exist_ok=True)
             _write_outside_capsule(output_path, data)
         return output_path
+
+
+class ListedEvidenceError(ValueError):
+    """The export's file is one the capsule's ``evidence_digests`` lists."""
 
 
 #: The ``operation`` named in a ``_capsule_fs`` refusal.

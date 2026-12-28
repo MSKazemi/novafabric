@@ -4,7 +4,7 @@ from __future__ import annotations
 import json
 import re
 import sqlite3
-from collections.abc import Collection
+from collections.abc import Collection, Sequence
 from datetime import datetime, timezone
 from pathlib import Path
 from types import TracebackType
@@ -13,6 +13,7 @@ from typing import Any
 from novafabric.lineage._types import (
     LineageEdge,
     LineageNode,
+    edge_record_from_payload,
     node_from_edge_dict,
     node_ref_for_asset,
 )
@@ -268,6 +269,7 @@ class LineageStore:
         capsule_run_id: str,
         *,
         folder: str | None = None,
+        rewrite_nodes: bool = False,
     ) -> int:
         """Replace the edges indexed under *capsule_run_id*, in one transaction.
 
@@ -277,6 +279,9 @@ class LineageStore:
         *folder* is the capsule's directory name, given when the run id was read from its
         manifest. What an earlier import stored under a folder name is then replaced too.
 
+        With *rewrite_nodes*, for a redacted capsule, the nodes the run introduced are
+        written again as well: otherwise a node keeps what it was first stored with.
+
         Raises:
             LineageRunHeldError: *folder* is not the run id, and the run holds an edge
                 that this capsule does not have. It is a trimmed copy or another capsule
@@ -285,9 +290,21 @@ class LineageStore:
         dropped = 0
         with self._conn:
             stale: set[str] = set()
-            if folder is not None:
+            owned: set[str] = set()
+            if rewrite_nodes or folder is not None:
                 # Read and write under one lock, so that no import lands in between.
                 self._conn.execute("BEGIN IMMEDIATE")
+            if rewrite_nodes:
+                owned = {
+                    row[0]
+                    for row in self._conn.execute(
+                        "SELECT node_id FROM lineage_nodes WHERE first_seen_capsule_run_id = ?",
+                        (capsule_run_id,),
+                    )
+                }
+                # Unused nodes go; one that another run uses stays, to be rewritten.
+                remove_run_lineage(self._conn, capsule_run_id)
+            if folder is not None:
                 edge_ids = {edge.edge_id for edge in edges}
                 held = {
                     row[0]
@@ -322,6 +339,17 @@ class LineageStore:
                         json.dumps(node.payload),
                     ),
                 )
+                if node.node_id in owned:
+                    self._conn.execute(
+                        "UPDATE lineage_nodes SET ref = ?, payload = ?, "
+                        "first_seen_capsule_run_id = ? WHERE node_id = ?",
+                        (
+                            node.ref,
+                            json.dumps(node.payload),
+                            node.first_seen_capsule_run_id,
+                            node.node_id,
+                        ),
+                    )
             for edge in edges:
                 src_node_id = self._resolve_node_id(edge.source, nodes)
                 tgt_node_id = self._resolve_node_id(edge.target, nodes)
@@ -426,18 +454,43 @@ class LineageStore:
         Additive read surface for ``--with-facets`` (ADR-0090); the payload
         round-trips the full edge dict, including ``facets``.
         """
+        return [json.loads(row["payload"]) for row in self._edges_among("payload", node_ids)]
+
+    def edge_ends_for_nodes(self, node_ids: list[str]) -> list[dict[str, Any]]:
+        """``source_id``, ``target_id``, ``confidence`` and ``created_at`` of those edges.
+
+        The ids as stored. Deriving them again from a payload refuses, or misplaces,
+        an endpoint that an earlier version stored without an id.
+        """
+        columns = "source_id, target_id, confidence, created_at"
+        return [dict(row) for row in self._edges_among(columns, node_ids)]
+
+    def _edges_among(self, columns: str, node_ids: list[str]) -> list[sqlite3.Row]:
+        """*columns* (never caller input) of the edges with both endpoints in *node_ids*."""
         if not node_ids:
             return []
         placeholders = ",".join("?" for _ in node_ids)
-        rows = self._conn.execute(
+        return self._conn.execute(
             f"""
-            SELECT payload FROM lineage_edges
+            SELECT {columns} FROM lineage_edges
             WHERE source_id IN ({placeholders})
               AND target_id IN ({placeholders})
             """,
             (*node_ids, *node_ids),
         ).fetchall()
-        return [json.loads(dict(r)["payload"]) for r in rows]
+
+    def edge_records(self, edge_ids: Sequence[str]) -> dict[str, dict[str, Any]]:
+        """The stored record of each of *edge_ids* that is in the store."""
+        records: dict[str, dict[str, Any]] = {}
+        for start in range(0, len(edge_ids), 500):  # under SQLite's parameter limit
+            chunk = list(edge_ids[start : start + 500])
+            placeholders = ",".join("?" * len(chunk))
+            for edge_id, payload in self._conn.execute(
+                f"SELECT edge_id, payload FROM lineage_edges WHERE edge_id IN ({placeholders})",
+                chunk,
+            ):
+                records[edge_id] = edge_record_from_payload(payload)
+        return records
 
     def all_nodes(self, *, limit: int = 250_000) -> list[dict[str, Any]]:
         """Every lineage node as a dict, ordered by ``node_id`` (ADR-0212).

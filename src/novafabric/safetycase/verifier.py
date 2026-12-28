@@ -50,6 +50,7 @@ from novafabric._capped_list import CappedList
 from novafabric._capsule_fs import (
     CapsuleEntryError,
     CapsuleFileTooLargeError,
+    CapsuleSpecialFileError,
     open_capsule_file,
     read_capsule_file,
 )
@@ -79,6 +80,7 @@ _CHUNK = 1 << 20
 #: The most of an id, a path or a reason that a failure message quotes. A case file can
 #: name one long text from many places, and each place makes a message.
 _MAX_QUOTED = 256
+_NOT_AN_ATTESTATION = "its replay attestation cannot be read as an attestation"
 
 
 def _shown(text: str) -> str:
@@ -156,6 +158,7 @@ def verify_safety_case(
     name_errors: bool = True,
     max_attestation_bytes: int | None = None,
     max_failures: int | None = None,
+    may_read: Callable[[str], bool] | None = None,
 ) -> Verdict:
     """Re-verify a compiled safety case against its capsule.
 
@@ -165,6 +168,10 @@ def verify_safety_case(
     failure says what was refused and leaves out the error's own text, which can hold a
     path of this host. Each list of failures keeps at most *max_failures* (at least 1);
     a message quotes at most the first 256 characters of an id or a path.
+
+    With *may_read*, for a caller who is not shown the whole capsule, an artifact path it
+    answers ``False`` to is refused without being looked at, and a folder or special file
+    is reported as missing: neither answer depends on what is there.
 
     Raises:
         CapsuleFileTooLargeError: an attestation is over *max_attestation_bytes*.
@@ -178,6 +185,9 @@ def verify_safety_case(
         return f": {exc}" if name_errors else ""
 
     hashes: dict[str, str] = {}
+    absent: tuple[type[Exception], ...] = (FileNotFoundError,)
+    if may_read is not None:
+        absent += (CapsuleSpecialFileError,)
 
     # 1. recompute case_hash over the canonical body
     verdict.case_hash_ok = case.case_hash == case.compute_case_hash()
@@ -193,11 +203,17 @@ def verify_safety_case(
             continue
         # One name for "a", "./a" and "a//", so one file is hashed once.
         member = PurePosixPath(ref.path_in_bundle).as_posix()
+        refused = (
+            f"{_shown(node.id)}: artifact path {_shown(ref.path_in_bundle)!r} refused"
+        )
+        if may_read is not None and not may_read(member):
+            verdict.artifact_failures.append(refused)
+            continue
         try:
             actual = hashes.get(member)
             if actual is None:
                 actual = hashes[member] = _hash_capsule_file(capsule_dir, member, look)
-        except FileNotFoundError:
+        except absent:
             verdict.artifact_failures.append(
                 f"{_shown(node.id)}: missing artifact {_shown(ref.path_in_bundle)}"
             )
@@ -205,10 +221,7 @@ def verify_safety_case(
         except (ValueError, CapsuleEntryError, OSError) as exc:
             if check is not None and isinstance(exc, TimeoutError):
                 raise  # an OSError, but the caller's deadline and not a refused path
-            verdict.artifact_failures.append(
-                f"{_shown(node.id)}: artifact path {_shown(ref.path_in_bundle)!r} "
-                f"refused{why(exc)}"
-            )
+            verdict.artifact_failures.append(f"{refused}{why(exc)}")
             continue
         if actual != ref.sha256:
             verdict.artifact_failures.append(
@@ -294,7 +307,7 @@ def verify_safety_case(
 
     # 5. replay claims still backed by their attestation
     verdict.stale_failures = _stale_replay_claims(
-        case, capsule_dir, specs, look, max_attestation_bytes, max_failures
+        case, capsule_dir, specs, look, max_attestation_bytes, max_failures, may_read
     )
 
     # Plain lists again: ``dataclasses.asdict`` rebuilds a list by its own type.
@@ -311,6 +324,7 @@ def _stale_replay_claims(
     check: Callable[[], None],
     max_bytes: int | None,
     most: int | None,
+    may_read: Callable[[str], bool] | None,
 ) -> list[str]:
     """Claims stored SUPPORTED on a replay attestation that the file does not back now."""
     evidence = {n.id: n for n in case.nodes if isinstance(n, Evidence)}
@@ -342,6 +356,8 @@ def _stale_replay_claims(
             if not manifest.strip():  # nothing for an attestation to be bound to
                 state = BackingState.UNKNOWN
                 why = "there is no capsule.yaml to judge its replay attestation against"
+            elif may_read is not None and not may_read(member):
+                state, why = BackingState.UNKNOWN, _NOT_AN_ATTESTATION
             else:
                 if (member, scope) not in judged:
                     judged[member, scope] = _judge_attestation(
@@ -363,7 +379,7 @@ def _judge_attestation(
     """What the attestation at *rel* backs for a claim of *scope*, and why not more."""
     predicate = _attestation_predicate(capsule_dir, rel, max_bytes)
     if predicate is None:
-        return BackingState.UNKNOWN, "its replay attestation cannot be read as an attestation"
+        return BackingState.UNKNOWN, _NOT_AN_ATTESTATION
     state, _, reason = judge_replay_predicate(predicate, scope, current)
     return state, _shown((reason or "the replay attestation does not back it").rstrip("."))
 

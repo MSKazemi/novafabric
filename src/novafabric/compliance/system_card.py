@@ -15,7 +15,7 @@
 
 A *system card* (src-807) / *audit card* (src-808) is a single document that
 summarizes an AI run by assembling facts from the run capsule, its eval result,
-and its lineage subgraph. It is **generated, never hand-written** — every field
+its scores, and its lineage subgraph. It is **generated, never hand-written** — every field
 is derived from on-disk facts at generation time, so the card cannot drift from
 the capsule it describes.
 
@@ -37,7 +37,10 @@ from typing import Any
 
 from novafabric._capsule_fs import read_required_capsule_member
 from novafabric._lines import split_lines
-from novafabric.compliance.export._seal_guard import sealed_export
+from novafabric.compliance._card_scores import SystemCardError as SystemCardError
+from novafabric.compliance._card_scores import card_scores
+from novafabric.compliance.export._seal_guard import sealed_view
+from novafabric.eval.scores import SCORES_FILENAME
 from novafabric.evidence.intoto import dsse_sign, make_intoto_statement
 from novafabric.registry.runs_cache import run_id_of
 
@@ -51,28 +54,33 @@ def _nova_version() -> str:
         return "0.0.0"
 
 
-class SystemCardError(ValueError):
-    """The capsule cannot yield a truthful system card."""
-
-
 class SystemCardGenerator:
     """Assemble and seal a system/audit card from capsule + eval + lineage facts."""
 
-    @sealed_export()
     def build_card(self, capsule_dir: Path) -> dict[str, Any]:
         """Build the card dict from on-disk facts under *capsule_dir*.
 
-        Reads ``capsule.yaml`` (required), ``eval_result.json`` (optional), and
-        ``lineage.jsonl`` (optional). Missing optional inputs degrade cleanly.
+        Reads ``capsule.yaml`` (required), ``eval_result.json`` (optional),
+        ``lineage.jsonl`` (optional), and the run's scores: ``scores.jsonl`` and the
+        score store (:func:`~novafabric.compliance._card_scores.card_scores`). A
+        broken seal is refused; files added after sealing are not read, except
+        ``scores.jsonl``, whose records the card marks as not covered.
+        Missing optional inputs degrade cleanly.
         Any of them that is present but unusable (a link, FIFO, directory)
         raises :class:`~novafabric._capsule_fs.CapsuleRequiredFileError`: a
         signed card never states facts read from an empty stand-in. A
         ``capsule.yaml`` that is not a YAML mapping, an ``eval_result.json``
         that is not a JSON object, or a ``model-calls.jsonl`` line that is not
-        one, raises :class:`SystemCardError`: a corrupt
-        input is not an absent one, so it is never signed as "run unknown" or
-        "no evaluation".
+        one, or a score log line that is not a Score, raises :class:`SystemCardError`:
+        a corrupt input is not an absent one, so it is never signed as "run unknown",
+        "no evaluation" or "no scores".
         """
+        with sealed_view(capsule_dir, read_apart=(SCORES_FILENAME,)) as view:
+            card = self._facts(view)
+            card["scores"] = card_scores(capsule_dir, view)
+        return card
+
+    def _facts(self, capsule_dir: Path) -> dict[str, Any]:
         manifest = self._load_manifest(capsule_dir)
         models, providers = self._models_from_calls(capsule_dir)
 

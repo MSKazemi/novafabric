@@ -20,7 +20,6 @@ import http.client
 import json
 import logging
 import os
-import threading
 import urllib.error
 import urllib.request
 from dataclasses import dataclass, field
@@ -29,7 +28,7 @@ from pathlib import Path
 from typing import Protocol
 from urllib.parse import urlsplit
 
-from novafabric._socket_deadline import DeadlineSockets
+from novafabric._socket_deadline import deadline_opener, deadline_sockets
 from novafabric.capsule._manifest_write import sealed_capsule_containing
 from novafabric.capture._line_append import append_to_log
 
@@ -146,57 +145,6 @@ class FileBypassNotifier:
 # ---------------------------------------------------------------------------
 
 
-class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
-    """Refuse every redirect, so a 3xx reaches the caller as an ``HTTPError``.
-
-    ``urllib`` follows a 301/302/303 answer to a POST by sending a **GET without
-    the body** to the new location. Followed, a webhook URL that redirects (an
-    ``http://`` URL moved to ``https://``, a renamed path) received no event, yet
-    the delivery was audited as ``delivered``.
-    """
-
-    def redirect_request(
-        self,
-        req: urllib.request.Request,
-        fp: object,
-        code: int,
-        msg: str,
-        headers: object,
-        newurl: str,
-    ) -> None:
-        return None
-
-
-def _deadline_opener(sockets: DeadlineSockets) -> urllib.request.OpenerDirector:
-    """An opener whose HTTP(S) connections register their socket with *sockets*.
-
-    Built on the stock handlers, so proxies (``HTTP(S)_PROXY``) behave exactly as
-    they do under ``urllib.request.urlopen``. Redirects are not followed
-    (:class:`_NoRedirectHandler`): a 3xx answer is a failed delivery.
-    """
-
-    class _HTTPConnection(http.client.HTTPConnection):
-        def connect(self) -> None:
-            super().connect()
-            sockets.register(self.sock)
-
-    class _HTTPSConnection(http.client.HTTPSConnection):
-        def connect(self) -> None:
-            super().connect()
-            sockets.register(self.sock)
-
-    class _HTTPHandler(urllib.request.HTTPHandler):
-        def http_open(self, req: urllib.request.Request) -> http.client.HTTPResponse:
-            return self.do_open(_HTTPConnection, req)
-
-    class _HTTPSHandler(urllib.request.HTTPSHandler):
-        def https_open(self, req: urllib.request.Request) -> http.client.HTTPResponse:
-            context = getattr(self, "_context", None)
-            return self.do_open(_HTTPSConnection, req, context=context)
-
-    return urllib.request.build_opener(_HTTPHandler(), _HTTPSHandler(), _NoRedirectHandler())
-
-
 #: Upper bound on how much of a webhook's reply body is read.
 _MAX_RESPONSE_BYTES = 64 * 1024
 
@@ -234,27 +182,22 @@ class WebhookBypassNotifier:
             headers={"Content-Type": "application/json"},
         )
         deadline_exceeded = f"webhook {origin}: deadline of {self._timeout:g}s exceeded"
-        sockets = DeadlineSockets()
-        watchdog = threading.Timer(self._timeout, sockets.expire)
-        watchdog.daemon = True
-        watchdog.start()
-        try:
-            # http(s) only (checked above); the opener is urlopen's, plus the watchdog.
-            with _deadline_opener(sockets).open(req, timeout=self._timeout) as resp:
-                resp.read(_MAX_RESPONSE_BYTES)
-        except urllib.error.HTTPError as exc:
-            reason = f"webhook {origin}: HTTP {exc.code}"
-            if 300 <= exc.code < 400:
-                # The Location is not named: like the URL's own path, it may carry a token.
-                reason += " redirect, not followed (configure the final URL)"
-            raise BypassNotifyError(channel, [reason]) from None
-        except (urllib.error.URLError, OSError, ValueError, http.client.HTTPException) as exc:
-            if sockets.expired:
-                raise BypassNotifyError(channel, [deadline_exceeded]) from None
-            reason = getattr(exc, "reason", None) or type(exc).__name__
-            raise BypassNotifyError(channel, [f"webhook {origin}: {reason}"]) from None
-        finally:
-            watchdog.cancel()
+        with deadline_sockets(self._timeout) as sockets:
+            try:
+                # http(s) only (checked above); urlopen's opener, under the watchdog.
+                with deadline_opener(sockets).open(req, timeout=self._timeout) as resp:
+                    resp.read(_MAX_RESPONSE_BYTES)
+            except urllib.error.HTTPError as exc:
+                reason = f"webhook {origin}: HTTP {exc.code}"
+                if 300 <= exc.code < 400:
+                    # The Location is not named: like the URL's own path, it may carry a token.
+                    reason += " redirect, not followed (configure the final URL)"
+                raise BypassNotifyError(channel, [reason]) from None
+            except (urllib.error.URLError, OSError, ValueError, http.client.HTTPException) as exc:
+                if sockets.expired:
+                    raise BypassNotifyError(channel, [deadline_exceeded]) from None
+                reason = getattr(exc, "reason", None) or type(exc).__name__
+                raise BypassNotifyError(channel, [f"webhook {origin}: {reason}"]) from None
         if sockets.expired:
             # The reply finished just as the watchdog fired: still past the deadline.
             raise BypassNotifyError(channel, [deadline_exceeded])

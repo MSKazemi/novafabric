@@ -126,12 +126,15 @@ class LineageWriter:
         say_uncovered(path)
         lines = [json.dumps(e.as_dict(), ensure_ascii=False) for e in edges]
         # An atomic rename: never written through a link planted at the name.
-        replace_capsule_file(
-            self._capsule_dir,
-            "lineage.jsonl",
-            ("\n".join(lines) + ("\n" if lines else "")).encode("utf-8"),
-            operation="lineage write",
-        )
+        from novafabric.capsule._relist import relisted  # noqa: PLC0415
+
+        with relisted(path):
+            replace_capsule_file(
+                self._capsule_dir,
+                "lineage.jsonl",
+                ("\n".join(lines) + ("\n" if lines else "")).encode("utf-8"),
+                operation="lineage write",
+            )
         return path
 
     def _consumed_edges(self) -> list[LineageEdge]:

@@ -31,7 +31,7 @@ from novafabric.server.resource_schemas import (
     OrgListResponse,
     OrgResponse,
 )
-from novafabric.server.route_audit import audited
+from novafabric.server.route_audit import actor_of, audited
 from novafabric.server.schemas import answers
 
 router = APIRouter(prefix="/orgs", tags=["orgs"])
@@ -47,10 +47,6 @@ class CreateOrgRequest(BaseModel):
     @classmethod
     def _name_is_not_blank(cls, value: str) -> str:
         return checked_name(value)
-
-
-def _actor_fp(auth: AuthContext) -> str:
-    return auth.subject[:8] if auth.subject else "anonymous"
 
 
 @router.post("", status_code=201, responses=answers(201, OrgResponse, 409, 501))
@@ -95,7 +91,7 @@ async def create_org(
         action="create_org",
         args={"slug": body.slug, "name": body.name},
         cli_equivalent=f"POST /v0/orgs {body.slug}",
-        actor_token_fp=_actor_fp(auth),
+        actor_token_fp=actor_of(auth),
         result="ok",
     )
     return {"org": org}
@@ -147,7 +143,7 @@ async def delete_org(
         action="delete_org",
         args={"org_id": org_id},
         cli_equivalent=f"DELETE /v0/orgs/{org_id}",
-        actor_token_fp=_actor_fp(auth),
+        actor_token_fp=actor_of(auth),
         result="ok",
     )
     return {"ok": True, "id": org_id}

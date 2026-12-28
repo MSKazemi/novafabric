@@ -203,6 +203,7 @@ def cost_estimate_cmd(
         unredacted_capsule_message,
     )
     from novafabric.cost.pricing_catalog import (  # noqa: PLC0415 — keep CLI import light
+        UNNAMED_MODEL,
         PricingCatalogError,
         charge_gaps,
         cost_for_model_call_record,
@@ -266,7 +267,7 @@ def cost_estimate_cmd(
             model = record.get("gen_ai.response.model") or record.get(
                 "gen_ai.request.model"
             )
-            model_id = model if isinstance(model, str) and model else "(unknown)"
+            model_id = model if isinstance(model, str) and model else UNNAMED_MODEL
             cost = cost_for_model_call_record(record, catalog, at=at_date)
             if cost is None:
                 key = (model_id, "unpriced", "", "")

@@ -63,6 +63,16 @@ def export_rocrate_science_cmd(
         list[str] | None,
         typer.Option("--ror", help="Organisation ROR id (repeatable)."),
     ] = None,
+    allow_unsafe_skips: Annotated[
+        bool,
+        typer.Option(
+            "--allow-unsafe-skips",
+            help=(
+                "Permit export when redaction-proof.json records unsafe_skips or is "
+                "not usable (as nova export-blob)."
+            ),
+        ),
+    ] = False,
     json_out: Annotated[
         bool, typer.Option("--json", help="Print the fair_binding record as JSON.")
     ] = False,
@@ -85,6 +95,7 @@ def export_rocrate_science_cmd(
 
     from novafabric._capsule_fs import CapsuleEntryError
     from novafabric.cli._capsule_ref import CapsuleRefError, resolve_capsule_ref
+    from novafabric.compliance.export._redaction_gate import UnsafeSkipsExportError
     from novafabric.compliance.export._seal_guard import CapsuleSealInvalidError
     from novafabric.science.fair_rocrate import (
         InvalidPersistentIdentifierError,
@@ -115,12 +126,14 @@ def export_rocrate_science_cmd(
             out_dir,
             profile=profile,  # type: ignore[arg-type]
             pids=pids,
+            allow_unsafe_skips=allow_unsafe_skips,
         )
     except (
         ScienceProvenanceError,
         ValidationError,
         CapsuleEntryError,
         CapsuleSealInvalidError,
+        UnsafeSkipsExportError,
     ) as exc:
         # CapsuleEntryError: the carrier refused the capsule (a symlink, a special
         # file, a reserved name); it used to escape as a traceback.

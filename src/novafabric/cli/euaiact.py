@@ -10,6 +10,7 @@ from rich.console import Console
 from rich.table import Table
 
 from novafabric._capsule_incomplete import CAPTURE_INCOMPLETE_REASON
+from novafabric._oneline import one_line
 from novafabric._paths import default_capsule_dir
 from novafabric.cli._markup import safe as escape
 from novafabric.cli._path_arg import require_local_path
@@ -140,13 +141,23 @@ def euaiact_export_cmd(
     records = exporter.export(from_dt=from_dt, to_dt=to_dt, skipped=skipped)
     if skipped:
         # stderr: stdout may carry the JSON export, a list with no place for this.
-        summary = skipped_summary(skipped)
+        summary = skipped_summary(skipped, resolved_dir)
         more = " …" if summary["count"] > len(summary["names"]) else ""
         Console(emoji=False, stderr=True).print(
             f"Notice: not in this export, {escape(summary['reason'])}: {int(summary['count'])} "
             f"directory(ies): {escape(', '.join(summary['names']))}{escape(more)}",
             soft_wrap=True,
         )
+        damaged = summary.get("damaged")
+        if damaged:
+            more = " …" if damaged["count"] > len(damaged["names"]) else ""
+            shown = ", ".join(one_line(name, 255) for name in damaged["names"])
+            Console(emoji=False, stderr=True).print(
+                f"Warning: {int(damaged['count'])} of them may be damaged capsules (capsule "
+                f"records or a seal but no capsule.yaml, or unreadable): "
+                f"{escape(shown)}{escape(more)}",
+                soft_wrap=True,
+            )
 
     if not records:
         console.print("[yellow]![/yellow] No capsules found in the specified date range.")

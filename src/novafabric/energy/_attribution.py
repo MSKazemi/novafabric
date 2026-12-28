@@ -398,9 +398,12 @@ def write_receipts(
     body = "".join(
         json.dumps(receipt.to_record(), separators=(",", ":")) + "\n" for receipt in receipts
     )
-    with open_capsule_member_for_write(
-        path, mode="w", operation="writing energy receipts"
-    ) as fh:
+    from novafabric.capsule._relist import relisted  # noqa: PLC0415
+
+    with (
+        relisted(path),
+        open_capsule_member_for_write(path, mode="w", operation="writing energy receipts") as fh,
+    ):
         fh.write(body.encode("utf-8"))
     return path
 

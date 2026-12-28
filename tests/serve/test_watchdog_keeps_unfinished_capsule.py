@@ -175,3 +175,27 @@ def test_pending_is_bounded_and_overflow_degrades_to_a_rescan(setup) -> None:
     assert count_cached_runs(conn) == 3
     assert backend._pending == set()
     assert not backend._overflowed.is_set()
+
+
+def test_a_run_the_registry_would_not_take_stays_queued(setup, tmp_path: Path) -> None:
+    caps, conn, make = setup
+    backend = make()
+    runs = [caps / "run_a", caps / "run_b"]
+    for run in runs:
+        run.mkdir()
+        _write_manifest(run, run.name)
+        backend._queue.put_nowait(run)
+    conn.execute("PRAGMA busy_timeout=20")
+    other = sqlite3.connect(str(tmp_path / "r.db"))
+    other.execute("BEGIN IMMEDIATE")
+
+    assert backend.poll_once(caps, conn) == 0
+    assert set(runs) <= backend._pending
+
+    other.rollback()
+    other.close()
+    assert backend.poll_once(caps, conn) == 2
+    # Committed: another connection sees the rows.
+    with sqlite3.connect(str(tmp_path / "r.db")) as reader:
+        assert count_cached_runs(reader) == 2
+    assert not backend._pending

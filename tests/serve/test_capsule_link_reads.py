@@ -193,6 +193,7 @@ def test_rocrate_export_refuses_a_top_level_link(env: Env) -> None:
 
 
 def test_rocrate_export_of_a_clean_capsule_still_works(env: Env) -> None:
+    (env.capsule / "redaction-proof.json").write_text("{}")
     r = env.client.post(
         "/api/compliance/export/rocrate", headers=HEADERS, json={"run_id": RUN}
     )

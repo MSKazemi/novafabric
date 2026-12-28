@@ -746,9 +746,16 @@ def import_batch(
                     scratch.cleanup()
 
         # Step 8 — reindex what is persistent (D6); the in-memory query index
-        # self-scans and is intentionally untouched.
+        # self-scans and is intentionally untouched. A member that is already in
+        # the store is indexed again too: an import that stopped after the move
+        # left it unindexed, and the re-run is what finishes it.
         reindex_info = ReindexInfo()
-        if not dry_run and reindex and imported_dirs:
+        index_dirs = imported_dirs + [
+            resolved_root / capsule_id
+            for capsule_id, record in records.items()
+            if record.action == "skipped_existing"
+        ]
+        if not dry_run and reindex and index_dirs:
             from novafabric.registry.runs_cache import (  # noqa: PLC0415
                 ensure_runs_cache,
             )
@@ -761,7 +768,7 @@ def import_batch(
             except (sqlite3.Error, OSError) as exc:
                 reindex_info.errors.append(f"runs_cache connection: {exc}")
                 conn = None
-            for capsule_dir in imported_dirs:
+            for capsule_dir in index_dirs:
                 _reindex_capsule(capsule_dir, conn, reindex_info, db_path)
             if conn is not None:
                 conn.commit()

@@ -22,7 +22,6 @@ from __future__ import annotations
 import contextlib
 import logging
 import os
-import threading
 import time
 from collections.abc import Iterator
 from dataclasses import dataclass
@@ -41,6 +40,7 @@ from novafabric._capsule_incomplete import strict_append_refused
 from novafabric._capsule_manifest import SEALED_ENVELOPE, CapsuleManifestError, signed_payload
 from novafabric._paths import nova_home
 from novafabric._safe_path import require_path_segment
+from novafabric.capsule._dir_lock import directory_key, held_directories
 from novafabric.capsule._manifest_write import is_sealed
 from novafabric.capsule._unseal import kept_seal_names
 from novafabric.capture._line_append import append_line
@@ -65,9 +65,6 @@ _MAX_ENVELOPE_BYTES = 64 * 1024 * 1024
 _OPERATION = "the score store"
 
 logger = logging.getLogger(__name__)
-
-#: The capsule directories whose turn this thread has: ``(st_dev, st_ino)``.
-_held = threading.local()
 
 
 class ScoreStoreError(ValueError):
@@ -103,8 +100,10 @@ def score_turn(capsule_dir: str | Path, *, wait_s: float | None = None) -> Itera
     that appends whatever is there needs none; each line is locked on its own.
 
     The turn is ``flock`` on the capsule directory, so no file is added to the capsule. A
-    thread that has it may take it again. It is between writers on one filesystem, and not
-    between two copies of a sealed capsule, which share their stored scores.
+    thread that has it may take it again, and may append: the lock of a listed file's
+    writers (:func:`~novafabric.capsule._relist.relist_lock`) is the same one. It is
+    between writers on one filesystem, and not between two copies of a sealed capsule,
+    which share their stored scores.
 
     There is no turn, and writers run as they would alone, so two at once can both append:
     on Windows; where the filesystem refuses ``flock``, which NFS does for a directory
@@ -124,9 +123,8 @@ def score_turn(capsule_dir: str | Path, *, wait_s: float | None = None) -> Itera
         yield
         return
     try:
-        info = os.fstat(descriptor)
-        key = (info.st_dev, info.st_ino)
-        held: set[tuple[int, int]] = _held.__dict__.setdefault("directories", set())
+        key = directory_key(descriptor)
+        held = held_directories()
         if key in held:  # flock on a second descriptor would wait for this thread
             yield
             return

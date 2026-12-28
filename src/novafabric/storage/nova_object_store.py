@@ -12,6 +12,8 @@ from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
+from novafabric.proxy._url import redacted_url
+
 logger = logging.getLogger(__name__)
 
 
@@ -155,7 +157,7 @@ class NovaObjectStore:
                 if retention
                 else None
             ),
-            "endpoint": self.endpoint_url,
+            "endpoint": redacted_url(self.endpoint_url) if self.endpoint_url else None,
         }
 
     def validate(self) -> dict[str, Any]:

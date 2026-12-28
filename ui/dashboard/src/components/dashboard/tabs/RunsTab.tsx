@@ -23,6 +23,7 @@ import type { DetailView, RunAction, RunSort, StatusFilter, ValidationState, Rep
 import { buildActionMeta, runActionFailureText } from './runs/actionMeta';
 import { useRunSearch } from './runs/useRunSearch';
 import { replayActionFlash } from './runs/replayOutcome';
+import { redactionFlash } from './runs/SealedRedact';
 import RunFilters from './runs/RunFilters';
 import RunList from './runs/RunList';
 import RunInspector, { type SecretsState, type ChildrenState, type ForensicsState } from './runs/RunInspector';
@@ -64,7 +65,7 @@ function RunsView({
   onInvestigate,
 }: {
   onShowSessions: () => void;
-  onFlash: (tone: 'success' | 'error', text: string) => void;
+  onFlash: (tone: 'success' | 'error' | 'info', text: string) => void;
   refreshTick: number;
   onCountChange?: (n: number | undefined) => void;
   onNavigate?: (tab: Tab) => void;
@@ -333,7 +334,8 @@ function RunsView({
         const res = await api.redact(run.run_id);
         setSecretsState(null);
         setSecretsReloadTick(t => t + 1);
-        onFlash('success', `Redaction proof rewritten — ${res.findings_count} finding${res.findings_count === 1 ? '' : 's'}`);
+        const f = redactionFlash(res);
+        onFlash(f.tone, f.text);
       } else if (action === 'delete') {
         const { not_erased: left, residue } = await api.deleteRun(run.run_id);
         setRuns(prev => prev ? prev.filter(r => r.run_id !== run.run_id) : prev);

@@ -397,6 +397,10 @@ def test_value_redaction_covers_every_prefixed_capsule_secret_rule() -> None:
     # A credential key is named by the line rules, and they take apostrophes inside a
     # ``Bearer`` credential (v22; more than one in a row from v29).
     covered |= {"credential-field", "split-bearer-token"}
+    # So is a quoted API key name.
+    covered.add("api-key-field")
+    for line in ('{"api_' + 'key": "NOTREAL0token1value"}', '"api' + 'Key": "NOTREAL0token1value"'):
+        assert "NOTREAL" not in redact_line(line), line
     # An ``sk-`` key split by an apostrophe is a line rule of its own (v22).
     covered.add("split-api-key")
     assert "NOTREAL" not in redact_line("sk" + "-ab'" + "NOTREAL0token1value")

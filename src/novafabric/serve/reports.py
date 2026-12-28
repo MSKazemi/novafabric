@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import csv
 import io
+import json
 from collections import Counter
 from collections.abc import Iterable
 from pathlib import Path
@@ -15,6 +16,7 @@ from typing import TYPE_CHECKING, Any
 from fastapi import HTTPException
 
 from novafabric._counts import MISSING_COUNTS_FIELD, stored_count
+from novafabric._numbers import finite_number
 from novafabric._safe_path import is_safe_path_segment
 from novafabric._sqlite_util import read_database
 from novafabric._time_bounds import lower_bound, upper_bound
@@ -141,6 +143,7 @@ def _cache_conn(db_path: Path) -> Any | None:
     try:
         con = sqlite3.connect(str(db_path))
         con.row_factory = sqlite3.Row
+        con.execute("PRAGMA secure_delete=ON")  # zero what is deleted
         widen_page_cache(con)
         ensure_runs_cache(con)
         if not has_cached_runs(con):
@@ -809,7 +812,8 @@ def report_eval_regression(
         for r in rows:
             score_raw = r["score_json"]
             try:
-                score = _json.loads(score_raw).get("score") if score_raw else None
+                # A NaN or infinity could not be written as JSON, so the whole report failed.
+                score = finite_number(_json.loads(score_raw).get("score")) if score_raw else None
             except Exception:  # noqa: BLE001
                 score = None
             out.append({
@@ -965,13 +969,38 @@ _LATEST_PER_SUITE_SQL = (
     "SELECT suite_name, score_json, ROW_NUMBER() OVER ("
     "PARTITION BY suite_name ORDER BY run_at DESC, rowid DESC) AS age "
     "FROM eval_results WHERE CASE WHEN json_valid(score_json) "
-    "THEN json_extract(score_json, '$.novafabric_version') END = ?"
+    "THEN json_extract(score_json, '$.novafabric_version') "
+    "ELSE nova_recorded_version(score_json) END = ?"
     ") WHERE age = 1 LIMIT ?"
 )
 
 
-def _number(value: object) -> float | None:
-    return value if isinstance(value, int | float) and not isinstance(value, bool) else None
+def _recorded_version(score_json: object) -> str | None:
+    """The NovaFabric version of a record SQLite's JSON functions cannot read.
+
+    ``json.dumps`` writes NaN and Infinity, which ``json_valid`` refuses. A row left
+    out for that would let an older score of its suite stand in for it.
+    """
+    if not isinstance(score_json, str):
+        return None
+    try:
+        parsed = json.loads(score_json)
+    except (ValueError, RecursionError):
+        return None
+    version = parsed.get("novafabric_version") if isinstance(parsed, dict) else None
+    return version if isinstance(version, str) else None
+
+
+def _latest_per_suite(db_path: Path, version: str) -> list[Any]:
+    """``_LATEST_PER_SUITE_SQL`` for *version*, at most one row over the report limit."""
+    import sqlite3
+
+    def query(con: sqlite3.Connection) -> list[Any]:
+        con.row_factory = sqlite3.Row
+        con.create_function("nova_recorded_version", 1, _recorded_version, deterministic=True)
+        return con.execute(_LATEST_PER_SUITE_SQL, [version, MAX_REPORT_ROWS + 1]).fetchall()
+
+    return read_database(db_path, query)
 
 
 def report_release_comparison(
@@ -994,7 +1023,7 @@ def report_release_comparison(
         rows: list[Any] = []
         if db_path and db_path.exists():
             try:
-                rows = _read_rows(db_path, _LATEST_PER_SUITE_SQL, [version, MAX_REPORT_ROWS + 1])
+                rows = _latest_per_suite(db_path, version)
             except Exception as exc:  # noqa: BLE001 — only an absent table is empty
                 _nothing_recorded(exc)
         if len(rows) > MAX_REPORT_ROWS:
@@ -1008,7 +1037,7 @@ def report_release_comparison(
                 "results stored without a version cannot be compared"
             )
         return {
-            r["suite_name"]: _number(_json.loads(r["score_json"]).get("score"))
+            r["suite_name"]: finite_number(_json.loads(r["score_json"]).get("score"))
             for r in rows
         }
 

@@ -71,6 +71,7 @@ def make_capsule(
         manifest.update(extra)
     (capsule_dir / "capsule.yaml").write_text(yaml.safe_dump(manifest, sort_keys=False))
     (capsule_dir / "lineage.jsonl").write_text('{"event": "x"}\n')
+    (capsule_dir / "redaction-proof.json").write_text("{}")
     # A genuine seal: a ``.seal`` that fails verification refuses every export.
     seal_in_place(capsule_dir, root / ".seal-work")
     return capsule_dir

@@ -10,13 +10,18 @@ compared and agreed, ``mismatch`` from a diverged one or a failed replay, and
 
 from __future__ import annotations
 
+from pathlib import Path
 from typing import Any
 
 import pytest
 from _fidelity_blocks import real_faithful_block, required_checks
 
 from novafabric.evidence.comparison_support import covered_scope
-from novafabric.evidence.reperformance import _fidelity_facet, outcome_digest_of
+from novafabric.evidence.reperformance import (
+    _fidelity_facet,
+    build_reperformance_attestation,
+    outcome_digest_of,
+)
 from novafabric.evidence.reperformance import verdict_for as _verdict_for
 from novafabric.replay._result import ReplayResult
 
@@ -156,6 +161,30 @@ def test_a_block_that_reports_its_coverage_as_unknown_backs_no_match() -> None:
 
 def test_a_replay_that_did_not_succeed_is_still_a_mismatch() -> None:
     assert verdict_for(_result(status="failure", fidelity=_AGREEING)) == "mismatch"
+
+
+def test_a_semantic_comparison_cut_by_a_limit_is_not_a_mismatch() -> None:
+    """Nothing was compared in full, so there is no difference to sign."""
+    assert verdict_for(_result(mode="semantic", status="failure")) == "not-compared"
+
+
+@pytest.mark.parametrize(
+    ("status", "said", "not_said"),
+    [
+        ("success", "the replay completed", "ended with status"),
+        ("failure", "a replay that ended with status 'failure'", "the replay completed"),
+    ],
+)
+def test_the_note_says_how_the_replay_ended(
+    tmp_path: Path, status: str, said: str, not_said: str
+) -> None:
+    (tmp_path / "capsule.yaml").write_text("run_id: run\n")
+    attestation = build_reperformance_attestation(
+        tmp_path, _result(mode="semantic", status=status)
+    )
+    assert attestation.match == "not-compared"
+    assert said in (attestation.notes or "")
+    assert not_said not in (attestation.notes or "")
 
 
 def test_the_outcome_digest_binds_the_comparison() -> None:

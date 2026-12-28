@@ -231,7 +231,8 @@ def test_rotation_refuses_an_unusable_window(
 
     result = runner.invoke(app, args)
     assert result.exit_code == 2, result.output
-    assert OVERLAP in result.output and len(result.output.strip().splitlines()) == 1
+    registry, error = result.output.strip().splitlines()
+    assert registry.startswith("Registry: ") and OVERLAP in error
     assert len(api_keys.list_keys(db_path=db)) == 1  # no successor
 
     monkeypatch.setenv(OVERLAP, " 300 ")

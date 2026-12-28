@@ -25,6 +25,16 @@ def export_rocrate_cmd(
             help="Output ZIP file path (default: <capsule_dir>.rocrate.zip)",
         ),
     ] = None,
+    allow_unsafe_skips: Annotated[
+        bool,
+        typer.Option(
+            "--allow-unsafe-skips",
+            help=(
+                "Permit export when redaction-proof.json records unsafe_skips or is "
+                "not usable (as nova export-blob)."
+            ),
+        ),
+    ] = False,
 ) -> None:
     """Export a capsule as an RO-Crate v1.1 ZIP archive.
 
@@ -32,8 +42,14 @@ def export_rocrate_cmd(
     packaging research data with structured metadata. Use for publishing
     runs to scientific repositories or data archives.
 
+    The crate holds every regular file of the capsule, subfolders included, as
+    they are. What is left out (files added after sealing, special files, names
+    no archive can hold) is printed and recorded in the crate metadata. The
+    crate carries no checksums or signature of its own.
+
     A capsule holding a symbolic link is refused (exit 1, nothing written):
-    the export never follows a link.
+    the export never follows a link. So is a capsule whose redaction-proof.json
+    is missing, unusable or records unsafe_skips, unless --allow-unsafe-skips.
 
     Scope: single capsule.
 
@@ -43,6 +59,7 @@ def export_rocrate_cmd(
       nova export-rocrate path/to/my-capsule/ --output my-run.crate.zip
     """
     from novafabric._capsule_fs import CapsuleEntryError
+    from novafabric.compliance.export._redaction_gate import UnsafeSkipsExportError
     from novafabric.compliance.export._seal_guard import CapsuleSealInvalidError
     from novafabric.compliance.export.ro_crate import export_ro_crate
 
@@ -50,12 +67,18 @@ def export_rocrate_cmd(
 
     require_readable_capsule(capsule_dir, "nova export-rocrate", seal_checked=True)
     try:
-        written = export_ro_crate(capsule_dir, out_path)
+        written = export_ro_crate(
+            capsule_dir,
+            out_path,
+            allow_unsafe_skips=allow_unsafe_skips,
+            chosen=bool(output),
+        )
     except (
         FileNotFoundError,
         NotADirectoryError,
         CapsuleEntryError,
         CapsuleSealInvalidError,
+        UnsafeSkipsExportError,
     ) as exc:
         # CapsuleEntryError: the capsule holds a symlink, never followed.
         console.print(f"[red]x[/red] {safe(exc)}")

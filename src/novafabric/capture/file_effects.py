@@ -90,6 +90,7 @@ from novafabric._capsule_fs import (
     CapsuleEntryError,
     CapsuleSpecialFileError,
     capsule_root_pin_scope,
+    current_capsule_dir,
     open_capsule_file_for_write,
     pin_capsule_root,
     read_capsule_file,
@@ -860,6 +861,7 @@ def _flush_at_exit(
         # The capsule directory may have been replaced (by a link) since install:
         # write into the directory capture created, or nowhere.
         with capsule_root_pin_scope():
+            capsule_dir = current_capsule_dir(capsule_dir)  # the workload may have renamed it
             pin_capsule_root(capsule_dir, identity)
             _write_handoff(capsule_dir, f"{HANDOFF_PREFIX}{pid}{_DONE_SUFFIX}", payload + b"\n")
     except Exception:  # noqa: BLE001 -- fail-open in the workload

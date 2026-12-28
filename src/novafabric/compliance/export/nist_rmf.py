@@ -41,6 +41,8 @@ from novafabric._capsule_incomplete import (
     record_incomplete_reason,
 )
 from novafabric._capsule_manifest import CapsuleManifestError
+from novafabric._safe_path import publish_text
+from novafabric.capture.deployment_env import ENVIRONMENT_VALUE_PATTERN
 from novafabric.compliance.capture_coverage import (
     NOT_CAPTURED_REASON,
     TOOL_PERMISSION_EVENTS_FILE,
@@ -49,8 +51,13 @@ from novafabric.compliance.capture_coverage import (
 
 from ._seal_guard import seal_is_valid_or_refuse, sealed_export
 
-#: ``RMFMetric.measurement_method`` for evidence this version does not capture.
+#: ``RMFMetric.measurement_method`` for evidence this version does not capture, or that
+#: the capsule does not record.
 NOT_CAPTURED_METHOD = "not_captured"
+
+#: MG-4.1 score of each lifecycle stage a capsule's ``deployment_environment`` can name,
+#: matched ignoring case. Any other recorded value ("test", "prod-eu") has no score.
+_LIFECYCLE_STAGE_SCORES = {"production": 1.0, "staging": 0.8, "development": 0.5}
 
 # ---------------------------------------------------------------------------
 # Models
@@ -104,8 +111,8 @@ class NISTRMFReport(BaseModel):
     risk_level: Literal["low", "medium", "high", "critical"] = "medium"
     completeness: str = "partial"
     missing_evidence: list[str] = Field(default_factory=list)
-    #: Evidence files this version reads but never writes (L18) — unscored, and
-    #: never counted in ``missing_evidence`` or as a non-compliant metric.
+    #: Evidence this version does not capture (L18) or the capsule does not record —
+    #: unscored, and never counted in ``missing_evidence`` or as a non-compliant metric.
     not_captured_evidence: list[str] = Field(default_factory=list)
 
 
@@ -121,7 +128,7 @@ class NISTAIRMFReporter:
     """Generates a quantitative NIST AI RMF 1.0 report from a capsule directory.
 
     Derives metrics from:
-    - ``capsule.yaml`` — provenance, model, tools, capture_level
+    - ``capsule.yaml`` — provenance, model, tools, capture_level, deployment_environment
     - ``eval_result.json`` — performance and regression metrics
     - ``audit_coverage.json`` — policy audit coverage from ``nova audit``
     - ``.seal/`` — the NovaSeal seal, verified (GV-1.2)
@@ -190,7 +197,9 @@ class NISTAIRMFReporter:
 
         # Aggregate function scores.
         def _avg(ms: list[RMFMetric]) -> float | None:
-            vals = [m.value for m in ms if m.value is not None]
+            # Only scores are averaged. A count has no upper bound, so one in the mean
+            # rated a run with more personal data better.
+            vals = [m.value for m in ms if m.unit == "score_0_1" and m.value is not None]
             return sum(vals) / len(vals) if vals else None
 
         govern_score = _avg(govern_metrics)
@@ -205,7 +214,10 @@ class NISTAIRMFReporter:
         overall = sum(all_scores) / len(all_scores) if all_scores else None
 
         risk_level = self._derive_risk_level(
-            overall, metrics, measured=measure_score is not None and not incomplete
+            overall,
+            metrics,
+            every_function_scored=not incomplete
+            and None not in (map_score, measure_score, manage_score),
         )
         completeness = "complete" if not missing else "partial"
 
@@ -227,16 +239,19 @@ class NISTAIRMFReporter:
             ],
         )
 
-    def export_json(self, report: NISTRMFReport, output_path: Path) -> Path:
-        """Write the NIST AI RMF report to *output_path* as JSON."""
+    def export_json(
+        self, report: NISTRMFReport, output_path: Path, *, chosen: bool = True
+    ) -> Path:
+        """Write the NIST AI RMF report to *output_path* as JSON.
+
+        *chosen* is ``False`` for a name the caller made: nothing is written
+        through a link or a hard link there.
+        """
         from novafabric.capsule._manifest_write import check_export_target  # noqa: PLC0415
 
         check_export_target(output_path)
-        output_path.parent.mkdir(parents=True, exist_ok=True)
-        payload = report.model_dump(mode="json")
-        with open(output_path, "w", encoding="utf-8") as fh:
-            json.dump(payload, fh, indent=2, default=str)
-        return output_path
+        text = json.dumps(report.model_dump(mode="json"), indent=2, default=str)
+        return publish_text(output_path, text, chosen=chosen, parents=True)
 
     # ------------------------------------------------------------------
     # Scoring helpers per RMF function
@@ -523,9 +538,13 @@ class NISTAIRMFReporter:
                         rmf_function="MANAGE",
                         risk_category="privacy",
                         value=float(len(entries)),
+                        unit="count",
                         measurement_method="redaction_manifest_json",
                         data_source="redaction-manifest.json",
-                        notes="count of redaction records; no detection denominator is recorded",
+                        notes=(
+                            "count of redaction records, in no score; "
+                            "no detection denominator is recorded"
+                        ),
                     )
                 )
             except Exception:
@@ -533,31 +552,40 @@ class NISTAIRMFReporter:
         else:
             missing.append("redaction-manifest.json")
 
-        # MG-4.1: Capsule status indicates managed lifecycle.
-        status = manifest.get("status", "unknown")
-        lifecycle_score = {
-            "production": 1.0,
-            "staging": 0.8,
-            "development": 0.5,
-            "unknown": 0.2,
-        }.get(status, 0.4)
+        # MG-4.1: the recorded lifecycle stage. ``deployment_environment`` is the only
+        # field that records one; ``status`` is how the run ended, never a stage.
+        stage = manifest.get("deployment_environment")
+        stage_score = None
+        if isinstance(stage, str) and ENVIRONMENT_VALUE_PATTERN.match(stage):
+            stage_score = _LIFECYCLE_STAGE_SCORES.get(stage.lower())
+            method = "capsule_derived"
+            notes = f"deployment_environment={stage}"
+            if stage_score is None:
+                notes += "; only production, staging and development are scored"
+        else:
+            method = NOT_CAPTURED_METHOD
+            notes = "the capsule records no valid deployment_environment"
         metrics.append(
             RMFMetric(
                 metric_id="MG-4.1",
                 name="Lifecycle Management Score",
                 rmf_function="MANAGE",
                 risk_category="reliability",
-                value=lifecycle_score,
-                measurement_method="capsule_derived",
-                data_source="capsule.yaml:status",
-                notes=f"status={status}",
+                value=stage_score,
+                measurement_method=method,
+                data_source="capsule.yaml:deployment_environment",
+                notes=notes,
             )
         )
 
         return metrics, missing
 
     def _derive_risk_level(
-        self, overall: float | None, metrics: list[RMFMetric], *, measured: bool
+        self,
+        overall: float | None,
+        metrics: list[RMFMetric],
+        *,
+        every_function_scored: bool,
     ) -> Literal["low", "medium", "high", "critical"]:
         if overall is None:
             return "high"
@@ -565,8 +593,9 @@ class NISTAIRMFReporter:
             1 for m in metrics if m.compliant is False
         )
         # The average skips a function with no evidence, so without this a run
-        # that was never evaluated rates "low" on its seal and capture settings.
-        if overall >= 0.8 and non_compliant == 0 and measured:
+        # that was never evaluated, or records no lifecycle stage, rates "low" on
+        # what is left. GOVERN is always scored.
+        if overall >= 0.8 and non_compliant == 0 and every_function_scored:
             return "low"
         if overall >= 0.6 and non_compliant <= 1:
             return "medium"

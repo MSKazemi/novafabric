@@ -34,6 +34,7 @@ import logging
 import time
 from typing import Any
 
+from novafabric.object_capsule_store._failure import failure_is_not_the_rows
 from novafabric.object_capsule_store.cas import validate_key_component
 from novafabric.object_capsule_store.exceptions import ChainCommitConflict, ChainIntegrityError
 from novafabric.object_capsule_store.models import ManifestCommit
@@ -313,6 +314,30 @@ class ManifestChainWriter:
             _verify_chain_integrity(tenant, run_id, commits)
 
         return commits
+
+    def has_put(self, tenant: str, run_id: str, capsule_uri: str) -> bool:
+        """Whether a readable commit of this chain puts *capsule_uri*.
+
+        Reads newest first and stops at the first match. A commit that is gone or
+        does not parse is skipped: :meth:`append` needs only the newest one, so it
+        must not stop a later put. A store that cannot be asked raises.
+        """
+        prefix = _chain_prefix(tenant, run_id)
+        keys, _ = _direct_children(prefix, self._adapter.list_objects(prefix))
+        for key in sorted(keys, reverse=True):
+            if key.endswith(".checkpoint.ndjson"):
+                continue
+            try:
+                commit = ManifestCommit.model_validate_json(self._adapter.get_object(key))
+            except Exception as exc:
+                if failure_is_not_the_rows(exc):
+                    raise
+                log.warning("Chain lookup skipped the unreadable commit %s: %s", key,
+                            type(exc).__name__)
+                continue
+            if commit.operation == "put" and commit.capsule_uri == capsule_uri:
+                return True
+        return False
 
     def read_since(self, tenant: str, run_id: str, after_version: int) -> list[ManifestCommit]:
         """Return all commits with version > *after_version*."""

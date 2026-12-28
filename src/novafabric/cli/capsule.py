@@ -15,7 +15,7 @@ import sqlite3
 import stat
 from contextlib import nullcontext
 from pathlib import Path
-from typing import NoReturn, Optional
+from typing import TYPE_CHECKING, NoReturn, Optional
 
 import typer
 from rich.console import Console
@@ -27,6 +27,9 @@ from novafabric._storage_full import DELETE_ADVICE, caused_by_full_volume
 from novafabric.audit import AuditEventType, AuditLog, resolve_audit_log_path
 from novafabric.cli._markup import safe as escape
 from novafabric.cli._path_arg import require_local_path
+
+if TYPE_CHECKING:
+    from novafabric.server.capsule_delete import DeleteBlockedError
 
 console = Console(emoji=False)
 app = typer.Typer(help="Manage capsule retention, deletion, and lifecycle.")
@@ -41,6 +44,27 @@ def _delete_failed(exc: Exception, what: str = "", *, code: str = "") -> NoRetur
     console.print(f"[red]{escape(label)}[/red] {escape(text)}", soft_wrap=True)
     if code in ("", "delete_failed") and caused_by_full_volume(exc):
         console.print(DELETE_ADVICE, soft_wrap=True)
+    raise typer.Exit(code=1) from None
+
+
+def _refuse_blocked(exc: DeleteBlockedError, capsule_id: str, registry: str) -> NoReturn:
+    """Say and audit why a hold, lock, policy or seal refused the delete. Exits 1."""
+    from novafabric.server.capsule_delete import audit_index_event
+
+    what = "active legal hold(s)" if exc.code == "legal_hold_active" else exc.code
+    # The worm_state_unavailable message already names the file and the reason.
+    extra = "" if exc.code == "worm_state_unavailable" else f" {exc.details}"
+    reason = str(exc).removeprefix("Deletion blocked").removeprefix(": ").strip()
+    console.print(
+        f"[red]Deletion blocked ({escape(what)}):[/red] {escape(reason)}{escape(extra)}",
+        soft_wrap=True,
+    )
+    audit_index_event(
+        True,
+        _ACTOR,
+        capsule_id,
+        {"code": exc.code, "registry": registry, "via": "nova capsule delete"},
+    )
     raise typer.Exit(code=1) from None
 
 
@@ -85,7 +109,9 @@ def capsule_delete(
     core as the server delete routes, and reports success only once the capsule
     is gone. It also removes the run's lineage, local metadata-store and
     query-cache rows, then VACUUMs those SQLite databases, which takes time and
-    free disk in proportion to their size. Deletion is refused when: any legal
+    free disk in proportion to their size. Words of the run can stay in the search
+    index; only `nova search --reindex --all` removes them.
+    Deletion is refused when: any legal
     hold is active (holds are registry-global, and --force never overrides one);
     a retention binding with legal_hold: true matches the capsule, or cannot be
     read (experimental, --force never overrides it either);
@@ -127,6 +153,7 @@ def capsule_delete(
         graph_entry,
         not_erased,
         scrub,
+        scrub_advice,
     )
     from novafabric.retention.external import ExternalStores
     from novafabric.retention.holds import InvalidRegistryNameError, validate_registry_name
@@ -164,22 +191,7 @@ def capsule_delete(
                 try:
                     core.check_deletable(store, capsule_id, retention_window=False)
                 except core.DeleteBlockedError as exc:
-                    what = "active legal hold(s)" if exc.code == "legal_hold_active" else exc.code
-                    # The worm_state_unavailable message already names the file and the reason.
-                    extra = "" if exc.code == "worm_state_unavailable" else f" {exc.details}"
-                    reason = str(exc).removeprefix("Deletion blocked").removeprefix(": ").strip()
-                    console.print(
-                        f"[red]Deletion blocked ({escape(what)}):[/red] "
-                        f"{escape(reason)}{escape(extra)}",
-                        soft_wrap=True,
-                    )
-                    core.audit_index_event(
-                        True,
-                        _ACTOR,
-                        capsule_id,
-                        {"code": exc.code, "registry": registry, "via": "nova capsule delete"},
-                    )
-                    raise typer.Exit(code=1) from None
+                    _refuse_blocked(exc, capsule_id, registry)
 
                 if identity is None or not core.capsule_exists(store, capsule_id):
                     if os.path.islink(place) and core.capsule_exists(store, capsule_id):
@@ -293,6 +305,8 @@ def capsule_delete(
             audit_path=audit_path,
             identity=identity,
         )
+    except core.DeleteBlockedError as exc:  # a hold placed since the checks above
+        _refuse_blocked(exc, capsule_id, registry)
     except core.DeleteFailedError as exc:
         _delete_failed(exc, code=exc.code)
     finally:
@@ -311,7 +325,7 @@ def capsule_delete(
     for failure in scrub():
         typer.echo(
             f"Warning: deleted, but deleted text may remain in {failure}. "
-            "Stop what is using the database and run VACUUM on it.",
+            f"Stop what is using the database, then {scrub_advice(failure)}.",
             err=True,
         )
 

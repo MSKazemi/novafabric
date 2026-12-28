@@ -407,3 +407,35 @@ class TestReindexControls:
         assert details["run-child"] is None
         assert (store_root / "run-parent").is_dir()
         assert (store_root / "run-child").is_dir()
+
+
+def test_a_rerun_indexes_capsules_that_were_stored_but_not_indexed(
+    source_root: Path,
+    store_root: Path,
+    tmp_path: Path,
+    signer: LocalSigner,
+    public_pem: bytes,
+    receipts_dir: Path,
+    audit_path: Path,
+    registry_db: Path,
+) -> None:
+    capsules = [make_capsule(source_root, "run-a", content="A", with_lineage=True)]
+    export_dir = export_capsules(capsules, tmp_path / "export", signer)
+    common = {
+        "public_pem": public_pem,
+        "receipts_dir": receipts_dir,
+        "audit_path": audit_path,
+        "registry_db": registry_db,
+    }
+    # Stored and not indexed: what an import stopped between the two leaves behind.
+    assert _import(export_dir, store_root, reindex=False, **common).exit_code == 0
+
+    again = _import(export_dir, store_root, **common)
+
+    assert again.receipt.counts.skipped_existing == 1
+    assert again.receipt.reindex.runs_cache_rows == 1
+    assert again.receipt.reindex.lineage_capsules == 1
+    conn = sqlite3.connect(registry_db)
+    assert conn.execute("SELECT run_id FROM runs_cache").fetchall() == [("run-a",)]
+    assert conn.execute("SELECT COUNT(*) FROM lineage_edges").fetchone()[0] >= 1
+    conn.close()

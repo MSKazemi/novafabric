@@ -11,6 +11,7 @@ binding with no NovaFabric dependency (ADR-0011 portability commitment).
 
 from __future__ import annotations
 
+import functools
 import hashlib
 from pathlib import Path
 from typing import Any, Literal
@@ -22,7 +23,12 @@ from novafabric._capsule_fs import (
     read_required_capsule_file,
     sha256_required_capsule_file,
 )
-from novafabric.compliance.audit.engine import SEAL_UNBOUND_MESSAGE, seal_verdict_of_evidence
+from novafabric.compliance.audit.engine import (
+    _EVIDENCE_CHECKERS,
+    SEAL_UNBOUND_MESSAGE,
+    evaluation_record_files,
+    seal_verdict_of_evidence,
+)
 from novafabric.compliance.audit.loader import load_profile
 from novafabric.compliance.audit.models import BLOCKING_FINDING_CODES, ControlProfile
 from novafabric.compliance.export._seal_guard import add_export_note
@@ -108,12 +114,6 @@ class CriterionBinding(BaseModel):
         return data
 
 
-def _pii_manifest_parses(capsule_dir: Path) -> bool:
-    from novafabric.compliance.audit.engine import _check_pii_scan  # noqa: PLC0415
-
-    return _check_pii_scan(capsule_dir)
-
-
 _SEAL_INVALID = BindingFinding(
     code="seal_invalid",
     message=(
@@ -142,7 +142,10 @@ def _ref_for(capsule_dir: Path, rel_path: str) -> EvidenceRef | None:
 
 
 def build_bindings(
-    capsule_dir: Path, profile: ControlProfile | str
+    capsule_dir: Path,
+    profile: ControlProfile | str,
+    *,
+    max_record_bytes: int | None = None,
 ) -> list[CriterionBinding]:
     """Generate bindings for every control in *profile* against one capsule.
 
@@ -153,6 +156,11 @@ def build_bindings(
     A broken seal is reported as a ``seal_invalid`` finding, not refused: this is
     an assessment. A file the seal does not cover (added or changed after sealing)
     is never cited. Signing the result goes through the export seal gate.
+
+    Each file is read once however many controls ask for it. With
+    *max_record_bytes*, a record that is read and is over it raises
+    :class:`~novafabric.compliance.audit.engine.AuditRecordTooLargeError`, as in
+    :class:`~novafabric.compliance.audit.engine.AuditEngine`.
     """
     uncovered = uncovered_files(capsule_dir)
     if uncovered:
@@ -162,6 +170,15 @@ def build_bindings(
         )
     resolved = (
         load_profile(profile) if isinstance(profile, str) else profile
+    )
+    # The checker itself, not ``_has_evidence``: a log that cannot be read fails the
+    # bind, as a lower status in a signed record would not show why.
+    held = functools.cache(
+        lambda evidence_type: _EVIDENCE_CHECKERS[evidence_type](capsule_dir, max_record_bytes)
+    )
+    ref_for = functools.cache(lambda rel_path: _ref_for(capsule_dir, rel_path))
+    evaluation_files = functools.cache(
+        lambda: evaluation_record_files(capsule_dir, max_record_bytes)
     )
     bindings: list[CriterionBinding] = []
     verdict = None  # verified once, and only if a control asks for a seal
@@ -188,9 +205,15 @@ def build_bindings(
                 unbound = _SEAL_UNBOUND.model_copy(update={"reason": verdict.reason})
                 if seal == "unbound" and unbound not in findings:
                     findings.append(unbound)
-            if req.evidence_type == "pii_scan" and not _pii_manifest_parses(capsule_dir):
+            if req.evidence_type == "pii_scan" and not held("pii_scan"):
                 continue  # compliance-privacy-04: the PII manifest, parsed
-            ref = _ref_for(capsule_dir, rel)
+            ref = ref_for(rel)  # first: it refuses a linked stream
+            if (
+                control.asks_about == "evaluation"
+                and req.evidence_type == "model_calls"
+                and not held("answered_model_calls")
+            ):
+                continue
             if ref is not None and rel not in uncovered:
                 refs.append(ref)
         if wanted and len(refs) == wanted:
@@ -199,6 +222,18 @@ def build_bindings(
             status = "partial"
         else:
             status = "unsatisfied"
+        if control.asks_about is not None:
+            evaluations: list[EvidenceRef] = []
+            if control.asks_about == "evaluation":
+                for name in evaluation_files():
+                    if name not in uncovered and (ref := ref_for(name)):
+                        evaluations.append(ref)
+            if evaluations:
+                refs += evaluations
+                if status == "unsatisfied":
+                    status = "partial"
+            elif status == "satisfied":
+                status = "partial"  # as the audit: a record does not show the outcome
         bindings.append(
             CriterionBinding(
                 criterion_id=control.id,

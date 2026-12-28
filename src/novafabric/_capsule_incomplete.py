@@ -110,6 +110,127 @@ def capsule_streams_present(capsule_dir: Path) -> bool:
     return any(os.path.lexists(capsule_dir / name) for name in CAPSULE_STREAM_FILES)
 
 
+#: Why a scan of many capsules leaves a folder out. Only a running capture is no fault.
+NO_MANIFEST = "no capsule.yaml"
+UNREADABLE = "cannot be read"
+RUNNING = "capture running"
+
+
+def left_out_reason(folder: Path) -> str | None:
+    """Why a scan leaves *folder* out without a manifest to pick it by; None if it need not say.
+
+    A scan picks capsules by their ``capsule.yaml``. It names a folder that holds capsule
+    records or a seal and none, or that cannot be read, rather than leaving it out unsaid.
+    A dot-named folder is staging and ``lost+found`` belongs to the file system. A folder with
+    ``capsule.json``, no seal and no capture stream is a whole distributed capsule
+    (``capsule/writer.py``), not one that lost its manifest; with either, ``capsule.json`` may be
+    that manifest renamed.
+    """
+    if folder.name.startswith(".") or folder.name == "lost+found":
+        return None
+    try:
+        os.lstat(folder / "capsule.yaml")
+        return None
+    except FileNotFoundError:
+        marks = (*CAPSULE_STREAM_FILES, *STRICT_STREAM_FILES, ".seal")
+        if not any(os.path.lexists(folder / name) for name in marks):
+            return None
+        json_manifest = folder / "capsule.json"
+        if (
+            os.path.isfile(json_manifest)
+            and not os.path.islink(json_manifest)
+            and not os.path.lexists(folder / ".seal")
+            and not capsule_streams_present(folder)
+        ):
+            return None
+        reason = NO_MANIFEST
+    except PermissionError:
+        reason = UNREADABLE
+    except OSError:
+        return None
+    # A capture that finished between the two looks has a manifest by now.
+    if _capture_running(folder) or os.path.lexists(folder / "capsule.yaml"):
+        return RUNNING
+    return reason
+
+
+def looks_damaged(folder: Path) -> bool:
+    """True for a folder with no usable manifest that may be a capsule all the same."""
+    return not folder.is_symlink() and left_out_reason(folder) in (NO_MANIFEST, UNREADABLE)
+
+
+def counts_as_capsule(folder: Path) -> bool:
+    """True for a folder a count of capsules includes.
+
+    One with ``capsule.yaml``, or one that :func:`looks_damaged`: losing the manifest or the
+    permission to read a capsule does not make it one capsule fewer.
+    """
+    try:
+        if not folder.is_dir():
+            return False
+        if (folder / "capsule.yaml").exists():
+            return True
+    except OSError:
+        pass  # cannot tell
+    return looks_damaged(folder)
+
+
+def _capture_running(folder: Path) -> bool:
+    """True while the capture of *folder* holds its run lock. A sealed capsule runs no more."""
+    from novafabric.capture import _run_lock  # noqa: PLC0415
+
+    lock = _run_lock.lock_path(folder.parent, folder.name)
+    return (
+        _run_lock.supported()
+        and not os.path.lexists(folder / ".seal")
+        and os.path.isfile(lock)
+        and _run_lock.is_held(lock)
+    )
+
+
+def folders_without_manifest(root: Path) -> dict[str, str]:
+    """``name -> reason`` of the folders directly under *root* with a :func:`left_out_reason`.
+
+    A linked entry is not listed: a scan never follows one.
+    """
+    return {
+        child.name: reason
+        for child in sorted(root.iterdir())
+        if not child.is_symlink() and child.is_dir() and (reason := left_out_reason(child))
+    }
+
+
+def shown_folder_name(name: str) -> str:
+    """*name* for text or JSON: a byte that is not UTF-8 is spelled, as ``\\xff``."""
+    return os.fsencode(name).decode("utf-8", "backslashreplace")
+
+
+def left_out_message(name: str, reason: str) -> str:
+    """One line on a folder of :func:`folders_without_manifest`, for a command's warning."""
+    from novafabric._oneline import one_line  # noqa: PLC0415
+
+    shown = one_line(shown_folder_name(name), 255)
+    if reason == RUNNING:
+        return f"{shown}: {RUNNING}; skipped"
+    if reason == UNREADABLE:
+        return f"{shown} {UNREADABLE}"
+    return f"{shown} holds capsule records but no capsule.yaml"
+
+
+def left_out_fields(folders: dict[str, str]) -> dict[str, list[str]]:
+    """*folders* as the report fields ``POST /api/lineage/import`` names; empty ones left out."""
+    fields = {
+        "folders_without_capsule_yaml": NO_MANIFEST,
+        "folders_unreadable": UNREADABLE,
+        "folders_with_running_capture": RUNNING,
+    }
+    return {
+        key: names
+        for key, reason in fields.items()
+        if (names := [shown_folder_name(n) for n, why in folders.items() if why == reason])
+    }
+
+
 def manifest_marks_incomplete(capsule_dir: Path, *, prefilter: bool = False) -> bool:
     """True when ``capsule.yaml`` in *capsule_dir* carries the in-progress marker.
 

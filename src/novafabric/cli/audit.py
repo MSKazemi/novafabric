@@ -25,7 +25,12 @@ from rich.console import Console
 from rich.table import Table
 
 from novafabric import _paths as _nf_paths
-from novafabric._safe_path import PathEscapeError, UnsafePathSegmentError, safe_child
+from novafabric._safe_path import (
+    PathEscapeError,
+    UnsafePathSegmentError,
+    publishing_file,
+    safe_child,
+)
 from novafabric.cli._markup import safe
 from novafabric.cli._markup import safe as escape
 from novafabric.cli._path_arg import require_directory
@@ -35,7 +40,7 @@ from novafabric.compliance.audit import (
     ProfileValidationError,
     load_profile,
 )
-from novafabric.compliance.audit.models import AuditReport
+from novafabric.compliance.audit.models import COVERED_MEANING, AuditReport
 
 console = Console(emoji=False)
 
@@ -232,6 +237,7 @@ def _print_coverage_table(report: AuditReport) -> None:
             str(len(cov.capsule_ids)),
         )
     console.print(table)
+    console.print(f"[dim]{safe(COVERED_MEANING)}[/dim]", soft_wrap=True)
     if any(cov.evidence_not_captured for cov in report.coverages):
         console.print(
             "[dim]Not captured by this version: tool-permission-events.jsonl has no "
@@ -263,6 +269,11 @@ def audit_map(
 
     Built-in profiles: nist-ai-rmf, eu-ai-act-high-risk, gdpr, soc2-type2, iso42001,
     scientific-reproducibility.
+    "covered" means a supporting record exists, not that the obligation is met.
+    Controls about accuracy, evaluation or improvement need a score or eval result
+    in a capsule to be covered, and do not count failed model calls; controls about
+    erasure, minimisation or accuracy of personal data are at most partial.
+
     Exits 1 if any required control has no evidence, or if a scanned capsule
     carries a .seal that fails verification (a ``seal_invalid`` finding: edited
     after sealing or a damaged seal). A capsule with no .seal is an
@@ -352,6 +363,7 @@ def audit_report(
             f"{report.partial_controls} partial, "
             f"{report.missing_controls} missing, "
             f"{report.not_captured_controls} not captured by this version",
+            f"Meaning: {COVERED_MEANING}",
             "",
         ]
         for finding in report.findings:
@@ -424,6 +436,7 @@ def audit_verify(
         f"  Score    : {report.overall_score * 100:.1f}%  "
         f"({report.covered_controls}/{report.total_controls} controls covered)"
     )
+    console.print(f"  Meaning  : {safe(COVERED_MEANING)}", soft_wrap=True)
     if report.sealed_capsule_count is not None:
         seal_claim = (
             f"{report.sealed_capsule_count} of {report.capsule_count} capsules with a seal "
@@ -441,6 +454,7 @@ def audit_verify(
 
 @app.command("bundle")
 def audit_bundle(
+    ctx: typer.Context,
     data_dir: _DataDirArg = None,
     profile: _ProfileArg = "nist-ai-rmf",
     output: Annotated[
@@ -448,12 +462,23 @@ def audit_bundle(
         typer.Option("--output", "-o", help="Output ZIP path"),
     ] = Path("audit-bundle.zip"),
     require_seal: _RequireSealArg = False,
+    allow_unsafe_skips: Annotated[
+        bool,
+        typer.Option(
+            "--allow-unsafe-skips",
+            help=(
+                "Include capsules whose redaction-proof.json records unsafe_skips or "
+                "is not usable (as nova export-blob)."
+            ),
+        ),
+    ] = False,
 ) -> None:
     """Export audit evidence as a ZIP archive for a compliance profile.
 
     Includes the audit report and all contributing capsule evidence files.
     A contributing capsule holding a symbolic link refuses the bundle (exit 1,
-    nothing written).
+    nothing written), and so does one whose redaction-proof.json is missing,
+    unusable or records unsafe_skips, unless --allow-unsafe-skips.
 
     Scope: all capsules (default: where `nova capture` writes; or
     <data-dir>/capsules).
@@ -471,15 +496,26 @@ def audit_bundle(
         collect_evidence,
         contributing_capsules,
     )
+    from novafabric.compliance.export._redaction_gate import (  # noqa: PLC0415
+        UnsafeSkipsExportError,
+    )
 
     contributing_ids = contributing_capsules(report)
     try:
-        evidence = collect_evidence(engine.capsules_dir, report)
-    except CapsuleEntryError as exc:
+        evidence = collect_evidence(
+            engine.capsules_dir, report, allow_unsafe_skips=allow_unsafe_skips
+        )
+    except (CapsuleEntryError, UnsafeSkipsExportError) as exc:
         console.print(f"[red]Error:[/red] {safe(exc)}")
         raise typer.Exit(code=1) from exc
 
-    with zipfile.ZipFile(output, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+    # The default name may hold a link someone else left: it is not written through.
+    source = ctx.get_parameter_source("output")
+    chosen = source is None or source.name != "DEFAULT"
+    with (
+        publishing_file(output, chosen=chosen, parents=False) as out,
+        zipfile.ZipFile(out, "w", compression=zipfile.ZIP_DEFLATED) as zf,
+    ):
         # Write the audit report as audit-report.json at the root
         report_json = report.model_dump_json(indent=2, by_alias=True, exclude_none=True)
         zf.writestr("audit-report.json", report_json)
@@ -495,6 +531,7 @@ def audit_bundle(
         f"     Score: {report.overall_score * 100:.1f}%  "
         f"({report.covered_controls}/{report.total_controls} controls covered)"
     )
+    console.print(f"     {safe(COVERED_MEANING)}", soft_wrap=True)
 
 
 @app.command("coverage")
@@ -550,6 +587,7 @@ def audit_coverage(
         f"{report.missing_controls} missing  "
         f"/ {report.total_controls} total controls"
     )
+    console.print(f"  {safe(COVERED_MEANING)}", soft_wrap=True)
 
     _print_findings(report)
 

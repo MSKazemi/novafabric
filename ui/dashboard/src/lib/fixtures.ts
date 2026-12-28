@@ -69,6 +69,12 @@ export interface DiffReport {
   approximate_alignment?: string[];
   /** Calls whose content was not compared, when not every pair is loaded: the server's count. */
   not_compared_total?: number;
+  /** Per side, the calls capture did not record; absent when none is known lost. */
+  records_not_captured?: Record<string, Record<string, number>>;
+  /** Request settings a run did not record in comparable form; absent when all were. */
+  request_settings_not_compared?: string[];
+  /** Request settings digested under different content-digest keys; absent when none. */
+  request_settings_other_key?: string[];
   sections: {
     environment: { changes: Array<{ field: string; before: unknown; after: unknown; severity: string }> };
     model_calls: {

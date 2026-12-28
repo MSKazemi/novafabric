@@ -483,3 +483,29 @@ def test_keyed_digest_matches_the_pinned_vector(domain: str, content: str, expec
 def test_the_same_content_in_another_domain_has_another_digest() -> None:
     domain, content, expected = PINNED_VECTORS[0]
     assert cd.keyed_digest(PINNED_KEY, content, domain=domain + ".x") != expected
+
+
+def test_a_short_key_is_waited_for_once_per_process(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A key left short must not put the wait in front of every captured call."""
+    waits: list[float] = []
+    monkeypatch.setattr(cd.time, "sleep", waits.append)
+    cd.clear_digest_key_cache()
+    path = tmp_path / cd.KEY_FILE_NAME
+    write_private_file(path, b"x" * 8)
+    with pytest.raises(cd.DigestKeyMalformedError):
+        cd.cached_digest_key(tmp_path)
+    first = len(waits)
+    assert first == cd._SHORT_READ_ATTEMPTS - 1
+    with pytest.raises(cd.DigestKeyMalformedError):
+        cd.cached_digest_key(tmp_path)
+    assert len(waits) == first
+    # A repaired key is read at once, and the other checks still apply to it.
+    path.write_bytes(b"k" * cd.KEY_BYTES)
+    path.chmod(0o644)
+    with pytest.raises(cd.DigestKeyInsecureError):
+        cd.cached_digest_key(tmp_path)
+    path.chmod(0o600)
+    assert cd.cached_digest_key(tmp_path) == b"k" * cd.KEY_BYTES
+    cd.clear_digest_key_cache()

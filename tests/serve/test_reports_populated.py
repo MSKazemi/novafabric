@@ -74,6 +74,25 @@ def test_eval_regression_populated_and_score_parsing(tmp_path: Path) -> None:
     assert by_suite[("swe", "2026-05-03T00:00:00Z")]["score"] is None
 
 
+@pytest.mark.parametrize(
+    "stored", ["NaN", "Infinity", "1e999", "1" + "0" * 400, "true", '"0.9"']
+)
+def test_eval_regression_answers_no_score_for_what_is_not_a_finite_number(
+    tmp_path: Path, stored: str
+) -> None:
+    db = _db(tmp_path)
+    _make_eval_db(db)
+    con = sqlite3.connect(str(db))
+    con.execute(
+        "INSERT INTO eval_results VALUES ('bad', 1, ?, '2026-05-04T00:00:00Z', '0.51.0')",
+        (f'{{"score": {stored}}}',),
+    )
+    con.commit()
+    con.close()
+    _, rows = report_eval_regression(db, suite="bad")
+    assert [r["score"] for r in rows] == [None]
+
+
 def test_eval_regression_filters(tmp_path: Path) -> None:
     db = _db(tmp_path)
     _make_eval_db(db)
@@ -252,6 +271,28 @@ def test_release_comparison_without_a_score_is_not_evaluated(tmp_path: Path) -> 
     assert by_suite["gaia"]["reason"] == "no numeric score for vB"
     assert by_suite["swe"]["evaluated"] is False
     assert by_suite["swe"]["reason"] == "no result for vB"
+
+
+@pytest.mark.parametrize(
+    "score",
+    [float("nan"), float("inf"), float("-inf"), True, 10**400],
+    ids=["nan", "inf", "-inf", "bool", "too-large"],
+)
+@pytest.mark.parametrize("side", ["vA", "vB"])
+def test_release_comparison_newest_score_that_is_no_finite_number_is_not_evaluated(
+    tmp_path: Path, side: str, score: object
+) -> None:
+    # The newest result of *side* stands: an older score must not replace it.
+    db = _release_db(
+        tmp_path, ("gaia", "vA", 0.9), ("gaia", "vB", 0.9), ("gaia", side, score)
+    )
+    _, rows = report_release_comparison(db, "vA", "vB")
+    other = "score_b" if side == "vA" else "score_a"
+    mine = "score_a" if side == "vA" else "score_b"
+    assert rows == [{
+        "suite_name": "gaia", mine: None, other: 0.9, "delta": None,
+        "regression": False, "evaluated": False, "reason": f"no numeric score for {side}",
+    }]
 
 
 def test_release_comparison_unknown_version_is_not_found(tmp_path: Path) -> None:

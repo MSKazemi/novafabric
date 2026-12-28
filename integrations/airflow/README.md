@@ -92,6 +92,7 @@ the checking worker can read. `command` is not templated; `arguments` is.
 | Task killed, or `execution_timeout` reached | ends the command, records its capsule (status `aborted`), fails | not run, unless `trigger_rule="all_done"` |
 | `nova` not found or cannot be started, or capsule root unusable | follows the command, run uncaptured | `MISSING` |
 | `nova` starts but fails before the command | fails; the command does not run | `MISSING` |
+| The capsule directory cannot be read after the command ran (stale mount, permissions, removed) | follows the command; no capsule is referenced, and the task log says why | `MISSING` |
 | Capsule rejected, or not in this attempt's directory under `capsule_root` | | `INVALID` |
 | Reference from another deployment, run, task or map index | | `MISMATCH` |
 | Only one of the two operators names a `deployment` | | `UNKNOWN` |

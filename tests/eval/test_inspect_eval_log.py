@@ -509,3 +509,34 @@ def test_a_damaged_zstandard_member_is_refused(tmp_path: Path) -> None:
 
     with pytest.raises(InspectLogError):
         import_eval_archive(src, tmp_path / "cap")
+
+
+def test_aggregates_of_one_scorer_stay_apart_through_an_archive(tmp_path: Path) -> None:
+    members = _members()
+    header = json.loads(members["header.json"])
+    header["results"]["scores"] = [
+        {
+            "name": "match",
+            "scorer": "match",
+            "reducer": reducer,
+            "metrics": {"accuracy": {"name": "accuracy", "value": value}},
+        }
+        for reducer, value in (("mean", 0.5), ("max", 1.0))
+    ]
+    members["header.json"] = json.dumps(header).encode()
+    capsule = tmp_path / "capsule"
+    import_eval_archive(_write(tmp_path / "log.eval", members), capsule)
+    aggregates = [s for s in read_scores(capsule / SCORES_FILENAME) if s.subject_kind == "capsule"]
+    assert [(s.name, s.value) for s in aggregates] == [
+        ("match[mean]/accuracy", 0.5),
+        ("match[max]/accuracy", 1.0),
+    ]
+    out = tmp_path / "out.eval"
+    assert export_eval_archive(capsule, out) is False
+    with zipfile.ZipFile(out) as zf:
+        exported = json.loads(zf.read("header.json"))["results"]["scores"]
+    assert [
+        (e["name"], e["scorer"], e.get("reducer"), e["metrics"]["accuracy"]["value"])
+        for e in exported[:2]
+    ] == [("match", "match", "mean", 0.5), ("match", "match", "max", 1.0)]
+    assert [e["name"] for e in exported[2:]] == ["match~computed"]

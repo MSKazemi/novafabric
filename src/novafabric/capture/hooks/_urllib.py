@@ -85,8 +85,9 @@ class UrllibHook:
             return
         urllib.request.AbstractHTTPHandler.do_open = self._original_do_open  # type: ignore[method-assign]
         self._original_do_open = None
-        urllib.request.HTTPRedirectHandler.redirect_request = self._original_redirect  # type: ignore[method-assign]
-        self._original_redirect = None
+        if self._original_redirect is not None:  # None: install() failed half way
+            urllib.request.HTTPRedirectHandler.redirect_request = self._original_redirect  # type: ignore[method-assign]
+            self._original_redirect = None
 
     def _count(self, req: Any) -> UnlistedCall | None:
         """Count *req* if it is a model call nothing else records; the call when it went

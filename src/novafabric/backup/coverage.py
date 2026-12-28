@@ -23,6 +23,7 @@ from pathlib import Path, PurePosixPath
 from typing import Callable, Optional
 
 from novafabric import _capsule_fs
+from novafabric._bounded_read import read_regular_text
 from novafabric._capsule_fs import CapsuleLinkError, open_capsule_file
 from novafabric._paths import (
     capsule_dir_for_home,
@@ -36,6 +37,7 @@ from novafabric.audit import AuditLog, resolve_audit_log_path
 from novafabric.backup.models import BackupMember, CoverageEntry, MemberOrigin
 from novafabric.capsule._manifest_write import SealedCapsuleError
 from novafabric.retention.holds import (
+    DELETE_LOCK_FILENAMES,
     NO_WORKING_DIRECTORY_REASON,
     capsule_base_holds_roots,
     legacy_cli_holds_root,
@@ -97,6 +99,8 @@ COPY_COMPONENTS: tuple[tuple[str, str, bool], ...] = (
 REGISTRIES_DIR = "registries"
 #: Coverage row of the legal holds in pre-unification places, which no set takes along.
 LEGACY_HOLDS = "legacy-holds"
+#: Coverage row of the earlier seal logs (``previous_merkle_dbs``) a set leaves out.
+PREVIOUS_LOGS = "seal-previous-logs"
 _SQLITE_SIDECARS = (".db-wal", ".db-shm", ".db-journal")
 
 #: Components whose plain-copy members name data subjects (restored 0600).
@@ -467,6 +471,7 @@ def collect_extended_components(
         for name, detail in NOT_INCLUDED
     )
     out.append(_report_legacy_holds(home))
+    out.extend(_report_previous_logs(home))
     out.extend(_report_unarchived_stores(home))
     out.extend(_report_dek_row_backups(home))
     out.extend(_report_moved_stores(home))
@@ -602,6 +607,66 @@ def _other_log_note(packed: Path, config: Path) -> Optional[str]:
     )
 
 
+def _report_previous_logs(home: Path) -> list[CollectedComponent]:
+    """Name the earlier seal logs of ``previous_merkle_dbs``; none if there is none.
+
+    Capsules sealed into them are checked against them, and no set takes them along.
+    """
+    config, _ = _seal_config_source(home)
+    if not config.is_file():
+        return []
+    try:
+        from novafabric import _bounded_yaml  # noqa: PLC0415
+
+        raw = _bounded_yaml.safe_load(read_regular_text(config, encoding="utf-8"))
+        listed = raw.get("previous_merkle_dbs") if isinstance(raw, dict) else None
+        if listed is not None and not isinstance(listed, list):
+            raise ValueError("not a list")
+    except Exception as exc:  # noqa: BLE001 — malformed config never breaks a backup
+        return [
+            _skipped(
+                PREVIOUS_LOGS,
+                f"{config.name} cannot be read ({type(exc).__name__}): earlier seal logs it "
+                "may list are not in this set, so back them up yourself",
+            )
+        ]
+    from novafabric.trust.novaseal.log_location import (  # noqa: PLC0415
+        MerkleLocationError,
+        is_plain_path,
+        normalize_location,
+    )
+
+    packed = home / MERKLE_DB
+    unshown = "a log at a location not shown here (it may hold a password)"
+    left: list[str] = []
+    for value in listed or []:
+        try:
+            location = normalize_location(str(value))
+        except MerkleLocationError:
+            left.append(unshown)
+            continue
+        if isinstance(location, str):
+            left.append("a Postgres log")  # never record the DSN
+        elif not (packed.is_file() and location.resolve() == packed.resolve()):
+            left.append(str(location) if is_plain_path(str(location)) else unshown)
+    if not left:
+        return []
+    return [
+        _skipped(
+            PREVIOUS_LOGS,
+            "NOT in this set: the earlier seal log(s) that previous_merkle_dbs lists "
+            f"({', '.join(left)}). Capsules sealed into them cannot be checked against their "
+            "log without them, so back them up yourself",
+        )
+    ]
+
+
+def _skipped(name: str, detail: str) -> CollectedComponent:
+    return CollectedComponent(
+        members=[], coverage=CoverageEntry(component=name, status="skipped", detail=detail)
+    )
+
+
 def _collect_registries(
     home: Path, stage: Path, member_fn: Callable[..., BackupMember]
 ) -> CollectedComponent:
@@ -612,7 +677,10 @@ def _collect_registries(
         return _absent(name)
     dest_dir = stage / REGISTRIES_DIR
     copied = copy_tree_files(
-        src_dir, dest_dir, skip=lambda rel: rel.endswith((".db", *_SQLITE_SIDECARS))
+        src_dir,
+        dest_dir,
+        # The delete locks are empty and belong to the running processes.
+        skip=lambda rel: rel.endswith((".db", *_SQLITE_SIDECARS)) or rel in DELETE_LOCK_FILENAMES,
     )
     listing = _capsule_fs.list_capsule(src_dir, operation=_COPY_OPERATION, error=CapsuleLinkError)
     databases = [rel for rel in listing.files if rel.endswith(".db")]
@@ -634,6 +702,16 @@ def _collect_registries(
         members=members,
         coverage=CoverageEntry(component=name, status="included"),
     )
+
+
+def _holds_more_than_locks(root: Path) -> bool:
+    """True when *root* is a directory with more than the lock files of deletes in it."""
+    if not root.is_dir():
+        return False
+    try:
+        return any(name not in DELETE_LOCK_FILENAMES for name in os.listdir(root))
+    except OSError:  # it cannot be listed, so it cannot be called empty
+        return True
 
 
 def _report_legacy_holds(home: Path) -> CollectedComponent:
@@ -659,7 +737,7 @@ def _report_legacy_holds(home: Path) -> CollectedComponent:
             if reason == NO_WORKING_DIRECTORY_REASON:
                 raise CoverageError(f"legal holds at {path} {reason}")
             unreachable.append(f"{path} {reason}")
-        elif root.is_dir() and root.resolve() != canonical:
+        elif _holds_more_than_locks(root) and root.resolve() != canonical:
             found.append(str(root))
     notes = []
     if found:
@@ -933,7 +1011,7 @@ def _merkle_uri_from_config(config_path: Path) -> tuple[Optional[str], Optional[
 
         from novafabric import _bounded_yaml  # noqa: PLC0415
 
-        raw = _bounded_yaml.safe_load(config_path.read_text(encoding="utf-8"))
+        raw = _bounded_yaml.safe_load(read_regular_text(config_path, encoding="utf-8"))
     except Exception as exc:  # noqa: BLE001 — malformed config never breaks a backup
         return None, f"{config_path.name} cannot be read ({type(exc).__name__})"
     if raw is not None and not isinstance(raw, dict):
@@ -957,7 +1035,7 @@ def _seal_config_files(config_path: Path) -> tuple[dict[str, Path], list[str]]:
 
         from novafabric import _bounded_yaml  # noqa: PLC0415
 
-        raw = _bounded_yaml.safe_load(config_path.read_text())
+        raw = _bounded_yaml.safe_load(read_regular_text(config_path))
     except Exception:  # noqa: BLE001 — a malformed yaml still gets backed up itself
         return files, [
             f"{config_path.name} cannot be read, so the key and certificate it names are unknown"

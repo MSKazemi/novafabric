@@ -8,6 +8,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+import pytest
 from typer.testing import CliRunner
 
 from novafabric.cli.main import app
@@ -68,3 +69,14 @@ def test_malformed_redaction_exits_two(tmp_path):
     doc = {"decision_ref": "d", "redactions": [{"digest": "x"}]}  # missing exemption_ref
     result = runner.invoke(app, ["export-foia", str(_write(tmp_path, doc))])
     assert result.exit_code == 2
+
+
+@pytest.mark.parametrize("value", ["sha256:abc", {"a": "b"}, 7, None, ["x", 2]])
+def test_record_index_of_the_wrong_type_exit_two_without_a_record(tmp_path, value):
+    doc = {**_DOC, "record_index": value}
+    result = runner.invoke(
+        app, ["export-foia", str(_write(tmp_path, doc)), "--json"]
+    )
+    assert result.exit_code == 2, result.output
+    assert "record_index must" in " ".join(result.stderr.split())
+    assert result.stdout == ""

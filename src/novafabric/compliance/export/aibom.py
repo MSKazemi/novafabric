@@ -22,7 +22,8 @@ CycloneDX 1.7 additions over 1.6:
   - ``metadata.lifecycles`` documents the BOM phase (``post-build`` for completed runs)
   - ``modelCard.considerations.technicalLimitations`` documents known model restrictions
     (relevant for CRA Art.9)
-  - ``components`` can include ``type: "data"`` entries for datasets via ``lineage_datasets``
+  - ``components`` can include ``type: "data"`` entries for the datasets the run recorded
+    (``assets.jsonl``, ``lineage.jsonl``) and for a manifest's ``lineage_datasets``
 
 No CycloneDX SDK dependency — the format is plain JSON per the ECMA-424 2nd Edition spec.
 """
@@ -30,11 +31,11 @@ No CycloneDX SDK dependency — the format is plain JSON per the ECMA-424 2nd Ed
 from __future__ import annotations
 
 import json
-import os
 import re
 import reprlib
 import uuid
-from collections.abc import Callable, Iterable
+from collections import Counter
+from collections.abc import Callable, Iterable, Iterator
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -50,7 +51,19 @@ from novafabric._capsule_fs import (
     read_required_capsule_member,
 )
 from novafabric._lines import parse_jsonl_text
+from novafabric._safe_path import publish_bytes
+from novafabric._skipped_lines import count_skipped_lines
 from novafabric.capture.record_roles import logical_model_calls
+from novafabric.compliance.export._aibom_datasets import (
+    BY_MASK,
+    BY_PII,
+    PII_MARKER,
+    TYPE_NOT_RECORDED,
+    RecordedDataset,
+    publishable,
+    recorded_datasets,
+    withheld_by,
+)
 from novafabric.compliance.export._seal_guard import sealed_export
 from novafabric.cost.pricing_catalog import measured_tokens, tokens_incomplete
 
@@ -94,6 +107,12 @@ class AIBOMDocument(BaseModel):
     capsule_id: str = ""
     run_id: str = ""
     generated_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
+    #: Per capsule file, the lines and records that could not be read into the BOM.
+    left_out: dict[str, int] = Field(default_factory=dict)
+    #: Datasets, and other components, not listed to keep the file within
+    #: :data:`MAX_AIBOM_BYTES`.
+    datasets_left_out: int = 0
+    components_left_out: int = 0
 
 
 def _sha256_hashes(digest: Any) -> list[dict[str, str]]:
@@ -107,6 +126,28 @@ def _sha256_hashes(digest: Any) -> list[dict[str, str]]:
     return [{"alg": "SHA-256", "content": value.lower()}]
 
 
+def _publishable_tree(value: Any) -> Any:
+    """*value* with every string in it passed through :func:`publishable`."""
+    if isinstance(value, str):
+        return publishable(value)
+    if isinstance(value, dict):
+        return {key: _publishable_tree(item) for key, item in value.items()}
+    if isinstance(value, list):
+        return [_publishable_tree(item) for item in value]
+    return value
+
+
+def _finished(component: AIBOMComponent) -> AIBOMComponent:
+    """*component* as it is written: publishable, and its version within the schema."""
+    done = AIBOMComponent(**_publishable_tree(component.model_dump()))
+    if len(done.version) > _MAX_VERSION_CHARS:
+        done.properties.append(
+            {"name": "nova:version_cut", "value": f"{len(done.version)} characters recorded"}
+        )
+        done.version = done.version[: _MAX_VERSION_CHARS - len(_CUT_MARK)] + _CUT_MARK
+    return done
+
+
 def _as_strings(value: Any) -> list[str]:
     """A manifest note as a list: a bare string is one entry, not one per character."""
     if not value:
@@ -118,8 +159,21 @@ def _as_strings(value: Any) -> list[str]:
 # Exporter
 # ---------------------------------------------------------------------------
 
-#: The capsule streams a BOM is built from.
-BOM_STREAMS = ("model-calls.jsonl", "tool-calls.jsonl")
+#: The call streams of a capsule; the dataset files are read by ``recorded_datasets``.
+_CALL_STREAMS = ("model-calls.jsonl", "tool-calls.jsonl")
+
+#: The name of a model component that stands for no recorded model name.
+_UNNAMED_MODEL = "unknown-model"
+#: Manifest keys that say something of a model without naming it.
+_MANIFEST_MODEL_KEYS = ("model_version", "provider", "input_tokens", "output_tokens")
+
+#: The largest ``aibom.json`` the dashboard reads; no larger one is built.
+MAX_AIBOM_BYTES = 16 * 1024 * 1024
+#: Room kept for the properties added once the components are known.
+_NOTES_BYTES = 2048
+#: ``maxLength`` of a component ``version`` in the CycloneDX 1.7 schema.
+_MAX_VERSION_CHARS = 1024
+_CUT_MARK = "...[cut]"
 
 
 #: A validation error repeats this much of a value of the document.
@@ -206,14 +260,15 @@ class AIBOMExporter:
             model_card_ref: NF-056 R6 — ``auto`` (registry URI derived from the model
                 id) or an explicit path/URI; adds a ``model-card`` external reference to
                 every ``machine-learning-model`` component. ``None`` = omit.
-            include_datasets: emit ``type: "data"`` dataset components from lineage
-                (default on; unchanged behavior). ``--no-include-datasets`` suppresses them.
+            include_datasets: emit ``type: "data"`` components for the datasets the run
+                recorded in ``assets.jsonl`` and ``lineage.jsonl``, and for a manifest's
+                ``lineage_datasets`` (default on). ``--no-include-datasets`` suppresses
+                them, and the two files are then not read.
 
         Returns:
             A populated :class:`AIBOMDocument`.
 
-        With every option at its default the output is byte-for-byte identical to the
-        pre-NF-056 exporter (additive, opt-in).
+        ``citations``, ``tlp`` and ``model_card_ref`` add to the output only when given.
         """
         if tlp is not None and tlp not in TLP_MARKERS:
             raise ValueError(
@@ -254,11 +309,45 @@ class AIBOMExporter:
         )
 
         model_specs = self._model_specs(manifest, capsule_dir)
+        no_model = not model_specs
+        explicit_card = model_card_ref if model_card_ref != "auto" else None
+        # A model card, a model digest and the like can only be written on a model
+        # component. A run without a model call gets one only to carry such data.
+        if no_model and (
+            model_card
+            or recorded_model_digest
+            or explicit_card
+            or any(manifest.get(key) for key in _MANIFEST_MODEL_KEYS)
+        ):
+            model_specs = [{
+                "name": _UNNAMED_MODEL,
+                "version": manifest.get("model_version", ""),
+                "provider": manifest.get("provider", ""),
+                "call_count": 0,
+                "unnamed": True,
+                "no_call": True,
+            }]
         for spec in model_specs:
             model_props = [
                 {"name": "nova:provider", "value": spec["provider"]},
                 {"name": "nova:run_id", "value": run_id},
             ]
+            unnamed = spec.get("unnamed", False)
+            if unnamed:
+                model_props.append({"name": "nova:model_name", "value": "not-recorded"})
+            if spec.get("no_call"):
+                model_props.append({"name": "nova:model_calls", "value": "none"})
+                description = (
+                    f"Placeholder, not a captured model: run {run_id} records no model "
+                    "call; this carries the model data recorded or given for the run"
+                )
+            elif unnamed:
+                description = (
+                    f"Placeholder: model calls of NovaFabric run {run_id} "
+                    "that record no model name"
+                )
+            else:
+                description = f"AI model captured in NovaFabric run {run_id}"
             for prop_key, manifest_key in (
                 ("nova:input_tokens", "input_tokens"),
                 ("nova:output_tokens", "output_tokens"),
@@ -286,13 +375,14 @@ class AIBOMExporter:
                     type="machine-learning-model",
                     name=spec["name"],
                     version=spec["version"],
-                    description=f"AI model captured in NovaFabric run {run_id}",
+                    description=description,
                     properties=model_props,
                     model_card=model_card,
                     hashes=model_hashes,
+                    # A given URI is kept; none is derived from a name never recorded.
                     external_references=(
                         self._model_card_ref(spec["name"], spec["version"], model_card_ref)
-                        if model_card_ref
+                        if model_card_ref and (explicit_card or not unnamed)
                         else []
                     )
                     + model_evidence,
@@ -333,34 +423,49 @@ class AIBOMExporter:
                 )
             )
 
-        # Dataset components (CycloneDX 1.7 type: "data") from lineage_datasets.
+        left_out = count_skipped_lines(capsule_dir, *_CALL_STREAMS)
+        manifest_datasets: list[Any] = []
+        recorded: list[RecordedDataset] = []
+
+        # Dataset components (CycloneDX 1.7 type: "data"): a manifest's
+        # ``lineage_datasets``, which capture does not write, then what the run recorded.
         if include_datasets:
-            for ds in manifest.get("lineage_datasets", []):
-                ds_name = ds if isinstance(ds, str) else ds.get("name", "unknown-dataset")
-                ds_version = "" if isinstance(ds, str) else str(ds.get("version", ""))
-                ds_type = "" if isinstance(ds, str) else ds.get("type", "")
-                ds_props = [{"name": "nova:dataset_type", "value": ds_type}] if ds_type else []
-                ds_hash = "" if isinstance(ds, str) else str(ds.get("hash", ""))
-                ds_hashes = _sha256_hashes(ds_hash) if citations else []
-                if citations and ds_hash and not ds_hashes:
-                    ds_props.append({"name": "nova:recorded_digest", "value": ds_hash})
-                ds_evidence = self._evidence_refs(
-                    ds_hashes[0]["content"] if ds_hashes else capsule_digest,
-                    run_id,
-                    f"datasets/{ds_name}",
-                    inclusion_proof,
-                )
-                components.append(
-                    AIBOMComponent(
-                        type="data",
-                        name=ds_name,
-                        version=ds_version,
-                        description=f"Dataset referenced in run {run_id}",
-                        properties=ds_props,
-                        hashes=ds_hashes,
-                        external_references=ds_evidence,
-                    )
-                )
+            manifest_datasets = list(manifest.get("lineage_datasets", []))
+            listed = {
+                (str(name), version)
+                for name, version in map(self._manifest_dataset_id, manifest_datasets)
+            }
+            recorded, unread = recorded_datasets(capsule_dir)
+            left_out.update(unread)
+            # A withheld name may be another dataset than the manifest's, so it stays.
+            recorded = [
+                d
+                for d in recorded
+                if d.registry != "local" or d.withheld or (d.name, d.version) not in listed
+            ]
+
+        # Components are built one at a time, as the file takes them: each cited one holds
+        # its own copy of the inclusion proof.
+        manifest_components = (
+            self._manifest_dataset_component(
+                ds,
+                run_id,
+                citations=citations,
+                capsule_digest=capsule_digest,
+                inclusion_proof=inclusion_proof,
+            )
+            for ds in manifest_datasets
+        )
+        recorded_components = (
+            self._dataset_component(
+                dataset,
+                run_id,
+                citations=citations,
+                capsule_digest=capsule_digest,
+                inclusion_proof=inclusion_proof,
+            )
+            for dataset in recorded
+        )
 
         from importlib.metadata import version as _pkg_version
 
@@ -370,7 +475,7 @@ class AIBOMExporter:
             _nova_version = "0.0.0"
 
         # CycloneDX 1.5+ requires metadata.tools as {components:[...]} object.
-        metadata = {
+        metadata: dict[str, Any] = {
             "timestamp": datetime.now(timezone.utc).isoformat(),
             "tools": {
                 "components": [
@@ -391,16 +496,95 @@ class AIBOMExporter:
             },
         }
 
+        properties: list[dict[str, str]] = []
         # NF-056 R5: TLP distribution marker in metadata.properties (opt-in).
         if tlp is not None:
-            metadata["properties"] = [{"name": "novafabric:tlp", "value": tlp}]
+            properties.append({"name": "novafabric:tlp", "value": tlp})
+        # Said in the file too: a reader of the BOM does not see the command's warnings.
+        if no_model:
+            properties.append(
+                {
+                    "name": "nova:models",
+                    "value": "none: no model call was read and the manifest names no model",
+                }
+            )
+        if model_card_ref == "auto" and (
+            no_model or any(spec.get("unnamed") for spec in model_specs)
+        ):
+            properties.append(
+                {
+                    "name": "nova:model_card_ref",
+                    "value": "auto: no URI is derived for a model with no recorded name",
+                }
+            )
+        # Otherwise on a model component.
+        if not model_specs:
+            properties.append({"name": "nova:run_id", "value": publishable(run_id)})
+        properties.extend(
+            {"name": "nova:records_left_out", "value": f"{name}: {count}"}
+            for name, count in left_out.items()
+        )
+        withheld: Counter[str] = Counter()
+        for dataset in recorded:
+            withheld.update(dataset.withheld)
+        properties.extend(
+            {"name": "nova:records_with_withheld_name", "value": f"{name}: {count}"}
+            for name, count in sorted(withheld.items())
+        )
+        # With no model component, the citation of the capsule goes on the run itself.
+        if not model_specs and model_evidence:
+            metadata["component"]["externalReferences"] = model_evidence
+        metadata = _publishable_tree(metadata)
+        if properties:
+            metadata["properties"] = properties
 
-        return AIBOMDocument(
+        document = AIBOMDocument(
             metadata=metadata,
-            components=components,
             capsule_id=str(capsule_dir.name),
             run_id=run_id,
+            left_out=left_out,
         )
+        # No dataset with a citation is smaller than this.
+        smallest_dataset = self._written_size(
+            _finished(
+                AIBOMComponent(
+                    type="data",
+                    name="",
+                    external_references=self._evidence_refs(
+                        capsule_digest, run_id, "", inclusion_proof
+                    ),
+                )
+            )
+        )
+        causes = {by for dataset in recorded for by in dataset.withheld_by}
+        causes |= self._fit(
+            document,
+            components,
+            (manifest_components, len(manifest_datasets)),
+            (recorded_components, len(recorded)),
+            smallest_dataset,
+        )
+        if PII_MARKER in json.dumps(document.metadata, ensure_ascii=False, default=str):
+            causes.add(BY_PII)
+        for cause, name, value in (
+            (
+                BY_PII,
+                "nova:pii_withheld",
+                f"{PII_MARKER} stands for data kept from this file (--pii-subject);"
+                " entries with the same marked name may be different assets",
+            ),
+            (
+                BY_MASK,
+                "nova:names_masked",
+                "[MASKED...] and [REDACTED...] stand for masked text;"
+                " entries with the same masked name may be different assets",
+            ),
+        ):
+            if cause in causes:
+                document.metadata.setdefault("properties", []).append(
+                    {"name": name, "value": value}
+                )
+        return document
 
     def to_payload(self, document: AIBOMDocument) -> dict[str, Any]:
         """Return the CycloneDX 1.7 JSON payload dict for *document*."""
@@ -414,8 +598,13 @@ class AIBOMExporter:
             "components": [self._component_to_cdx(c) for c in document.components],
         }
 
-    def export_json(self, document: AIBOMDocument, output_path: Path) -> Path:
+    def export_json(
+        self, document: AIBOMDocument, output_path: Path, *, chosen: bool = True
+    ) -> Path:
         """Write the CycloneDX ML-BOM to *output_path* as JSON.
+
+        *chosen* is ``False`` for the default ``<capsule>/aibom.json``: a file there
+        with a second name is replaced by a new one, not written into.
 
         Never writes through a symlink at *output_path*: the default target is
         ``<capsule>/aibom.json``, and a link planted there (dangling or not)
@@ -428,28 +617,230 @@ class AIBOMExporter:
         from novafabric.capsule._manifest_write import check_export_target  # noqa: PLC0415
 
         check_export_target(output_path)
+        # Rendered before anything is opened: a failure here leaves the earlier file.
+        data = json.dumps(self.to_payload(document), indent=2, default=str).encode("utf-8")
         if capsule_root_is_pinned(output_path.parent):
             # Written into the pinned directory, or not at all: a name that means
             # another capsule by now gets nothing.
             with open_capsule_file_for_write(
                 output_path.parent, output_path.name, mode="w", operation="nova aibom generate"
             ) as out:
-                out.write(json.dumps(self.to_payload(document), indent=2, default=str).encode())
+                out.write(data)
             return output_path
-        output_path.parent.mkdir(parents=True, exist_ok=True)
-        flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_NOFOLLOW", 0)
+        linked = CapsuleLinkError(
+            f"{output_path} is a symlink; an AI-BOM is never written through one",
+            links=(output_path.name,),
+        )
+        if output_path.is_symlink():
+            raise linked
         try:
-            fd = os.open(output_path, flags, 0o644)
+            publish_bytes(
+                output_path, data, chosen=chosen, follow_links=False, new_mode=0o644
+            )
         except OSError as exc:
             if output_path.is_symlink():
-                raise CapsuleLinkError(
-                    f"{output_path} is a symlink; an AI-BOM is never written through one",
-                    links=(output_path.name,),
-                ) from exc
+                raise linked from exc
             raise
-        with os.fdopen(fd, "w", encoding="utf-8") as fh:
-            json.dump(self.to_payload(document), fh, indent=2, default=str)
         return output_path
+
+    def _written_size(self, component: AIBOMComponent) -> int:
+        """The bytes *component* adds to the file :meth:`export_json` writes."""
+        text = json.dumps(self._component_to_cdx(component), indent=2, default=str)
+        # Two levels deep in the file, and followed by a comma.
+        return len(text) + 4 * (text.count("\n") + 1) + 2
+
+    def _fit(
+        self,
+        document: AIBOMDocument,
+        components: list[AIBOMComponent],
+        manifest_datasets: tuple[Iterator[AIBOMComponent], int],
+        recorded: tuple[Iterator[AIBOMComponent], int],
+        smallest_dataset: int,
+    ) -> set[str]:
+        """Add to *document* what keeps its file within :data:`MAX_AIBOM_BYTES`.
+
+        The datasets come as ``(components, count)``. Each is built, measured and, if it
+        does not fit, dropped before the next, and none is built once none can fit. The
+        recorded datasets are the first to be left out: none is listed when one of the
+        other components does not fit.
+
+        Returns what withheld text of the components listed (:func:`withheld_by`).
+        """
+
+        def room_left() -> int:
+            text = json.dumps(self.to_payload(document), indent=2, default=str)
+            return MAX_AIBOM_BYTES - _NOTES_BYTES - len(text)
+
+        def say(name: str, value: str) -> None:
+            document.metadata.setdefault("properties", []).append(
+                {"name": name, "value": value}
+            )
+
+        causes: set[str] = set()
+        room = 0
+
+        def add(component: AIBOMComponent) -> None:
+            nonlocal room
+            done = _finished(component)
+            size = self._written_size(done)
+            if size > room:
+                if done.type == "data":
+                    document.datasets_left_out += 1
+                else:
+                    document.components_left_out += 1
+                return
+            room -= size
+            document.components.append(done)
+            causes.update(withheld_by(done.name, done.version))
+            if any(PII_MARKER in prop["value"] for prop in done.properties) or (
+                done.model_card
+                and PII_MARKER in json.dumps(done.model_card, ensure_ascii=False, default=str)
+            ):
+                causes.add(BY_PII)
+
+        def add_datasets(datasets: tuple[Iterator[AIBOMComponent], int]) -> None:
+            """Add those that fit; the ones never built are only counted."""
+            built, count = datasets
+            taken = 0
+            while taken < count and room >= smallest_dataset:
+                add(next(built))
+                taken += 1
+            document.datasets_left_out += count - taken
+
+        room = room_left()
+        # A very large inclusion proof on the run itself leaves no room for anything.
+        if room < 0 and document.metadata["component"].pop("externalReferences", None):
+            say("nova:citation_left_out", "the capsule citation is too large for the file")
+            room = room_left()
+        for component in components:
+            add(component)
+        add_datasets(manifest_datasets)
+        if document.datasets_left_out or document.components_left_out:
+            document.datasets_left_out += recorded[1]
+        else:
+            add_datasets(recorded)
+        for name, count in (
+            ("nova:datasets_left_out", document.datasets_left_out),
+            ("nova:components_left_out", document.components_left_out),
+        ):
+            if count:
+                say(name, f"{count}: not listed, to keep the file within {MAX_AIBOM_BYTES} bytes")
+        return causes
+
+    @staticmethod
+    def _manifest_dataset_id(ds: Any) -> tuple[str, str]:
+        """``(name, version)`` of an entry of a manifest's ``lineage_datasets``."""
+        if isinstance(ds, str):
+            return ds, ""
+        return ds.get("name", "unknown-dataset"), str(ds.get("version", ""))
+
+    def _manifest_dataset_component(
+        self,
+        ds: Any,
+        run_id: str,
+        *,
+        citations: bool,
+        capsule_digest: str | None,
+        inclusion_proof: dict[str, Any] | None,
+    ) -> AIBOMComponent:
+        """The ``type: "data"`` component of a dataset the manifest lists."""
+        ds_name, ds_version = self._manifest_dataset_id(ds)
+        ds_type = "" if isinstance(ds, str) else ds.get("type", "")
+        ds_props = [{"name": "nova:dataset_type", "value": ds_type}] if ds_type else []
+        ds_hash = "" if isinstance(ds, str) else str(ds.get("hash", ""))
+        ds_hashes = _sha256_hashes(ds_hash) if citations else []
+        if citations and ds_hash and not ds_hashes:
+            ds_props.append({"name": "nova:recorded_digest", "value": ds_hash})
+        return AIBOMComponent(
+            type="data",
+            name=ds_name,
+            version=ds_version,
+            description=f"Dataset referenced in run {run_id}",
+            properties=ds_props,
+            hashes=ds_hashes,
+            external_references=self._evidence_refs(
+                ds_hashes[0]["content"] if ds_hashes else capsule_digest,
+                run_id,
+                f"datasets/{ds_name}",
+                inclusion_proof,
+            ),
+        )
+
+    def _dataset_component(
+        self,
+        dataset: RecordedDataset,
+        run_id: str,
+        *,
+        citations: bool,
+        capsule_digest: str | None,
+        inclusion_proof: dict[str, Any] | None,
+    ) -> AIBOMComponent:
+        """The ``type: "data"`` component of a dataset the run recorded."""
+        if dataset.resolution == "unresolved":
+            description = (
+                f"Dataset requested in run {run_id}; the reference did not resolve, "
+                "so no version or hash is recorded"
+            )
+        elif dataset.asset_type == TYPE_NOT_RECORDED:
+            description = (
+                f"Asset consumed in run {run_id}; the capsule does not record its type"
+            )
+        else:
+            description = f"Dataset recorded in run {run_id}"
+
+        props = [
+            {"name": "nova:asset_type", "value": dataset.asset_type},
+            {"name": "nova:dataset_resolution", "value": dataset.resolution},
+        ]
+        if dataset.registry != "local":
+            props.append({"name": "nova:registry", "value": dataset.registry})
+        for name, values in (
+            ("nova:recorded_in", dataset.recorded_in),
+            ("nova:status_at_consumption", dataset.statuses),
+            ("nova:requested_ref", dataset.requested),
+        ):
+            props.extend({"name": name, "value": value} for value in values)
+
+        if dataset.withheld:
+            props.extend(
+                {"name": "nova:name_withheld", "value": by} for by in dataset.withheld_by
+            )
+            props.extend(
+                {"name": "nova:withheld_records", "value": f"{name}: {count}"}
+                for name, count in dataset.withheld.items()
+            )
+        if citations and dataset.bad_digest:
+            props.append(
+                {
+                    "name": "nova:recorded_digest_left_out",
+                    "value": "not a sha256:<64 hex> digest",
+                }
+            )
+
+        # Two different recorded digests: neither is stated as the dataset's hash.
+        hashes: list[dict[str, str]] = []
+        if citations:
+            if len(dataset.digests) == 1:
+                hashes = _sha256_hashes(dataset.digests[0])
+            if not hashes:
+                props.extend(
+                    {"name": "nova:recorded_digest", "value": digest}
+                    for digest in dataset.digests
+                )
+        return AIBOMComponent(
+            type="data",
+            name=dataset.name,
+            version=dataset.version,
+            description=description,
+            properties=props,
+            hashes=hashes,
+            external_references=self._evidence_refs(
+                hashes[0]["content"] if hashes else capsule_digest,
+                run_id,
+                f"datasets/{dataset.name}",
+                inclusion_proof,
+            ),
+        )
 
     # ------------------------------------------------------------------
     # Helpers
@@ -476,9 +867,10 @@ class AIBOMExporter:
         1. An explicit manifest ``model``/``model_id`` — preserves prior behaviour for
            callers that synthesise a manifest.
         2. Otherwise the distinct models in ``model-calls.jsonl``, which is what
-           `nova capture` actually writes.
-        3. Otherwise a single ``unknown-model`` placeholder, because CycloneDX requires
-           at least one ``machine-learning-model`` component.
+           `nova capture` actually writes. Calls that name no model share one component,
+           marked ``unnamed``.
+        3. Otherwise none. CycloneDX requires no model component, and a placeholder for a
+           run without a model call reads as a model that was captured.
         """
         explicit = manifest.get("model") or manifest.get("model_id")
         if explicit:
@@ -493,12 +885,11 @@ class AIBOMExporter:
         # ADR-0305: call_count counts logical calls, not wire attempts.
         for call in logical_model_calls(self._read_jsonl(capsule_dir / "model-calls.jsonl")):
             name = call.get("gen_ai.response.model") or call.get("gen_ai.request.model")
-            if not name:
-                continue
             entry = aggregated.setdefault(
-                str(name),
+                str(name or ""),
                 {
-                    "name": str(name),
+                    "name": str(name or _UNNAMED_MODEL),
+                    "unnamed": not name,
                     "version": "",
                     "provider": str(call.get("gen_ai.system") or ""),
                     "call_count": 0,
@@ -515,15 +906,12 @@ class AIBOMExporter:
             entry["calls_without_tokens"] = entry.get("calls_without_tokens", 0) + (
                 tokens_incomplete(call)
             )
-        if aggregated:
-            return [aggregated[k] for k in sorted(aggregated)]
-
-        return [{
-            "name": "unknown-model",
-            "version": manifest.get("model_version", ""),
-            "provider": manifest.get("provider", ""),
-            "call_count": 0,
-        }]
+        specs = [aggregated[k] for k in sorted(aggregated)]
+        if len(specs) == 1 and specs[0]["unnamed"]:
+            # No name at all: what the manifest says of the model is about these calls.
+            specs[0]["version"] = manifest.get("model_version", "")
+            specs[0]["provider"] = specs[0]["provider"] or manifest.get("provider", "")
+        return specs
 
     def _tool_specs(self, capsule_dir: Path) -> list[dict[str, Any]]:
         """Distinct tools actually invoked, from ``tool-calls.jsonl``."""
@@ -640,7 +1028,7 @@ class AIBOMExporter:
         reference: dict[str, Any] = {
             "type": "evidence",
             # ``url`` is an IRI reference, so a space in a name is escaped.
-            "url": f"capsule://{quote(f'{run_id}/{location_suffix}')}",
+            "url": f"capsule://{quote(publishable(f'{run_id}/{location_suffix}'))}",
             "hashes": _sha256_hashes(digest),
         }
         if inclusion_proof:

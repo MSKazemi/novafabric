@@ -39,6 +39,7 @@ def _capsule(capsules: Path, run_id: str) -> None:
     d.mkdir(parents=True)
     (d / "capsule.yaml").write_text(f"run_id: {run_id}\nstatus: success\n")
     (d / "env.lock").write_text("python: 3.12\n")
+    (d / "redaction-proof.json").write_text("{}")
     (d / "model-calls.jsonl").write_text(json.dumps({"model": "gpt-4"}) + "\n")
     (d / "lineage.jsonl").write_text(json.dumps({"edge_type": "contains"}) + "\n")
 

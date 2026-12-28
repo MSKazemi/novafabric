@@ -68,6 +68,9 @@ def capsules(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     monkeypatch.setenv("NOVA_PII_PEPPER", PEPPER)
     monkeypatch.setenv("NOVAFABRIC_AUDIT_LOG_PATH", str(tmp_path / "audit.jsonl"))
     monkeypatch.delenv("NOVAFABRIC_CAPSULE_DIR", raising=False)
+    # These tests are about which capsules keep a key, not about the Art.17(3)(b) window,
+    # which a preview judges too and which the key made here is inside.
+    monkeypatch.setenv("NOVA_AI_ACT_RETENTION_MONTHS", "0")
     store = DEKStore(home / "dek.db")
     store.get_or_create_dek(SUBJECT)
     store.close()
@@ -1471,6 +1474,30 @@ def test_a_kept_capsule_whose_text_cannot_be_read_keeps_the_key(
 
     assert _key_is_live(capsules)
     assert _reasons()["run-dev"] == ("skipped", "inventory_incomplete: run-old")
+
+
+@pytest.mark.parametrize("break_it", ["link", "over the limit"])
+def test_one_unexaminable_capsule_stops_the_shred_of_an_unrelated_subject(
+    capsules: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, break_it: str
+) -> None:
+    monkeypatch.setattr("novafabric.pii.envelope.PROBE_MAX_BYTES", 1024, raising=False)
+    _new_key(capsules, "bob")
+    old = _captured(
+        _capsule(capsules, "run-old", env="prod"), subject="bob", where="model-calls.jsonl"
+    )
+    if break_it == "link":
+        (old / "model-calls.jsonl").rename(tmp_path / "moved.jsonl")
+        (old / "model-calls.jsonl").symlink_to(tmp_path / "moved.jsonl")
+    else:
+        (old / "model-calls.jsonl").write_text("x" * 4096 + "\n")
+
+    result = _apply("--yes")
+
+    assert _key_is_live(capsules)
+    outcome, reason = _reasons()["run-dev"]
+    assert outcome == "skipped"
+    assert reason is not None and reason.startswith("inventory_incomplete: run-old")
+    assert "stop the crypto-shred of any subject" in result.stderr
 
 
 def _bob_stays(capsules: Path) -> Path:

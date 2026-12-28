@@ -46,13 +46,18 @@ from typing import Any
 
 from novafabric.capture.secrets import mask_secret_flag_values
 from novafabric.runners._env import scrub_client_output, shell_safe_env
+from novafabric.runners._local import _incomplete
 from novafabric.runners._options import coerce_str_dict, directive_value
 from novafabric.runners._poll import (
     LOG_SETTLE_POLLS,
+    NOT_RUN_ERROR,
+    NOT_RUN_EXIT,
     cancel_after_deadline,
     cancel_on_interrupt,
     cancel_submit_on_interrupt,
     cancel_unconfirmed,
+    command_not_run,
+    enter_submit_dir,
     jittered_sleep,
     pbs_walltime_s,
     read_finished_logs,
@@ -102,7 +107,7 @@ _PBS_SCRIPT_TEMPLATE = """\
 #PBS -e {log_dir}/stderr.{run_id}.log
 #PBS -r n
 {forward_pythonpath}
-cd "$PBS_O_WORKDIR"
+{enter_dir}
 
 {extra_exports}# NovaFabric sitecustomize injection — enables wire-level capture on compute node
 export PYTHONPATH={sitecustomize_dir}${{PYTHONPATH:+":$PYTHONPATH"}}
@@ -281,6 +286,11 @@ class PBSRunner:
                 "#PBS -v PYTHONPATH\n" if os.environ.get("PYTHONPATH") else ""
             ),
             status_file=_shell_quote(str(status_path)),
+            # An unset variable counts as a failure: ``cd ""`` goes nowhere and succeeds.
+            enter_dir=enter_submit_dir(
+                '[ -n "$PBS_O_WORKDIR" ] && cd "$PBS_O_WORKDIR"', '"$PBS_O_WORKDIR"',
+                spec.capsule_dir,
+            ),
         )
         script_content = render(
             command=" ".join(_shell_quote(a) for a in spec.command),
@@ -293,7 +303,9 @@ class PBSRunner:
         )
         script_path = spec.capsule_dir / f"nova-{spec.run_id[:8]}.pbs"
         try:
-            script_path.write_text(recorded)
+            # Escaped, not the raw bytes: a copy that is not UTF-8 would be scanned
+            # as a binary, without the rules that mask a value by its name.
+            script_path.write_text(recorded, errors="backslashreplace")
         except OSError as exc:
             return RunnerJobResult(
                 exit_code=127,
@@ -306,7 +318,8 @@ class PBSRunner:
         try:
             sub = subprocess.run(
                 [self._qsub],
-                input=script_content.encode(),
+                # A path or argument that is not UTF-8 goes in as its own bytes.
+                input=script_content.encode(errors="surrogateescape"),
                 capture_output=True,
                 timeout=30,
             )
@@ -321,7 +334,9 @@ class PBSRunner:
                     "" if cancelled["cancelled"] else
                     " and may still be running; check `qstat`"
                 ),
-                runner_metadata={"queue": queue, **cancelled},
+                runner_metadata={
+                    "queue": queue, **cancelled, **_incomplete("stdout", "stderr"),
+                },
             )
         except OSError as exc:
             return RunnerJobResult(
@@ -376,15 +391,19 @@ class PBSRunner:
                     break
                 jittered_sleep(poll_interval)
         except (KeyboardInterrupt, SystemExit) as exc:
+            interrupted: dict[str, Any] = {
+                "job_id": job_id, "queue": queue, "final_state": last_state,
+            }
             cancel_on_interrupt(
                 exc, job_id,
                 cancel=self.cancel,
                 query=lambda j: self._query_state(j)[0],
                 terminal=_PBS_TERMINAL_STATES,
                 poll_interval=poll_interval,
-                runner_metadata={"job_id": job_id, "queue": queue, "final_state": last_state},
+                runner_metadata=interrupted,
                 read_output=lambda: read_log_pair(
-                    *_log_paths(output_dir, spec.run_id)
+                    *_log_paths(output_dir, spec.run_id), metadata=interrupted,
+                    lost_if_absent=_log_paths(output_dir, spec.run_id),
                 ),
             )
             raise
@@ -410,7 +429,10 @@ class PBSRunner:
                 poll_interval=poll_interval, metadata=log_metadata,
             )
         else:
-            stdout_bytes, stderr_bytes = read_log_pair(*_log_paths(output_dir, spec.run_id))
+            stdout_bytes, stderr_bytes = read_log_pair(
+                *_log_paths(output_dir, spec.run_id), metadata=log_metadata,
+                lost_if_absent=_log_paths(output_dir, spec.run_id),
+            )
 
         # The server forgot the job, and its exit status with it: use the one the job
         # script recorded. A job that was killed or deleted recorded none, and the file
@@ -440,6 +462,17 @@ class PBSRunner:
                 runner_error=(
                     f"qstat still reports state {last_state!r} after {timeout}s"
                 ),
+                runner_metadata=runner_metadata,
+            )
+
+        # A forgotten job that ran nothing recorded no status, only the marker.
+        if command_not_run(spec.capsule_dir) and exit_status_str in ("", str(NOT_RUN_EXIT)):
+            return RunnerJobResult(
+                exit_code=NOT_RUN_EXIT,
+                runner_status="failed_setup",
+                stdout=stdout_bytes,
+                stderr=stderr_bytes,
+                runner_error=NOT_RUN_ERROR,
                 runner_metadata=runner_metadata,
             )
 

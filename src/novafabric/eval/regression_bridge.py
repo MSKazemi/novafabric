@@ -41,6 +41,7 @@ from typing import Any, Iterator, Literal, Sequence
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from novafabric import _bounded_read
 from novafabric._capsule_fs import CapsuleEntryError, list_capsule, read_capsule_file
 from novafabric._capsule_incomplete import incomplete_capsule_kind
 from novafabric._capsule_manifest import CapsuleManifestError, read_capsule_manifest
@@ -317,8 +318,15 @@ def _write_dataset(path: Path, items: Sequence[DatasetItem]) -> None:
         + "\n"
         for item in sorted(items, key=lambda i: i.item_id)
     )
+    data = lines.encode("utf-8")
+    if len(data) > _bounded_read.MAX_DATASET_BYTES:
+        raise RegressionBridgeError(
+            f"cannot write dataset {path}: it would be over the "
+            f"{_bounded_read.MAX_DATASET_BYTES} byte limit a dataset may have; "
+            "start another dataset file"
+        )
     try:
-        atomic_write_bytes(path, lines.encode("utf-8"), mode=0o600)
+        atomic_write_bytes(path, data, mode=0o600)
     except OSError as exc:
         raise RegressionBridgeError(f"cannot write dataset {path}: {exc}") from exc
 

@@ -689,7 +689,7 @@ Before a capsule is finalized, `SecretScannerV0` scans every capsule file agains
 `gitleaks-core-v0` rule pack — LLM provider keys (Anthropic, OpenAI, HuggingFace,
 Replicate, Langfuse, and others), since v0.105.0 AWS and GitHub credentials, and since
 v0.111.0 the password in a `user:password@` URL, and private keys, JWTs, bearer tokens and
-more vendor tokens (39 rules in pack 0.15.7; pack 0.14.0 added the value after a name such as `api_key=` or `password:`). Detected
+more vendor tokens (40 rules in pack 0.15.9; pack 0.14.0 added the value after a name such as `api_key=` or `password:`). Detected
 values are redacted in-place as `[REDACTED:rule-id]`. The scan is pattern-based: formats it does not detect (keys
 without a known shape or a name before them, passwords of only letters, …) are listed in
 [the Run Capsule reference](architecture/run-capsule.md). In one field, the `signature` of an
@@ -781,9 +781,12 @@ Inside the re-spawned process:
   (`replay/_model_errors.py`); the wire hook's per-attempt transport records are
   never served (ADR-0305).
 - `MockToolDispatcher` serves recorded **MCP** results through
-  `mcp.ClientSession.call_tool`, one recorded result per call (matched by tool
-  name and arguments, repeated identical calls in recorded order). A call with
-  no recorded result is **refused** — the live tool does not run.
+  `mcp.ClientSession.call_tool`, one recorded result per call (matched by MCP
+  server name, tool name and arguments, repeated identical calls in recorded
+  order). A call with no recorded result is **refused** — the live tool does not
+  run. Parallel identical calls to servers that share a name or give none can
+  receive each other's results, which is not detected (experimental;
+  [how calls are matched](architecture/replay-modes.md#the-mocked-replay-contract-adr-0300-adr-0304)).
 - **Experimental (ADR-0306 slice 1, since v0.105.0):** it also serves functions the
   workload declared with `novafabric.capture.record.tool`, before the function
   body runs, matched by name and signature-bound arguments. Records are servable
@@ -911,7 +914,9 @@ restriction from it is trusted and a permission is not:
   reports `override_not_honoured`.
 
 The result lists every override under `replay_contract.tool_overrides`. Outside `mocked`
-mode no tool dispatcher exists and the overrides only colour the `--dry-run` report. The
+mode no tool dispatcher exists: `intervention` refuses to start on an `allow: false`
+(see [below](#intervention-mode-experimental)), and the capsule checks, which run nothing,
+only show the overrides in their `--dry-run` report. The
 older `action: replay | refuse` form is still read as `allow: true | false`.
 
 ### `semantic` mode
@@ -919,7 +924,11 @@ older `action: replay | refuse` form is still read as `allow: true | false`.
 **Does not re-execute and calls no model.** It reads the capsule's recorded
 model responses and returns `similarity_score` — the mean pairwise text
 similarity (`difflib`, 0.0–1.0) between those responses, i.e. how consistent the
-recorded run was with itself (1.0 when there are fewer than two responses). The
+recorded run was with itself (no score when there are fewer than two responses,
+none has text, or a comparison limit is passed).
+The comparison is bounded (50000 pairs, 180 s, 10000 characters per response); a
+run past a limit, including one with any longer response, gets no score and the result
+says what was compared. The
 intended mode — re-run against live models and judge the new outputs against
 the recording on *meaning* — is **future design**, not implemented.
 
@@ -947,7 +956,11 @@ unobserved child process was seen; either makes `nova diagnose` inconclusive.
 Only a substituted
 **model** response reaches the re-executed workload: intervention installs no
 tool dispatcher, so tools run live and a substituted **tool** result changes the
-output capsule and the checks only. A substituted model reply does not reach
+output capsule and the checks only. For the same reason `replay.yaml` and the
+`--allow-*` flags do not gate any tool here: `--dry-run` lists each recorded call as
+`[LIVE]`, and a `replay.yaml` `allow: false`, which cannot be enforced, makes a replay
+without `--permissive` refuse to start (`ToolOverrideUnenforceable`, exit 3).
+A substituted model reply does not reach
 it either when replay still answers that call as recorded (a generic-wire
 call's recorded bytes, a failed call's recorded error), cannot serve the
 changed record, or holds no response for the call and nothing takes one from
@@ -1020,8 +1033,11 @@ accountability claim checkable.
 - **Model call alignment** — a `parent_span_id` unique on both sides pairs
   exactly; the remaining calls pair by sequence position, anchored on
   identical requests so an inserted or deleted call does not shift the rest.
-  Aligned pairs are compared for the request (provider, model and messages)
-  and the response choices.
+  Aligned pairs are compared for the request (provider, model, messages,
+  sampling parameters, tool definitions, `tool_choice`, `response_format`,
+  reasoning and thinking settings; for Bedrock Converse the system prompt, `toolConfig` and
+  additional model fields) and the response (choices, refusals and tool calls). See
+  [`nova diff`](cli-reference.md) for the fields.
 - **Tool call alignment** — calls are matched by `tool_name` + argument hash,
   each call used once, then by position among calls with the same tool name.
   A pair is changed when its arguments, result, `status` or `error.type` differ,
@@ -1170,6 +1186,19 @@ Events can be emitted:
 
 - Automatically at capture time if `OPENLINEAGE_URL` is set
 - On demand via `nova lineage emit-openlineage`
+
+**Slow or unreachable endpoints.** Each POST to an HTTP endpoint has a total deadline of
+5 seconds, so an endpoint that answers a little at a time is given up on. A capture then
+prints a warning and continues: it still runs the workload and keeps its exit code. When the
+`START` event ran out of time, the `COMPLETE` event gets 1 second instead of 5. A warning
+about a missed deadline does not mean the endpoint did not receive the event. Send it again
+with `nova lineage emit-openlineage <capsule>`, which exits `1` on a missed deadline.
+
+The deadline does not bound:
+
+- resolving the host name, where the timeouts of the system resolver apply;
+- connecting, when the name resolves to several addresses: each gets up to the deadline;
+- a TLS handshake: only the socket timeout ends it, after at most another deadline.
 
 This enables integration with data-catalog tools such as Marquez, Atlan, and
 OpenMetadata — so NovaFabric's run-level provenance can join the broader

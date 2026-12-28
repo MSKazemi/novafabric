@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import json
 import threading
+from collections.abc import Sequence
 from typing import Any
 
 from novafabric._pg_statement_timeout import (
@@ -33,6 +34,7 @@ from novafabric._pg_statement_timeout import (
 )
 from novafabric.lineage._types import (
     LineageEdge,
+    edge_record_from_payload,
     node_from_edge_dict,
 )
 from novafabric.lineage.store import AbstractLineageStore, NodeRow
@@ -149,6 +151,17 @@ class PostgresLineageStore(AbstractLineageStore):
                  edge.capsule_run_id, edge.confidence, edge.created_at,
                  json.dumps(edge.as_dict())),
             )
+
+    def edge_records(self, edge_ids: Sequence[str]) -> dict[str, dict[str, Any]]:
+        """The stored record of each of *edge_ids* that is in the store."""
+        records: dict[str, dict[str, Any]] = {}
+        for start in range(0, len(edge_ids), 500):  # one statement timeout per batch
+            for edge_id, payload in self._read(
+                "SELECT edge_id, payload FROM lineage_edges WHERE edge_id = ANY(%s)",
+                (list(edge_ids[start : start + 500]),),
+            ):
+                records[edge_id] = edge_record_from_payload(payload)
+        return records
 
     def provenance(self, run_id: str, depth: int) -> list[NodeRow]:
         """Nodes reachable forward from *run_id* (source→target) up to *depth* hops."""

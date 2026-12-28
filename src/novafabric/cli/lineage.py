@@ -11,7 +11,16 @@ import typer
 from rich.console import Console
 from rich.tree import Tree
 
-from novafabric._oneline import printable
+from novafabric._capsule_incomplete import (
+    NO_MANIFEST,
+    RUNNING,
+    UNREADABLE,
+    folders_without_manifest,
+    left_out_message,
+    shown_folder_name,
+)
+from novafabric._oneline import one_line, printable, visible
+from novafabric._safe_path import publish_bytes
 from novafabric.capsule._manifest_write import sealed_capsule_containing
 from novafabric.cli._capsule_check import (
     capsule_problem,
@@ -31,6 +40,7 @@ from novafabric.lineage._importer import (
 )
 from novafabric.lineage._store import LineageStore
 from novafabric.lineage._types import LINEAGE_EDGE_TYPES, node_ref_for_asset
+from novafabric.lineage.store import MAX_CHAIN_ROWS
 
 console = Console(emoji=False)
 
@@ -160,11 +170,12 @@ def _exit_unknown_ref(ref: str) -> None:
 
 def _render_nodes_text(nodes: list[dict[str, Any]], title: str) -> None:
     if not nodes:
-        console.print(f"[dim]No results for {safe(title)}[/dim]")
+        console.print(f"[dim]No results for {safe(visible(title))}[/dim]")
         return
-    tree = Tree(f"[bold]{safe(title)}[/bold]")
+    tree = Tree(f"[bold]{safe(visible(title))}[/bold]")
     for n in nodes:
-        tree.add(f"[cyan]{safe(n['kind'])}[/cyan]:[yellow]{safe(n['ref'])}[/yellow]")
+        ref = safe(visible(n["ref"]))
+        tree.add(f"[cyan]{safe(visible(n['kind']))}[/cyan]:[yellow]{ref}[/yellow]")
     console.print(tree)
 
 
@@ -291,24 +302,36 @@ def replay_chain_cmd(
       nova lineage replay-chain 01HX... --output json
     """
     store = _get_store()
-    results = store.replay_chain(run_id=run_id)
+    rows = store.replay_chain(run_id=run_id, limit=MAX_CHAIN_ROWS + 1)
+    results = rows[:MAX_CHAIN_ROWS]
     if not results and not store.has_node(run_id, "run"):
         # "No chain" about a run the graph never saw is not an answer about it.
-        typer.echo(f"Warning: {run_id} is not a run in the lineage graph.", err=True)
-    if store.replay_chain_cut(run_id):
+        typer.echo(f"Warning: {visible(run_id)} is not a run in the lineage graph.", err=True)
+    over_rows = len(rows) > MAX_CHAIN_ROWS
+    over_steps = not over_rows and store.replay_chain_cut(run_id, limit=MAX_CHAIN_ROWS + 1)
+    if over_rows:
+        typer.echo(
+            f"Warning: partial result, only the nearest {MAX_CHAIN_ROWS} rows are shown.",
+            err=True,
+        )
+    elif over_steps:
         typer.echo("Warning: partial result, the chain goes on beyond 100 steps.", err=True)
     if output == "json":
+        if over_rows or over_steps:
+            # The array stays an array, so each row says that the chain was cut.
+            results = [{**row, "chain_truncated": True} for row in results]
         typer.echo(json.dumps(results, indent=2))
     else:
         if not results:
-            console.print(f"[dim]No replay chain found for {safe(run_id)}[/dim]")
+            console.print(f"[dim]No replay chain found for {safe(visible(run_id))}[/dim]")
         else:
-            tree = Tree(f"[bold]Replay chain from {safe(run_id)}[/bold]")
+            tree = Tree(f"[bold]Replay chain from {safe(visible(run_id))}[/bold]")
             for n in results:
                 step = n.get("step", "?")
                 label = (
                     f"[dim]step {safe(step)}[/dim] "
-                    f"[cyan]{safe(n['kind'])}[/cyan]:[yellow]{safe(n['ref'])}[/yellow]"
+                    f"[cyan]{safe(visible(n['kind']))}[/cyan]:"
+                    f"[yellow]{safe(visible(n['ref']))}[/yellow]"
                 )
                 tree.add(label)
             console.print(tree)
@@ -355,15 +378,20 @@ def time_travel_cmd(
         typer.echo(json.dumps(results, indent=2))
     else:
         if not results:
-            console.print(f"[dim]No lineage edges for {safe(ref)} as of {safe(asof)}[/dim]")
+            console.print(
+                f"[dim]No lineage edges for {safe(visible(ref))} as of {safe(visible(asof))}[/dim]"
+            )
         else:
-            console.print(f"[bold]Lineage snapshot for {safe(ref)} as of {safe(asof)}:[/bold]")
+            console.print(
+                f"[bold]Lineage snapshot for {safe(visible(ref))} "
+                f"as of {safe(visible(asof))}:[/bold]"
+            )
             for row in results:
                 console.print(
-                    f"  [cyan]{safe(row['edge_type'])}[/cyan]  "
-                    f"{safe(row['source_kind'])}:{safe(row['source_ref'])}  ->  "
-                    f"{safe(row['target_kind'])}:{safe(row['target_ref'])}"
-                    f"  [dim]{safe(row['created_at'])}[/dim]"
+                    f"  [cyan]{safe(visible(row['edge_type']))}[/cyan]  "
+                    f"{safe(visible(row['source_kind']))}:{safe(visible(row['source_ref']))}  ->  "
+                    f"{safe(visible(row['target_kind']))}:{safe(visible(row['target_ref']))}"
+                    f"  [dim]{safe(visible(row['created_at']))}[/dim]"
                 )
 
 
@@ -382,8 +410,10 @@ def import_cmd(
     The folder name is used only when capsule.yaml names no run_id.
 
     Exits 1 when a capsule's capsule.yaml or lineage.jsonl is damaged: nothing
-    is indexed for that capsule (the others are still indexed). A capsule with
-    no lineage.jsonl is skipped and is not a failure.
+    is indexed for that capsule (the others are still indexed). So does a folder
+    that holds capsule records or a seal and no capsule.yaml; it is named. A
+    capture that still runs is named and is not a failure, and neither is a
+    capsule with no lineage.jsonl, which is skipped.
 
     Scope: one or more capsules.
 
@@ -410,12 +440,15 @@ def import_cmd(
 
     # Parent runs dir: iterate children
     capsule_dirs = sorted(
-        p for p in path.iterdir() if p.is_dir() and (p / "capsule.yaml").exists()
+        # os.path: Path.exists raises on an unreadable folder before Python 3.14.
+        p for p in path.iterdir() if p.is_dir() and os.path.exists(p / "capsule.yaml")
     )
+    lost = folders_without_manifest(path)
     if not capsule_dirs:
         _refuse_capsule_without_manifest(path, "nova lineage import")
-        console.print("[yellow]![/yellow] No capsule directories found.")
-        return
+        if not lost:
+            console.print("[yellow]![/yellow] No capsule directories found.")
+            return
     from novafabric.trust.novaseal.removed_seal import ConfiguredLog  # noqa: PLC0415
 
     seal_log = ConfiguredLog()
@@ -430,7 +463,14 @@ def import_cmd(
         result = index_capsule_lineage(capsule_dir)
         _print_import_result(result)
         failed = failed or result.invalid
-    if failed:
+    said = {
+        RUNNING: "note: {}: capture running; not imported",
+        NO_MANIFEST: "error: {} holds capsule records but no capsule.yaml; it was not indexed",
+        UNREADABLE: "error: {} cannot be read; it was not indexed",
+    }
+    for name, reason in lost.items():
+        typer.echo(said[reason].format(one_line(shown_folder_name(name), 255)), err=True)
+    if failed or set(lost.values()) - {RUNNING}:
         raise typer.Exit(code=1)
 
 
@@ -441,28 +481,33 @@ def _refuse_capsule_without_manifest(path: Path, command: str) -> None:
 
 
 def _print_import_result(r: ImportResult) -> None:
-    where = f" from {r.folder}" if r.folder != r.capsule_run_id else ""
+    # A folder name can hold a newline: neither name may start a line of its own.
+    folder = one_line(shown_folder_name(r.folder), 255)
+    # The run id is manifest text, not a file name: it can hold what no file name can.
+    run_id = folder if r.capsule_run_id == r.folder else one_line(r.capsule_run_id, 255)
+    where = f" from {folder}" if r.folder != r.capsule_run_id else ""
     if r.skipped:
-        msg = r.warning or "no lineage.jsonl"
+        # A warning can quote a run_id or a folder name; the cap is above a whole message.
+        msg = one_line(r.warning, 1000) if r.warning else "no lineage.jsonl"
         console.print(
-            f"[yellow]![/yellow] skipped {safe(r.capsule_run_id)}{safe(where)} ({escape(msg)})",
+            f"[yellow]![/yellow] skipped {safe(run_id)}{safe(where)} ({escape(msg)})",
             soft_wrap=True,
         )
         return
     console.print(
-        f"[green]ok[/green] indexed {safe(r.capsule_run_id)}{safe(where)} "
+        f"[green]ok[/green] indexed {safe(run_id)}{safe(where)} "
         f"({r.edges_indexed} edges, {r.nodes_indexed} nodes)",
         soft_wrap=True,
     )
     if r.edges_dropped:
         typer.echo(
             f"Warning: {r.edges_dropped} edge(s) that the index had for "
-            f"{printable(r.capsule_run_id)} are not in this capsule and were removed.",
+            f"{run_id} are not in this capsule and were removed.",
             err=True,
         )
     if r.run_id_from_folder:
         typer.echo(
-            f"Note: the capsule.yaml of {printable(r.folder)} names no run_id; "
+            f"Note: the capsule.yaml of {folder} names no run_id; "
             "its folder name is used as the run id.",
             err=True,
         )
@@ -533,8 +578,8 @@ def export_prov_cmd(
     out_path = Path(output) if output else capsule_dir / default_name
     if not output:  # a named --output is checked for every command
         refuse_default_output(capsule_dir, default_name)
-    out_path.parent.mkdir(parents=True, exist_ok=True)
-    out_path.write_text(rendered, encoding="utf-8")
+    # Encoded before the file is opened: a failure here leaves the earlier one.
+    publish_bytes(out_path, rendered.encode("utf-8"), chosen=bool(output))
     label = "PROV-N" if fmt_norm == "prov-n" else "PROV-JSON"
     console.print(f"[green]✓[/green] {label} written to {out_path}")
 
@@ -588,7 +633,10 @@ def emit_openlineage_cmd(
 
     Scope: single capsule or a directory of capsules. Exits 1 and emits nothing
     when any of them has a damaged capsule.yaml, and 2 when the seal of any was
-    removed or does not verify.
+    removed or does not verify. In a directory, a folder that holds capsule
+    records or a seal and no capsule.yaml, or cannot be read, is named on stderr;
+    the other capsules are emitted and the exit code is 1. A capture that still
+    runs is named and does not change the exit code.
 
     A line of lineage.jsonl that cannot be read is left out and counted in a
     warning on stderr; the exit code stays 0.
@@ -612,16 +660,26 @@ def emit_openlineage_cmd(
         raise typer.Exit(code=1)
 
     # Collect capsule dirs
+    lost: dict[str, str] = {}
     if (path / "capsule.yaml").exists():
         capsule_dirs = [path]
     else:
         capsule_dirs = sorted(
             p for p in path.iterdir()
-            if p.is_dir() and (p / "capsule.yaml").exists()
+            # os.path: Path.exists raises on an unreadable folder before Python 3.14.
+            if p.is_dir() and os.path.exists(p / "capsule.yaml")
         )
+        lost = folders_without_manifest(path)
+    incomplete = bool(set(lost.values()) - {RUNNING})
 
     if not capsule_dirs:
         _refuse_capsule_without_manifest(path, "nova lineage emit-openlineage")
+    for name, reason in lost.items():  # stderr: stdout can be the events
+        kind = "note" if reason == RUNNING else "error"
+        typer.echo(f"{kind}: {left_out_message(name, reason)}", err=True)
+    if not capsule_dirs:
+        if incomplete:
+            raise typer.Exit(code=1)
         console.print("[yellow]![/yellow] No capsule directories found.")
         raise typer.Exit(code=0)
 
@@ -701,6 +759,8 @@ def emit_openlineage_cmd(
             console.print(
                 f"[green]✓[/green] {capsule_dir.name} ({len(events)} events → {escape(shown)})"
             )
+    if incomplete:
+        raise typer.Exit(code=1)
 
 
 # Graph-intelligence cohort commands (ADR-0212/0213/0214) live in their own

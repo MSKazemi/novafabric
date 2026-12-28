@@ -93,6 +93,7 @@ import logging
 import re
 import secrets
 import sqlite3
+import threading
 from collections.abc import Callable, Iterable, Iterator, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -1787,6 +1788,22 @@ _PG_RACE_NOTE = (
 )
 
 
+def _one_at_a_time(method: _Read) -> _Read:
+    """Hold the log's lock for a method that ends transactions on its one connection.
+
+    A read from another thread between the rollback and the ``transaction()`` of an
+    append makes that block a savepoint, and the read's own rollback then discards
+    the appended leaf.
+    """
+
+    @functools.wraps(method)
+    def locked(self: PostgresMerkleLog, *args: Any, **kwargs: Any) -> Any:
+        with self._lock:
+            return method(self, *args, **kwargs)
+
+    return cast(_Read, locked)
+
+
 class PostgresMerkleLog:
     """Postgres-backed append-only Merkle log for NovaSeal (Scale-S4).
 
@@ -1807,6 +1824,7 @@ class PostgresMerkleLog:
     def __init__(self, dsn: str, *, root_version: int | None = None) -> None:
         self._dsn = dsn
         self._conn: Any = None  # psycopg.Connection, opened lazily
+        self._lock = threading.Lock()  # see _one_at_a_time
         self._requested_root_version = (
             None if root_version is None else _check_root_version(root_version)
         )
@@ -1967,6 +1985,7 @@ class PostgresMerkleLog:
     # Append
     # ------------------------------------------------------------------
 
+    @_one_at_a_time
     def append(self, entry: dict[str, object]) -> dict[str, object]:
         """Append an entry and return the log entry dict (same shape as MerkleLog)."""
         self._ensure_connected()
@@ -2073,15 +2092,22 @@ class PostgresMerkleLog:
             row = cur.fetchone()
         return None if row is None else _entry_body(row[0], leaf_index)
 
+    @_one_at_a_time
     def get_leaf_hash(self, leaf_index: int) -> str:
         """Return the stored leaf_hash for leaf_index (used for inclusion proof verification)."""
         self._ensure_connected()
-        with self._conn.cursor() as cur:
-            cur.execute(
-                "SELECT leaf_hash FROM nova_seal_leaves WHERE leaf_index = %s",
-                (leaf_index,),
-            )
-            row = cur.fetchone()
+        try:
+            with self._conn.cursor() as cur:
+                cur.execute(
+                    "SELECT leaf_hash FROM nova_seal_leaves WHERE leaf_index = %s",
+                    (leaf_index,),
+                )
+                row = cur.fetchone()
+        finally:
+            # A sealer may read this and then not write for hours. An open transaction
+            # would be cut by idle_in_transaction_session_timeout, and a failed read
+            # leaves it aborted: every later statement on the connection then fails.
+            self._conn.rollback()
         if row is None:
             raise MerkleError(f"leaf_index {leaf_index} not found")
         if not _is_leaf_hash(row[0]):

@@ -26,8 +26,10 @@ from __future__ import annotations
 
 import logging
 import os
+import re
 import shutil
 import subprocess
+import time
 import uuid
 from collections.abc import Mapping
 from pathlib import Path
@@ -42,7 +44,7 @@ from novafabric.runners._image import (
     parse_docker_inspect,
     resolve_docker_image,
 )
-from novafabric.runners._local import _DRAIN_TIMEOUT_S, _collect, _Drain
+from novafabric.runners._local import _DRAIN_TIMEOUT_S, _collect, _Drain, _incomplete
 from novafabric.runners._options import coerce_str_dict, coerce_str_list
 from novafabric.runners._sitecustomize import HOOK_LOADER as _HOOK_LOADER
 from novafabric.runners._types import (
@@ -50,6 +52,7 @@ from novafabric.runners._types import (
     RunnerJobResult,
     RunnerJobSpec,
     attach_interrupted_result,
+    interrupt_exit,
     interrupted_job_result,
 )
 
@@ -62,13 +65,20 @@ _coerce_str_dict = coerce_str_dict
 _coerce_str_list = coerce_str_list
 
 
+class _ClientTimeout(subprocess.TimeoutExpired):
+    """The deadline passed; :attr:`lost` is the ``runner_metadata`` of what was not kept."""
+
+    lost: dict[str, Any]
+
+
 def _run_bounded(
     argv: list[str], *, timeout: float, env: dict[str, str]
 ) -> tuple[subprocess.CompletedProcess[bytes], dict[str, Any]]:
     """``subprocess.run(capture_output=True)`` with each stream capped in memory.
 
-    Keeps the same first bytes the local runner keeps and returns its truncation
-    counts, which are empty when everything was kept.
+    Keeps the same first bytes the local runner keeps and returns its
+    ``runner_metadata``, which is empty when everything was kept. A timeout raises
+    :class:`_ClientTimeout`.
     """
     with subprocess.Popen(  # noqa: S603 — argv is built by the runner
         argv, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env
@@ -79,13 +89,30 @@ def _run_bounded(
         except subprocess.TimeoutExpired:
             proc.kill()
             proc.wait()
-            stdout, stderr, _ = _collect(drains, _DRAIN_TIMEOUT_S)
-            raise subprocess.TimeoutExpired(argv, timeout, stdout, stderr) from None
+            stdout, stderr, lost = _collect(drains, _DRAIN_TIMEOUT_S)
+            expired = _ClientTimeout(argv, timeout, stdout, stderr)
+            expired.lost = lost
+            raise expired from None
         except BaseException:
             proc.kill()
             raise
+        # The workload is over and its output is only in memory: from here a first
+        # termination signal waits until the capsule is written.
+        from novafabric.capture._finalise_guard import defer_signals  # noqa: PLC0415
+
+        defer_signals()
         stdout, stderr, truncated = _collect(drains, _DRAIN_TIMEOUT_S)
     return subprocess.CompletedProcess(argv, proc.returncode, stdout, stderr), truncated
+
+#: How ``docker run`` begins its own errors. A workload can print the same text.
+_DOCKER_ERROR_LINE = re.compile(
+    rb"^(?:docker: |Error response from daemon: |See 'docker run --help'|Run 'docker run --help'"
+    rb"|Cannot connect to the Docker daemon|failed to connect to the docker API"
+    rb"|permission denied while trying to connect to the [Dd]ocker)",
+    re.MULTILINE,
+)
+#: Podman's. Too common a way for a program to begin a line to count under Docker.
+_PODMAN_ERROR_LINE = re.compile(rb"^Error: ", re.MULTILINE)
 
 #: Variables the ``docker`` CLI itself -- or a credential helper / CLI plugin it
 #: spawns -- reads from its own environment: which daemon and context to use,
@@ -255,6 +282,59 @@ class DockerRunner:
             IMAGE_PROVENANCE_KEY: image_block(image, resolve_docker_image(before, after)),
         }
 
+    def _daemon_recorded_start(
+        self, container: str, since: int, client_env: dict[str, str]
+    ) -> bool:
+        """Whether the daemon's event log says *container* was started.
+
+        False also when the log cannot be read or no longer holds the event.
+        """
+        argv = [
+            self._docker, "events",
+            "--since", str(since), "--until", str(int(time.time()) + 2),
+            "--filter", f"container={container}", "--filter", "event=start",
+        ]
+        try:
+            proc = subprocess.run(argv, capture_output=True, timeout=10, env=client_env)
+        except subprocess.TimeoutExpired as exc:
+            # A daemon clock behind this one puts --until in its future: it streams on.
+            return bool((exc.stdout or b"").strip())
+        except OSError:
+            return False
+        return proc.returncode == 0 and bool(proc.stdout.strip())
+
+    def _is_podman(self, client_env: dict[str, str]) -> bool:
+        """Whether the ``docker`` binary is Podman, by its name for itself."""
+        try:
+            proc = subprocess.run(
+                [self._docker, "--version"], capture_output=True, timeout=10, env=client_env
+            )
+        except (subprocess.TimeoutExpired, OSError):
+            return False
+        return b"podman" in (proc.stdout or b"").lower()
+
+    def _docker_failed(
+        self, container: str, since: int, stderr: bytes, client_env: dict[str, str]
+    ) -> str | None:
+        """What shows that an exit status of 125 is Docker's own failure; ``None``
+        when nothing does, and the status is the workload's.
+
+        The daemon's start event comes first: it is out of the workload's reach.
+        Without one, the client's error line on stderr counts, which a workload can
+        print too. No ``--cidfile``: a client that cannot see the host's ``/tmp``
+        (a confined install) refuses to run at all when it cannot write the file.
+        """
+        if self._daemon_recorded_start(container, since, client_env):
+            return None
+        if _DOCKER_ERROR_LINE.search(stderr) or (
+            _PODMAN_ERROR_LINE.search(stderr) and self._is_podman(client_env)
+        ):
+            return (
+                "stderr has the client's own error line and the daemon shows no start "
+                "of the container"
+            )
+        return None
+
     def run(self, spec: RunnerJobSpec) -> RunnerJobResult:
         opts = spec.runner_options or {}
         image = opts.get("image") if isinstance(opts.get("image"), str) else None
@@ -373,6 +453,7 @@ class DockerRunner:
         # resolves to is what `docker run` uses) and again after it (what it
         # pulled, when nothing was local). Never trust the tag itself.
         before = self._inspect_image(image)
+        started_at = int(time.time())
 
         try:
             proc, truncated = _run_bounded(argv, timeout=timeout, env=client_env)
@@ -385,8 +466,13 @@ class DockerRunner:
             except (KeyboardInterrupt, SystemExit):
                 raise exc from None
             if removed["cancelled"]:
+                # The client's output is not kept, and the record says so.
                 attach_interrupted_result(exc, interrupted_job_result(
-                    exc, runner_metadata={**self._metadata(image, before, ran=True), **removed},
+                    exc,
+                    runner_metadata={
+                        **self._metadata(image, before, ran=True), **removed,
+                        **_incomplete("stdout", "stderr"),
+                    },
                 ))
             raise
         except subprocess.TimeoutExpired as exc:
@@ -394,6 +480,9 @@ class DockerRunner:
             # the capsule is sealed, so it cannot keep writing into the mount.
             metadata = self._metadata(image, before, ran=True)
             metadata.update(self._remove_container(container, client_env))
+            metadata.update(getattr(exc, "lost", {}))
+            # What the container had written and the killed client had not yet read.
+            metadata.update(_incomplete("stdout", "stderr"))
             return RunnerJobResult(
                 exit_code=124,
                 runner_status="timeout",
@@ -406,7 +495,7 @@ class DockerRunner:
             return RunnerJobResult(
                 exit_code=127,
                 runner_status="failed_setup",
-                stderr=str(exc).encode(),
+                stderr=str(exc).encode(errors="backslashreplace"),
                 runner_error=str(exc),
                 runner_metadata=self._metadata(image, before, ran=False),
             )
@@ -414,24 +503,54 @@ class DockerRunner:
             return RunnerJobResult(
                 exit_code=127,
                 runner_status="failed_setup",
-                stderr=str(exc).encode(),
+                stderr=str(exc).encode(errors="backslashreplace"),
                 runner_error=str(exc),
                 runner_metadata=self._metadata(image, before, ran=False),
             )
 
         # docker exit codes:
-        #   125 = docker daemon error / image pull failure / bad arg
+        #   125 = docker daemon error / image pull failure / bad arg -- or the
+        #         workload's own status, so it takes evidence (_docker_failed)
         #   126 = container command not executable
         #   127 = container command not found
         #   else = workload exit code
         runner_status = "completed"
         runner_error: str | None = None
-        if proc.returncode == 125:
-            runner_status = "failed_setup"
-            runner_error = (
-                "docker run reported a setup failure (image pull, "
-                "daemon error, or bad argument). See stderr."
+        try:
+            if proc.returncode == 125:
+                # An hour of slack: the daemon's clock need not agree with this one.
+                why = self._docker_failed(
+                    container, started_at - 3600, proc.stderr, client_env
+                )
+                if why is not None:
+                    runner_status = "failed_setup"
+                    runner_error = (
+                        "docker run reported a setup failure (image pull, daemon error, "
+                        f"or bad argument): {why}. See stderr."
+                    )
+            metadata = self._metadata(image, before, ran=True)
+        except (KeyboardInterrupt, SystemExit) as exc:
+            # The workload has finished: its output goes with the interruption. No
+            # further docker call, which the user would have to interrupt again.
+            unread = ImageInspection(error="interrupted before the image was read again")
+            finished = interrupted_job_result(
+                exc,
+                stdout=proc.stdout,
+                stderr=proc.stderr,
+                runner_metadata={
+                    "image": image,
+                    IMAGE_PROVENANCE_KEY: image_block(
+                        image, resolve_docker_image(before, unread)
+                    ),
+                    **truncated,
+                },
             )
+            finished.runner_error = (
+                f"nova capture was interrupted ({interrupt_exit(exc)[1]}) after the "
+                f"workload had exited with status {proc.returncode}"
+            )
+            attach_interrupted_result(exc, finished)
+            raise
 
         return RunnerJobResult(
             exit_code=proc.returncode,
@@ -439,7 +558,7 @@ class DockerRunner:
             stdout=proc.stdout,
             stderr=proc.stderr,
             runner_error=runner_error,
-            runner_metadata={**self._metadata(image, before, ran=True), **truncated},
+            runner_metadata={**metadata, **truncated},
         )
 
     # ── Eval container helper (ADR-0033 E-4) ──────────────────────────────────
@@ -532,10 +651,11 @@ class DockerRunner:
         except (FileNotFoundError, OSError) as exc:
             raise ContainerEvalError(f"could not launch Docker: {exc}") from exc
 
-        if truncated:
+        dropped = {k: v for k, v in truncated.items() if k.endswith("_truncated_bytes")}
+        if dropped:
             # A result read from part of the output is not the container's result.
             raise ContainerEvalError(
-                f"eval container output was cut off ({truncated}); no result was read"
+                f"eval container output was cut off ({dropped}); no result was read"
             )
 
         if proc.returncode == 125:

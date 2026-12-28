@@ -163,7 +163,7 @@ def status_rows(
     now: datetime,
     check: Check = _unchecked,
 ) -> list[dict[str, Any]]:
-    """One row for each enabled binding; *refused* are the due items apply would skip."""
+    """One row for each enabled binding; *refused* are the due items apply would skip or defer."""
     rows: list[dict[str, Any]] = []
     for binding in bindings:
         if not binding.enabled:

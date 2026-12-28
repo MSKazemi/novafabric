@@ -117,6 +117,7 @@ class SQLiteMetadataStore(MetadataStore):
         conn.row_factory = sqlite3.Row
         conn.execute("PRAGMA journal_mode=WAL")
         conn.execute("PRAGMA synchronous=NORMAL")
+        conn.execute("PRAGMA secure_delete=ON")  # zero what is deleted
         return conn
 
     # ------------------------------------------------------------------

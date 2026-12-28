@@ -46,11 +46,13 @@ from novafabric._paths import capsule_dir_for_home, project_runs_dir
 from novafabric._safe_path import ensure_private_file
 from novafabric._sqlite_util import refuse_database_in_sealed_capsule
 from novafabric.pii._private_sqlite import prepare_private_database
+from novafabric.pii.dek import window
 from novafabric.pii.dek.store import (
     ErasureDeferredReceipt,
     ErasureHeldReceipt,
     ErasureReceipt,
     KeyCopiesRemainError,
+    _last_use,
     active_erasure_holds,
     dek_fingerprint,
     drop_old_key_copies,
@@ -538,13 +540,22 @@ def _worm_refusals(
     return []
 
 
-def _window_refusals(row: _Row, retention_months: int) -> list[Refusal]:
-    from novafabric.compliance._retention import retention_ends  # noqa: PLC0415
+def _window_refusals(
+    rows: list[_Row],
+    row: _Row,
+    home: Path,
+    capsule_dir: Path,
+    retention_months: int,
+    stores_read: list[window.Looked],
+) -> list[Refusal]:
+    """The retention window of *row*, by the rule of an erasure (:mod:`.window`).
 
+    *stores_read* keeps what was read of the stores: empty on the first call, which fills it.
+    """
+    if retention_months == 0:
+        return []
     created = row.created_at
     if created is None:
-        if retention_months == 0:
-            return []
         return [
             Refusal(
                 "retention_unknown",
@@ -552,16 +563,32 @@ def _window_refusals(row: _Row, retention_months: int) -> list[Refusal]:
                 "checked; pass --retention-months 0 when no window applies",
             )
         ]
-    ends = retention_ends(created, retention_months)
-    if datetime.now(timezone.utc) >= ends:
+    required = [capsule_dir]
+    if os.environ.get("NOVAFABRIC_CAPSULE_DIR", "").strip():
+        required.append(capsule_dir_for_home(home))
+    searched = list(dict.fromkeys([*required, *_stores(home, capsule_dir)]))
+    key = row.usable("dek_hex")
+    if not stores_read:
+        stores_read.append(window.look(required, searched))
+    with closing(_read_only(home / "dek.db")) as conn:
+        used, damaged = _last_use(conn, [] if key is None else [key])
+    deferral = window.judge(
+        # A row that shows no subject may hold the key of any capsule that no other explains.
+        row.usable("subject_id") or "",
+        stores_read[0],
+        months=retention_months,
+        now=datetime.now(timezone.utc),
+        key_made=created,
+        last_used=used,
+        last_use_unreadable=damaged,
+        known_subjects=[n for r in rows if r != row and (n := r.usable("subject_id"))],
+    )
+    if deferral is None:
         return []
-    return [
-        Refusal(
-            "retention_window",
-            f"the key is inside the {retention_months}-month retention window until "
-            f"{ends.isoformat()}; pass --retention-months 0 when no window applies",
-        )
-    ]
+    why = deferral.reason.rstrip(".")  # the command ends the sentence
+    if "--retention-months 0" not in why:
+        why += ". Pass --retention-months 0 when no window applies"
+    return [Refusal("retention_window", why)]
 
 
 # ---------------------------------------------------------------------------
@@ -733,6 +760,7 @@ def remove_row(
         DekRowError: there is no such row, or the store or the audit log cannot be written.
     """
     db_path = home / "dek.db"
+    stores_read: list[window.Looked] = []
 
     def check(rows: list[_Row]) -> tuple[_Row, ErasureState, list[Refusal]]:
         row = _one(rows, row_id)
@@ -767,7 +795,9 @@ def remove_row(
                     "--no-erasure-record to remove it anyway",
                 )
             )
-        refusals += _window_refusals(row, retention_months)
+        refusals += _window_refusals(
+            rows, row, home, capsule_dir, retention_months, stores_read
+        )
         refusals += _hold_refusals(rows, row, home, capsule_dir)
         refusals += _worm_refusals(rows, row, home, capsule_dir)
         return row, erasure, refusals
@@ -780,6 +810,8 @@ def remove_row(
         with closing(_open_to_change(db_path)) as conn:
             # Before the lock: VACUUM takes no transaction. What it cannot clear is kept.
             drop_old_key_copies(conn)
+            if stores_read:  # what arrived since, before the lock that a capture waits for
+                stores_read[0] = window.look_again(stores_read[0])
             conn.execute("BEGIN IMMEDIATE")
             try:
                 # Read again under the lock: a hold placed meanwhile still wins.

@@ -283,7 +283,7 @@ def test_an_initialize_answer_still_sets_the_server_identity(
     upstream.mode = "json"
     port = proxy_for(upstream.base)
     reply = MagicMock()
-    with patch("httpx.stream") as stream:
+    with patch("httpx.Client.stream") as stream:
         stream.return_value.__enter__.return_value = reply
         reply.status_code = 200
         reply.headers = {"content-type": "application/json"}
@@ -430,7 +430,7 @@ def _seam(tmp_path: Path) -> MCPHttpProxy:
 
 def test_a_non_httpx_error_mid_stream_is_recorded_and_cuts_the_stream(tmp_path: Path) -> None:
     sink = _Sink()
-    with patch("httpx.stream", return_value=_FakeStream([PROGRESS], RuntimeError("boom"))):
+    with patch("httpx.Client.stream", return_value=_FakeStream([PROGRESS], RuntimeError("boom"))):
         _seam(tmp_path)._relay(CALL, {}, sink)
     assert sink.body == PROGRESS and sink.ended is False
     (record,) = _records(tmp_path)
@@ -441,7 +441,7 @@ def test_a_non_httpx_error_mid_stream_is_recorded_and_cuts_the_stream(tmp_path: 
 def test_a_failure_with_an_empty_message_names_its_type(tmp_path: Path) -> None:
     import httpx
 
-    with patch("httpx.stream", return_value=_FakeStream([PROGRESS], httpx.ReadError(""))):
+    with patch("httpx.Client.stream", return_value=_FakeStream([PROGRESS], httpx.ReadError(""))):
         _seam(tmp_path)._relay(CALL, {}, _Sink())
     (record,) = _records(tmp_path)
     assert record["error"]["message"] == "ReadError"
@@ -450,7 +450,7 @@ def test_a_failure_with_an_empty_message_names_its_type(tmp_path: Path) -> None:
 def test_a_failure_to_record_never_cuts_a_finished_stream(tmp_path: Path) -> None:
     sink = _Sink()
     proxy = _seam(tmp_path)
-    with patch("httpx.stream", return_value=_FakeStream([PROGRESS, RESPONSE], None)), \
+    with patch("httpx.Client.stream", return_value=_FakeStream([PROGRESS, RESPONSE], None)), \
             patch.object(proxy, "_record_tools_call", side_effect=ValueError("bad record")):
         proxy._relay(CALL, {}, sink)
     assert sink.body == STREAM_BODY and sink.ended is True
@@ -459,14 +459,14 @@ def test_a_failure_to_record_never_cuts_a_finished_stream(tmp_path: Path) -> Non
 def test_a_request_that_is_not_a_tools_call_is_relayed_and_not_recorded(tmp_path: Path) -> None:
     sink = _Sink()
     ping = json.dumps({"jsonrpc": "2.0", "id": 5, "method": "ping"}).encode()
-    with patch("httpx.stream", return_value=_FakeStream([PROGRESS], None)):
+    with patch("httpx.Client.stream", return_value=_FakeStream([PROGRESS], None)):
         _seam(tmp_path)._relay(ping, {}, sink)
     assert sink.body == PROGRESS and sink.ended is True
     assert _records(tmp_path, timeout=0.2) == []
 
 
 def test_the_upstream_request_carries_the_proxy_headers(tmp_path: Path) -> None:
-    with patch("httpx.stream", return_value=_FakeStream([RESPONSE], None)) as stream:
+    with patch("httpx.Client.stream", return_value=_FakeStream([RESPONSE], None)) as stream:
         _seam(tmp_path)._relay(CALL, {"Mcp-Session-Id": "s", "Accept": "x", "Connection": "y"},
                                _Sink())
     sent = stream.call_args.kwargs["headers"]
@@ -485,7 +485,7 @@ def test_a_response_that_never_reached_the_client_is_not_recorded_as_delivered(
                 raise BrokenPipeError
             self.body += data
 
-    with patch("httpx.stream", return_value=_FakeStream([PROGRESS, RESPONSE], None)):
+    with patch("httpx.Client.stream", return_value=_FakeStream([PROGRESS, RESPONSE], None)):
         _seam(tmp_path)._relay(CALL, {}, _GoneAfterFirst())
     (record,) = _records(tmp_path)
     assert record["status"] == "error"
@@ -593,7 +593,7 @@ def test_only_the_json_rpc_response_to_the_request_is_taken(
 def test_an_upstream_that_goes_quiet_before_the_response_is_a_timeout(tmp_path: Path) -> None:
     import httpx
 
-    with patch("httpx.stream", return_value=_FakeStream([PROGRESS], httpx.ReadTimeout("t"))):
+    with patch("httpx.Client.stream", return_value=_FakeStream([PROGRESS], httpx.ReadTimeout("t"))):
         _seam(tmp_path)._relay(CALL, {}, _Sink())
     (record,) = _records(tmp_path)
     assert record["status"] == "timeout"
@@ -604,7 +604,7 @@ def test_a_response_then_a_quiet_upstream_keeps_the_response(tmp_path: Path) -> 
     import httpx
 
     sink = _Sink()
-    with patch("httpx.stream",
+    with patch("httpx.Client.stream",
                return_value=_FakeStream([PROGRESS, RESPONSE], httpx.ReadTimeout("t"))):
         _seam(tmp_path)._relay(CALL, {}, sink)
     assert sink.ended is False  # the client sees the stream cut short
@@ -617,9 +617,9 @@ def test_an_initialize_answered_over_sse_sets_the_server_identity(tmp_path: Path
     init = json.dumps({"jsonrpc": "2.0", "id": 0, "method": "initialize", "params": {}}).encode()
     reply = _msg(id=0, result={"protocolVersion": "2025-06-18",
                                "serverInfo": {"name": "srv", "version": "9"}})
-    with patch("httpx.stream", return_value=_FakeStream([reply], None)):
+    with patch("httpx.Client.stream", return_value=_FakeStream([reply], None)):
         proxy._relay(init, {}, _Sink())
-    with patch("httpx.stream", return_value=_FakeStream([RESPONSE], None)):
+    with patch("httpx.Client.stream", return_value=_FakeStream([RESPONSE], None)):
         proxy._relay(CALL, {}, _Sink())
     (record,) = _records(tmp_path)
     assert record["tool_provider"] == "mcp://srv"
@@ -629,7 +629,7 @@ def test_an_initialize_answered_over_sse_sets_the_server_identity(tmp_path: Path
 def test_the_bytes_of_an_answer_the_proxy_does_not_read_are_not_kept(tmp_path: Path) -> None:
     proxy = _seam(tmp_path)
     ping = json.dumps({"jsonrpc": "2.0", "id": 5, "method": "ping"}).encode()
-    with patch("httpx.stream", return_value=_FakeStream([PROGRESS, PROGRESS], None)), \
+    with patch("httpx.Client.stream", return_value=_FakeStream([PROGRESS, PROGRESS], None)), \
             patch.object(proxy, "_after_response") as after:
         proxy._relay(ping, {}, _Sink())
     assert after.call_args.args[2] == b""
@@ -643,7 +643,7 @@ def test_a_relay_failure_is_logged_without_the_url_secrets(
     proxy = MCPHttpProxy(listen_host="127.0.0.1", listen_port=0,
                          upstream_url="http://user:pw@up.example:9/mcp?api_key=SECRET#frag",
                          writer=writer, parent_span_id="0" * 16)
-    with patch("httpx.stream", side_effect=RuntimeError("boom")), \
+    with patch("httpx.Client.stream", side_effect=RuntimeError("boom")), \
             caplog.at_level("WARNING", logger="novafabric.proxy.mcp_proxy"):
         proxy._relay(CALL, {}, _Sink())
     assert "http://up.example:9/mcp" in caplog.text
@@ -656,7 +656,7 @@ def test_a_4xx_without_a_json_rpc_body_is_an_http_error_record(tmp_path: Path) -
     answer.status_code = 404
     answer.headers = {"content-type": "text/plain"}
     sink = _Sink()
-    with patch("httpx.stream", return_value=answer):
+    with patch("httpx.Client.stream", return_value=answer):
         _seam(tmp_path)._relay(CALL, {}, sink)
     assert sink.started == (404, "text/plain", 9) and sink.body == b"not found"
     (record,) = _records(tmp_path)

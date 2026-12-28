@@ -154,22 +154,45 @@ _SHA256_HEX = re.compile(r"[0-9a-f]{64}")
 _BETWEEN_DOCUMENTS = re.compile("[ \t\r\n\ufeff]*")
 
 
-def seal_notes_of(run_predicate: Mapping[str, Any]) -> list[str]:
-    """What a run statement records its capsule's seal not to cover, one line each."""
+def seal_notes_of(
+    run_predicate: Mapping[str, Any], *, quote_free_text: bool = True
+) -> list[str]:
+    """What a run statement records its capsule's seal not to cover, one line each.
+
+    *quote_free_text* False is for a caller that returns no text of the statement's
+    author: a run id that is not id-shaped and a file name not in the form of a name
+    are withheld, and so is any other value NovaFabric does not itself write there.
+    """
+    from novafabric.trust.novaseal._quoted import shown_id, shown_name  # noqa: PLC0415
+    from novafabric.trust.novaseal.capsule_verify import (  # noqa: PLC0415
+        PRE_DIGEST_SEAL_NOTE,
+        PROOF_NOT_COVERED_REASON,
+        SKIPPED_UNSAFE,
+    )
+
+    def name(value: object) -> str:
+        return str(value) if quote_free_text else shown_name(value)
+
+    def own(value: object, written: str) -> str:
+        return str(value) if quote_free_text or value == written else "(withheld)"
+
     notes: list[str] = []
     run_id = run_predicate.get("run_id")
+    run_id = str(run_id) if quote_free_text else shown_id(run_id)
     check = run_predicate.get("redaction_check")
     if isinstance(check, dict):
         notes.append(
-            f"run {run_id}: {check.get('check')} {check.get('result')}: {check.get('reason')}"
+            f"run {run_id}: {own(check.get('check'), 'LLM02')} "
+            f"{own(check.get('result'), SKIPPED_UNSAFE)}: "
+            f"{own(check.get('reason'), PROOF_NOT_COVERED_REASON)}"
         )
     excluded = run_predicate.get("not_covered_by_seal")
     if isinstance(excluded, list) and excluded:
         from novafabric.trust.novaseal.capsule_verify import named_files  # noqa: PLC0415
 
         items = [item for item in excluded if isinstance(item, dict)]
-        carried = [str(i.get("path")) for i in items if "bundle_path" in i]
-        left_out = [str(i.get("path")) for i in items if "bundle_path" not in i]
+        carried = [name(i.get("path")) for i in items if "bundle_path" in i]
+        left_out = [name(i.get("path")) for i in items if "bundle_path" not in i]
         if carried:
             notes.append(
                 f"run {run_id}: carried, not covered by the seal {named_files(carried)}"
@@ -186,7 +209,7 @@ def seal_notes_of(run_predicate: Mapping[str, Any]) -> list[str]:
         )
     coverage = run_predicate.get("seal_coverage")
     if isinstance(coverage, str):
-        notes.append(f"run {run_id}: {coverage}")
+        notes.append(f"run {run_id}: {own(coverage, PRE_DIGEST_SEAL_NOTE)}")
     return notes
 
 
@@ -747,6 +770,9 @@ class EvidenceBundleBuilder:
         #: What the exported capsules' seals do not cover, one line each, for the caller
         #: to print. The same facts are signed into each run statement's predicate.
         self.seal_notes: list[str] = []
+        #: The predicates those notes were written from, for a caller that may not be
+        #: told every file name in them.
+        self.run_predicates: list[dict[str, Any]] = []
         #: Staged capsule copy -> the files left out of it as not covered by the seal.
         self._excluded: dict[Path, list[dict[str, str]]] = {}
         #: Resolved capsules that carried a valid seal when validated.
@@ -1142,6 +1168,7 @@ class EvidenceBundleBuilder:
             if unreadable_lines:
                 run_predicate["energy_receipts_unreadable_lines"] = unreadable_lines
         self.seal_notes.extend(seal_notes_of(run_predicate))
+        self.run_predicates.append(run_predicate)
         lineage_predicate = {
             "run_id": run_id,
             "lineage_subgraph_hash": lineage_hash,

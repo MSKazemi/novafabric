@@ -101,27 +101,36 @@ export default function NISTRMFExportPanel({ runIds }: { runIds: string[] }) {
             <CopyButton text={JSON.stringify(result, null, 2)} />
           </div>
           <div className="space-y-1">
-            {(['GOVERN', 'MAP', 'MEASURE', 'MANAGE'] as const).map(fn => {
-              const fnMetrics = result.metrics.filter(m => m.function === fn);
-              if (fnMetrics.length === 0) return null;
-              const avg = fnMetrics.reduce((s, m) => s + (m.score ?? 0), 0) / fnMetrics.length;
-              return (
-                <div key={fn} className="flex items-center gap-2 text-[10px]">
-                  <span className="font-mono font-semibold w-16 text-[var(--color-text)]">{fn}</span>
-                  <div className="flex-1 h-1.5 rounded bg-[var(--color-bg-sunken)]">
+            {([
+              ['GOVERN', result.govern_score],
+              ['MAP', result.map_score],
+              ['MEASURE', result.measure_score],
+              ['MANAGE', result.manage_score],
+            ] as const).map(([fn, score]) => (
+              <div key={fn} data-testid={`rmf-${fn}`} className="flex items-center gap-2 text-[10px]">
+                <span className="font-mono font-semibold w-16 text-[var(--color-text)]">{fn}</span>
+                <div className="flex-1 h-1.5 rounded bg-[var(--color-bg-sunken)]">
+                  {typeof score === 'number' && (
                     <div
                       className="h-1.5 rounded transition-all"
                       style={{
-                        width: `${avg * 100}%`,
-                        background: riskColor(avg >= 0.7 ? 'low' : avg >= 0.4 ? 'medium' : 'high'),
+                        width: `${score * 100}%`,
+                        background: riskColor(score >= 0.7 ? 'low' : score >= 0.4 ? 'medium' : 'high'),
                       }}
                     />
-                  </div>
-                  <span className="w-8 text-right text-[var(--color-text-muted)]">{(avg * 100).toFixed(0)}%</span>
+                  )}
                 </div>
-              );
-            })}
+                <span className="w-16 text-right text-[var(--color-text-muted)]">
+                  {typeof score === 'number' ? `${(score * 100).toFixed(0)}%` : 'not scored'}
+                </span>
+              </div>
+            ))}
           </div>
+          {result.metrics.filter(m => m.unit === 'count' && m.value !== null).map(m => (
+            <div key={m.metric_id} className="text-[10px] text-[var(--color-text-muted)]">
+              {m.metric_id} {m.name}: <span className="font-mono">{m.value}</span> (a count, in no score)
+            </div>
+          ))}
           {result.missing_evidence.length > 0 && (
             <div className="text-[10px] text-[var(--color-text-faint)]">
               Missing evidence: {result.missing_evidence.join(', ')}

@@ -36,6 +36,8 @@ ALLOWED = {
     ("cli/api_proxy.py", "nova api-proxy[/green] listening on "),
     ("metadata_store/cli.py", "nova db upgrade needs "),
     ("runners/_types.py", "nova capture was interrupted ("),
+    ("runners/_docker.py", "nova capture was interrupted ("),
+    ("registry/protected_labels.py", "nova label protect' with the absolute path"),
     ("mcp/evidence_server.py", "nova replay mode, whether it is blocked"),
     ("backup/restore.py", "nova pii erase for the subject, "),
     # The name of the command an operation stands for, put together from constants.

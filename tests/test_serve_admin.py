@@ -212,7 +212,9 @@ def test_list_roles_server_mode(tmp_path: Path, monkeypatch: pytest.MonkeyPatch)
     data = r.json()
     assert data["server_mode"] is True
     assert data["roles"] == []
-    assert data["message"] == ""
+    # No note about the shared token; no membership yet, so rows would grant nothing.
+    assert "requires server mode" not in data["message"]
+    assert "not in force" in data["message"]
 
 
 def test_list_roles_requires_auth(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

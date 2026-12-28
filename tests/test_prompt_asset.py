@@ -327,8 +327,8 @@ def test_records_validate_against_json_schema(
 
 def test_legacy_semver_prompt_rows_are_ignored_not_broken(tmp_db: Path) -> None:
     """A generic `prompt` asset registered via `nova register` (SemVer version)
-    must coexist: it is invisible to the managed-version APIs but the managed
-    versions still start at 1."""
+    must coexist: it is invisible to the managed-version APIs. A managed version
+    skips a number that only spells such a row's version differently (1 is 1.0.0)."""
     import sqlite3
     import uuid
 
@@ -352,7 +352,7 @@ def test_legacy_semver_prompt_rows_are_ignored_not_broken(tmp_db: Path) -> None:
 
     record, created = register_prompt_version("legacy", "managed", db_path=tmp_db)
     assert created is True
-    assert record["version"] == 1
+    assert record["version"] == 2
 
 
 def test_additivity_with_generic_registry(tmp_db: Path) -> None:

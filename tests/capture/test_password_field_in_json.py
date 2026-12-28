@@ -100,7 +100,6 @@ def test_nova_redact_masks_every_file_and_the_manifest(tmp_path: Path) -> None:
     {"password_field": _VALUE},
     {"token": _VALUE},
     {"secret": _VALUE},
-    {"api_key": _VALUE},
     {"note": "password", "value": _VALUE},
 ])
 def test_a_field_that_holds_no_password_is_left(record: dict[str, Any]) -> None:

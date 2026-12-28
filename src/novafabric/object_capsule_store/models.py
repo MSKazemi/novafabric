@@ -170,3 +170,9 @@ class WalEntry(BaseModel):
     #: stats, so the drained chain commit matches what a direct put records.
     compression_dict_id: str | None = None
     stats: dict[str, Any] = Field(default_factory=dict)
+    #: Additive: the row was dead-lettered and requeued, so the chain may already
+    #: list the capsule (it can have been stored again meanwhile).
+    requeued: bool = False
+    #: Additive: the NovaSeal leaf an earlier drain attempt got for this row
+    #: (``leaf_hash``, ``signed_at``, ``dsse_envelope``); it is used again.
+    signed_leaf: dict[str, str] | None = None

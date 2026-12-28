@@ -96,3 +96,30 @@ def test_suspended_generators_leave_the_callers_span_alone(
     assert trace.get_current_span() is before
     assert not inside_first.is_recording() and not inside_second.is_recording()
     asyncio.run(consume())
+
+
+@pytest.mark.parametrize(("done", "state"), [(False, "scoped-truncated"), (True, None)])
+def test_a_returned_future_that_still_runs_marks_the_capsule(
+    done: bool, state: str | None, tmp_path: Path
+) -> None:
+    async def main() -> None:
+        future: asyncio.Future[int] = asyncio.get_running_loop().create_future()
+        if done:
+            future.set_result(7)
+
+        @agent("a", "1", capsule_dir=tmp_path)
+        def work() -> asyncio.Future[int]:
+            return future
+
+        returned = work()
+
+        assert returned is future  # what the caller receives is not replaced
+        if not done:
+            future.set_result(7)
+        assert await returned == 7
+
+    asyncio.run(main())
+
+    [manifest] = tmp_path.glob("*/capsule.yaml")
+    metadata = yaml.safe_load(manifest.read_text()).get("metadata", {})
+    assert metadata.get("wire_capture") == state

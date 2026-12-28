@@ -760,7 +760,8 @@ nova pii status <capsule-id-or-path>
 ```
 
 On a new capsule, `nova pii erase` prints `Erasure deferred` and destroys nothing: by default the
-key is kept until 6 months after it was created (the retention window of GDPR Art. 17(3)(b)). To see
+key is kept until 6 months after the newest capsule that uses it (the retention window of GDPR
+Art. 17(3)(b), [how it is counted](../cli-reference.md#pii-erase-window)). To see
 the erasure itself while you try this out, add `--retention-months 0`; `nova pii status` then shows the
 subject as `erased`. A subject whose runs held no detected PII has no key, and `erase` exits `1`
 with `No DEK found`.
@@ -2156,6 +2157,9 @@ capsule, ADR-0321). The session gets one `SessionReplayResult` with ordered per-
 verdicts plus a whole-session verdict. Exit code is `0` only when the whole session
 is `reproduced`; `--on-divergence continue` records drift and keeps going, and a
 missing or tampered member is an honest per-turn **refusal**, never a silent skip.
+`reproduced` does not compare a turn's output. In `mocked` mode each turn also reports
+a `fidelity` verdict (experimental), and `--require-faithful` exits `4` unless every
+selected turn is `faithful`.
 State-seam verification *between* turns (ADR-0123 P2) is **future design** — not
 implemented.
 

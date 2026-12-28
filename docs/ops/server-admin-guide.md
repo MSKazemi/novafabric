@@ -127,6 +127,10 @@ grants nothing: `assign-role` then warns `this assignment is not in force` on
 stderr and `GET /v0/admin/roles` reports `effective_now: false`. Carry the role
 in the token instead (OIDC `nova_roles`/`roles` claim, or `issue-token --roles`).
 
+The role and API key commands change the registry the server config names. For a
+server started with `--config`, give them the same `--config`
+([which registry](../cli-reference.md#which-registry-the-nova-server-admin-commands-change)).
+
 **Experimental:** org/workspace-scoped role bindings and named service accounts
 (`/v0/orgs`, `/v0/workspaces`, `/v0/service-accounts`) —
 [ADR-0178](../decisions.md). The `name` of a new organization or workspace that shows
@@ -151,6 +155,9 @@ What a binding grants, when a credential's own roles fall short:
   takes its roles from its bindings.
 - **SCIM:** a user who is `active: false` gets no role from any mapped group, even
   when the IdP adds them to one; reactivation restores the roles of their groups.
+  A group change that takes a role away revokes it before it saves the group, so a
+  request that fails part way can be sent again. Some of the members it removes may
+  already have lost the role while the group still lists them.
 
 ### Replays that run the capsule's command
 

@@ -417,7 +417,7 @@ function DashboardInner() {
     }
   }, [tab]);
 
-  const flash = useCallback((tone: 'success' | 'error', text: string) => {
+  const flash = useCallback((tone: 'success' | 'error' | 'info', text: string) => {
     toast(tone, text);
   }, [toast]);
 

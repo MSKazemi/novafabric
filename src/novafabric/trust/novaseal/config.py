@@ -102,6 +102,7 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Optional
 
+from novafabric._bounded_read import read_regular_text
 from novafabric._paths import nova_home
 
 if TYPE_CHECKING:
@@ -221,8 +222,7 @@ def read_seal_config(path: Path) -> dict[str, Any] | None:
     if yaml is None:  # pragma: no cover
         raise SealConfigError("PyYAML is required for novaseal config parsing")
     try:
-        with open(path, encoding="utf-8") as f:
-            raw = _bounded_yaml.safe_load(f)
+        raw = _bounded_yaml.safe_load(read_regular_text(path, encoding="utf-8"))
     except OSError as exc:
         raise SealConfigUnusableError(f"{path} cannot be read ({type(exc).__name__})") from None
     except Exception as exc:  # noqa: BLE001 — PyYAML lets more than YAMLError out
@@ -419,6 +419,18 @@ def _parse_profile(path: Path) -> SigningProfile:
     return _profile_of(raw, path)
 
 
+def _require_file(field: str, path: Path) -> None:
+    """Raise :class:`SealConfigError` unless *path* leads to a regular file.
+
+    ``exists()`` alone let a FIFO through, and the seal step then waited on it after
+    the workload had ended.
+    """
+    if not path.exists():
+        raise SealConfigError(f"NovaSeal {field} not found: {path}")
+    if not path.is_file():
+        raise SealConfigError(f"NovaSeal {field} is not a regular file: {path}")
+
+
 def _profile_of(raw: dict[str, Any], path: Path) -> SigningProfile:
     _refuse_unknown_keys(raw, path)
     previous_merkle_dbs = _parse_previous_merkle_dbs(raw)
@@ -479,10 +491,8 @@ def _profile_from_raw(raw: dict[str, Any]) -> SigningProfile:
         key_path = Path(req("key_path")).expanduser()
         cert_path = Path(req("cert_path")).expanduser()
 
-        if not key_path.exists():
-            raise SealConfigError(f"NovaSeal key_path not found: {key_path}")
-        if not cert_path.exists():
-            raise SealConfigError(f"NovaSeal cert_path not found: {cert_path}")
+        _require_file("key_path", key_path)
+        _require_file("cert_path", cert_path)
 
         return SigningProfile(
             profile=profile,
@@ -501,8 +511,7 @@ def _profile_from_raw(raw: dict[str, Any]) -> SigningProfile:
         kms_key_id = req("kms_key_id")
         aws_region = str(raw.get("aws_region", "us-east-1"))
         cert_path = Path(req("cert_path")).expanduser()
-        if not cert_path.exists():
-            raise SealConfigError(f"NovaSeal cert_path not found: {cert_path}")
+        _require_file("cert_path", cert_path)
         return SigningProfile(
             profile=profile,
             cert_path=cert_path,
@@ -521,8 +530,7 @@ def _profile_from_raw(raw: dict[str, Any]) -> SigningProfile:
         vault_url = req("vault_url")
         key_name = req("key_name")
         cert_path = Path(req("cert_path")).expanduser()
-        if not cert_path.exists():
-            raise SealConfigError(f"NovaSeal cert_path not found: {cert_path}")
+        _require_file("cert_path", cert_path)
         return SigningProfile(
             profile=profile,
             cert_path=cert_path,
@@ -540,8 +548,7 @@ def _profile_from_raw(raw: dict[str, Any]) -> SigningProfile:
     # profile == "gcp_kms"
     key_version_name = req("key_version_name")
     cert_path = Path(req("cert_path")).expanduser()
-    if not cert_path.exists():
-        raise SealConfigError(f"NovaSeal cert_path not found: {cert_path}")
+    _require_file("cert_path", cert_path)
     return SigningProfile(
         profile=profile,
         cert_path=cert_path,

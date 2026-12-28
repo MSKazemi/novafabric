@@ -266,6 +266,12 @@ REVIEWED: dict[str, str] = {
     "server/capsule_delete.py::_room_for_entry::OSError": (
         "replaced by the delete routes (delete_refusal, withheld_text)"
     ),
+    "server/capsule_delete.py::_unheld::ManifestWriteError": (
+        "replaced by the delete routes (delete_refusal, withheld_text)"
+    ),
+    "server/capsule_delete.py::_unheld::OSError": (
+        "replaced by the delete routes (delete_refusal, withheld_text)"
+    ),
     "server/capsule_delete.py::check_deletable::OSError": (
         "only the operating system's sentence for a folder it cannot look into (strerror), "
         "which names no file"
@@ -282,6 +288,15 @@ REVIEWED: dict[str, str] = {
         "a fixed reason"
     ),
     "server/config.py::_load_explicit_file::OSError": (
+        "read at start-up, before anything is answered"
+    ),
+    "server/config.py::load_config::FileTooLargeError": (
+        "read at start-up, before anything is answered"
+    ),
+    "server/config.py::load_config::IsADirectoryError": (
+        "read at start-up, before anything is answered"
+    ),
+    "server/config.py::load_config::NotRegularFileError": (
         "read at start-up, before anything is answered"
     ),
     "server/config.py::_require_loadable_pair::OSError": (

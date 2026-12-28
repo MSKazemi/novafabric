@@ -418,9 +418,11 @@ def _print_recovery(capsules: Optional[Path], *, legacy: bool) -> bool:
         detail = f": {printable(outcome.detail)}" if outcome.detail else ""
         if outcome.status == "failed":
             ok = False
+            fate = "the raw files were kept"
+            if outcome.withheld:  # ``detail`` names any that could not be
+                fate = f"the {'other ' if outcome.kept else ''}files were withheld"
             console.print(
-                f"recover failed {run}{detail} "
-                f"({'the files were withheld' if outcome.withheld else 'the raw files were kept'})",
+                f"recover failed {run}{detail} ({fate})",
                 style="red", markup=False,
             )
         elif outcome.status == "unrecorded":  # the detail holds the record to keep, as JSON

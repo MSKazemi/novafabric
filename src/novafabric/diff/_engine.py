@@ -18,6 +18,7 @@ from novafabric._capsule_fs import (
     CAPSULE_MANIFEST_NAMES,
     MAX_CAPSULE_MANIFEST_BYTES,
     CapsuleEntryError,
+    CapsuleFileTooLargeError,
     open_capsule_file,
     read_at_most,
     read_capsule_file,
@@ -26,6 +27,19 @@ from novafabric._capsule_fs import (
 from novafabric._capsule_incomplete import capsule_streams_present, capture_incomplete_note
 from novafabric._decode_error import without_document
 from novafabric._record_limit import TooManyRecordsError, check_record_count
+from novafabric.capture._request_digests import read_digests, without_credentials
+from novafabric.capture.hooks._bedrock import (
+    BEDROCK_CONVERSE_STREAM_SURFACE,
+    BEDROCK_CONVERSE_SURFACE,
+    BEDROCK_REQUEST_EXT,
+)
+from novafabric.capture.hooks._ollama import RESPONSE_NOT_RECORDED_EXT
+from novafabric.capture.hooks._otel_genai import REQUEST_SETTINGS_EXT
+from novafabric.capture.hooks._sdk_streams import API_SURFACE_EXT, REFUSAL_EXT
+from novafabric.capture.hooks._tool_call_refs import (
+    OTHER_TOOL_CALLS_EXT,
+    TOOL_CALLS_DROPPED_EXT,
+)
 from novafabric.capture.record_roles import logical_model_calls
 from novafabric.diff._align import align_model_calls, align_tool_calls
 from novafabric.diff._assets import compare_assets, compare_skill_files
@@ -47,12 +61,15 @@ from novafabric.diff._withheld import (
     NOT_COMPARABLE_OTHER_KEY,
     NOT_COMPARABLE_UNAVAILABLE,
     NOT_RECORDED,
+    REPLY_NOT_RECORDED,
+    TOOL_CALLS_NOT_RECORDED,
     error_not_compared,
     error_note,
     stream_not_compared,
     stream_note,
 )
 from novafabric.registry.runs_cache import run_id_of
+from novafabric.replay._replayability_summary import health_counts
 
 
 class CapsuleFileError(ValueError):
@@ -97,6 +114,10 @@ def _placeholders(a: dict[str, Any] | None, b: dict[str, Any] | None) -> dict[st
 #: The record files a comparison parses, and so what its read limits count.
 _CALL_FILES = ("model-calls.jsonl", "tool-calls.jsonl")
 _READ_CHUNK = 1 << 20
+
+_HEALTH_FILE = "capture-health.json"
+#: Capture writes a report of a few counters; a far larger one is not read.
+_MAX_HEALTH_BYTES = 1 << 20
 
 
 @dataclass(frozen=True)
@@ -384,6 +405,32 @@ def _read_jsonl(
     return records, skipped
 
 
+def _calls_not_captured(capsule: Path) -> dict[str, int]:
+    """What ``capture-health.json`` says was not recorded; empty when nothing was lost.
+
+    A report that cannot be read (a link, too large, not the shape capture writes)
+    does not say that nothing was lost.
+    """
+    unreadable = {"report_unreadable": 1}
+    try:
+        text = read_capsule_file(
+            capsule, _HEALTH_FILE, max_bytes=_MAX_HEALTH_BYTES, operation="nova diff"
+        ).decode("utf-8")
+    except FileNotFoundError:
+        return {}
+    except (CapsuleEntryError, CapsuleFileTooLargeError, OSError, UnicodeDecodeError):
+        return unreadable
+    dropped, uncertain, readable = health_counts(text)
+    found = {} if readable else dict(unreadable)
+    for stream, count in dropped.items():
+        if count:
+            name = stream.removesuffix(".jsonl").replace("-", "_")
+            found[name] = count
+            if uncertain[stream]:
+                found[f"{name}_uncertain"] = uncertain[stream]
+    return found
+
+
 def _unreadable(path: Path, exc: OSError) -> CapsuleFileError:
     return CapsuleFileError(path, f"cannot be read ({exc.strerror or type(exc).__name__})")
 
@@ -554,6 +601,113 @@ def _changed_params(a: dict[str, Any], b: dict[str, Any]) -> list[str]:
     return sorted(k for k in keys if (k in a) != (k in b) or values_differ(a.get(k), b.get(k)))
 
 
+#: The spelling of the output limit; its value is compared as ``max_tokens``.
+_LIMIT_SPELLING = "max_completion_tokens"
+_MAX_TOKENS = "gen_ai.request.max_tokens"
+
+
+Digests = tuple[str | None, dict[str, Any]]
+
+
+def _compare_digests(a: Digests, b: Digests) -> tuple[list[str], list[str], list[str]]:
+    """``(changed_params, not_recorded, other_key)`` of two digest records.
+
+    A setting on one side only was changed, whatever the keys are: the names say so.
+    One on both sides is compared only when both digests exist under one key.
+    """
+    (key_a, digests_a), (key_b, digests_b) = a, b
+    changed: list[str] = []
+    not_recorded: list[str] = []
+    other_key: list[str] = []
+    for name in sorted((digests_a.keys() | digests_b.keys()) - {_LIMIT_SPELLING}):
+        if (name in digests_a) != (name in digests_b):
+            changed.append(f"gen_ai.request.{name}")
+        elif not digests_a[name] or not digests_b[name]:
+            not_recorded.append(name)
+        elif key_a != key_b:
+            other_key.append(name)
+        elif digests_a[name] != digests_b[name]:
+            changed.append(f"gen_ai.request.{name}")
+    return changed, not_recorded, other_key
+
+
+def _compare_settings(
+    a: dict[str, Any], b: dict[str, Any], changed_params: list[str]
+) -> tuple[list[str], list[str], list[str]]:
+    """``(changed_params, not_recorded, other_key)`` with the settings of two calls.
+
+    A record from before the settings were kept says nothing about them, so they are
+    named as not compared rather than as changed, and so is a limit it did not record
+    because the request spelt it ``max_completion_tokens``.
+    """
+    settings_a = read_digests(_extension(a, REQUEST_SETTINGS_EXT))
+    settings_b = read_digests(_extension(b, REQUEST_SETTINGS_EXT))
+    if settings_a is not None and settings_b is not None:
+        differing, not_recorded, other_key = _compare_digests(settings_a, settings_b)
+        return sorted([*changed_params, *differing]), not_recorded, other_key
+    for old, new in ((a, settings_b), (b, settings_a)):
+        if new is not None:
+            not_compared = set(new[1])
+            if _LIMIT_SPELLING in not_compared and _MAX_TOKENS not in old:
+                changed_params = [p for p in changed_params if p != _MAX_TOKENS]
+            else:
+                not_compared.discard(_LIMIT_SPELLING)
+            # No digest names no setting, yet the other record may have had any of them.
+            return changed_params, sorted(not_compared) or ["settings"], []
+    return changed_params, [], []
+
+
+_CONVERSE_SURFACES = (BEDROCK_CONVERSE_SURFACE, BEDROCK_CONVERSE_STREAM_SURFACE)
+
+
+def _compare_bedrock_request(
+    a: dict[str, Any], b: dict[str, Any]
+) -> tuple[list[str], list[str], list[str]]:
+    """``(changed_params, not_recorded, other_key)`` for a Converse request beside its
+    messages.
+
+    ``system``, ``toolConfig`` and ``additionalModelRequestFields`` are kept in an
+    extension of their own: as keyed digests, and in older captures as sent.
+    """
+    if any(_extension(r, API_SURFACE_EXT) not in _CONVERSE_SURFACES for r in (a, b)):
+        return [], [], []
+    found = [_extension(r, BEDROCK_REQUEST_EXT) for r in (a, b)]
+    digests_a, digests_b = (read_digests(value) for value in found)
+    if digests_a is not None and digests_b is not None:
+        return _compare_digests(digests_a, digests_b)
+    if digests_a is None and digests_b is None:
+        if _native_withheld_block(a) is not None or _native_withheld_block(b) is not None:
+            return [], [], []  # compared by keyed digest only
+        # A rotated credential is no change between two older captures either.
+        kept_a: dict[str, Any]
+        kept_b: dict[str, Any]
+        kept_a, kept_b = (
+            without_credentials(value) if isinstance(value, dict) else {} for value in found
+        )
+        omitted_a, omitted_b = "omitted" in kept_a, "omitted" in kept_b
+        if omitted_a and omitted_b:
+            return [], ["settings"], []
+        if omitted_a or omitted_b:  # one request is over the limit and the other is not
+            keys = sorted(kept_b if omitted_a else kept_a) or ["settings"]
+        else:
+            keys = sorted(
+                key
+                for key in kept_a.keys() | kept_b.keys()
+                if (key in kept_a) != (key in kept_b)
+                or values_differ(kept_a.get(key), kept_b.get(key))
+            )
+        return [f"gen_ai.request.{key}" for key in keys], [], []
+    # One side holds digests, the other an older capture or no setting at all.
+    new, old = (digests_a, found[1]) if digests_a is not None else (digests_b, found[0])
+    assert new is not None
+    clear = old if isinstance(old, dict) else {}
+    if "omitted" in clear:
+        return [], sorted(new[1]) or ["settings"], []
+    one_side = sorted(new[1].keys() ^ clear.keys())
+    both = sorted(new[1].keys() & clear.keys())
+    return [f"gen_ai.request.{key}" for key in one_side], both, []
+
+
 _RESULT_DIGEST = "io.novafabric.result_digest"
 _ARGUMENTS_DIGEST = "io.novafabric.arguments_digest"
 
@@ -714,6 +868,55 @@ def compare_content_digests(
     return usable_a != usable_b, None
 
 
+def _asked_for_unrecorded_calls(record: dict[str, Any]) -> bool:
+    """A choice that stopped to call a tool and holds no ``Message.tool_calls``."""
+    choices = record.get("gen_ai.response.choices")
+    return any(
+        isinstance(choice, dict)
+        and choice.get("finish_reason") == "tool_calls"
+        and isinstance(message := choice.get("message"), dict)
+        and not message.get("tool_calls")
+        for choice in (choices if isinstance(choices, list) else [])
+    )
+
+
+def _compare_beside_choices(a: dict[str, Any], b: dict[str, Any]) -> tuple[bool, bool]:
+    """``(changed, not_recorded)`` for what a reply holds outside its choices.
+
+    Refusal texts, and the custom and legacy function calls. ``not_recorded``: a call
+    was dropped, or only one side recorded a call that the other asked for or marked
+    as dropped (a capsule written before such calls were kept), so equality cannot be
+    established.
+    """
+    dropped = bool(_extension(a, TOOL_CALLS_DROPPED_EXT) or _extension(b, TOOL_CALLS_DROPPED_EXT))
+    if _withholds_content(a) or _withholds_content(b):
+        return False, dropped  # compared by keyed digest only
+    changed = values_differ(_extension(a, REFUSAL_EXT), _extension(b, REFUSAL_EXT))
+    calls_a, calls_b = _extension(a, OTHER_TOOL_CALLS_EXT), _extension(b, OTHER_TOOL_CALLS_EXT)
+    if values_differ(calls_a, calls_b):
+        if any(
+            not calls
+            and (
+                _asked_for_unrecorded_calls(record)
+                or _extension(record, TOOL_CALLS_DROPPED_EXT)
+            )
+            for record, calls in ((a, calls_a), (b, calls_b))
+        ):
+            dropped = True
+        else:
+            changed = True
+    return changed, dropped
+
+
+def _reply_not_recorded(record: dict[str, Any]) -> bool:
+    """A call that did not fail, whose reply capture says it left out. A failed call is
+    compared by its status and error."""
+    return (
+        record.get("status") != "error"
+        and _extension(record, RESPONSE_NOT_RECORDED_EXT) is not None
+    )
+
+
 def _content_fields(a: dict[str, Any], b: dict[str, Any]) -> dict[str, Any]:
     """Report fields for the content-digest comparison of one pair (empty when none)."""
     verdict = compare_content_digests(a, b)
@@ -766,6 +969,8 @@ class DiffEngine:
                 not manifest and capsule_streams_present(capsule)
             ):
                 report.incomplete_captures.append(side)
+            if lost := _calls_not_captured(capsule):
+                report.records_not_captured[side] = lost
 
         self._diff_run_outcome(manifest_a, manifest_b, report)
         self._diff_env(capsule_a, capsule_b, report, budget)
@@ -874,7 +1079,17 @@ class DiffEngine:
                 provider_changed = a.get("gen_ai.system") != b.get("gen_ai.system")
                 # Sampling parameters are part of the request too: a temperature
                 # or seed change can alter every response (ADR-0303 Am. 2).
-                changed_params = _changed_params(a, b)
+                changed_params, not_compared, other_key = _compare_settings(
+                    a, b, _changed_params(a, b)
+                )
+                bedrock = _compare_bedrock_request(a, b)
+                changed_params = sorted([*changed_params, *bedrock[0]])
+                report.request_settings_not_compared = sorted(
+                    {*report.request_settings_not_compared, *not_compared, *bedrock[1]}
+                )
+                report.request_settings_other_key = sorted(
+                    {*report.request_settings_other_key, *other_key, *bedrock[2]}
+                )
                 req_a = {
                     "model": a.get("gen_ai.request.model"),
                     "messages": a.get("gen_ai.request.messages"),
@@ -924,6 +1139,12 @@ class DiffEngine:
                 # OTLP ingest keeps keyed digests in place of withheld content:
                 # compared only under one key, else reported as not comparable.
                 content = _content_fields(a, b)
+                beside_changed, calls_not_recorded = _compare_beside_choices(a, b)
+                resp_changed = resp_changed or beside_changed
+                if calls_not_recorded:
+                    content.setdefault("content_not_comparable", TOOL_CALLS_NOT_RECORDED)
+                if _reply_not_recorded(a) or _reply_not_recorded(b):
+                    content.setdefault("content_not_comparable", REPLY_NOT_RECORDED)
                 changed = (
                     req_changed
                     or resp_changed

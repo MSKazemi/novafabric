@@ -56,6 +56,31 @@
       },
       "description": "One line per problem in trust, naming the capsule. Present only together with trust. Optional."
     },
+    "records_not_captured": {
+      "type": "object",
+      "description": "Per side (a, b): model and tool calls that capture-health.json says were not recorded (model_calls, tool_calls; *_uncertain for the part not known to be lost), or report_unreadable when that file cannot be read. Absent when none is known lost. Optional.",
+      "additionalProperties": {
+        "type": "object",
+        "additionalProperties": {
+          "type": "integer",
+          "minimum": 0
+        }
+      }
+    },
+    "request_settings_other_key": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "description": "Request settings whose digests in two paired calls were made under different content-digest keys, so they are neither equal nor changed. A note: it changes neither complete nor the exit code. Sharing $NOVAFABRIC_HOME/content-digest.key between the captures makes them comparable. Optional."
+    },
+    "request_settings_not_compared": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "description": "Request settings that one side of a paired call did not record in comparable form (a capsule written before their digests were kept, a value with no JSON form, or no usable digest key). A note: it changes neither complete nor the exit code. Optional."
+    },
     "has_changes": {
       "type": "boolean",
       "description": "True on any changed, added or removed entry: the property nova diff --assert-no-regressions gates on (ADR-0303). Optional."

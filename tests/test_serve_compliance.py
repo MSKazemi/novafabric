@@ -395,6 +395,14 @@ def test_export_nist_rmf_returns_report(client: TestClient, capsule_dir: Path) -
     assert "risk_level" in body
     assert isinstance(body["metrics"], list)
     assert isinstance(body["missing_evidence"], list)
+    # The console draws these; it must not average the metrics itself.
+    for function in ("govern", "map", "measure", "manage"):
+        score = body[f"{function}_score"]
+        assert score is None or 0.0 <= score <= 1.0
+    # The capsule records a successful run and no deployment environment.
+    assert body["manage_score"] is None
+    mg41 = next(m for m in body["metrics"] if m["metric_id"] == "MG-4.1")
+    assert mg41["value"] is None
 
 
 def test_export_nist_rmf_missing_run_id(client: TestClient) -> None:
@@ -435,6 +443,20 @@ def test_aibom_status_counts_aibom_files(
     body = r.json()
     assert body["capsules_with_aibom"] >= 1
     assert body["coverage_status"] in {"partial", "complete"}
+
+
+def test_aibom_status_is_not_complete_while_a_capsule_lacks_its_manifest(
+    client: TestClient, capsule_dir: Path
+) -> None:
+    (capsule_dir / "01COMPLIANCE000000000001" / "aibom.json").write_text(_VALID_BOM)
+    (capsule_dir / "lost").mkdir()
+    (capsule_dir / "lost" / "trace.jsonl").write_text("{}\n")
+
+    body = client.get("/api/aibom/status", headers=AUTH_HEADERS).json()
+
+    assert (body["total_capsules"], body["capsules_left_out"]) == (2, 1)
+    assert body["capsules_missing_aibom"] == 0
+    assert body["coverage_status"] == "partial"
 
 
 _VALID_BOM = (

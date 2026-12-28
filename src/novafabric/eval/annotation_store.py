@@ -55,6 +55,7 @@ from novafabric._capsule_fs import (
     CapsuleRequiredFileError,
     read_required_capsule_member,
 )
+from novafabric._capsule_incomplete import folders_without_manifest, left_out_fields
 from novafabric._command_line import gap, nova_command
 from novafabric._lines import split_lines
 from novafabric._paths import promote_signers_path
@@ -523,7 +524,9 @@ def populate_queue(
     ``sample`` is applied **deterministically** (see
     :func:`_selector_sample_hash`), so repeat runs select the same subjects.
 
-    Returns a summary; with *dry_run* nothing is written.
+    Returns a summary; with *dry_run* nothing is written. A folder without
+    ``capsule.yaml`` cannot be matched against the selector; the summary names it by
+    reason (:func:`~novafabric._capsule_incomplete.left_out_fields`).
     """
     queue = get_queue(queue_ref, db_path=db_path)
     selector = queue.subject_selector
@@ -590,6 +593,8 @@ def populate_queue(
         skipped_existing += added - enqueued
         added = enqueued
 
+    root = Path(capsule_root)
+    left_out = left_out_fields(folders_without_manifest(root) if root.is_dir() else {})
     return {
         "queue": queue.name,
         "scanned": scanned,
@@ -598,6 +603,7 @@ def populate_queue(
         "skipped_existing": skipped_existing,
         "skipped_sample": skipped_sample,
         "dry_run": dry_run,
+        **left_out,
     }
 
 

@@ -415,9 +415,11 @@ def test_blocks_the_canonical_message_cannot_hold_are_kept_verbatim(
         {"type": "other", "index": 0}, {"type": "text", "chars": 2, "index": 1}]
 
 
-def test_request_extras_too_large_to_keep_are_named_not_recorded() -> None:
+def test_request_extras_are_kept_as_digests_whatever_their_size() -> None:
     from novafabric.capture.hooks._bedrock import MAX_VERBATIM_BYTES, request_extension
 
-    big = {"system": [{"text": "x" * (MAX_VERBATIM_BYTES + 1)}]}
-    assert request_extension(big) == {"omitted": f"larger than {MAX_VERBATIM_BYTES} bytes"}
+    big = request_extension({"system": [{"text": "x" * (MAX_VERBATIM_BYTES + 1)}]})
+    assert big is not None
+    assert len(big["digests"]["system"]) == 64
+    assert "xxxx" not in str(big)
     assert request_extension({"messages": []}) is None

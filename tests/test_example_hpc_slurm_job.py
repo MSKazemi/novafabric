@@ -244,6 +244,22 @@ def test_the_batch_script_runs_as_a_plain_shell_script(tmp_path: Path) -> None:
     _validate(capsule)
 
 
+def test_the_payload_runs_when_the_capsule_directory_cannot_be_written(tmp_path: Path) -> None:
+    """A capture problem must not cost the job: no capsule, the payload's own exit status."""
+    blocked = tmp_path / "a-file"
+    blocked.write_text("")
+    env = {k: v for k, v in os.environ.items() if not k.startswith("SLURM")}
+    env["NOVAFABRIC_CAPSULE_OUT"] = str(blocked / "capsules")
+    env["NOVAFABRIC_EXAMPLE_OUT"] = str(tmp_path / "metrics.json")
+    proc = subprocess.run(
+        [_bash(), str(SBATCH)], capture_output=True, text=True, env=env,
+        cwd=tmp_path, timeout=60,
+    )
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert "capture is off" in proc.stderr
+    assert (tmp_path / "metrics.json").is_file()
+
+
 def _sbatch_capture_flags() -> list[str]:
     """The flags job.sbatch hands `nova capture`, up to the `--` separator."""
     logical = SBATCH.read_text().replace("\\\n", " ")

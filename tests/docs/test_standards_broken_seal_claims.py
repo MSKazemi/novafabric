@@ -78,14 +78,22 @@ def _nis2(cap: Path, tmp_path: Path, name: str) -> str:
     return out.read_text()
 
 
-@pytest.mark.parametrize("export", [_annex_iv, _nis2])
-def test_written_with_the_verified_labels_demoted(tmp_path: Path, export) -> None:
-    cap = _sealed_capsule(tmp_path, "cap")
-    assert '"capsule_verified"' in export(cap, tmp_path, "before.json")
+def test_written_with_the_verified_labels_demoted(tmp_path: Path) -> None:
+    # A command gives Annex IV something to verify before the edit.
+    cap = _sealed_capsule(tmp_path, "cap", manifest_extra={"command": "python agent.py"})
+    assert '"capsule_verified"' in _annex_iv(cap, tmp_path, "before.json")
     _damage(cap, "edit-stream", tmp_path)
-    after = export(cap, tmp_path, "after.json")
+    after = _annex_iv(cap, tmp_path, "after.json")
     assert '"capsule_verified"' not in after
     assert '"unverifiable"' in after
+
+
+def test_the_nis2_report_is_written_and_vouches_for_nothing(tmp_path: Path) -> None:
+    cap = _sealed_capsule(tmp_path, "cap")
+    _damage(cap, "edit-stream", tmp_path)
+    after = _nis2(cap, tmp_path, "after.json")
+    assert '"capsule_verified"' not in after
+    assert '"seal_status": "digest_mismatch"' in after
 
 
 @pytest.mark.parametrize(

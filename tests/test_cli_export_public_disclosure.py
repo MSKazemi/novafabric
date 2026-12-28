@@ -8,6 +8,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+import pytest
 from typer.testing import CliRunner
 
 from novafabric.cli.main import app
@@ -78,3 +79,23 @@ def test_non_object_exits_two(tmp_path):
     p.write_text("[1, 2, 3]")
     result = runner.invoke(app, ["export-public-disclosure", str(p)])
     assert result.exit_code == 2
+
+
+@pytest.mark.parametrize("value", ["sha256:abc", {"a": "b"}, 7, None, ["c1", 2]])
+def test_capsule_refs_of_the_wrong_type_exit_two_without_a_record(tmp_path, value):
+    doc = {**_DOC, "capsule_refs": value}
+    result = runner.invoke(
+        app, ["export-public-disclosure", str(_write(tmp_path, doc)), "--json"]
+    )
+    assert result.exit_code == 2, result.output
+    assert "Invalid document: capsule_refs must" in " ".join(result.stderr.split())
+    assert result.stdout == ""
+
+
+def test_an_empty_list_of_capsule_refs_renders_and_is_listed(tmp_path):
+    doc = {**_DOC, "capsule_refs": []}
+    result = runner.invoke(
+        app, ["export-public-disclosure", str(_write(tmp_path, doc)), "--json"]
+    )
+    assert result.exit_code == 0, result.output
+    assert json.loads(result.output)["manual_completion_required"] == ["capsule_refs"]

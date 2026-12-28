@@ -43,6 +43,7 @@ def get_connection(db_path: Path | None = None) -> sqlite3.Connection:
     with naming_database(path):
         conn = sqlite3.connect(str(path))
         conn.row_factory = sqlite3.Row
+        conn.execute("PRAGMA secure_delete=ON")  # zero what is deleted
         ensure_wal(conn, what="registry database")
     return conn
 

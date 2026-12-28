@@ -20,6 +20,9 @@
    restored, nor are its stored scores or index rows (:func:`_erased_since`).
    After such a purge a knowledge graph kept in a capsule store is not restored
    either: it is rebuilt from the capsules (:func:`_is_graph_member`).
+   Holds, WORM locks, policies and erasure records that the home already has are
+   never overwritten: what can only grow is merged, and anything else of the set
+   that differs fails the restore (:mod:`novafabric.backup.live_state`).
    A set holds regular files only, so each restored capsule then gets back
    the format's required ``inputs/`` and ``outputs/`` directories when they
    are missing (an empty directory is not a member of any set).
@@ -92,8 +95,10 @@ from novafabric.backup.coverage import (
     ERASURE_QUEUE_DB,
     HOME_CAPSULE_TREES,
     LEGACY_HOLDS,
+    PREVIOUS_LOGS,
     RECORD_PATHS,
     REGISTRIES_DIR,
+    SEAL_CONFIG_ENV,
     capsule_stores,
     default_audit_log_path,
     resolve_origin_root,
@@ -110,6 +115,7 @@ from novafabric.backup.create import (
     _without_dsn,
     is_denied,
 )
+from novafabric.backup.live_state import merge_live_state
 from novafabric.backup.models import (
     PROFILE_LOCAL_FULL,
     PROFILE_MANIFEST_ONLY,
@@ -119,6 +125,12 @@ from novafabric.backup.models import (
     RestoreResult,
     RestoreStepResult,
     VerifyResult,
+)
+from novafabric.backup.seal_restore import (
+    PackedSealConfig,
+    key_destinations,
+    read_packed_seal_config,
+    seal_problems,
 )
 from novafabric.backup.verify import BackupVerifyError, read_manifest, verify_backup
 from novafabric.capsule._manifest_write import SealedCapsuleError, check_export_directory
@@ -259,6 +271,65 @@ def _left_out_holds_notice(manifest: BackupManifest, home: Path) -> Optional[str
     )
 
 
+def _left_out_logs_notice(manifest: BackupManifest) -> Optional[str]:
+    """Said when the set's own coverage names earlier seal logs it did not take along."""
+    found = [
+        printable(row.detail or "no detail given")
+        for row in manifest.coverage
+        if row.component == PREVIOUS_LOGS and row.status == "skipped"
+    ]
+    if not found:
+        return None
+    return f"This backup does not hold every seal log: {'; '.join(found)}."
+
+
+def _left_out_keys_notice(manifest: BackupManifest) -> Optional[str]:
+    """Said when keys are restored and the set says that it left some out."""
+    mark = "NOT in this set"
+    found = [
+        printable(detail[detail.index(mark) :])
+        for row in manifest.coverage
+        if row.component == "keys" and mark in (detail := row.detail or "")
+    ]
+    if not found:
+        return None
+    return f"This backup does not hold every key file: {'; '.join(found)}."
+
+
+def _seal_config_step(
+    seal: PackedSealConfig,
+    home: Path,
+    members: list[BackupMember],
+    roots: dict[str, Optional[Path]],
+    *,
+    default_location: bool,
+) -> RestoreStepResult:
+    """Whether the restored seal configuration finds the keys that came with it."""
+    named = os.environ.get(SEAL_CONFIG_ENV)
+    read_by_capture = Path(named) if named else home / "novaseal.yaml"
+    problems = seal_problems(
+        seal,
+        home,
+        {m.path: _dest_for(m, home, roots) for m in members if m.origin == "seal-config"},
+        config_read_by_capture=read_by_capture if default_location else None,
+    )
+    if not problems:
+        return RestoreStepResult(
+            name="seal-config",
+            ok=True,
+            detail="novaseal.yaml names the restored key and certificate",
+        )
+    return RestoreStepResult(
+        name="seal-config",
+        ok=False,
+        detail=(
+            f"{'; '.join(problems)}. Until that is fixed, new capsules are not sealed as "
+            "before: move the files to the paths novaseal.yaml names, or change the paths "
+            "in it"
+        ),
+    )
+
+
 def restore_backup(
     set_path: Path,
     *,
@@ -362,7 +433,12 @@ def restore_backup(
         )
 
     manifest = read_manifest(set_path)
-    said = (_uncovered_holds_notice(manifest, home), _left_out_holds_notice(manifest, home))
+    said = (
+        _uncovered_holds_notice(manifest, home),
+        _left_out_holds_notice(manifest, home),
+        _left_out_logs_notice(manifest),
+        _left_out_keys_notice(manifest) if restore_keys else None,
+    )
     notices = [notice for notice in said if notice]
 
     # Pg pre-flight runs BEFORE anything is touched (ADR-0217 D4).
@@ -419,6 +495,13 @@ def restore_backup(
         (m for m in restorable if is_pg and m.path == _PG_DUMP_MEMBER), None
     )
     restorable = [m for m in restorable if m is not pg_dump_member]
+    # A key goes where the set's novaseal.yaml names it, which is where capture looks.
+    seal = read_packed_seal_config(set_path, restorable)  # None without --restore-keys
+    if seal is not None:
+        taken = {
+            _dest_for(m, home, roots).resolve() for m in restorable if m.origin != "seal-config"
+        }
+        roots.update(key_destinations(seal, home, taken))
     # What is moved aside follows the whole set; an erased capsule is only never
     # written, so a live file under its id stays where it is.
     set_members = restorable
@@ -431,8 +514,8 @@ def restore_backup(
         m.path for m in restorable if erased and _is_graph_member(m, home, roots)
     ]
     restorable = [m for m in restorable if m.path not in graph_members]
-    # Holds, WORM locks and policies only get added back, never rolled back: a
-    # hold placed after the backup must survive a restore.
+    # Holds, WORM locks and policies are never overwritten: a hold placed after the
+    # backup must survive a restore. What the set has of them is merged (step 3).
     live_registry_files = {
         m.path for m in restorable if _is_registry_member(m) and os.path.lexists(home / m.path)
     }
@@ -497,6 +580,13 @@ def restore_backup(
                 return _failed_result(verdict, home, steps, moved_aside, notices)
 
         # --- 3. extract members (manifest-listed paths only) --------------------
+        # Merged first: a restore that stops part-way then has the set's holds too.
+        merged = merge_live_state(
+            set_path,
+            home,
+            [m for m in restorable if m.path in live_registry_files | live_records],
+            taken_at=manifest.created_at,
+        )
         restorable = [
             m for m in restorable if m.path not in live_registry_files | live_records
         ]
@@ -535,6 +625,7 @@ def restore_backup(
                 f"; {len(live_records)} live erasure and import record file(s) kept, not "
                 "overwritten"
             )
+        detail += "".join(f"; {note}" for note in merged.applied)
         recreated = _recreate_required_capsule_dirs(home, restorable, roots)
         if recreated:
             detail += (
@@ -547,6 +638,8 @@ def restore_backup(
                 "restore key material"
             )
         steps.append(RestoreStepResult(name="extract", ok=True, detail=detail))
+        if merged.not_applied:
+            steps.append(_not_applied_step(set_path, merged.not_applied))
 
         # --- 3b. pg profile: restore the dump into the target DB (ADR-0217) -----
         if is_pg:
@@ -620,6 +713,13 @@ def restore_backup(
         # --- 6. ratchet epoch-regression handling (ADR-0216 D5) -----------------
         steps.append(_ratchet_advance(home, audit_log_path or default_audit_log_path()))
 
+        if seal is not None:
+            steps.append(
+                _seal_config_step(
+                    seal, home, restorable, roots, default_location=seal_config_dir is None
+                )
+            )
+
         # --- 7. verification chain (restore complete ONLY when this passes) -----
         if is_pg:
             steps.append(_verify_pg_counts(resolved_dsn or "", manifest))
@@ -669,6 +769,21 @@ def restore_backup(
 # ---------------------------------------------------------------------------
 # Steps
 # ---------------------------------------------------------------------------
+
+def _not_applied_step(set_path: Path, not_applied: list[str]) -> RestoreStepResult:
+    """The failed step for what the set holds and the home does not have after it."""
+    return RestoreStepResult(
+        name="live-state",
+        ok=False,
+        detail=(
+            f"{len(not_applied)} file(s) of this set were NOT applied, because the home has "
+            f"its own, which are never overwritten: {'; '.join(not_applied)}. The other steps "
+            "ran. Extract the set's copy into an empty directory (`tar -xzf "
+            f"{printable(str(set_path))} <path>`), compare, and apply by hand what you need. "
+            "A rerun fails at this step again while the files differ"
+        ),
+    )
+
 
 def _verify_set(set_path: Path, *, signer_key: Optional[str] = None) -> VerifyResult:
     try:
@@ -779,7 +894,12 @@ def _write_member_bytes(fh: IO[bytes], dst: Path, *, mode: int = 0o644) -> None:
 def _dest_for(
     member: BackupMember, home: Path, roots: dict[str, Optional[Path]]
 ) -> Path:
-    """Destination path for a member, honoring its origin (ADR-0216 D1)."""
+    """Destination path for a member, honoring its origin (ADR-0216 D1).
+
+    *roots* also holds, under its member path, the destination of a single key file.
+    """
+    if member.origin == "seal-config" and (named := roots.get(member.path)) is not None:
+        return named
     if member.origin == "audit" and member.path == AUDIT_ARC:
         # The configured log file itself, not the archive's name in its directory:
         # NOVAFABRIC_AUDIT_LOG_PATH may name any file, and the shred replay reads it.
@@ -1319,10 +1439,17 @@ def _extract_members(
                 # (review storage-backup-16).
                 ratchet_dir.parent.mkdir(parents=True, exist_ok=True)
                 ratchet_dir.mkdir(mode=0o700)
-            dst.parent.mkdir(parents=True, exist_ok=True)
+            dst.parent.mkdir(
+                parents=True,
+                exist_ok=True,
+                mode=0o700 if member.kind == "key_material" else 0o777,
+            )
             with fh:
-                # The registry can hold webhook signing secrets; no set marks it sensitive.
-                private = member.sensitive or member.kind == "registry"
+                # The registry can hold webhook signing secrets and the audit log is
+                # created private; no set marks either sensitive.
+                private = (
+                    member.sensitive or member.kind == "registry" or member.origin == "audit"
+                )
                 _write_member_bytes(fh, dst, mode=0o600 if private else 0o644)
             count += 1
     ratchet_dir = home / "seal" / "ratchet"

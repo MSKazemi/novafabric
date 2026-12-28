@@ -128,6 +128,13 @@ class RevokedKeyError(ValueError):
     """Raised when a lifecycle op (e.g. rotate) targets an already-revoked key."""
 
 
+class ExpiredKeyError(RevokedKeyError):
+    """A key past its ``expires_at``: a successor would inherit it and never verify.
+
+    A ``RevokedKeyError`` because it is refused the same way: the key is no longer live.
+    """
+
+
 # ---------------------------------------------------------------------------
 # Storage helpers (rbac_store conventions: registry DB, per-call connection)
 # ---------------------------------------------------------------------------
@@ -375,7 +382,10 @@ def _insert_key(
     expires_at: str | None,
     created_at: str,
 ) -> str:
-    """Insert a new key row (collision-retried) and return its ``key_id``."""
+    """Insert a new key row (collision-retried) and return its ``key_id``.
+
+    The caller commits: a successor row must not outlive a rotation that failed.
+    """
     # token_urlsafe(6) yields exactly 8 chars; retry on the (negligible)
     # chance of a key_id collision — bounded, never unbounded.
     for _ in range(5):
@@ -390,7 +400,6 @@ def _insert_key(
                 """,
                 (key_id, digest, owner, roles_json, workspace, expires_at, created_at),
             )
-            conn.commit()
             return key_id
         except sqlite3.IntegrityError:  # pragma: no cover — 48-bit collision
             continue
@@ -440,6 +449,7 @@ def create_key(
             expires_at=expires_at,
             created_at=now.isoformat(),
         )
+        conn.commit()
     finally:
         conn.close()
 
@@ -749,9 +759,9 @@ def rotate_key(
     24h); after it elapses the predecessor is auto-revoked at verify time (no
     background job). Raises :class:`UnknownKeyError` if the predecessor is
     absent, :class:`~novafabric._stored_record.StoredRecordError` if its row cannot be
-    read, and :class:`RevokedKeyError` if it is already revoked or already
-    rotated: a key rotates once, so a retried rotation can neither extend the
-    predecessor's window nor orphan a still-valid successor. Raises
+    read, :class:`ExpiredKeyError` if it has expired, and :class:`RevokedKeyError` if it
+    is already revoked or already rotated: a key rotates once, so a retried rotation can
+    neither extend the predecessor's window nor orphan a still-valid successor. Raises
     :class:`RotateOverlapError`, before anything is written, when the window is
     over :data:`MAX_ROTATE_OVERLAP_S` or the one in the environment is not usable.
     """
@@ -778,8 +788,13 @@ def rotate_key(
         # its secret would be lost with the error.
         role_list = _stored_roles(key_id, pred["roles"])
         with reading_stored_record("a stored API key", key_id):
-            if pred["expires_at"] is not None:
-                _stored_time(pred["expires_at"])
+            ends = None if pred["expires_at"] is None else _stored_time(pred["expires_at"])
+        # Outside the block above, which reports a ValueError as a damaged record.
+        if ends is not None and now >= ends:
+            raise ExpiredKeyError(
+                f"API key '{key_id}' expired at {pred['expires_at']}; a successor would "
+                "inherit that date. Create a new key instead."
+            )
 
         successor_id = _insert_key(
             conn,
@@ -795,11 +810,8 @@ def rotate_key(
             "WHERE key_id = ? AND rotated_to IS NULL AND revoked_at IS NULL",
             (successor_id, rotate_expires_at, key_id),
         )
-        if claimed.rowcount != 1:
-            # A concurrent rotate or revoke won. _insert_key committed the
-            # successor, whose secret no caller holds: delete it.
-            conn.execute("DELETE FROM api_keys WHERE key_id = ?", (successor_id,))
-            conn.commit()
+        if claimed.rowcount != 1:  # a concurrent rotate or revoke won
+            conn.rollback()
             raise RevokedKeyError(_already_rotated(key_id, None))
         conn.commit()
         record: dict[str, Any] = {

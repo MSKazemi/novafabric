@@ -28,6 +28,12 @@ class AuditEventType(str, enum.Enum):
     ALERT_DELIVERY = "alert.delivery"  # ADR-0192: one entry per attempted alert delivery
     ROLE_ASSIGN = "role.assign"  # ADR-0246 slice 1: privileged mutations join the chained log
     ROLE_REVOKE = "role.revoke"  # ADR-0246 slice 1
+    # ``nova server``: a role bound to a principal in an organization or a workspace
+    MEMBERSHIP_GRANT = "membership.grant"
+    MEMBERSHIP_REVOKE = "membership.revoke"
+    SERVICE_ACCOUNT_CREATE = "service_account.create"  # issues a credential
+    SERVICE_ACCOUNT_DISABLE = "service_account.disable"
+    OFFLINE_TOKEN_REVOKE = "offline_token.revoke"
     API_KEY_CREATE = "api_key.create"  # ADR-0193
     API_KEY_REVOKE = "api_key.revoke"  # ADR-0193
     API_KEY_ROTATE = "api_key.rotate"  # ADR-0193 (slice 2)

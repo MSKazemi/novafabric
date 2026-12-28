@@ -13,6 +13,7 @@ Acceptance criteria (NF-321-330 spec §3 item 8, §6 "FAIR (NF-324)"):
 
 from __future__ import annotations
 
+import io
 import json
 import shutil
 import zipfile
@@ -22,6 +23,7 @@ from typing import Any
 
 import pytest
 import yaml
+from _seal_capsule import seal_in_place
 
 from novafabric.science import digest_node
 from novafabric.science.fair_rocrate import (
@@ -360,13 +362,17 @@ def test_carrier_archive_problems_are_rejected(
 ) -> None:
     from novafabric.science import fair_rocrate
 
+    def carrier_of(name: str, data: bytes) -> Callable[[Path], Any]:
+        buffer = io.BytesIO()
+        with zipfile.ZipFile(buffer, "w") as zf:
+            zf.writestr(name, data)
+        return lambda _d: zipfile.ZipFile(buffer)
+
     capsule = capsule_factory(receipt_kwargs=FULL_RECEIPT)
-    monkeypatch.setattr(fair_rocrate, "_carrier_members", lambda _d: {"x": b""})
+    monkeypatch.setattr(fair_rocrate, "_carrier", carrier_of("x", b""))
     with pytest.raises(CrateCarrierError):
         export_science_rocrate(capsule, tmp_path / "o")
-    monkeypatch.setattr(
-        fair_rocrate, "_carrier_members", lambda _d: {"ro-crate-metadata.json": b"{"}
-    )
+    monkeypatch.setattr(fair_rocrate, "_carrier", carrier_of("ro-crate-metadata.json", b"{"))
     with pytest.raises(CrateCarrierError):
         export_science_rocrate(capsule, tmp_path / "o")
 
@@ -499,3 +505,22 @@ def test_damaged_receipt_block_is_refused_not_dropped(
     path.write_text(yaml.safe_dump(manifest), encoding="utf-8")
     with pytest.raises(ScienceProvenanceError, match="not a mapping"):
         export_science_rocrate(capsule, tmp_path / "o")
+
+
+def test_the_science_crate_carries_the_files_in_subfolders(
+    capsule_factory: Callable[..., Path], tmp_path: Path
+) -> None:
+    capsule = capsule_factory(receipt_kwargs=FULL_RECEIPT)
+    (capsule / "outputs").mkdir(exist_ok=True)
+    (capsule / "outputs" / "result table.csv").write_bytes(b"a,b\n1,2\n")
+    # Sealed again: a file added after sealing is not exported.
+    shutil.rmtree(capsule / ".seal")
+    seal_in_place(capsule, tmp_path / "seal-again")
+
+    result = export_science_rocrate(capsule, tmp_path / "o")
+
+    with zipfile.ZipFile(result.crate_path) as zf:
+        assert zf.read("outputs/result table.csv") == b"a,b\n1,2\n"
+    graph = _metadata(result.crate_path)["@graph"]
+    root = next(e for e in graph if e["@id"] == "./")
+    assert {"@id": "outputs/result%20table.csv"} in root["hasPart"]

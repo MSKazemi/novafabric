@@ -28,7 +28,7 @@ from novafabric.capture import finalize
 from novafabric.capture.orchestrator import CaptureOrchestrator
 from novafabric.cli.main import app
 from novafabric.daemon import client
-from novafabric.daemon.protocol import read_frame, send_fds, write_frame
+from novafabric.daemon.protocol import read_frame, write_frame
 from novafabric.daemon.worker import run_worker
 from novafabric.eval.experiment import ExperimentTarget, TargetKind
 from novafabric.eval.experiment_dataset import load_dataset
@@ -581,8 +581,7 @@ def _worker_reply(tmp_path: Path, cwd: Path, marker: Path) -> dict[str, Any]:
         "op": "capture", "proto": 1, "cwd": str(cwd), "env": dict(os.environ),
         "argv": [sys.executable, "-c", f"open({str(marker)!r}, 'w').close()"],
     })
-    devnull = os.open(os.devnull, os.O_RDWR)
-    send_fds(parent_sock, [devnull, devnull, devnull])
+    # No descriptors: a client sends them only to a worker that says it is ready.
     pid = os.fork()
     if pid == 0:  # the daemon's forked worker
         code = 1
@@ -595,7 +594,6 @@ def _worker_reply(tmp_path: Path, cwd: Path, marker: Path) -> dict[str, Any]:
             code = 1
         os._exit(code)
     child_sock.close()
-    os.close(devnull)
     os.waitpid(pid, 0)
     reply = read_frame(parent_sock)
     parent_sock.close()

@@ -19,9 +19,11 @@ if TYPE_CHECKING:
 import typer
 from rich.console import Console
 
+from novafabric._bounded_read import read_regular_bytes
 from novafabric._capsule_fs import CapsuleEntryError, read_capsule_file
 from novafabric._oneline import printable
 from novafabric._paths import default_capsule_dir, default_replays_dir
+from novafabric._safe_path import publish_text
 from novafabric.audit import resolve_audit_log_path
 from novafabric.capsule._manifest_write import sealed_capsule_containing
 from novafabric.cli._capsule_check import require_readable_capsule, say_seal_finding
@@ -70,13 +72,13 @@ from novafabric.evidence.signing import LocalSigner
 console = Console(emoji=False)
 
 
-def _write_output(path: Path, text: str) -> None:
+def _write_output(path: Path, text: str, *, chosen: bool = True) -> None:
     """Write *text* to *path*, creating parent directories.
 
-    `-o some/new/dir/file.json` previously crashed with FileNotFoundError.
+    `-o some/new/dir/file.json` previously crashed with FileNotFoundError. *chosen*
+    is ``False`` for a name this command made: nothing is written through a link there.
     """
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(text)
+    publish_text(path, text, chosen=chosen, encoding=None, parents=True)
 
 evidence_app = typer.Typer(
     help=(
@@ -308,7 +310,7 @@ def evidence_completeness_cmd(
     path = output or Path("completeness.intoto.json")
     if output is None:  # a named --output is checked for every command
         check_chosen_output(path)
-    _write_output(path, json.dumps(envelope, indent=2) + "\n")
+    _write_output(path, json.dumps(envelope, indent=2) + "\n", chosen=output is not None)
     console.print(f"[green]✓[/green] Signed completeness attestation: {safe(path)}")
 
 
@@ -371,7 +373,7 @@ def evidence_bind_cmd(
         path = output or Path("criterion-bindings.json")
         if output is None:
             check_chosen_output(path)
-        _write_output(path, json.dumps(doc, indent=2) + "\n")
+        _write_output(path, json.dumps(doc, indent=2) + "\n", chosen=output is not None)
         console.print(
             f"Wrote {len(bindings)} binding(s) to {safe(path)} "
             f"({sum(1 for b in bindings if b.binding_status == 'satisfied')} satisfied)"
@@ -387,7 +389,7 @@ def evidence_bind_cmd(
     path = output or Path("criterion-bindings.intoto.json")
     if output is None:
         check_chosen_output(path)
-    _write_output(path, json.dumps(envelope, indent=2) + "\n")
+    _write_output(path, json.dumps(envelope, indent=2) + "\n", chosen=output is not None)
     console.print(f"[green]✓[/green] Signed criterion bindings: {safe(path)}")
 
 
@@ -482,7 +484,7 @@ def evidence_attest_replay_cmd(
     root_pem: bytes | None = None
     if root_pubkey is not None:
         try:
-            root_pem = root_pubkey.read_bytes()
+            root_pem = read_regular_bytes(root_pubkey)
         except OSError as exc:
             console.print(f"[red]Failed to read --root-pubkey:[/red] {safe(exc)}")
             raise typer.Exit(code=1) from exc
@@ -508,7 +510,7 @@ def evidence_attest_replay_cmd(
     except NotAttestableError as exc:
         console.print(f"[red]✗[/red] {safe(exc)} — nothing was signed.")
         raise typer.Exit(code=1) from exc
-    _write_output(path, json.dumps(envelope, indent=2) + "\n")
+    _write_output(path, json.dumps(envelope, indent=2) + "\n", chosen=output is not None)
     console.print(
         f"[green]✓[/green] Re-performance attestation: {safe(path)} "
         f"(mode={safe(attestation.replay_mode)}, match={safe(attestation.match)})"
@@ -663,7 +665,7 @@ def _certify_attestation(
         attestation_path.parent
         / f"replay-attestation-{capsule_dir.name}.intoto.json"
     )
-    _write_output(cert_path, json.dumps(cert_envelope, indent=2) + "\n")
+    _write_output(cert_path, json.dumps(cert_envelope, indent=2) + "\n", chosen=False)
     if attestation.fidelity is None:
         compared = "no comparison was recorded"
     else:
@@ -854,10 +856,15 @@ def evidence_check_admissibility_cmd(
         raise typer.Exit(code=1)
 
     capsule_dir = _resolve_capsule(capsule) if capsule is not None else None
+    try:
+        trusted_pem = read_regular_bytes(pubkey) if pubkey is not None else None
+    except OSError as exc:
+        console.print(f"[red]Failed to read --pubkey:[/red] {safe(exc)}", soft_wrap=True)
+        raise typer.Exit(code=1) from exc
     result = reverify_admissibility(
         data,
         capsule_dir=capsule_dir,
-        trusted_public_pem=pubkey.read_bytes() if pubkey is not None else None,
+        trusted_public_pem=trusted_pem,
         audit_log_path=resolve_audit_log_path(),
         timestamp_ok=timestamp_ok,
     )
@@ -1140,8 +1147,8 @@ def evidence_verify_sample_cmd(
         report = verify_sample_index(
             json.loads(index.read_text(encoding="utf-8")),
             bundle_dir,
-            public_pem=public_key.read_bytes(),
-            bundle_pems=[p.read_bytes() for p in bundle_key or []],
+            public_pem=read_regular_bytes(public_key),
+            bundle_pems=[read_regular_bytes(p) for p in bundle_key or []],
         )
     except (OSError, ValueError, RecursionError) as exc:  # SampleIndexError included
         console.print(f"[red]✗[/red] {safe(exc)}", soft_wrap=True)

@@ -71,6 +71,21 @@ def test_query_excluding_everything_selects_nothing(capsule_root: Path) -> None:
     assert selection.capsule_dirs == []
 
 
+def test_query_selects_a_folder_named_other_than_its_run_id(capsule_root: Path) -> None:
+    (capsule_root / "run-a").rename(capsule_root / "restored-copy")
+    selection = select_capsules(root=capsule_root, query="model = 'gpt-4o'")
+    assert sorted(d.name for d in selection.capsule_dirs) == ["restored-copy", "run-b"]
+
+
+def test_query_judges_each_folder_by_its_own_records(capsule_root: Path) -> None:
+    """Two folders claiming one run_id must not select each other."""
+    other = _capsule(capsule_root, "run-d", model="claude-opus-4")
+    manifest = yaml.safe_load((other / "capsule.yaml").read_text())
+    (other / "capsule.yaml").write_text(yaml.dump({**manifest, "run_id": "run-a"}))
+    selection = select_capsules(root=capsule_root, query="model = 'gpt-4o'")
+    assert sorted(d.name for d in selection.capsule_dirs) == ["run-a", "run-b"]
+
+
 def test_no_query_still_selects_everything(capsule_root: Path) -> None:
     """The pre-existing behaviour must be untouched."""
     selection = select_capsules(root=capsule_root)

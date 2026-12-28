@@ -60,9 +60,11 @@ def test_ropa_is_complete_when_declared_and_read(tmp_path: Path) -> None:
     (capsule / "redaction_manifest.json").write_text(
         json.dumps({"entries": [{"detection_rule_id": "EMAIL"}]})
     )
-    entry = GDPRRoPAExporter(_DECLARED).build_ropa_entry(capsule)
+    declared = {**_DECLARED, "personal_data_categories": ["contact details"]}
+    entry = GDPRRoPAExporter(declared).build_ropa_entry(capsule)
     assert entry.completeness == "complete"
-    assert entry.personal_data_categories == ["email"]
+    assert entry.personal_data_categories == ["contact details"]
+    assert entry.detected_personal_data_categories == ["email"]
     assert entry.legal_basis == "contract"
 
 
@@ -79,7 +81,13 @@ def test_nist_risk_is_not_low_when_nothing_was_measured(
     assert report.risk_level == "medium"
 
     (capsule / "eval_result.json").write_text(json.dumps({"metrics": [{"value": 0.9}]}))
-    assert NISTAIRMFReporter().build_report(capsule).risk_level == "low"
+    # With no lifecycle stage recorded MANAGE has no score, so the best rating is medium.
+    assert NISTAIRMFReporter().build_report(capsule).risk_level == "medium"
+    manifest = capsule / "capsule.yaml"
+    manifest.write_text(manifest.read_text() + "\ndeployment_environment: production\n")
+    report = NISTAIRMFReporter().build_report(capsule)
+    assert report.map_score is not None
+    assert report.risk_level == "low"
 
 
 def test_completeness_assertion_backs_only_its_own_run_with_events(

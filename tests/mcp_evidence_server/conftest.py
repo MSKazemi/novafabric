@@ -99,12 +99,12 @@ def seal(capsule: Path, work: Path) -> None:
     (seal_dir / "log-entry.json").write_text(json.dumps(bundle.log_entry))
 
 
-def write_bundle(scope: Path, work: Path, name: str = "run.zip") -> Path:
+def write_bundle(scope: Path, work: Path, name: str = "run.zip", **manifest: Any) -> Path:
     """An Evidence Bundle ``scope/name`` of a sealed capsule, made by ``nova export-evidence``.
 
     Its signer's public key is left at ``work/keys/ed25519.pub.pem``.
     """
-    capsule = write_capsule(work / "bundle-source", "r-bundle")
+    capsule = write_capsule(work / "bundle-source", "r-bundle", **manifest)
     (capsule / "inputs").mkdir()
     (capsule / "outputs").mkdir()
     (capsule / "redaction-proof.json").write_text(

@@ -37,6 +37,7 @@ from novafabric.capture._locks import CaptureLock
 from novafabric.capture._mcp_offer import (
     UNKNOWN_DEFINITION,
     ToolOffers,
+    describes_session,
     identity_text,
     server_identity,
 )
@@ -113,11 +114,14 @@ def _note_identity(session: Any, result: Any) -> None:
     """Remember on *session* the name and version a wire-form *result* gives, if the
     session takes attributes; the record of the call holds them either way."""
     name, version = server_identity(result)
+    # A call's result may name a server behind the one the session talks to. Replay
+    # cannot see that name, so it is kept apart and does not replace the session's.
+    prefix = "_nova_server_" if describes_session(result) else "_nova_answered_server_"
     try:
         if name is not None:
-            session._nova_server_name = name
+            setattr(session, f"{prefix}name", name)
         if version is not None:
-            session._nova_server_version = version
+            setattr(session, f"{prefix}version", version)
     except Exception:  # noqa: BLE001 -- the listing or call is still recorded
         logger.debug("capture: the MCP session takes no attribute; identity not kept")
 
@@ -541,6 +545,14 @@ class MCPHook:
             or fallback
         )
 
+    @classmethod
+    def _identity(cls, inner_self: Any, attr: str, said: str | None = None) -> str:
+        """The server *attr* a record holds: the session's, which replay compares
+        with; else what this answer *said*; else what an earlier one did."""
+        held = cls._server_attr(inner_self, attr, "")
+        earlier = getattr(inner_self, f"_nova_answered_{attr}", None)
+        return held or said or (earlier if isinstance(earlier, str) else None) or "unknown"
+
     def _base_record(
         self,
         *,
@@ -562,7 +574,7 @@ class MCPHook:
             "tool_name": name,
             # MCP gives a tool no version: the definition digest below identifies it.
             "tool_version": "unknown",
-            "tool_provider": f"mcp://{self._server_attr(inner_self, 'server_name', 'unknown')}",
+            "tool_provider": f"mcp://{self._identity(inner_self, 'server_name')}",
             "transport": "mcp",
             "mutates": False,
             "mutation_class": "unknown",
@@ -590,6 +602,10 @@ class MCPHook:
         definition: str = UNKNOWN_DEFINITION,
     ) -> None:
         result_obj = _serialize_response(response)
+        # From the answer too: a session that takes no attribute does not hold it.
+        said_name, said_version = server_identity(result_obj)
+        server_name = self._identity(inner_self, "server_name", said_name)
+        server_version = self._identity(inner_self, "server_version", said_version)
         _note_identity(inner_self, result_obj)
         record = self._base_record(
             inner_self=inner_self,
@@ -608,14 +624,10 @@ class MCPHook:
         envelope = self._build_envelope(name, arguments, request_id, retry_params)
         response_envelope = self._build_response_envelope(request_id, response)
         self._record_exchange_legs(name, envelope, response_envelope)
-        # From the answer first: a session that takes no attribute does not hold it.
-        said_name, said_version = server_identity(result_obj)
-        server_name = said_name or self._server_attr(inner_self, "server_name", "unknown")
         record["tool_provider"] = f"mcp://{server_name}"
         record["mcp"] = {
             "server_name": server_name,
-            "server_version": said_version
-            or self._server_attr(inner_self, "server_version", "unknown"),
+            "server_version": server_version,
             "method": "tools/call",
             "request_id": request_id,
             "envelope": omit_typed_values(envelope),
@@ -663,10 +675,8 @@ class MCPHook:
         }
         self._record_exchange_legs(name, envelope, None)
         record["mcp"] = {
-            "server_name": self._server_attr(inner_self, "server_name", "unknown"),
-            "server_version": self._server_attr(
-                inner_self, "server_version", "unknown"
-            ),
+            "server_name": self._identity(inner_self, "server_name"),
+            "server_version": self._identity(inner_self, "server_version"),
             "method": "tools/call",
             "request_id": request_id,
             "envelope": stored,

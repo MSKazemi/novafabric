@@ -237,7 +237,10 @@ class NIS2IncidentReport(SealStatusFields):
     # reported missing), never a fabricated default ("medium", "no cross-border").
     first_detection_timestamp: str | None = Field(
         default=None,
-        description="ISO 8601 UTC timestamp of first incident detection",
+        description=(
+            "ISO 8601 UTC timestamp of first incident detection, as the operator "
+            "supplied it; never taken from the capsule"
+        ),
     )
     preliminary_classification: str | None = Field(
         default=None,

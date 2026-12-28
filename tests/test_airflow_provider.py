@@ -314,6 +314,50 @@ def test_missing_nova_runs_the_command_uncaptured(tmp_path: Path) -> None:
     assert list(tmp_path.iterdir()) == []
 
 
+@pytest.mark.parametrize("code", [0, 7])
+def test_an_unreadable_capsule_directory_keeps_the_exit_code_of_the_command_that_ran(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, code: int
+) -> None:
+    runs: list[list[str]] = []
+
+    def run(_self: object, argv: list[str]) -> int:
+        runs.append(argv)
+        return code
+
+    def stale(_self: Path) -> Iterator[Path]:
+        raise OSError(116, "Stale file handle")
+
+    monkeypatch.setattr(evidence.Stopper, "run", run)
+    monkeypatch.setattr(Path, "iterdir", stale)
+    outcome = evidence.capture(
+        ["true"], str(tmp_path), evidence.Attempt("d", "r", "run", -1, 1), nova=sys.executable
+    )
+    assert (outcome.exit_code, outcome.evidence, outcome.capsule_dir) == (
+        code, evidence.UNAVAILABLE, None,
+    )
+    assert "Stale file handle" in outcome.detail
+    assert "evidence not collected" in caplog.text
+    assert len(runs) == 1
+
+
+def test_a_capsule_root_that_cannot_be_looked_at_runs_the_command_uncaptured(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    def stale(_self: Path) -> bool:
+        raise OSError(116, "Stale file handle")
+
+    monkeypatch.setattr(Path, "is_dir", stale)
+    outcome = evidence.capture(
+        [sys.executable, "-c", "raise SystemExit(7)"], str(tmp_path),
+        evidence.Attempt("d", "r", "run", -1, 1), nova=sys.executable,
+    )
+    assert (outcome.exit_code, outcome.evidence, outcome.capsule_dir) == (
+        7, evidence.UNAVAILABLE, None,
+    )
+    assert "Stale file handle" in outcome.detail
+    assert "running uncaptured" in caplog.text
+
+
 def test_unusable_root_is_not_created(tmp_path: Path) -> None:
     root = tmp_path / "gone"
     outcome = evidence.capture(

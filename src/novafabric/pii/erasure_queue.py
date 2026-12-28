@@ -46,12 +46,17 @@ from collections.abc import Iterable, Iterator
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, NamedTuple
+from urllib.parse import quote
 
 from pydantic import BaseModel, Field
 
 from novafabric import _paths as _nf_paths
 from novafabric._safe_path import atomic_write_bytes
-from novafabric._sqlite_util import ensure_wal, refuse_database_in_sealed_capsule
+from novafabric._sqlite_util import (
+    ensure_wal,
+    read_database,
+    refuse_database_in_sealed_capsule,
+)
 from novafabric._stored_record import StoredRecordError, stored_json, text_or_bytes
 from novafabric.audit import resolve_audit_log_path
 from novafabric.capture._ulid import new_ulid
@@ -440,6 +445,88 @@ def all_rows(
         f"SELECT {_COLUMNS} FROM erasure_requests ORDER BY request_id DESC"  # noqa: S608
     ):
         yield read_row(row)
+
+
+class QueueMerge(NamedTuple):
+    """What :func:`merge_queue` did."""
+
+    added: int
+    #: Requests that were open here and finished in the copy.
+    finished: int
+    #: Ids of requests that the two queues say different things about.
+    conflicts: list[str]
+
+
+def merge_queue(incoming: Path, into: Path) -> QueueMerge:
+    """Add to the queue *into* the requests that *incoming*, a copy of a queue, has more of.
+
+    A finished request is never changed, so a completed erasure is not undone. A
+    request that *into* lacks is added; one that is open in *into* and finished in
+    the copy is finished. Any other difference is returned as a conflict and left
+    as *into* has it.
+
+    Raises:
+        sqlite3.Error: either file cannot be read as a queue, or *into* cannot be written.
+    """
+
+    def rows_of(conn: sqlite3.Connection) -> list[tuple[Any, ...]]:
+        conn.text_factory = text_or_bytes
+        if not conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'erasure_requests'"
+        ).fetchone():
+            return []
+        return conn.execute(f"SELECT {_COLUMNS} FROM erasure_requests").fetchall()  # noqa: S608
+
+    rows = read_database(incoming, rows_of)
+    if not rows:
+        return QueueMerge(0, 0, [])
+    refuse_database_in_sealed_capsule(into)
+    added = finished = 0
+    conflicts: list[str] = []
+    # mode=rw: a queue that is not there is an error here, never a new empty one.
+    conn = sqlite3.connect(
+        f"file:{quote(str(into.resolve()))}?mode=rw", uri=True, timeout=30, isolation_level=None
+    )
+    try:
+        conn.text_factory = text_or_bytes
+        conn.execute("BEGIN IMMEDIATE")  # closing without COMMIT rolls back
+        mine = {
+            row[0]: row
+            for row in conn.execute(f"SELECT {_COLUMNS} FROM erasure_requests")  # noqa: S608
+        }
+        for row in rows:
+            here = mine.get(row[0])
+            if here == row:
+                continue
+            if here is not None:
+                kept, copy = read_row(here), read_row(row)
+                if isinstance(kept, ErasureRequestRecord) and kept.state in TERMINAL_STATES:
+                    if (
+                        isinstance(copy, UnreadableErasureRequest)
+                        or copy.state == STATE_PENDING
+                    ):
+                        continue  # this queue is further on
+                    conflicts.append(kept.request_id)
+                    continue
+                if not (
+                    isinstance(kept, ErasureRequestRecord)
+                    and isinstance(copy, ErasureRequestRecord)
+                    and copy.state in TERMINAL_STATES
+                ):
+                    conflicts.append(kept.request_id or "no readable id")
+                    continue
+                finished += 1
+            else:
+                added += 1
+            conn.execute(
+                f"INSERT OR REPLACE INTO erasure_requests ({_COLUMNS}) "  # noqa: S608
+                f"VALUES ({', '.join('?' * len(row))})",
+                row,
+            )
+        conn.execute("COMMIT")
+    finally:
+        conn.close()
+    return QueueMerge(added, finished, conflicts)
 
 
 def _listing(

@@ -17,6 +17,7 @@ import secrets
 from pathlib import Path
 from typing import Final
 
+from novafabric._bounded_read import read_regular_text
 from novafabric._paths import server_token_path
 from novafabric._safe_path import write_private_file
 from novafabric._token_env import UnusableTokenError, check_header_token, read_token_env
@@ -52,7 +53,8 @@ def _stored_token(path: Path) -> str | None:
     differ between worker processes and would not be the one the operator reads in the file.
     """
     try:
-        return check_header_token(path.read_text(encoding="utf-8").strip(), str(path))
+        stored = read_regular_text(path, encoding="utf-8").strip()
+        return check_header_token(stored, str(path))
     except FileNotFoundError:
         return None
     except UnusableTokenError:

@@ -29,6 +29,7 @@ from cryptography import x509
 from cryptography.hazmat.primitives import serialization
 from pydantic import ValidationError
 
+from novafabric._bounded_read import read_regular_bytes
 from novafabric._capsule_fs import read_at_most
 from novafabric._decode_error import without_document
 from novafabric.backup._archive import (
@@ -189,8 +190,7 @@ def resolve_signer_key(value: str) -> str:
 
     key_path = Path(value).expanduser()
     try:
-        with key_path.open("rb") as fh:
-            data = fh.read(_MAX_SIGNER_KEY_BYTES + 1)
+        data = read_regular_bytes(key_path)
     except OSError as exc:
         raise SignerKeyError(
             f"Cannot read signer key file {key_path}: {exc.strerror or exc}"

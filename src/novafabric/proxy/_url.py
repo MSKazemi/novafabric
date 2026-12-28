@@ -1,7 +1,32 @@
 """An upstream URL as it may be shown, logged or recorded."""
 from __future__ import annotations
 
+import logging
+from collections.abc import Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
 from urllib.parse import unquote, urlsplit, urlunsplit
+
+#: True while this thread or task sends a request whose URL is not to be logged.
+_UNLOGGED: ContextVar[bool] = ContextVar("novafabric_unlogged_request", default=False)
+
+
+def _is_loggable(_record: logging.LogRecord) -> bool:
+    return not _UNLOGGED.get()
+
+
+# httpx logs every request's full URL, userinfo and query included, at INFO.
+logging.getLogger("httpx").addFilter(_is_loggable)
+
+
+@contextmanager
+def request_not_logged() -> Iterator[None]:
+    """Keep the HTTP client's own log line out, for a URL that may hold a secret."""
+    token = _UNLOGGED.set(True)
+    try:
+        yield
+    finally:
+        _UNLOGGED.reset(token)
 
 
 def split_userinfo(url: str) -> tuple[str, tuple[str, str] | None]:
@@ -74,3 +99,21 @@ def failure_text(exc: BaseException) -> str:
     if isinstance(exc, (httpx.LocalProtocolError, UnicodeError)):
         return f"the request could not be sent; check its headers ({type(exc).__name__})"
     return str(exc) or type(exc).__name__
+
+
+def error_without_url(exc: Exception, url: str) -> str:
+    """The text of a failed request to *url*, holding no part of it that may be secret."""
+    import httpx
+
+    from novafabric.events.hygiene import scrub_url
+
+    # The peer chooses a reply's bytes and ``Location``, which these quote and which
+    # may echo the request. A URL with no scheme has its user name quoted as one, and
+    # an invalid URL has a piece of its password quoted.
+    if isinstance(
+        exc,
+        (httpx.ProtocolError, httpx.ProxyError, httpx.UnsupportedProtocol, httpx.InvalidURL,
+         UnicodeError),
+    ):
+        return type(exc).__name__
+    return scrub_url(str(exc), url)

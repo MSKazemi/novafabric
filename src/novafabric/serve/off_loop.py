@@ -8,14 +8,18 @@ The registry transaction of a registration is not run here. Most other writes to
 registry database run on the loop, and one that met a long transaction of a thread would
 hold the loop while it waits for SQLite's lock, then fail as "database is locked". On the
 loop they take turns. A request cancelled meanwhile cannot commit after it was recorded.
+
+A job here may write the registry too (a lineage import, a capsule ingest), so it holds
+:data:`CAPSULE_JOBS` and a route that writes on the loop takes the same turn
+(:func:`writes_registry`). Waiting for the turn does not hold the loop.
 """
 
 from __future__ import annotations
 
 import os
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncIterator, Callable, Coroutine
 from contextlib import asynccontextmanager
-from functools import partial
+from functools import partial, wraps
 from pathlib import Path
 from typing import Any, TypeVar
 
@@ -31,6 +35,10 @@ _T = TypeVar("_T")
 SPECS = anyio.CapacityLimiter(1)
 #: The same for query documents, apart, so that a query does not wait for a large spec.
 QUERY_DOCUMENTS = anyio.CapacityLimiter(1)
+
+#: Held for one job that reads capsules or other documents, from a route that has no
+#: limiter of its own. These ran one at a time on the loop, and so they still do.
+CAPSULE_JOBS = anyio.CapacityLimiter(1)
 
 #: A run with a manifest file over this many bytes is read one at a time.
 LARGE_MANIFEST_BYTES = 256 * 1024
@@ -57,6 +65,45 @@ class ManifestReadsBusy(HTTPException):
 async def in_thread(fn: Callable[..., _T], /, *args: Any, **kwargs: Any) -> _T:
     """``fn(*args, **kwargs)`` in a worker thread, in a copy of this task's context."""
     return await anyio.to_thread.run_sync(partial(fn, *args, **kwargs))
+
+
+async def one_at_a_time(fn: Callable[..., _T], /, *args: Any, **kwargs: Any) -> _T:
+    """:func:`in_thread`, with a turn of :data:`CAPSULE_JOBS`.
+
+    Do not call it from a job that holds a turn already: it would wait for itself.
+    """
+    async with CAPSULE_JOBS:
+        return await in_thread(fn, *args, **kwargs)
+
+
+def whole_handler(endpoint: Callable[..., _T]) -> Callable[..., Coroutine[Any, Any, _T]]:
+    """Run the whole synchronous route handler by :func:`one_at_a_time`.
+
+    Put it directly above the ``def``, under the decorators that record the call.
+    """
+
+    @wraps(endpoint)
+    async def run(*args: Any, **kwargs: Any) -> _T:
+        return await one_at_a_time(endpoint, *args, **kwargs)
+
+    return run
+
+
+def writes_registry(
+    endpoint: Callable[..., Coroutine[Any, Any, _T]],
+) -> Callable[..., Coroutine[Any, Any, _T]]:
+    """Give a route that writes the registry on the loop a turn of :data:`CAPSULE_JOBS`.
+
+    For a route that takes no turn itself. Put it directly above the ``async def``, under
+    the decorators that record the call.
+    """
+
+    @wraps(endpoint)
+    async def run(*args: Any, **kwargs: Any) -> _T:
+        async with CAPSULE_JOBS:
+            return await endpoint(*args, **kwargs)
+
+    return run
 
 
 def any_large(capsule_dirs: tuple[Path, ...]) -> bool:

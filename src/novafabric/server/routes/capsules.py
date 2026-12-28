@@ -60,6 +60,7 @@ from novafabric._utf8 import encodable
 from novafabric.eval.score_submission import (
     ScoreSubmissionRequest as _ScoreSubmissionRequest,
 )
+from novafabric.retention.deferred_scrub import DeferredScrub
 from novafabric.retention.derived import (
     GraphEntry,
     RunIdDirs,
@@ -161,6 +162,14 @@ def _unpack_slot(request: Request, limits: Any) -> AbstractAsyncContextManager[A
 
 # Matches OrphanManager.pending_parent_timeout_s default (FR-14).
 _ORPHAN_TIMEOUT_S: float = 86_400.0
+
+
+def _deferred_scrub(request: Request) -> DeferredScrub:
+    """The app's scrubber, which reduces what deletes leave of their text."""
+    scrubber = getattr(request.app.state, "deferred_scrub", None)
+    if scrubber is None:
+        scrubber = request.app.state.deferred_scrub = DeferredScrub()
+    return scrubber
 
 
 def _notify_webhooks_capsule_created(request: Request, run_id: str) -> None:
@@ -815,6 +824,32 @@ def _nothing_deleted_yet(run_id: str) -> Iterator[None]:
         raise refused from exc
 
 
+def _refused(
+    exc: capsule_delete.DeleteBlockedError, run_id: str, auth: AuthContext
+) -> ConflictError:
+    """Audit the refusal *exc* of :func:`delete_capsule`; return the 409 to raise."""
+    _audit_append(
+        action="capsule_delete_refused",
+        args={"run_id": run_id, "code": exc.code, **exc.details},
+        cli_equivalent=nova_command(
+            "nova capsule delete", run_id, options=[("--registry", "default")]
+        ),
+        actor_token_fp=auth.subject,
+        result="refused",
+        error=str(exc),
+    )
+    capsule_delete.audit_index_event(
+        True,
+        auth.subject,
+        run_id,
+        {"requested": [run_id], "refusals": [
+            {"run_id": run_id, "code": exc.code, "details": exc.details}
+        ]},
+    )
+    message, details = delete_refusal(exc, run_id=run_id)
+    return ConflictError(message, code=exc.code, details=details)
+
+
 def _delete_one(
     request: Request,
     run_id: str,
@@ -876,26 +911,7 @@ def _delete_one(
             )
             raise run_changed_error() from exc
         except capsule_delete.DeleteBlockedError as exc:
-            _audit_append(
-                action="capsule_delete_refused",
-                args={"run_id": run_id, "code": exc.code, **exc.details},
-                cli_equivalent=nova_command(
-                    "nova capsule delete", run_id, options=[("--registry", "default")]
-                ),
-                actor_token_fp=auth.subject,
-                result="refused",
-                error=str(exc),
-            )
-            capsule_delete.audit_index_event(
-                True,
-                auth.subject,
-                run_id,
-                {"requested": [run_id], "refusals": [
-                    {"run_id": run_id, "code": exc.code, "details": exc.details}
-                ]},
-            )
-            message, details = delete_refusal(exc, run_id=run_id)
-            raise ConflictError(message, code=exc.code, details=details)
+            raise _refused(exc, run_id, auth) from exc
 
     store, tenant_id = _index_store(auth)
     kept: list[str] = []  # local stores that keep rows of the run
@@ -912,7 +928,10 @@ def _delete_one(
             ),
             audit_path=dashboard_audit_path(),
             identity=identity,
+            locations=get_hold_locations(request),
         )
+    except capsule_delete.DeleteBlockedError as exc:  # a hold placed since the checks
+        raise _refused(exc, run_id, auth) from exc
     except capsule_delete.DeleteFailedError as exc:
         try:
             _audit_append(
@@ -968,6 +987,8 @@ def _delete_one(
             f"the capsule was deleted, but its audit entry was not written: {reason}",
             {"run_id": run_id, **partly},
         )
+    finally:  # in the background: a scrub takes as long as the search index is big
+        _deferred_scrub(request).request(db_path)
     return {"ok": True, "run_id": run_id, "audit": {"action": "capsule_delete"}, **partly}
 
 
@@ -1279,7 +1300,13 @@ def _bulk_delete(
                     known=known,
                     audit_path=dashboard_audit_path(),
                     identity=identity,
+                    locations=locations,
                 )
+            except capsule_delete.DeleteBlockedError as exc:  # held since the checks
+                results.append({"run_id": run_id, "outcome": "held", "code": exc.code})
+                counts["held"] += 1
+                refusals.append({"run_id": run_id, "code": exc.code, "details": exc.details})
+                continue
             except Exception as exc:  # noqa: BLE001 — per-item report; item itself is rolled back
                 code = getattr(exc, "code", "delete_failed")
                 message = client_error_text(exc, where=f"deleting capsule {run_id!r}")
@@ -1324,6 +1351,8 @@ def _bulk_delete(
             set_ingest_tracked(batch, False)
         except Exception:  # noqa: BLE001 — the deletes are done; report them
             logger.warning("bulk delete: ingest tracker rows not removed", exc_info=True)
+        if gone:  # once for the batch, to leave less of the deleted text behind
+            _deferred_scrub(request).request(db_path)
 
     if refusals:
         # One chained refusal entry per request (spec: keep the log bounded).
@@ -1459,7 +1488,8 @@ async def submit_score(
         )
 
     with _refusing(run_id):
-        cdir = FilesystemCapsuleStore(capsule_dir).locate(run_id)
+        # Off the loop: a run asked for by its manifest run_id is found by parsing manifests.
+        cdir = await run_in_threadpool(FilesystemCapsuleStore(capsule_dir).locate, run_id)
     try:
         request = ScoreSubmissionRequest.model_validate(body)
     except _PydanticValidationError as exc:

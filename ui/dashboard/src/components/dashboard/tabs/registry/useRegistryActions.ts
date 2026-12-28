@@ -165,7 +165,9 @@ export function useRegistryActions({
     setRollbackBusy(true);
     setRollbackError(null);
     try {
-      const res = await api.rollbackAsset(rollbackTarget.name, rollbackReason, rollbackTo || undefined);
+      const res = await api.rollbackAsset(
+        rollbackTarget.name, rollbackReason, rollbackTo || undefined, rollbackTarget.asset_type,
+      );
       onFlash('success', `Rolled back ${rollbackTarget.name}: ${res.result.archived_version} → ${res.result.restored_version}`);
       onRollbackOpen(null);
       await refresh();

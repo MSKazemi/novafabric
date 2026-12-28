@@ -61,7 +61,7 @@ def build_trust_surfaces_router(
         from novafabric.trust.capsule_flags import flags_from_capsule
         from novafabric.trust.radar import build_trust_radar
 
-        cdir = resolve_capsule(run_id, capsule_dir)
+        cdir = await off_loop.in_thread(resolve_capsule, run_id, capsule_dir)
         if hold_proof is not None:
             await hold_proof(cdir, request)
         async with off_loop.manifest_turn(request, cdir):
@@ -90,7 +90,7 @@ def build_trust_surfaces_router(
         )
         from novafabric.trust.novaseal.capsule_verify import redaction_proof_not_covered
 
-        cdir = resolve_capsule(run_id, capsule_dir)
+        cdir = await off_loop.in_thread(resolve_capsule, run_id, capsule_dir)
         if hold_proof is not None:
             await hold_proof(cdir, request)
         seal = await asyncio.to_thread(broken_seal, cdir)
@@ -103,17 +103,20 @@ def build_trust_surfaces_router(
 
         if not os.path.lexists(cdir / "redaction-proof.json"):
             return answer(build_field_xray([], capsule_id=run_id))
-        if redaction_proof_not_covered(cdir):
-            return answer(uncovered_proof_xray(run_id))
-        try:
-            proof = json.loads(
-                read_capsule_text(cdir, "redaction-proof.json", operation="nova serve")
-            )
-            report = build_proof_xray(proof, capsule_id=run_id)
-        except (OSError, ValueError, RecursionError, CapsuleEntryError):
-            # Not a 500: a bad sidecar must not take the capsule detail view
-            # down. Not an empty report either: that reads as nothing to hide.
-            report = unreadable_proof_xray(run_id)
-        return answer(report)
+
+        def proof_report() -> XRayReport:
+            if redaction_proof_not_covered(cdir):
+                return uncovered_proof_xray(run_id)
+            try:
+                proof = json.loads(
+                    read_capsule_text(cdir, "redaction-proof.json", operation="nova serve")
+                )
+                return build_proof_xray(proof, capsule_id=run_id)
+            except (OSError, ValueError, RecursionError, CapsuleEntryError):
+                # Not a 500: a bad sidecar must not take the capsule detail view
+                # down. Not an empty report either: that reads as nothing to hide.
+                return unreadable_proof_xray(run_id)
+
+        return answer(await off_loop.one_at_a_time(proof_report))
 
     return router

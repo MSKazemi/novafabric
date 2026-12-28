@@ -11,13 +11,19 @@ from rich.console import Console
 from rich.table import Table
 
 from novafabric._capsule_fs import capsule_roots_held, iter_capsule_dirs
+from novafabric._capsule_incomplete import (
+    RUNNING,
+    folders_without_manifest,
+    left_out_message,
+)
 from novafabric._command_line import gap, nova_command
 from novafabric._paths import default_capsule_dir
 from novafabric.capsule._manifest_write import is_sealed
 from novafabric.cli._capsule_check import (
     capsule_problem,
+    echo_components_left_out,
+    echo_skipped_lines,
     require_readable_capsule,
-    warn_skipped_lines,
 )
 from novafabric.cli._markup import safe
 from novafabric.cli._output import emit_json
@@ -172,7 +178,7 @@ def aibom_generate_cmd(
         bool,
         typer.Option(
             "--include-datasets/--no-include-datasets",
-            help="Emit type:data dataset components from lineage (default on).",
+            help="Emit type:data components for the datasets the run recorded (default on).",
         ),
     ] = True,
 ) -> None:
@@ -181,6 +187,14 @@ def aibom_generate_cmd(
     Per-deployment automation for EU CRA SBOM duties (they apply from 2027-12-11):
     refresh the AI-SBOM across a whole capsule store in one pass instead of
     invoking ``nova export-aibom`` per capsule.
+
+    With --all, a folder that holds capsule records or a seal and no
+    capsule.yaml, or cannot be read, is named and counted as failed (exit 1);
+    the other capsules are still written. A capture that still runs is named
+    and does not change the exit code.
+
+    Datasets come from assets.jsonl and lineage.jsonl, as `nova export-aibom` reads
+    them; --no-include-datasets leaves them out.
 
     Scope: single capsule (positional) or batch (--all).
 
@@ -196,7 +210,7 @@ def aibom_generate_cmd(
       nova aibom generate --all --force
     """
     require_local_path(capsules_dir, "--capsules-dir")
-    from novafabric.compliance.export.aibom import BOM_STREAMS, TLP_MARKERS, AIBOMExporter
+    from novafabric.compliance.export.aibom import TLP_MARKERS, AIBOMExporter
 
     if not all_capsules and capsule_dir is None:
         console.print(
@@ -249,8 +263,9 @@ def aibom_generate_cmd(
             model_card_ref=model_card,
             include_datasets=include_datasets,
         )
-        warn_skipped_lines(cap, BOM_STREAMS, "the AI-SBOM")
-        exporter.export_json(doc, out_path)
+        echo_skipped_lines(cap, doc.left_out, "the AI-SBOM")
+        echo_components_left_out(cap, doc.datasets_left_out, doc.components_left_out)
+        exporter.export_json(doc, out_path, chosen=False)
         return True
 
     if all_capsules:
@@ -292,6 +307,11 @@ def aibom_generate_cmd(
             except Exception as exc:  # noqa: BLE001
                 failed += 1
                 console.print(f"[yellow]⚠[/yellow] {safe(entry.name)}: {safe(exc)}")
+        for name, reason in folders_without_manifest(resolved_dir).items():
+            failed += reason != RUNNING
+            console.print(
+                f"[yellow]⚠[/yellow] {safe(left_out_message(name, reason))}", soft_wrap=True
+            )
         console.print(
             f"[green]✓[/green] AI-SBOM generate: "
             f"{written} written, {skipped} skipped (already present), "
@@ -370,6 +390,10 @@ def aibom_status_cmd(
     resolved_dir = (capsules_dir or default_capsule_dir()).resolve()
     total, covered, invalid, sealed = _count_capsule_coverage(resolved_dir)
     missing = total - covered - invalid - sealed
+    lost = folders_without_manifest(resolved_dir) if resolved_dir.is_dir() else {}
+    # A capsule of this store that no AIBOM can be counted for; a running one is not yet one.
+    uncounted = sum(reason != RUNNING for reason in lost.values())
+    total += uncounted
 
     if total == 0:
         coverage_str = "[dim]no capsules found[/dim]"
@@ -383,6 +407,8 @@ def aibom_status_cmd(
             gaps.append(f"{sealed} sealed (AIBOM must be written outside)")
         if invalid:
             gaps.append(f"{invalid} invalid AIBOM(s), not counted")
+        if uncounted:
+            gaps.append(f"{uncounted} left out (no capsule.yaml or unreadable)")
         coverage_str = f"[yellow]{covered}/{total} — {', '.join(gaps)}[/yellow]"
 
     table = Table(title="AI-SBOM coverage", show_header=False)
@@ -398,6 +424,10 @@ def aibom_status_cmd(
     linked = _count_linked_capsules(resolved_dir)
     if linked:
         console.print(f"[dim]{safe(linked)} linked capsule directories not counted.[/dim]")
+    for name, reason in lost.items():
+        console.print(
+            f"[yellow]⚠[/yellow] {safe(left_out_message(name, reason))}", soft_wrap=True
+        )
     if missing:
         console.print(
             "\n[dim]Run [bold]nova aibom generate <capsule_dir>[/bold] for each missing "

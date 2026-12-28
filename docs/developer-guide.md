@@ -1240,7 +1240,11 @@ must be required (the default): a control with no requirements, or whose require
 none of its evidence is found.) `weight` must be a finite number greater than 0. A stream-backed type needs at least one record (a non-empty JSON object
 line) in its file: size alone is not evidence, and every capture creates `tool-calls.jsonl` empty. Note that `tool_permissions` and
 `policy_events` read `tool-permission-events.jsonl`, which `nova capture` does not write
-today. Which files count also depends on the capsule's seal (see
+today. A control may also set `asks_about: evaluation` (accuracy, testing, performance,
+improvement) or `asks_about: data_outcome` (erasure, minimisation, accuracy of personal data)
+when a record of a run cannot show what it asks; either keeps it from being `covered` on such a
+record alone ([rules](cli-reference.md#what-covered-means)). Set it from the control's own
+wording. Which files count also depends on the capsule's seal (see
 [`nova audit map`](cli-reference.md#nova-audit-map)). When no scanned capsule carries that file, those requirements are listed under
 `evidence_not_captured` instead of `evidence_missing`: a control made only of them is reported
 `not_applicable` and excluded from the score, and a control that also has captured evidence is at
@@ -2125,7 +2129,7 @@ Module layout:
 | `protocol.py` | length-prefixed JSON frames + SCM_RIGHTS fd passing (server/worker side) |
 | `client.py` | **stdlib-only** thin client (`novacap`); must not import the `novafabric` package |
 | `server.py` | forking server: peercred check, request dispatch, fork, SIGCHLD reaper |
-| `worker.py` | post-fork: dup2 stdio, `setpgrp`, run `CaptureOrchestrator`, cancel watcher |
+| `worker.py` | post-fork: take the caller's stdio, environment, umask and signals, run `nova capture --no-daemon`, cancel watcher |
 
 Hard rules when editing here:
 
@@ -2145,14 +2149,26 @@ Hard rules when editing here:
   `tests/daemon/test_worker_integration.py` and end-to-end in
   `tests/daemon/test_fidelity_e2e.py`; fork/loop-only branches are marked
   `# pragma: no cover` with a pointer to those tests.
-- **Fidelity is the contract.** The worker must run the existing
-  `CaptureOrchestrator` unchanged so a daemon capsule stays structurally identical
-  to a direct one. `tests/daemon/test_fidelity_e2e.py` enforces this — keep it green.
+- **Fidelity is the contract.** The worker must run the `capture` command itself
+  (`app.only("capture")`, which does not build the other commands), so that the
+  capsule, the messages and the exit status stay those of a direct capture. Anything
+  of the caller's process that changes them (umask, groups, signals) is taken from the
+  request or the run is refused. `tests/daemon/test_fidelity_e2e.py` enforces this —
+  keep it green.
+
+The frames of one run, in order: the client's request (`op` is `CAPTURE_OP`); the
+worker's `ready` (or `error`, and it exits); the client's three stdio descriptors and
+`start`; any `signal` frames; the worker's `exit`. The worker must run nothing before
+`start`: the client's direct fallback depends on it. The descriptors must not go out
+before `ready`: a stalled daemon would keep them, and the caller's pipe would stay
+open after the fallback. A change to what
+the request means needs a new `CAPTURE_OP`, so that a daemon of another version
+refuses the run instead of half-honouring it.
 
 To extend the protocol (e.g. a new `op`), add it in `server._handle` (the parent
 reads the first frame and decides whether to fork) and mirror any client-side
-framing in `client.py`. Liveness probes are a bare connect that the parent reads as
-`None` and closes — they must never fork.
+framing in `client.py`. A bare connect (read as `None`) and a `ping` (answered with
+`pong`) must never fork.
 
 ---
 
@@ -2247,6 +2263,31 @@ only after streaming that object through SHA-256 (`WormAdapter.iter_object_chunk
 the same bytes; anything else raises `CapsuleIntegrityError` naming the key, with no chain commit
 and no receipt. A custom adapter that can stream from its backend should override
 `iter_object_chunks`; the default reads the whole object through `get_object`.
+
+Nothing is committed when a retention lock cannot be confirmed: an upload that reports
+`lock_verified=False`, or an object already stored for which `WormAdapter.confirm_lock` answers
+`False`, raises `WormPolicyViolation`. The S3 family, GCS and Azure adapters confirm a lock that is
+in force and lasts for `retention_days` from when the object was stored (within an hour), so bytes
+whose lock has expired, or is shorter than the retention now configured, are refused. The default
+`confirm_lock` returns `None` (the adapter reports no locks) and the object is reused without one; a
+custom adapter that locks objects must override it, and one that wraps another must pass it on.
+
+**Azure with a container-level policy.** Such a policy does not show on a blob, so it is refused by
+default. If your container has a locked time-based immutability policy that enforces retention, you
+must say so:
+
+```python
+adapter = make_adapter(
+    "azure_blob", container_name=name, connection_string=conn,
+    container_policy_retention=True,
+)
+```
+
+A blob that shows no policy of its own is then accepted, but **nothing is verified for it**: the
+container's policy is not read, so a missing, unlocked, short or expired container policy is not
+detected. Put results keep `lock_verified=False` (with `accepted_unverified=True`) and each such
+object is logged as not verified. A failed read, and a blob policy that is not `Locked` or ends too
+soon, are still refused.
 
 Install with `pip install novafabric[ocs-compress]`.
 
@@ -2590,15 +2631,30 @@ Failure semantics (the contract your masker lives under):
   never un-redact them.
 - **Same files as the built-in scanner.** Your masker is offered every string value
   of the call and event streams, `env.lock`, `assets.jsonl`, `lineage.jsonl` and the
-  manifest (before `capsule.yaml` is written), and every *line* of each text file
-  under `inputs/` and `outputs/` (`target_ref` `outputs/stdout.txt#L3`). Binary files
-  and files over the 64 MiB scan limit are not offered to maskers; the built-in
-  scanner still covers them, streaming a file that large in 8 MiB windows that
-  overlap by 64 KiB, so it is never held in memory. A text file is redacted in
-  place exactly as a small one would be; a binary that carries a secret is
-  dropped. Residual: a single match longer than 64 KiB, or a cut forced inside a
-  whitespace-free run longer than 32 MiB, may differ at that one point. Releases
-  up to v0.107.0 skipped such files entirely and sealed them unscanned.
+  manifest (before `capsule.yaml` is written), and every *line* of every other text
+  file the capsule keeps (`target_ref` `outputs/stdout.txt#L3`): the files under
+  `inputs/` and `outputs/`, the job log files a `slurm`, `pbs` or `lsf` capture leaves
+  in the capsule, the kept `.pbs` job script, and files the workload wrote into the
+  capsule directory. It is not offered `redaction-proof.json`, the
+  `redaction_manifest.json` that `--pii-subject` writes, `replay.yaml` or NovaFabric's
+  own hook loader, or a file NovaFabric composes after the masking step from already
+  masked data. In `energy-receipts.jsonl` it is offered the text of each receipt but not
+  the values NovaFabric defines (enums, ids, timestamps, hashes); the `payload_hash` of
+  a receipt that verified before the change is computed again, so
+  `nova energy verify` still passes, and one that did not verify still does not. A file over the
+  64 MiB scan limit is read a line at a time, so all of it is kept; only a line that is
+  itself over the limit is replaced by a marker and recorded in `masker_errors[]`
+  (`reason: oversize`, `action_taken: drop`). Binary files are not offered to maskers:
+  a file with a NUL byte or a byte that is not UTF-8 (for a file over the limit, one
+  in its first 8 MiB). The built-in scanner still covers them, streaming a large file
+  in 8 MiB windows that overlap by 64 KiB; a binary that carries a secret is dropped.
+  In a log or text file, cp1252 curly quotes are read as quotes, and UTF-16 text that starts
+  with a byte-order mark is masked in its own encoding *(works today)*. Not covered: UTF-16
+  without a byte-order mark, or a UTF-16 file over 64 MiB.
+  A window of text ends where it splits no match. Residual: a single match
+  longer than 64 KiB, or a cut forced because 32 MiB of text offers no such place (no
+  whitespace, or whitespace only inside matches), may differ at that one point.
+  Releases up to v0.107.0 skipped files over the limit entirely and sealed them unscanned.
 - **Built-ins last, too.** After every masker has run, a final built-in pass
   rescans the finished capsule. A masker whose output looks like a key cannot leak
   it: the pass redacts it and records it in `residual_check`.
@@ -2608,8 +2664,18 @@ Failure semantics (the contract your masker lives under):
   `masker_errors[]`. The raw value is never written.
 - **Fail-safe for the workload.** A masker failure never crashes or blocks the captured
   command; capture continues. If the masking step itself fails, the files it was to mask
-  are withheld, never stored unmasked. A capture whose writing fails before the masking step, and `nova doctor --recover`, run no
-masker: where maskers apply they withhold every file the maskers read. A masker that cannot be *loaded*, however, aborts capture
+  are withheld, never stored unmasked. An energy receipt keeps its figures; only its text is
+  withheld. A read-only folder in the capsule is made writable for the rewrite and then set
+  back. A file that cannot be opened is recorded as skipped in the proof and withheld. If a
+  file can be neither masked, withheld nor removed (one that another user owns, say), the
+  other files are still done, the file is named in the log, and the capture fails with the
+  capsule left unfinished; `nova capture` then withholds the others, as after any capture that
+  did not finish. A link put in place of a capsule folder is never followed to rewrite or
+  remove a file. A capture whose writing fails before the masking step, and `nova doctor --recover`, run no
+  masker: where maskers apply they withhold every file the maskers read. This includes the job log
+  files in the capsule, which may be the only copy of output past the capture cap; to keep the
+  raw logs whatever happens, set the runner's `output_dir` outside the capsule (files there are
+  yours and are neither masked nor withheld). A masker that cannot be *loaded*, however, aborts capture
   before the workload starts — expected masking is never silently skipped. The error
   names the cause: "not found" only when the configured module itself does not exist;
   a module that exists but fails to import (a missing dependency, a syntax error) is

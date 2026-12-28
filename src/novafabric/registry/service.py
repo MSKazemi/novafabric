@@ -3,6 +3,7 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+import re
 import sqlite3
 import uuid
 from collections.abc import Iterator
@@ -14,6 +15,7 @@ from typing import Any
 
 from novafabric._capsule_fs import open_capsule_member_for_write
 from novafabric._command_line import nova_command
+from novafabric._numbers import finite_number
 from novafabric._paths import default_capsule_dir
 from novafabric._stored_record import (
     StoredRecordError,
@@ -33,6 +35,7 @@ from novafabric.policy import (
     get_policy_engine,
 )
 from novafabric.policy._denial import public_denial
+from novafabric.registry._version_text import other_spelling
 from novafabric.registry.signers import (
     SIGNOFF_SCHEME,
     SignerTrustList,
@@ -200,6 +203,17 @@ class RollbackError(Exception):
         self.versions = versions or []
 
 
+class AmbiguousAssetTypeError(RollbackError):
+    """The name has a production version in more than one asset type.
+
+    *asset_types* lists them: the caller names one of them.
+    """
+
+    def __init__(self, message: str, asset_types: list[str]) -> None:
+        super().__init__(message)
+        self.asset_types = asset_types
+
+
 class UnregisterBlockedError(Exception):
     pass
 
@@ -244,17 +258,50 @@ def _require_unused_production_version(
     A production version number is a reference other systems pin; registering new
     content under it after an ``unregister`` would silently change what that pin
     means, and used to let the new content borrow the old row's rollback evidence.
+    The same holds for another spelling of it (``1.0`` or ``v1.0.0`` for ``1.0.0``).
     """
-    seen = conn.execute(
-        "SELECT 1 FROM asset_status_history "
-        "WHERE asset_name = ? AND version = ? AND to_status = ? LIMIT 1",
-        (name, version, AssetStatus.production.value),
-    ).fetchone()
-    if seen:
-        raise VersionReuseError(
-            f"Asset '{name}@{version}' was in production before (registry status "
-            "history); a version that has been in production can never be registered "
-            "again. Register the new content as a new version."
+    with _any_text(conn):  # a damaged text of another version must not block this one
+        shipped = [
+            str(row[0])
+            for row in conn.execute(
+                "SELECT DISTINCT version FROM asset_status_history "
+                "WHERE asset_name = ? AND to_status = ?",
+                (name, AssetStatus.production.value),
+            )
+        ]
+    if version in shipped:
+        was = f"Asset '{name}@{version}' was in production before"
+    elif alike := other_spelling(version, shipped):
+        was = (
+            f"Asset '{name}@{version}' is another spelling of '{name}@{alike}', which "
+            "was in production before"
+        )
+    else:
+        return
+    raise VersionReuseError(
+        f"{was} (registry status history); a version that has been in production can "
+        "never be registered again. Register the new content as a new version."
+    )
+
+
+def _require_no_other_spelling(
+    conn: sqlite3.Connection, name: str, version: str
+) -> None:
+    """Refuse a version that is registered already under another spelling.
+
+    ``name@1.0`` finds ``1.0.0`` until ``1.0`` is registered too, and then silently
+    means the new content. Rows stored that way before stay as they are, each found
+    by its exact text.
+    """
+    with _any_text(conn):
+        registered = [
+            str(row[0])
+            for row in conn.execute("SELECT version FROM assets WHERE name = ?", (name,))
+        ]
+    if alike := other_spelling(version, registered):
+        raise DuplicateAssetError(
+            f"Asset '{name}@{version}' is another spelling of '{name}@{alike}', which is "
+            "already registered. Register the new content as a new version."
         )
 
 
@@ -328,6 +375,8 @@ def register_asset(
         VersionReuseError: name@version was in production before, or a protected
             label still points at it although it is no longer registered.
         DuplicateAssetError: name@version is already registered.
+            Either also applies to another spelling of the version (``1.0`` or
+            ``v1.0.0`` for ``1.0.0``), except for the protected label.
     """
     return write_registration(prepare_registration(spec), db_path, actor=actor, warn=warn)
 
@@ -365,6 +414,7 @@ def write_registration(
                 f"Asset '{spec.name}@{spec.version}' is already registered."
             )
         _require_unused_production_version(conn, spec.name, spec.version)
+        _require_no_other_spelling(conn, spec.name, spec.version)
         held = _protected_labels_on(conn, spec.name, spec.version)
         if held:
             raise VersionReuseError(
@@ -409,10 +459,12 @@ def write_registration(
             spec_sha256=spec_digest(spec_json),
         )
         # C-1.3 — record declared dependency lineage edges
-        _record_declared_deps(conn, spec.name, spec.version, spec.dependencies)
+        ignored = _record_declared_deps(conn, spec.name, spec.version, spec.dependencies)
         conn.commit()
         if prepared.notice:
             warn(prepared.notice)
+        if ignored:
+            warn(f"{ignored} empty dependency name(s) of {spec.name}@{spec.version} ignored.")
         row = conn.execute(
             "SELECT * FROM assets WHERE id = ?", (asset_id,)
         ).fetchone()
@@ -426,13 +478,13 @@ def _record_declared_deps(
     asset_name: str,
     asset_version: str,
     dependencies: list[str],
-) -> None:
+) -> int:
     """Write DEPENDS_ON lineage edges for every declared dependency.
 
     Each edge runs: asset(name@version) --[depends_on]--> asset(dep_ref).
     Edges use confidence=``declared`` and a synthetic capsule_run_id so
     ``blast_radius`` traversal works without a real run being present.
-    The caller commits.
+    The caller commits. Returns how many empty names were left out.
     """
     from novafabric.lineage._store import LineageStore
     from novafabric.lineage._types import LineageEdge
@@ -442,7 +494,11 @@ def _record_declared_deps(
     # stable but recognisable as non-run provenance.
     synthetic_run_id = f"reg:{asset_ref}"
 
+    ignored = 0
     for dep_ref in dependencies:
+        if not dep_ref:
+            ignored += 1  # names no asset, so there is nothing to depend on
+            continue
         edge = LineageEdge(
             edge_type="depends_on",
             source={
@@ -460,6 +516,7 @@ def _record_declared_deps(
             facets={"dependency_kind": "declared"},
         )
         LineageStore.insert_edge_uncommitted(conn, edge)
+    return ignored
 
 
 def record_asset_consumption(
@@ -500,9 +557,14 @@ def record_asset_consumption(
     from novafabric.capsule._manifest_write import say_uncovered  # noqa: PLC0415
 
     say_uncovered(capsule_dir / "assets.jsonl")
-    with open_capsule_member_for_write(
-        capsule_dir / "assets.jsonl", mode="a", operation="recording asset consumption"
-    ) as fh:
+    from novafabric.capsule._relist import relisted  # noqa: PLC0415
+
+    with (
+        relisted(capsule_dir / "assets.jsonl"),
+        open_capsule_member_for_write(
+            capsule_dir / "assets.jsonl", mode="a", operation="recording asset consumption"
+        ) as fh,
+    ):
         # Locked like the capture writers' appends; a failed write leaves no partial line.
         append_line(fh, line.encode("utf-8"))
 
@@ -669,6 +731,19 @@ def _normalize_version(version: str) -> str:
     return f"{prefix}{'.'.join(parts)}"
 
 
+def _lookup_forms(version: str) -> tuple[str, ...]:
+    """The texts to look a version up by, in order.
+
+    :func:`_normalize_version` pads a pre-release or build part as if it were part of
+    the number (``1.0-rc1`` → ``1.0-rc1.0``). It stays first, so a reference keeps
+    naming what it named before; the number alone is padded after it
+    (``1.0.0-rc1``).
+    """
+    number = re.split(r"[-+]", version, maxsplit=1)[0]
+    number_padded = _normalize_version(number) + version[len(number) :]
+    return tuple(dict.fromkeys((version, _normalize_version(version), number_padded)))
+
+
 def get_asset(
     name: str,
     version: str | None,
@@ -690,12 +765,11 @@ def get_asset(
         # "latest" and None both mean newest.
         effective_version = version if version and version != "latest" else None
         if effective_version:
-            row = _asset_row(conn, name, effective_version)
-            # Retry with normalized semver if exact match fails (e.g. v1 → v1.0.0).
-            if not row:
-                normalized = _normalize_version(effective_version)
-                if normalized != effective_version:
-                    row = _asset_row(conn, name, normalized)
+            # The exact text first, then as normalized semver (e.g. v1 → v1.0.0).
+            row = None
+            for form in _lookup_forms(effective_version):
+                if row := _asset_row(conn, name, form):
+                    break
         else:
             with reading_stored_text("a stored asset", f"{name}@latest"):
                 row = conn.execute(
@@ -906,19 +980,23 @@ def _unexplained_failures(
 
 
 def _result_score(row: sqlite3.Row) -> float:
-    """The numeric score of one result, else 1.0/0.0 from its pass flag."""
-    if row["score_json"]:
-        try:
-            parsed = json.loads(row["score_json"])
-        except (json.JSONDecodeError, TypeError):
-            parsed = None
-        if isinstance(parsed, (int, float)) and not isinstance(parsed, bool):
-            return float(parsed)
-        if isinstance(parsed, dict):
-            score = parsed.get("score")
-            if isinstance(score, (int, float)) and not isinstance(score, bool):
-                return float(score)
-    return 1.0 if row["passed"] else 0.0
+    """The numeric score of one result, else 1.0/0.0 from its pass flag.
+
+    The pass flag stands in only where no score is recorded. A recorded one that is not a
+    finite number, or a record that cannot be read, is 0.0: it never meets a threshold.
+    """
+    flag = 1.0 if row["passed"] else 0.0
+    if not row["score_json"]:
+        return flag
+    try:
+        parsed = json.loads(row["score_json"])
+    except (ValueError, TypeError, RecursionError):
+        return 0.0
+    score = parsed.get("score") if isinstance(parsed, dict) else parsed
+    if score is None:
+        return flag
+    number = finite_number(score)
+    return 0.0 if number is None else number
 
 
 def _latest_eval_score(conn: sqlite3.Connection, asset_id: str) -> float | None:
@@ -1000,7 +1078,9 @@ def _recorded_unsafe_skips(
     recorded, one is not in the capsule directory, or its redaction proof cannot
     be read. Never 0 for lack of evidence.
     """
-    from novafabric.export_blob.service import _check_unsafe_skips  # noqa: PLC0415
+    from novafabric.compliance.export._redaction_gate import (  # noqa: PLC0415
+        count_unsafe_skips,
+    )
     from novafabric.lineage._store import LineageStore  # noqa: PLC0415
 
     try:
@@ -1018,7 +1098,7 @@ def _recorded_unsafe_skips(
         if not run_ids:
             return None, "no capsule is recorded as consuming this asset version"
         base = default_capsule_dir()
-        return sum(_check_unsafe_skips(base / run_id) for run_id in run_ids), ""
+        return sum(count_unsafe_skips(base / run_id) for run_id in run_ids), ""
     except Exception as exc:  # any failure to read the evidence is "unknown"
         return None, str(exc)
 
@@ -1667,8 +1747,13 @@ def _unnameable_registration() -> Iterator[None]:
         raise
 
 
+def _unreadable_type(asset_type: str) -> bool:
+    """Whether :func:`_any_text` had to replace bytes of a stored asset type."""
+    return "\ufffd" in asset_type
+
+
 def _refuse_unknown_newer_status(
-    conn: sqlite3.Connection, name: str, current_version: str
+    conn: sqlite3.Connection, name: str, current_version: str, asset_type: str
 ) -> None:
     """Refuse when a version that entered production after *current_version* has a status
     that cannot be read: it may be the one in production, and so the one to withdraw.
@@ -1680,7 +1765,8 @@ def _refuse_unknown_newer_status(
     """
     with _any_text(conn):  # a replaced byte leaves a status unknown
         entered = conn.execute(
-            "SELECT a.version, a.status FROM asset_status_history h JOIN assets a "
+            "SELECT a.version, a.status, a.asset_type "
+            "FROM asset_status_history h JOIN assets a "
             "ON a.name = h.asset_name AND a.version = h.version "
             "AND (h.asset_id IS NULL OR h.asset_id = a.id) "
             "WHERE h.asset_name = ? AND h.to_status = ? ORDER BY h.id DESC",
@@ -1689,7 +1775,9 @@ def _refuse_unknown_newer_status(
     for row in entered:
         if row["version"] == current_version:
             return
-        _stored_status(row["status"], name, str(row["version"]))
+        other = str(row["asset_type"])
+        if other == asset_type or _unreadable_type(other):
+            _stored_status(row["status"], name, str(row["version"]))
 
 
 def _production_history(
@@ -1820,10 +1908,22 @@ def _withdrawn_versions(
     return set(stand_in), archived, unclear
 
 
+def _production_refs(name: str, rows: list[sqlite3.Row]) -> str:
+    return ", ".join(
+        sorted(f"{row['asset_type']} {name}@{row['version']}" for row in rows)
+    )
+
+
 def _choose_rollback(
-    conn: sqlite3.Connection, name: str, target_version: str | None
+    conn: sqlite3.Connection,
+    name: str,
+    target_version: str | None,
+    asset_type: str | None,
 ) -> tuple[sqlite3.Row, sqlite3.Row, bool]:
     """What :func:`rollback_asset` would do now: ``(withdraw, restore, was_in_production)``.
+
+    Both rows are of one asset type: *asset_type*, else that of *target_version*,
+    else the only one with a version of *name* in production.
 
     Raises:
         AssetNotFoundError, RollbackError, StoredRecordError: as :func:`rollback_asset`
@@ -1838,31 +1938,85 @@ def _choose_rollback(
             )
         }
     if not in_production:
+        of_type = f"{asset_type} " if asset_type else "asset "
         raise RollbackError(
-            f"No current production version found for asset '{name}'. "
+            f"No current production version found for {of_type}'{name}'. "
             "Use 'nova list --status production' to check the registry."
         )
     previously_production, unreadable = _production_history(conn, name)
-    # `promote` does not archive the version already in production, so there
-    # can be several: the one to withdraw is the latest to enter it.
-    current_version = next(
-        (v for v in previously_production if v in in_production),
-        next(iter(in_production)),
-    )
-    _refuse_unknown_newer_status(conn, name, current_version)
+    with _any_text(conn):
+        types = {
+            str(r["version"]): str(r["asset_type"])
+            for r in conn.execute(
+                "SELECT version, asset_type FROM assets WHERE name = ?", (name,)
+            )
+        }
 
+    target_row = None
     if target_version:
         target_row = _asset_row(conn, name, target_version)
         if not target_row:
             raise AssetNotFoundError(
                 f"Asset '{name}@{target_version}' not found in the registry."
             )
+        target_type = str(target_row["asset_type"])
+        if asset_type is not None and asset_type != target_type:
+            raise RollbackError(
+                f"'{name}@{target_version}' is of type {target_type}, not {asset_type}; "
+                "nothing was written. A rollback changes one asset type only."
+            )
+        asset_type = target_type
+    elif asset_type is None:
+        live = sorted(
+            {
+                str(r["asset_type"])
+                for r in in_production.values()
+                if not _unreadable_type(str(r["asset_type"]))
+            }
+        )
+        if len(live) > 1:
+            named = " or ".join(f"--type {t}" for t in live)
+            raise AmbiguousAssetTypeError(
+                f"'{name}' has a version in production in more than one asset type "
+                f"({_production_refs(name, list(in_production.values()))}), so nothing "
+                f"was written: a rollback changes one type only. Name it with {named} "
+                "(`asset_type` in an HTTP request).",
+                live,
+            )
+        # None readable: the damaged row is all there is to withdraw.
+        asset_type = live[0] if live else str(next(iter(in_production.values()))["asset_type"])
+
+    def same_type(stored: str) -> bool:
+        # A damaged type may be this one, so it keeps its place as before.
+        return stored == asset_type or _unreadable_type(stored)
+
+    candidates = {
+        v: r for v, r in in_production.items() if same_type(str(r["asset_type"]))
+    }
+    if not candidates:
+        raise RollbackError(
+            f"No current production version found for {asset_type} '{name}'. In "
+            "production under this name: "
+            f"{_production_refs(name, list(in_production.values()))}; a rollback never "
+            "changes an asset of another type."
+        )
+    previously_production = [
+        v for v in previously_production if same_type(types.get(v, ""))
+    ]
+    # `promote` does not archive the version already in production, so there
+    # can be several: the one to withdraw is the latest to enter it.
+    current_version = next(
+        (v for v in previously_production if v in candidates),
+        next(iter(candidates)),
+    )
+    _refuse_unknown_newer_status(conn, name, current_version, asset_type)
+
+    if target_row is not None:
         if target_version == current_version:
             raise RollbackError(
                 f"'{name}@{target_version}' is already the current production version."
             )
     else:
-        target_row = None
         withdrawn, archived, unclear = _withdrawn_versions(conn, name)
         nameable: list[dict[str, Any]] = [
             {"version": v, "archived_by_operator": None if v in unclear else v in archived}
@@ -1886,10 +2040,10 @@ def _choose_rollback(
                 break
         if target_row is None:
             raise RollbackError(
-                f"No previous production version found for asset '{name}' in the "
-                "registry's status history (a version an earlier rollback withdrew, "
-                "or an operator archived while it was in production, is not chosen "
-                "automatically). Specify an explicit target with "
+                f"No previous production version found for asset '{name}' (type "
+                f"{asset_type}) in the registry's status history (a version an earlier "
+                "rollback withdrew, or an operator archived while it was in production, "
+                "is not chosen automatically). Specify an explicit target with "
                 "--to <version>; a version that was never in production needs a "
                 "'promote_direct' policy allow (ADR-0312) or maker-checker.",
                 nameable,
@@ -1900,7 +2054,7 @@ def _choose_rollback(
     with reading_stored_record("a stored asset spec", f"{name}@{restored}"):
         stored_json(target_row["spec_json"], dict)
     return (
-        in_production[current_version],
+        candidates[current_version],
         target_row,
         restored in previously_production,
     )
@@ -1913,11 +2067,13 @@ def rollback_asset(
     db_path: Path | None = None,
     *,
     policy_subject: str | None = None,
+    asset_type: str | None = None,
 ) -> dict[str, Any]:
     """Roll back an asset to a version that was previously in production.
 
     Archives the current production version and puts the target in production in a
-    single atomic DB transaction.
+    single atomic DB transaction. Both are of one asset type: a name registered
+    under several types is never archived in one and restored in another.
 
     **Gate (ADR-0312 D1).** A rollback restores, without a policy decision, only a
     version the registry's status history (``asset_status_history``) shows was in
@@ -1941,9 +2097,12 @@ def rollback_asset(
         db_path: Override the registry DB path.
         policy_subject: The authenticated identity the policy sees for a gated
             target (``serve:<fingerprint>`` over HTTP). Defaults to *actor*.
+        asset_type: The asset type to roll back. If ``None``: the type of
+            *target_version*, else the only type with a version of *name* in
+            production.
 
     Returns:
-        dict with keys: archived_version, restored_version, rollback_id,
+        dict with keys: asset_type, archived_version, restored_version, rollback_id,
         skipped_archived, gate (``previously_production`` or ``promote_direct``).
         ``skipped_archived`` is True when the restored version was archived until this
         rollback. The name is historical: no version was skipped.
@@ -1952,8 +2111,12 @@ def rollback_asset(
         AssetNotFoundError: *target_version* doesn't exist.
         RollbackError: No current production version; no previous production
             version (``versions`` lists those that can be named); the target is
-            already the current production version; or the versions changed while
-            the rollback ran (nothing is written).
+            already the current production version; the target or the production
+            versions are of another type than *asset_type*; or the versions changed
+            while the rollback ran (nothing is written).
+        AmbiguousAssetTypeError: a ``RollbackError``. Neither *asset_type* nor
+            *target_version* is given, and more than one type has a version of
+            *name* in production.
         StoredRecordError: the status or spec of the version to restore, or the version
             text of any registration of *name*, or the status of a version that entered
             production after the one to withdraw, cannot be read. Other damage to another
@@ -1973,7 +2136,10 @@ def rollback_asset(
         # 1. Choose the version to withdraw and the one to restore.          #
         # ------------------------------------------------------------------ #
         requested = target_version
-        prod_row, target_row, was_in_production = _choose_rollback(conn, name, requested)
+        prod_row, target_row, was_in_production = _choose_rollback(
+            conn, name, requested, asset_type
+        )
+        rolled_type = str(target_row["asset_type"])
         current_version = str(prod_row["version"])
         target_version = str(target_row["version"])
 
@@ -2029,7 +2195,9 @@ def rollback_asset(
             # engine. A version promoted since is now the current one: archiving the
             # older one would leave the newest in production and report a rollback.
             try:
-                prod_now, target_now, ungated = _choose_rollback(conn, name, requested)
+                prod_now, target_now, ungated = _choose_rollback(
+                    conn, name, requested, asset_type
+                )
                 changed = (tuple(prod_now), tuple(target_now), ungated) != (
                     tuple(prod_row),
                     tuple(target_row),
@@ -2124,6 +2292,7 @@ def rollback_asset(
         resource_id=f"{name}@{target_version}",
         details={
             "rollback_id": rollback_id,
+            "asset_type": rolled_type,
             "archived_version": current_version,
             "restored_version": target_version,
             "rollback_reason": "manual-rollback",
@@ -2133,6 +2302,7 @@ def rollback_asset(
     )
 
     return {
+        "asset_type": rolled_type,
         "archived_version": current_version,
         "restored_version": target_version,
         "rollback_id": rollback_id,

@@ -26,9 +26,11 @@ def test_run_via_daemon_returns_exit_code():
 
     def fake_daemon():
         req = read_frame(daemon_sock)
-        assert req["op"] == "capture"
+        assert req["op"] == "capture-2"
         assert req["argv"] == ["echo", "hi"]
+        write_frame(daemon_sock, {"event": "ready"})
         recv_fds(daemon_sock, 3)  # consume the passed stdio fds
+        assert read_frame(daemon_sock) == {"op": "start"}
         write_frame(daemon_sock, {"event": "exit", "code": 7})
 
     t = threading.Thread(target=fake_daemon)
@@ -48,7 +50,6 @@ def test_run_via_daemon_error_event_raises_refused():
 
     def fake_daemon():
         read_frame(daemon_sock)
-        recv_fds(daemon_sock, 3)
         write_frame(daemon_sock, {"event": "error", "reason": "busy"})
 
     t = threading.Thread(target=fake_daemon)
@@ -131,13 +132,15 @@ def test_try_connect_returns_none_on_non_socket_file(tmp_path, monkeypatch):
 def test_run_via_daemon_returns_1_when_daemon_closes_without_reply():
     import threading
 
-    from novafabric.daemon.protocol import read_frame, recv_fds
+    from novafabric.daemon.protocol import read_frame, recv_fds, write_frame
 
     client_sock, daemon_sock = socket.socketpair()
 
     def fake_daemon():
         read_frame(daemon_sock)
+        write_frame(daemon_sock, {"event": "ready"})
         recv_fds(daemon_sock, 3)
+        read_frame(daemon_sock)  # start: from here the workload may have run
         daemon_sock.close()  # worker died before sending an exit frame
 
     t = threading.Thread(target=fake_daemon)

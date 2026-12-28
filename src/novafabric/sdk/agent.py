@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import contextlib
 import functools
 import inspect
@@ -179,11 +180,14 @@ def agent(
                     # An async function behind a plain decorator (or an async
                     # ``__call__``) is not a coroutine function to ``inspect``: what
                     # comes back has not run, so the capture stays open for the await.
+                    # A returned Task or Future is not followed: asking how it ended
+                    # (``exception()``) silences asyncio's never-retrieved report, and
+                    # one that never ends would leave no capsule and the hooks on.
                     if inspect.iscoroutine(result):
                         handed_over = True
                         scope = capture.detach_scope()
                         return _awaited(result, capture, scope, span)
-                    capture.finish(None)
+                    capture.finish(None, unfinished=_is_pending_future(result))
                     return result
             finally:
                 if not handed_over:
@@ -192,6 +196,18 @@ def agent(
         return wrapper  # type: ignore[return-value]
 
     return decorator
+
+
+def _is_pending_future(result: object) -> bool:
+    """Whether *result* is an asyncio Task or Future that has not finished.
+
+    Only ``done()`` is asked, which neither waits nor counts as retrieving an
+    exception. Never raises.
+    """
+    try:
+        return asyncio.isfuture(result) and not result.done()
+    except Exception:  # noqa: BLE001 -- the caller gets its result either way
+        return False
 
 
 async def _awaited(
@@ -424,8 +440,12 @@ class _SdkCapture:
         return detach_capture_scope(self.hook_token)
 
     @finaliser_safe
-    def finish(self, exc: BaseException | None) -> None:
-        """Write the root span, env.lock, replay.yaml and the manifest. Never raises."""
+    def finish(self, exc: BaseException | None, *, unfinished: bool = False) -> None:
+        """Write the root span, env.lock, replay.yaml and the manifest. Never raises.
+
+        *unfinished*: the call returned work that is still running, so the capsule
+        says that records may be missing.
+        """
         from novafabric.capture.finalize import finalize_in_process_capsule
         from novafabric.capture.hooks import uninstall_all, wire_capture_state
 
@@ -493,6 +513,13 @@ class _SdkCapture:
             error["message"] = _error_message(error["message"], self.writer)
             manifest["error"] = error
         attach_facet(manifest, self.invocation)
+        # Only a stream that claims to be whole: an absent or unknown one already says more.
+        if unfinished and wire_state in ("installed", "installed-contended", "scoped-concurrent"):
+            logger.warning(
+                "sdk_capsule_work_still_running",
+                extra={"run_id": self.run_id, "agent_name": self.agent_name},
+            )
+            wire_state = "scoped-truncated"
         if wire_state != "installed":  # otherwise there is nothing to report
             manifest["metadata"] = {**manifest.get("metadata", {}), "wire_capture": wire_state}
 

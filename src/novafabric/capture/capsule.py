@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from novafabric._capsule_fs import open_capsule_file_for_write, replace_capsule_file
+from novafabric._paths import absolute_path
 from novafabric.capture import _run_lock
 from novafabric.capture._jsonable import json_default, to_jsonable
 from novafabric.capture._line_append import append_line
@@ -76,7 +77,9 @@ class CapsuleWriter:
         if not run_id or not run_id.strip() or "/" in run_id or run_id in {".", ".."}:
             raise ValueError(f"CapsuleWriter requires a valid run_id, got: {run_id!r}")
         self._run_id = run_id
-        self._base_dir = base_dir
+        # Absolute from here on: hooks and recorders write after the program may have
+        # changed directory.
+        self._base_dir = absolute_path(base_dir)
         self._dir: Path | None = None
         self._root_identity: tuple[int, int] | None = None
         self._private_requested = private
@@ -301,6 +304,24 @@ class CapsuleWriter:
             os.close(fd)
         except OSError:
             _log.warning("capture: could not close the run lock of an unfinished capsule")
+
+    def follow_renamed_store(self, named_base_dir: Path) -> Path:
+        """The capsule directory, found again when the workload renamed its way there.
+
+        A relative *named_base_dir* still reaches the store from this process after
+        the working directory, or a parent of it, was renamed; the absolute path made
+        from it does not. Only the directory :meth:`open` created is accepted.
+        """
+        if named_base_dir.is_absolute():
+            return self.capsule_dir
+        try:
+            st = os.lstat(named_base_dir / self._run_id)
+        except OSError:
+            return self.capsule_dir
+        if (st.st_dev, st.st_ino) == self._root_identity:
+            self._base_dir = absolute_path(named_base_dir)
+            self._dir = self._base_dir / self._run_id
+        return self.capsule_dir
 
     @property
     def root_identity(self) -> tuple[int, int] | None:

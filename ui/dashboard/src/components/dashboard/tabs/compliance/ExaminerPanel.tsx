@@ -5,6 +5,8 @@ import CopyButton from '../../../ui/CopyButton';
 import { FIELD_EDGE } from '../../../../lib/fieldClass';
 import { novaCommand, orPlaceholder, placeholder } from '../../../../lib/shell';
 import { ErrorBox } from '../../helpers';
+import RedactionRefusalHelp from '../../RedactionRefusalHelp';
+import { isRedactionRefusal } from '../../../../lib/redactionRefusal';
 
 // ---------- Examiner Export panel ----------
 
@@ -17,12 +19,16 @@ const EXAMINER_FORMATS = [
 type ExaminerFormat = typeof EXAMINER_FORMATS[number]['value'];
 
 /** Each format is its own command with its own options. PCCP compares the run with itself, as the button does. */
-export function examinerLine(format: ExaminerFormat, runId: string): string {
+export function examinerLine(format: ExaminerFormat, runId: string, allowUnsafeSkips = false): string {
   const run = orPlaceholder(runId, 'run_id');
   const store = placeholder('capsules_dir');
   if (format === 'bagit') {
     return novaCommand('nova export-examiner bagit', {
-      args: [run], options: [['--data-dir', placeholder('capsule_dir')], ['--output-dir', './out']],
+      args: [run],
+      options: [
+        ['--data-dir', placeholder('capsule_dir')], ['--output-dir', './out'],
+        allowUnsafeSkips && '--allow-unsafe-skips',
+      ],
     });
   }
   if (format === 'pccp') {
@@ -120,6 +126,10 @@ export default function ExaminerPanel({ runIds }: { runIds: string[] }) {
 
       {error && current && (
         <ErrorBox size="compact" message={error} />
+      )}
+      {current && isRedactionRefusal(error) && (
+        // Only the BagIt export runs the redaction check, whatever the select says now.
+        <RedactionRefusalHelp command={examinerLine('bagit', resultFor, true)} />
       )}
 
       {result?.ok && current && (

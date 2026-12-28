@@ -28,6 +28,8 @@ and name the stores in ``stores``. What every operation keeps to:
 * each file has a size cap, checked before it is parsed; no list or object in it holds more
   than :data:`MAX_ITEMS` items, and a check may hold its own lists to fewer;
 * JSON is read strictly: UTF-8, no repeated key, no ``NaN``, a bounded nesting;
+* a path written in a file opens a file of the run only where the caller's scope is served
+  that file anyway; any other answers the same whether or not it is there;
 * it says nothing was compared, or refuses, rather than answer as if something was.
 """
 
@@ -41,7 +43,7 @@ import re
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
 from decimal import Decimal
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Annotated, Any, Final, Literal
 
 from pydantic import AfterValidator, BaseModel, ConfigDict, Field
@@ -679,6 +681,24 @@ def _suite_chain_verify(
     return Answer(record, truncated, (warning, *seal))
 
 
+def _case_may_read(member: str) -> bool:
+    """True for a file of a run that the read scope is served.
+
+    Those of ``GET /api/runs/{run_id}/file/{path}``, and the places a compiled case names,
+    which ``GET /api/runs/{run_id}/safety-case`` reads for that scope. Any result under
+    ``eval-results/`` is one: a case built earlier can name one the compiler would not
+    choose now.
+    """
+    if member in ("attestations/reperformance.json", ".seal/manifest.dsse"):
+        return True
+    *folders, name = member.split("/")
+    if folders == ["eval-results"]:
+        return name.endswith(".json")
+    if folders not in ([], ["inputs"], ["outputs"]):
+        return False
+    return not name.startswith(".") and ".." not in name
+
+
 def _safety_case_verify(
     files: Mapping[str, bytes], params: SafetyCaseParams, check: Check, run: BoundRun
 ) -> Answer:
@@ -726,6 +746,7 @@ def _safety_case_verify(
             name_errors=False,
             max_attestation_bytes=_MAX_ATTESTATION_BYTES,
             max_failures=MAX_LISTED_ROWS + 1,
+            may_read=_case_may_read,
         )
     except CapsuleFileTooLargeError:
         raise ReadTooLargeError("an attestation of this run is over the read limit") from None
@@ -746,6 +767,18 @@ def _safety_case_verify(
         warnings.append(
             f"{verdict.unchecked_artifacts} artifact(s) that the case names are not in the "
             "capsule and were not checked"
+        )
+    # Counted from the case alone, so that it says nothing of the run.
+    unserved = sum(
+        not _case_may_read(PurePosixPath(node.artifact_ref.path_in_bundle).as_posix())
+        for node in case.nodes
+        if isinstance(node, Evidence) and node.artifact_ref.path_in_bundle is not None
+    )
+    if unserved:
+        warnings.append(
+            f"{unserved} artifact path(s) of the case name no file that this check reads, "
+            "so they were refused without being looked at; `nova safety-case verify` "
+            "checks them"
         )
     return Answer(verification_record(verdict), truncated, tuple(warnings))
 

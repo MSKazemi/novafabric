@@ -1,10 +1,12 @@
+import errno
+import fcntl
 import os
 import socket
 import stat
 
 import pytest
 
-from novafabric.daemon.server import CaptureDaemon, peer_uid_ok
+from novafabric.daemon.server import CaptureDaemon, DaemonSocketError, peer_uid_ok
 
 
 def test_peer_uid_ok_accepts_same_uid():
@@ -100,6 +102,8 @@ def test_close_keeps_the_socket_of_a_later_daemon(tmp_path):
     sock_path = tmp_path / "run" / "capture.sock"
     first = CaptureDaemon(socket_path=sock_path)
     first.bind()
+    # Someone removed the lock file: only then can a later daemon take the path.
+    sock_path.with_name("capture.sock.lock").unlink()
     second = CaptureDaemon(socket_path=sock_path)
     second.bind()
     try:
@@ -108,3 +112,52 @@ def test_close_keeps_the_socket_of_a_later_daemon(tmp_path):
     finally:
         second.close()
     assert not sock_path.exists()
+
+
+def test_a_second_daemon_cannot_take_the_socket_of_the_first(tmp_path):
+    sock_path = tmp_path / "run" / "capture.sock"
+    first = CaptureDaemon(socket_path=sock_path)
+    first.bind()
+    try:
+        before = sock_path.lstat().st_ino
+        second = CaptureDaemon(socket_path=sock_path)
+        with pytest.raises(DaemonSocketError, match="starting or running"):
+            second.bind()
+        second.close()
+        assert sock_path.lstat().st_ino == before
+    finally:
+        first.close()
+    third = CaptureDaemon(socket_path=sock_path)
+    third.bind()  # the lock went with the first daemon
+    third.close()
+
+
+def test_a_bind_that_fails_lets_go_of_the_lock(tmp_path):
+    run = tmp_path / "run"
+    run.mkdir(mode=0o700)
+    path = run / "capture.sock"
+    path.write_text("not a socket")
+    with pytest.raises(DaemonSocketError):
+        CaptureDaemon(socket_path=path).bind()
+    path.unlink()
+    d = CaptureDaemon(socket_path=path)
+    d.bind()
+    d.close()
+
+
+def test_a_socket_path_that_is_too_long_is_refused_before_anything_is_made(tmp_path):
+    path = tmp_path / ("h" * 120) / "run" / "capture.sock"
+    with pytest.raises(DaemonSocketError, match="NOVAFABRIC_CAPTURE_SOCKET"):
+        CaptureDaemon(socket_path=path).bind()
+    assert not (tmp_path / ("h" * 120)).exists()
+
+
+@pytest.mark.parametrize("code", [errno.ENOSYS, errno.EOPNOTSUPP, errno.ENOLCK])
+def test_a_filesystem_without_locks_does_not_stop_the_daemon(tmp_path, monkeypatch, code):
+    def unsupported(*_args):
+        raise OSError(code, "no locks here")
+
+    monkeypatch.setattr(fcntl, "flock", unsupported)
+    d = CaptureDaemon(socket_path=tmp_path / "run" / "capture.sock")
+    d.bind()
+    d.close()

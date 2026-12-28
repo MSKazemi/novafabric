@@ -9,6 +9,8 @@ deterministic ``custody_digest`` chaining the export to the sealed decision. Red
 """
 from __future__ import annotations
 
+import pytest
+
 from novafabric.compliance.export.public._foia import (
     FOIAExport,
     FOIARedaction,
@@ -65,3 +67,15 @@ def test_custody_digest_binds_the_decision_ref():
     a = build_foia_export(decision_ref="d1", record_index=["x#1"])
     b = build_foia_export(decision_ref="d2", record_index=["x#1"])
     assert a.custody_digest != b.custody_digest  # chained to the sealed decision
+
+
+@pytest.mark.parametrize("value", ["sha256:abc", {"a#1": "d"}, 3, None, ["a#1", 2], [""]])
+def test_record_index_that_is_not_a_list_of_strings_is_refused(value):
+    with pytest.raises(ValueError, match="record_index must"):
+        build_foia_export(decision_ref="d", record_index=value)
+
+
+@pytest.mark.parametrize("value", ["", "abc", {}, {"digest": "d"}, 3, None])
+def test_redactions_that_are_not_a_list_are_refused(value):
+    with pytest.raises(ValueError, match="redactions must be a list"):
+        build_foia_export(decision_ref="d1", redactions=value)

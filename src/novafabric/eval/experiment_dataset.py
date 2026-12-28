@@ -39,6 +39,7 @@ from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
+from novafabric import _bounded_read
 from novafabric._decode_error import without_document
 from novafabric.eval.experiment import DatasetRef
 
@@ -95,7 +96,7 @@ def load_dataset(
     """
     p = Path(path)
     try:
-        raw = p.read_bytes()
+        raw = _bounded_read.read_regular_bytes(p, _bounded_read.MAX_DATASET_BYTES)
     except OSError as exc:
         raise DatasetError(f"cannot read dataset file {p}: {exc}") from exc
     dataset_hash = "sha256:" + hashlib.sha256(raw).hexdigest()

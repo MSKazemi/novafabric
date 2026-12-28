@@ -59,6 +59,10 @@ _layer_span_id = ""
 _plugin_writers: list[tuple[object, _lifecycle.LayerWriter]] = []
 #: True once the layer records less than it did: a plugin had to be removed from it.
 _layer_incomplete = False
+#: SDKs whose hook failed to install on this layer: every capture it serves lacks them.
+_failed_hooks: set[str] = set()
+#: SDKs whose failure was logged, once each: the layer is installed for every capture.
+_warned_hooks: set[str] = set()
 #: True in a child forked while another thread was installing or removing the layer.
 _fork_interrupted = False
 #: The thread installing or removing the layer right now, if any.
@@ -497,14 +501,18 @@ def _install_plugins(parent_span_id: str) -> None:
         discover_plugin_hooks,
         install_discovered_plugins,
     )
+    from novafabric.capture.workload_hooks import PLUGIN
 
     for found in discover_plugin_hooks():
         writer = _lifecycle.LayerWriter()
-        for hook in install_discovered_plugins(
+        installed = install_discovered_plugins(
             writer=writer,  # type: ignore[arg-type]
             parent_span_id=parent_span_id,
             discovered=[found],
-        ):
+        )
+        if not installed:  # logged there; the captures of this layer lack its records
+            _failed_hooks.add(PLUGIN)
+        for hook in installed:
             _installed.append(hook)
             _plugin_writers.append((hook, writer))
 
@@ -643,6 +651,8 @@ def install_all(
             else:
                 _install_thread_propagation()
                 _remove_plugins_holding_a_path()
+            for sdk_module in sorted(_failed_hooks):
+                _note_unpatched(sdk_module, capture)
         except BaseException:
             uninstall_all(token)
             raise
@@ -661,21 +671,48 @@ def _install_layer(parent_span_id: str) -> None:
 def _install_hooks(parent_span_id: str) -> None:
     writer: "CapsuleWriter" = _lifecycle.LayerWriter()  # type: ignore[assignment]
     for sdk_module, hook_module_path, hook_class_name in _BUILT_IN_HOOKS:
-        if not _is_sdk_available(sdk_module):
-            continue
+        # Installing imports the SDK, and a library can raise anything on import.
         try:
+            if not _is_sdk_available(sdk_module):
+                continue
             hook_module = importlib.import_module(hook_module_path)
             hook_cls = getattr(hook_module, hook_class_name)
-        except (ImportError, AttributeError):
-            # Defensive: if the hook module itself is broken (shouldn't
-            # happen with built-ins, but possible in dev), skip it
-            # rather than poison the rest of capture.
-            continue
-        hook = hook_cls(writer=writer, parent_span_id=parent_span_id)
-        _install_listed(hook)
+            _install_listed(hook_cls(writer=writer, parent_span_id=parent_span_id))
+            if _left_unpatched(sdk_module):
+                _failed_hooks.add(sdk_module)
+                _warn_hook_failed(sdk_module, SdkNotPatched(sdk_module))
+        except ConcurrentCaptureRefused:
+            raise
+        except Exception as exc:  # noqa: BLE001 -- only this library's recording is lost
+            if _is_own_configuration_error(exc):
+                raise
+            _failed_hooks.add(sdk_module)
+            _warn_hook_failed(sdk_module, exc)
 
     _install_thread_propagation()
     _install_plugins(parent_span_id)
+
+
+def _is_own_configuration_error(exc: Exception) -> bool:
+    """A URL registry file the operator chose and that cannot be read.
+
+    Not a library's fault, and every wire hook would be lost to it, so it is raised
+    with its path and reason.
+    """
+    registry = sys.modules.get("novafabric.capture.hooks._url_registry")
+    return registry is not None and isinstance(exc, registry.UrlRegistryError)
+
+
+def _warn_hook_failed(sdk_module: str, exc: Exception) -> None:
+    """Say, once per SDK, that its hook did not install. The type only, not the message."""
+    if sdk_module not in _warned_hooks:
+        _warned_hooks.add(sdk_module)
+        _log.warning(
+            "capture: the %s hook did not install (%s); the workload continues and "
+            "what that hook records is missing from the capsule",
+            sdk_module, type(exc).__name__,
+        )
+    _log.debug("capture: the %s hook did not install", sdk_module, exc_info=True)
 
 
 #: Per SDK a hook waits for: the capture whose record is missing if it is never patched.
@@ -751,8 +788,11 @@ def _note_unpatched(
     capture.gap = True
     _ensure_recorder(capture.writer)  # with --fast-emit the first hook makes it
     _adopt_recorder(capture)
-    # The hooks with no method to check are the tool-call sinks.
-    tools = sdk_module == "mcp" or sdk_module not in _PATCHED_METHOD
+    from novafabric.capture.workload_hooks import PLUGIN
+
+    # The hooks with no method to check are the tool-call sinks. What a plugin records is
+    # not known: its loss is counted once, as a model call.
+    tools = sdk_module == "mcp" or sdk_module not in (*_PATCHED_METHOD, PLUGIN)
     stream = TOOL_CALLS_STREAM if tools else MODEL_CALLS_STREAM
     note_capture_failure(sdk_module, stream, error or SdkNotPatched(sdk_module))
 
@@ -786,13 +826,17 @@ def _is_the_sdk(sdk_module: str, module: ModuleType) -> bool:
     It has the class the hook patches, or, for an SDK that moved that class, its file is
     in the installed distribution.
     """
-    import importlib.metadata  # only here: it is slow to import, at every start
-    from pathlib import Path
-
     where, class_name, _method = _PATCHED_METHOD[sdk_module]
     if isinstance(getattr(sys.modules.get(where), class_name, None), type):
         return True
-    file = getattr(module, "__file__", None)
+    return _in_distribution(sdk_module, getattr(module, "__file__", None))
+
+
+def _in_distribution(sdk_module: str, file: object) -> bool:
+    """Whether *file* is in the installed distribution of *sdk_module*."""
+    import importlib.metadata  # only here: it is slow to import, at every start
+    from pathlib import Path
+
     if not isinstance(file, str):
         return False
     top = sdk_module.partition(".")[0]
@@ -801,6 +845,24 @@ def _is_the_sdk(sdk_module: str, module: ModuleType) -> bool:
     except importlib.metadata.PackageNotFoundError:
         return False
     return Path(file).resolve().is_relative_to(installed.resolve())
+
+
+def _left_unpatched(sdk_module: str) -> bool:
+    """Whether the hook just installed for *sdk_module* patched nothing of the real SDK.
+
+    A hook catches the ImportError of its own SDK and returns, so nothing is raised. A
+    module of the workload's own that only has the name does not count.
+    """
+    if sdk_module not in _PATCHED_METHOD or _is_patched(sdk_module):
+        return False
+    module = sys.modules.get(sdk_module)
+    if module is not None:
+        return _is_the_sdk(sdk_module, module)
+    try:  # its import failed, so only its spec says where it is
+        spec = importlib.util.find_spec(sdk_module)
+    except (ImportError, ValueError):
+        return False
+    return spec is not None and _in_distribution(sdk_module, spec.origin)
 
 
 def _is_patched(sdk_module: str) -> bool:
@@ -834,12 +896,22 @@ def active_hooks() -> list[str]:
 
 
 def _install_listed(hook: Any) -> None:
-    """Install *hook*, listed first: a child forked half way can then take it off."""
+    """Install *hook*, listed first: a child forked half way can then take it off.
+
+    A hook that raises is uninstalled, so that nothing it patched before stays.
+    """
     _installed.append(hook)
     try:
         hook.install()
     except BaseException:
-        _installed.remove(hook)
+        try:
+            hook.uninstall()
+        except Exception as exc:  # noqa: BLE001 -- the install's own error is raised
+            _log.warning(
+                "capture: a half-installed hook did not uninstall (%s)", type(exc).__name__
+            )
+        finally:
+            _installed.remove(hook)
         raise
 
 
@@ -974,13 +1046,20 @@ def install_all_deferred(
         make = functools.partial(_make, hook_module_path, hook_class_name)
         if can_watch:
             _install_on_import(sdk_module, make, capture)
-        elif _is_sdk_available(sdk_module):
+        else:
             try:
-                _install_listed(make())
+                if _is_sdk_available(sdk_module):
+                    _install_listed(make())
+                    if _left_unpatched(sdk_module):
+                        _note_unpatched(sdk_module, capture)
             except Exception as exc:  # noqa: BLE001 -- the workload goes on without this hook
                 _note_unpatched(sdk_module, capture, exc)
 
     _install_plugins(parent_span_id)
+    from novafabric.capture.workload_hooks import PLUGIN
+
+    if PLUGIN in _failed_hooks:
+        _note_unpatched(PLUGIN, capture)
 
 
 def _adopt_recorder(capture: _lifecycle.LiveCapture) -> None:
@@ -1112,6 +1191,7 @@ def _remove_layer() -> None:
     _layer_changer = threading.get_ident()
     _deferred_layer = False
     _layer_incomplete = False
+    _failed_hooks.clear()
     _plugin_writers.clear()
     for hook in _installed:
         try:

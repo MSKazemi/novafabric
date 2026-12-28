@@ -151,7 +151,10 @@ def export_blob_cmd(
         Optional[Path],
         typer.Option(
             "--out",
-            help="Also write a local copy of export-manifest.json to this path.",
+            help=(
+                "Also write a local copy of export-manifest.json to this path. That copy "
+                "holds no member blobs: verify it with --dest <the export destination>."
+            ),
         ),
     ] = None,
     public_key_out: Annotated[
@@ -179,6 +182,10 @@ def export_blob_cmd(
     selection (exit 1) instead of silently dropping out of the batch. A
     capsule the filter cannot be applied to (no parsable created_at, or with
     --query an unreadable manifest or record) is left out and named on stderr.
+    A folder with capsule records or a seal and no capsule.yaml, or one that
+    cannot be read, is left out too: the batch is written, the folder is named on
+    stderr and in the manifest, and the exit code is 1. A capture that still runs
+    is listed the same way and does not change the exit code.
 
     Scope: batch (N capsules).
 
@@ -197,6 +204,8 @@ def export_blob_cmd(
       nova export-blob --dest ./out -c 01HX… --key ed25519.pem --public-key-out export.pub.pem
     """
     require_local_path(capsule_dir, "--capsule-dir")
+    from novafabric._capsule_incomplete import RUNNING
+    from novafabric._oneline import one_line
     from novafabric.capsule._held import check_held_output
     from novafabric.capsule._manifest_write import (
         SealedCapsuleError,
@@ -328,8 +337,11 @@ def export_blob_cmd(
         public_key_out.parent.mkdir(parents=True, exist_ok=True)
         public_key_out.write_bytes(signer.public_pem)
 
+    running = [name for name, reason in selection.left_out if reason == RUNNING]
+    left_out = [(name, why) for name, why in selection.left_out if why != RUNNING]
     console.print(
-        f"[green]✓[/green] Exported {escape(manifest.count)} capsule(s) to {escape(dest)} "
+        f"{'[yellow]![/yellow]' if left_out else '[green]✓[/green]'} "
+        f"Exported {escape(manifest.count)} capsule(s) to {escape(dest)} "
         f"({escape(result.written)} written, {escape(result.skipped)} already present)"
     )
     console.print(f"  export_id:    {escape(manifest.export_id)}")
@@ -337,12 +349,36 @@ def export_blob_cmd(
     console.print(f"  manifest:     {escape(dest.rstrip('/'))}/{escape(MANIFEST_FILENAME)}")
     if manifest.worm is not None:
         console.print(f"  worm:         compliance until {escape(manifest.worm.retain_until)}")
-    console.print(f"  verify with:  {escape(_VERIFY_EXPORT)}", soft_wrap=True)
+    # A store's manifest is verified from a local file, which has no blobs beside it.
+    verify_with = _VERIFY_EXPORT
+    if dest.startswith("s3://"):
+        verify_with = nova_command(
+            "nova verify",
+            gap("export-manifest.json"),
+            options=[("--public-key", gap("pem")), ("--dest", dest)],
+        )
+    console.print(f"  verify with:  {escape(verify_with)}", soft_wrap=True)
     for note in [
         *seal_coverage_notes(manifest.extensions),
         *trust_flag_notes(manifest.extensions),
     ]:
         err_console.print(f"[yellow]![/yellow] {escape(note)}", soft_wrap=True)
+    for name in running:
+        err_console.print(
+            f"[yellow]![/yellow] not in this batch: {escape(one_line(name, 255))} "
+            f"({escape(RUNNING)})",
+            soft_wrap=True,
+        )
+    if left_out:
+        err_console.print(
+            f"[red]Error:[/red] the batch is NOT complete: {len(left_out)} folder(s) were "
+            "left out (a capture that stopped early, damage, or no permission):",
+            soft_wrap=True,
+        )
+        for name, why in left_out:
+            err_console.print(
+                f"  {escape(one_line(name, 255))} ({escape(why)})", soft_wrap=True
+            )
     if result.unlocked:
         err_console.print(
             f"[red]Error:[/red] --worm was NOT applied to {len(result.unlocked)} of "
@@ -350,4 +386,5 @@ def export_blob_cmd(
         )
         for content_hash, reason in result.unlocked.items():
             err_console.print(f"  {escape(content_hash)}: {escape(reason)}", soft_wrap=True)
+    if left_out or result.unlocked:
         raise typer.Exit(code=1)

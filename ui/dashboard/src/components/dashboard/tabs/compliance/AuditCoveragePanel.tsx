@@ -51,6 +51,8 @@ type CoverageResult = {
   /** score >= threshold AND no finding. Absent on a server older than the field. */
   gate_passed?: boolean;
   findings?: AuditFinding[];
+  /** What "covered" means. Absent on a server older than the field. */
+  status_meaning?: string;
   capsule_count: number;
   total_controls: number;
   covered_controls: number;
@@ -133,6 +135,9 @@ export default function AuditCoveragePanel() {
               {gatePassed ? 'gate passed' : 'gate failed'}
             </span>
           </div>
+          {result.status_meaning && (
+            <p className="text-[10px] text-[var(--color-text-faint)]">{result.status_meaning}</p>
+          )}
           {findings.length > 0 && (
             <ul className="space-y-1 text-[10px] font-mono" aria-label="Audit findings">
               {findings.map((f, i) => (

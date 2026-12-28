@@ -55,6 +55,7 @@ CASES = [
     (SAFETY_ROUTE, "attestations/reperformance.json"),
     (SAFETY_ROUTE, "eval-results/suite.json"),
     *((NIS2_ROUTE, name) for name in EVENTS),
+    *((ANNEX_ROUTE, name) for name in ("scores.jsonl", "human_approvals.jsonl", *EVENTS)),
     *((ROPA_ROUTE, name) for name in REDACTIONS),
     *((NIST_ROUTE, name) for name in (*REDACTIONS, *EVENTS)),
     (NIST_ROUTE, "audit_coverage.json"),

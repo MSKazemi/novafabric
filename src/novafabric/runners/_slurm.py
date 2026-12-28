@@ -39,13 +39,18 @@ from novafabric.runners._env import (
     scrub_client_output,
     shell_safe_env,
 )
+from novafabric.runners._local import _incomplete
 from novafabric.runners._options import coerce_str_dict
 from novafabric.runners._poll import (
+    NOT_RUN_ERROR,
+    NOT_RUN_EXIT,
     UNKNOWN_STATE_LIMIT_S,
     cancel_after_deadline,
     cancel_on_interrupt,
     cancel_submit_on_interrupt,
     cancel_unconfirmed,
+    command_not_run,
+    enter_submit_dir,
     jittered_sleep,
     read_finished_logs,
     read_log_pair,
@@ -126,6 +131,10 @@ def _build_batch_script(
     # The workload may change directory, and its children read these two.
     capsule_dir = capsule_dir.absolute()
     lines: list[str] = [_BATCH_SHEBANG, "set -e"]
+    # ``--chdir`` alone is not enough: a node without the directory must not run the
+    # command somewhere else.
+    submit_dir = _shell_quote(str(Path.cwd()))
+    lines.append(enter_submit_dir(f"cd {submit_dir}", submit_dir, capsule_dir))
     # Default-deny (ADR-0270). PATH is the one addition SLURM needs: the batch
     # script runs on a compute node that must find the same interpreter.
     # The operator's explicit ``extra_env`` is the only other way in (ADR-0311).
@@ -521,7 +530,8 @@ class SlurmRunner:
         try:
             sub = subprocess.run(
                 argv,
-                input=script.encode(),
+                # A submit directory whose name is not UTF-8 goes back as its own bytes.
+                input=script.encode(errors="surrogateescape"),
                 capture_output=True,
                 timeout=30,
                 env=scheduler_submit_env(
@@ -538,7 +548,9 @@ class SlurmRunner:
                     "" if cancelled["cancelled"] else
                     " and may still be running; check `squeue`"
                 ),
-                runner_metadata={"partition": partition, **cancelled},
+                runner_metadata={
+                    "partition": partition, **cancelled, **_incomplete("stdout", "stderr"),
+                },
             )
         except OSError as exc:
             return RunnerJobResult(
@@ -618,17 +630,22 @@ class SlurmRunner:
                     break
                 jittered_sleep(poll_interval)
         except (KeyboardInterrupt, SystemExit) as exc:
+            interrupted: dict[str, Any] = {
+                "job_id": jobid, "partition": partition, "final_state": last_state,
+            }
             cancel_on_interrupt(
                 exc, jobid,
                 cancel=lambda j: self.cancel(j, cluster=cluster),
                 query=lambda j: self._query_state(j, cluster=cluster)[0],
                 terminal=_SACCT_TERMINAL_STATES,
                 poll_interval=poll_interval,
-                runner_metadata={
-                    "job_id": jobid, "partition": partition, "final_state": last_state,
-                },
+                runner_metadata=interrupted,
                 read_output=lambda: read_log_pair(
-                    output_dir / f"slurm-{jobid}.out", output_dir / f"slurm-{jobid}.err"
+                    output_dir / f"slurm-{jobid}.out", output_dir / f"slurm-{jobid}.err",
+                    metadata=interrupted,
+                    lost_if_absent=(
+                        output_dir / f"slurm-{jobid}.out", output_dir / f"slurm-{jobid}.err",
+                    ),
                 ),
             )
             raise
@@ -654,7 +671,10 @@ class SlurmRunner:
                 stdout_path, stderr_path, poll_interval=poll_interval, metadata=log_metadata
             )
         else:
-            stdout_bytes, stderr_bytes = read_log_pair(stdout_path, stderr_path)
+            stdout_bytes, stderr_bytes = read_log_pair(
+                stdout_path, stderr_path, metadata=log_metadata,
+                lost_if_absent=(stdout_path, stderr_path),
+            )
 
         runner_metadata: dict[str, Any] = {
             "job_id": jobid,
@@ -685,6 +705,14 @@ class SlurmRunner:
                 exit_code=124, runner_status="timeout",
                 stdout=stdout_bytes, stderr=stderr_bytes,
                 runner_error=error,
+                runner_metadata=runner_metadata,
+            )
+
+        if command_not_run(spec.capsule_dir) and last_state == "FAILED":
+            return RunnerJobResult(
+                exit_code=NOT_RUN_EXIT, runner_status="failed_setup",
+                stdout=stdout_bytes, stderr=stderr_bytes,
+                runner_error=NOT_RUN_ERROR,
                 runner_metadata=runner_metadata,
             )
 

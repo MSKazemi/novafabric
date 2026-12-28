@@ -80,7 +80,7 @@ _NOT_AFTER_A_NAME = {
     "private-key", "bearer-token", "url-access-token", "url-credential", "url-password",
     "url-token-userinfo", "aws-secret-access-key", "named-secret-value",
     "encoded-url-credential", "encoded-url-password", "password-field",
-    "credential-field", "split-bearer-token", "split-api-key",
+    "credential-field", "api-key-field", "split-bearer-token", "split-api-key",
 }
 
 
@@ -221,8 +221,9 @@ def test_the_rules_of_an_older_pack() -> None:
     assert set(_RULE_SINCE) <= {str(r["id"]) for r in _RULES}
     assert rules_newer_than(PACK_VERSION) == frozenset()
     encoded = {"encoded-url-credential", "encoded-url-password"}
-    newest = {"credential-field", "split-bearer-token", "split-api-key"}
-    assert rules_newer_than("0.15.6") == {"split-api-key"}
+    newest = {"credential-field", "split-bearer-token", "split-api-key", "api-key-field"}
+    assert rules_newer_than("0.15.7") == {"api-key-field"}
+    assert rules_newer_than("0.15.6") == {"split-api-key", "api-key-field"}
     assert rules_newer_than("0.15.5") == newest
     assert rules_newer_than("0.14.1") == encoded | {"password-field"} | newest
     assert rules_newer_than(OLD) == {"named-secret-value", "password-field"} | encoded | newest
@@ -268,13 +269,14 @@ def test_an_equal_digest_is_not_called_other_arguments(pack: str) -> None:
         ("0.15.2", "Bearer " + "0123456789abcdef" + ":" + PASSWORD),
         ("0.15.3", "password_" + "0123456789abcdef" + "-" + PASSWORD),
         ("0.15.4", "password=Abc1" + "\u00e9" * 5),
+        ("0.15.8", "-----BEGIN " + "PRIVATE KEY-----\n" + _HEX * 4 + "\npassword: " + PASSWORD),
     ],
 )
 def test_a_digest_taken_before_a_rule_read_more_is_not_called_other_arguments(
     older: str, text: str
 ) -> None:
-    """Packs 0.14.1, 0.15.1 to 0.15.5 have no new rule, but read a secret in more places: the
-    pack before kept it in the digest."""
+    """Packs 0.14.1, 0.15.1 to 0.15.5 and 0.15.9 have no new rule, but read a secret in more
+    places: the pack before kept it in the digest."""
     arguments = {"url": text}
     record = _digest_only({}, older)
     record["extensions"][codec.ARGUMENTS_DIGEST_EXT] = normalized_arg_hash(arguments)
@@ -311,7 +313,7 @@ def test_masked_output_of_a_pack_that_read_less_is_not_called_different() -> Non
         digests = [StreamDigest(digest, redacted=True) for digest in (one, other)]
         return _stream_check("stdout_sha256", *digests, *proofs).equal
 
-    for older in ("0.14.0", "0.15.0", "0.15.1", "0.15.2", "0.15.4"):
+    for older in ("0.14.0", "0.15.0", "0.15.1", "0.15.2", "0.15.4", "0.15.8"):
         assert equal(older, "x", "y") is None
         assert equal(older, "x", "x") is True
     assert equal(PACK_VERSION, "x", "y") is False

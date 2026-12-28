@@ -21,6 +21,17 @@ components:
       - role
       title: ApproveRequest
       type: object
+    AssetType:
+      enum:
+      - model
+      - agent
+      - prompt
+      - tool
+      - dataset
+      - evaluation
+      - deployment
+      title: AssetType
+      type: string
     AssignRoleRequest:
       properties:
         role:
@@ -1570,6 +1581,10 @@ components:
           default: dashboard
           title: Actor
           type: string
+        asset_type:
+          anyOf:
+          - $ref: '#/components/schemas/AssetType'
+          - type: 'null'
         confirmed:
           default: false
           title: Confirmed
@@ -2133,7 +2148,7 @@ info:
     name: Apache-2.0
   title: NovaFabric Dashboard API (serve)
   version: 0.127.0
-  x-nova-api-contract: '1.11'
+  x-nova-api-contract: '1.12'
   x-nova-capabilities:
     admin_tokens: POST /api/admin/tokens
     alerts: GET /api/alerts/recent
@@ -2878,7 +2893,11 @@ paths:
 
         ``capsules_sealed_without_aibom`` counts sealed capsules with no
 
-        ``aibom.json``: they are not part of ``capsules_missing_aibom``. One check
+        ``aibom.json``: they are not part of ``capsules_missing_aibom``.
+
+        ``capsules_left_out`` counts folders that lost ``capsule.yaml`` or cannot be
+
+        read: they are part of ``total_capsules`` and never covered. One check
 
         runs at a time (429), within a time limit (504): no part of a count is sent.'
       parameters:
@@ -6177,7 +6196,16 @@ paths:
 
         member is read with a size bound; a ``manifest.json`` over the limit, or an
 
-        archive over the snapshot bound, is a 413.'
+        archive over the snapshot bound, is a 413.
+
+
+        Below ``admin``, files hidden by their name (``.seal/`` aside) are left out of
+
+        ``files``, ``manifest.artifacts``, the statement''s ``not_covered_by_seal``
+
+        records and ``unsigned_members``, ``withheld_files`` counts them, and
+
+        ``dsse_envelope`` is empty when its signed payload names one.'
       parameters:
       - in: path
         name: bundle_id
@@ -6231,7 +6259,14 @@ paths:
 
         streamed from that descriptor: a symlink, FIFO or other non-regular file
 
-        is a 422, a missing bundle a 404. The response is never cached.'
+        is a 422, a missing bundle a 404. The response is never cached.
+
+
+        Below ``admin``, a bundle that holds hidden files (``.seal/`` aside) or the
+
+        recorded reason why a capsule was left unsealed is a 403: the bundle is
+
+        signed, so it is sent whole or not at all.'
       parameters:
       - in: path
         name: bundle_id
@@ -6288,7 +6323,9 @@ paths:
 
         only. A used or expired ticket is 401, a ticket for another bundle 403.
 
-        A missing bundle is 404 and an unsafe id 400, as on the download route.
+        A missing bundle is 404 and an unsafe id 400, as on the download route, and
+
+        a bundle that route refuses below ``admin`` is 403 here too.
 
         Revoking the issued token that minted a ticket voids the ticket (401).'
       operationId: dashboardMintEvidenceDownloadTicket
@@ -6379,7 +6416,14 @@ paths:
 
         then fails ``valid``. A legacy bundle without one can be ``valid`` with
 
-        ``members_signed: false``: ``unsigned_members`` names what no signature covers.'
+        ``members_signed: false``: ``unsigned_members`` names what no signature covers.
+
+
+        Below ``admin``, ``seal_notes`` and ``unsigned_members`` write a file hidden by
+
+        its name (``.seal/`` aside) as "(hidden file N)", and an ``errors`` line that
+
+        names one keeps only which check failed.'
       parameters:
       - in: path
         name: bundle_id
@@ -12440,7 +12484,10 @@ paths:
         \ — signer trust level (ADR-0301)\n  not_covered_by_seal — files the seal says nothing about (they\
         \ never fail valid);\n    null when the per-file check did not run\n  sealed_manifest_digest,\
         \ sealed_manifest_digest_status — the signed manifest this\n    answer is about, or why there\
-        \ is none, as in `nova verify --json`; both are\n    absent when the check did not run"
+        \ is none, as in `nova verify --json`; both are\n    absent when the check did not run\n\nBelow\
+        \ `admin`, a file hidden by its name (`.seal/` aside) is written as\n\"(hidden file N)\" under\
+        \ the folders above it, in every field that names it. The\nseal folder NovaFabric renames on unseal\
+        \ keeps its name."
       parameters:
       - in: path
         name: run_id

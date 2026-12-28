@@ -41,7 +41,7 @@ def test_handle_busy_when_at_capacity(tmp_path, monkeypatch):
     monkeypatch.setattr(server_mod, "peer_uid_ok", lambda *_a, **_k: True)
     d = _daemon(tmp_path, max_concurrency=0)  # always "busy" before any fork
     a, b = socket.socketpair()
-    write_frame(b, {"op": "capture", "argv": ["x"]})
+    write_frame(b, {"op": "capture-2", "argv": ["x"]})
     d._handle(a)
     msg = read_frame(b)
     assert msg["event"] == "error"
@@ -66,7 +66,7 @@ def test_handle_forks_for_capture(tmp_path, monkeypatch):
     monkeypatch.setattr(server_mod.os, "fork", lambda: 4242)
     d = _daemon(tmp_path)
     a, b = socket.socketpair()
-    write_frame(b, {"op": "capture", "argv": ["echo"]})
+    write_frame(b, {"op": "capture-2", "argv": ["echo"]})
     d._handle(a)
     assert 4242 in d._active
     b.close()
@@ -138,7 +138,43 @@ def test_handle_hands_the_worker_a_blocking_socket(tmp_path, monkeypatch):
         return 4242
 
     monkeypatch.setattr(server_mod.os, "fork", _fork)
-    write_frame(b, {"op": "capture", "argv": ["echo"]})
+    write_frame(b, {"op": "capture-2", "argv": ["echo"]})
     d._handle(a)
     assert seen["timeout"] is None
+    b.close()
+
+
+def test_handle_answers_a_ping_without_forking(tmp_path, monkeypatch):
+    monkeypatch.setattr(server_mod, "peer_uid_ok", lambda *_a, **_k: True)
+    monkeypatch.setattr(server_mod.os, "fork", lambda: pytest.fail("a ping must not fork"))
+    d = _daemon(tmp_path, max_concurrency=0)  # busy or not, it answers
+    a, b = socket.socketpair()
+    write_frame(b, {"op": "ping"})
+    d._handle(a)
+    assert read_frame(b) == {"event": "pong"}
+    b.close()
+
+
+def test_handle_refuses_the_request_of_an_older_client(tmp_path, monkeypatch):
+    """It would not say which signals it ignores, and would not wait for `ready`."""
+    monkeypatch.setattr(server_mod, "peer_uid_ok", lambda *_a, **_k: True)
+    monkeypatch.setattr(server_mod.os, "fork", lambda: pytest.fail("must not fork"))
+    d = _daemon(tmp_path)
+    a, b = socket.socketpair()
+    write_frame(b, {"op": "capture", "argv": ["echo"]})
+    d._handle(a)
+    assert read_frame(b) == {"event": "error", "reason": "bad-op"}
+    b.close()
+
+
+def test_handle_forks_when_the_daemon_has_no_stdout(tmp_path, monkeypatch):
+    """Python has no `sys.stdout` for a process started with descriptor 1 closed."""
+    monkeypatch.setattr(server_mod, "peer_uid_ok", lambda *_a, **_k: True)
+    monkeypatch.setattr(server_mod.os, "fork", lambda: 4242)
+    monkeypatch.setattr(server_mod.sys, "stdout", None)
+    d = _daemon(tmp_path)
+    a, b = socket.socketpair()
+    write_frame(b, {"op": "capture-2", "argv": ["echo"]})
+    d._handle(a)
+    assert 4242 in d._active
     b.close()

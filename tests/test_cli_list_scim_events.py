@@ -56,7 +56,7 @@ def test_list_scim_events_json_output_is_machine_readable(tmp_path: Path) -> Non
         app, ["server", "list-scim-events", "--json", "--db-path", str(db)]
     )
     assert result.exit_code == 0, result.output
-    events = json.loads(result.output)
+    events = json.loads(result.stdout)
     assert len(events) == 2
     assert {e["subject"] for e in events} == {"alice@example.com", "bob@example.com"}
     # roles_after is decoded back to a list, not a JSON string

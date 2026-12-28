@@ -73,6 +73,7 @@ from novafabric.capture.hooks._layering import is_inside_higher_layer
 from novafabric.capture.hooks._lifecycle import MODEL_CALLS, begin_call
 from novafabric.capture.hooks._ollama import RESPONSE_NOT_RECORDED_EXT
 from novafabric.capture.hooks._otel_genai import (
+    REQUEST_SETTINGS_EXT,
     build_record_envelope,
     extract_request_attributes,
     safe_response_size,
@@ -644,6 +645,9 @@ class Urllib3Hook:
         record.update(extract_request_attributes(
             request_body(body, full_url), url=full_url, gen_ai_system="aws.bedrock",
         ))
+        # A Converse request's settings are in BEDROCK_REQUEST_EXT, and request_body
+        # leaves them out: ``{}`` here would say that none was set.
+        record["extensions"].pop(REQUEST_SETTINGS_EXT, None)
         extras = request_extension(body)
         if extras is not None:
             record.setdefault("extensions", {})[BEDROCK_REQUEST_EXT] = extras

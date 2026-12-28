@@ -48,6 +48,8 @@ def _capsule(root: Path, *, broken: bool) -> Path:
         "created_at": "2026-01-01T00:00:00Z",
         "finished_at": "2026-01-01T00:01:00Z",
         "status": "production",
+        "exit_code": 0,
+        "duration_ms": 60000,
         "model_calls_ref": "model-calls.jsonl",
         "model_call_count": 1,
     }
@@ -171,6 +173,7 @@ def test_no_compliance_report_says_complete(tmp_path: Path, broken: bool) -> Non
         "processing_purposes": ["p"],
         "legal_basis": "b",
         "data_subject_categories": ["s"],
+        "personal_data_categories": ["c"],
     }
     (capsule / "redaction-manifest.json").write_text('{"entries": []}', encoding="utf-8")
     ropa = GDPRRoPAExporter(config).build_ropa_entry(capsule)

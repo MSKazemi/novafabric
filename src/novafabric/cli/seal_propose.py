@@ -22,6 +22,7 @@ from rich.console import Console
 from rich.text import Text
 
 from novafabric import _paths as _nf_paths
+from novafabric._bounded_read import read_regular_bytes
 from novafabric._capsule_fs import CapsuleManifestTooLargeError, read_manifest_bytes
 from novafabric._command_line import gap, nova_command
 from novafabric._oneline import visible_text
@@ -495,7 +496,7 @@ def seal_propose_cmd(
     # Extract proposer subject from cert
     from cryptography.x509 import NameOID, load_pem_x509_certificate
     try:
-        cert_obj = load_pem_x509_certificate(cert.read_bytes())
+        cert_obj = load_pem_x509_certificate(read_regular_bytes(cert))
         attrs = cert_obj.subject.get_attributes_for_oid(NameOID.COMMON_NAME)
         proposer_subject = str(attrs[0].value) if attrs else cert_obj.subject.rfc4514_string()
     except Exception as exc:  # pragma: no cover
@@ -504,6 +505,7 @@ def seal_propose_cmd(
 
     # Review cli-b-01: sign the capsule's real content digest, never a hash of its id.
     capsule_digest_hex = _capsule_digest_or_exit(capsule_id, "nothing was proposed")
+    _refuse_stale_evidence_or_exit(capsule_id, capsule_digest_hex)
     capsule_ref = capsule_id  # as typed: the run id alone is found in the default store only
     # Bundles are keyed by the run id: a path reference is stored under its capsule's id.
     capsule_id = _run_id_or_exit(capsule_id)
@@ -530,7 +532,7 @@ def seal_propose_cmd(
     payload = json.dumps(predicate).encode()
     try:
         envelope = sign_promote_envelope(payload, PROPOSAL_PAYLOAD_TYPE, key, cert)
-    except Exception as exc:  # pragma: no cover
+    except Exception as exc:
         err_console.print(f"[red]Signing error:[/red] {escape(exc)}")
         raise typer.Exit(code=1)
 
@@ -654,7 +656,7 @@ def seal_approve_cmd(
     # Extract approver subject from cert
     from cryptography.x509 import NameOID, load_pem_x509_certificate
     try:
-        cert_obj = load_pem_x509_certificate(cert.read_bytes())
+        cert_obj = load_pem_x509_certificate(read_regular_bytes(cert))
         attrs = cert_obj.subject.get_attributes_for_oid(NameOID.COMMON_NAME)
         approver_subject = str(attrs[0].value) if attrs else cert_obj.subject.rfc4514_string()
     except Exception as exc:  # pragma: no cover
@@ -684,7 +686,7 @@ def seal_approve_cmd(
         approval_envelope = sign_promote_envelope(
             approval_payload, APPROVAL_PAYLOAD_TYPE, key, cert
         )
-    except Exception as exc:  # pragma: no cover
+    except Exception as exc:
         err_console.print(f"[red]Signing error:[/red] {escape(exc)}")
         raise typer.Exit(code=1)
 
@@ -770,6 +772,42 @@ def _capsule_digest_or_exit(capsule_id: str, consequence: str) -> str:
         raise typer.Exit(code=1) from exc
 
 
+def _refuse_stale_evidence_or_exit(capsule_id: str, digest_hex: str) -> None:
+    """Exit 1 when the evidence files are not those capsule.yaml lists.
+
+    ``seal verify`` reads the files again, so such a proposal could be approved and
+    never pass.
+    """
+    from novafabric.cli._capsule_ref import CapsuleRefError, resolve_capsule_ref
+    from novafabric.promote.capsule_digest import (
+        CapsuleDigestError,
+        check_evidence_files,
+        read_signed_manifest,
+    )
+
+    try:
+        capsule_dir = resolve_capsule_ref(capsule_id)
+        manifest = read_signed_manifest(capsule_dir)
+    except (CapsuleRefError, CapsuleDigestError) as exc:
+        err_console.print(f"[red]Error:[/red] {escape(exc)} — nothing was proposed.")
+        raise typer.Exit(code=1) from exc
+    if hashlib.sha256(manifest).hexdigest() != digest_hex:
+        err_console.print(
+            "[red]Error:[/red] capsule.yaml changed while it was read — nothing was proposed."
+        )
+        raise typer.Exit(code=1)
+    failure = check_evidence_files(capsule_dir, manifest, digest_of="capsule.yaml").failure
+    if failure is not None:
+        err_console.print(
+            f"[red]Error:[/red] {escape(failure)} — nothing was proposed. If a `nova redact` "
+            "of an earlier release rewrote them, run `nova redact` on the capsule again: it "
+            "lists again the files its redaction proof accounts for. It does not repair what "
+            "another command rewrote (see the upgrade guide, v0.128.0).",
+            soft_wrap=True,
+        )
+        raise typer.Exit(code=1)
+
+
 def _policy_bypass_limit(db_path: Path | None) -> float | None:
     """The latest stored policy's bypass limit in hours, or None when none can be read.
 
@@ -823,7 +861,9 @@ def seal_verify_cmd(
 ) -> None:
     """Verify the full NovaSeal chain including proposer and approver signatures.
 
-    Runs the five-check SoD (Separation of Duties) verification.
+    Runs the five-check SoD (Separation of Duties) verification, then hashes again
+    the files listed in the capsule.yaml's evidence_digests. A capsule.yaml that
+    lists no files is reported as "evidence files: not checked".
 
     Scope: single capsule.
 
@@ -844,7 +884,8 @@ def seal_verify_cmd(
       9  — missing proposal bundle
       10 — the capsule does not exist (also: a path that names no capsule), or is
            not the one that was proposed (its capsule.yaml changed since, or the
-           proposal signed a hash of the id)
+           proposal signed a hash of the id), or an evidence file it lists was
+           changed or removed
       11 — the proposal or approval bundle file is damaged and cannot be read
     """
     require_local_path(data_dir, "--data-dir")
@@ -867,6 +908,14 @@ def seal_verify_cmd(
         console.print("[green]SoD verification passed[/green]")
         if result.bypass_used:
             console.print("[yellow]  (bypass active — SoD checks skipped)[/yellow]")
+        if result.evidence_checked:
+            console.print("  evidence files: match the signed capsule.yaml")
+        elif result.evidence_not_checked:
+            console.print(
+                f"[yellow]  evidence files: not checked ({escape(result.evidence_not_checked)})"
+                "[/yellow]",
+                soft_wrap=True,
+            )
         if result.target_environment:
             _print_under(
                 Text("  signed for environment: "), result.target_environment, to=console
@@ -999,7 +1048,7 @@ def seal_bypass_cmd(
 
     # Extract signer subject from cert
     try:
-        cert_obj = load_pem_x509_certificate(cert.read_bytes())
+        cert_obj = load_pem_x509_certificate(read_regular_bytes(cert))
         attrs = cert_obj.subject.get_attributes_for_oid(NameOID.COMMON_NAME)
         authorized_by = str(attrs[0].value) if attrs else cert_obj.subject.rfc4514_string()
     except Exception as exc:

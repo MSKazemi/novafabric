@@ -105,12 +105,13 @@ def test_entry_with_no_decision_and_no_name_is_still_ignored(entry: Any) -> None
 _BAD = _policy([{"tool_name": "send_email", "allow": "false"}])
 
 
-def test_mocked_still_refuses_a_malformed_file() -> None:
+@pytest.mark.parametrize("mode", ["mocked", "intervention"])
+def test_a_mode_that_runs_the_workload_refuses_a_malformed_file(mode: str) -> None:
     with pytest.raises(ReplayPolicyMalformedError):
-        PolicyEvaluator(_BAD, ReplayFlags(mode="mocked"))
+        PolicyEvaluator(_BAD, ReplayFlags(mode=mode))  # type: ignore[arg-type]
 
 
-@pytest.mark.parametrize("mode", ["forensic", "semantic", "exact", "intervention"])
+@pytest.mark.parametrize("mode", ["forensic", "semantic", "exact"])
 def test_non_enforcing_modes_load_nothing_and_name_why(mode: str) -> None:
     ev = PolicyEvaluator(_BAD, ReplayFlags(mode=mode))  # type: ignore[arg-type]
     assert ev.overrides == {}

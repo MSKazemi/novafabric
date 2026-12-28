@@ -57,7 +57,7 @@ path. It applies to `capsule_dir` (`GET /api/runs`), `db_path` (`/api/health`, `
 It also applies to `capsule_path` (the run listings, search, the live run stream,
 `GET /api/runs/{run_id}` and `/api/assure/{run_id}`), the `reasons` of
 `/api/runs/{run_id}/ledger`, `replay_dir` (`/api/runs/{run_id}/replayability`), `data_dir`
-(`POST /api/compliance/audit/report`), `path` (`POST /api/aibom/generate`), `kg_path` and
+(`POST /api/compliance/audit/report` and the `audit-report.json` of `POST /api/compliance/audit/bundle`), `path` (`POST /api/aibom/generate`), `kg_path` and
 `capsule_base` (`POST /api/kg/ingest`, `/api/kg/ingest-all`), `db_path` (`/v1/kg/audit`) and
 every path in the text of audit records (`/api/audit`, `/api/policy/explain`, the
 `dashboard-audit` report and its export). The stored records are not changed. What a run
@@ -65,9 +65,22 @@ itself recorded, such as its command line and working directory, is returned as 
 
 The reason why a capsule was left unsealed (`metadata.finalization_error` in its manifest) can name any
 file of the server. Below `admin`, `GET /api/runs/{run_id}`, `GET /api/runs/{run_id}/file/capsule.yaml` and the
-`capsule.yaml` in the archive of `POST /api/compliance/export/rocrate` give a fixed text in its place.
-An Evidence Bundle (`GET /api/evidence/{bundle_id}/download`) holds the manifest as it was written,
-because its digests cover it.
+`capsule.yaml` in the archives of `POST /api/compliance/export/rocrate` and `POST /api/compliance/audit/bundle`
+give a fixed text in its place (see [Archives below `admin`](#archives-below-admin)).
+An Evidence Bundle (`GET /api/evidence/{bundle_id}/download`) is a signed copy of the capsule and
+cannot be masked: its digests cover every file. So below `admin` the download and its ticket
+answer **403** for a bundle that holds a file or folder hidden by its name (`.seal/` aside) or the
+recorded reason, in any of its capsules, and for one the server cannot look into. Every other
+bundle downloads as before. A run statement that records a hidden file as not covered by the seal
+(its path and digest, not its content) refuses the download too, and one that cannot be read counts
+as not checked. `GET /api/evidence/{bundle_id}` leaves hidden files out below `admin` and counts them.
+Below `admin`, `POST …/evidence/{bundle_id}/verify`, `POST /api/runs/{run_id}/verify` and the
+`seal_notes` of `POST /api/evidence/{run_id}` write a hidden file as `(hidden file N)` under the folders
+above it, so the run's lists and `seal_notes` keep their length; a bundle `errors` line that names one
+keeps only which check failed, and equal lines are given once *(experimental)*. A file added after
+sealing counts too: a bundle of a sealed run that `nova ledger anchor` wrote `.ledger/` into afterwards
+is refused with 403 below `admin`, also for `operate`. An `admin` token gets any bundle, and so does reading the file in the
+server's evidence folder on its host *(experimental)*.
 
 Whoever asks, every `opa` that `nova serve` (or the CLI) starts is **sandboxed**: it gets no environment from the server except a fixed `PATH`, and runs with an OPA capabilities file derived from the installed binary minus `opa.runtime`, `http.send` and `net.lookup_ip_addr`, with no network allowed. Rego that calls one of those fails to compile and the decision is a deny whose `reason` names the undefined function. If the capabilities cannot be derived (an `opa` too old for `opa capabilities --current`), nothing is evaluated and the decision is a deny. Request-path evaluations run in a worker thread with a 10 s timeout per `opa` call.
 
@@ -285,7 +298,12 @@ confined to allowlisted roots. A **write** may target only `$NOVAFABRIC_HOME/exp
 before it is checked. A `..` segment, or a path that resolves outside the roots, is refused with
 **403**. An empty path, a NUL byte, a path of more than 4,096 characters or 128 segments, or a
 folder where a file is to be written (`output_path`, `db_path`, `target_db`) is refused with **400**. A file to be written that is already in a capsule
-under a legal hold or WORM lock is refused with **409** (experimental); a new one is added. Relative paths are taken from
+under a legal hold or WORM lock is refused with **409** (experimental); a new one is added.
+In the evidence folder (`$NOVAFABRIC_EVIDENCE_DIR`, else `$NOVAFABRIC_HOME/evidence`) a bundle is listed and downloaded
+by its file name, so the `output_path` of `POST /api/evidence/{run_id}` is refused with **409** there unless the file name
+is exactly `<run_id>.zip` and no folder between the evidence folder and the file has a name ending in `.zip`. A symlink is
+followed first. Anywhere else under a write root any file name is accepted; if the evidence folder is
+set to `$NOVAFABRIC_HOME/exports`, relative paths land in it and follow this rule. Relative paths are taken from
 `$NOVAFABRIC_HOME` (reads) or `$NOVAFABRIC_HOME/exports` (writes). Operators add directories with
 `NOVAFABRIC_SERVE_PATH_ROOTS` (absolute paths, `os.pathsep`-separated).
 `NOVAFABRIC_SERVE_ALLOW_ANY_PATH` is no longer honoured.
@@ -363,11 +381,37 @@ library error, subprocess output or a policy's text: the answer is a fixed messa
 reference. Messages that only repeat values of your own request (an unknown asset, a query clause)
 are returned as they are.
 
+### Archives below `admin`
+
+*Status: experimental.*
+
+`POST /api/compliance/audit/bundle` and `POST /api/compliance/export/rocrate` need `read`. Both
+archives hold the run's files, `inputs/` and `outputs/` included. For a
+scope below `admin` their archive also differs from the capsule:
+
+- `capsule.yaml` holds the fixed text above in place of `metadata.finalization_error`. Where that
+  changes the file, `.seal/manifest.dsse` is left out too, because the signed copy of the manifest
+  holds the recorded text.
+- Files and folders whose name starts with `.` are left out. The `.seal/` folder stays.
+
+An archive that lacks something says so: the bundle has a `LEFT-OUT.txt` member, and the crate's
+root entity has a `novafabric:leftOut` list. Both give counts, not the names of hidden files.
+`nova verify` on the extracted files reports a sealed file that was left out as missing, and cannot
+verify a seal whose envelope was left out. An `admin` token and the CLI (`nova audit bundle`,
+`nova export-rocrate`) leave none of this out. The response fields are the same for every scope.
+
 ### Capsule files and symbolic links
 
 No route returns the target of a symbolic link planted in a capsule.
 `GET /api/runs/{run_id}/file/{path}` answers **404** for a link or a special file; a capsule
 with a link at its top level is refused with **403** by every `/api/runs/{run_id}/...` route;
+`POST /api/compliance/export/rocrate`, `POST /api/compliance/audit/bundle` and
+`POST /api/compliance/examiner/bagit` answer **409** for a capsule whose redaction is skipped or
+unproven, unless the body holds `"allow_unsafe_skips": true`. That field needs the `operate`
+scope: **403** for a `read` or `audit` token, while the same export without it stays `read`. The
+audit bundle's **409** names the refused capsule. See
+[the redaction gate](cli-reference.md#redaction-gate-of-the-capsule-exports).
+
 `POST /api/compliance/export/rocrate` answers **422** for a capsule holding any link. See
 [Concepts: links inside a capsule](concepts.md#links-inside-a-capsule-are-never-followed-works-today).
 
@@ -409,6 +453,12 @@ another JSON type: text for a boolean (`"false"`), a string for a list, a number
 absent or `null` optional field and a key the route does not read are accepted. A path field that
 is checked against the allowed roots keeps its **400**.
 
+`POST /api/runs/{run_id}/redact` also rewrites the copies of the run's text in the server's registry
+and query cache, as [`nova redact`](cli-reference.md#nova-redact-capsule) does, and answers
+`derived_copies_cleared`. `false` means that step failed for one of those databases: redact the run
+again when nothing else uses them. `true` means it ran; it does not promise that no byte of the
+earlier text is left in their files.
+
 `POST /api/runs/{run_id}/redact` answers **409** and writes nothing when the capsule already holds a
 `redaction-proof.json` that is not a regular file holding a redaction proof with a findings list.
 
@@ -434,7 +484,10 @@ when a folder under `inputs/` or `outputs/` cannot be read. It reads
 [the same files as `nova redact`](cli-reference.md#nova-redact-capsule); no other file of the run
 is scanned. The writes after the scan are made file by
 file: if they stop part way (a full disk, a folder that cannot be written), it answers **500**, the
-run may be partly redacted and has no new redaction proof.
+run may be partly redacted and has no new redaction proof. That answer says whether earlier text may
+also remain in the server's registry or query cache, and the dashboard audit entry records
+`derived_copies_cleared`. When the run's files cannot be checked before the first write, it answers
+**500** and says that nothing was redacted or rewritten.
 
 ### Request body size (works today)
 
@@ -886,7 +939,8 @@ The body is a JSON object with the parameters, `{}` when there are none, of at m
 - **Retention and another registry.** A capsule belongs to no registry, so what stops a deletion is read in every
   one. When a policy or WORM database of **another** registry cannot be read, a preview is still **200**: a purge or
   crypto-shred is listed as held, with a code such as `retention_policy_unavailable` or `worm_state_unavailable`,
-  and `retention-status` counts it in `due_now_refused`.
+  and `retention-status` counts it in `due_now_refused`, as it does a crypto-shred that the
+  [retention window](cli-reference.md#pii-erase-window) defers (experimental).
 - **What `retention-explain` checks.** Whatever `--registry` and the matching bindings are, it reads in **every**
   registry: the legal holds (`active_legal_holds`), the WORM databases (`worm_locked_until`; one that cannot be read
   is **422**) and the bindings with `legal_hold: true` (`binding_holds`). It does not say whether a seal,
@@ -1314,6 +1368,11 @@ runs the `nova serve` ingest could not read (`nova.cost_unread_runs`), and adds
 `notes.unreadable_runs_checked: false` when it cannot count them. A run that was ingested
 before its file became unreadable is counted too.
 
+*(Works today.)* A model call that names no model is in the calls and token counts of
+`/api/cost/report`, in a `by_model` row named `(unknown)`. Unless it has a recorded USD
+`nova.cost`, it is unpriced and `(unknown)` is listed in `unpriced_models`, so its `0.0` in
+`cost_usd` does not read as a measured cost. A price catalog cannot price it.
+
 *(Experimental.)* When the DuckDB evidence store answers `/api/cost/report`, the report is that of
 the tenant in `NOVA_COLLECTOR_TENANT`, else `default`. `aggregate.notes.unknown_tenant_calls` is the number of model calls in the
 window whose tenant is not known, and, when `NOVA_COLLECTOR_TENANT` names another tenant,
@@ -1348,6 +1407,12 @@ was found, and `complete` says whether that is conclusive. It is `false` exactly
 `nova diff --assert-no-regressions` would exit 2 because the comparison establishes no verdict. The top-level key is absent when the alignment is exact; the legacy
 `report.approximate_alignment` is then an empty list. See
 [`nova diff`](cli-reference.md#nova-diff-capsule-a-capsule-b).
+
+**What was not compared** *(works today)*. `GET /api/diff` adds these keys only when they apply:
+`records_not_captured` (per side `a` and `b`, the model and tool calls that `capture-health.json` says were
+not recorded), `request_settings_not_compared` (settings one side did not record in comparable form) and
+`request_settings_other_key` (digests made under different content-digest keys). The last two are notes: they
+do not change `complete`.
 
 **Seal and capture flags** *(works today)*. When either run's capsule fails its seal check, or
 records `capture_incomplete` or `capture_tampered`, `GET /api/diff` still answers 200 and adds
@@ -1408,9 +1473,9 @@ A run over a limit is answered **413**, naming the limit. These routes take no p
 or use the `nova` command line, which has none. With `"all": true`, `POST /api/aibom/generate` counts
 such a run as failed and goes on. The check reads the files as they stand, so records that a running
 capture appends afterwards are not counted. It does not bound the size of `outputs/` or `inputs/`,
-and other routes are not covered by it. `POST /api/compliance/export/rocrate` also answers **413**
-when the top-level and seal files its crate would pack are over the byte limit: the crate is built
-and sent from memory.
+and other routes are not covered by it. `POST /api/compliance/export/rocrate` is the exception: it
+packs every file of the run, `outputs/` and `inputs/` included, and answers **413** when they are
+over the byte limit, because the crate is built and sent from memory.
 
 **A redaction proof and model calls** *(works today)*. On a shared server, or a local one with any
 `--max-diff-*` limit set, a `redaction-proof.json` over the byte or value limit is answered **413**
@@ -1430,7 +1495,8 @@ one is answered **413**, naming the file and the limit, and no report is built f
 
 - `GET /api/runs/{run_id}/energy` (`energy-receipts.jsonl`), `/ledger` (the `.jsonl` streams and
   `.ledger/`) and `/safety-case` (`capsule.yaml` and the evidence files it reads)
-- `GET /api/compliance/annex-iv`, `GET /api/compliance/nis2`, `GET /api/governance/classify`
+- `GET /api/compliance/annex-iv` (also `scores.jsonl`, `human_approvals.jsonl` and the
+  tool-permission event files), `GET /api/compliance/nis2`, `GET /api/governance/classify`
 - `POST /api/compliance/export/{ropa,nist-rmf,hipaa-proof}`
 - `POST /api/compliance/examiner/{bagit,pccp}`; `pccp` holds the baseline run too. `iso42001` reads
   every run's `capsule.yaml` and leaves out one over the manifest limit, named in `omitted_capsules`;
@@ -1507,7 +1573,13 @@ answered **413** and no graph or event is built from part of it. `emit-openlinea
 server, or a local one with any `--max-diff-*` limit set, one record (or a
 `redaction_manifest.json`) over the byte limit is answered **413**, naming the file. The bundle is
 built and sent from memory, so it is also answered **413** when the run files it would carry are
-over the byte limit together. `nova audit` has neither limit.
+over the byte limit together. `nova audit` has neither limit. The limit also covers
+`scores.jsonl` records and `eval-results/*.json` files, and
+`POST /api/evidence/{run_id}/bind` holds the records it reads to the same limit and answers 413
+the same way. The answers of the
+`/api/compliance/audit/*` routes carry `status_meaning`: `covered` means a supporting record
+exists, not that the obligation is met
+([rules](cli-reference.md#what-covered-means)).
 
 **EU AI Act export** *(works today)*. `POST /api/compliance/euaiact/export` reads each run's record
 files a piece or a line at a time, so large files are examined completely. A server with read limits
@@ -1519,7 +1591,8 @@ listed with `manifest_error` and is neither filtered by date nor seal-checked. A
 digits) is replaced in the record, and its `manifest_error` names the field. When any record is
 incomplete for one of these reasons the answer carries `incomplete_records`, their number. `nova euaiact
 export` has no such limit. Directories with no `capsule.yaml` get no record: the answer counts and
-names them (at most 20 names) in `skipped_directories`.
+names them (at most 20 names) in `skipped_directories`, with `damaged: {count, names}` for those
+that may be damaged capsules.
 
 **Evidence bundles** *(works today)*. A bundle is verified by hashing its capsule copy a piece at a
 time, so the size of the run's `outputs/` does not add to the server's memory. The redaction proof in
@@ -1618,7 +1691,9 @@ Both content scopes also return `incomplete` and
 `partly_indexed: {"total", "run_ids"}` (at most 20 ids). `incomplete` is `true`
 when a run within the `since`, `until` and `status` filters is only partly in the
 index, over a [limit on one run](user-guide.md#environment-variables), with a
-record cut at the document limit or with one that could not be read: an empty
+record cut at the document limit or with one that could not be read, or when a
+capsule could not be indexed at all (when its `capsule.yaml` could not be read,
+its date and status are unknown, so no filter leaves it out): an empty
 `items` then does not mean the text is absent. A run whose `capsule.yaml` is over
 the byte limit has `status: "unreadable"` in the run lists and is reported under
 any filter.
@@ -1648,6 +1723,11 @@ quoted or unquoted; one with no timezone offset is a gap (works today). Each sou
 
 ## Assets & registry  (19)
 
+An asset name may hold `/`. In a path, percent-encode the whole name (`org/search` is
+`/api/assets/org%2Fsearch/1.0.0`), as `encodeURIComponent` does (works today). Behind a proxy,
+`%2F` must reach the server unchanged or decoded, not rejected. A trailing `/` on a
+`{name}/{version}` path is served directly, without a redirect.
+
 | Method | Path | Summary |
 |---|---|---|
 | `GET` | `/api/assets` | One page of assets without specs; each carries `eval_results_total`, its number of recorded eval results. |
@@ -1660,7 +1740,7 @@ quoted or unquoted; one with no timezone offset is a gap (works today). Each sou
 | `GET` | `/api/assets/{asset_id}/eval-history` | eval history endpoint |
 | `POST` | `/api/assets/{asset_id}/promote` | Promote by UUID — resolves name+version from the registry then delegates (same ADR-0312 gate). |
 | `GET` | `/api/assets/{name}/diff` | Field diff of two registered specs (`from_version`, `to_version`). `true` and `1` differ; an added or removed empty object is listed (works today). `latest` means the newest registration; when the `latest` label names another version, or either is archived, `latest_notes` says so. |
-| `POST` | `/api/assets/{name}/rollback` | Roll back to the most recent version the registry's status history shows was in production (ADR-0312 D1); never to a version without production history, nor to one an earlier rollback withdrew or an operator archived while it was in production. 409 when there is none, or when the history does not say whether the version was withdrawn; `versions` in that answer then lists the versions that can be named, each with `archived_by_operator` (`null`: the history does not say). `to_version` in the body names one, with the rules of `nova rollback --to` (experimental); a field the route does not know, such as `toVersion`, is refused with 422; 404 when it is not registered, 403 when it was never in production and has no `promote_direct` allow. |
+| `POST` | `/api/assets/{name}/rollback` | Roll back to the most recent version the registry's status history shows was in production (ADR-0312 D1); never to a version without production history, nor to one an earlier rollback withdrew or an operator archived while it was in production. 409 when there is none, or when the history does not say whether the version was withdrawn; `versions` in that answer then lists the versions that can be named, each with `archived_by_operator` (`null`: the history does not say). `to_version` in the body names one, with the rules of `nova rollback --to` (experimental); a field the route does not know, such as `toVersion`, is refused with 422; 404 when it is not registered, 403 when it was never in production and has no `promote_direct` allow. Only one asset type is changed: the type of `to_version`, else the only type with a version of the name in production; with more than one, 409 asks for `asset_type` in the body (experimental, as `nova rollback --type`). |
 | `DELETE` | `/api/assets/{name}/{version}` | Hard-delete an asset from the registry (nova unregister). A refused or failed call is written to the dashboard audit log too, with `result: error`. |
 | `GET` | `/api/assets/{name}/{version}` | One asset with its newest eval results (bounded: `eval_limit` default and max 500; adds `eval_results_total`/`eval_results_truncated`). `latest` means the newest registration; when the `latest` label names another version, or either is archived, `latest_note` says so (works today). |
 | `POST` | `/api/assets/{name}/{version}/eval` | eval asset endpoint |
@@ -1677,7 +1757,7 @@ quoted or unquoted; one with no timezone offset is a gap (works today). Each sou
 | `GET` | `/api/lineage/blast-radius/{ref:path}` | Nodes that depend on a ref. A bare `name@version` means the local asset. `known` is `false` when the ref is not in the graph, so an empty `descendants` list is not mistaken for "nothing depends on it". |
 | `GET` | `/api/lineage/edges` | Return lineage edges (newest-first). Powers the dashboard's full-DAG view. Keyset `cursor`/`next_cursor` over `(created_at, edge_id)`, plus true `total` and `truncated` (ADR-0199 B2). |
 | `POST` | `/api/lineage/export-prov` | Export W3C PROV-JSON lineage document for a capsule. `skipped_lines` counts the lines of `lineage.jsonl` that could not be read and are not in the document. |
-| `POST` | `/api/lineage/import` | Import capsule lineage events into the store — mirrors `nova lineage import`. A capsule is indexed under the `run_id` of its `capsule.yaml`. One whose lineage cannot be imported gives `"ok": false` and is named, by its folder, in `invalid_runs`; the others are still imported. |
+| `POST` | `/api/lineage/import` | Import capsule lineage events into the store — mirrors `nova lineage import`. A capsule is indexed under the `run_id` of its `capsule.yaml`. One whose lineage cannot be imported gives `"ok": false` and is named, by its folder, in `invalid_runs`; the others are still imported. So does a folder that holds capsule records or a seal and no `capsule.yaml`, named in `folders_without_capsule_yaml` (a distributed capsule, with `capsule.json`, no seal and no capture streams, is not one), and one that cannot be read, named in `folders_unreadable`. A capture that still runs is named in `folders_with_running_capture` and does not make `ok` false. A byte of a folder name that is not UTF-8 is spelled, as `\xff`. |
 | `GET` | `/api/lineage/provenance/{ref:path}` | What a ref was derived from. Bare refs and `known` as for blast radius. |
 | `GET` | `/api/lineage/replay-chain/{run_id}` | The runs a run was replayed from. `known` is `false` when the run is not in the graph. |
 | `GET` | `/api/lineage/time-travel/{ref:path}` | Lineage edges near a node as of `at`. A bare `name@version` means the local asset. `known` is `false` when the ref is not in the graph, so an empty `ancestors` list is not mistaken for "no edges". |
@@ -1690,18 +1770,18 @@ quoted or unquoted; one with no timezone offset is a gap (works today). Each sou
 | `GET` | `/api/audit` | list audit; one page reads at most 8 MiB of the log, so with a rare `action` it can be short or empty while `next_cursor` goes on. An entry over that size is shown as a placeholder with `too_large: true`, `offset` and `size`. New records keep the first 10,000 characters of each request text and say when one is cut |
 | `GET` | `/api/evidence` | List Evidence Bundles (`*.zip` in the evidence directory), newest first. Only regular files are listed: a symlink or other special file named `*.zip` is skipped and not counted in `total`. `verified` is the verdict of the same verifier as `POST …/verify` under the operator trust list, cached per archive SHA-256 (a file-identity key reused a stale verdict on filesystems with 1 s timestamps; review r8); `run_ids` are the runs its verified run statements sign, `run_id` the signed run when exactly one verifies (else the bundle id), `signer_trust` as in `…/verify`, `members_signed` as in `…/verify`. `timestamp` comes from the bytes that were verified. `manifest.json` is read with a 64 MiB bound. Before 2026-10-23 `verified` compared a bare hash with the prefixed `manifest_hash` and was always false, and `run_id` was the unsigned manifest label. |
 | `GET` | `/api/evidence/completeness/{run_id}` | Compute the completeness assertion for a capsule. |
-| `GET` | `/api/evidence/{bundle_id}` | Bundle detail: manifest, decoded run statement, member list — the bundle's own content, shown as data — plus `verified`, `run_ids`, `run_id`, `signer_trust`, `members_signed` and `unsigned_members` from the shared verifier (as in the list). The archive is copied once into a private snapshot and the verdict and everything shown come from that copy, so a bundle rewritten in place during the request never shows forged content beside `verified: true` (review r8). `signing_key_fingerprint` is the `sha256:` fingerprint (SHA-256 of the SubjectPublicKeyInfo DER, as in `…/verify`'s `signer_fingerprints`) of the key whose signatures verified, `null` when none did or several keys signed; `signer_fingerprints` lists them. Before review r8 it hashed a `signatures/run.intoto.json.cert` member no bundle has, so it was always `null`. `run_id` is never the manifest's unsigned label. The ZIP is opened without following a link; a symlink, FIFO or other non-regular file returns 422, a missing bundle 404, a `manifest.json` over 64 MiB (or a run envelope over 16 MiB, or an archive over 1 GiB) 413. A run envelope that is not a JSON object gives `verified: false` with an empty `dsse_envelope`; a damaged archive member returns 422. |
-| `GET` | `/api/evidence/{bundle_id}/download` | Stream the bundle ZIP (`Content-Length` set, `Cache-Control: private, no-store`). Authenticated by the token (`Authorization: Bearer`; `?token=` is refused since v0.111.0) **or** by `?ticket=` from `POST …/download-ticket`: a used, expired or evicted ticket returns 401, as does one whose minting issued token was revoked or whose minting browser session has ended; a ticket minted for another bundle returns 403 (and is spent). Read from a descriptor opened without following a link; a symlink, FIFO or other non-regular file returns 422 and no bytes, a missing bundle 404. |
-| `POST` | `/api/evidence/{bundle_id}/download-ticket` | Mint a single-use download ticket (`read` scope; send the token as `Authorization: Bearer`). Returns `ticket`, `bundle_id`, `expires_in` (60) and `download_url` (server-relative, ticket included). The ticket is random (`secrets.token_urlsafe(32)`), bound to this bundle, accepted once within 60 s, stored and looked up only by its SHA-256 digest in memory, and lost on restart. Each minting credential holds at most 16 tickets (a 17th drops that credential's own oldest ticket), with a global cap of 256 as the backstop. Revoking the issued token that minted a ticket voids it; the server token has no record and cannot be revoked. A missing bundle returns 404 and an unsafe id 400, as on the download route; the response is `Cache-Control: private, no-store`. A `ticket=` value is redacted from `nova serve`'s logs and from support bundles like a `token=` value. |
+| `GET` | `/api/evidence/{bundle_id}` | Bundle detail: manifest, decoded run statement, member list — the bundle's own content, shown as data — plus `verified`, `run_ids`, `run_id`, `signer_trust`, `members_signed` and `unsigned_members` from the shared verifier (as in the list). The archive is copied once into a private snapshot and the verdict and everything shown come from that copy, so a bundle rewritten in place during the request never shows forged content beside `verified: true` (review r8). `signing_key_fingerprint` is the `sha256:` fingerprint (SHA-256 of the SubjectPublicKeyInfo DER, as in `…/verify`'s `signer_fingerprints`) of the key whose signatures verified, `null` when none did or several keys signed; `signer_fingerprints` lists them. Before review r8 it hashed a `signatures/run.intoto.json.cert` member no bundle has, so it was always `null`. `run_id` is never the manifest's unsigned label. Below `admin`, files hidden by their name (`.seal/` aside) are left out of `files`, `manifest.artifacts`, `dsse_statement.predicate.not_covered_by_seal` and `unsigned_members`, so no name, size or digest of theirs is shown; `withheld_files` (present only then) counts them, and `dsse_envelope` is `{}` when its signed payload names one. The shown `manifest` then no longer matches its `manifest_hash`; `verified` is still the verdict on the whole bundle. When the run statement cannot be read, it and the envelope are both `{}`. *(Experimental.)* The ZIP is opened without following a link; a symlink, FIFO or other non-regular file returns 422, a missing bundle 404, a `manifest.json` over 64 MiB (or a run envelope over 16 MiB, or an archive over 1 GiB) 413. A run envelope that is not a JSON object gives `verified: false` with an empty `dsse_envelope`; a damaged archive member returns 422. |
+| `GET` | `/api/evidence/{bundle_id}/download` | Stream the bundle ZIP (`Content-Length` set, `Cache-Control: private, no-store`). Authenticated by the token (`Authorization: Bearer`; `?token=` is refused since v0.111.0) **or** by `?ticket=` from `POST …/download-ticket`: a used, expired or evicted ticket returns 401, as does one whose minting issued token was revoked or whose minting browser session has ended; a ticket minted for another bundle returns 403 (and is spent). Below `admin`, a bundle holding hidden files (`.seal/` aside), a run statement naming one, or a recorded `finalization_error`, or one that cannot be looked into, returns 403 and no bytes ([why](#server-paths-in-responses)); the check is made again when a ticket is redeemed. Read from a descriptor opened without following a link; a symlink, FIFO or other non-regular file returns 422 and no bytes, a missing bundle 404. |
+| `POST` | `/api/evidence/{bundle_id}/download-ticket` | Mint a single-use download ticket (`read` scope; send the token as `Authorization: Bearer`). Returns `ticket`, `bundle_id`, `expires_in` (60) and `download_url` (server-relative, ticket included). The ticket is random (`secrets.token_urlsafe(32)`), bound to this bundle, accepted once within 60 s, stored and looked up only by its SHA-256 digest in memory, and lost on restart. Each minting credential holds at most 16 tickets (a 17th drops that credential's own oldest ticket), with a global cap of 256 as the backstop. Revoking the issued token that minted a ticket voids it; the server token has no record and cannot be revoked. A missing bundle returns 404 and an unsafe id 400, as on the download route, and a bundle that route refuses below `admin` returns 403 with no ticket; the response is `Cache-Control: private, no-store`. A `ticket=` value is redacted from `nova serve`'s logs and from support bundles like a `token=` value. |
 | `POST` | `/api/evidence/{bundle_id}/verify` | Verify an evidence bundle with the same verifier as `nova verify <bundle>.zip`: every artifact digest, no missing, extra or duplicate member, `manifest_hash`, every attestation's DSSE signature, and each signed subject recomputed from the bundle's own content, plus the RFC 3161 token and the local NovaSeal log. The verifying key ships inside the bundle, so `valid: true` proves consistency, not origin. `signer_trust` is `anchored` only when every signer is in the operator's trust list (`NOVAFABRIC_EVIDENCE_TRUSTED_KEYS`, default `$NOVAFABRIC_HOME/evidence-trusted-keys.pem`); `unanchored` means no trust list is configured; `untrusted` (with `valid: false`) means a signer is not in it. A key in the request is never used. `run_ids` lists every run a verified run statement signs and `run_id` is that run when exactly one verified, else `null`; a manifest `subject`, label or top-level `run_id` that no verified statement signs fails the bundle. A bundle holding a capsule whose capture stopped part way (`metadata.capture_incomplete`) is `valid: false`, and `errors` names each such capsule copy, though its files and signatures check out (since v0.124.0; v0.122.0 and earlier releases pass it). `members_signed` is true when the bundle's members statement (`attestations/bundle.intoto.json`) covers every member and the manifest's fields; then a rewritten, added or removed member fails `valid`. A bundle exported before that statement existed can be `valid` with `members_signed: false`, and `unsigned_members` names what no signature covers (always `README.md`, `schemas/` and `manifest.json`) — signed content only, never fully verified ([details](architecture/sealing-and-verification.md#every-member-is-signed-works-today-review-r8)). The local NovaSeal log is checked only for signed runs; if `novaseal.yaml` cannot be loaded, or a signed run's local capsule is refused (403) or its check raises, then `log_integrity_ok` and `valid` are `false` and `errors` names the exception type. With no NovaSeal configuration, or no local sealed capsule, `log_integrity_ok` stays `null`. A token or run envelope that cannot be read (a corrupt compressed stream, say) gives `timestamp_ok: false` and `valid: false`, never an error status. An unusable configured trust list returns 500, a link or non-ZIP 422, a bundle over 1 GiB uncompressed (or a `manifest.json` over 64 MiB) 413. |
-| `POST` | `/api/evidence/{run_id}` | export evidence endpoint. Without `output_path` the bundle is `<run_id>.zip` in the evidence folder (`$NOVAFABRIC_EVIDENCE_DIR`, else `$NOVAFABRIC_HOME/evidence`), as for a cart export; 409, and no bundle, when the capsule's `.seal/` fails verification or was [removed](architecture/sealing-and-verification.md#a-removed-seal) from a run the log records, or, with `"require_seal": true` in the body (off by default), when the capsule has no `.seal` |
+| `POST` | `/api/evidence/{run_id}` | export evidence endpoint. Without `output_path` the bundle is `<run_id>.zip` in the evidence folder (`$NOVAFABRIC_EVIDENCE_DIR`, else `$NOVAFABRIC_HOME/evidence`), as for a cart export. A repeated export replaces that file, under a legal hold too. An `output_path` in the evidence folder must have that same file name, else 409 ([paths in requests](#paths-in-requests)); 409, and no bundle, when the capsule's `.seal/` fails verification or was [removed](architecture/sealing-and-verification.md#a-removed-seal) from a run the log records, or, with `"require_seal": true` in the body (off by default), when the capsule has no `.seal` |
 | `POST` | `/api/evidence/{run_id}/bind` | Build criterion-evidence bindings for a capsule against a profile. |
 
 ## Compliance & governance  (27)
 
 | Method | Path | Summary |
 |---|---|---|
-| `POST` | `/api/aibom/generate` | Generate CycloneDX AI-BOM(s) for one or all capsules — nova aibom generate. A sealed capsule takes no new file: 409, or counted as failed with `"all": true`. The same answer (experimental) when `force` would replace the `aibom.json` of a capsule under a legal hold or WORM lock; a missing one is added. `skipped_lines` counts the lines of `model-calls.jsonl` and `tool-calls.jsonl` that could not be read and are not in the files written. |
+| `POST` | `/api/aibom/generate` | Generate CycloneDX AI-BOM(s) for one or all capsules — nova aibom generate. A sealed capsule takes no new file: 409, or counted as failed with `"all": true`. The same answer (experimental) when `force` would replace the `aibom.json` of a capsule under a legal hold or WORM lock; a missing one is added. `skipped_lines` counts the lines and records of `model-calls.jsonl`, `tool-calls.jsonl`, `assets.jsonl` and `lineage.jsonl` that could not be read and are not in the files written. `datasets_left_out` and `components_left_out` (experimental) count, over the files written, datasets and other components left out to keep each file within 16 MiB. |
 | `GET` | `/api/aibom/status` | Show CRA SBOM compliance status — nova aibom status. One check runs at a time (**429** otherwise) and has 10 seconds (**504**; `nova aibom status` has no limit). |
 | `GET` | `/api/compliance/annex-iv` | Build and return an EU AI Act Annex IV document as JSON-LD. |
 | `POST` | `/api/compliance/audit/bundle` | Export a compliance evidence bundle as base64-encoded ZIP (nova audit bundle). |
@@ -1709,12 +1789,12 @@ quoted or unquoted; one with no timezone offset is a gap (works today). Each sou
 | `GET` | `/api/compliance/audit/map` | List evidence checkers for a compliance profile. |
 | `POST` | `/api/compliance/audit/report` | Run compliance audit against a capsule and return a coverage report. |
 | `POST` | `/api/compliance/audit/verify` | Validate the structure of an audit report JSON-LD (nova audit verify). Schema check only (`checked: "schema"`): `valid` means well-formed; the report is not signed, and `overall_score` and `claimed_evidence_seal_verified` are the report's own claims (`note`). |
-| `POST` | `/api/compliance/erasure/request` | **Experimental — works today (ADR-0210).** (Makes PII unreadable only in capsules captured with `--pii-subject`, ADR-0314.) Execute a GDPR Art.17 erasure request through the real DEK destruction machinery (`DEKStore.erase_subject`, same code path as `nova pii erase`). Safe-mutations gated: body must carry `confirmed: true` (400 otherwise, nothing mutated). Persists the request PENDING in `$NOVAFABRIC_HOME/erasure.db`, executes synchronously, returns the terminal state (`COMPLETED`/`DEFERRED`/`FAILED`/`HELD`) with a receipt + `receipt_sha256`. Optional `unreadable_keys`: the key was destroyed, and so many others whose subject cannot be read stay; each may be a further key of this subject. Optional `key_text_may_remain: true` (also in the receipt and the audit entry): the key was destroyed while another program was reading `dek.db`, so its text can stay in the files of the store until every program that uses the home is stopped. When the subject has no key, and a stored request that may be theirs cannot be read, the request ends `FAILED` with `error_class: "StoredRecordError"` (422): neither already erased nor unknown to this store. A key that cannot be read gives the same answer, as `POST /api/compliance/pii/erase` does. When `dek.db` cannot first be rewritten without its free space (the file is in use, the disk is full), the key is kept and the request ends `FAILED` with `error_class: "KeyCopiesRemainError"` (500): send it again afterwards. **Legal holds win (GDPR Art.17(3)(e)):** while any legal hold is active, or a [retention binding with `legal_hold: true`](cli-reference.md#binding-legal-hold) covers the subject or may, the DEK is kept and the request ends `HELD` → 409 `{error: "legal_hold_active", erased: false}` with an `ErasureHeldReceipt` naming the holds and held capsules. Gated on crypto-shredding's own prerequisite: when the DEK store cannot be loaded → 409 `{error: "crypto_shred_unavailable", reason}`. `NOVA_CAP003_ENABLED` (cap-003, the dual-object split) does **not** gate it; `cap003_enabled` is reported for information only. |
-| `GET` | `/api/compliance/erasure/status` | **Experimental — works today (ADR-0210).** List persisted GDPR erasure requests from `erasure.db`, newest first (`?subject_id=` exact filter, `?limit=`, default 200). Rows are hash-only at top level (`subject_sha256`); receipts appear verbatim. Empty queue returns `requests: []` honestly. A request whose row cannot be read is listed with `state: "UNKNOWN"`, `null` for what is not known, and never a stored text: it may be in any state. `?subject_id=` leaves it out only when the row shows that it is of another subject. `unreadable` counts these rows, also those beyond `limit`. (An erasure concerns only PII captured with `--pii-subject`.) Optional `not_erased` when a listed request is `COMPLETED` and a [store that is not cleared](cli-reference.md#nova-capsule-delete-capsule-id) is configured or present. |
+| `POST` | `/api/compliance/erasure/request` | **Experimental — works today (ADR-0210).** (Makes PII unreadable only in capsules captured with `--pii-subject`, ADR-0314.) Execute a GDPR Art.17 erasure request through the real DEK destruction machinery (`DEKStore.erase_subject`, same code path as `nova pii erase`). Safe-mutations gated: body must carry `confirmed: true` (400 otherwise, nothing mutated). Persists the request PENDING in `$NOVAFABRIC_HOME/erasure.db`, executes synchronously, returns the terminal state (`COMPLETED`/`DEFERRED`/`FAILED`/`HELD`) with a receipt + `receipt_sha256`. `DEFERRED` follows the server's retention window, [counted from the newest capsule of the key](cli-reference.md#pii-erase-window); `receipt.reason` says why. Optional `unreadable_keys`: the key was destroyed, and so many others whose subject cannot be read stay; each may be a further key of this subject. Optional `key_text_may_remain: true` (also in the receipt and the audit entry): the key was destroyed while another program was reading `dek.db`, so its text can stay in the files of the store until every program that uses the home is stopped. When the subject has no key, and a stored request that may be theirs cannot be read, the request ends `FAILED` with `error_class: "StoredRecordError"` (422): neither already erased nor unknown to this store. A key that cannot be read gives the same answer, as `POST /api/compliance/pii/erase` does. When `dek.db` cannot first be rewritten without its free space (the file is in use, the disk is full), the key is kept and the request ends `FAILED` with `error_class: "KeyCopiesRemainError"` (500): send it again afterwards. **Legal holds win (GDPR Art.17(3)(e)):** while any legal hold is active, or a [retention binding with `legal_hold: true`](cli-reference.md#binding-legal-hold) covers the subject or may, the DEK is kept and the request ends `HELD` → 409 `{error: "legal_hold_active", erased: false}` with an `ErasureHeldReceipt` naming the holds and held capsules. Gated on crypto-shredding's own prerequisite: when the DEK store cannot be loaded → 409 `{error: "crypto_shred_unavailable", reason}`. `NOVA_CAP003_ENABLED` (cap-003, the dual-object split) does **not** gate it; `cap003_enabled` is reported for information only. |
+| `GET` | `/api/compliance/erasure/status` | **Experimental — works today (ADR-0210).** List persisted GDPR erasure requests from `erasure.db`, newest first (`?subject_id=` exact filter, `?limit=`, default 200). Rows are hash-only at top level (`subject_sha256`); receipts appear as stored, except that a credential below `admin` gets the server paths in their texts shortened (`receipt_sha256` is always that of the stored receipt). Empty queue returns `requests: []` honestly. A request whose row cannot be read is listed with `state: "UNKNOWN"`, `null` for what is not known, and never a stored text: it may be in any state. `?subject_id=` leaves it out only when the row shows that it is of another subject. `unreadable` counts these rows, also those beyond `limit`. (An erasure concerns only PII captured with `--pii-subject`.) Optional `not_erased` when a listed request is `COMPLETED` and a [store that is not cleared](cli-reference.md#nova-capsule-delete-capsule-id) is configured or present. |
 | `POST` | `/api/compliance/euaiact/export` | Export EU AI Act Art.12 structured log records (ADR-0076). |
 | `GET` | `/api/compliance/euaiact/status` | Return EU AI Act Art.12 compliance configuration (ADR-0076). |
-| `POST` | `/api/compliance/examiner/{format}` | Export a capsule in examiner format (bagit / pccp / iso42001). A capsule whose `.seal` fails verification is refused for all three formats (for `pccp`, in the baseline or the proposed capsule; for `iso42001`, among the capsules inside the audit period): HTTP 409, `detail` = `examiner export failed:` plus a message that names the run id and `nova verify`, never a server path (the path goes to the server log), and no document. An unsealed capsule still exports, unsigned. Any other export failure is HTTP 500. An `iso42001` response carries `omitted_capsules` (`{capsule_id, reason}` for every capsule that could not be placed in the audit period) when there is any, and `note` gives the count. |
-| `POST` | `/api/compliance/export/aibom` | Export CycloneDX 1.7 AI-SBOM (ML-BOM) — nova export-aibom. `skipped_lines` counts the lines of `model-calls.jsonl` and `tool-calls.jsonl` that could not be read and are not in the AI-SBOM. |
+| `POST` | `/api/compliance/examiner/{format}` | Export a capsule in examiner format (bagit / pccp / iso42001). A capsule whose `.seal` fails verification is refused for all three formats (for `pccp`, in the baseline or the proposed capsule; for `iso42001`, among the capsules inside the audit period): HTTP 409, `detail` = `examiner export failed:` plus a message that names the run id and `nova verify`, never a server path (the path goes to the server log), and no document. An unsealed capsule still exports, unsigned. An `iso42001` period with no capsule is HTTP 422 and no document. Any other export failure is HTTP 500. An `iso42001` response carries `omitted_capsules` (`{capsule_id, reason}` for every capsule that could not be placed in the audit period) when there is any, and `note` gives the count. |
+| `POST` | `/api/compliance/export/aibom` | Export CycloneDX 1.7 AI-SBOM (ML-BOM) — nova export-aibom. `skipped_lines` counts the lines and records of `model-calls.jsonl`, `tool-calls.jsonl`, `assets.jsonl` and `lineage.jsonl` that could not be read and are not in the AI-SBOM. `datasets_left_out` and `components_left_out` (experimental) count datasets and other components left out to keep the file within 16 MiB. |
 | `POST` | `/api/compliance/export/c2pa` | Export C2PA v2.3 manifest for a capsule (ADR-0074 / EU AI Act Art.50). |
 | `POST` | `/api/compliance/export/hipaa-proof` | Export HIPAA Safe Harbor de-identification proof — nova export-hipaa-proof. |
 | `GET` | `/api/compliance/export/kinds` | The registry catalog the dynamic panel renders (ADR-0200 §2). |
@@ -1723,7 +1803,7 @@ quoted or unquoted; one with no timezone offset is a gap (works today). Each sou
 | `POST` | `/api/compliance/export/ropa` | Export GDPR Art.30 Records of Processing Activities (RoPA) — nova export-ropa. A capsule whose `.seal` fails verification is refused: HTTP 409, `detail` = a message that names the run id and `nova verify`, never a server path (the path goes to the server log), and no document; an unsealed capsule still exports, unsigned. |
 | `POST` | `/api/compliance/export/{kind}` | Run one registry exporter — the same builder its CLI command calls. |
 | `GET` | `/api/compliance/nis2` | Build and return a NIS2 incident report as JSON. |
-| `POST` | `/api/compliance/pii/erase` | Destroy a data subject's DEK — nova pii erase (**experimental**: makes PII unreadable only in capsules captured with `--pii-subject`, ADR-0314). While any legal hold is active, or a [retention binding with `legal_hold: true`](cli-reference.md#binding-legal-hold) covers the subject or may, the DEK is kept: 409 `{error: "legal_hold_active", erased: false, receipt}` (GDPR Art.17(3)(e)). Optional `retention_months` must be an integer in `0..1200` (`0` = no Art.17(3)(b) window, as `nova pii erase --retention-months 0`); a negative, non-integer, boolean or string value is **422** and no key is touched. Without it the server's `NOVA_AI_ACT_RETENTION_MONTHS` applies, else 6; a value of that variable that is not a whole number from 0 to 1200 is **500** and nothing is erased. Optional `unreadable_keys` and `key_text_may_remain` as for `POST /api/compliance/erasure/request`. The answer names the window as `retention_window: {months, source}`, where `source` is `request`, `NOVA_AI_ACT_RETENTION_MONTHS` or `default`. When `dek.db` cannot first be rewritten without its free space (the file is in use, the disk is full), the key is kept and the answer is **500**; `detail` says that the key was kept, and the server log has the reason. Send the request again afterwards. The erasures of a server, by either route, run one at a time, and other requests are answered meanwhile. |
+| `POST` | `/api/compliance/pii/erase` | Destroy a data subject's DEK — nova pii erase (**experimental**: makes PII unreadable only in capsules captured with `--pii-subject`, ADR-0314). While any legal hold is active, or a [retention binding with `legal_hold: true`](cli-reference.md#binding-legal-hold) covers the subject or may, the DEK is kept: 409 `{error: "legal_hold_active", erased: false, receipt}` (GDPR Art.17(3)(e)). Optional `retention_months` must be an integer in `0..1200` (`0` = no Art.17(3)(b) window, as `nova pii erase --retention-months 0`). The window is [counted from the newest capsule of the key](cli-reference.md#pii-erase-window); a deferred answer has `erased: false` and says why in `receipt.reason`. For `retention_months`, a negative, non-integer, boolean or string value is **422** and no key is touched. Without it the server's `NOVA_AI_ACT_RETENTION_MONTHS` applies, else 6; a value of that variable that is not a whole number from 0 to 1200 is **500** and nothing is erased. Optional `unreadable_keys` and `key_text_may_remain` as for `POST /api/compliance/erasure/request`. The answer names the window as `retention_window: {months, source}`, where `source` is `request`, `NOVA_AI_ACT_RETENTION_MONTHS` or `default`. When `dek.db` cannot first be rewritten without its free space (the file is in use, the disk is full), the key is kept and the answer is **500**; `detail` says that the key was kept, and the server log has the reason. Send the request again afterwards. The erasures of a server, by either route, run one at a time, and other requests are answered meanwhile. |
 | `GET` | `/api/compliance/subject-proof` | Return GDPR Art. 17 redaction proof for a data subject. |
 | `GET` | `/api/governance/classify` | Classify the AI system declared in a Run Capsule's `asset` block, as `nova classify from-capsule` does. Without `asset.domain` and `asset.description` the answer is a **422** that names them, never a tier; `nova capture` does not write that block. All three bundled vocabularies (EU AI Act, NIST AI RMF, OMB M-24-10) are applied on every call, whichever `vocabulary` is named. A `capsule.yaml` that is not a YAML mapping is a **400**. |
 | `POST` | `/api/governance/classify-manual` | Classify a manually described AI system — nova classify run. |
@@ -1756,7 +1836,7 @@ the generic `{kind}` route is registered last so it never shadows them
 | `GET` | `/api/policy/explain` | Look up a past policy decision from the audit log (nova policy explain). **`audit` scope.** `decision_id` is matched **exactly** against an entry's audit id or recorded decision id (no prefixes); an empty or wildcard id is **422**. Bounded O(page) tail read, **newest-first**; `limit` (default 100, max 1000) + byte-offset `cursor`; adds `next_cursor`/`truncated` (ADR-0199 B2). |
 | `GET` | `/api/policy/list` | List Rego bundle files and signed promotion policies — nova policy list. |
 | `GET` | `/api/policy/recent-decisions` | Return recent decision IDs from the audit log for autocomplete. Bounded O(page) tail read; byte-offset `cursor`; adds `next_cursor`/`truncated` (ADR-0199 B2). |
-| `POST` | `/api/policy/sign` | Sign and store a new promotion policy — nova policy sign. |
+| `POST` | `/api/policy/sign` | Sign and store a new promotion policy — nova policy sign. 400, and nothing is stored, when the key does not match the certificate or the certificate is expired or not yet valid. |
 | `POST` | `/api/policy/test` | Run the Rego test suite for the policy bundle (nova policy test). `read` for the packaged bundle; a `bundle_path` needs `admin` and is confined to the read roots. `opa test` runs sandboxed. |
 
 ## Sealing & trust  (10)
@@ -1775,6 +1855,10 @@ the generic `{kind}` route is registered last so it never shadows them
 | `POST` | `/api/seal/{capsule_id}/verify` | Run the five-check SoD verifier for a capsule's promote bundles. When the CA bundle set on the server or the capsule's `capsule.yaml` cannot be read, or a stored envelope or its signer is not accepted, `message` says so without the path or what the envelope holds and ends with an error reference; the full reason is in the server log. |
 
 Both routes bind to the served capsule's content (review cli-b-01): a bypass signs the SHA-256 of its `capsule.yaml` (an unknown capsule answers **404**, nothing is signed), and verify recomputes it — a proposal or bypass signed for other content, or a capsule that no longer exists, fails with `exit_code: 10`; the response carries `content_checked: true` and `target_environment`, the environment that was signed for (reported, not checked; `null` unless `passed`). Under an active bypass the five checks do not run, so `check_results` is empty, `message` starts `bypass active until` and `bypass_used` is `true` (otherwise `false`). `passed` is `true` then, so a caller must read `bypass_used`; the dashboard shows a bypass, not a pass.
+
+Verify also hashes again the files listed in that `capsule.yaml`'s `evidence_digests`: a changed or removed one fails with `exit_code: 10` and is named in `message`. When the manifest lists no files, a pass says `evidence files not checked` in `message`.
+
+`POST /api/seal/{capsule_id}/bypass` answers **422**, and stores nothing, when `key_pem` does not match `cert_pem` or the certificate is expired or not yet valid ([the signing pair](cli-reference.md#the-signing-pair)).
 
 `POST /api/seal/{capsule_id}/bypass` takes `duration_hours` from 1 to 168 (default 24). One longer than the latest promotion policy's `bypass_valid_duration_hours` is a **422** that names the limit, and nothing is stored; the policy is read from the store the verify route uses, and when none can be read the bypass is stored and verification decides.
 
@@ -1878,8 +1962,8 @@ caller-supplied numbers isn't a mutating or boundary-crossing action).
 | Method | Path | Summary |
 |---|---|---|
 | `GET` | `/api/holds` | list holds; a reason over 4,000 characters is cut and says so; 413 when the ledgers are over 16 MiB together, long reasons cut. Holds of retention bindings are listed apart, in `binding_holds`, and what cannot be read in `binding_holds_unknown` (experimental) |
-| `POST` | `/api/holds` | create hold; 400 for a `reason` over 4,000 characters; audited as `hold.create` with actor `serve-api:<credential fingerprint>`; 503 and no hold when the audit log takes no entry; `audit_recorded: false` when the hold was placed and its entry was lost |
-| `POST` | `/api/holds/{hold_id}/release` | release hold; audited as `hold.release` with actor `serve-api:<credential fingerprint>`; 503 and nothing released when the audit log takes no entry; `audit_recorded: false` when released and the entry was lost |
+| `POST` | `/api/holds` | create hold; 400 for a `reason` over 4,000 characters; audited as `hold.create` with actor `serve-api:<credential fingerprint>`; 503 and no hold when the audit log takes no entry or the hold lock cannot be taken; `audit_recorded: false` when the hold was placed and its entry was lost |
+| `POST` | `/api/holds/{hold_id}/release` | release hold; audited as `hold.release` with actor `serve-api:<credential fingerprint>`; 503 and nothing released when the audit log takes no entry or the hold lock cannot be taken; `audit_recorded: false` when released and the entry was lost |
 
 ## Schema  (1)
 
@@ -2045,7 +2129,7 @@ API. It is not a lifecycle promise: the deprecation windows above still apply on
 `nova server` API.
 
 `API_CONTRACT_VERSION` in `src/novafabric/serve/routers/version_contract.py` is a
-`MAJOR.MINOR` string (`1.11` today). `GET /api/version` reports it as `api_contract`, and the
+`MAJOR.MINOR` string (`1.12` today). `GET /api/version` reports it as `api_contract`, and the
 generator writes it into `api/openapi-dashboard.yaml` as `info.x-nova-api-contract`, next to
 the capability-to-route map (`info.x-nova-capabilities`). The dashboard compares it with the
 contract it was built for (`DASHBOARD_API_CONTRACT` in
@@ -2189,14 +2273,31 @@ This section is about the multi-user `nova server`, not `nova serve`.
 
 Every route that changes something writes one record per completed call, naming the caller, the
 action and the object by identifier. No token, sign-in code, SAML assertion, capsule content or
-request body is recorded. In the dashboard audit log the caller's subject is masked and cut as
-`args` are. A webhook update that changes nothing writes none.
+request body is recorded. The caller is named by the whole authenticated subject, never a part
+of it; in the dashboard audit log (`actor_token_fp`) it is masked and cut as `args` are. A SAML
+sign-in is the exception: it names the subject only by a hash (below). A webhook
+update that changes nothing writes none.
 
 | Records written to | Actions |
 |---|---|
 | the dashboard audit log (`dashboard-audit.jsonl`) | `flush_jwks`, `register_asset`, `promote_asset`, `upload_capsule`, `export_evidence`, `schedule_replay`, `cancel_replay`, `score_submit`, `capsule_delete`, `revoke_offline_token`, `create_org`, `delete_org`, `create_workspace`, `delete_workspace`, `grant_membership`, `revoke_membership`, `create_service_account`, `disable_service_account`, `assign_role`, `revoke_role`; for the sign-in routes `start_device_sign_in`, `approve_sign_in`, `issue_token` (device sign-in demo) and `saml_sign_in` |
-| the hash-chained audit log | `api_key.create`, `api_key.revoke`, `api_key.rotate`, `webhook.create`, `webhook.update`, `webhook.delete`, `webhook.ping`, `webhook.redeliver`; also `role.assign` and `role.revoke` |
+| the hash-chained audit log | `api_key.create`, `api_key.revoke`, `api_key.rotate`, `webhook.create`, `webhook.update`, `webhook.delete`, `webhook.ping`, `webhook.redeliver`; also `role.assign`, `role.revoke`, `membership.grant`, `membership.revoke`, `service_account.create`, `service_account.disable` and `offline_token.revoke` (see below) |
 | the SCIM provisioning log | `user.create`, `user.update`, `user.deactivate`, `user.delete`, `group.create`, `group.update`, `group.delete`, `group-role-remap` |
+
+**Changes to who has access** are in the hash-chained log as well as in the log that the table
+names for their route (experimental). Each entry names the caller, and:
+
+| Entry | Written for | `resource_id` and `details` |
+|---|---|---|
+| `role.assign`, `role.revoke` | `POST` and `DELETE /v0/admin/roles`; SCIM group mapping and de-provisioning | the subject; `role` |
+| `membership.grant`, `membership.revoke` | the workspace membership routes; SCIM de-provisioning (revoke only) | the principal; `scope_type`, `scope_id`, `role` |
+| `service_account.create`, `service_account.disable` | the service-account routes | the account id; `subject`, `token_id`, and `withdrawn: true` when a new account is removed again. `error` is added when its token could not be issued (see below) |
+| `offline_token.revoke` | `POST /v0/admin/offline-tokens/{token_id}/revoke` | the token id; `already_revoked` |
+
+For a change made by SCIM the caller is `scim-token:` and a fingerprint of the provisioning token.
+Creating and deleting organizations and workspaces (only an empty one can be deleted) is recorded in
+the dashboard log only. So are the demo device sign-in and the SAML sign-in. A role or membership
+changed with the `nova` command line or in `nova serve` is not covered by this section.
 
 **When a log cannot be written.**
 
@@ -2217,10 +2318,18 @@ request body is recorded. In the dashboard audit log the caller's subject is mas
   | `credential_withdrawn` | Nothing to clean up. The new key is revoked (`key_id`); a rotation is undone and the old key (`rotated_from`) works as before; a new service account (`account_id`) is removed. |
   | `credential_not_withdrawn` | The withdrawal failed too, so the key or account is **live** although nobody got its secret. Revoke the key (`key_id`) or disable the account (`account_id`) as the message says. After a rotation the old key still expires at the end of the overlap window. |
 
+- A new service account whose token could not be issued is removed, and the call fails with the
+  error of the issue. The hash-chained log gets `service_account.disable` with `withdrawn: true` and
+  `error` (the kind of failure, never its message; `token_id` is null when no token was made), and
+  the dashboard audit log a `create_service_account` record with `result: error`. If the account
+  cannot be removed either, the chain gets `service_account.create` with `error`, and the server
+  log says to disable it. An API key rotation that fails changes neither key.
 - A device token that cannot be recorded is refused with `audit_unavailable` before the approval is
   used up, so the same poll works once the log does.
 - The SCIM routes are not refused: their log is a table of the database the change itself is written
-  to, and an identity provider's de-provisioning must not wait for it.
+  to, and an identity provider's de-provisioning must not wait for it. They are not refused for the
+  hash-chained log either: a role or membership entry it does not take is reported as
+  `audit_recorded: false`, and the change stands.
 - `DELETE /v0/capsules/{run_id}` and the bulk delete keep their own answers for an unwritten entry
   (`audit_append_failed`, `audit_unavailable`). The single delete answers 503 `audit_unavailable`
   before doing anything when the log cannot be opened, and its 500 `audit_append_failed` names what
@@ -2232,11 +2341,32 @@ submissions and role revocations record their refusals too. Not recorded:
 
 - a call refused before the handler runs: authentication, role, step-up, rate limit, quota, or a
   body of the wrong shape;
-- a refused call of a sign-in route or a rejected SAML assertion, because anyone can send one and
-  could fill the log;
+- a refused call of a sign-in route, because anyone can send one and could fill the log. Rejected
+  SAML assertions are recorded, but only up to a limit (below);
 - a refused SCIM call, because the provisioning log holds changes and has no field for a refusal;
 - a refused organization, workspace, membership, service-account, offline-token, role-assignment,
-  API-key or webhook call: these routes record completed actions only.
+  API-key or webhook call: these routes record completed actions only, apart from the service account
+  whose token could not be issued, above.
+
+**SAML sign-in records** (`saml_sign_in`; SAML itself is experimental and off by default). `args`
+holds `event` (`saml_assertion_accepted` or `saml_assertion_rejected`), `assertion_id`,
+`idp_entity_id`, `sub_hash`, `mapped_roles`, `idp_initiated`, `received_at` and, for a rejection,
+`reject_reason`. No NameID, attribute value or XML is recorded. `sub_hash`, also the
+`actor_token_fp`, is `sha256:` and the SHA-256 of the subject. It is not keyed, so anyone who reads
+the log and already has a candidate address can check whether it matches. An accepted assertion has
+`result: error` with `saml_session_unavailable`, because no session is issued; a rejected one has
+`saml_assertion_rejected`.
+
+A rejected assertion whose signature did not verify takes nothing from the posted document: its
+record has `event`, `idp_entity_id`, `reject_reason` and `received_at` only, and
+`actor_token_fp: anonymous`. A verified assertion that names no subject
+(`subject_unresolved`) or has a malformed time (`time_malformed`) is recorded the same way. The
+`sub_hash` of another rejected assertion names the subject the assertion states, not the person who
+posted it. Each server process writes at most 10 records for rejected assertions whose signature did
+not verify, and at most 10 for rejected assertions that did (`time_malformed` among them), in each
+hour. The next record it writes counts the ones left out, and those whose write failed, in
+`rejections_not_recorded`; until then, and after a restart, that count is not in the log. A
+request with no `SAMLResponse`, or one that is not base64, is not recorded.
 
 `POST /v0/seal/{capsule_id}/verify` only verifies and writes no record.
 

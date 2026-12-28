@@ -88,7 +88,7 @@ stages in order:
    workload's exit code is unchanged.
 9. **Seal**, if configured. See step 2 below.
 
-Steps 5–8 work today. Detection is rule-based (`gitleaks-core-v0`, pack 0.15.7),
+Steps 5–8 work today. Detection is rule-based (`gitleaks-core-v0`, pack 0.15.9),
 so a secret in a format no rule matches is not found. For example, a bare AWS
 secret access key is matched only when its key name is next to it, and a password
 outside a `user:password@` URL is matched only as the value of a secret flag in a
@@ -200,7 +200,7 @@ unresolvable capsule ref exits 1, malformed lines are dropped silently, a malfor
 |---|---|
 | `0` | no difference, or a difference reported without a gate flag |
 | `1` | `--assert-no-regressions` found a difference (`has_changes`), or `--assert-same-shape` found a shape change; nothing else |
-| `2` | the comparison could not be made: an unresolvable capsule ref, an unknown asset ref, a usage error, `--environment` excluded a capsule, an unreadable or malformed `capsule.yaml`/`env.lock` (any format, gate or not), `--assert-same-shape` could not build a graph or skipped malformed graph-source lines, `--assert-no-regressions` read skipped malformed lines (checked before `has_changes`), or `--assert-no-regressions` listed no difference and could not establish that the runs agree (a capture did not finish, the alignment is approximate, an asset version is unresolved, or content could not be compared) |
+| `2` | the comparison could not be made: an unresolvable capsule ref, an unknown asset ref, a usage error, `--environment` excluded a capsule, an unreadable or malformed `capsule.yaml`/`env.lock` (any format, gate or not), `--assert-same-shape` could not build a graph or skipped malformed graph-source lines, `--assert-no-regressions` read skipped malformed lines (checked before `has_changes`), or `--assert-no-regressions` listed no difference and could not establish that the runs agree (a capture did not finish or lost a model or tool call, the alignment is approximate, an asset version is unresolved, or content could not be compared) |
 | `3` | `--significance` found a statistically significant regression |
 
 ```mermaid

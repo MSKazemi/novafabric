@@ -17,6 +17,9 @@ a timestamp or date loads as the text written, not as ``datetime``/``date``, so
 ``created_at: 2026-07-24T10:00:00Z`` reads the same quoted or unquoted, like the
 JSON of a signed manifest. :func:`safe_load` keeps YAML's native types.
 
+:func:`safe_load_sealed_capsule` is :func:`safe_load_capsule` for a manifest that is
+checked against a signature: it also refuses a mapping that repeats a key.
+
 A document without aliases is limited by the depth rule only, whatever its size.
 A refused document raises :class:`YamlLimitError`, a ``yaml.YAMLError``, so a
 caller that refuses unreadable YAML refuses it too. The depth rule raises the
@@ -64,6 +67,7 @@ __all__ = [
     "YamlValueError",
     "safe_load",
     "safe_load_capsule",
+    "safe_load_sealed_capsule",
     "top_level_texts",
 ]
 
@@ -349,7 +353,8 @@ def _build(text: str, loader: Any) -> Any:
         elif type(open_nodes[-1]) is list:
             open_nodes[-1].append(value)
         elif keys[-1] is _NOT_READ:
-            if type(value) is list or type(value) is dict:
+            # A repeated key goes to the loader, which keeps the last value or refuses.
+            if type(value) is list or type(value) is dict or value in open_nodes[-1]:
                 raise _Unalike
             keys[-1] = value
         else:
@@ -448,6 +453,40 @@ CapsuleManifestLoader.add_constructor("tag:yaml.org,2002:timestamp", _timestamp_
 def safe_load_capsule(stream: str | bytes | IO[str] | IO[bytes]) -> Any:
     """:func:`safe_load` for a capsule manifest: the same limits, dates as text."""
     return _load(stream, CapsuleManifestLoader)
+
+
+class _UniqueKeyManifestLoader(CapsuleManifestLoader):
+    """:class:`CapsuleManifestLoader` that refuses a repeated key and a merge key."""
+
+    def compose_mapping_node(self, anchor: Any) -> Any:
+        # Both say one thing on a line of the file and another in what is read: a merge
+        # key adds values that a key of the mapping then silently overrides.
+        node = super().compose_mapping_node(anchor)
+        seen: set[tuple[str, str]] = set()
+        for key, _value in node.value:
+            if key.tag == "tag:yaml.org,2002:merge":
+                raise yaml.composer.ComposerError(
+                    None, None, "found a merge key", key.start_mark
+                )
+            if not isinstance(key, yaml.ScalarNode):
+                continue
+            if (key.tag, key.value) in seen:
+                raise yaml.composer.ComposerError(
+                    None, None, "found a repeated key", key.start_mark
+                )
+            seen.add((key.tag, key.value))
+        return node
+
+
+def safe_load_sealed_capsule(stream: str | bytes | IO[str] | IO[bytes]) -> Any:
+    """:func:`safe_load_capsule` that also refuses a repeated mapping key and a merge key.
+
+    NovaFabric writes neither, and either one lets the file show what is not read.
+
+    Raises:
+        yaml.YAMLError: the document is not valid YAML, or a mapping has such a key.
+    """
+    return _load(stream, _UniqueKeyManifestLoader)
 
 
 #: libyaml's parser, about ten times as fast, where PyYAML has it.

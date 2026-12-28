@@ -369,3 +369,24 @@ def test_a_capsule_full_of_phi_with_no_redaction_evidence_claims_nothing_absent(
     )
     proof = HIPAASafeHarborExporter(assessment_datetime=_FIXED_DT).build_proof(cap)
     assert {a.status for a in proof.identifiers} == {STATUS_NOT_ASSESSABLE}
+
+
+def test_redacted_is_said_to_mean_at_least_one_detected_instance(tmp_path: Path) -> None:
+    """One masked name must not read as every name masked."""
+    cap = tmp_path / "partly-masked"
+    cap.mkdir()
+    (cap / "capsule.yaml").write_text("run_id: partly-masked\n")
+    (cap / "redaction_manifest.json").write_text(
+        json.dumps({"entries": [{"detection_rule_id": "PERSON"}]})
+    )
+    (cap / "model-calls.jsonl").write_text(
+        '{"prompt": "[REDACTED] and Jane Roe, SSN 123-45-6789, MRN 0012345"}\n'
+    )
+    proof = HIPAASafeHarborExporter(assessment_datetime=_FIXED_DT).build_proof(cap)
+
+    by_id = {a.identifier: a for a in proof.identifiers}
+    assert by_id["names"].status == STATUS_REDACTED
+    assert proof.evidence_status == "incomplete"
+    for text in (proof.legal_disclaimer, " ".join(proof.limitations)):
+        assert "at least one detected instance" in text
+        assert "may remain in clear text" in text

@@ -53,6 +53,7 @@ nova validate <capsule-directory>
 | Agent succeeds, capsule written | succeeds | `VALID` |
 | Agent fails | fails with its exit status | `VALID` (the failure is recorded) |
 | `nova` not found or cannot be started, or capsule root unusable | follows the agent, which runs uncaptured | `MISSING`, fails |
+| The capsule directory cannot be read after the agent ran | follows the agent; no capsule is referenced | `MISSING`, fails |
 | Capsule rejected, or not in this attempt's directory under the capsule root | already finished | `INVALID`, fails |
 | `nova` not available to the check, or `NOVA_DEMO_CA_BUNDLE` set but empty | already finished | `UNAVAILABLE`, fails |
 

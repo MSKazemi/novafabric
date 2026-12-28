@@ -4,6 +4,7 @@ import { api } from '../../../lib/api';
 import DataTable, { type Column } from '../../ui/DataTable';
 import EmptyState from '../../ui/EmptyState';
 import LoadError from '../../ui/LoadError';
+import PartNotice from '../../ui/PartNotice';
 import { AUDIT_ENTRIES_MAX, appendBounded, isAtCap } from '../../../lib/boundedList';
 import { FIELD_EDGE } from '../../../lib/fieldClass';
 import { isRefusal } from '../../../lib/freshness';
@@ -59,6 +60,9 @@ export default function AuditTab({
 }) {
   const [entries, setEntries] = useState<AuditEntry[] | null>(null);
   const [nextCursor, setNextCursor] = useState<number | null>(null);
+  // Older entries exist beyond those loaded. Unlike the cursor it outlives the start of
+  // a reload and a failed one, so the entries kept on screen are not read as the whole log.
+  const [older, setOlder] = useState(false);
   const [loadingMore, setLoadingMore] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [search, setSearch] = useState('');
@@ -91,6 +95,7 @@ export default function AuditTab({
     if (!isRefusal(e)) return;
     setEntries(null);
     setNextCursor(null);
+    setOlder(false);
     setKnownActions([]);
     setSelectedId(null);
     onCountChangeRef.current?.(undefined);
@@ -107,8 +112,10 @@ export default function AuditTab({
         setError(null);
         setEntries(r.entries);
         setNextCursor(r.next_cursor);
+        setOlder(r.next_cursor != null);
         mergeKnownActions(r.entries);
-        onCountChangeRef.current?.(r.count);
+        // An empty page with older entries left (the server's byte budget) counts nothing.
+        onCountChangeRef.current?.(r.entries.length === 0 && r.next_cursor != null ? undefined : r.count);
       })
       .catch((e: unknown) => { if (take()) failed(e); });
   }, [actionFilter, mergeKnownActions, inOrder, failed]); // onCountChange intentionally excluded — accessed via ref
@@ -128,6 +135,7 @@ export default function AuditTab({
         setError(null);
         setEntries(prev => appendBounded(prev, r.entries, AUDIT_ENTRIES_MAX).items);
         setNextCursor(r.next_cursor);
+        setOlder(r.next_cursor != null);
         mergeKnownActions(r.entries);
       })
       .catch((e: unknown) => { if (take()) failed(e); })
@@ -211,7 +219,7 @@ export default function AuditTab({
     { key: 'ts', header: 'Timestamp', className: 'w-48', sortValue: (e) => String(e.ts ?? ''),
       render: (e) => <span className="text-[10px] font-mono text-[var(--color-text-faint)] truncate">{String(e.ts ?? '')}</span> },
     { key: 'actor_token_fp', header: 'Actor', className: 'w-24',
-      render: (e) => <code className="text-[10px] font-mono text-[var(--color-text-faint)]">fp:{String(e.actor_token_fp ?? '')}</code> },
+      render: (e) => <code className="text-[10px] font-mono text-[var(--color-text-faint)] truncate" title={String(e.actor_token_fp ?? '')}>fp:{String(e.actor_token_fp ?? '')}</code> },
   ], [isOrphaned]);
 
   return (
@@ -219,7 +227,7 @@ export default function AuditTab({
       <div className="flex items-center justify-between text-xs">
         <p className="text-[var(--color-text-muted)]">
           {entries && `${visibleEntries.length}${visibleEntries.length !== entries.length ? ` / ${entries.length}` : ''} `}
-          {entries && visibleEntries.length === 1 ? 'audit entry' : 'audit entries'} · newest first ·
+          {entries && visibleEntries.length === 1 ? 'audit entry' : 'audit entries'}{entries && older ? ' loaded' : ''} · newest first ·
           <span className="font-mono ml-2 text-[10px] text-[var(--color-text-faint)]">
             file: $NOVAFABRIC_HOME/dashboard-audit.jsonl
           </span>
@@ -281,7 +289,13 @@ export default function AuditTab({
           setSelectedId(prev => (prev === id ? null : id));
         }}
         empty={
-          entries && entries.length === 0 ? (
+          older ? (
+            <PartNotice role="note" testId="audit-part" shown="Partial:">
+              {entries?.length === 0
+                ? 'no entry in the part of the log read so far; older entries were not read.'
+                : 'no loaded entry matches the current filter; older entries were not searched.'}
+            </PartNotice>
+          ) : entries && entries.length === 0 ? (
             <EmptyState
               icon="◎"
               message="No audit entries yet."
@@ -298,7 +312,7 @@ export default function AuditTab({
           <div className="flex items-baseline gap-2 flex-wrap">
             <code className="font-mono text-sm text-[var(--color-text)]">{String(selected.action ?? '?')}</code>
             <span className="text-[10px] text-[var(--color-text-faint)] font-mono">{String(selected.ts ?? '')}</span>
-            <code className="text-[10px] text-[var(--color-text-faint)] font-mono ml-auto">
+            <code className="text-[10px] text-[var(--color-text-faint)] font-mono ml-auto min-w-0 break-all">
               fp:{String(selected.actor_token_fp ?? '')}
             </code>
           </div>

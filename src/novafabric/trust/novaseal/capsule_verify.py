@@ -31,6 +31,7 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING, Any, Literal
 
+from novafabric._bounded_read import read_regular_bytes
 from novafabric._capsule_fs import (
     CapsuleEntryError,
     CapsuleRootChangedError,
@@ -60,7 +61,9 @@ from novafabric.trust.novaseal import (
 from novafabric.trust.novaseal._quoted import (
     FILE_NAME,
     SHA256_HEX,
+    UNNAMED_FILE,
     Reason,
+    is_name_path,
     own_field,
     own_file,
     plain_line,
@@ -309,7 +312,8 @@ class CapsuleVerification:
 
         *quote_free_text* False leaves out the free text of the capsule, for a
         caller that returns no capsule content: the recorded tamper note, a
-        ``log-entry.json`` id that is not a SHA-256, and what
+        ``log-entry.json`` id that is not a SHA-256, a planted link or special file
+        whose name is not in the form of a name, and what
         :meth:`CapsuleBinding.failure_reasons` leaves out."""
         errors = list(self.result.errors)
         errors.extend(self.binding.failure_reasons(quote_free_text=quote_free_text))
@@ -330,7 +334,13 @@ class CapsuleVerification:
             errors.append(
                 capture_tampered_error(self.capture_tampered if quote_free_text else None)
             )
-        errors.extend(special_entry_errors(self.special_entries))
+        special = self.special_entries
+        if not quote_free_text:  # "<rel> (<kind>)": a planted entry can have any name
+            special = tuple(
+                f"{rel if is_name_path(rel) else UNNAMED_FILE} ({kind}"
+                for rel, _, kind in (entry.rpartition(" (") for entry in special)
+            )
+        errors.extend(special_entry_errors(special))
         if self.capture_incomplete:
             errors.append(incomplete_capsule_message("marker"))
         return errors
@@ -466,6 +476,7 @@ def _compare_manifest_file(capsule_dir: Path, name: str, signed: dict[str, Any])
             read_capsule_file(
                 capsule_dir, name, operation=_OPERATION, max_bytes=_MAX_MANIFEST_BYTES
             ),
+            unique_keys=True,
         )
     except (OSError, ValueError, yaml.YAMLError, CapsuleEntryError) as exc:
         return _ManifestCheck(name, exists=True, error=f"Cannot read {name}: {exc}")
@@ -643,6 +654,38 @@ def _regular_files(capsule_dir: Path) -> tuple[tuple[str, ...], tuple[str, ...]]
     return tuple(files), errors
 
 
+def evidence_file_differences(
+    capsule_dir: Path, digests: dict[str, Any]
+) -> tuple[tuple[str, ...], tuple[str, ...]]:
+    """``(changed, missing)``: the files of *digests* that are not the bytes it records.
+
+    *digests* is an ``evidence_digests`` map. A file that cannot be read counts as changed.
+    """
+    mismatched: list[str] = []
+    missing: list[str] = []
+    for rel, expected in sorted(digests.items()):
+        try:
+            actual = _file_digest(capsule_dir, rel)
+        except FileNotFoundError:
+            missing.append(rel)
+            continue
+        except (OSError, ValueError, CapsuleEntryError):
+            # A link, special file or unsafe name is never followed: whatever it
+            # points at is not the bytes that were signed.
+            mismatched.append(rel)
+            continue
+        if not isinstance(expected, dict) or actual != expected.get("sha256"):
+            mismatched.append(rel)
+    return tuple(mismatched), tuple(missing)
+
+
+def refs_added_after_digests(
+    capsule_dir: Path, manifest: dict[str, Any], digests: dict[str, Any]
+) -> tuple[str, ...]:
+    """Files a ``*_ref`` of *manifest* names that exist and *digests* does not list."""
+    return _unsealed_refs(capsule_dir, manifest, digests)[0]
+
+
 def capsule_binding(capsule_dir: Path, dsse_bytes: bytes) -> CapsuleBinding:
     """Check that *capsule_dir* is the directory the seal was made over (ADR-0251).
 
@@ -674,29 +717,15 @@ def capsule_binding(capsule_dir: Path, dsse_bytes: bytes) -> CapsuleBinding:
     unsealed_refs, ref_reasons = _unsealed_refs(capsule_dir, signed, digests)
     not_unlisted = {".seal", *SEAL_MEMBERS, *manifest.handled, *unsealed_refs}
     on_disk_files = {rel for rel in files if rel not in not_unlisted}
-    mismatched: list[str] = []
-    missing: list[str] = []
-    for rel, expected in sorted(digests.items()):
-        try:
-            actual = _file_digest(capsule_dir, rel)
-        except FileNotFoundError:
-            missing.append(rel)
-            continue
-        except (OSError, ValueError, CapsuleEntryError):
-            # A link, special file or unsafe name is never followed: whatever it
-            # points at is not the bytes that were signed.
-            mismatched.append(rel)
-            continue
-        if not isinstance(expected, dict) or actual != expected.get("sha256"):
-            mismatched.append(rel)
+    mismatched, missing = evidence_file_differences(capsule_dir, digests)
     return CapsuleBinding(
         manifest_present=manifest.present,
         manifest_ok=manifest.ok,
         differing_keys=manifest.differing,
         digests_present=True,
         digests_ok=not mismatched and not missing,
-        mismatched=tuple(mismatched),
-        missing=tuple(missing),
+        mismatched=mismatched,
+        missing=missing,
         sealed_digests=tuple(
             (rel, entry["sha256"])
             for rel in mismatched
@@ -890,7 +919,7 @@ def signer_chain_check(
     )
 
     try:
-        anchors = load_ca_bundle(bundle_path.read_bytes())
+        anchors = load_ca_bundle(read_regular_bytes(bundle_path))
         store = load_crl_directory(crl_dir) if crl_dir is not None else None
         if store is not None and validation_time is not None:
             # Revocation as of genTime, CRL currency judged now (as the TSA chain does,
@@ -961,7 +990,7 @@ def tsa_chain_check(
     from novafabric.trust.novaseal.tsa_trust import verify_tsa_trust_chain  # noqa: PLC0415
 
     try:
-        anchors_pem = b"\n".join(p.read_bytes() for p in anchor_paths)
+        anchors_pem = b"\n".join(read_regular_bytes(p) for p in anchor_paths)
     except OSError as exc:
         return AnchorCheck(False, f"cannot read TSA CA bundle: {exc}")
     if token is None:

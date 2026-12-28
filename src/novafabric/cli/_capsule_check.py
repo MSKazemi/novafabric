@@ -38,6 +38,7 @@ if TYPE_CHECKING:
 
 __all__ = [
     "capsule_problem",
+    "echo_components_left_out",
     "echo_skipped_lines",
     "require_readable_capsule",
     "require_readable_seal",
@@ -230,6 +231,17 @@ def capsule_problem(
 def warn_skipped_lines(capsule_dir: Path, names: Sequence[str], missing_from: str) -> None:
     """Warn on stderr about each of *names* with lines that are not in *missing_from*."""
     echo_skipped_lines(capsule_dir, count_skipped_lines(capsule_dir, *names), missing_from)
+
+
+def echo_components_left_out(capsule_dir: Path, datasets: int, others: int) -> None:
+    """Warn on stderr about the components that did not fit the AI-BOM."""
+    for what, count in (("datasets", datasets), ("other components", others)):
+        if count:
+            typer.echo(
+                f"warning: {capsule_dir}: {what} not in the AI-SBOM, which would be "
+                f"too large to read: {count}",
+                err=True,
+            )
 
 
 def echo_skipped_lines(

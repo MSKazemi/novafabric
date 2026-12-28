@@ -56,7 +56,8 @@ COMMANDS: dict[str, tuple[str, int]] = {
     ),
     "assure-baseline verify": ("--pin {doc} --capsule {cap} --run {run}", 2),
     "audit bundle": ("--data-dir {data} --output {out}/audit.zip", 0),
-    "audit coverage": ("--data-dir {data}", 0),
+    # 1: below the default threshold, because the capsule holds no score or eval result
+    "audit coverage": ("--data-dir {data}", 1),
     "audit map": ("--data-dir {data} --capsule {run}", 0),
     "audit report": ("--data-dir {data} --output {out}/report.json", 0),
     "capture-ui verify": ("--capsule {cap}", 0),
@@ -90,7 +91,7 @@ COMMANDS: dict[str, tuple[str, int]] = {
     "export-evidence": ("{cap} --output {out}/evidence.zip --key {key}", 0),
     "export-examiner bagit": ("{run} --output-dir {out}/bag --data-dir {cap}", 0),
     "export-examiner iso42001": (
-        "--output {out}/iso.zip --data-dir {data} --period 2026-01-01/2026-12-31",
+        "--output {out}/iso.zip --data-dir {base} --period 2026-01-01/2026-12-31",
         0,
     ),
     "export-examiner pccp": (
@@ -234,6 +235,8 @@ def stack(
         calls=[call("mc-001")],
         inputs={"application.json": b'{"applicant_ref": "sha256:abc"}'},
         facet=valid_facet(),
+        # inside the period of ``export-examiner iso42001``, which refuses an empty one
+        extra_manifest={"created_at": "2026-06-01T00:00:00+00:00"},
         seal=False,
         bind=False,
     )

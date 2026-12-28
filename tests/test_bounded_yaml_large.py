@@ -41,7 +41,7 @@ READ = [
     "- a: 1\n  b:\n  - c\n  - d: e\n-\n- - - x\n",
     "text: a long line\n  folded into one\n\n  and a second\nurl: http://host:80/a#b\n",
     "q: \"a \\\"quote\\\" and \\x41 \\u00e9 \\\n  joined\"\ns: 'it''s\n\n  two'\n",
-    "a: 1\na: 2\n1: x\ntrue: y\n1.0: z\n'1': w\n",
+    "1: x\n1.5: y\nfalse: z\n'1': w\n",  # keys that are not strings
     "---\n# a comment\na: 1  # another\n",
     "[a, b]\n",
     "plain\n",
@@ -51,6 +51,9 @@ READ = [
 
 #: What it leaves to the loader.
 LEFT = [
+    # A repeated key: the loader keeps the last value, or the sealed loader refuses.
+    "a: 1\na: 2\n",
+    "1: x\ntrue: y\n1.0: z\n",  # one key in Python
     "a: &x 1\nb: *x\n",
     "a: &x [1]\n",
     "a: !!str 1\n",

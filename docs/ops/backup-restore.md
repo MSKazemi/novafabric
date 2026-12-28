@@ -219,7 +219,9 @@ server's container). The set records the `pg_dump` version used at backup time.
 Capsule objects live in a content-addressed WORM store. Durability comes from
 the bucket, not from copies: enable **versioning + Object Lock** (S3),
 immutability policies (Azure/GCS), and cross-region replication per your DR
-tier. Two properties matter for restore:
+tier. (On Azure, the object capsule store's adapter accepts a container-level
+policy only with `container_policy_retention=True`.) Two properties matter for
+restore:
 
 - The store is **rebuildable**: the manifest chain lets NovaFabric re-index
   objects after a metadata-DB restore (`nova rebuild-metadata-db` /
@@ -284,6 +286,9 @@ verified interchange path that is stronger than tarring directories:
 # On the source instance: signed batch export (+ public key for the receiver)
 nova export-blob --dest ./exports/dr-2026-07 --since 2026-07-01 \
     --public-key-out export.pub.pem
+
+# After copying the folder: check the copy itself (its own blobs are read)
+nova verify ./copy/dr-2026-07/export-manifest.json --public-key export.pub.pem
 
 # On the target instance: verify + classify first, with zero writes
 nova import ./exports/dr-2026-07 --public-key export.pub.pem --dry-run
@@ -635,7 +640,8 @@ local stores (the ones it does not carry are listed below): `registry.db` (resto
 `capsules/`, `runs/`,
 `incidents.db`, `metadata.db`, `dek.db` (sensitive; restored 0600),
 `tsa_nonces.db`, `registries/` (legal holds, WORM locks, retention policies;
-restore adds missing files and never overwrites a live one, even with `--force`;
+restore adds missing files and never overwrites a live one, even with `--force`
+([how a live one is merged](#files-the-home-already-has));
 new in this release), `novaseal-merkle.db` (when local — a Postgres-backed seal
 log is skipped with a signed coverage row: it is in a set only when `--profile pg` dumped
 the database that holds it;
@@ -645,7 +651,9 @@ that reason, never `absent`),
 `dashboard.duckdb` (DuckDB-native snapshot; skipped honestly when a live
 `nova serve` holds the writer lock), `dashboard-audit.jsonl`, `spool/`, `scores/`
 (scores of sealed capsules), the
-hash-chained audit log, and a secret-redacted config. The signed manifest
+hash-chained audit log (restored 0600), and a secret-redacted config. Earlier seal logs that
+`novaseal.yaml` lists in `previous_merkle_dbs` are **not** taken: the `seal-previous-logs`
+coverage row names them and `nova restore` repeats it, so back them up yourself. The signed manifest
 carries a **coverage table** — absences and skips are recorded evidence,
 never silence. `dek-row-backups/`, the copies of key rows that
 [`nova pii dek-rows`](../cli-reference.md#nova-pii-dek-rows) makes (experimental), is left out on purpose: the files hold keys. `restore --force` moves a database's `-wal`/`-shm`/`-journal`
@@ -695,10 +703,29 @@ files aside together with it.
 **Erasure and import records (experimental, new in this release):** `evidence/erasure/`
 receipts (restored 0600), the erasure queue `erasure.db` (restored 0600) and
 `import-receipts/`. Restore adds the missing ones and never overwrites a live one,
-even with `--force`. Crypto-shred replay reads a receipt from the restored home when
+even with `--force` (see below). Crypto-shred replay reads a receipt from the restored home when
 the absolute path in the audit log no longer exists, and after that from the present
 home (`NOVAFABRIC_HOME`): see
 [A shred whose receipt is not found](#a-shred-whose-receipt-is-not-found).
+
+#### Files the home already has
+
+`restore --force` moves most data aside, but not the files under `registries/`, the erasure
+receipts, `erasure.db` or `import-receipts/`: those in the home are newer and are never
+replaced. Where the set's copy differs, the restore applies it as follows (experimental).
+
+| File | What the restore does |
+|---|---|
+| `registries/<r>/holds.jsonl` | Appends the holds that the live ledger lacks. A hold that is active in either stays active. A hold released after the set was taken stays released. |
+| `registries/<r>/worm.db` | Adds missing locks, keeps the later `locked_until` and every hold id. Stored bytes are never replaced. |
+| `erasure.db` | Adds missing requests and finishes a live open request that the set has finished. A finished request is not changed. |
+| anything else (a retention policy, a receipt), or one of the above that cannot be read or merged | Keeps the live file and fails the restore. |
+
+The `extract` step names what was merged. When something could not be applied, a failed
+`live-state` step names each file and why, the other steps still run, and the command exits 1.
+Extract the set's copy into an empty directory (`tar -xzf <set> <path>`), compare it with the
+live file and apply by hand what you need. Running the same restore again fails again for as
+long as the two files differ.
 
 **Not in a `local` set**, and named in its coverage table: `tokens.jsonl`,
 `.serve-token` and `.server-token` (issue new ones after a restore);
@@ -810,6 +837,15 @@ under `<home>/keys`, such as the evidence-signing key; the `keys` coverage row
 names them, and is `skipped` when a configured key or certificate file is not
 there. A manifest-only set holds no keys. Read the row before you rely on a set.
 
+Where `--restore-keys` puts them (experimental): a `key_path` or `cert_path` that the
+restored `novaseal.yaml` names inside the target home is written there (`--force` moves a
+file already there aside). Nothing is written outside the home; such a file lands in the home
+root. The `seal-config` step then fails the restore when `novaseal.yaml` names a file that is
+not there or is not the one backed up, or names a missing `merkle_db`, or when capture reads
+another configuration (`NOVAFABRIC_SEAL_CONFIG`). That is usual for a restore into a home at
+another path: change the paths in `novaseal.yaml`, or move the files. The local CA of
+`nova seal init` (`ca.crt.pem`, `ca.key.pem`) is not in a set; the restore says so.
+
 **Automated pg restore (ADR-0217 — works today):** `nova restore` now
 restores `pg-dump` sets: a non-empty target DB is refused without `--force`
 (which first writes `db.pre-restore.pgdump` into the `.pre-restore-…/`
@@ -902,7 +938,7 @@ key and decide by hand. Otherwise:
 - **The shred was logged after the set was taken:** the key in the set is the destroyed one. Destroy
   it in the restored home before anything reads it:
   `NOVAFABRIC_HOME=<restored home> nova pii erase <subject> --retention-months 0`. Without the
-  option a key younger than the retention window is kept (deferred).
+  option a key used within the retention window is kept (deferred).
 - **The shred was logged before the set was taken:** the key was made after the shred. Keep it.
 
 Asking only whether the subject was captured again is not enough: it can have been captured again and
@@ -1169,7 +1205,8 @@ nova pii dek-rows remove <row-id> --confirm
 ```
 
 The command refuses under a legal hold, the `legal_hold` of a retention binding or a WORM lock (exit 3), and inside the
-retention window (pass `--retention-months 0` when the erasure was made without one). A row for which no erasure is on
+retention window, [counted as `nova pii erase` counts it](../cli-reference.md#pii-erase-window) (pass
+`--retention-months 0` when the erasure was made without one). A row for which no erasure is on
 record needs `--no-erasure-record`: the audit log may be missing, begin after the key was made or not have the erasure, or
 `NOVA_PII_PEPPER` may not be set. If such a row also shows no subject, it needs `--owner-unknown` as well. Give these only
 after step 5 above.

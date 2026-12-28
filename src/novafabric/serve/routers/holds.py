@@ -22,6 +22,7 @@ still be released, and every deletion gate keeps honouring them.
 from __future__ import annotations
 
 import asyncio
+import logging
 from collections.abc import Callable
 from typing import Any
 
@@ -33,6 +34,7 @@ from novafabric.retention.holds import (
     MAX_REASON_CHARS,
     HoldAuditUnavailableError,
     HoldLocations,
+    HoldLockError,
     HoldNotFoundError,
     InvalidRegistryNameError,
     LedgersTooLargeError,
@@ -44,6 +46,8 @@ from novafabric.retention.holds import (
 )
 from novafabric.serve.documented_refusals import documented_refusals
 from novafabric.serve.mutation_audit import unrecorded
+
+logger = logging.getLogger(__name__)
 
 #: Prefix of the actor recorded in the hash-chained audit log for holds placed or
 #: released here. The full actor is ``serve-api:<credential fingerprint>``: the
@@ -205,7 +209,9 @@ def build_holds_router(
             )
         lost: list[str] = []
         try:
-            record = place_hold(
+            # Off the loop: it waits for a delete that is running.
+            record = await asyncio.to_thread(
+                place_hold,
                 body.registry,
                 body.reason,
                 body.duration_days,
@@ -215,6 +221,13 @@ def build_holds_router(
         except HoldAuditUnavailableError:
             raise HTTPException(
                 status_code=503, detail="the audit log cannot be written, so no hold was placed"
+            ) from None
+        except HoldLockError as exc:
+            logger.error("no hold was placed: %s", exc)  # the path stays in the log
+            raise HTTPException(
+                status_code=503,
+                detail="the legal holds cannot be locked, so no hold was placed; "
+                "the server log names the file and the remedy",
             ) from None
         except InvalidRegistryNameError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from None
@@ -246,6 +259,13 @@ def build_holds_router(
         except HoldAuditUnavailableError:
             raise HTTPException(
                 status_code=503, detail="the audit log cannot be written, so no hold was released"
+            ) from None
+        except HoldLockError as exc:
+            logger.error("the hold release did not finish: %s", exc)
+            raise HTTPException(
+                status_code=503,
+                detail="the legal holds cannot be locked, so the release did not finish; "
+                "list the holds; the server log names the file and the remedy",
             ) from None
         except InvalidRegistryNameError:
             raise HTTPException(status_code=400, detail="invalid hold_id") from None

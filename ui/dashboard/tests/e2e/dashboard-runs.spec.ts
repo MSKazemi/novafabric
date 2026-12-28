@@ -238,7 +238,7 @@ test.describe('replay error states (#269)', () => {
     await confirmReplay(page, /^semantic$/i, 'Semantic similarity analysis', 'Run semantic analysis');
 
     await expect(page.getByRole('button', {
-      name: /^Error: Semantic replay: no similarity score — no model calls to compare/,
+      name: /^Info: Semantic replay: no similarity score — no model calls to compare/,
     })).toBeVisible();
     await expect(successToasts(page)).toHaveCount(0);
 

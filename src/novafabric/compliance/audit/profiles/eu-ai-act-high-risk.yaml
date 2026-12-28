@@ -59,6 +59,7 @@ controls:
         description: Tool permission records (not evidence of human review)
 
   - id: AIA-ART15-ACCURACY
+    asks_about: evaluation
     title: Accuracy, robustness and cybersecurity (Art. 15)
     description: >
       High-risk AI systems must be designed and developed so that they achieve

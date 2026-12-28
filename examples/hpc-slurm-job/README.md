@@ -47,6 +47,10 @@ Neither capture nor `nova validate` needs a network, so only the install needs o
 `PATH` it prints a `skip:` message pointing at the no-scheduler path below and
 exits 0, rather than failing on a laptop, a CI runner or a fresh clone.
 
+If the job cannot write under the capsule directory (no permission, a read-only or stale mount),
+`job.sbatch` says so in the job's error file and runs the payload without capture, with no capsule.
+Check for the capsule, not only for the job's exit status.
+
 ### Two things that will bite you, both measured on a real cluster
 
 1. **`dirname "$0"` does not point at your files.** Slurm copies the batch script

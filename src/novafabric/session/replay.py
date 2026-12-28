@@ -7,6 +7,12 @@ per-capsule contract, no bypass of the inherited safety defaults. The output
 is one additive ``SessionReplayResult`` record (schema
 ``schemas/session-replay-result.schema.json``, v0.1.0).
 
+What a ``reproduced`` turn says depends on its mode: ``mocked`` means the
+command exited 0 and replay found no failing divergence -- its output and files
+are compared by the separate ``fidelity`` verdict (ADR-0321), which does not
+change the status; ``forensic``, ``exact`` and ``semantic`` turns run nothing
+and compare no output with the recorded run.
+
 Honesty rules (ADR-0123 D5):
 
 - a member that is ``missing`` or ``tampered`` (per the ADR-0122 view
@@ -56,7 +62,13 @@ from pydantic import BaseModel, Field
 from novafabric._capsule_fs import CapsuleEntryError
 from novafabric._command_line import nova_command
 from novafabric._paths import default_replays_dir
-from novafabric.replay._engine import ReplayEngine, _load_replay_policy, _read_jsonl
+from novafabric._safe_path import publish_text
+from novafabric.replay._engine import (
+    MASKING_ERROR_TYPE,
+    ReplayEngine,
+    _load_replay_policy,
+    _read_jsonl,
+)
 from novafabric.replay._flags import ReplayFlags
 from novafabric.replay._policy import PolicyEvaluator
 from novafabric.session.manifest import (
@@ -75,6 +87,7 @@ SessionReplayMode = Literal["forensic", "mocked", "semantic", "exact"]
 DivergencePolicy = Literal["stop", "continue"]
 TurnStatus = Literal["reproduced", "diverged", "refused", "skipped"]
 SessionVerdict = Literal["reproduced", "diverged", "refused", "partial"]
+FidelityVerdict = Literal["faithful", "diverged", "failed", "not_compared"]
 
 
 SESSION_REPLAY_PLAN_VERSION = "0.1.0"
@@ -107,10 +120,14 @@ class TurnReplayResult(BaseModel):
     state_out_hash: str | None = None
     state_seam_match: bool | None = None
     divergence: dict[str, str] | None = None
+    #: The engine's fidelity verdict (ADR-0321); only a ``mocked`` turn that ran has one.
+    fidelity: FidelityVerdict | None = None
+    #: Why the verdict is not ``faithful``, for display; the replay result holds it.
+    fidelity_reason: str | None = Field(default=None, exclude=True)
 
     def to_json_dict(self) -> dict[str, Any]:
         # The graduated schema requires every nullable key to be present.
-        return {
+        data: dict[str, Any] = {
             "sequence": self.sequence,
             "source_capsule_id": self.source_capsule_id,
             "effective_mode": self.effective_mode,
@@ -121,6 +138,9 @@ class TurnReplayResult(BaseModel):
             "state_seam_match": self.state_seam_match,
             "divergence": dict(self.divergence) if self.divergence else None,
         }
+        if self.fidelity is not None:  # optional in the schema
+            data["fidelity"] = self.fidelity
+        return data
 
 
 class SessionReplayResult(BaseModel):
@@ -140,6 +160,10 @@ class SessionReplayResult(BaseModel):
     range: tuple[int, int] | None = None
     #: Per-turn mode pins (D6) that were in force, keyed by sequence.
     turn_mode_policy: dict[int, SessionReplayMode] | None = None
+    #: Why turns were not compared (optional in the schema).
+    notes: str | None = None
+    #: Turns the run selected; more than ``len(turns)`` after a halt. Not in the record.
+    turns_selected: int = Field(default=0, exclude=True)
 
     def to_json_dict(self) -> dict[str, Any]:
         data: dict[str, Any] = {
@@ -162,6 +186,8 @@ class SessionReplayResult(BaseModel):
             data["turn_mode_policy"] = {
                 str(seq): mode for seq, mode in sorted(self.turn_mode_policy.items())
             }
+        if self.notes:
+            data["notes"] = self.notes
         return data
 
 
@@ -242,7 +268,10 @@ def _for_session(message: str, capsule_dir: str) -> str:
 
 
 def _replay_turn(
-    resolved: ResolvedMember, mode: SessionReplayMode, base_dir: Path
+    resolved: ResolvedMember,
+    mode: SessionReplayMode,
+    base_dir: Path,
+    not_compared: list[str],
 ) -> TurnReplayResult:
     """Replay one resolved member through the existing per-capsule engine."""
     member = resolved.member
@@ -285,6 +314,23 @@ def _replay_turn(
     if result.status == "aborted":
         message = (result.error or {}).get("message", "replay aborted")
         return _refused_turn(resolved, mode, _for_session(str(message), resolved.capsule_dir))
+    if mode == "semantic" and result.similarity_score is None:
+        # Fewer than 2 responses, or a limit cut the comparison: with nothing
+        # compared the turn neither reproduced nor diverged.
+        not_compared.append(
+            f"turn {member.sequence} not compared: {result.divergence_reason}"
+        )
+        return TurnReplayResult(
+            sequence=member.sequence,
+            source_capsule_id=member.run_id,
+            effective_mode=mode,
+            status="skipped",
+            replay_capsule_id=result.replay_id,
+        )
+    # A replay whose capsule could not be masked has failed whatever it compared
+    # (`nova replay` exits non-zero before the gate), so it carries no verdict.
+    masking_failed = (result.error or {}).get("type") == MASKING_ERROR_TYPE
+    fidelity = {} if masking_failed else result.fidelity or {}
     if result.status == "success":
         return TurnReplayResult(
             sequence=member.sequence,
@@ -292,6 +338,8 @@ def _replay_turn(
             effective_mode=mode,
             status="reproduced",
             replay_capsule_id=result.replay_id,
+            fidelity=fidelity.get("verdict"),
+            fidelity_reason=fidelity.get("reason"),
         )
     # Non-zero exit (or any other engine failure): the turn re-executed but
     # did not reproduce — a soft divergence, localized to this turn.
@@ -306,14 +354,18 @@ def _replay_turn(
             "kind": "replay_failed",
             "detail": _for_session(str(message), resolved.capsule_dir),
         },
+        fidelity=fidelity.get("verdict"),
+        fidelity_reason=fidelity.get("reason"),
     )
 
 
 def _whole_session_verdict(turns: list[TurnReplayResult]) -> SessionVerdict:
     if any(t.status == "refused" for t in turns):
         return "refused"
-    if any(t.status != "reproduced" for t in turns):
+    if any(t.status == "diverged" for t in turns):
         return "diverged"
+    if any(t.status == "skipped" for t in turns):
+        return "partial"
     return "reproduced"
 
 
@@ -422,11 +474,11 @@ def replay_session(
 
     started_at = _now()
     turns: list[TurnReplayResult] = []
-    for member in resolved:
-        if not _in_range(member, selected):
-            continue
+    not_compared: list[str] = []
+    members = [member for member in resolved if _in_range(member, selected)]
+    for member in members:
         effective = pins.get(member.member.sequence, mode)
-        turn = _replay_turn(member, effective, replays_dir)
+        turn = _replay_turn(member, effective, replays_dir, not_compared)
         turns.append(turn)
         if turn.status == "refused" and not continue_past_refusal:
             break  # hard refusal: never silently proceed (ADR-0123 D5)
@@ -445,6 +497,8 @@ def replay_session(
         continue_past_refusal=continue_past_refusal,
         range=selected,
         turn_mode_policy=pins or None,
+        notes="; ".join(not_compared) or None,
+        turns_selected=len(members),
     )
 
 
@@ -533,5 +587,4 @@ def write_session_replay_result(result: SessionReplayResult, output_dir: Path) -
     check_export_directory(output_dir)
     output_dir.mkdir(parents=True, exist_ok=True)
     path = output_dir / SESSION_REPLAY_RESULT_FILENAME
-    path.write_text(json.dumps(result.to_json_dict(), indent=2) + "\n", encoding="utf-8")
-    return path
+    return publish_text(path, json.dumps(result.to_json_dict(), indent=2) + "\n", chosen=False)

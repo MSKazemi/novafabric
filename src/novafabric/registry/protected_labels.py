@@ -37,7 +37,9 @@ Invariants (ADR-0114 D1–D3; spec ``the private design/spec/protected-labels-v0
 * **Policy gate** — ``pending → applied`` additionally requires the
   snapshotted ``policy_ref`` Rego policy (ADR-0019) to allow; ``policy_ref``
   absent means the built-in default policy (exactly the distinctness
-  invariants, enforced in code — local-first, no OPA needed).
+  invariants, enforced in code — local-first, no OPA needed). A ``policy_ref``
+  is stored as an absolute path; a blank or relative stored one refuses. Every
+  decision of the gate, allow or deny, is written to the audit log.
 * **Atomic apply** — the ``asset_label_history`` audit row (ADR-0113,
   sharing the pending move's ULID as ``move_id``) and the state transition
   commit in one SQLite transaction; a protected label is never half-moved.
@@ -54,13 +56,16 @@ import logging
 import os
 import sqlite3
 import stat
+import uuid
 from collections.abc import Callable
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
 from novafabric._decode_error import without_document
+from novafabric.audit import AuditEventType, AuditLog, resolve_audit_log_path
 from novafabric.capture._ulid import new_ulid
+from novafabric.policy import PolicyDecision
 from novafabric.registry import labels as _labels
 from novafabric.registry.labels import (
     LabelError,
@@ -125,6 +130,10 @@ class PendingProtectionChangeExistsError(LabelError):
 
 class ProtectionChangeNotFoundError(LabelError):
     """No protection change matches the requested ``change_id``."""
+
+
+class PolicyAuditUnavailableError(LabelError):
+    """The policy decision cannot be recorded, so the move is not decided."""
 
 
 #: The largest count an SQLite ``INTEGER`` column holds.
@@ -455,6 +464,28 @@ def protected_labels_pointing_at(
     return held
 
 
+def _anchored_policy_ref(policy_ref: str | None) -> str | None:
+    """*policy_ref* as it is stored: absent, or an absolute path.
+
+    A relative path is anchored at the directory of whoever names it, so every
+    checker later reads that one file, wherever they run from. ``..`` is kept:
+    collapsing it as text would name another file behind a symlink.
+
+    Raises:
+        ValueError: empty or blank, such as an unset shell variable.
+    """
+    if policy_ref is None:
+        return None
+    if not policy_ref.strip():
+        raise ValueError(
+            "policy_ref must not be empty or blank; leave it out "
+            "(no --policy-ref) for the built-in default policy"
+        )
+    if Path(policy_ref).is_absolute():
+        return policy_ref
+    return str(Path.cwd() / policy_ref)
+
+
 def protect_label(
     asset_name: str,
     label: str,
@@ -478,9 +509,13 @@ def protect_label(
     :func:`approve_protection_change`. Any in-flight pending move keeps resolving
     under its propose-time snapshot (spec §Edge cases).
 
+    A relative *policy_ref* is stored as an absolute path, anchored at the
+    current directory.
+
     Raises:
         ProtectionRelaxationRequiresApprovalError: the change would relax an
             active protection.
+        ValueError: *policy_ref* is empty or blank.
     """
     validate_label_name(label)
     if label == RESERVED_LABEL_LATEST:
@@ -491,6 +526,7 @@ def protect_label(
         raise ValueError("required_approvals must be >= 1")
     if required_approvals > _MAX_APPROVALS:
         raise ValueError(f"required_approvals must be at most {_MAX_APPROVALS}")
+    policy_ref = _anchored_policy_ref(policy_ref)
     conn = _open(db_path)
     try:
         _lock_for_write(conn)
@@ -505,7 +541,11 @@ def protect_label(
             raise ProtectionRelaxationRequiresApprovalError(
                 f"'{label}' on '{asset_name}' is protected "
                 f"(required approvals: {current['required_approvals']}"
-                + (f", policy: {current['policy_ref']}" if current["policy_ref"] else "")
+                + (
+                    f", policy: {current['policy_ref']!r}"
+                    if current["policy_ref"] is not None
+                    else ""
+                )
                 + "). Removing or weakening that protection needs the same maker-checker "
                 "as a move (ADR-0114): propose it with propose_protection_change "
                 "(`nova label protect ... --identity <maker>`) and have distinct "
@@ -606,7 +646,8 @@ def is_protection_relaxation(
     if required_approvals < int(current["required_approvals"]):
         return True
     current_policy = current["policy_ref"]
-    return bool(current_policy) and policy_ref != current_policy
+    # A stored blank refuses every move, so dropping it is a relaxation as well.
+    return current_policy is not None and policy_ref != current_policy
 
 
 def _canonical(obj: dict[str, Any]) -> bytes:
@@ -741,6 +782,7 @@ def propose_protection_change(
         raise ValueError("required_approvals must be >= 1")
     if required_approvals > _MAX_APPROVALS:
         raise ValueError(f"required_approvals must be at most {_MAX_APPROVALS}")
+    policy_ref = _anchored_policy_ref(policy_ref)
     trust = trust_list or load_signer_trust_list()
     conn = _open(db_path)
     try:
@@ -1305,21 +1347,40 @@ def _read_policy_source(path: Path) -> str:
         raise ValueError(f"not UTF-8 text (byte {exc.start})") from without_document(exc)
 
 
-def _policy_gate(record: dict[str, Any], approver: str) -> tuple[bool, str]:
+def _gate_decision(allow: bool, reason: str) -> PolicyDecision:
+    """A decision taken here, without an engine, with an id to audit it under."""
+    return PolicyDecision(allow=allow, reason=reason, decision_id=str(uuid.uuid4()))
+
+
+def _policy_gate(record: dict[str, Any], approver: str) -> PolicyDecision:
     """Evaluate the snapshotted Rego policy (ADR-0019) for a ready move.
 
     ``policy_ref`` absent → the built-in default protected-label policy,
     which is exactly the ADR-0003 distinctness invariants — already enforced
     in code before this gate runs, so the default allows. A named policy that
-    cannot be read, or cannot be evaluated (no ``opa``), fails closed.
+    cannot be read, or cannot be evaluated (no ``opa``), fails closed. So does a
+    record stored with a blank ``policy_ref``, or with a relative one: it does
+    not say which file was meant, and each checker would read their own.
     """
     policy_ref = record.get("policy_ref")
-    if not policy_ref:
-        return True, "built-in default policy (distinct-approver invariants)"
+    if policy_ref is None:
+        return _gate_decision(True, "built-in default policy (distinct-approver invariants)")
+    if not policy_ref.strip() or not Path(policy_ref).is_absolute():
+        kind = "a relative path" if policy_ref.strip() else "blank"
+        return _gate_decision(
+            False,
+            f"the stored policy_ref {policy_ref!r} is {kind}, so it names no one file "
+            "(fail-closed). Reject this move, run 'nova label protect' with the "
+            "absolute path of the policy and --required-approvals "
+            f"{record.get('required_approvals', '<the current number>')} (left out, it "
+            "proposes 1; a protection change needs approval), and propose the move again",
+        )
     try:
         source = _read_policy_source(Path(policy_ref))
     except (OSError, ValueError) as exc:
-        return False, f"policy_ref '{policy_ref}' unreadable (fail-closed): {exc}"
+        return _gate_decision(
+            False, f"policy_ref '{policy_ref}' unreadable (fail-closed): {exc}"
+        )
 
     from novafabric.policy import (  # noqa: PLC0415 — lazy: only custom policies
         NoopEngine,
@@ -1343,17 +1404,51 @@ def _policy_gate(record: dict[str, Any], approver: str) -> tuple[bool, str]:
     if isinstance(engine, NoopEngine):
         # A named policy that cannot be evaluated refuses, exactly like one that
         # cannot be read: NoopEngine's "allow" means "nothing checked" (rlr-03).
-        return False, (
+        return _gate_decision(
+            False,
             f"policy_ref '{policy_ref}' is set but no policy engine is available "
-            "(opa not found) — fail-closed"
+            "(opa not found) — fail-closed",
         )
     if isinstance(engine, OpaEngine):
         decision = engine.evaluate(input_, policy_source=source)
     else:
         decision = engine.evaluate(input_)
-    return decision.allow, decision.reason or (
-        "allowed" if decision.allow else "denied"
+    return decision.model_copy(
+        update={"reason": decision.reason or ("allowed" if decision.allow else "denied")}
     )
+
+
+def _audit_gate_decision(
+    decision: PolicyDecision, record: dict[str, Any], actor: str
+) -> None:
+    """Record *decision* in the audit log, where ``nova policy explain`` finds it.
+
+    Written before the move is applied or the approval committed.
+
+    Raises:
+        PolicyAuditUnavailableError: the log cannot be written.
+    """
+    path = resolve_audit_log_path()
+    try:
+        AuditLog(path).append(
+            event_type=(
+                AuditEventType.POLICY_ALLOW if decision.allow else AuditEventType.POLICY_DENY
+            ),
+            actor=actor,
+            resource_id=f"{record['asset_name']}@{record['proposed_version']}",
+            details={
+                "decision_id": decision.decision_id,
+                "reason": decision.reason,
+                "action": "label.protected_move",
+                "label": record["label"],
+                "move_id": record["move_id"],
+            },
+        )
+    except OSError as exc:
+        raise PolicyAuditUnavailableError(
+            f"cannot record the policy decision in the audit log at {path}: {exc} — "
+            "nothing was changed; fix the log and approve again"
+        ) from exc
 
 
 def _verify_maker(
@@ -1468,11 +1563,15 @@ def approve_move(
     Apply is atomic: the ADR-0113 ``asset_label_history`` row (reusing this
     move's ULID) and the state transition commit together.
 
+    Every decision of the policy gate, allow or deny, is written to the audit
+    log; a deny names its ``decision_id`` in ``detail``.
+
     Raises:
         KeyNotFoundError: no keyring key exists for *identity*.
         SignerVerificationError: trust list missing/malformed, or a signature or
             binding fails (``exc.party`` names the side).
         SelfApprovalError: maker and checker share an identity or a key.
+        PolicyAuditUnavailableError: the audit log cannot be written.
     """
     validate_label_name(label)
     trust = trust_list or load_signer_trust_list()
@@ -1583,11 +1682,15 @@ def approve_move(
             detail = f"pending ({len(distinct)}/{required} distinct approvals)"
             return _refreshed(conn, asset_name, move_id), detail
 
-        allow, reason = _policy_gate(_move_record(conn, row), checker.identity)
-        if not allow:
+        pending = _move_record(conn, row)
+        decision_made = _policy_gate(pending, checker.identity)
+        # On failure the open transaction is dropped: no apply, no approval.
+        _audit_gate_decision(decision_made, pending, checker.identity)
+        if not decision_made.allow:
             conn.commit()  # the approval itself is still recorded
             return _refreshed(conn, asset_name, move_id), (
-                f"pending (policy denied: {reason})"
+                f"pending (policy denied: {decision_made.reason}; "
+                f"decision_id={decision_made.decision_id})"
             )
 
         # ---- atomic apply: history row + state transition, one commit ----

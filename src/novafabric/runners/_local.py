@@ -25,6 +25,7 @@ from pathlib import Path
 from types import FrameType
 from typing import Any
 
+from novafabric.capture._output_tail import LOOKAHEAD_BYTES, note_stream
 from novafabric.capture._run_lock import record_group
 from novafabric.runners._sitecustomize import HOOK_LOADER as _HOOK_LOADER
 from novafabric.runners._types import (
@@ -86,7 +87,12 @@ class _Drain:
         # closes it at EOF.
         self._fd = os.dup(pipe.fileno())
         self._buf = bytearray()
+        #: What followed the cap; never stored (``capture/_output_tail.py``).
+        self._ahead = bytearray()
         self.dropped = 0
+        #: Set by :meth:`collect`: a process still held the pipe.
+        self.held = False
+        self.failed = False
         self._lock = threading.Lock()
         self._thread = threading.Thread(target=self._run, name=f"nf-drain-{name}", daemon=True)
         self._thread.start()
@@ -101,8 +107,10 @@ class _Drain:
                     keep = max(0, OUTPUT_CAP_BYTES - len(self._buf))
                     self._buf += chunk[:keep]
                     self.dropped += len(chunk) - min(keep, len(chunk))
+                    if keep < len(chunk):
+                        self._ahead += chunk[keep : keep + LOOKAHEAD_BYTES - len(self._ahead)]
         except OSError:
-            return
+            self.failed = True
         finally:
             os.close(self._fd)
 
@@ -122,8 +130,11 @@ class _Drain:
             self._thread.join(min(remaining, _SIGNAL_POLL_S))
             if check is not None:
                 check()
+        self.held = self._thread.is_alive()  # read first: what follows is its output
         with self._lock:
             data = bytes(self._buf)
+            note_stream(self.name, data, bytes(self._ahead), capped=self.dropped > 0,
+                        failed=self.failed)
             if self.dropped:
                 data += (
                     f"\n[novafabric] {self.dropped} byte(s) of {self.name} not kept "
@@ -132,10 +143,21 @@ class _Drain:
         return data, not self._thread.is_alive()
 
 
+def _incomplete(*streams: str) -> dict[str, Any]:
+    """``runner_metadata`` saying that *streams* may lack output; empty for none."""
+    if not streams:
+        return {}
+    return {"output_capture": "incomplete", "incomplete_streams": list(streams)}
+
+
 def _collect(
     drains: tuple[_Drain, _Drain], grace: float, check: Callable[[], None] | None = None
 ) -> tuple[bytes, bytes, dict[str, Any]]:
-    """Both streams, a note when output may be incomplete, and truncation counts."""
+    """Both streams, a note when output may be incomplete, and what was lost.
+
+    The last item is ``runner_metadata``: the truncation counts, and
+    :func:`_incomplete` for a stream that was capped, still held or not read to its end.
+    """
     stdout, out_done = drains[0].collect(grace, check)
     stderr, err_done = drains[1].collect(grace if out_done else 0.0, check)
     if not (out_done and err_done):
@@ -146,6 +168,7 @@ def _collect(
     metadata: dict[str, Any] = {
         f"{d.name}_truncated_bytes": d.dropped for d in drains if d.dropped
     }
+    metadata.update(_incomplete(*(d.name for d in drains if d.dropped or d.held or d.failed)))
     return stdout, stderr, metadata
 
 #: Signals that end ``nova capture`` and are forwarded to the workload's process group.
@@ -216,7 +239,7 @@ def _interrupted(
         stdout, stderr, metadata = _collect(drains, _DRAIN_TIMEOUT_S, target.check_escape)
     except (Exception, KeyboardInterrupt):
         # A repeated Ctrl-C here is the same request as the first: stop.
-        stdout, stderr, metadata = b"", b"", {}
+        stdout, stderr, metadata = b"", b"", _incomplete("stdout", "stderr")
     return interrupted_job_result(exc, stdout=stdout, stderr=stderr, runner_metadata=metadata)
 
 
@@ -403,6 +426,7 @@ class LocalRunner:
                 runner_status="killed",
                 stderr=f"[novafabric] {reason}".encode(),
                 runner_error=reason,
+                runner_metadata=_incomplete("stdout", "stderr"),
             )
         try:
             target.attach(pgid)  # delivers a signal that arrived during the spawn
@@ -504,13 +528,14 @@ class LocalRunner:
                 return RunnerJobResult(
                     exit_code=127,
                     runner_status="failed_setup",
-                    stderr=reason.encode(),
+                    # Escaped, as in ``_poll.read_log_pair``: argv[0] need not be UTF-8.
+                    stderr=reason.encode(errors="backslashreplace"),
                     runner_error=reason,
                 )
             except Exception as exc:
                 return RunnerJobResult(
                     exit_code=127,
                     runner_status="failed_setup",
-                    stderr=str(exc).encode(),
+                    stderr=str(exc).encode(errors="backslashreplace"),
                     runner_error=str(exc),
                 )

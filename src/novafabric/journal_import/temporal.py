@@ -538,4 +538,4 @@ def write_temporal_capsule(
     finalized = finalize_in_process_capsule(
         writer.capsule_dir, manifest, run_id=run_id, writer=writer
     )
-    return writer.capsule_dir, finalized
+    return base_dir / run_id, finalized

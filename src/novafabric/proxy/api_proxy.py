@@ -83,8 +83,11 @@ from novafabric.capture.hooks._sdk_streams import (
 from novafabric.capture.hooks._tool_call_refs import (
     anthropic_tool_call_refs_with_dropped,
     note_dropped_tool_calls,
+    note_other_tool_calls,
+    openai_custom_calls,
     openai_tool_call_refs_with_dropped,
     parse_tool_arguments,
+    responses_custom_calls,
     tool_delta_position,
 )
 from novafabric.capture.hooks._unlisted_host import PROXY_ACCOUNT_HEADER
@@ -429,6 +432,12 @@ def _merge_openai_streaming_response(body: bytes) -> dict[str, Any]:
                         "type": "function",
                         "function": {"name": [], "arguments": []},
                     })
+                    custom = tc.get("custom")
+                    if isinstance(custom, dict):
+                        pieces_by_key = target.setdefault("custom", {"name": [], "input": []})
+                        for key, pieces in pieces_by_key.items():
+                            if isinstance(custom.get(key), str):
+                                pieces.append(custom[key])
                     if isinstance(tc.get("id"), str) and tc["id"]:
                         target["id"] = tc["id"]
                     if isinstance(tc.get("type"), str):
@@ -437,6 +446,15 @@ def _merge_openai_streaming_response(body: bytes) -> dict[str, Any]:
                         for key, pieces in target["function"].items():
                             if isinstance(fn.get(key), str):
                                 pieces.append(fn[key])
+
+            legacy = delta.get("function_call")
+            if isinstance(legacy, dict):
+                call_pieces = slot["message"].setdefault(
+                    "function_call", {"name": [], "arguments": []}
+                )
+                for key, pieces in call_pieces.items():
+                    if isinstance(legacy.get(key), str):
+                        pieces.append(legacy[key])
 
             finish = choice.get("finish_reason")
             if isinstance(finish, str) and finish:
@@ -450,6 +468,12 @@ def _merge_openai_streaming_response(body: bytes) -> dict[str, Any]:
             message["tool_calls"] = [by_index[i] for i in sorted(by_index)]
             for call in message["tool_calls"]:
                 call["function"] = {k: "".join(v) for k, v in call["function"].items()}
+                if "custom" in call:
+                    call["custom"] = {k: "".join(v) for k, v in call["custom"].items()}
+        if "function_call" in message:
+            message["function_call"] = {
+                k: "".join(v) for k, v in message["function_call"].items()
+            }
         if "refusal" in message:
             message["refusal"] = "".join(message["refusal"])
             # A refused choice delivered no content: null, not the empty text.
@@ -494,6 +518,7 @@ def _record_responses_reply(
             record[attr] = value
     choice, dropped = responses_choice(response)
     note_dropped_tool_calls(record, dropped)
+    note_other_tool_calls(record, [[0, call] for call in responses_custom_calls(response)])
     if choice:
         record["gen_ai.response.choices"] = [choice]
         if choice["finish_reason"] is not None:
@@ -1133,6 +1158,7 @@ class ApiProxy:
                 # -- the same one the SDK hooks write (issue #12).
                 dropped = 0
                 refusals: list[list[Any]] = []
+                other_calls: list[list[Any]] = []
                 for c in choices:
                     message_obj = c.get("message") if isinstance(c, dict) else None
                     if isinstance(message_obj, dict):
@@ -1141,6 +1167,10 @@ class ApiProxy:
                         if isinstance(refusal, str) and refusal:
                             refusals.append([c.get("index", 0), refusal])
                     if isinstance(message_obj, dict) and "tool_calls" in message_obj:
+                        other_calls.extend(
+                            [c.get("index", 0), call]
+                            for call in openai_custom_calls(message_obj)
+                        )
                         refs, n_dropped = openai_tool_call_refs_with_dropped(message_obj)
                         dropped += n_dropped
                         if refs:
@@ -1148,6 +1178,7 @@ class ApiProxy:
                         else:
                             del message_obj["tool_calls"]
                 note_dropped_tool_calls(record, dropped)
+                note_other_tool_calls(record, other_calls)
                 if refusals:
                     record["extensions"][REFUSAL_EXT] = refusals
                 raw_finishes: list[str] = []

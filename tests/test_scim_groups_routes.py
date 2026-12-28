@@ -680,3 +680,39 @@ def test_a_misspelt_members_key_below_the_schema_name_is_refused(
     assert repr(key) in refused.json()["detail"]
     assert (ignored.status_code, len(ignored.json()["members"])) == (200, 1), ignored.text
     assert "writer" in rbac_store.get_roles("alice@example.com")
+
+
+# A retry finds the removed members by reading the saved group, so a request that fails part
+# way must not have saved the removal already.
+
+
+@pytest.mark.parametrize("method", ["put", "patch-remove-all", "delete"])
+def test_a_retried_removal_revokes_the_role_from_every_removed_member(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch, method: str
+) -> None:
+    names = ["retry-ann@example.com", "retry-ben@example.com"]
+    ids = [_create_user(client, name)["id"] for name in names]
+    group = _create_group(client, "Engineering", ids)
+
+    def send() -> int:
+        if method == "put":
+            return _put_group(client, group["id"], "Engineering", []).status_code
+        if method == "delete":
+            return client.delete(f"/scim/v2/Groups/{group['id']}", headers=_hdrs()).status_code
+        return _patch(client, group["id"], {"op": "remove", "path": "members"}).status_code
+
+    real = rbac_store.revoke_role
+    calls: list[str] = []
+
+    def fail_on_the_second(subject: str, role: str, **kwargs: Any) -> Any:
+        calls.append(subject)
+        if len(calls) == 2:
+            raise RuntimeError("the database is locked")
+        return real(subject, role, **kwargs)
+
+    monkeypatch.setattr(rbac_store, "revoke_role", fail_on_the_second)
+    assert send() == 500
+    assert sorted(_members(client, group["id"])) == sorted(ids)
+
+    assert send() in (200, 204)
+    assert [rbac_store.get_roles(name) for name in names] == [[], []]

@@ -13,6 +13,7 @@ import json
 import logging
 import os
 import sqlite3
+import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -367,6 +368,7 @@ def build_runs_index(
     incremental: bool = True,
     trust_stamps: bool = False,
     index_content: bool = True,
+    commit_each: bool = False,
 ) -> int:
     """Populate runs_cache from the capsule filesystem; return rows inserted.
 
@@ -378,6 +380,7 @@ def build_runs_index(
         incremental=incremental,
         trust_stamps=trust_stamps,
         index_content=index_content,
+        commit_each=commit_each,
     ).inserted
 
 
@@ -388,6 +391,7 @@ def index_runs(
     incremental: bool = True,
     trust_stamps: bool = False,
     index_content: bool = True,
+    commit_each: bool = False,
 ) -> RunsIndexResult:
     """Populate runs_cache from the capsule filesystem.
 
@@ -413,12 +417,17 @@ def index_runs(
 
     Without ``index_content`` the text of the capsules is not added to the content
     index: for an index that is only read for its rows and then thrown away.
+
+    With ``commit_each`` what each capsule changes is committed before the next one
+    is read, so that other writers get in during a long scan. A scan that stops part
+    way then keeps the rows it wrote.
     """
     import yaml  # noqa: PLC0415
 
     from novafabric.query.content_index import (  # noqa: PLC0415
         delete_run,
         maybe_index_capsule,
+        note_unreadable_capsule,
     )
     from novafabric.serve.capsule_loader import (  # noqa: PLC0415
         UNREADABLE_STATUS,
@@ -493,6 +502,8 @@ def index_runs(
             logger.warning(
                 "runs index: skipped capsule %s: capsule.yaml unreadable: %s", d.name, exc
             )
+            if index_content:
+                note_unreadable_capsule(conn, d)
             return
         if not isinstance(m, dict):
             logger.warning(
@@ -500,6 +511,8 @@ def index_runs(
                 d.name,
                 type(m).__name__,
             )
+            if index_content:
+                note_unreadable_capsule(conn, d)
             return
         # A held capsule that changed while it was read: nothing of it is indexed. One that
         # was removed goes on to drop_if_capsule_gone, which takes an earlier row with it.
@@ -631,6 +644,12 @@ def index_runs(
                 index_one(d)
         except CapsuleRootChangedError as exc:
             logger.warning("runs index: skipped capsule %s: %s", d.name, exc)
+        if commit_each and conn.in_transaction:
+            began = time.monotonic()
+            conn.commit()
+            # As long again without the lock: a writer that is waiting only looks
+            # now and then, and would miss a gap as short as the next read.
+            time.sleep(time.monotonic() - began)
     conn.commit()
     if to_stamp:
         _keep_stamps(conn, to_stamp)
@@ -1063,6 +1082,45 @@ def count_cached_runs(conn: sqlite3.Connection) -> int:
 def has_cached_runs(conn: sqlite3.Connection) -> bool:
     """Whether the cache is populated, without counting it."""
     return conn.execute("SELECT 1 FROM runs_cache LIMIT 1").fetchone() is not None
+
+
+def prune_gone_runs_under(conn: sqlite3.Connection, capsule_dir: Path) -> set[str]:
+    """Delete the rows of capsules that are gone from *capsule_dir*; their run ids.
+
+    Only rows of *capsule_dir* itself: the registry may list other stores, and
+    nothing here says that one of those is mounted. Nothing is deleted when
+    *capsule_dir* cannot be listed. Each row is committed by itself, as
+    ``index_runs(commit_each=True)`` does, so that other writers get in.
+    """
+    root = os.path.realpath(capsule_dir)
+    try:
+        with os.scandir(root):
+            pass
+    except OSError:
+        return set()
+    gone: list[tuple[str, str]] = []
+    for run_id, capsule_path in conn.execute(
+        "SELECT run_id, capsule_path FROM runs_cache WHERE capsule_path IS NOT NULL"
+    ).fetchall():
+        try:
+            # A relative path would be read against this command's directory.
+            if not os.path.isabs(capsule_path):
+                continue
+            if os.path.realpath(os.path.dirname(capsule_path)) != root:
+                continue
+            os.lstat(capsule_path)
+        except FileNotFoundError:
+            gone.append((run_id, capsule_path))
+        except (OSError, TypeError, ValueError):
+            continue  # not known to be gone
+    conn.execute("PRAGMA secure_delete=ON")
+    for row in gone:
+        # By path too: the row may have gone to another capsule since it was read.
+        conn.execute("DELETE FROM runs_cache WHERE run_id = ? AND capsule_path = ?", row)
+        began = time.monotonic()
+        conn.commit()
+        time.sleep(time.monotonic() - began)
+    return {run_id for run_id, _ in gone}
 
 
 def prune_orphaned_runs(conn: sqlite3.Connection) -> int:

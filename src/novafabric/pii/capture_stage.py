@@ -33,8 +33,9 @@ Failure posture (never block the workload; never fall back to plaintext):
   once, and a ``masker_errors[]`` entry (``action_taken: redact``) is added per field;
 * an unexpected error while rewriting a file → the file is re-processed in mask-only
   mode; if that fails too its content is **dropped** (``action_taken: drop``);
-* a text file over ``MAX_ARTIFACT_SCAN_BYTES`` has its content **withheld**
-  (``reason: oversize``, ``action_taken: drop``).
+* a text file over ``MAX_ARTIFACT_SCAN_BYTES`` is protected a line at a time; when
+  that cannot be done (UTF-16 text, or one line over the bound) its content is
+  **withheld** (``reason: oversize``, ``action_taken: drop``).
 
 Never raises into capture. Never logs plaintext, the raw subject id or key material.
 
@@ -48,11 +49,12 @@ redirected outside the capsule.
 
 from __future__ import annotations
 
+import io
 import json
 import logging
 import os
 import re
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
@@ -65,13 +67,26 @@ from novafabric._capsule_fs import (
     is_capsule_regular_file,
     open_capsule_file,
     replace_capsule_file,
+    writable_folder,
 )
 from novafabric._lines import split_lines
 from novafabric.capture import secrets as _secrets
 from novafabric.capture.file_effects import FILE_EFFECTS_REF
 from novafabric.compliance.pii.detector import PIIDetector, PIISpan, RegexDetector
 from novafabric.compliance.pii.manifest import RedactionManifest, RedactionManifestEntry
-from novafabric.masking._pipeline import _walk, _walk_mode, _withheld, default_targets
+from novafabric.masking._pipeline import (
+    RECEIPTS_FILE,
+    UnmaskedFileError,
+    _NothingChanged,
+    _removed,
+    _root_held,
+    _walk,
+    _walk_mode,
+    _walk_receipt,
+    _withheld,
+    bounded_lines,
+    default_targets,
+)
 from novafabric.pii.dek.store import DataSubjectDEK, DEKStore, open_dek_store
 from novafabric.pii.envelope import (
     TOKEN_RE,
@@ -307,29 +322,43 @@ class SubjectEnvelopeStage:
         SHA-256 of the matched value), and a hash of a low-entropy PII value would
         survive the erasure it is meant to support (EDPB 01/2025).
         """
+        with _root_held(capsule_dir):
+            return self._run_held(capsule_dir, run_id, targets)
+
+    def _run_held(
+        self, capsule_dir: Path, run_id: str, targets: list[tuple[str, str]] | None
+    ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
         errors: list[dict[str, Any]] = []
+        stuck: list[str] = []
         walk = default_targets(capsule_dir) if targets is None else targets
         for filename, _kind in walk:
             if not is_capsule_regular_file(capsule_dir, filename):
                 continue
-            try:
-                self._file(capsule_dir, filename, run_id, errors, mask_only=False)
-            except Exception:  # noqa: BLE001 — must not crash capture
-                logger.warning(
-                    "pii_envelope_file_failed",
-                    extra={"event": "pii_envelope_file_failed", "target_ref": filename},
-                )
+            with writable_folder(capsule_dir, filename):
                 try:
-                    self._file(capsule_dir, filename, run_id, errors, mask_only=True)
-                    errors.append(self._error(filename, "redact"))
-                except Exception:  # noqa: BLE001 — last resort: drop, never plaintext
+                    self._file(capsule_dir, filename, run_id, errors, mask_only=False)
+                except Exception:  # noqa: BLE001 — must not crash capture
+                    logger.warning(
+                        "pii_envelope_file_failed",
+                        extra={"event": "pii_envelope_file_failed", "target_ref": filename},
+                    )
                     try:
-                        replace_capsule_file(
-                            capsule_dir, filename, b"", operation=_FILE_OPERATION
-                        )
-                    finally:
+                        self._file(capsule_dir, filename, run_id, errors, mask_only=True)
+                        errors.append(self._error(filename, "redact"))
+                    except Exception:  # noqa: BLE001 — last resort: drop, never plaintext
+                        try:
+                            replace_capsule_file(
+                                capsule_dir, filename, b"", operation=_FILE_OPERATION
+                            )
+                        except Exception:  # noqa: BLE001 — the other files go on
+                            if not _removed(capsule_dir, filename):
+                                stuck.append(filename)
+                                continue
                         errors.append(self._error(filename, "drop"))
-        self._write_manifest(capsule_dir, run_id)
+        with writable_folder(capsule_dir, MANIFEST_FILENAME):
+            self._write_manifest(capsule_dir, run_id)
+        if stuck:
+            raise UnmaskedFileError(stuck)
         return [], errors
 
     def mask_mapping(
@@ -476,7 +505,9 @@ class SubjectEnvelopeStage:
                 locator = f"{filename}#L{_n}" + (f" {p}" if p else "")
                 return self._protect(v, locator, run_id, errors, mask_only=mask_only)
 
-            new_obj, changed = self._walk_event(obj, "", apply)
+            # A receipt's numbers are measurements and its hash covers the line.
+            receipt = _walk_receipt(obj, apply) if filename == RECEIPTS_FILE else None
+            new_obj, changed = receipt or self._walk_event(obj, "", apply)
             if changed:
                 out.append(json.dumps(new_obj) + ("\n" if line.endswith("\n") else ""))
                 changed_any = True
@@ -491,7 +522,8 @@ class SubjectEnvelopeStage:
     ) -> None:
         read = _read(root, filename, max_bytes=_secrets.MAX_ARTIFACT_SCAN_BYTES)
         if read is None:
-            self._withhold_oversize(root, filename, errors)
+            if not self._large_text(root, filename, run_id, errors, mask_only):
+                self._withhold_oversize(root, filename, errors)
             return
         data, file_mode = read
         decoded = decode_text(data)
@@ -511,6 +543,53 @@ class SubjectEnvelopeStage:
                 root, filename, "".join(out), file_mode, encoding=encoding,
                 tail=utf16_tail(data, text, encoding),
             )
+
+    def _large_text(
+        self, root: Path, filename: str, run_id: str, errors: list[dict[str, Any]],
+        mask_only: bool,
+    ) -> bool:
+        """Protect a text file over the bound a line at a time, so all its output is kept.
+
+        False, with the file as it was, when that cannot be done: it is binary or
+        UTF-16 text, or a line of it is itself over the bound.
+        """
+        limit = _secrets.MAX_ARTIFACT_SCAN_BYTES
+        with open_capsule_file(root, filename, operation=_FILE_OPERATION) as handle:
+            head = handle.read(_secrets._STREAM_WINDOW_BYTES)
+            if b"\x00" in head or utf16_encoding(head) is not None:
+                return False
+            file_mode = os.fstat(handle.fileno()).st_mode & 0o7777
+            text = io.TextIOWrapper(handle, encoding="latin-1", newline="")
+            text.seek(0)
+            if any(raw is None for raw, _ending, _size in bounded_lines(text, limit)):
+                return False
+            text.seek(0)
+
+            def protected() -> Iterator[bytes]:
+                changed = False
+                for lineno, (raw, ending, _size) in enumerate(bounded_lines(text, limit), 1):
+                    assert raw is not None  # checked above; the file is ours to read
+                    # Per line, as decode_text reads a whole file: UTF-8, else Latin-1,
+                    # so bytes outside a protected span are kept.
+                    try:
+                        body, encoding = raw.decode("utf-8"), "utf-8"
+                    except UnicodeDecodeError:
+                        body, encoding = raw.decode("latin-1"), "latin-1"
+                    new = self._protect(body, f"{filename}#L{lineno}", run_id, errors,
+                                        mask_only=mask_only)
+                    changed = changed or new != body
+                    yield new.encode(encoding) + ending
+                if not changed:
+                    raise _NothingChanged
+
+            try:
+                replace_capsule_file(
+                    root, filename, protected(), operation=_FILE_OPERATION,
+                    file_mode=file_mode,
+                )
+            except _NothingChanged:
+                pass  # the file stays as it was
+        return True
 
     def _withhold_oversize(
         self, root: Path, filename: str, errors: list[dict[str, Any]]
@@ -601,10 +680,17 @@ class ChainedCaptureStages:
     ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
         findings: list[dict[str, Any]] = []
         errors: list[dict[str, Any]] = []
+        stuck: list[str] = []
         for stage in self._stages:
-            f, e = stage.run(capsule_dir, run_id, targets=targets)
+            try:
+                f, e = stage.run(capsule_dir, run_id, targets=targets)
+            except UnmaskedFileError as exc:  # the later stages still have their files
+                stuck += [ref for ref in exc.refs if ref not in stuck]
+                continue
             findings.extend(f)
             errors.extend(e)
+        if stuck:
+            raise UnmaskedFileError(stuck)
         return findings, errors
 
     def mask_mapping(

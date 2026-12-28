@@ -33,6 +33,8 @@ from __future__ import annotations
 import os
 from pathlib import Path
 
+from novafabric._capsule_incomplete import counts_as_capsule
+
 DISCUSSIONS_URL = "https://github.com/MSKazemi/novafabric/discussions"
 
 HINT_ENV = "NOVAFABRIC_COMMUNITY_HINT"
@@ -51,15 +53,16 @@ def hint_enabled() -> bool:
 def is_first_capsule(capsule_dir: Path) -> bool:
     """True when *capsule_dir* is the only capsule in its parent directory.
 
-    A capsule is a sub-directory holding ``capsule.yaml``; anything else in the
-    parent (replays, stray files) is ignored. The scan stops at the second capsule,
-    so a directory holding thousands costs the same as one holding two.
+    A capsule is a sub-directory holding ``capsule.yaml``, or one that lost it or
+    cannot be read (:func:`~novafabric._capsule_incomplete.counts_as_capsule`);
+    anything else in the parent (replays, stray files) is ignored. The scan stops at
+    the second capsule, so a directory holding thousands costs the same as one holding two.
     """
     parent = capsule_dir.parent
     seen = 0
     try:
         for entry in parent.iterdir():
-            if entry.is_dir() and (entry / "capsule.yaml").is_file():
+            if counts_as_capsule(entry):
                 seen += 1
                 if seen > 1:
                     return False

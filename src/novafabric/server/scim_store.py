@@ -845,6 +845,7 @@ def reconcile_subject_roles(
     scim_request_id: str | None = None,
     db_path: Path | None = None,
     oidc_configured: bool = False,
+    grant: bool = True,
 ) -> ReconcileResult:
     """Make the subject's SCIM-owned RBAC roles equal ``desired_roles`` (ADR-0190).
 
@@ -852,7 +853,8 @@ def reconcile_subject_roles(
     revoked; a role an operator/OIDC already owns is never seized or removed. The
     ADR-0060 last-admin guard fires on revoke (``LastAdminError`` propagates with
     no partial mutation of that role). One append-only audit event is written when
-    the SCIM-owned role set changes.
+    the SCIM-owned role set changes. With ``grant=False`` roles are only revoked:
+    a group route does that before it saves a removal.
     """
     from novafabric.server import rbac_store
 
@@ -864,7 +866,7 @@ def reconcile_subject_roles(
     # Every desired role, not only ``desired - prev``: an intent row can outlive
     # its role assignment (de-provisioning revokes the assignments of a user who
     # stays in the group), and reactivation must then grant the role again.
-    for role in sorted(desired):
+    for role in sorted(desired) if grant else ():
         existing = rbac_store.get_assigned_by(subject, role, db_path=db_path)
         if existing is None:
             rbac_store.assign_role(subject, role, SCIM_ROLE_SOURCE, db_path=db_path)

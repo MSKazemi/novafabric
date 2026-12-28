@@ -22,12 +22,18 @@ from novafabric._capsule_fs import (
 )
 from novafabric._capsule_version import CAPSULE_SCHEMA_VERSION
 from novafabric._lines import split_lines
-from novafabric._paths import abbreviate_home, unwritable_home_hint
+from novafabric._paths import (
+    abbreviate_home,
+    absolute_path,
+    absolute_path_env,
+    unwritable_home_hint,
+)
 from novafabric.capture._finalise_guard import (
     capsule_to_protect,
     defer_signals,
     guard_finalisation,
 )
+from novafabric.capture._output_tail import remove_partial_tails, watch_output
 from novafabric.capture._ulid import new_span_id, new_ulid
 from novafabric.capture.capsule import CapsuleWriter
 from novafabric.capture.deployment_env import (
@@ -71,6 +77,7 @@ from novafabric.capture.workload_hooks import collect_active_hooks, wire_capture
 from novafabric.cost.usage_types import usage_totals_from_model_calls
 from novafabric.mcp.exchanges import count_tool_call_lines
 from novafabric.runners import LocalRunner, RunnerJobSpec, RunnerSpec
+from novafabric.runners._options import RunnerOptionError, coerce_str_dict
 from novafabric.runners._types import interrupted_result
 
 logger = logging.getLogger(__name__)
@@ -108,6 +115,29 @@ def _event_stream_refs(capsule_dir: Path) -> dict[str, str]:
         if stat.S_ISREG(st.st_mode) and st.st_size > 0:
             refs[ref_key] = filename
     return refs
+
+
+def _incomplete_streams(metadata: dict[str, Any]) -> list[str]:
+    """The streams that may lack output; a runner that names none means both."""
+    if metadata.get("output_capture") != "incomplete":
+        return []
+    return list(metadata.get("incomplete_streams", ("stdout", "stderr")))
+
+
+def _extra_env(runner_options: dict[str, Any] | None) -> dict[str, str]:
+    """``runner_options["extra_env"]``; empty when the runner will refuse it anyway."""
+    try:
+        return coerce_str_dict((runner_options or {}).get("extra_env"), name="extra_env")
+    except RunnerOptionError:
+        return {}
+
+
+def _record_removed_tail(metadata: dict[str, Any], stream: str, length: int) -> None:
+    """*metadata* of a run whose *stream* loses its last *length* bytes."""
+    key = f"{stream}_truncated_bytes"
+    metadata[key] = metadata.get(key, 0) + length
+    streams = list(dict.fromkeys((*_incomplete_streams(metadata), stream)))
+    metadata.update(output_capture="incomplete", incomplete_streams=streams)
 
 
 def _build_host_info() -> dict[str, Any]:
@@ -159,6 +189,7 @@ def _capture_surface(
         gaps["in_pod_capsule_sync"] = "failed"
     if metadata.get("output_capture") == "incomplete":
         gaps["workload_output"] = "incomplete"
+        gaps["incomplete_streams"] = ",".join(_incomplete_streams(metadata))
     return gaps
 
 
@@ -195,6 +226,19 @@ class CaptureResult:
     otel_genai_span_count: int | None = None
     #: Lines of the record streams that could not be read and so have no span there.
     otel_genai_skipped_lines: int = 0
+    #: ``False`` when the capsule directory was replaced or removed while the workload
+    #: ran: no manifest was written into it.
+    capsule_written: bool = True
+    #: The streams that may lack output (``metadata.incomplete_streams``).
+    incomplete_streams: tuple[str, ...] = ()
+
+    @property
+    def output_incomplete(self) -> bool:
+        return bool(self.incomplete_streams)
+
+    @property
+    def stdout_incomplete(self) -> bool:
+        return "stdout" in self.incomplete_streams
 
 
 class AssetStatusCheckError(Exception):
@@ -360,20 +404,23 @@ class CaptureOrchestrator:
         otel_capture_content: bool = False,
         maskers_resolved: bool = False,
     ) -> None:
-        self._base_dir = base_dir or (Path.cwd() / ".novafabric" / "runs")
+        # As named, for messages and the result; absolute for every read, write and
+        # child process, whose working directory need not be this one.
+        self._named_base_dir = base_dir or (Path.cwd() / ".novafabric" / "runs")
+        self._base_dir = absolute_path(self._named_base_dir)
         _chosen = "the -o/--output directory" if base_dir else "the default capsule directory"
         try:
-            self._base_dir.mkdir(parents=True, exist_ok=True)
+            self._named_base_dir.mkdir(parents=True, exist_ok=True)
         except OSError as exc:
             # B11: a full disk / read-only mount / missing parent is routine.
             # Name the path, say it was NovaFabric's choice and not the
             # workload's, and give the operator the next move -- the workload
             # has not started yet, so nothing is half-captured.
-            home_hint = unwritable_home_hint(exc, self._base_dir)
+            home_hint = unwritable_home_hint(exc, self._named_base_dir)
             if home_hint:
                 _chosen = "the capsule directory"
             raise CapsuleDirectoryError(
-                f"cannot create {_chosen} {self._base_dir}: "
+                f"cannot create {_chosen} {self._named_base_dir}: "
                 f"{exc.strerror or exc} (errno {exc.errno}). "
                 f"The workload was not started. "
                 + (
@@ -626,6 +673,7 @@ class CaptureOrchestrator:
         # OpenLineage event construction entirely when no transport is
         # configured. Building the event was ~tens of ms; the env-var
         # probe is microseconds.
+        _ol_start_timed_out = False
         try:
             from novafabric.lineage._ol_transport import (
                 emit_if_configured,
@@ -633,7 +681,7 @@ class CaptureOrchestrator:
             )
             if is_configured():
                 from novafabric.lineage._openlineage import build_start_event
-                emit_if_configured([build_start_event(
+                _ol_start_timed_out = emit_if_configured([build_start_event(
                     run_id,
                     [redact_secrets_in_text(a) for a in mask_secret_flag_values(command)],
                     created_at,
@@ -646,6 +694,13 @@ class CaptureOrchestrator:
         # path used (NOVAFABRIC_CAPSULE_DIR + NOVAFABRIC_SPAN_ID); the runner
         # is responsible for adding PYTHONPATH for the sitecustomize loader.
         runner_env = dict(os.environ)
+        runner_env.pop("NOVAFABRIC_CAPSULE_DIR_AS_NAMED", None)  # an outer capture's
+        # A container's paths are its own; everywhere else the workload and its
+        # children must find the same files from any directory.
+        if getattr(self._runner, "name", None) not in ("docker", "kubernetes"):
+            absolute_path_env(runner_env)
+            if not self._named_base_dir.is_absolute():
+                runner_env["NOVAFABRIC_CAPSULE_DIR_AS_NAMED"] = str(self._named_base_dir / run_id)
         runner_env["NOVAFABRIC_CAPSULE_DIR"] = str(capsule_dir)
         runner_env["NOVAFABRIC_SPAN_ID"] = root_span_id
         if self._fast_emit:
@@ -675,22 +730,27 @@ class CaptureOrchestrator:
         # the capsule is then finalised as ``aborted`` on the normal path below,
         # and the same interruption is re-raised at the end.
         interruption: BaseException | None = None
-        try:
-            runner_result = self._runner.run(RunnerJobSpec(
-                run_id=run_id,
-                command=command,
-                capsule_dir=capsule_dir,
-                env=runner_env,
-                runner_options=runner_options,
-                timeout_s=timeout_s,
-                inherit_fds=(writer.lock_fd,) if writer.lock_fd is not None else (),
-            ))
-        except (KeyboardInterrupt, SystemExit) as exc:
-            stopped = interrupted_result(exc)
-            if stopped is None:  # the workload may still be running: do not finalise
-                env_executor.shutdown(wait=False)
-                raise
-            runner_result, interruption = stopped, exc
+        # The runner notes here how each output stream ends (capture/_output_tail.py).
+        with watch_output(
+            command, _extra_env(runner_options),
+            whole_lines=self._masking_pipeline is not None,
+        ) as output_watch:
+            try:
+                runner_result = self._runner.run(RunnerJobSpec(
+                    run_id=run_id,
+                    command=command,
+                    capsule_dir=capsule_dir,
+                    env=runner_env,
+                    runner_options=runner_options,
+                    timeout_s=timeout_s,
+                    inherit_fds=(writer.lock_fd,) if writer.lock_fd is not None else (),
+                ))
+            except (KeyboardInterrupt, SystemExit) as exc:
+                stopped = interrupted_result(exc)
+                if stopped is None:  # the workload may still be running: do not finalise
+                    env_executor.shutdown(wait=False)
+                    raise
+                runner_result, interruption = stopped, exc
         defer_signals()
         exit_code = runner_result.exit_code
         stdout_bytes = runner_result.stdout
@@ -710,11 +770,24 @@ class CaptureOrchestrator:
         else:
             status = "success" if exit_code == 0 else "failure"
 
+        # Part of a value at the end of a stream matches no rule. It is noted now and
+        # removed after every stage has seen the stream as it was. 137 and 143 are how
+        # a shell or ``docker run`` says a signal ended the workload.
+        outputs = {"stdout": stdout_bytes, "stderr": stderr_bytes}
+        partial_tails = output_watch.partial_tails(
+            outputs, stopped=status == "aborted" or exit_code in (137, 143)
+        )
+        for stream, (_end, length) in partial_tails.items():
+            _record_removed_tail(runner_result.runner_metadata, stream, length)
+
         # The workload has run, so the capsule directory is untrusted input from
         # here on (a container runner bind-mounts it). Before any host-side read
         # or write, remove and record whatever it planted at a capsule-managed
         # path -- a link, FIFO, device, a stray .seal/ -- never following it
         # (capture/tamper.py). Every later read and write is no-follow as well.
+        # A workload that renamed its own directory also renamed a relative store.
+        capsule_dir = writer.follow_renamed_store(self._named_base_dir)
+        _event_recorder.move_to(capsule_dir)
         tamper = inspect_capsule_after_workload(capsule_dir, expected_root=writer.root_identity)
         if tamper.tampered:
             print(tamper_message(tamper), file=sys.stderr)
@@ -730,10 +803,11 @@ class CaptureOrchestrator:
                 raise interruption
             return CaptureResult(
                 run_id=run_id,
-                capsule_dir=capsule_dir,
+                capsule_dir=self._named_base_dir / run_id,
                 exit_code=exit_code,
                 runner_status=runner_result.runner_status,
                 runner_error=runner_result.runner_error,
+                capsule_written=False,
             )
         # A process the workload left running could still swap the capsule
         # directory for a link after the sweep: pin it, so every later read or
@@ -993,7 +1067,7 @@ class CaptureOrchestrator:
                     if pii_result.redacted_count > 0:
                         # Write redacted manifest to legal_hold staging only.
                         legal_hold_dir = (
-                            self._base_dir.parent / "legal_hold" / run_id
+                            self._named_base_dir.parent / "legal_hold" / run_id
                         )
                         legal_hold_dir.mkdir(parents=True, exist_ok=True)
                         import yaml as _yaml
@@ -1045,6 +1119,9 @@ class CaptureOrchestrator:
             capsule_dir, manifest, run_id=run_id, writer=writer, scanner=scanner,
             proof=proof, masking_pipeline=self._masking_pipeline,
             before_residual=_write_late_evidence,
+            after_residual=lambda done: remove_partial_tails(
+                capsule_dir, done, outputs, partial_tails
+            ),
             digests=_evidence_digests, seal=_seal_capsule,
         )
         manifest = finalized.manifest
@@ -1063,6 +1140,7 @@ class CaptureOrchestrator:
         # circuit as the START event above.
         try:
             from novafabric.lineage._ol_transport import (
+                HTTP_DEADLINE_AFTER_TIMEOUT_S,
                 emit_if_configured,
                 is_configured,
             )
@@ -1072,10 +1150,14 @@ class CaptureOrchestrator:
                     skipped_lines_note,
                 )
                 _ol_skipped: dict[str, int] = {}
+                # START already waited out a full deadline: do not wait that long again.
+                _ol_wait = (
+                    {"deadline_s": HTTP_DEADLINE_AFTER_TIMEOUT_S} if _ol_start_timed_out else {}
+                )
                 emit_if_configured([build_complete_event(
                     run_id, manifest["command"], capsule_dir, exit_code, finished_at,
                     created_at, skipped=_ol_skipped,
-                )])
+                )], **_ol_wait)
                 if _ol_note := skipped_lines_note(_ol_skipped):
                     print(f"[novafabric] ⚠ {_ol_note}", file=sys.stderr)
         except Exception as _ol_exc:
@@ -1139,7 +1221,7 @@ class CaptureOrchestrator:
             raise interruption  # finalised; now end the capture as interrupted
         return CaptureResult(
             run_id=run_id,
-            capsule_dir=capsule_dir,
+            capsule_dir=self._named_base_dir / run_id,
             exit_code=exit_code,
             runner_status=runner_result.runner_status,
             runner_error=runner_result.runner_error,
@@ -1148,6 +1230,7 @@ class CaptureOrchestrator:
             replayability=finalized.replayability,
             otel_genai_span_count=otel_span_count,
             otel_genai_skipped_lines=sum(otel_skipped.values()),
+            incomplete_streams=tuple(_incomplete_streams(runner_result.runner_metadata)),
         )
 
 

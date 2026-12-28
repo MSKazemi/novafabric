@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+import pytest
 from typer.testing import CliRunner
 
 from novafabric.cli.main import app
@@ -75,3 +76,14 @@ def test_malformed_exits_two(tmp_path):
     p.write_text("{nope")
     result = runner.invoke(app, ["export-citizen-explanation", str(p)])
     assert result.exit_code == 2
+
+
+@pytest.mark.parametrize("value", ["age", {"a": "b"}, 7, None, ["x", 2]])
+def test_factors_of_the_wrong_type_exit_two_without_a_record(tmp_path, value):
+    doc = {**_DOC, "factors": value}
+    result = runner.invoke(
+        app, ["export-citizen-explanation", str(_write(tmp_path, doc)), "--json"]
+    )
+    assert result.exit_code == 2, result.output
+    assert "factors must" in " ".join(result.stderr.split())
+    assert result.stdout == ""

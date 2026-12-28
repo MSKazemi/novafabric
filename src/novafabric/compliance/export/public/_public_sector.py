@@ -21,6 +21,7 @@ from collections.abc import Sequence
 
 from pydantic import BaseModel
 
+from .._refs import require_str_list
 from ..provenance import EvidenceSource
 
 #: Required fields for a public-sector disclosure record (per NF-373).
@@ -63,8 +64,11 @@ def build_public_sector_disclosure(
     ``human_oversight_ref``, ``capsule_refs``) left empty is listed in
     ``manual_completion_required`` and never fabricated. ``system_card_ref`` is optional and, when
     present, binds the E7 card by digest — its body is never re-authored here.
+
+    Raises:
+        ValueError: ``capsule_refs`` is not a list of non-empty strings.
     """
-    refs = list(capsule_refs)
+    refs = require_str_list("capsule_refs", capsule_refs)
     values: dict[str, object] = {
         "authority_ref": authority_ref,
         "agent_ref": agent_ref,

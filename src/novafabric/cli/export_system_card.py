@@ -8,6 +8,7 @@ import typer
 from rich.console import Console
 
 from novafabric._paths import nova_home
+from novafabric._safe_path import publish_bytes
 from novafabric.cli._markup import safe
 from novafabric.cli._sealed_output import refuse_default_output
 from novafabric.compliance.system_card import SystemCardGenerator
@@ -80,7 +81,7 @@ def export_system_card_cmd(
 ) -> None:
     """Generate and SEAL an auto-generated system/audit card (ADR-0085).
 
-    Assembles a card from capsule + eval + lineage facts and seals it with the
+    Assembles a card from capsule + eval + score + lineage facts and seals it with the
     existing DSSE/Ed25519 path. The card is generated, never hand-written, so it
     cannot drift from the capsule it describes. The sealed output verifies with
     the same verifier used for Evidence Bundles.
@@ -124,8 +125,8 @@ def export_system_card_cmd(
         console.print(f"[red]✗[/red] system-card generation failed: {safe(exc)}")
         raise typer.Exit(code=1) from exc
 
-    out_path.parent.mkdir(parents=True, exist_ok=True)
-    out_path.write_text(json.dumps(envelope, indent=2, sort_keys=True))
+    data = json.dumps(envelope, indent=2, sort_keys=True).encode("utf-8")
+    publish_bytes(out_path, data, chosen=output is not None)
     console.print(
         f"[green]✓[/green] sealed system-card written: {safe(out_path)} "
         f"(run_id={safe(card['run_id'])}, keyid={safe(signer.keyid)})"

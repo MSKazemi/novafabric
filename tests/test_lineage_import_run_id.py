@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import shutil
 import sqlite3
 from pathlib import Path
@@ -10,6 +11,7 @@ from pathlib import Path
 import pytest
 from typer.testing import CliRunner
 
+from novafabric.capture import _run_lock
 from novafabric.cli.main import app
 from novafabric.kg.spkg.provo_mapping import read_lineage_edges
 from novafabric.lineage._importer import import_capsule_dir, index_capsule_lineage
@@ -266,3 +268,57 @@ def test_text_that_cannot_be_stored_skips_only_its_capsule(tmp_path: Path) -> No
     results = {r.folder: r for r in import_capsule_dir(runs, db_path=tmp_path / "db")}
     assert [results[n].skipped for n in ("a-bad-id", "b-bad-edge", RUN_A)] == [True, True, False]
     assert _rows(tmp_path / "db") == {"a1": RUN_A}
+
+
+@pytest.mark.parametrize("good", [True, False])
+def test_a_folder_that_lost_its_capsule_yaml_is_named_and_exits_1(
+    tmp_path: Path, good: bool
+) -> None:
+    runs = tmp_path / "runs"
+    lost = _capsule(runs / "damaged", RUN_B, _edge("b1", RUN_B))
+    (lost / "capsule.yaml").unlink()
+    if good:
+        _capsule(runs / "good", RUN_A, _edge("a1", RUN_A))
+    # Plainly not capsules: they stay ignored.
+    (runs / "empty").mkdir()
+    (runs / "notes").mkdir()
+    (runs / "notes" / "readme.txt").write_text("x")
+
+    result = CliRunner().invoke(app, ["lineage", "import", str(runs)])
+
+    assert result.exit_code == 1, result.output
+    assert "damaged holds capsule records but no capsule.yaml" in result.stderr
+    assert "empty" not in result.output and "notes" not in result.output
+    assert (f"indexed {RUN_A}" in result.output) is good
+
+
+@pytest.mark.skipif(not _run_lock.supported(), reason="needs the capture run lock")
+def test_a_running_capture_is_noted_and_does_not_fail_the_import(tmp_path: Path) -> None:
+    runs = tmp_path / "runs"
+    _capsule(runs / "good", RUN_A, _edge("a1", RUN_A))
+    live = _capsule(runs / "live", RUN_B, _edge("b1", RUN_B))
+    (live / "capsule.yaml").unlink()
+    held = _run_lock.take(runs, "live")
+    try:
+        result = CliRunner().invoke(app, ["lineage", "import", str(runs)])
+    finally:
+        _run_lock.release(runs, "live", held)
+
+    assert result.exit_code == 0, result.output
+    assert "live: capture running; not imported" in result.stderr
+    assert f"indexed {RUN_A}" in result.output
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX file names")
+def test_a_folder_name_cannot_forge_import_lines(tmp_path: Path) -> None:
+    runs = tmp_path / "runs"
+    lost = _capsule(runs / "two\nError: FAKE", RUN_B, _edge("b1", RUN_B))
+    (lost / "capsule.yaml").unlink()
+    _capsule(runs / "ok\nok FAKE", RUN_A, _edge("a1", RUN_A))
+
+    result = CliRunner().invoke(app, ["lineage", "import", str(runs)])
+
+    assert result.exit_code == 1, result.output
+    forged = [x for x in result.output.splitlines() if x.startswith(("Error: FAKE", "ok FAKE"))]
+    assert not forged, result.output
+    assert "two?Error: FAKE holds capsule records" in result.stderr

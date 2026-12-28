@@ -44,6 +44,7 @@ mode, no network (ADR-0107 R-5).
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from datetime import date, datetime, timezone
 from pathlib import Path
 from typing import Any, Literal
@@ -52,8 +53,9 @@ from pydantic import BaseModel, Field
 
 from novafabric import _bounded_yaml
 from novafabric._capsule_fs import is_capsule_regular_file, read_required_capsule_member
+from novafabric.capture.streams import CAPSULE_STREAMS
 from novafabric.compliance._retention import longest_span_days
-from novafabric.compliance.audit.engine import _has_record
+from novafabric.compliance.audit.engine import _has_record, _records
 
 from ._seal_guard import (
     CapsuleSealInvalidError,
@@ -78,6 +80,35 @@ LOG_RETENTION_FLOOR_DAYS: int = longest_span_days(6)
 #: A free-text operator reference is shown in a row's reason on one line, at most
 #: this many characters.
 _REFERENCE_MAX_CHARS: int = 200
+
+#: Every stream besides the trace whose records are events of the run: the streams
+#: capture hooks, the capsule writer and ``record.*`` append to, and the two that
+#: adapters name themselves. Left out on purpose: energy receipts and samples
+#: (measurements of the job), ``lineage.jsonl`` (derived at finalize) and scores,
+#: comments and attestations (notes made about a run).
+_EVENT_STREAMS: tuple[str, ...] = (
+    *sorted(CAPSULE_STREAMS - {"trace.jsonl"}),
+    "a2a-tasks.jsonl",
+    "bedrock-traces.jsonl",
+)
+
+#: Said when all that shows the sender's events is the OTLP import's span count.
+_COUNTED_NOT_KEPT = (
+    " (only a count of the sender's agent spans: the import did not keep them)"
+)
+
+#: The spans NovaFabric writes about its own capture or import. Each wraps or groups
+#: a run's records and is no event of the system, so alone it is no log. Spans that
+#: producers and adapters write for agents, models and tools
+#: (``novafabric.agent.*``, ``novafabric.adapter.*``) are events and do count.
+_OWN_SPAN_NAMES: frozenset[str] = frozenset({
+    "novafabric.capture",
+    "novafabric.otlp_ingest",
+    "novafabric.otlp_ingest.trace",
+    "novafabric.otlp_ingest.shared_span_id",
+    "novafabric.temporal_import",
+    "novafabric.test_report_import",
+})
 
 ART12_STANDARD = (
     "EU AI Act Art. 12 — Record-keeping, with the related log provisions of "
@@ -272,6 +303,26 @@ def _one_line(text: str, limit: int = _REFERENCE_MAX_CHARS) -> str:
     return cleaned
 
 
+def _is_own_span(record: dict[str, Any]) -> bool:
+    name = record.get("name")  # untrusted: not necessarily a string
+    return isinstance(name, str) and name in _OWN_SPAN_NAMES
+
+
+def _counts_ingested_spans(record: dict[str, Any]) -> bool:
+    """True for an OTLP import span that says the import took spans of the sender.
+
+    The importer keeps no agent span, so for an export of agent spans alone this
+    count is all that says the sender recorded anything.
+    """
+    attributes = record.get("attributes")
+    count = attributes.get("spans_ingested") if isinstance(attributes, dict) else None
+    return (
+        record.get("name") == "novafabric.otlp_ingest"
+        and isinstance(count, int)
+        and count > 0
+    )
+
+
 def _cv_or_unv(present: bool, capsule_ref: Any) -> EvidenceSource:
     """capsule_verified when present with a re-performable ref, else unverifiable."""
     if present and capsule_ref is not None:
@@ -286,12 +337,13 @@ def _purpose_entry(
     has_events: bool,
     capsule_ref: EvidenceSourceRef | None,
     not_read: str,
+    basis_note: str,
 ) -> CompletenessSummaryEntry:
     """An Art. 12(2)(a)-(c) row: the events exist; their relevance is not checked."""
     if has_events and capsule_ref is not None:
         return _entry(
             field_name,
-            f"capsule carries recorded events (model/tool calls, trace) that can serve "
+            f"capsule carries recorded events{basis_note} that can serve "
             f"{purpose}; which events are relevant is set by the provider's risk "
             "management and is not checked here",
             complete=False, partial=True,
@@ -412,6 +464,15 @@ def _render_art12(
         # only when it holds a record, as for the audit engine.
         return any(n and _has_stream(n) and _has_record(view, n) for n in names)
 
+    def _has_span(wanted: Callable[[dict[str, Any]], bool], *names: str) -> bool:
+        return any(
+            n and _has_stream(n) and any(wanted(r) for r in _records(view, n))
+            for n in names
+        )
+
+    def _has_system_span(*names: str) -> bool:
+        return _has_span(lambda r: not _is_own_span(r), *names)
+
     def _not_read(*names: str) -> str:
         """The note for a row one of whose files is in the capsule but not in *view*."""
         left_out = any(
@@ -420,9 +481,10 @@ def _render_art12(
         )
         return _ADDED_NOT_READ if left_out else ""
 
-    events_not_read = _not_read("model-calls.jsonl", "tool-calls.jsonl", "trace.jsonl")
+    events_not_read = _not_read(*_EVENT_STREAMS, "trace.jsonl")
     io_not_read = _not_read("model-calls.jsonl", _ref("model_calls_ref"))
-    trace_not_read = _not_read("trace.jsonl", _ref("trace_ref"))
+    # An event stream makes NovaFabric's own span a trace, so it counts here too.
+    trace_not_read = _not_read("trace.jsonl", _ref("trace_ref"), *_EVENT_STREAMS)
     # seal_for_log_claims asks only for the files a reference digests; a trace added
     # after sealing leaves the logs as unbound as any other added stream.
     if seal_state == "bound" and (events_not_read or io_not_read or trace_not_read):
@@ -430,14 +492,38 @@ def _render_art12(
 
     entries: list[CompletenessSummaryEntry] = []
 
+    # NovaFabric's own span is the root that recorded events hang from; with no
+    # event and no other span, the trace shows nothing the system did.
+    has_records = _recorded(*_EVENT_STREAMS)
+    traced = _recorded("trace.jsonl", _ref("trace_ref"))
+    has_trace = _has_system_span("trace.jsonl", _ref("trace_ref")) or (
+        traced
+        and (has_records or _recorded(_ref("model_calls_ref"), _ref("tool_calls_ref")))
+    )
+    counted_only = (
+        traced
+        and not has_trace
+        and _has_span(_counts_ingested_spans, "trace.jsonl", _ref("trace_ref"))
+    )
+    own_span_only = (
+        "; NovaFabric's own capture or import span is not counted"
+        if traced and not has_trace and not counted_only
+        else ""
+    )
+
     # Automatic event recording — the capsule's event streams are the record. The row
     # is about the system's lifetime; one run's capsule shows that events were
     # recorded in that run, so the row is at most partial.
-    has_events = _recorded("model-calls.jsonl", "tool-calls.jsonl", "trace.jsonl")
+    has_events = has_records or _has_system_span("trace.jsonl")
+    basis_note = ""
+    if not has_events and _has_span(_counts_ingested_spans, "trace.jsonl"):
+        has_events, basis_note = True, _COUNTED_NOT_KEPT
+    # The added-file note stays last, where the other reports put it.
+    events_note = own_span_only + events_not_read
     if has_events and capsule_ref is not None:
         entries.append(_entry(
             "automatic_event_recording",
-            "capsule carries recorded events (model/tool calls, trace) from this one run; "
+            f"capsule carries recorded events{basis_note} from this one run; "
             "one run does not show that the system records events over its lifetime",
             complete=False, partial=True,
             source=EvidenceSource.capsule_verified, ref=capsule_ref,
@@ -445,7 +531,7 @@ def _render_art12(
     else:
         entries.append(_entry(
             "automatic_event_recording",
-            f"no automatically-recorded events found in the capsule{events_not_read}",
+            f"no automatically-recorded events found in the capsule{events_note}",
             complete=False, source=EvidenceSource.unverifiable,
         ))
 
@@ -462,14 +548,23 @@ def _render_art12(
     ))
 
     # Traceability — a trace stream / trace_ref.
-    has_trace = _recorded("trace.jsonl", _ref("trace_ref"))
+    if has_trace:
+        traceability = "capsule carries an execution trace enabling traceability"
+    elif counted_only:
+        traceability = (
+            f"capsule shows that the sender recorded agents{_COUNTED_NOT_KEPT}, so the "
+            f"run cannot be traced step by step{trace_not_read}"
+        )
+    else:
+        traceability = (
+            f"no execution trace found for traceability{own_span_only}{trace_not_read}"
+        )
     entries.append(_entry(
         "traceability",
-        "capsule carries an execution trace enabling traceability"
-        if has_trace
-        else f"no execution trace found for traceability{trace_not_read}",
+        traceability,
         complete=has_trace,
-        source=_cv_or_unv(has_trace, capsule_ref),
+        partial=counted_only,
+        source=_cv_or_unv(has_trace or counted_only, capsule_ref),
         ref=capsule_ref,
     ))
 
@@ -540,17 +635,20 @@ def _render_art12(
     entries.append(_purpose_entry(
         "risk_situation_events",
         "identifying risk situations (Art. 79(1)) and substantial modifications",
-        has_events=has_events, capsule_ref=capsule_ref, not_read=events_not_read,
+        has_events=has_events, capsule_ref=capsule_ref, not_read=events_note,
+        basis_note=basis_note,
     ))
     entries.append(_purpose_entry(
         "post_market_monitoring_events",
         "post-market monitoring (Art. 72)",
-        has_events=has_events, capsule_ref=capsule_ref, not_read=events_not_read,
+        has_events=has_events, capsule_ref=capsule_ref, not_read=events_note,
+        basis_note=basis_note,
     ))
     entries.append(_purpose_entry(
         "deployer_monitoring_events",
         "monitoring the system's operation (Art. 26(5))",
-        has_events=has_events, capsule_ref=capsule_ref, not_read=events_not_read,
+        has_events=has_events, capsule_ref=capsule_ref, not_read=events_note,
+        basis_note=basis_note,
     ))
 
     # Art. 13(3)(f) — the instructions for use; an operator document.
@@ -590,7 +688,7 @@ def _render_art12(
         entries.append(_entry(
             "authority_log_access",
             "the capsule is a self-contained log the provider can hand to a competent "
-            f"authority; {check}. Giving access is the provider's act and is not "
+            f"authority{basis_note}; {check}. Giving access is the provider's act and is not "
             "recorded here",
             complete=False, partial=True,
             source=EvidenceSource.capsule_verified, ref=capsule_ref,
@@ -599,7 +697,7 @@ def _render_art12(
         entries.append(_entry(
             "authority_log_access",
             "no automatically-recorded events found that could be given to an "
-            f"authority{events_not_read}",
+            f"authority{events_note}",
             complete=False, source=EvidenceSource.unverifiable,
         ))
 

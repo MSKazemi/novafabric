@@ -148,8 +148,10 @@ def test_emit_call_events_emits_completed_tool_calls(tmp_path: Path) -> None:
     assert env["payload"]["mutates"] is False
 
 
-def test_emit_call_events_skips_records_missing_the_keyed_field(tmp_path: Path) -> None:
-    """A record with no model_id/tool_name can't key a KG edge — skip it, don't emit."""
+def test_emit_call_events_sends_unnamed_model_calls_and_skips_unnamed_tools(
+    tmp_path: Path,
+) -> None:
+    """The cost stores count a model call without a model; a tool without a name is skipped."""
     capsule_dir = tmp_path / "capsule"
     capsule_dir.mkdir()
     _write_jsonl(capsule_dir / "model-calls.jsonl", {"status": "success"})
@@ -161,7 +163,9 @@ def test_emit_call_events_skips_records_missing_the_keyed_field(tmp_path: Path) 
     )
     sink.close()
 
-    assert _read_envelopes(tmp_path / "spool") == []
+    [env] = _read_envelopes(tmp_path / "spool")
+    assert env["event_type"] == "ModelCallCompleted"
+    assert env["payload"]["model_id"] is None
 
 
 def test_emit_call_events_skips_malformed_json_lines(tmp_path: Path) -> None:

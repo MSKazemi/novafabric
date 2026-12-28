@@ -87,9 +87,8 @@ _LINEAGE_EDGE = {
     "source": {
         "kind": "artifact",
         "artifact_ref": {"capsule_run_id": RUN, "path": "inputs/data.csv"},
-        "ref": {"path": "inputs/data.csv"},
     },
-    "target": {"kind": "run", "run_id": RUN, "ref": {"run_id": RUN}},
+    "target": {"kind": "run", "run_id": RUN},
     "direction": "source_to_target",
     "created_at": CREATED,
     "emitter": {"name": "novafabric", "version": "0.0.0"},
@@ -134,6 +133,7 @@ def _write_capsule(cap: Path) -> Path:
         "findings_count": {"total": 0, "by_severity": {}},
     }))
     (cap / "energy-receipts.jsonl").write_text("")
+    (cap / "scores.jsonl").write_text("")
     return cap
 
 
@@ -464,7 +464,9 @@ SITES: dict[str, Site] = {
     "diagnose-attribution": Site(_attribute, ("capsule.yaml", "trace.jsonl", *_STREAMS)),
     "diagnose-causal-graph": Site(_causal, ("capsule.yaml",)),
     "diagnose-claim-audit": Site(_claims, ("capsule.yaml",)),
-    "system-card": Site(_system_card, ("capsule.yaml", "eval_result.json", "lineage.jsonl")),
+    "system-card": Site(
+        _system_card, ("capsule.yaml", "eval_result.json", "lineage.jsonl", "scores.jsonl")
+    ),
     "euaiact-log": Site(_euaiact_log, ("capsule.yaml", *_STREAMS)),
     "euaiact-art12": Site(_art12, ("capsule.yaml",)),
     "prov-json": Site(_prov_json, ("capsule.yaml", "lineage.jsonl")),

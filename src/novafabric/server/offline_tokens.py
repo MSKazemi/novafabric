@@ -52,6 +52,7 @@ from cryptography.hazmat.primitives.serialization import (
     load_pem_public_key,
 )
 
+from novafabric._bounded_read import read_regular_bytes
 from novafabric._safe_path import atomic_write_bytes, write_private_file
 from novafabric._sqlite_util import (
     database_is_absent,
@@ -170,6 +171,7 @@ def _get_conn(db_path: Path) -> sqlite3.Connection:
     with naming_database(db_path):
         conn = sqlite3.connect(str(db_path))
         conn.row_factory = sqlite3.Row
+        conn.execute("PRAGMA secure_delete=ON")  # zero what is deleted
         conn.execute(_DDL)
         conn.commit()
     return conn
@@ -390,7 +392,7 @@ def verify_offline_token(
 
 
 def _load_private_key(key_path: Path) -> Ed25519PrivateKey:
-    pem = key_path.read_bytes()
+    pem = read_regular_bytes(key_path)
     if b"-----BEGIN PUBLIC KEY-----" in pem:
         raise OfflineKeyError(
             f"{key_path} holds a public key; issuing a token needs the private key "
@@ -410,7 +412,7 @@ def _load_public_key(key_path: Path) -> Ed25519PublicKey:
     """
     pub_path = key_path.with_suffix(".pub")
     if pub_path.exists():
-        raw = load_pem_public_key(pub_path.read_bytes())
+        raw = load_pem_public_key(read_regular_bytes(pub_path))
         if not isinstance(raw, Ed25519PublicKey):
             raise TypeError(f"Expected ed25519 public key, got {type(raw).__name__}")
         return raw

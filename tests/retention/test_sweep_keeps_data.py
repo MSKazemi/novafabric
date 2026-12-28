@@ -194,7 +194,7 @@ def test_a_purge_reports_a_database_it_cannot_scrub(
     init_schema(conn)
     conn.close()
 
-    def busy(path: Path) -> None:
+    def busy(path: Path, **_: object) -> None:
         raise sqlite3.OperationalError("database is locked")
 
     monkeypatch.setattr("novafabric.retention.derived._scrub_one", busy)

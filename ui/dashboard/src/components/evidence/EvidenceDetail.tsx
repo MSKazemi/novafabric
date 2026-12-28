@@ -233,13 +233,21 @@ export default function EvidenceDetailPanel({ bundleId, onBack }: Props) {
           </div>
         )}
 
+        {/* Outside the file list, so it is read while the list is closed. */}
+        {!!detail.withheld_files && (
+          <p className="text-xs text-[var(--color-text-muted)]">
+            {detail.withheld_files === 1 ? '1 hidden file is' : `${detail.withheld_files} hidden files are`}
+            {' '}not shown to this token. A token with the admin scope sees every file.
+          </p>
+        )}
+
         {/* Files */}
         <details
           open={showFiles}
           onToggle={(e) => setShowFiles((e.target as HTMLDetailsElement).open)}
         >
           <summary className="text-xs text-[var(--color-text-muted)] cursor-pointer hover:text-[var(--color-text)] select-none">
-            {detail.files.length} files in bundle
+            {detail.files.length} files {detail.withheld_files ? 'listed' : 'in bundle'}
           </summary>
           <div className="mt-2 space-y-px">
             {detail.files.map((f) => (

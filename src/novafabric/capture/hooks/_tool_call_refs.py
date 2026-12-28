@@ -13,7 +13,14 @@ Missing-name policy (issue #12): a tool-call entry whose ``name`` is absent or n
 non-empty string cannot be served back by replay (the schema requires ``name``), so
 it is **dropped from** ``tool_calls`` -- but never silently. The number dropped is
 recorded on the model-call record under
-``extensions["io.novafabric.tool_calls_dropped"]`` and a warning is logged.
+``extensions["io.novafabric.tool_calls_dropped"]`` and a warning is logged. The same
+count holds the Responses API action items that have no place in the record.
+
+A custom tool call (``type: custom``, a free-text ``input``) and the legacy
+``message.function_call`` do not fit ``ToolCallRef``, and replay must not serve them
+as function calls. They are recorded beside the choices, as
+``[[choice index, {type, name, input | arguments}]]`` under
+:data:`OTHER_TOOL_CALLS_EXT`, without their call ids (new on every run).
 """
 
 from __future__ import annotations
@@ -26,6 +33,8 @@ logger = logging.getLogger(__name__)
 
 #: Reverse-DNS extension key: tool-call entries dropped because they had no name.
 TOOL_CALLS_DROPPED_EXT = "io.novafabric.tool_calls_dropped"
+#: Reverse-DNS extension key: the calls of a reply that are not ``Message.tool_calls``.
+OTHER_TOOL_CALLS_EXT = "io.novafabric.other_tool_calls"
 
 
 def _get(obj: Any, key: str) -> Any:
@@ -74,8 +83,59 @@ def _named(name: Any) -> bool:
     return isinstance(name, str) and bool(name)
 
 
+def _custom_call(name: Any, value: Any) -> dict[str, Any] | None:
+    if not _named(name) or not isinstance(value, str):
+        return None
+    return {"type": "custom", "name": name, "input": value}
+
+
+def _openai_custom_call(call: Any) -> dict[str, Any] | None:
+    custom = _get(call, "custom")
+    return _custom_call(_get(custom, "name"), _get(custom, "input"))
+
+
+def openai_custom_calls(message: Any) -> list[dict[str, Any]]:
+    """The custom tool calls of an OpenAI message."""
+    calls = _get(message, "tool_calls")
+    if not isinstance(calls, (list, tuple)):
+        return []
+    return [entry for call in calls if (entry := _openai_custom_call(call)) is not None]
+
+
+def openai_legacy_function_call(message: Any) -> list[dict[str, Any]]:
+    """The pre-tools ``message.function_call``, as a list of none or one."""
+    call = _get(message, "function_call")
+    name = _get(call, "name")
+    if not _named(name):
+        return []
+    arguments = parse_tool_arguments(_get(call, "arguments"))
+    return [{"type": "function_call", "name": name, "arguments": arguments}]
+
+
+def responses_custom_calls(response: Any) -> list[dict[str, Any]]:
+    """The ``custom_tool_call`` output items of a Responses API reply."""
+    output = _get(response, "output")
+    if not isinstance(output, (list, tuple)):
+        return []
+    return [
+        entry
+        for item in output
+        if _get(item, "type") == "custom_tool_call"
+        and (entry := _custom_call(_get(item, "name"), _get(item, "input"))) is not None
+    ]
+
+
+def note_other_tool_calls(record: dict[str, Any], calls: list[list[Any]]) -> None:
+    """Record ``[choice index, call]`` pairs under :data:`OTHER_TOOL_CALLS_EXT`."""
+    if calls:
+        record.setdefault("extensions", {})[OTHER_TOOL_CALLS_EXT] = calls
+
+
 def openai_tool_call_refs_with_dropped(message: Any) -> tuple[list[dict[str, Any]], int]:
-    """Canonical refs from an OpenAI message, plus how many nameless entries were dropped."""
+    """Canonical refs from an OpenAI message, plus how many nameless entries were dropped.
+
+    A custom tool call is neither: :func:`openai_custom_calls` returns it.
+    """
     calls = _get(message, "tool_calls")
     if not isinstance(calls, (list, tuple)):
         return [], 0
@@ -85,7 +145,8 @@ def openai_tool_call_refs_with_dropped(message: Any) -> tuple[list[dict[str, Any
         function = _get(call, "function")
         name = _get(function, "name")
         if not _named(name):
-            dropped += 1
+            if _openai_custom_call(call) is None:
+                dropped += 1
             continue
         refs.append({
             "id": str(_get(call, "id") or ""),
@@ -125,14 +186,15 @@ def anthropic_tool_call_refs(content: Any) -> list[dict[str, Any]]:
 
 
 def note_dropped_tool_calls(record: dict[str, Any], dropped: int) -> None:
-    """Record (and log) nameless tool-call entries a capture path had to drop."""
+    """Record (and log) the tool-call entries a capture path could not keep: nameless
+    ones, and reply items of a kind the record does not hold."""
     if dropped <= 0:
         return
     ext = record.setdefault("extensions", {})
     ext[TOOL_CALLS_DROPPED_EXT] = int(ext.get(TOOL_CALLS_DROPPED_EXT, 0)) + dropped
     logger.warning(
-        "novafabric capture: dropped %d tool-call entr%s without a name from a "
-        "%s response; counted under extensions[%r]",
+        "novafabric capture: dropped %d tool-call entr%s without a name or of a kind "
+        "that is not recorded, from a %s response; counted under extensions[%r]",
         dropped,
         "y" if dropped == 1 else "ies",
         record.get("gen_ai.system", "model"),

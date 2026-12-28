@@ -58,14 +58,18 @@ def signature_verifier_available() -> bool:
     return True
 
 
+def _doctype_rejected() -> SamlValidationError:
+    return SamlValidationError(
+        "xxe_doctype_rejected",
+        "assertion XML carries a DOCTYPE/ENTITY declaration and is rejected (V10)",
+    )
+
+
 def _reject_doctype(xml: bytes) -> None:
     # V10: refuse any DOCTYPE/ENTITY outright rather than trusting parser flags alone.
     head = xml[:4096].lower()
     if b"<!doctype" in head or b"<!entity" in head:
-        raise SamlValidationError(
-            "xxe_doctype_rejected",
-            "assertion XML carries a DOCTYPE/ENTITY declaration and is rejected (V10)",
-        )
+        raise _doctype_rejected()
 
 
 def _hardened_parse(xml: bytes) -> Any:
@@ -79,9 +83,14 @@ def _hardened_parse(xml: bytes) -> Any:
         huge_tree=False,
     )
     try:
-        return ET.fromstring(xml, parser=parser)
+        root = ET.fromstring(xml, parser=parser)
     except ET.XMLSyntaxError as exc:
         raise SamlValidationError("xml_malformed", "assertion XML did not parse") from exc
+    # The byte scan reads only the start of the document, in one encoding. The
+    # parser knows whether there was a DOCTYPE anywhere before the root element.
+    if root.getroottree().docinfo.doctype:
+        raise _doctype_rejected()
+    return root
 
 
 def _text(el: Any, path: str) -> str:
@@ -114,15 +123,18 @@ def _extract(assertion: Any, response_root: Any) -> ParsedAssertion:
     import lxml.etree as ET
 
     conditions = assertion.find("saml:Conditions", _NSMAP)
-    audiences: tuple[str, ...] = ()
+    restrictions: tuple[tuple[str, ...], ...] = ()
     not_before = not_after = None
     if conditions is not None:
         not_before = _parse_dt(conditions.get("NotBefore"))
         not_after = _parse_dt(conditions.get("NotOnOrAfter"))
-        audiences = tuple(
-            (a.text or "").strip()
-            for a in conditions.findall("saml:AudienceRestriction/saml:Audience", _NSMAP)
-            if (a.text or "").strip()
+        restrictions = tuple(
+            tuple(
+                (a.text or "").strip()
+                for a in restriction.findall("saml:Audience", _NSMAP)
+                if (a.text or "").strip()
+            )
+            for restriction in conditions.findall("saml:AudienceRestriction", _NSMAP)
         )
 
     scd = assertion.find(
@@ -155,7 +167,8 @@ def _extract(assertion: Any, response_root: Any) -> ParsedAssertion:
     return ParsedAssertion(
         assertion_id=assertion.get("ID") or "",
         issuer=_text(assertion, "saml:Issuer"),
-        audiences=audiences,
+        audiences=tuple(a for restriction in restrictions for a in restriction),
+        audience_restrictions=restrictions,
         name_id=_text(assertion, "saml:Subject/saml:NameID"),
         not_before=not_before,
         not_on_or_after=not_after,
@@ -214,4 +227,8 @@ def parse_and_verify_response(response_xml: bytes, *, idp_cert_pem: str) -> Pars
             "the verified signature does not cover a SAML Assertion (XSW defense)",
         )
 
-    return _extract(assertion, root if ET.QName(root).localname == "Response" else None)
+    try:
+        return _extract(assertion, root if ET.QName(root).localname == "Response" else None)
+    except SamlValidationError as exc:
+        exc.signature_verified = True
+        raise

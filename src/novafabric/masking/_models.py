@@ -22,6 +22,7 @@ import yaml
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from novafabric import _bounded_yaml
+from novafabric._bounded_read import read_regular_text
 from novafabric._decode_error import without_document
 
 DEFAULT_TIMEOUT_MS = 50
@@ -129,7 +130,7 @@ class MaskingConfig(BaseModel):
 def load_masking_config(path: Path) -> MaskingConfig:
     """Load and validate a ``masking.yaml`` file (fail-closed on errors)."""
     try:
-        raw = path.read_text(encoding="utf-8")
+        raw = read_regular_text(path, encoding="utf-8")
     except OSError as exc:
         raise MaskingConfigError(f"cannot read masking config {path}: {exc}") from exc
     except UnicodeDecodeError as exc:

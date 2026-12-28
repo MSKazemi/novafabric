@@ -400,3 +400,73 @@ def test_write_session_replay_result_round_trips(tmp_path: Path) -> None:
     loaded = json.loads(path.read_text())
     assert loaded == result.to_json_dict()
     assert SessionReplayResult.model_validate(loaded).session_id == sid
+
+
+# ---------------------------------------------------------------------------
+# A semantic turn past a limit is not compared, which is not a divergence
+# ---------------------------------------------------------------------------
+
+
+def test_a_semantic_turn_past_a_limit_is_skipped_and_does_not_halt(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("novafabric.replay._semantic.MAX_PAIRS", 1)
+    sid, session_root, caps, replays = build_session(tmp_path, {RUN_1: None, RUN_2: None})
+    call = {"gen_ai.response.choices": [{"message": {"content": "same"}}]}
+    (caps / RUN_1 / "model-calls.jsonl").write_text((json.dumps(call) + "\n") * 3)
+    (caps / RUN_2 / "model-calls.jsonl").write_text((json.dumps(call) + "\n") * 2)
+
+    result = replay_session(
+        sid, mode="semantic", root=session_root, capsule_base=caps, base_dir=replays
+    )
+
+    assert [t.status for t in result.turns] == ["skipped", "reproduced"]
+    assert result.turns[0].divergence is None
+    assert result.whole_session_verdict == "partial"
+    assert (result.notes or "").startswith("turn 0 not compared: incomplete comparison:")
+    _validator().validate(result.to_json_dict())
+
+
+# ---------------------------------------------------------------------------
+# A semantic turn with nothing to compare is not reproduced
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("responses", [0, 1])
+def test_a_semantic_turn_with_nothing_to_compare_is_not_reproduced(
+    tmp_path: Path, responses: int
+) -> None:
+    sid, session_root, caps, replays = build_session(tmp_path, {RUN_1: None, RUN_2: None})
+    call = {"gen_ai.response.choices": [{"message": {"content": "same"}}]}
+    for run_id in (RUN_1, RUN_2):
+        (caps / run_id / "model-calls.jsonl").write_text((json.dumps(call) + "\n") * responses)
+
+    result = replay_session(
+        sid, mode="semantic", root=session_root, capsule_base=caps, base_dir=replays
+    )
+
+    assert [t.status for t in result.turns] == ["skipped", "skipped"]
+    assert result.whole_session_verdict == "partial"
+    assert "turn 0 not compared: fewer than 2" in (result.notes or "")
+    assert "turn 1 not compared: fewer than 2" in (result.notes or "")
+    _validator().validate(result.to_json_dict())
+
+
+def test_a_semantic_turn_of_responses_without_text_is_not_reproduced(tmp_path: Path) -> None:
+    sid, session_root, caps, replays = build_session(tmp_path, {RUN_1: None})
+    calls = [
+        {"gen_ai.response.choices": [{"message": {
+            "content": None, "tool_calls": [{"function": {"name": name}}]}}]}
+        for name in ("delete", "read")
+    ]
+    (caps / RUN_1 / "model-calls.jsonl").write_text(
+        "".join(json.dumps(call) + "\n" for call in calls)
+    )
+
+    result = replay_session(
+        sid, mode="semantic", root=session_root, capsule_base=caps, base_dir=replays
+    )
+
+    assert [t.status for t in result.turns] == ["skipped"]
+    assert result.whole_session_verdict == "partial"
+    assert "none of the 2 model responses has text" in (result.notes or "")

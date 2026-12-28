@@ -24,7 +24,7 @@ import yaml
 from pydantic import BaseModel, Field, PrivateAttr, TypeAdapter, field_validator, model_validator
 from pydantic import ValidationError as PydanticValidationError
 
-from novafabric import _bounded_yaml
+from novafabric import _bounded_read, _bounded_yaml
 from novafabric._safe_path import require_path_segment
 from novafabric._token_env import read_token_env
 from novafabric.server._protections import duplicate_yaml_keys, is_service_link, near_miss
@@ -973,7 +973,7 @@ def _load_explicit_file(path: Path) -> tuple[dict[str, Any], str]:
             f"server config {path} does not exist or is not a regular file"
         )
     try:
-        text = path.read_text()
+        text = _bounded_read.read_regular_text(path)
     except OSError as exc:
         reason = exc.strerror or type(exc).__name__
         raise ServerConfigFileError(f"server config {path} is not readable ({reason})") from exc
@@ -1169,7 +1169,16 @@ def load_config(config_path: Path | None = None, *, strict: bool = False) -> Ser
         path = config_path or default_config_path()
         if not path.exists():
             return ServerConfig()
-        text = path.read_text()
+        try:
+            text = _bounded_read.read_regular_text(path)
+        except (
+            IsADirectoryError,
+            _bounded_read.NotRegularFileError,
+            _bounded_read.FileTooLargeError,
+        ) as exc:
+            raise ServerConfigFileError(
+                f"server config {path} is not readable ({exc.strerror})"
+            ) from exc
         loaded = _bounded_yaml.safe_load(text)
         raw = {} if loaded is None else loaded
         if not isinstance(raw, dict):

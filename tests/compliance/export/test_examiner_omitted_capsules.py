@@ -88,6 +88,17 @@ def test_every_omitted_capsule_is_named(store: Path, tmp_path: Path) -> None:
     assert "omitted_capsules" in readme
 
 
+def test_a_folder_of_records_with_no_manifest_is_named(store: Path, tmp_path: Path) -> None:
+    (store / "run-records").mkdir()
+    (store / "run-records" / "model-calls.jsonl").write_text("{}\n", encoding="utf-8")
+
+    package, _index, _readme = _export(store, tmp_path / "iso.zip")
+
+    assert {"capsule_id": "run-records", "reason": "no capsule.yaml"} in (
+        package["omitted_capsules"]
+    )
+
+
 def test_nothing_is_added_when_nothing_is_omitted(
     tmp_path: Path, caplog: pytest.LogCaptureFixture
 ) -> None:
@@ -108,6 +119,8 @@ def test_one_warning_per_export_with_the_count_and_the_first_ids(
     root = tmp_path / "runs"
     for n in range(8):
         _capsule(root, f"run-{n}", _manifest(f"run-{n}"))
+    # One capsule in the period: with none, the export is refused.
+    _capsule(root, "run-in", _manifest("run-in", created_at="2026-03-01T10:00:00Z"))
     with caplog.at_level(logging.DEBUG, logger=LOGGER):
         package, _index, _readme = _export(root, tmp_path / "iso.zip")
 

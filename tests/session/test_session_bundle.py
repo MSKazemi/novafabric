@@ -11,7 +11,7 @@ Acceptance criteria under test:
   non-ULID run_id, and resource-ceiling overruns;
 - verify detects every single-byte modification, missing and unlisted files,
   an edited index, a swapped session.json, and member/ref mismatches;
-- import rejects path traversal (``..``, absolute, backslash, drive letter),
+- import rejects path traversal (``..``, absolute; on Windows backslash and drive),
   symlink entries, duplicates, and bombs before anything lands; a verified
   import is resolvable by ``show``/``replay`` and never overwrites.
 """
@@ -64,6 +64,7 @@ def make_capsule(base: Path, run_id: str) -> Path:
         )
     )
     (capsule_dir / "model-calls.jsonl").write_text('{"call": 1}\n')
+    (capsule_dir / "redaction-proof.json").write_text("{}")
     (capsule_dir / "outputs" / "answer.txt").write_text(f"answer from {run_id}\n")
     return capsule_dir
 
@@ -209,6 +210,23 @@ class TestExport:
         monkeypatch.setattr(bundle_mod, "_write_entry", racing)
         with pytest.raises(SessionBundleError, match="changed during export"):
             export_session_bundle(sid, tmp_path / "x.zip", root=root, capsule_base=caps)
+
+
+@pytest.mark.skipif(os.name == "nt", reason="Windows cannot hold these file names")
+def test_a_bundle_with_colon_and_backslash_names_verifies_and_imports(tmp_path: Path) -> None:
+    sid, root, caps = build_session(tmp_path, run_ids=(RUN_1,))
+    names = ["report-12:30:00.txt", "a\\b.txt"]
+    for name in names:
+        (caps / RUN_1 / "outputs" / name).write_text(name)
+    out = tmp_path / "session.zip"
+    export_session_bundle(sid, out, root=root, capsule_base=caps)
+
+    report = verify_session_bundle(out)
+    imported = import_session_bundle(out, root=tmp_path / "restored")
+
+    assert report.ok, report.problems
+    outputs = Path(imported.session_dir) / "capsules" / RUN_1 / "outputs"
+    assert [(outputs / name).read_text() for name in names] == names
 
 
 class TestVerify:
@@ -374,8 +392,6 @@ class TestUnsafeArchives:
             "../evil.txt",
             "capsules/../../evil",
             "/etc/evil",
-            "C:/evil",
-            "a\\..\\evil",
             "~/evil",
             "a//b",
             "a/./b",
@@ -384,6 +400,23 @@ class TestUnsafeArchives:
     def test_unsafe_names_rejected(self, name: str) -> None:
         with pytest.raises(UnsafeBundleMemberError):
             bundle_mod.safe_member_path(name)
+
+    @pytest.mark.parametrize("name", ["C:/evil", "a\\..\\evil", "\\\\host\\share"])
+    def test_windows_syntax_rejected_on_windows(
+        self, name: str, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr("novafabric._safe_path._windows_host", lambda: True)
+        with pytest.raises(UnsafeBundleMemberError):
+            bundle_mod.safe_member_path(name)
+
+    @pytest.mark.parametrize(
+        "name", ["capsules/x/report-12:30:00.txt", "capsules/x/a\\..\\b"]
+    )
+    def test_ordinary_names_of_this_host_accepted(
+        self, name: str, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr("novafabric._safe_path._windows_host", lambda: False)
+        assert bundle_mod.safe_member_path(name).as_posix() == name
 
     def test_safe_name_accepted(self) -> None:
         assert bundle_mod.safe_member_path("capsules/x/y.txt").parts == ("capsules", "x", "y.txt")

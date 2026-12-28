@@ -47,6 +47,10 @@ log = logging.getLogger(__name__)
 _DEFAULT_CHECKPOINT_EVERY = 1_000
 
 
+class MissingCommit(str):
+    """A checkpoint problem that means a capsule is missing from the replayed chain."""
+
+
 @dataclass
 class CheckpointResult:
     tenant: str
@@ -172,13 +176,22 @@ class CheckpointCompactor:
         (review storage-backup-03). The commit files are the authority; a checkpoint is only
         a cache, so a disagreement is reported and never used. This means a checkpoint saves
         no I/O here — correctness over the old "O(1 checkpoint + delta)" claim.
+
+        A ``put`` that the checkpoint lists and no commit file holds is a
+        :class:`MissingCommit`: the chain lost a record, so the replay is incomplete.
         """
         chain = self._chain_writer.read_chain(tenant, run_id)
         problems: list[str] = []
 
         keys = self._adapter.list_objects(_chain_prefix(tenant, run_id))
+        # Direct children only: a nested legacy chain's checkpoint is not about this chain.
+        prefix = _chain_prefix(tenant, run_id)
         checkpoint_keys = sorted(
-            (k for k in keys if k.endswith(".checkpoint.ndjson")), reverse=True
+            (
+                k for k in keys
+                if k.endswith(".checkpoint.ndjson") and "/" not in k.removeprefix(prefix)
+            ),
+            reverse=True,
         )
         if not checkpoint_keys:
             return chain, problems
@@ -199,10 +212,11 @@ class CheckpointCompactor:
         for commit in claimed:
             real = by_version.get(commit.version)
             if real is None:
-                problems.append(
+                problem = (
                     f"checkpoint {key} lists version {commit.version}, which has no verified "
                     "commit file; the checkpoint was ignored"
                 )
+                problems.append(MissingCommit(problem) if commit.operation == "put" else problem)
             elif real != commit:
                 problems.append(
                     f"checkpoint {key} disagrees with the verified commit file at version "

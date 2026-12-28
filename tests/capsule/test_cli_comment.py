@@ -26,6 +26,8 @@ from typer.testing import CliRunner
 
 from novafabric.capsule.comments import COMMENTS_FILENAME, capsule_subject_digest, read_comments
 from novafabric.cli.main import app
+from novafabric.registry.service import register_asset
+from novafabric.spec.validator import validate_spec
 
 runner = CliRunner()
 
@@ -120,19 +122,15 @@ def test_secret_body_redacted_with_flag(tmp_path: Path) -> None:
     assert "[REDACTED:anthropic-api-key]" in record.body
 
 
-def test_asset_subject_without_kind_asset_is_rejected(tmp_path: Path) -> None:
-    """An asset:// subject must be paired with --kind asset.
-
-    Was "planned, not implemented" until ADR-0121 P3 shipped; the remaining
-    exit-2 is the model enforcing that subject and subject_kind agree, which
-    is a real invariant rather than a placeholder.
-    """
+def test_asset_subject_with_another_kind_is_rejected(tmp_path: Path) -> None:
+    """An asset:// subject goes with --kind asset, which is also its default."""
     result = runner.invoke(
         app,
-        ["comment", "add", "--subject", "asset://prompt/triage@1.0.0", "--body", "n"],
+        ["comment", "add", "--subject", "asset://prompt/triage@1.0.0", "--body", "n",
+         "--kind", "span"],
     )
     assert result.exit_code == 2
-    assert "subject_kind" in result.output or "asset" in result.output
+    assert "--kind span does not match" in result.output
 
 
 def test_tombstone_requires_reply_to(tmp_path: Path) -> None:
@@ -367,7 +365,7 @@ _ASSET = "asset://model/summarizer@1.2.0"
 
 
 def _registry(tmp_path: Path, monkeypatch) -> Path:
-    """Point the registry at a temp DB and initialise its schema."""
+    """Point the registry at a temp DB that holds the assets commented on."""
     db = tmp_path / "registry.db"
     monkeypatch.setenv("NOVAFABRIC_DB_PATH", str(db))
     from novafabric.registry.store import get_connection, init_schema
@@ -375,6 +373,15 @@ def _registry(tmp_path: Path, monkeypatch) -> Path:
     conn = get_connection(db)
     init_schema(conn)
     conn.close()
+    for name, version in (("summarizer", "1.2.0"), ("other", "2.0.0")):
+        spec = tmp_path / f"{name}.yaml"
+        spec.write_text(
+            "novafabric_spec_version: '1'\nasset_type: model\n"
+            f"name: {name}\nversion: {version}\n"
+            "spec: {framework: x, artifact_path: y}\n",
+            encoding="utf-8",
+        )
+        register_asset(validate_spec(spec), spec, db_path=db)
     return db
 
 

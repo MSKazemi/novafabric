@@ -38,7 +38,8 @@ import typer
 import yaml
 from rich.console import Console
 
-from novafabric._safe_path import is_safe_path_segment
+from novafabric._bounded_read import read_regular_bytes
+from novafabric._safe_path import is_safe_path_segment, publish_text
 from novafabric.capsule._manifest_write import (
     FORCE_UNSEAL_FLAG,
     FORCE_UNSEAL_HELP,
@@ -440,8 +441,9 @@ def consent_attest(
     dest = output or Path(f"{run_id}.consent.intoto.json")
     if output is None:  # a named --output is checked for every command
         check_chosen_output(dest)
+    text = json.dumps(envelope, sort_keys=True, indent=2) + "\n"
     try:
-        dest.write_text(json.dumps(envelope, sort_keys=True, indent=2) + "\n", encoding="utf-8")
+        publish_text(dest, text, chosen=output is not None)
     except OSError as exc:
         raise _fail(f"cannot write {dest}: {exc}") from exc
     if as_json:
@@ -479,7 +481,7 @@ def consent_verify_attestation(
     manifest = _load(capsule)
     try:
         envelope = json.loads(attestation.read_text(encoding="utf-8"))
-        public_pem = public_key.read_bytes()
+        public_pem = read_regular_bytes(public_key)
     except (OSError, ValueError) as exc:
         raise _fail(f"cannot read attestation or key: {exc}") from exc
     if not isinstance(envelope, dict):

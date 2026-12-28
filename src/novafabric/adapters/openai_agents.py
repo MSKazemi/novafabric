@@ -11,9 +11,11 @@ call time if the package is missing.
 from __future__ import annotations
 
 import asyncio
+import logging
 import sys
 import time
 from collections.abc import Iterable, Mapping
+from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -23,9 +25,10 @@ import yaml
 from novafabric._capsule_fs import count_capsule_lines as _count_jsonl
 from novafabric._capsule_version import CAPSULE_SCHEMA_VERSION
 from novafabric._paths import current_dir, recorded_working_directory
-from novafabric.adapters._streaming import CANCELLED
+from novafabric.adapters._streaming import ABANDONED, CANCELLED
 from novafabric.capture.env import capture_environment, host_info
 from novafabric.capture.finalize import finalize_in_process_capsule
+from novafabric.capture.hooks._fail_open import exception_text
 from novafabric.capture.hooks._lifecycle import finaliser_safe
 from novafabric.capture.process_invocation import attach_facet, begin_adapter_run
 from novafabric.capture.record import _error_message
@@ -38,16 +41,49 @@ try:
 except ImportError:
     _TracingProcessor = object  # type: ignore[assignment, misc]
 
+_log = logging.getLogger(__name__)
+
 
 def _now() -> str:
     return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
 
 
-#: The SDK records a run-ending failure — max turns, a tripped guardrail, an
-#: exception escaping the agent — on the agent span. An error on any other span
-#: (a tool, a model response) is fed back or retried and the run can go on.
+#: An error the SDK records on the agent span (max turns, say) ends the run. One
+#: on any other span can be fed back or retried and the run go on; whether it did
+#: end the run shows in an exception instead (:class:`_Ending`).
 _RUN_ENDING_SPAN_TYPE = "agent"
 _ERROR_MESSAGE_MAX = 500
+#: Spans that close as one run of an agent does; an exception unwinding through
+#: them is that run raising.
+_RUN_SPAN_TYPES = ("task", _RUN_ENDING_SPAN_TYPE)
+#: A run under one of these is a nested one: its caller can absorb the failure.
+_NESTING_SPAN_TYPES = ("function", "guardrail")
+
+
+@dataclass
+class _Ending:
+    """How one trace's runs have ended so far."""
+
+    #: ``(exception type, message)`` of the first run or block that raised.
+    error: tuple[str, str] | None = None
+    #: Why a run stopped without failing: cancelled or abandoned.
+    stopped: str | None = None
+    #: Ids of tool and guardrail spans, and of everything under them.
+    nested: set[str] = field(default_factory=set)
+    #: span_id -> exception already being handled when that run span began.
+    outer: dict[str, BaseException | None] = field(default_factory=dict)
+
+    def note(self, unwinding: BaseException | None, writer: Any) -> None:
+        """Record *unwinding*, the exception leaving a run or a trace block."""
+        if unwinding is None:
+            return
+        if isinstance(unwinding, (asyncio.CancelledError, KeyboardInterrupt)):
+            self.stopped = self.stopped or CANCELLED
+        elif isinstance(unwinding, GeneratorExit):
+            self.stopped = self.stopped or ABANDONED
+        elif self.error is None:
+            text = cut_after_redaction(exception_text(unwinding), _ERROR_MESSAGE_MAX)
+            self.error = (type(unwinding).__name__, _error_message(text, writer))
 
 
 class NovaCapsuleTracingProcessor(_TracingProcessor):
@@ -60,6 +96,8 @@ class NovaCapsuleTracingProcessor(_TracingProcessor):
         # trace_id -> span type -> errored spans; trace_id -> first run-ending error
         self._span_errors: dict[str, dict[str, int]] = {}
         self._run_error: dict[str, str] = {}
+        # trace_id -> how its runs ended, for what no span records as an error
+        self._endings: dict[str, _Ending] = {}
         # run_id -> the process_invocation facet (ADR-0306 Q7)
         self._invocations: dict[str, dict[str, Any] | None] = {}
         # run_id -> working directory at trace start; the run may remove it
@@ -91,6 +129,7 @@ class NovaCapsuleTracingProcessor(_TracingProcessor):
         # Keyed per trace: this processor handles concurrent traces, so the
         # ownership token must travel with the trace, not with the processor.
         self._active[trace.trace_id] = (writer, run_id, span_id, created_at, t0, hook_token)
+        self._endings[trace.trace_id] = _Ending()
 
     @finaliser_safe
     def on_trace_end(self, trace: Any) -> None:
@@ -100,21 +139,21 @@ class NovaCapsuleTracingProcessor(_TracingProcessor):
         entry = self._active.pop(trace.trace_id, None)
         span_errors = self._span_errors.pop(trace.trace_id, {})
         run_error = self._run_error.pop(trace.trace_id, None)
+        ending = self._endings.pop(trace.trace_id, None) or _Ending()
         if entry is None:
             return
         writer, run_id, span_id, created_at, t0, hook_token = entry
-        failed = run_error is not None
-        # A cancelled run puts no error on any span: the SDK ends the trace while
-        # the CancelledError is still unwinding, which is the only sign of it.
+        # A cancelled run, a ``ModelBehaviorError`` or an exception of the caller's
+        # own inside ``with trace(...)`` puts no error on the agent span: the
+        # exception still unwinding through the trace's end is the sign of it.
         unwinding = sys.exception()
-        cancelled = (
-            isinstance(unwinding, asyncio.CancelledError)
-            and unwinding is not self._outer_errors.pop(run_id, None)
-        ) and not failed
+        if unwinding is not self._outer_errors.pop(run_id, None):
+            ending.note(unwinding, writer)
+        failed = run_error is not None or ending.error is not None
+        stopped = None if failed else ending.stopped
         # eval-adapters-query-04: teardown never replaces the call's outcome.
         steps = TeardownSteps("adapter-openai_agents")
         cwd = self._cwds.pop(run_id, None)
-        self._outer_errors.pop(run_id, None)
         _wire_state = steps.run(
             "wire-state", lambda: wire_capture_state(hook_token, final=True), "unknown"
         )
@@ -162,7 +201,7 @@ class NovaCapsuleTracingProcessor(_TracingProcessor):
             "created_at": created_at,
             "finished_at": finished_at,
             "duration_ms": duration_ms,
-            "status": "failure" if failed else "partial" if cancelled else "success",
+            "status": "failure" if failed else "partial" if stopped else "success",
             "command": [f"@openai-agents:{workflow_name}"],
             "capture_mode": "sdk-decorator",
             "novafabric_version": novafabric_version(),
@@ -184,14 +223,21 @@ class NovaCapsuleTracingProcessor(_TracingProcessor):
             "exit_code": 1 if failed else 0,
             "metadata": {"framework": "openai-agents", "wire_capture": _wire_state},
         }
-        if cancelled:
-            manifest["metadata"]["partial_reason"] = CANCELLED
+        if stopped:
+            manifest["metadata"]["partial_reason"] = stopped
         if span_errors:
             manifest["metadata"]["span_errors"] = span_errors
         if run_error is not None:
             manifest["error"] = {
                 "type": "AgentRunError",
                 "message": _error_message(run_error, writer),
+                "traceback_ref": None,
+            }
+        elif ending.error is not None:
+            error_type, message = ending.error
+            manifest["error"] = {
+                "type": error_type,
+                "message": message,
                 "traceback_ref": None,
             }
         attach_facet(manifest, self._invocations.pop(run_id, None))
@@ -205,10 +251,39 @@ class NovaCapsuleTracingProcessor(_TracingProcessor):
         )
 
     def on_span_start(self, span: Any) -> None:
-        pass  # wire hooks capture HTTP bytes; spans provide supplementary metadata
+        # Wire hooks capture HTTP bytes; only where a span sits is noted here.
+        try:
+            ending = self._endings.get(span.trace_id)
+            if ending is None:
+                return
+            span_type = getattr(span.span_data, "type", None)
+            if span_type in _NESTING_SPAN_TYPES or span.parent_id in ending.nested:
+                ending.nested.add(span.span_id)
+            elif span_type in _RUN_SPAN_TYPES:
+                ending.outer[span.span_id] = sys.exception()
+        except Exception:
+            _log.debug("openai_agents: could not read a span", exc_info=True)
+
+    def _note_raised_run(self, span: Any) -> None:
+        """Note the exception a run's span is closing under, if any.
+
+        A caller that catches it inside its own ``with trace(...)`` leaves nothing
+        unwinding when the trace ends, and the SDK records only some exceptions on
+        a span.
+        """
+        try:
+            ending = self._endings.get(span.trace_id)
+            if ending is None or span.span_id not in ending.outer:
+                return
+            unwinding = sys.exception()
+            if unwinding is not ending.outer.pop(span.span_id):
+                ending.note(unwinding, self._active[span.trace_id][0])
+        except Exception:
+            _log.debug("openai_agents: could not read how a run ended", exc_info=True)
 
     def on_span_end(self, span: Any) -> None:
         self._note_span_error(span)
+        self._note_raised_run(span)
         # ADR-0209 D2.1 (experimental): the SDK emits typed guardrail span
         # data natively — map it onto the capsule's guardrail_events.jsonl
         # stream via the record façade. Duck-typed and fail-open: any

@@ -18,6 +18,13 @@ import pytest
 from novafabric.compliance.export.ro_crate import RoCrateReservedNameError, export_ro_crate
 
 
+@pytest.fixture
+def minimal_capsule_dir(minimal_capsule_dir: Path) -> Path:
+    """The shared capsule with a redaction proof, without which no export takes it."""
+    (minimal_capsule_dir / "redaction-proof.json").write_text("{}")
+    return minimal_capsule_dir
+
+
 @pytest.mark.parametrize(
     "name",
     [

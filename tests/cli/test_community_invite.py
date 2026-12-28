@@ -72,6 +72,12 @@ def test_non_capsule_siblings_are_ignored(tmp_path: Path) -> None:
     assert is_first_capsule(_make_capsule(tmp_path, "a"))
 
 
+def test_a_capsule_that_lost_its_manifest_still_counts(tmp_path: Path) -> None:
+    (tmp_path / "lost").mkdir()
+    (tmp_path / "lost" / "trace.jsonl").write_text("{}\n", encoding="utf-8")
+    assert not is_first_capsule(_make_capsule(tmp_path, "a"))
+
+
 def test_unreadable_parent_is_not_first(tmp_path: Path) -> None:
     assert not is_first_capsule(tmp_path / "missing" / "a")
 

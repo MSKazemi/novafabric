@@ -31,6 +31,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 
 from novafabric._oneline import PATH_LIMIT, one_line
 from novafabric._safe_path import is_reserved_store_name
+from novafabric.serve import off_loop
 from novafabric.serve.http_cache import conditional_json
 from novafabric.serve.safe_errors import client_error_text
 
@@ -269,7 +270,8 @@ def build_alerts_router(
     router = APIRouter(dependencies=[Depends(verify_token)], tags=["alerts"])
 
     @router.get("/api/alerts/recent")
-    async def recent_alerts(
+    @off_loop.whole_handler
+    def recent_alerts(
         request: Request,
         limit: int = Query(default=50, ge=1, le=200),
     ) -> Response:

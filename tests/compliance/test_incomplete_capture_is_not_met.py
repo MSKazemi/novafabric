@@ -54,6 +54,8 @@ def _capsule(root: Path, *, incomplete: bool, name: str = RUN_ID) -> Path:
         "created_at": "2026-01-01T00:00:00Z",
         "finished_at": "2026-01-01T00:01:00Z",
         "status": "production",
+        "exit_code": 0,
+        "duration_ms": 60000,
         "model_calls_ref": "model-calls.jsonl",
         "model_call_count": 1,
     }
@@ -281,6 +283,7 @@ def test_ropa_and_hipaa(tmp_path: Path, incomplete: bool) -> None:
         "processing_purposes": ["p"],
         "legal_basis": "b",
         "data_subject_categories": ["s"],
+        "personal_data_categories": ["d"],
     }
 
     ropa = GDPRRoPAExporter(config).build_ropa_entry(capsule)
@@ -288,7 +291,8 @@ def test_ropa_and_hipaa(tmp_path: Path, incomplete: bool) -> None:
     assert ropa.missing_fields == ([CAPTURE_INCOMPLETE_REASON] if incomplete else [])
 
     proof = HIPAASafeHarborExporter().build_proof(capsule)
-    assert proof.evidence_status == ("incomplete" if incomplete else "complete")
+    # Never "complete": detection records are all the proof reads.
+    assert proof.evidence_status == "incomplete"
     assert (CAPTURE_INCOMPLETE_REASON in proof.limitations) is incomplete
 
 

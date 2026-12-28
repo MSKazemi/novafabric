@@ -51,6 +51,7 @@ from typing import Any
 from fastapi import APIRouter, Body, Depends, HTTPException
 
 from novafabric._safe_path import is_safe_path_segment
+from novafabric.serve import off_loop
 from novafabric.serve.capsule_loader import confined_capsule_root
 from novafabric.serve.mutation_audit import Call, refusal_recorder
 from novafabric.serve.safe_errors import client_error_text
@@ -730,7 +731,7 @@ def build_compliance_exports_router(
             )
 
         try:
-            document = spec.runner(values)
+            document = await off_loop.one_at_a_time(spec.runner, values)
         except ImportError as exc:
             _audit("error", error=type(exc).__name__)
             raise HTTPException(

@@ -52,8 +52,12 @@ NO_RECORD_NEEDED = {
     ("DELETE", "/v0/capsules/{run_id}"): "writes its own records and answers for an unwritten one",
     ("POST", "/v0/capsules/bulk-delete"): "writes one record per item and reports a lost one",
     ("POST", "/v0/auth/token"): "records the hand-out itself; a pending poll does nothing",
-    ("POST", "/v0/auth/saml/acs"): "records a verified sign-in itself",
+    ("POST", "/v0/auth/saml/acs"): "records its own accept and reject decisions",
 }
+
+
+def _no_space(*_args: object, **_kwargs: object) -> None:
+    raise OSError(28, "No space left on device")
 
 
 class Server:
@@ -101,11 +105,7 @@ class Server:
 
     def lose_records(self) -> None:
         """The dashboard log opens, and takes no line."""
-
-        def full(*_args: object, **_kwargs: object) -> None:
-            raise OSError(28, "No space left on device")
-
-        self.monkeypatch.setattr(audit, "append_line", full)
+        self.monkeypatch.setattr(audit, "append_line", _no_space)
 
     def block_chain(self) -> None:
         self.chain.unlink(missing_ok=True)
@@ -286,9 +286,10 @@ def test_a_token_that_cannot_be_recorded_is_not_handed_out(
     assert "access_token" in again.json(), "the approval is still there"
 
 
-def test_a_verified_saml_sign_in_is_recorded(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def _saml_server(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, refused: str | None = None
+) -> Server:
+    """A server whose verifier and policy are replaced; *refused* fails the policy."""
     from novafabric.server import saml, saml_verify
     from novafabric.server.routes import saml as saml_routes
 
@@ -297,19 +298,139 @@ def test_a_verified_saml_sign_in_is_recorded(
     settings = {**SAML, "experimental_acs_enabled": True}
     settings["idp"] = {**SAML["idp"], "x509_cert_path": str(certificate)}
     server = Server(tmp_path, monkeypatch, saml=settings)
-    monkeypatch.setattr(saml_routes, "require_signature_verifier", lambda _: None)
-    monkeypatch.setattr(saml_verify, "parse_and_verify_response", lambda *_a, **_k: SimpleNamespace(in_response_to=None))
-    monkeypatch.setattr(saml, "validate_assertion_policy", lambda *_a, **_k: None)
-    monkeypatch.setattr(saml, "resolve_subject", lambda *_: "alice@example.test")
+    parsed = SimpleNamespace(in_response_to=None, assertion_id="_assert1")
 
-    form = {"SAMLResponse": base64.b64encode(b"<secret-assertion/>").decode()}
-    answer = server.client.post("/v0/auth/saml/acs", data=form)
+    def policy(*_args: object, **_kwargs: object) -> None:
+        if refused is not None:
+            raise saml.SamlValidationError(refused, "names alice@example.test")
+
+    monkeypatch.setattr(saml_routes, "require_signature_verifier", lambda _: None)
+    monkeypatch.setattr(saml_verify, "parse_and_verify_response", lambda *_a, **_k: parsed)
+    monkeypatch.setattr(saml, "validate_assertion_policy", policy)
+    monkeypatch.setattr(saml, "resolve_subject", lambda *_: "alice@example.test")
+    return server
+
+
+_SAML_FORM = {"SAMLResponse": base64.b64encode(b"<secret-assertion/>").decode()}
+
+
+def test_a_verified_saml_sign_in_is_recorded(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from novafabric.server.saml import hash_subject
+
+    server = _saml_server(tmp_path, monkeypatch)
+    answer = server.client.post("/v0/auth/saml/acs", data=_SAML_FORM)
     assert answer.status_code == 501, answer.text
     record = server.one("saml_sign_in")
-    assert record["args"] == {"subject": "alice@example.test", "roles": []}
+    assert record["actor_token_fp"] == hash_subject("alice@example.test")
+    assert record["args"].pop("received_at")
+    assert record["args"] == {
+        "event": "saml_assertion_accepted",
+        "assertion_id": "_assert1",
+        "idp_entity_id": SAML["idp"]["entity_id"],
+        "sub_hash": hash_subject("alice@example.test"),
+        "mapped_roles": [],
+        "idp_initiated": True,
+    }
     assert (record["result"], record["error"]) == ("error", "saml_session_unavailable")
-    assert "secret-assertion" not in server.log.read_text()
-    assert form["SAMLResponse"] not in server.log.read_text()
+    written = server.log.read_text()
+    assert "alice" not in written
+    assert "secret-assertion" not in written
+    assert _SAML_FORM["SAMLResponse"] not in written
+
+
+def test_a_verified_assertion_that_breaks_a_rule_is_recorded_by_hash(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from novafabric.server.saml import hash_subject
+
+    server = _saml_server(tmp_path, monkeypatch, refused="expired")
+    answer = server.client.post("/v0/auth/saml/acs", data=_SAML_FORM)
+    assert answer.status_code == 401, answer.text
+    record = server.one("saml_sign_in")
+    assert (record["result"], record["error"]) == ("error", "saml_assertion_rejected")
+    assert record["args"]["event"] == "saml_assertion_rejected"
+    assert record["args"]["reject_reason"] == "expired"
+    assert record["args"]["sub_hash"] == hash_subject("alice@example.test")
+    assert record["args"]["mapped_roles"] == []
+    assert "alice" not in server.log.read_text()
+    assert "alice" not in answer.text
+
+
+def test_unverified_saml_posts_cannot_grow_the_log_without_bound(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from novafabric.server import saml, saml_verify
+
+    server = _saml_server(tmp_path, monkeypatch)
+    now = [0.0]
+    server.app.state.saml_rejection_budget = saml.RejectionRecordBudget(
+        max_records=2, window_seconds=60, clock=lambda: now[0]
+    )
+
+    def unsigned(*_args: object, **_kwargs: object) -> None:
+        raise saml.SamlValidationError("signature_invalid", "no signature")
+
+    monkeypatch.setattr(saml_verify, "parse_and_verify_response", unsigned)
+    for _ in range(5):
+        assert server.client.post("/v0/auth/saml/acs", data=_SAML_FORM).status_code == 401
+    records = server.records("saml_sign_in")
+    assert len(records) == 2
+    assert records[0]["actor_token_fp"] == "anonymous"
+    assert records[0]["args"].pop("received_at")
+    assert records[0]["args"] == {
+        "event": "saml_assertion_rejected",
+        "idp_entity_id": SAML["idp"]["entity_id"],
+        "reject_reason": "signature_invalid",
+    }
+
+    now[0] = 61.0
+    assert server.client.post("/v0/auth/saml/acs", data=_SAML_FORM).status_code == 401
+    assert server.records("saml_sign_in")[-1]["args"]["rejections_not_recorded"] == 3
+    assert _SAML_FORM["SAMLResponse"] not in server.log.read_text()
+
+
+def test_a_saml_rejection_whose_write_failed_is_counted_on_the_next_record(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    server = _saml_server(tmp_path, monkeypatch, refused="expired")
+    with monkeypatch.context() as broken:
+        broken.setattr(audit, "append_line", _no_space)
+        for _ in range(2):
+            answer = server.client.post("/v0/auth/saml/acs", data=_SAML_FORM)
+            assert (answer.status_code, answer.json()["audit_recorded"]) == (401, False)
+
+    assert server.client.post("/v0/auth/saml/acs", data=_SAML_FORM).status_code == 401
+    assert server.one("saml_sign_in")["args"]["rejections_not_recorded"] == 2
+
+
+def test_a_signed_saml_rejection_does_not_take_the_unsigned_budget(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from novafabric.server import saml, saml_verify
+
+    server = _saml_server(tmp_path, monkeypatch)
+    server.app.state.saml_rejection_budget = saml.RejectionRecordBudget(max_records=1)
+
+    def rejected(reason: str, *, signed: bool) -> None:
+        def raise_it(*_args: object, **_kwargs: object) -> None:
+            error = saml.SamlValidationError(reason, "refused")
+            error.signature_verified = signed
+            raise error
+
+        monkeypatch.setattr(saml_verify, "parse_and_verify_response", raise_it)
+        assert server.client.post("/v0/auth/saml/acs", data=_SAML_FORM).status_code == 401
+
+    rejected("signature_invalid", signed=False)
+    rejected("time_malformed", signed=True)
+
+    records = server.records("saml_sign_in")
+    assert [r["args"]["reject_reason"] for r in records] == [
+        "signature_invalid",
+        "time_malformed",
+    ]
+    assert "sub_hash" not in records[1]["args"]
 
 
 def test_scim_group_changes_are_recorded(server: Server) -> None:

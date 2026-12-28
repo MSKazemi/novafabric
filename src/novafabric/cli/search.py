@@ -110,7 +110,9 @@ def search_cmd(
         typer.Option(
             "--all",
             help="With --reindex: force re-extraction of every capsule, "
-            "even ones already indexed.",
+            "even ones already indexed, rebuild the index so that removed text "
+            "is gone from it, and compact the local databases (stop every "
+            "server first).",
         ),
     ] = False,
     capsule_dir: Annotated[
@@ -154,6 +156,11 @@ def search_cmd(
                     err=True,
                 )
                 raise typer.Exit(code=2)
+            noted = None
+            if reindex_all:
+                from novafabric.retention import derived  # noqa: PLC0415
+
+                noted = derived.scrub_note()  # read before anything is compacted
             try:
                 stats = reindex(conn, base, force=reindex_all)
             except ContentIndexUnavailableError as exc:
@@ -165,6 +172,16 @@ def search_cmd(
             )
             for err in stats.errors:
                 typer.echo(f"  warning: {err}", err=True)
+            if reindex_all:
+                # The repair step: the other local databases are compacted too.
+                for failure in derived.rewrite_beside(
+                    db_path or registry_db_path(), noted=noted if stats.compacted else None
+                ):
+                    typer.echo(
+                        f"  warning: deleted text may remain in {failure}; stop what"
+                        " is using it and run this again",
+                        err=True,
+                    )
             partial = partly_indexed_runs(conn)
             if partial.total:
                 typer.echo(

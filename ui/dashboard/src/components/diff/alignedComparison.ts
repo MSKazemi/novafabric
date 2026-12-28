@@ -114,6 +114,10 @@ export interface AlignedComparison {
   part: ComparisonPart | null;
   /** Calls whose content was not compared, in the whole comparison, loaded or not. */
   notComparedCount: number;
+  /** One sentence per side and kind of call that capture did not record. */
+  notCaptured: string[];
+  /** Which request settings were not compared, and why. A note: the verdict stands. */
+  requestSettings: string[];
 }
 
 type Obj = Record<string, unknown>;
@@ -268,6 +272,38 @@ export function approximateNotice(streams: StreamKey[]): string | null {
   return `Alignment approximate (${names}): too long to align exactly, so which calls are paired, and the changed, added and removed counts, may differ from an exact alignment.`;
 }
 
+/**
+ * `records_not_captured` in the sentences of `nova diff` (`_format.not_captured_messages`);
+ * none when nothing is known lost.
+ */
+export function notCapturedNotices(raw: unknown, runA: string, runB: string): string[] {
+  const runs: Record<string, string> = { a: runA, b: runB };
+  return Object.entries(asObj(raw)).sort(([x], [y]) => x.localeCompare(y)).flatMap(([side, value]) => {
+    const counts = asObj(value);
+    const run = `run ${side.toUpperCase()} (${runs[side] ?? ''})`;
+    const lines = counts.report_unreadable
+      ? [`capture-health.json of ${run} cannot be read, so it is not known whether calls were lost.`] : [];
+    for (const [key, kind] of [['model_calls', 'model'], ['tool_calls', 'tool']] as const) {
+      const count = asInt(counts[key]);
+      if (!count) continue;
+      const upTo = counts[`${key}_uncertain`] ? 'up to ' : '';
+      lines.push(`Capture of ${run} did not record ${upTo}${count} ${kind} call(s) (capture-health.json), so they were not compared.`);
+    }
+    return lines;
+  });
+}
+
+/** `request_settings_not_compared` and `_other_key`, worded like `_format.not_recorded_messages`. */
+export function requestSettingNotices(notCompared: unknown, otherKey: unknown): string[] {
+  const named = (v: unknown) => asList(v).filter((n): n is string => typeof n === 'string').join(', ');
+  const unrecorded = named(notCompared);
+  const keyed = named(otherKey);
+  return [
+    ...(unrecorded ? [`Request settings that a run did not record (an older capsule, a value with no JSON form such as a generator, or no digest key), not compared: ${unrecorded}.`] : []),
+    ...(keyed ? [`Request settings digested under different content-digest keys, not compared: ${keyed}. To compare them, capture both runs with the same $NOVAFABRIC_HOME/content-digest.key (32 bytes, mode 0600).`] : []),
+  ];
+}
+
 function countSkipped(raw: unknown): number {
   let total = 0;
   for (const files of Object.values(asObj(raw))) {
@@ -343,9 +379,12 @@ export function buildAlignedComparison(raw: unknown, requested?: { runA?: string
     }
   }
 
+  const runA = requested?.runA || asStr(wrapper.run_a_id) || asStr(report.run_a_id) || '';
+  const runB = requested?.runB || asStr(wrapper.run_b_id) || asStr(report.run_b_id) || '';
+
   return {
-    runA: requested?.runA || asStr(wrapper.run_a_id) || asStr(report.run_a_id) || '',
-    runB: requested?.runB || asStr(wrapper.run_b_id) || asStr(report.run_b_id) || '',
+    runA,
+    runB,
     rows,
     firstDivergence,
     hasChanges,
@@ -357,6 +396,11 @@ export function buildAlignedComparison(raw: unknown, requested?: { runA?: string
     differenceCount: callDifferences + environmentChanges + outputChanges,
     part,
     notComparedCount,
+    notCaptured: notCapturedNotices(wrapper.records_not_captured ?? report.records_not_captured, runA, runB),
+    requestSettings: requestSettingNotices(
+      wrapper.request_settings_not_compared ?? report.request_settings_not_compared,
+      wrapper.request_settings_other_key ?? report.request_settings_other_key,
+    ),
   };
 }
 

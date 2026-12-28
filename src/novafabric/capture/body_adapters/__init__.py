@@ -190,6 +190,16 @@ class _BedrockTitanAdapter:
             # Amazon Nova (routed here by the ``amazon.`` prefixes) sends a
             # ``messages`` list, not Titan's ``inputText``; it used to be dropped.
             out["messages"] = body["messages"]
+        # Nova: the system prompt and the sampling settings sit beside the messages.
+        if "system" in body:
+            out["system"] = body["system"]
+        inference = body.get("inferenceConfig")
+        if isinstance(inference, dict):
+            for src, dst in (("maxTokens", "max_tokens"), ("temperature", "temperature"),
+                             ("topP", "top_p"), ("topK", "top_k"),
+                             ("stopSequences", "stop_sequences")):
+                if src in inference:
+                    out[dst] = inference[src]
         # Titan nests sampling params under textGenerationConfig.
         cfg = body.get("textGenerationConfig")
         if isinstance(cfg, dict):

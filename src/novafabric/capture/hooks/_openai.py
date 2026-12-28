@@ -46,8 +46,12 @@ from novafabric.capture.hooks._sdk_streams import (
 )
 from novafabric.capture.hooks._tool_call_refs import (
     note_dropped_tool_calls,
+    note_other_tool_calls,
+    openai_custom_calls,
+    openai_legacy_function_call,
     openai_tool_call_refs_with_dropped,
     parse_tool_arguments,
+    responses_custom_calls,
 )
 from novafabric.capture.record_roles import sdk_call_scope, stamp_logical_record
 from novafabric.cost.usage_types import usage_from_openai, usage_from_openai_responses
@@ -136,6 +140,15 @@ def _get(obj: Any, key: str) -> Any:
     return getattr(obj, key, None)
 
 
+#: Responses API output items that ask for or report an action, or carry a result the
+#: message text does not, and that the record has no place for. Counted like a call
+#: that was dropped, so ``nova diff`` does not read two replies as equal over them.
+_UNRECORDED_ACTION_ITEMS = frozenset({
+    "apply_patch_call", "code_interpreter_call", "computer_call", "image_generation_call",
+    "local_shell_call", "mcp_approval_request", "mcp_call", "shell_call",
+})
+
+
 def responses_choice(response: Any) -> tuple[dict[str, Any] | None, int]:
     """The canonical ``Choice`` of a Responses API ``Response`` (ADR-0304).
 
@@ -143,7 +156,8 @@ def responses_choice(response: Any) -> tuple[dict[str, Any] | None, int]:
     ``function_call`` items become ``message.tool_calls`` with ``id`` = the
     item's ``call_id`` (what the workload echoes back in
     ``function_call_output``). Other item types (reasoning, hosted tools) are
-    not represented. Returns ``(None, 0)`` for a response with no output.
+    not represented; the second value counts the nameless calls and the
+    :data:`_UNRECORDED_ACTION_ITEMS`. Returns ``(None, 0)`` for a response with no output.
     ``finish_reason`` is ``None`` for the partial fold of a stream that ended
     before its terminal event: the provider delivered no status to map.
     """
@@ -163,6 +177,8 @@ def responses_choice(response: Any) -> tuple[dict[str, Any] | None, int]:
                 elif _get(part, "type") == "refusal":
                     texts.append(str(_get(part, "refusal") or ""))
                     refused = True
+        elif kind in _UNRECORDED_ACTION_ITEMS:
+            dropped += 1
         elif kind == "function_call":
             name = _get(item, "name")
             if not isinstance(name, str) or not name:
@@ -449,6 +465,7 @@ class OpenAIHook:
         if status_detail is not None:
             extensions[RESPONSE_STATUS_EXT] = status_detail
         note_dropped_tool_calls(record, dropped)
+        note_other_tool_calls(record, [[0, call] for call in responses_custom_calls(response)])
         attach_stream_info(record, stream_info)
         note_not_streamed(record, kwargs)
         attach_stream_fragments(record, accumulator)
@@ -479,6 +496,7 @@ class OpenAIHook:
         finish_reasons: list[str | None] = []
         raw_finish_reasons: list[str] = []
         refusals: list[list[Any]] = []
+        other_calls: list[list[Any]] = []
         dropped = 0
         for c in getattr(response, "choices", []):
             msg = c.message
@@ -503,6 +521,10 @@ class OpenAIHook:
             refusal = getattr(msg, "refusal", None)
             if isinstance(refusal, str) and refusal:
                 refusals.append([c.index, refusal])
+            other_calls.extend(
+                [c.index, call]
+                for call in (*openai_custom_calls(msg), *openai_legacy_function_call(msg))
+            )
             choices.append(choice)
             finish_reasons.append(choice["finish_reason"])
             if raw_finish is not None:
@@ -540,6 +562,7 @@ class OpenAIHook:
         record.setdefault("extensions", {})[API_SURFACE_EXT] = OPENAI_CHAT_SURFACE
         if refusals:
             record["extensions"][REFUSAL_EXT] = refusals
+        note_other_tool_calls(record, other_calls)
         note_dropped_tool_calls(record, dropped)
         attach_stream_info(record, stream_info)
         note_not_streamed(record, kwargs)

@@ -878,7 +878,7 @@ def test_a_value_within_the_budget_is_returned_whole(runs: Path) -> None:
 
 
 def _evidence_name(runs: Path, name: str) -> str:
-    """The one evidence file name a summary returns: free text, so masked then cut."""
+    """The one evidence file name a summary returns: masked then cut, in a name's form."""
     write_capsule(runs, "edge", evidence_digests={name: {"sha256": "sha256:" + "0" * 64}})
     summary = EvidenceScope.from_paths([runs]).get_capsule_summary("edge")
     [shown] = summary["evidence_files"]["names"]
@@ -887,7 +887,7 @@ def _evidence_name(runs: Path, name: str) -> str:
 
 @pytest.mark.parametrize("offset", range(evidence_tools.MAX_STRING_CHARS - 64, 520, 5))
 def test_a_secret_across_the_string_cap_is_never_partly_returned(runs: Path, offset: int) -> None:
-    padding = ("pad " * 200)[:offset]
+    padding = ("pad." * 200)[:offset]  # a space would withhold the whole name
     shown = _evidence_name(runs, padding + SECRET)
     assert len(shown) <= evidence_tools.MAX_STRING_CHARS
     assert "sk-proj" not in shown

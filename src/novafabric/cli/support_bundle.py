@@ -92,6 +92,7 @@ def support_bundle_cmd(
       nova support-bundle --confirm
     """
     require_local_path(output, "--output")
+    chosen = output is not None
     if output is None:
         stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
         output = Path(f"nova-support-bundle-{stamp}.tar.gz")
@@ -110,7 +111,9 @@ def support_bundle_cmd(
             return False
 
     try:
-        result = build_support_bundle(output, log_window_hours=log_window_hours, review=review)
+        result = build_support_bundle(
+            output, log_window_hours=log_window_hours, review=review, chosen=chosen
+        )
     except BundleNotWritten as exc:
         console.print("Nothing was written.")
         raise typer.Exit(0 if dry_run else 1) from exc

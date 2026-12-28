@@ -143,7 +143,8 @@ ingest only (the capsule write routes):
   `quota_hard_exceeded`.
 
 Usage is **derived from the existing capsule store** (directories holding a
-`capsule.yaml`, plus every file's `lstat` size; the ingest spool
+`capsule.yaml`, and those that hold capsule records or a seal without one or
+cannot be read, which may be damaged capsules; plus every file's `lstat` size; the ingest spool
 `.ingest-tmp/` is excluded, so in-flight uploads never count) — no new ledger
 to reconcile — and cached with a short monotonic TTL (5 s) so hot ingest paths
 don't re-count the store per request. The recount runs on a worker thread, one

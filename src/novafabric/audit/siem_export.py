@@ -152,6 +152,13 @@ OCSF_CLASS_MAP: Final[dict[str, tuple[int, str, int]]] = {
     # the product surface (credential logons would be Authentication).
     "role.assign": (_API_ACTIVITY, "API Activity", 1),  # Create
     "role.revoke": (_API_ACTIVITY, "API Activity", 4),  # Delete
+    # Role bindings in an organization or workspace, and the other credentials of
+    # `nova server` — the same class of IAM mutation as a role grant.
+    "membership.grant": (_API_ACTIVITY, "API Activity", 1),  # Create
+    "membership.revoke": (_API_ACTIVITY, "API Activity", 4),  # Delete
+    "service_account.create": (_API_ACTIVITY, "API Activity", 1),  # Create
+    "service_account.disable": (_API_ACTIVITY, "API Activity", 3),  # Update
+    "offline_token.revoke": (_API_ACTIVITY, "API Activity", 4),  # Delete
     "api_key.create": (_API_ACTIVITY, "API Activity", 1),  # Create
     "api_key.revoke": (_API_ACTIVITY, "API Activity", 4),  # Delete
     "api_key.rotate": (_API_ACTIVITY, "API Activity", 3),  # Update
@@ -324,6 +331,8 @@ class ExportResult:
     #: The dashboard log has no chain, so nothing else reports such a line.
     unreadable_count: int = 0
     unreadable_lines: list[int] = field(default_factory=list)
+    #: The path looked at, when no file is there: not the same answer as an empty log.
+    missing_source: Path | None = None
 
 
 # --- canonical hashing (mirror of audit._log; keep in sync) ----------------
@@ -920,7 +929,9 @@ def export_entries(
     verifier = _ChainVerifier(enabled=source == "audit")
 
     if not src_path.exists():
-        return ExportResult(entries_exported=0, chain_errors=verifier.errors)
+        return ExportResult(
+            entries_exported=0, chain_errors=verifier.errors, missing_source=src_path
+        )
 
     # Bytes, decoded per line: one non-UTF-8 byte is a chain error on its own line.
     with src_path.open("rb") as fh:

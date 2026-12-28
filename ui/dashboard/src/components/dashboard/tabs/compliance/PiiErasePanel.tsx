@@ -162,6 +162,9 @@ export default function PiiErasePanel({ runIds }: { runIds: string[] }) {
             {!result.erased && receipt?.earliest_erasure_at != null && (
               <div><span className="font-medium">Deferred until:</span> <span className="font-mono">{String(receipt.earliest_erasure_at)}</span></div>
             )}
+            {!result.erased && typeof receipt?.reason === 'string' && (
+              <div className="[overflow-wrap:anywhere]"><span className="font-medium">Why:</span> {receipt.reason}</div>
+            )}
             {result.retention_window && (
               <div><span className="font-medium">Retention window:</span> {result.retention_window.months} months, from {result.retention_window.source}</div>
             )}

@@ -33,7 +33,8 @@ def register_cmd(
     any other `status:` (staging, production, ...) is refused with exit 1: move it
     with `nova promote`, which runs the promotion gates (ADR-0312). A version that
     was ever in production can never be registered again, even after
-    `nova unregister`; register the new content as a new version.
+    `nova unregister`; register the new content as a new version. Another spelling
+    of a version (`v1.0.0` or `1.0` for `1.0.0`) counts as that version.
 
     Scope: registry-wide (adds or updates one asset entry).
 

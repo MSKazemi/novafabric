@@ -96,6 +96,12 @@ def _redact_what_is_left(state: _State, exc: BaseException) -> None:
             f"capture did not finish; maskers or --pii-subject are configured, so the "
             f"files in {capsule_dir} were withheld."
         )
+    elif outcome.withheld and outcome.kept:
+        message = (
+            f"capture did not finish; the files in {capsule_dir} were withheld, except "
+            f"{', '.join(outcome.kept)}, which could be neither rewritten nor removed. "
+            f"Run {again}."
+        )
     elif outcome.withheld:
         message = (
             f"capture did not finish; the files in {capsule_dir} were withheld, but the "

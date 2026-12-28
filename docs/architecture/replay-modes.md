@@ -100,7 +100,8 @@ Before it branches, `ReplayEngine.run`:
   `--allow-external-side-effects`, `--allow-unknown-mutation`;
   `replay/_flags.py:ReplayFlags.permits_writes`), evaluates the
   `replay_mutating` policy, writes the decision to the audit log, and refuses
-  the replay on a deny or a policy-engine error. *Changed in v0.106.0:*
+  the replay on a deny or a policy-engine error. The gate sends no roles, so the
+  built-in policy (`admin` only) denies whenever `opa` evaluates it. *Changed in v0.106.0:*
   up to v0.105.0 only `--allow-mutating` triggered it.
 
 Every mode writes `replay_result.yaml` (`replay/_result.py:write_replay_result`,
@@ -188,7 +189,7 @@ The first two rows are the replay modes, the last three the capsule checks. With
 | `mocked` (default) | **Yes**, in a subprocess, with a 600 s timeout | Re-runs `capsule.yaml:command` (a capsule with no command to re-run is refused up front — see [which capsules each mode accepts](#which-capsules-each-mode-accepts)). A `sitecustomize.py` installs `replay/_dispatcher.py:MockModelDispatcher` (recorded responses for the supported model surfaces — sync or async, streamed or not — one queue per API surface) and `MockToolDispatcher` (recorded MCP `ClientSession.call_tool` results, and — experimental, ADR-0306 — results of functions declared with `record.tool` and of wrapped Google ADK, OpenAI Agents SDK, LangChain and Pydantic AI tools, all matched one-to-one). **Fail-closed** on divergence; `--permissive` only reports. Tools on other surfaces run live; the connections replay can observe are reported, not blocked — and in a strict replay an observed connection past loopback (IPv4/IPv6 `connect` on a Python socket) fails the replay (`unserved_network`, below). See [the mocked-replay contract](#the-mocked-replay-contract-adr-0300-adr-0304) and the [support matrix](#support-matrix). | works today (Python workloads, supported surfaces only) — the MCP, async/streamed and error serving shipped in v0.105.0 (error serving is experimental); see *Release scope* above |
 | `intervention` | **Yes**, under mocked semantics — not when the capsule has no command to re-run or a fatal check fails | Needs `--intervention-file spec.yaml`. Substitutes one recorded model or tool event as the `InterventionSpec` describes (`replay/_intervention.py`), re-runs everything downstream with the recorded model responses served on the supported surfaces. Changed requests and tool calls are not divergences here, but a model call with no recorded answer is refused and the intervention fails, so its outcome is never read from a live reply; `--permissive` sends it, and the checks then judge a run that reached a live model. The result records `model_calls_live`, `model_calls_refused`, `replay_observed` and the messages, and two yes/no network facts, `network_connection_observed` and `child_process_unobserved`; `nova diagnose` reads any of those as inconclusive (see *Live connections in an intervention* in [the mocked replay contract](#the-mocked-replay-contract-adr-0300-adr-0304)). [What is not detected](#the-mocked-replay-contract-adr-0300-adr-0304) applies (a substituted **model** response reaches the re-run unless replay still answers that call as recorded — a generic-wire call's recorded bytes, a failed call's recorded error — and a substituted **tool** result does not, because tools run live; either way the result records `intervention.substitution_delivered_to_workload: false`, and `nova diagnose` reads it as inconclusive), and writes a minimal counterfactual capsule (`capsule.yaml` with `replay_mode: intervention` and `replay_of_run_id`, plus the call streams), so you can `nova diff` it against the original. The checks, in `replay_result.yaml` and in that `capsule.yaml`, hold keyed digests of the compared values, not the values (see [What the result keeps of content](#what-the-result-keeps-of-content)); at capture level `forensic` or `air_gapped` the `detail` of each check states them, with the secret rules applied. The check itself is decided on the recorded values. The rest of `replay_result.yaml`, in every mode, is written with the secret rules that have a recognisable shape or key name applied (not the bare-hex and bare-alphanumeric ones), so a key in a file name or an error message is masked there; the file still holds tool names and error text. That capsule gets capture's secret scan, with its `redaction-proof.json`, so a secret in a substitution is masked in the files (the re-run workload is still given the value as written); if the scan fails, the capsule is not kept. | experimental (ADR-0086) |
 | `forensic` | No | Read-only inspection. Reports call counts, environment warnings and schema drift. | works today |
-| `semantic` | No | Scores how similar the recorded model responses within the capsule are to one another: the mean pairwise `difflib.SequenceMatcher` ratio, from 0.0 to 1.0. This is a **text** similarity, not a judgment of meaning, and no live model is called. | works today |
+| `semantic` | No | Scores how similar the recorded model responses within the capsule are to one another: the mean pairwise `difflib.SequenceMatcher` ratio, from 0.0 to 1.0. This is a **text** similarity, not a judgment of meaning, and no live model is called. Bounded: at most 50000 pairs (every pair of 316 responses with text; a pair with an empty response, such as a tool-call-only turn, is free), 180 s (checked between pairs, so how many responses of that size finish depends on the text and the host) and 10000 characters per response. A run past a limit, including one with any longer response, gets no score: `status: failure`, exit `1`, and `divergence_reason` says what was compared. With fewer than two responses, or none with text, there is no score either. `nova session replay` marks a turn with no score `skipped` and the session `partial`, and a turn with any score, even 0.0, `reproduced` (no threshold is applied); `nova evidence attest-replay` attests `not-compared`. | works today |
 | `exact` | No | An **eligibility check** for byte-exact replay. It requires a command to re-run, `env.lock` mode `deterministic` and a `gen_ai.request.seed` on every model call, and refuses if there is any tool-schema drift or a line of `model-calls.jsonl` or `tool-calls.jsonl` that cannot be read. Reports `exact_eligible` and `exact_reasons`. | works today |
 
 ## Which capsules each mode accepts
@@ -755,8 +756,9 @@ guardrail and content-filter stops → `content_filter`; the raw value is kept),
 `"aws.bedrock.converse_stream"`. The request side gets `gen_ai.request.model`
 from the URL (`/model/<modelId>/converse`, URL-decoded, e.g.
 `qwen.qwen3-32b-v1:0`), `inferenceConfig` as the sampling attributes, the
-`messages` verbatim (Bedrock content blocks), and `system` / `toolConfig` /
-`additionalModelRequestFields` verbatim under `io.novafabric.bedrock.request`.
+`messages` verbatim (Bedrock content blocks), and a keyed digest of each of
+`system` / `toolConfig` / `additionalModelRequestFields`, never the value, under
+`io.novafabric.bedrock.request` (captures from earlier versions hold the values).
 botocore reads the body itself, so the hook never does: it copies the bytes as
 botocore reads them (at once for `Converse`, as the workload iterates for
 `ConverseStream`) and writes the record when that read ends; a stream closed
@@ -983,6 +985,26 @@ applied, so `f(1)`, `f(1, b=2)` and `f(a=1, b=2)` match the same record. The
 matcher is indexed by name and argument hash, so a lookup does not scan the
 capsule.
 
+**An MCP record answers only calls on its own server** (experimental). The server is
+the name it gave the session (`serverInfo.name` of the handshake or of a `tools/list`
+answer; in records, `mcp.server_name`), the same for in-process and `nova mcp-proxy`
+records. A name that only a call's result carries (a gateway passing on a server behind
+it) does not replace the session's name; it is recorded when the session has none, and a
+replay then has no name to compare. A call on a server with a name is served that
+server's records, else records that name none; when only another server's record is left,
+the call is **unmatched**. A server renamed between capture and replay is therefore
+unmatched too. Two limits:
+
+- **No name to compare** (the record says `unknown`, or the live session gave none): the
+  call is matched on tool name and arguments, any server's record being a candidate, and
+  `replay_contract.tool_calls_server_unchecked` counts these calls.
+- **Order among candidates.** Records are written as calls finish and served as calls are
+  made. Among the records a call may be served (same arguments, and a server name that
+  fits as above) the earliest written one is served, so calls made in parallel to servers
+  that share a name, or give none, can receive each other's results. **This is not
+  detected.** A capsule recorded before this release behind a gateway that names another
+  server in its call results holds that other name, so those calls are unmatched.
+
 **Arguments are compared after secret redaction** (ADR-0306 D12.3; `record.tool`
 since slice 1, MCP since slice 4 — experimental, since v0.106.0). The capsule scanner
 masks detected secrets as `[REDACTED:<rule>]` when it seals the capsule, so a
@@ -1126,7 +1148,10 @@ a **restriction** from it is trusted and a **permission** is not:
 | `allow: false` | served (serving is not re-execution) | refused, **even under `--permissive`** | a strict replay **refuses to start** (`ToolOverrideUnenforceable`, exit 3); `--permissive` starts, the tool runs live, and an `override_unenforceable` divergence is reported |
 | `allow: true` | re-executed live **only** with the operator's ladder flag for its class (MCP: `--allow-unknown-mutation`); otherwise served and reported `override_not_honoured`. The record is consumed either way | same gate | runs live anyway |
 
-An override naming a tool the capsule never recorded is reported
+`intervention` intercepts no tool, so any `allow: false` makes a strict one refuse to
+start, and `--dry-run` lists the recorded calls it would run as `[LIVE]`.
+
+In `mocked`, an override naming a tool the capsule never recorded is reported
 `override_unused`. While an `allow: false` override is in force, a failed
 dispatcher install stops the replayed process (exit 86) even under
 `--permissive`, since nothing else could hold it. `--dry-run` prints the same
@@ -1185,7 +1210,7 @@ differ from the recording.
 | `0` | the replay succeeded, or a `--dry-run` that the real run would not refuse |
 | `1` | the replay failed or was aborted: `CapsuleSealInvalid` (`mocked` and `intervention`), `CapsuleNotReplayable`, `ModelSurfaceNotServable`, `ToolSurfaceNotServed` or `ReplayContentWithheld` (all also under `--dry-run`), a divergence under the fail-closed default (even when the workload itself exited 0), a launch error or timeout |
 | `2` | `--environment` did not match the capsule's recorded environment |
-| `3` | `mocked` refused to start (also under `--dry-run`): a `replay.yaml` `allow: false` override names a tool recorded on a transport replay cannot intercept (`status: aborted`, `error.type: ToolOverrideUnenforceable`; experimental, ADR-0306) |
+| `3` | `mocked` or `intervention` refused to start (also under `--dry-run`): a `replay.yaml` `allow: false` override cannot be enforced, because it names a tool recorded on a transport `mocked` cannot intercept, or because `intervention` intercepts no tool (`status: aborted`, `error.type: ToolOverrideUnenforceable`; experimental, ADR-0306) |
 | `4` | `--require-faithful` (`mocked` only, experimental, ADR-0321): the fidelity verdict is not `faithful`, which includes every run whose `network_observation_coverage` is not `complete`. It replaces the code the replay would otherwise exit with; a faithful replay exits `0` under the flag even when the replayed command failed as it did at capture. A replay refused before it ran keeps its refusal code |
 | `5` | `--hermetic` could not set up a sandbox (`error.type: HermeticUnavailable`, also under `--dry-run`; experimental, ADR-0322; see [Hermetic replay](#hermetic-replay---hermetic-experimental-adr-0322)) |
 | `N` | `mocked` / `intervention`: the replayed command's own non-zero exit code, including `86` when the dispatcher could not be installed |
@@ -1250,6 +1275,7 @@ what the capsule recorded:
 | `outcome_evidence` (required) | — | `equal: true` when something beyond the exit code was compared: recorded stdout that is not empty, a recorded file with non-empty content that was written again, or a served model or tool call; otherwise `null` |
 | `network_coverage` (only when `network_observation_coverage` is not `complete`) | — | always `null`: a live call may have been made without being counted, so the verdict is not `faithful`; the note names the gap (**experimental**) |
 | `recorded_calls_read` (only when a line of `model-calls.jsonl` or `tool-calls.jsonl` could not be read) | — | always `null`: the replay ran without that line, which may have been a recorded call, so the verdict is not `faithful`; the note names the file and the number of lines (**experimental**) |
+| `served_call_identity` (only when served replies appear swapped between parallel model calls, experimental) | — | always `null`: see [changed model requests](#changed-model-requests-experimental), so the verdict is not `faithful`; `note` names the calls |
 | `stream_bytes` (required when present, experimental) | the number of streamed calls served | the number whose content and tool-call argument strings matched the recorded ones, piece by piece; `equal: false` when one differs, `null` when the capsule did not keep the pieces (an earlier version, or more than 20000 fragments) |
 | `model_request_content` (required when a call was served, experimental; advisory under `--allow-request-changes`) | the number of served model requests compared with `gen_ai.request.model` / `gen_ai.request.messages` of the record answering them | the number that matched, including requests that differ in [time values only](#changed-model-requests-experimental); `equal: false` when one differs, `null` when one could not be compared and none differs; `note` names the differing calls and fields, never a message value |
 
@@ -1361,6 +1387,49 @@ prompt yourself is noted the same way. Still changes: epoch numbers, a weekday o
 month on its own, a date inside a hyphenated or underscored name
 (`report-2026-12-19.csv`), a model id, and any other difference next to a date.
 
+**Swapped replies of parallel calls** (experimental). Records are written as calls
+finish, and a reply is served by that position, so calls made in parallel that
+finished in another order than they were made get each other's replies. Replay
+reports this only on positive evidence. All of these must hold:
+
+- the sent request differs from the recorded request at its position;
+- it is exactly the recorded model and messages of **another** record of the same
+  queue;
+- that call and the one at this position finished in the other order than they were
+  made (by their recorded start times);
+- the two records were answered differently.
+
+It is then the divergence `model_request_mismatch`, also when the difference is in
+dates alone, and the `served_call_identity` check is `null`. The response at the
+position is still the one served. Under `--allow-request-changes` there is no
+divergence, but the check is still `null`, so the verdict is not `faithful`. When
+parallel calls with differing requests and replies are replayed with the same
+requests, made in the same order, and their replies are swapped, at least one of
+them meets these conditions.
+
+Calls that overlap but finish in the order they were made (one after another, a
+stream left open until the next call, a prefetch loop) keep their replies and are
+not reported: a run that asks for "today, yesterday, the day before" and is replayed
+a day later is noted as time values only.
+
+**Not detected.** The replay can read `faithful` although replies were swapped:
+
+- when the request is no other record's exact request, for example when every date
+  or time in the parallel requests moved since capture;
+- when a moved date makes a request read exactly like the record it is given;
+- between two calls that finished in the order they were made, also when one request is
+  exactly the other record's (a hedged request replayed on a later date);
+- between calls that sent the same model and messages (tool definitions and
+  sampling parameters are not compared);
+- when the calls finished in the order they were made but the replayed program makes
+  them in another order;
+- when a record holds no start time or was rewritten at capture.
+
+Two records were **answered differently** when anything replay serves from them
+differs: the reply, its refusal, reasoning or other kept blocks, finish reason,
+token counts, stream layout or recorded error. Ids the provider made up, timestamps
+and timings are not counted.
+
 **Reported as changes,** although the program did not change:
 
 - A UUID, temporary path or epoch number the workload itself writes into a
@@ -1381,7 +1450,7 @@ The verdict, in this order:
 |---|---|
 | `failed` | the replayed command did not run to completion: refused before it ran (`status: aborted`, no checks), timed out, could not be launched, or the replay dispatcher could not be installed |
 | `diverged` | any computed check is unequal (the failing ones are named), except the advisory `stdout_sha256`, `stderr_sha256` and `file_writes_not_recorded`: reported with `advisory: true`, never in the verdict |
-| `not_compared` | a required check — `exit_code`, `stdout_normalized_sha256`, `file_effects`, `observation`, `outcome_evidence`, `stream_bytes` when a streamed call was served, `network_coverage` when the network observation coverage is not `complete`, `recorded_calls_read` when a line of a recorded call stream could not be read, `undeclared_tool_calls` when a tool the capsule holds no result for ran live or may have, and `model_request_content` when a model call was served (without `--allow-request-changes`) — could not be computed: the capsule did not record the exit code, stdout, the pieces of a served stream or a comparable request; it has no `file-effects.json`, or one that is unusable (incomplete, redacted, not matching its evidence digest); a recorded file effect was not compared; the launched process was not one replay observed; or nothing beyond the exit code was compared |
+| `not_compared` | a required check — `exit_code`, `stdout_normalized_sha256`, `file_effects`, `observation`, `outcome_evidence`, `stream_bytes` when a streamed call was served, `network_coverage` when the network observation coverage is not `complete`, `recorded_calls_read` when a line of a recorded call stream could not be read, `served_call_identity` when present, `undeclared_tool_calls` when a tool the capsule holds no result for ran live or may have, and `model_request_content` when a model call was served (without `--allow-request-changes`) — could not be computed: the capsule did not record the exit code, stdout, the pieces of a served stream or a comparable request; it has no `file-effects.json`, or one that is unusable (incomplete, redacted, not matching its evidence digest); a recorded file effect was not compared; the launched process was not one replay observed; or nothing beyond the exit code was compared |
 | `faithful` | every required comparison was made and passed within [the supported scope](#what-faithful-covers-the-supported-scope): every recorded file effect compared and matching (or a complete record listing none), no divergence, no live or unintercepted call that replay can observe, in a launched process replay observed, with something compared |
 
 #### What `faithful` covers (the supported scope)
@@ -1419,6 +1488,10 @@ what it launched, and that it compared something:
   report: `exact` is not eligible, with the file and the number of lines in
   `exact_reasons`; `forensic`, `semantic` and `intervention` still run and name them
   in `env_warnings` (a semantic score then covers only the responses that could be read).
+- **No served replies appear swapped between parallel model calls**
+  (`served_call_identity`, experimental). Otherwise the verdict is `not_compared`,
+  or `diverged` when something differs. This is not a proof that each call got its own
+  record: see [swapped replies](#changed-model-requests-experimental).
 - **The network observation coverage is `complete`** (`network_coverage`,
   experimental). When a process of the tree did not report in, or used a
   transport the replay cannot see (`network_observation_gaps`), "no live call
@@ -1544,7 +1617,10 @@ file it holds, so an absent stream there was empty; in an older capsule an
 absent file cannot be told apart from an unrecorded one, and the check is
 `null` (`not_compared`). A stream that no longer matches its evidence digest,
 one operator maskers (ADR-0135) changed at capture or in the replay capsule, or one the secret scanner redacted
-under a different rule pack than the replay's is not compared either. The
+under a different rule pack than the replay's is not compared either. In a capsule
+whose `metadata.workload_output` is `incomplete`, a stream that
+`metadata.incomplete_streams` names is not compared, nor is either stream when none
+is named (experimental): part of what the run printed is not in it. The
 replayed streams go through the same built-in secret scanner before they are
 stored, so a secret the scanner redacted at capture compares equal.
 
@@ -2125,7 +2201,7 @@ working directory) remains connectable.
 |---|---|---|
 | `nova replay --dry-run` | Shows what would run, with the policy decision for each recorded tool call | works today |
 | `nova replay-equivalence` | Compares two tool-call trajectories (`set`, `ordered` or `edit` match) and labels each divergence `dropped`, `added` or `changed` (`replay/equivalence/`) | experimental |
-| `nova session replay` | Replays the members of a session in sequence | experimental |
+| `nova session replay` | Replays the members of a session in sequence. A turn's `reproduced` status does not compare its output; a `mocked` turn also reports a `fidelity` verdict, and `--require-faithful` gates on it | experimental |
 | `nova evidence attest-replay` | Replays the run and writes a signed re-performance attestation | experimental |
 
 ## Read next

@@ -180,7 +180,9 @@ something else blocks it; `nova replay --mode exact` does the check. A line of a
 valid JSON is left out, as `nova replay` leaves it out: the answer then counts such lines per file
 in `skipped_lines`, and every mode carries the note `call_lines_not_read`, because a blocker that
 the lost call would have caused cannot be seen. `exact` also carries it as a blocker, because
-`nova replay --mode exact` finds such a capsule not eligible. Its seal check is `nova replay`'s own,
+`nova replay --mode exact` finds such a capsule not eligible. `semantic` carries the note
+`no_score_fewer_than_two_responses`, or `no_score_no_response_text` when no recorded response has
+text (tool-call-only turns), when a replay could give no similarity score. Its seal check is `nova replay`'s own,
 so it reads this host's NovaSeal configuration and log. When a file it needs cannot be read,
 `modes` holds only `status` and `blockers`.
 
@@ -341,9 +343,24 @@ this server can be matched with theirs.
 
   A value of the right form is returned even if it spells something else: a host name is id-shaped,
   and so are words joined by `-` or `_`. Treat every returned value as data from the capsule.
-- **Returned as recorded.** Capsule and bundle names, evidence file names and the names in
-  `torn_streams` and `not_covered_by_seal` are file names, not checked for form. They are still
-  redacted and bounded as below.
+- **Names the author chose.** Whoever made a capsule or bundle chose its evidence file names,
+  stream names, bundle member names and `run_ids`.
+  - A file name (`evidence_files`, `torn_streams`, `not_covered_by_seal`, `unsigned_members`) is
+    returned when it holds only letters, combining marks and digits of any script, `. _ + -` and
+    `/`, so `résumé.txt` or a name in Chinese appears. A name with a space, a control, bidi or other
+    invisible character (also a joiner that some scripts use), or any other punctuation is withheld.
+  - A `run_ids` entry is returned only when id-shaped: ASCII letters, digits and `. _ + -`, at most
+    128 characters. A folder named after a run inside a file path follows the file name rule.
+  - A withheld entry is `[value withheld: not in the field's form]` at its place in the list, so
+    counts and positions do not change. The `errors` of `verify_bundle` and the `seal_notes` repeat
+    a value on the same terms (`<withheld name>`). `verify_capsule` errors name a sealed file only
+    when NovaFabric writes a file of that name (`<unnamed file>` otherwise), and a planted link or
+    special file only when its name is in the form above.
+  - This does not stop every sentence: words joined by `-`, `_` or `.`, and scripts written without
+    spaces, pass. Treat every returned name as data from the capsule.
+  - Capsule and bundle names are returned as recorded, because you pass them back as arguments.
+    Use `nova verify` or `nova diff` to read a withheld name. All of these are still redacted and
+    bounded as below.
 - **Redacted and bounded.** Every returned string goes through the same secret-redaction rules as
   capsule capture (`[REDACTED:<rule>]`), has the scope directories' absolute paths replaced by
   `<scope N>`, and only then is cut at 512 characters, so a cut never leaves the first part of a

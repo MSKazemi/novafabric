@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import threading
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
@@ -44,6 +45,10 @@ class SqliteLineageStore(AbstractLineageStore):
         """Persist *edge* (and implied nodes) idempotently."""
         self._delegate.insert_edge(edge)
 
+    def edge_records(self, edge_ids: Sequence[str]) -> dict[str, dict[str, Any]]:
+        """The stored record of each of *edge_ids* that is in the store."""
+        return self._delegate.edge_records(edge_ids)
+
     def provenance(self, run_id: str, depth: int) -> list[NodeRow]:
         """Return nodes reachable forward from *run_id* up to *depth* hops."""
         return self._delegate.provenance(ref=run_id, kind="run", depth=depth)
@@ -59,6 +64,12 @@ class SqliteLineageStore(AbstractLineageStore):
     def replay_chain_cut(self, run_id: str) -> bool:
         """Does :meth:`replay_chain` stop before the end of the chain?"""
         return self._delegate.replay_chain_cut(run_id)
+
+    def replay_chain_bounded(self, run_id: str, limit: int) -> tuple[list[NodeRow], bool]:
+        """The nearest *limit* rows of the chain, walking no further than that."""
+        rows = self._delegate.replay_chain(run_id=run_id, limit=limit + 1)
+        cut = len(rows) > limit or self._delegate.replay_chain_cut(run_id, limit=limit + 1)
+        return rows[:limit], cut
 
     # ------------------------------------------------------------------
     # Passthrough helpers

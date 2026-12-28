@@ -4,6 +4,7 @@ import errno
 import math
 import os
 import sqlite3
+from collections.abc import Iterable
 from enum import Enum
 from pathlib import Path
 from typing import TYPE_CHECKING, Annotated, Any, Optional
@@ -41,7 +42,7 @@ from novafabric.runners import (
     UnknownRunnerError,
     get_runner,
 )
-from novafabric.runners._types import process_exit_status
+from novafabric.runners._types import interrupted_result, process_exit_status
 
 
 class RunnerName(str, Enum):
@@ -578,6 +579,15 @@ def capture_cmd(
             session_id=session_id,
             session_sequence=session_sequence,
         )
+    except (KeyboardInterrupt, SystemExit) as exc:
+        # An interrupted capture has no result to print, but its capsule may say that
+        # output is missing: the runner's result rides on the interruption.
+        stopped = interrupted_result(exc)
+        if stopped is not None and stopped.runner_metadata.get("output_capture") == "incomplete":
+            _print_incomplete_output(
+                stopped.runner_metadata.get("incomplete_streams", ("stdout", "stderr"))
+            )
+        raise
     except InvalidDeploymentEnvironmentError as exc:
         raise typer.BadParameter(str(exc), param_hint="'--environment'") from exc
     except InvalidVariantAttributionError as exc:
@@ -621,6 +631,9 @@ def capture_cmd(
         # cannot carry this. Only runner_status can, so key the message on it.
         detail = result.runner_error or "the runner did not report a reason"
         console.print(f"[red]✗[/red] Workload never started: {escape(detail)}")
+    if not result.capsule_written:
+        _exit_without_capsule(result.capsule_dir, result.exit_code, require_replayable)
+        return
     console.print(
         f"{status_icon} Capsule written: {escape(str(result.capsule_dir))}  "
         f"(run_id={result.run_id})",
@@ -637,6 +650,9 @@ def capture_cmd(
             "(recorded as metadata.finalization_error)",
             soft_wrap=True,
         )
+
+    if result.output_incomplete:
+        _print_incomplete_output(result.incomplete_streams)
 
     # Replayability at capture: what a strict mocked replay would do with it.
     replay_line, fully_replayable = _replayability_line(result.replayability)
@@ -683,6 +699,19 @@ def capture_cmd(
             "was written",
             soft_wrap=True,
         )
+        raise typer.Exit(code=REQUIRE_REPLAYABLE_EXIT)
+
+
+def _exit_without_capsule(capsule_dir: Path, exit_code: int, require_replayable: bool) -> None:
+    """Say that no capsule was written; end with the status the run would have had."""
+    console.print(
+        f"[red]✗[/red] Capsule not written: {escape(str(capsule_dir))} was replaced or "
+        "removed while the workload ran",
+        soft_wrap=True,
+    )
+    if exit_code != 0:
+        raise typer.Exit(code=process_exit_status(exit_code))
+    if require_replayable:
         raise typer.Exit(code=REQUIRE_REPLAYABLE_EXIT)
 
 
@@ -847,6 +876,15 @@ def _print_suggestion_hint(capsule_dir: Path, db_path: Path | None) -> None:
         console.print("[dim](Suppress with NOVAFABRIC_SUGGEST=0)[/dim]")
     except Exception:
         pass  # suggestion hint is best-effort; never block capture output
+
+
+def _print_incomplete_output(streams: Iterable[str]) -> None:
+    console.print(
+        "[yellow]![/yellow] Output is incomplete: part of the command's "
+        f"{escape(' and '.join(streams))} may not be in the capsule "
+        "(metadata.workload_output: incomplete)",
+        soft_wrap=True,
+    )
 
 
 def _print_first_capsule_invite(capsule_dir: Path) -> None:

@@ -16,6 +16,7 @@ import typer
 from rich.console import Console
 
 from novafabric import _paths as _nf_paths
+from novafabric._bounded_read import read_regular_bytes
 from novafabric._oneline import PATH_LIMIT, one_line, visible
 from novafabric.cli._capsule_ref import (
     CapsuleRefError,
@@ -121,9 +122,9 @@ def verify_cmd(
         typer.Option(
             "--dest",
             help=(
-                "Override the destination to read exported member blobs from "
-                "(export-manifest verification only; default: the manifest's "
-                "recorded dest, falling back to the manifest's own directory)."
+                "Read exported member blobs from this directory or s3:// URI "
+                "(export-manifest verification only; default: the folder the manifest "
+                "is in. The destination the manifest records is never read on its own)."
             ),
         ),
     ] = None,
@@ -210,7 +211,7 @@ def verify_cmd(
                 "holds a file the seal does not cover. Listed as unanchored_claims. "
                 "On an export-manifest.json: exit 1 when a member holds anything "
                 "its seal does not cover, or carries capture_incomplete or "
-                "capture_tampered."
+                "capture_tampered, or when a blob is a symbolic link."
             ),
         ),
     ] = False,
@@ -597,7 +598,7 @@ _PATH_NOTE: dict[str, tuple[str, str]] = {
     "manifest": (
         "an export manifest",
         "it is checked against --public-key and each member's own seal, and reads its "
-        "members from --dest.",
+        "members from the manifest's folder or --dest.",
     ),
     "sigstore": (
         "the Sigstore backend",
@@ -657,7 +658,7 @@ def _read_ledger_pubkey(path: Path, *, strict: bool, capsule_directory: bool) ->
         problem = "is supported for capsule directories with the local backend only"
     else:
         try:
-            pem = path.read_bytes()
+            pem = read_regular_bytes(path)
             verify_with_pem(pem, b"", b"")  # raises for a key that cannot verify anything
         except OSError as exc:
             problem = f"cannot be read: {exc}"
@@ -1398,7 +1399,7 @@ def _verify_export_manifest_cli(
         )
         raise typer.Exit(code=1)
     try:
-        pem = public_key.read_bytes()
+        pem = read_regular_bytes(public_key)
     except OSError as exc:
         err_console.print(
             f"[red]Error:[/red] cannot read --public-key: {escape(str(exc))}", soft_wrap=True
@@ -1416,10 +1417,19 @@ def _verify_export_manifest_cli(
         f"Members at destination ({report.members_ok}/{report.members_total})",
         report.status is VerifyStatus.VALID,
     )
+    if report.read_from:
+        console.print(f"  blobs read from: {escape(visible(report.read_from))}", soft_wrap=True)
     for problem in report.problems:
-        console.print(f"  [red]✗[/red] {escape(problem)}")
+        console.print(f"  [red]✗[/red] {escape(problem)}", soft_wrap=True)
+    if report.linked:
+        console.print(f"  [yellow]![/yellow] {escape(visible(report.linked))}", soft_wrap=True)
     for note in [*report.notes, *report.flags]:
         console.print(f"  [yellow]![/yellow] {escape(note)}", soft_wrap=True)
+    for folder in report.left_out:
+        console.print(
+            f"  [yellow]![/yellow] not in this batch, left out by the export: {escape(folder)}",
+            soft_wrap=True,
+        )
     if report.unsealed:
         console.print(
             f"  [yellow]![/yellow] {safe(report.unsealed)} of {safe(report.members_total)} "
@@ -1442,7 +1452,12 @@ def _verify_export_manifest_cli(
             "(capture_incomplete or capture_tampered)",
             soft_wrap=True,
         )
-    if strict and (report.notes or report.flags):
+    if strict and report.linked:
+        console.print(
+            "[red]✗[/red] --strict: a blob here is a link to bytes this folder does not hold",
+            soft_wrap=True,
+        )
+    if strict and (report.notes or report.flags or report.linked):
         raise typer.Exit(code=1)
 
 

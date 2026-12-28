@@ -31,12 +31,14 @@ import subprocess
 import time
 from typing import Any
 
+from novafabric.capture._output_tail import note_stream
 from novafabric.runners._env import forwardable_env, scrub_client_output
 from novafabric.runners._image import (
     IMAGE_PROVENANCE_KEY,
     image_block,
     parse_kubernetes_image_id,
 )
+from novafabric.runners._local import _incomplete
 from novafabric.runners._options import coerce_json_object, coerce_str_dict
 from novafabric.runners._poll import jittered_sleep
 from novafabric.runners._secret_env import SecretKeyRef, parse_secret_env
@@ -463,6 +465,7 @@ class KubernetesRunner:
                 ),
                 runner_metadata={
                     "image": image, "namespace": namespace, "job_name": job_name, **deleted,
+                    **_incomplete("stdout", "stderr"),  # no output was read
                 },
             )
         except OSError as exc:
@@ -480,6 +483,7 @@ class KubernetesRunner:
             if deleted["cancelled"]:
                 attach_interrupted_result(exc, interrupted_job_result(exc, runner_metadata={
                     "image": image, "namespace": namespace, "job_name": job_name, **deleted,
+                    **_incomplete("stdout", "stderr"),  # no output was read
                 }))
             else:
                 _log.warning(
@@ -580,6 +584,7 @@ class KubernetesRunner:
                 attach_interrupted_result(exc, interrupted_job_result(exc, runner_metadata={
                     "image": image, "namespace": namespace, "job_name": job_name, **deleted,
                     "capsule_sync": "failed",  # nothing was copied back
+                    **_incomplete("stdout", "stderr"),  # no output was read
                 }))
             raise
 
@@ -621,8 +626,10 @@ class KubernetesRunner:
                     capture_output=True, timeout=30,
                 )
                 stdout_bytes = logs.stdout
+                note_stream("stdout", stdout_bytes, failed=logs.returncode != 0)
                 if logs.returncode == 0:
                     stderr_bytes, logs_error = logs.stderr, None
+                    note_stream("stderr", stderr_bytes)
                 else:  # its stderr is kubectl's own error, not the workload's
                     tail = (logs.stderr or b"").decode(errors="replace").strip()[-300:]
                     logs_error = tail or f"kubectl logs exit {logs.returncode}"

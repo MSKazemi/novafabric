@@ -184,7 +184,7 @@ def build_forensics_router(
 
     @router.get("/api/runs/{run_id}/forensics-timeline")
     async def get_forensics_timeline(run_id: str, request: Request) -> Response:
-        cdir = resolve_capsule(run_id, capsule_dir)
+        cdir = await off_loop.in_thread(resolve_capsule, run_id, capsule_dir)
         if hold_run is not None:
             await hold_run(cdir, request)
 

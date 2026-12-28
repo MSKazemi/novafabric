@@ -12,7 +12,8 @@ own result said ``exact_eligible: false``. Session replay already refuses that c
 The builder is pinned by an exhaustive truth table over every mode × eligibility ×
 status (48 cases, in memory) against an oracle written here, independently of
 ``verdict_for``: the guard must refuse exactly the ineligible exact cases; every other
-success is `not-compared` (no output was compared) and a non-success is `mismatch`. Two CLI runs pin the operator path end to end,
+success is `not-compared` (no output was compared) and a non-success is `mismatch`, except
+a semantic `failure` (a comparison cut by a limit), which is `not-compared`. Two CLI runs pin the operator path end to end,
 including that the signed envelope says what the builder decided.
 """
 
@@ -86,7 +87,8 @@ def _expected(mode: str, status: str, eligible: bool | None) -> str | None:
     """The oracle: ``None`` means "must refuse"; otherwise the verdict to sign."""
     if mode == "exact" and eligible is not True:
         return None
-    if status != "success":
+    # A semantic replay executes nothing and fails only when a limit cut its comparison.
+    if status != "success" and (mode, status) != ("semantic", "failure"):
         return "mismatch"
     # No fidelity comparison is attached to these results, so no mode compared any output
     # with the recording: a success is "not-compared", never a match.

@@ -22,7 +22,7 @@ from novafabric.server.resource_schemas import (
     FlushJwksResponse,
     RevokedOfflineToken,
 )
-from novafabric.server.route_audit import audited
+from novafabric.server.route_audit import actor_of, audited, chained
 from novafabric.server.schemas import answers
 
 router = APIRouter(prefix="/admin", tags=["admin"])
@@ -56,7 +56,9 @@ async def flush_jwks(
     response_model=None,
     responses=answers(200, RevokedOfflineToken),
 )
-@audited("revoke_offline_token", takes_access_away=True)
+@audited(
+    "revoke_offline_token", logs=("dashboard", "chained"), takes_access_away=True
+)
 async def revoke_offline_token(
     token_id: Annotated[str, PathParam(pattern=_TOKEN_ID_PATTERN)],
     auth: Annotated[AuthContext, Depends(require_role(Role.admin))],
@@ -76,11 +78,17 @@ async def revoke_offline_token(
     record = offline_revocations.revoke(
         token_id, revoked_by=auth.subject or "anonymous", reason=reason, db_path=db_path
     )
+    chained(
+        "offline_token.revoke",
+        actor=actor_of(auth),
+        resource_id=token_id,
+        details={"already_revoked": record.already_revoked},
+    )
     audit.append(
         action="revoke_offline_token",
         args={"token_id": token_id, "already_revoked": record.already_revoked},
         cli_equivalent=f"POST /v0/admin/offline-tokens/{token_id}/revoke",
-        actor_token_fp=auth.subject[:8] if auth.subject else "anonymous",
+        actor_token_fp=actor_of(auth),
         result="ok",
     )
     return {

@@ -44,6 +44,7 @@ export default function AuditPanel({ runIds }: { runIds: string[] }) {
   const coveredControls = typeof report?.covered_controls === 'number' ? report.covered_controls as number : null;
   const partialControls = typeof report?.partial_controls === 'number' ? report.partial_controls as number : null;
   const missingControls = typeof report?.missing_controls === 'number' ? report.missing_controls as number : null;
+  const statusMeaning = typeof report?.status_meaning === 'string' ? report.status_meaning : null;
   const coverages = Array.isArray(report?.coverages) ? report!.coverages as Array<Record<string, unknown>> : null;
   // `nova audit report` always covers every capsule; `map` is the one that takes a single run.
   const cliCmd = novaCommand('nova audit map', {
@@ -138,6 +139,10 @@ export default function AuditPanel({ runIds }: { runIds: string[] }) {
               {totalControls !== null && <span>{totalControls} total</span>}
             </div>
           </div>
+
+          {statusMeaning && (
+            <p className="text-[10px] text-[var(--color-text-faint)]">{statusMeaning}</p>
+          )}
 
           {/* Control checklist */}
           {coverages && coverages.length > 0 && (

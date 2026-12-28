@@ -53,16 +53,16 @@ async def get_registration_suggestions(
         recent_capsules,
     )
 
-    def analyze() -> list[RegistrationSuggestion]:
+    def analyze() -> tuple[list[RegistrationSuggestion], int]:
         for cdir in recent_capsules(capsule_dir, capsule_limit):
             hold_run_directory(cdir)
         hold_files(capsule_dir, analyzed_files(capsule_dir, capsule_limit))
-        return SuggestionEngine().analyze_recent(
+        found = SuggestionEngine().analyze_recent(
             capsule_dir, db_path=db_path or registry_db_path(), limit=capsule_limit
         )
+        return found, min(capsule_limit, len(iter_capsule_dirs(capsule_dir)))
 
-    suggestions = await run_in_threadpool(analyze)
-    analyzed = min(capsule_limit, len(iter_capsule_dirs(capsule_dir)))
+    suggestions, analyzed = await run_in_threadpool(analyze)
     return {
         "total_capsules_analyzed": analyzed,
         "suggestions": [

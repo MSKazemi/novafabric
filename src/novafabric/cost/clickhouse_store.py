@@ -30,6 +30,7 @@ from novafabric._capsule_fs import (
 )
 from novafabric._safe_path import is_reserved_store_name
 from novafabric.cost.pricing_catalog import (
+    UNNAMED_MODEL,
     load_merged_catalog,
     tokens_incomplete,
     usd_cost_for_model_call_record,
@@ -238,9 +239,10 @@ def ingest_capsule(run_id: str, capsule_dir: Path, tenant_id: str = "default") -
         if call_id in existing:
             continue
 
-        model: str = ev.get("gen_ai.response.model") or ev.get(
-            "gen_ai.request.model", ""
-        )
+        # "" for a call that names no model: the column is non-nullable, and a
+        # null or non-string name would fail the insert of the whole run.
+        named = ev.get("gen_ai.response.model") or ev.get("gen_ai.request.model")
+        model = named if isinstance(named, str) else ""
         provider: str = ev.get("gen_ai.system", "unknown")
         input_tokens = int(ev.get("gen_ai.usage.input_tokens", 0))
         output_tokens = int(ev.get("gen_ai.usage.output_tokens", 0))
@@ -478,12 +480,12 @@ def cost_report(
             """,
             parameters=params,
         )
-        unpriced_models = sorted(str(r[0]) for r in unpriced_res.result_rows)
+        unpriced_models = sorted(str(r[0] or UNNAMED_MODEL) for r in unpriced_res.result_rows)
 
     by_model_res = client.query(by_model_sql, parameters=params)
     by_model = [
         {
-            "model_id": row[0],
+            "model_id": row[0] or UNNAMED_MODEL,
             "provider": row[1],
             "input_tokens": row[2],
             "output_tokens": row[3],
@@ -602,7 +604,7 @@ def query_cost_report(
         gap = None if gaps is None else gaps.get((row[0], str(row[1])), (0, 0))
         rows.append(
             {
-                "model_id": row[0],
+                "model_id": row[0] or UNNAMED_MODEL,
                 "date": str(row[1]),
                 "total_usd": round(float(row[2]), 6),
                 "prompt_tokens": int(row[3]),

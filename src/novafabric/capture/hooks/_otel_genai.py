@@ -29,10 +29,12 @@ native Vertex, native watsonx) are queued as v0.6 sub-track C-3.3b.
 from __future__ import annotations
 
 import re
+from collections.abc import Mapping
 from typing import Any
 from urllib.parse import urlsplit
 
 from novafabric.capture._jsonable import to_jsonable
+from novafabric.capture._request_digests import digest_settings
 from novafabric.capture.events import _url_for_record
 
 # OTel-aligned mapping from request-body keys to semconv attribute names.
@@ -50,6 +52,48 @@ _REQUEST_FIELD_MAP: tuple[tuple[str, str, type | tuple[type, ...]], ...] = (
     ("presence_penalty",  "gen_ai.request.presence_penalty",  (int, float)),
     ("seed",              "gen_ai.request.seed",              int),
 )
+
+
+#: Reverse-DNS extension key: the request settings beside the semconv ones that change
+#: what the model may do, each as a keyed digest, never the value. Written on every record,
+#: with no digests when none was set, so that "not set" can be told from a record made
+#: before they were recorded.
+REQUEST_SETTINGS_EXT = "io.novafabric.request_settings"
+_SETTING_KEYS = (
+    "tools", "tool_choice", "functions", "function_call", "response_format",
+    "reasoning_effort", "thinking", "output_config", "mcp_servers", "toolConfig",
+    "additionalModelRequestFields",
+)
+#: Responses API objects under names other APIs use for a prompt, so only an object.
+_OBJECT_SETTING_KEYS = ("reasoning", "text")
+#: Every setting name a record can hold (``system``: a Bedrock Converse request).
+REQUEST_SETTING_NAMES = frozenset({*_SETTING_KEYS, *_OBJECT_SETTING_KEYS, "system"})
+#: How the SDKs spell "argument not passed".
+_UNSET_TYPES = frozenset({"NotGiven", "Omit"})
+
+
+def _as_sent(body: dict[str, Any]) -> dict[str, Any]:
+    """The request's top-level fields as the OpenAI and Anthropic SDKs send them:
+    ``extra_body`` is merged over the named arguments, one level deep, and wins."""
+    extra = body.get("extra_body")
+    try:
+        return {**body, **extra} if isinstance(extra, Mapping) else body
+    except Exception:  # noqa: BLE001 -- a mapping that cannot be read must not reach the caller
+        return body
+
+
+def _request_settings(body: dict[str, Any]) -> dict[str, Any]:
+    body = _as_sent(body)
+    keys = [k for k in _SETTING_KEYS if k in body]
+    keys += [
+        k for k in _OBJECT_SETTING_KEYS
+        if isinstance(body.get(k), Mapping) or hasattr(body.get(k), "model_dump")
+    ]
+    return {
+        k: body[k]
+        for k in keys
+        if body[k] is not None and type(body[k]).__name__ not in _UNSET_TYPES
+    }
 
 
 def _extract_stop_sequences(body: dict[str, Any]) -> list[str] | None:
@@ -187,6 +231,8 @@ def extract_request_attributes(
     # before extraction. Adapters are pure dict→dict transforms with no
     # side effects; passthrough for OpenAI-shaped bodies.
     from novafabric.capture.body_adapters import adapt_body
+    # The adapters keep only what the semconv names, so settings are read before them.
+    settings = _request_settings(body)
     body = adapt_body(body, url=url)
 
     model = str(body["model"] if "model" in body
@@ -214,8 +260,7 @@ def extract_request_attributes(
     from novafabric.capture.hooks._hf_identity import IDENTITY_EXT, identity_extension
 
     identity = identity_extension(gen_ai_system, body.get("model"))
-    if identity is not None:
-        attrs["extensions"] = {IDENTITY_EXT: identity}
+    attrs["extensions"] = {} if identity is None else {IDENTITY_EXT: identity}
 
     # Optional/conditional fields per OTel semconv "Required when applicable".
     for body_key, attr_name, expected_type in _REQUEST_FIELD_MAP:
@@ -228,6 +273,13 @@ def extract_request_attributes(
     max_output = body.get("max_output_tokens")
     if responses and isinstance(max_output, int) and not isinstance(max_output, bool):
         attrs["gen_ai.request.max_tokens"] = max_output
+
+    # OpenAI's current name for max_tokens. The setting keeps where the limit came
+    # from: nova diff must not read an older record without it as a change.
+    limit = _as_sent(body).get("max_completion_tokens")
+    if isinstance(limit, int) and not isinstance(limit, bool):
+        attrs["gen_ai.request.max_tokens"] = limit
+        settings["max_completion_tokens"] = limit
 
     # Cohere's native v2 chat API calls top_p ``p`` and top_k ``k``.
     if gen_ai_system == "cohere":
@@ -245,6 +297,8 @@ def extract_request_attributes(
     n = _extract_choice_count(body)
     if n is not None:
         attrs["gen_ai.request.choice.count"] = n
+
+    attrs["extensions"][REQUEST_SETTINGS_EXT] = digest_settings(settings)
 
     return attrs
 

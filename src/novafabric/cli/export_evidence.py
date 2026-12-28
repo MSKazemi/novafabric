@@ -17,8 +17,13 @@ from rich.console import Console
 
 from novafabric import _bounded_yaml
 from novafabric import _paths as _nf_paths
-from novafabric._safe_path import replacing_file
-from novafabric.cli._capsule_check import require_readable_capsule, warn_skipped_lines
+from novafabric._bounded_read import read_regular_text
+from novafabric._safe_path import publish_text, replacing_file
+from novafabric.cli._capsule_check import (
+    echo_components_left_out,
+    echo_skipped_lines,
+    require_readable_capsule,
+)
 from novafabric.cli._markup import safe
 from novafabric.cli._markup import safe as escape
 from novafabric.cli._sealed_output import (
@@ -98,9 +103,16 @@ def _config_tsa_url() -> str | None:
     if not _CONFIG_FILE.exists():
         return None
     try:
-        config = _bounded_yaml.safe_load(_CONFIG_FILE.read_text(encoding="utf-8"))
-    except (OSError, UnicodeDecodeError, yaml.YAMLError) as exc:
+        config = _bounded_yaml.safe_load(read_regular_text(_CONFIG_FILE, encoding="utf-8"))
+    except (OSError, UnicodeDecodeError) as exc:
         raise TsaConfigError(f"cannot read {_CONFIG_FILE}: {exc}") from exc
+    except yaml.YAMLError as exc:
+        # The parser's own words quote the line, which may be the TSA URL and its password.
+        mark = getattr(exc, "problem_mark", None)
+        where = f" at line {mark.line + 1}" if mark is not None else ""
+        raise TsaConfigError(
+            f"cannot read {_CONFIG_FILE}: not valid YAML{where} ({type(exc).__name__})"
+        ) from None
     if config is None:
         return None
     if not isinstance(config, dict):
@@ -298,7 +310,8 @@ def _add_timestamp_to_bundle(
     _record_artifact(manifest, "manifest.dsse.tsr", tsr_der, TSR_MEDIA_TYPE)
     manifest["manifest_dsse_tsr_sha256"] = tsr_sha256
     manifest["timestamp_status"] = "ok"
-    manifest["timestamp_tsa_url"] = tsa_url
+    # The bundle is handed to third parties; the request above used the URL as given.
+    manifest["timestamp_tsa_url"] = redacted_url(tsa_url)
     work = {k: v for k, v in manifest.items() if k != "manifest_hash"}
     canonical = json.dumps(work, sort_keys=True, separators=(",", ":"))
     manifest["manifest_hash"] = _sha256_hex(canonical.encode())
@@ -636,7 +649,7 @@ def export_evidence_cmd(
             raise typer.Exit(code=1) from exc
         envelope = wrap_bundle(manifest_bytes, signer)
         dsse_path = _dsse_path(out_path)
-        dsse_path.write_text(json.dumps(envelope, indent=2), encoding="utf-8")
+        publish_text(dsse_path, json.dumps(envelope, indent=2), chosen=False)
         console.print(f"[green]✓[/green] DSSE envelope written: {escape(dsse_path)}")
 
     # Last: every step above that rewrites the ZIP would invalidate it.
@@ -782,6 +795,14 @@ def export_nis2_cmd(
         max=3,
         help="NIS2 reporting phase: 1 (initial, ≤24h) | 2 (detailed, ≤72h) | 3 (final, ≤1 month).",
     ),
+    detected_at: str | None = typer.Option(
+        None,
+        "--detected-at",
+        help=(
+            "When the incident was first detected: ISO 8601 with a UTC offset, such as "
+            "2026-06-12T10:00:00+02:00. Without it first_detection_timestamp is missing."
+        ),
+    ),
 ) -> None:
     """Export a NIS2 incident report from a capsule.
 
@@ -794,15 +815,23 @@ def export_nis2_cmd(
     \b
     Examples:
       nova export-nis2 path/to/my-capsule/ --output incident.json \\
-        --incident-id INC-001
+        --incident-id INC-001 --detected-at 2026-06-12T08:00:00Z
     """
     try:
-        from novafabric.compliance.export.nis2 import NIS2Exporter
+        from novafabric.compliance.export.nis2 import NIS2Exporter, parse_detected_at
     except ImportError as exc:
         console.print(
             f"[red]✗[/red] compliance module not available: {escape(exc)}"
         )
         raise typer.Exit(code=1) from exc
+
+    operator_inputs: dict[str, str] = {}
+    if detected_at is not None:
+        try:
+            parse_detected_at(detected_at)
+        except ValueError as exc:
+            raise typer.BadParameter(str(exc), param_hint="--detected-at") from exc
+        operator_inputs["first_detection_timestamp"] = detected_at
 
     require_readable_capsule(capsule_dir, "nova export-nis2", seal_checked=True)
     exporter = NIS2Exporter(cap006_available=False)
@@ -811,6 +840,7 @@ def export_nis2_cmd(
             incident_id=incident_id,
             capsule_dir=capsule_dir,
             phase=phase,
+            operator_inputs=operator_inputs,
         )
     except Exception as exc:
         console.print(f"[red]✗[/red] NIS2 export failed: {escape(exc)}")
@@ -933,6 +963,17 @@ def export_aibom_cmd(
     (CRA) SBOM work (duties apply from 2027-12-11); it covers one run, not a
     product, and does not by itself establish compliance.
 
+    Datasets are those the run recorded (assets.jsonl, and consumed edges in
+    lineage.jsonl), each once. A reference that did not resolve is marked
+    unresolved and has no version or hash. A consumption record names no
+    type, so such an asset is listed with nova:asset_type=not-recorded.
+    Records that cannot be read are counted in the file and warned about, as
+    are datasets left out to keep the file within 16 MiB.
+
+    A run with no model call gets no model component, unless there is model
+    data to carry (a model card, a digest, a --model-card URI): that goes on
+    a component marked as a placeholder.
+
     Scope: single capsule.
 
     \b
@@ -940,7 +981,7 @@ def export_aibom_cmd(
       nova export-aibom path/to/my-capsule/
       nova export-aibom path/to/my-capsule/ --output aibom.json
     """
-    from novafabric.compliance.export.aibom import BOM_STREAMS, AIBOMExporter
+    from novafabric.compliance.export.aibom import AIBOMExporter
 
     require_readable_capsule(capsule_dir, "nova export-aibom", seal_checked=True)
     out_path = output if output is not None else capsule_dir / "aibom.json"
@@ -953,9 +994,10 @@ def export_aibom_cmd(
     except Exception as exc:
         console.print(f"[red]✗[/red] AI-SBOM export failed: {escape(exc)}")
         raise typer.Exit(code=1) from exc
-    warn_skipped_lines(capsule_dir, BOM_STREAMS, "the AI-SBOM")
+    echo_skipped_lines(capsule_dir, doc.left_out, "the AI-SBOM")
+    echo_components_left_out(capsule_dir, doc.datasets_left_out, doc.components_left_out)
 
-    written = exporter.export_json(doc, out_path)
+    written = exporter.export_json(doc, out_path, chosen=output is not None)
     console.print(
         f"[green]✓[/green] AI-SBOM (CycloneDX 1.7) written: {escape(written)} "
         f"({len(doc.components)} components)"
@@ -1045,7 +1087,7 @@ def export_hipaa_proof_cmd(
         raise typer.Exit(code=1) from exc
 
     try:
-        written = exporter.export_json(proof, out_path)
+        written = exporter.export_json(proof, out_path, chosen=output is not None)
     except Exception as exc:
         console.print(f"[red]✗[/red] Failed to write proof to {escape(out_path)}: {escape(exc)}")
         raise typer.Exit(code=1) from exc
@@ -1055,7 +1097,9 @@ def export_hipaa_proof_cmd(
     )
     console.print(
         f"[green]✓[/green] HIPAA Safe Harbor proof written: {escape(written)} "
-        f"({escape(written.stat().st_size)} bytes, {escape(redacted_count)}/18 categories redacted)"
+        f"({escape(written.stat().st_size)} bytes, {escape(redacted_count)}/18 categories with "
+        f"at least one detected instance redacted, "
+        f"evidence_status={escape(proof.evidence_status)})"
     )
 
 

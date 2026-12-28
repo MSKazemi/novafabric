@@ -75,9 +75,10 @@ def test_capsule_tool_call_count_is_still_reported() -> None:
     # the mocked ModelSurfaceNotServable refusal (ADR-0319), the mocked
     # ToolSurfaceNotServed refusal (ADR-0306 D1, unwrapped LangChain tools), the mocked
     # ToolOverrideUnenforceable refusal (ADR-0306 Q5), the mocked
-    # HermeticUnavailable refusal (ADR-0322), and the intervention and mocked
-    # ReplayContentWithheld refusals
-    assert src.count("tool_calls_recorded=len(") == 10
+    # HermeticUnavailable refusal (ADR-0322), the intervention and mocked
+    # ReplayContentWithheld refusals, and the intervention refusal of an
+    # allow=false override it cannot hold
+    assert src.count("tool_calls_recorded=len(") == 11
     assert '"tool_calls_recorded": report.tool_calls_recorded' in src  # mocked
 
 

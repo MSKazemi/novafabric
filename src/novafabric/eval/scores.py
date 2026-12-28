@@ -41,7 +41,7 @@ import re
 from datetime import datetime, timezone
 from enum import Enum
 from pathlib import Path
-from typing import Any, Hashable, Iterable, Iterator, Literal
+from typing import Any, Container, Hashable, Iterable, Iterator, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
@@ -53,6 +53,7 @@ from novafabric._capsule_fs import (
 )
 from novafabric._capsule_incomplete import is_partial_record
 from novafabric.capsule._manifest_write import SealedCapsuleError, sealed_capsule_protecting
+from novafabric.capsule._relist import relisted
 from novafabric.capture._line_append import append_line
 from novafabric.capture._ulid import new_ulid
 
@@ -373,7 +374,15 @@ def effective_scores(scores: Iterable[Score]) -> list[Score]:
     """
     records = list(scores)
     superseded = {s.supersedes for s in records if s.supersedes is not None}
-    return [s for s in records if s.score_id not in superseded and not s.withdrawn]
+    return [s for s in records if score_stands(s, superseded)]
+
+
+def score_stands(score: Score, superseded: Container[str]) -> bool:
+    """The rule of :func:`effective_scores` for one record, for a streaming reader.
+
+    *superseded* is every ``supersedes`` of every record of the same capsule.
+    """
+    return score.score_id not in superseded and not score.withdrawn
 
 
 def boolean_metric_outcomes(scores: Iterable[Score], metric: str) -> list[int]:
@@ -429,7 +438,10 @@ def append_score(path: str | Path, score: Score) -> None:
     _refuse_sealed(p)
     p.parent.mkdir(parents=True, exist_ok=True)
     line = (score.model_dump_json(exclude_none=True) + "\n").encode("utf-8")
-    with open_capsule_member_for_write(p, mode="a", operation="append_score") as fh:
+    with (
+        relisted(p),
+        open_capsule_member_for_write(p, mode="a", operation="append_score") as fh,
+    ):
         # Locked; a failed write (disk full) leaves no partial line behind, and a
         # log ending in a partial record is refused, never appended after (strict).
         append_line(fh, line, strict=True, name=p.name, path=p)
@@ -448,4 +460,5 @@ def write_scores(path: str | Path, scores: Iterable[Score]) -> None:
     _refuse_sealed(p)
     p.parent.mkdir(parents=True, exist_ok=True)
     data = "".join(s.model_dump_json(exclude_none=True) + "\n" for s in scores)
-    replace_capsule_file(p.parent, p.name, data.encode("utf-8"), operation="write_scores")
+    with relisted(p):
+        replace_capsule_file(p.parent, p.name, data.encode("utf-8"), operation="write_scores")

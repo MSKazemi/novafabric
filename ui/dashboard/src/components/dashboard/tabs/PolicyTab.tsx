@@ -11,6 +11,7 @@ import { FEATURE_CAPABILITY, mayRead } from '../../../lib/featureGate';
 import { ErrorBox } from '../helpers';
 import LoadError from '../../ui/LoadError';
 import EmptyState from '../../ui/EmptyState';
+import PartNotice from '../../ui/PartNotice';
 import { readFailureText } from '../../../lib/capabilityState';
 
 // DB-CAP-1 — Capture-level policy panel (v0.18.0, cap-004)
@@ -750,10 +751,17 @@ function PolicyInventoryPanel() {
             )}
           </div>
           <div className="space-y-1.5">
-            <p className="text-[10px] font-mono uppercase tracking-wider text-[var(--color-text-faint)]">Signed promotion policies{result.truncated && ' — partial list, more exist'}</p>
+            <p className="text-[10px] font-mono uppercase tracking-wider text-[var(--color-text-faint)]">Signed promotion policies{result.truncated && result.signed_policies.length > 0 && ' — partial list, more exist'}</p>
             <p className="text-[10px] text-[var(--color-text-faint)] font-mono truncate">{result.policy_db}</p>
             {result.signed_policies.length === 0 ? (
-              <p className="text-xs text-[var(--color-text-faint)]">(none)</p>
+              // A cut list proves nothing about what it left out: no "(none)" then.
+              result.truncated ? (
+                <PartNotice role="note" testId="signed-policies-part" shown="Partial:">
+                  the server cut this list and sent no signed policy.
+                </PartNotice>
+              ) : (
+                <p className="text-xs text-[var(--color-text-faint)]">(none)</p>
+              )
             ) : (
               <table className="w-full bg-[var(--color-bg-sunken)] rounded border border-[var(--color-border)]">
                 <thead>

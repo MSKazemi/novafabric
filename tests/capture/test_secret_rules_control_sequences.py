@@ -390,6 +390,7 @@ _SAMPLES = {
     "named-secret-value": ("api_key=", ALNUM40[:28]),
     "password-field": ('{"pass' + 'word": "', ALNUM40[:28]),
     "credential-field": ('{"access' + 'Token": "', ALNUM40[:28]),
+    "api-key-field": ('{"api' + 'Key": "', ALNUM40[:28]),
     "split-bearer-token": ("Authorization: Bearer ab'", ALNUM40[:28]),
     "split-api-key": ("", "sk" + "-ab'" + ALNUM40[:28]),
 }
@@ -412,7 +413,7 @@ def test_every_rule_through_every_sequence() -> None:
     for rule_id, (context, value) in _SAMPLES.items():
         tail = "@h/0" if rule_id in ("url-password", "url-token-userinfo") else ""
         tail = "%40h" if rule_id == "encoded-url-password" else tail
-        tail = '"}' if rule_id in ("password-field", "credential-field") else tail
+        tail = '"}' if rule_id in ("password-field", "credential-field", "api-key-field") else tail
         for sequence in _SEQUENCES:
             # A shape-only key is not joined across a cursor movement.
             parted = rule_id in _SHAPE_ONLY and sequence == "\x1b[5C"

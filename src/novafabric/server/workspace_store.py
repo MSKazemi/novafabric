@@ -20,6 +20,7 @@ pre-ADR-0178 behavior.
 
 from __future__ import annotations
 
+import logging
 import sqlite3
 from datetime import datetime, timezone
 from pathlib import Path
@@ -28,6 +29,20 @@ from typing import Any
 from ulid import ULID
 
 from novafabric.server import rbac_store
+
+logger = logging.getLogger(__name__)
+
+#: Operator-facing explanation of when a ``role_assignments`` row is consulted.
+#: Shared by ``nova server assign-role``, ``GET /v0/admin/roles`` and the dashboard's
+#: ``GET /api/admin/roles`` so they never disagree about whether an assignment grants
+#: anything (H6). Here, not in ``rbac``: the dashboard runs without the server extra.
+NOT_IN_FORCE_EXPLANATION = (
+    "role_assignments rows are consulted only once the workspace/org model is in "
+    "use (at least one scoped membership or service account exists; ADR-0178). "
+    "Until then a principal's roles come from its token alone: carry the role in "
+    "the OIDC 'nova_roles' (or 'roles') claim, or issue an offline token with "
+    "'nova server issue-token --roles ...'."
+)
 
 #: The six-role vocabulary (ADR-0018 reader/writer/admin/auditor + ADR-0058
 #: promoter/approver). Spec I5: no new roles; bindings only change where a role
@@ -603,6 +618,20 @@ def feature_in_use(*, db_path: Path | None = None) -> bool:
         return bool(n)
     finally:
         conn.close()
+
+
+def role_assignments_in_force(*, db_path: Path | None = None) -> bool:
+    """True when ``require_role`` would consult ``role_assignments`` rows today.
+
+    Mirrors the gate in ``rbac._scoped_satisfies`` exactly — the fallback runs only
+    when :func:`feature_in_use`. A store error answers ``False``: the authorization
+    path fails closed on the same error, so "not in force" is the truthful report.
+    """
+    try:
+        return feature_in_use(db_path=db_path)
+    except Exception:  # noqa: BLE001 — a status probe must not crash its caller
+        logger.warning("could not determine whether role assignments are in force")
+        return False
 
 
 def effective_roles(

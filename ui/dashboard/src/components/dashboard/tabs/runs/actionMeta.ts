@@ -10,6 +10,7 @@ import { isReplayAction, replayActionErrorText } from './replayOutcome';
 import type { RunAction } from './types';
 import { REPLAY_BOUNDARIES, boundarySentence } from '../../../replay/boundary';
 import { novaCommand, pathWord } from '../../../../lib/shell';
+import { isRedactionRefusal } from '../../../../lib/redactionRefusal';
 
 /**
  * The route capability and CLI equivalent behind each run action (#283): the
@@ -35,6 +36,9 @@ export const RUN_ACTION_GATE: Readonly<Record<RunAction, GatedFeature>> = {
 export function runActionFailureText(action: RunAction, e: unknown, cli: string): string {
   const message = e instanceof Error ? e.message : String(e);
   const alternative = `CLI equivalent (on the server host): ${cli}`;
+  if (action === 'export' && isRedactionRefusal(message)) {
+    return `export refused: ${message}. The console cannot override this check. Review the capsule's redaction-proof.json first; to export it anyway, run on the server host: ${cli} --allow-unsafe-skips`;
+  }
   const status = (e as { status?: unknown } | null)?.status;
   const refused = refusalStatus(e);
   if (refused === null && (status === 404 || status === 501)) {

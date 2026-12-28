@@ -51,15 +51,20 @@ from typing import Any
 
 from novafabric.capture.secrets import mask_secret_flag_values
 from novafabric.runners._env import scheduler_submit_env, scrub_client_output, shell_safe_env
+from novafabric.runners._local import _incomplete
 from novafabric.runners._options import coerce_str_dict, directive_value
 from novafabric.runners._poll import (
     INTERRUPT_SETTLE_INTERVAL_S,
     LOG_SETTLE_POLLS,
+    NOT_RUN_ERROR,
+    NOT_RUN_EXIT,
     UNKNOWN_STATE_LIMIT_S,
     cancel_after_deadline,
     cancel_on_interrupt,
     cancel_submit_on_interrupt,
     cancel_unconfirmed,
+    command_not_run,
+    enter_submit_dir,
     jittered_sleep,
     lsf_walltime_s,
     read_finished_logs,
@@ -105,6 +110,7 @@ _LSF_SCRIPT_TEMPLATE = """\
 #BSUB -e {log_dir}/stderr.%J.log
 #BSUB -rn
 {resource_line}
+{check_dir}
 {extra_exports}# NovaFabric sitecustomize injection — enables wire-level capture on compute node
 export PYTHONPATH={sitecustomize_dir}${{PYTHONPATH:+":$PYTHONPATH"}}
 export NOVAFABRIC_CAPSULE_DIR={capsule_dir}
@@ -295,6 +301,7 @@ class LSFRunner:
             span_id=_shell_quote(span_id),
             extra_exports=extra_exports,
             command=command_str,
+            check_dir=_submit_dir_check(spec.capsule_dir),
         )
 
         scrub = functools.partial(scrub_client_output, command=spec.command, extra_env=extra_env)
@@ -306,7 +313,8 @@ class LSFRunner:
         try:
             sub = subprocess.run(
                 [self._bsub],
-                input=script_content.encode(),
+                # A path that is not UTF-8 (the capsule's, say) goes in as its own bytes.
+                input=script_content.encode(errors="surrogateescape"),
                 capture_output=True,
                 timeout=30,
                 env=scheduler_submit_env(
@@ -324,7 +332,9 @@ class LSFRunner:
                     "" if cancelled["cancelled"] else
                     " and may still be running; check `bjobs`"
                 ),
-                runner_metadata={"queue": queue, **cancelled},
+                runner_metadata={
+                    "queue": queue, **cancelled, **_incomplete("stdout", "stderr"),
+                },
             )
         except OSError as exc:
             return RunnerJobResult(
@@ -459,11 +469,32 @@ class LSFRunner:
                 runner_metadata=runner_metadata,
             )
 
+        if command_not_run(spec.capsule_dir) and last_state == "EXIT":
+            return RunnerJobResult(
+                exit_code=NOT_RUN_EXIT,
+                runner_status="failed_setup",
+                stdout=stdout_bytes,
+                stderr=stderr_bytes,
+                runner_error=NOT_RUN_ERROR,
+                runner_metadata=runner_metadata,
+            )
+
         workload_exit = 0 if last_state in _LSF_SUCCESS_STATES else self._exit_code(job_id)
 
-        killed_by = (
-            None if last_state in _LSF_SUCCESS_STATES else self._kill_reason(job_id)
+        keyword, reason = (
+            (None, "") if last_state in _LSF_SUCCESS_STATES else self._exit_reason(job_id)
         )
+        if last_state == "EXIT" and keyword in _LSF_NOT_KILLS:
+            # The job script never ran, so it left no marker of its own.
+            return RunnerJobResult(
+                exit_code=NOT_RUN_EXIT,
+                runner_status="failed_setup",
+                stdout=stdout_bytes,
+                stderr=stderr_bytes,
+                runner_error=f"LSF did not start the job, so the command was not run: {reason}",
+                runner_metadata=runner_metadata,
+            )
+        killed_by = _kill_text(keyword, reason)
 
         return RunnerJobResult(
             exit_code=workload_exit,
@@ -491,6 +522,13 @@ class LSFRunner:
 
         An exit code above 128 is not enough: a program can return 137 itself.
         """
+        return _kill_text(*self._exit_reason(job_id))
+
+    def _exit_reason(self, job_id: str) -> tuple[str | None, str]:
+        """The ``TERM_*`` keyword of ``bjobs``' exit reason, and the whole reason.
+
+        ``(None, "")`` when LSF gives none.
+        """
         try:
             done = subprocess.run(
                 [self._bjobs, "-noheader", "-o", "exit_reason", job_id],
@@ -498,11 +536,11 @@ class LSFRunner:
             )
             reason = done.stdout.decode(errors="replace").strip()
         except Exception:  # noqa: BLE001 — an older bjobs, a timeout
-            return None
+            return None, ""
         found = _LSF_KILL_REASON.search(reason)
-        if done.returncode != 0 or found is None or found[0] in _LSF_NOT_KILLS:
-            return None
-        return f"LSF terminated the job: {reason}"
+        if done.returncode != 0 or found is None:
+            return None, ""
+        return found[0], reason
 
     def _cancel_unconfirmed(self, job_name: str | None) -> dict[str, Any]:
         """Cancel the job an unfinished ``bsub`` may have submitted; the outcome."""
@@ -590,11 +628,16 @@ class LSFRunner:
         _mask_job_report(
             output_dir / f"stdout.{job_id}.log", secrets, poll_interval, metadata
         )
-        stdout, stderr = self._read_log_files(output_dir, job_id)
+        # -e is not relied on to exist (below), so only the job report's absence is loss.
+        stdout, stderr = self._read_log_files(
+            output_dir, job_id, metadata,
+            lost_if_absent=(output_dir / f"stdout.{job_id}.log",),
+        )
         return _masked_report(stdout, secrets), stderr
 
     def _read_log_files(
-        self, output_dir: Path, job_id: str
+        self, output_dir: Path, job_id: str, metadata: dict[str, Any] | None = None,
+        *, lost_if_absent: tuple[Path, ...] = (),
     ) -> tuple[bytes, bytes]:
         """Read this job's ``stdout.<jobid>.log`` / ``stderr.<jobid>.log`` (``%J``).
 
@@ -603,13 +646,38 @@ class LSFRunner:
         ``output_dir`` — into this run's capsule (review capture-runners-18).
         """
         return read_log_pair(
-            output_dir / f"stdout.{job_id}.log", output_dir / f"stderr.{job_id}.log"
+            output_dir / f"stdout.{job_id}.log", output_dir / f"stderr.{job_id}.log",
+            metadata={} if metadata is None else metadata,
+            lost_if_absent=lost_if_absent,
         )
 
 
 # ------------------------------------------------------------------
 # Module-level helpers
 # ------------------------------------------------------------------
+
+def _kill_text(keyword: str | None, reason: str) -> str | None:
+    """What to report for a job LSF killed; ``None`` when the reason is not a kill."""
+    if keyword is None or keyword in _LSF_NOT_KILLS:
+        return None
+    return f"LSF terminated the job: {reason}"
+
+
+def _submit_dir_check(capsule_dir: Path) -> str:
+    """The job script's refusal to run in the directory LSF falls back to.
+
+    A host without the submit directory runs the job in ``/tmp``. A site or user can
+    also have LSF start jobs elsewhere (``DEFAULT_JOB_CWD``, ``bsub -cwd``), so the
+    job is never moved: only one that is in ``/tmp`` has to show that it can enter
+    ``LS_SUBCWD``, LSF's name for the submit directory. An unset variable counts as
+    a failure there, since ``cd ""`` goes nowhere and succeeds.
+    """
+    return enter_submit_dir(
+        '[ ! . -ef /tmp ] || { [ -n "$LS_SUBCWD" ] && (cd "$LS_SUBCWD"); }',
+        '"$LS_SUBCWD"',
+        capsule_dir,
+    )
+
 
 def _shell_quote(arg: str) -> str:
     """POSIX-shell quoting (``shlex.quote``, as SlurmRunner).
@@ -629,14 +697,16 @@ _REPORT_END = b"The output (if any)"
 def _script_secrets(command: list[str], extra_env: dict[str, str]) -> list[tuple[bytes, bytes]]:
     """``(text, same text masked)`` for each part of the job script that holds a secret.
 
-    Both have the same length, so a log is masked in place whatever its size.
+    Both have the same length, so a log is masked in place whatever its size. Encoded
+    as the script is for ``bsub``: an argument that is not UTF-8 is matched as the bytes
+    the report quotes.
     """
     pairs = []
     for name, value in extra_env.items():
-        quoted = _shell_quote(value).encode()
+        quoted = _shell_quote(value).encode(errors="surrogateescape")
         export = f"export {name}=".encode()
         pairs.append((export + quoted, export + b"*" * len(quoted)))
-    args = [_shell_quote(a).encode() for a in command]
+    args = [_shell_quote(a).encode(errors="surrogateescape") for a in command]
     masked = [
         arg if kept == raw else b"*" * len(arg)
         for arg, raw, kept in zip(args, command, mask_secret_flag_values(command), strict=True)

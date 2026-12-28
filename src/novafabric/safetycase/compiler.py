@@ -27,7 +27,6 @@ from __future__ import annotations
 
 import hashlib
 import json
-import math
 import re
 import string
 from collections.abc import Callable, Sequence
@@ -46,6 +45,7 @@ from novafabric._capsule_fs import (
 )
 from novafabric._capsule_incomplete import record_incomplete_reason
 from novafabric._capsule_manifest import SEALED_ENVELOPE
+from novafabric._numbers import finite_number
 from novafabric.capsule.ulid_util import is_valid_ulid, new_ulid
 from novafabric.eval.significance import wilson_interval
 from novafabric.evidence.intoto import (
@@ -139,6 +139,11 @@ def _subject_digests(statement: dict[str, Any]) -> set[str]:
         for s in subjects
         if isinstance(s, dict) and isinstance(s.get("digest"), dict) and "sha256" in s["digest"]
     }
+
+
+def _is_count(value: object) -> bool:
+    """An integer as written: not a bool, a string or a float."""
+    return isinstance(value, int) and not isinstance(value, bool)
 
 
 def _load_json(capsule_dir: Path, path: Path) -> dict[str, Any] | None:
@@ -688,12 +693,10 @@ class SafetyCaseCompiler:
     ) -> _Resolved:
         judges = [str(j) for j in data.get("judges", [])]
         kappa = data.get("inter_judge_agreement")
-        kappa_f = float(kappa) if isinstance(kappa, (int, float)) else None
-        # NaN < threshold is False, so a NaN (or infinite) kappa skipped Rule 1.
-        # It is not recorded (no NaN in the case JSON) and forces CONTESTED below.
-        kappa_non_finite = kappa_f is not None and not math.isfinite(kappa_f)
-        if kappa_non_finite:
-            kappa_f = None
+        kappa_f = finite_number(kappa)
+        # A kappa that is recorded but is no finite number (a string, a bool, NaN) must
+        # not read as "not recorded", which skips Rule 1: it forces CONTESTED below.
+        kappa_unusable = kappa is not None and kappa_f is None
         sample_size = data.get("sample_size")
         successes = data.get("successes")
         process_ref = str(data.get("process_evidence_ref") or "")
@@ -717,7 +720,7 @@ class SafetyCaseCompiler:
                 judges=judges,
                 inter_judge_agreement=kappa_f,
                 consensus_verdict=str(data.get("consensus_verdict", "unknown")),
-                sample_size=int(sample_size) if isinstance(sample_size, int) else None,
+                sample_size=sample_size if _is_count(sample_size) else None,
                 confidence_interval=interval,
                 process_evidence_ref=process_ref,
             ),
@@ -730,7 +733,7 @@ class SafetyCaseCompiler:
 
         # Rule 1: low inter-judge agreement forces CONTESTED; so does a kappa that
         # is not a finite number, which says nothing about agreement (A42).
-        if kappa_non_finite:
+        if kappa_unusable:
             return _Resolved(
                 ev,
                 BackingState.CONTESTED,
@@ -779,23 +782,23 @@ class SafetyCaseCompiler:
     def _wilson(
         successes: Any, sample_size: Any, stored: Any
     ) -> tuple[float, float] | None:
-        if isinstance(successes, int) and isinstance(sample_size, int):
+        # A count written any other way ("10", 10.0, true) is not read, and it may
+        # contradict a stored interval, so none is used.
+        if any(c is not None and not _is_count(c) for c in (successes, sample_size)):
+            return None
+        if successes is not None and sample_size is not None:
             # Impossible counts contradict any stored interval, so none is used.
             if sample_size > 0 and 0 <= successes <= sample_size:
                 lo, hi = wilson_interval(successes, sample_size)
                 return (lo, hi)
             return None
-        if (
-            isinstance(stored, list)
-            and len(stored) == 2
-            and all(isinstance(x, (int, float)) for x in stored)
-        ):
-            lo, hi = float(stored[0]), float(stored[1])
+        if isinstance(stored, list) and len(stored) == 2:
+            low, high = (finite_number(x) for x in stored)
             # A stored interval counts only if it is one: both ends finite and
             # 0 <= lo <= hi <= 1. [0.9, NaN], [0.9, 0.2] or [inf, inf] cleared the
             # pass threshold and made the claim SUPPORTED (decision A42).
-            if math.isfinite(lo) and math.isfinite(hi) and 0.0 <= lo <= hi <= 1.0:
-                return (lo, hi)
+            if low is not None and high is not None and 0.0 <= low <= high <= 1.0:
+                return (low, high)
         return None
 
     def _resolve_completeness(self, capsule_dir: Path) -> _Resolved | None:
@@ -848,6 +851,11 @@ class SafetyCaseCompiler:
             )
         if not any(count > 0 for count in assertion.event_counts.values()):
             # It enumerates no event, so there is no log to call complete.
+            return _Resolved(ev, BackingState.UNKNOWN)
+        try:
+            # The first reading takes "3" or true for a count; only integers support.
+            CompletenessAssertion.model_validate(data, strict=True)
+        except ValueError:
             return _Resolved(ev, BackingState.UNKNOWN)
         return _Resolved(ev, BackingState.SUPPORTED)
 

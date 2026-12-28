@@ -182,7 +182,7 @@ def check_config(config_path: Path | None) -> tuple[PreflightResult, ServerConfi
         )
     except server_config.ServerConfigFileError as exc:
         # Its message names keys and never quotes the file.
-        return _result("config", "FAIL", str(exc), "correct the named key(s)"), None
+        return _result("config", "FAIL", str(exc), "correct the file or the named key(s)"), None
     except Exception as exc:  # noqa: BLE001 — YAML errors, a non-mapping file, OSError
         return (
             _result(
@@ -763,6 +763,11 @@ def check_auth_token(cfg: ServerConfig) -> PreflightResult:
     The token is read to measure it; it is never printed.
     """
     from novafabric import _paths
+    from novafabric._bounded_read import (  # noqa: PLC0415
+        FileTooLargeError,
+        NotRegularFileError,
+        read_regular_text,
+    )
     from novafabric.server.local_token import TOKEN_ENV
 
     if cfg.oidc.enabled:
@@ -785,7 +790,14 @@ def check_auth_token(cfg: ServerConfig) -> PreflightResult:
         token, source = env_token, TOKEN_ENV
     elif token_file.exists():
         try:
-            token = token_file.read_text(encoding="utf-8").strip()
+            token = read_regular_text(token_file, encoding="utf-8").strip()
+        except (NotRegularFileError, FileTooLargeError) as exc:
+            return _result(
+                "auth-token",
+                "FAIL",
+                f"{token_file} is not readable ({exc.strerror})",
+                f"replace {token_file} with a file holding the token, or delete it",
+            )
         except (OSError, UnicodeDecodeError) as exc:
             return _result(
                 "auth-token",

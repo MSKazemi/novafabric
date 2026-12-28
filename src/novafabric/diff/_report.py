@@ -38,6 +38,16 @@ class DiffReport:
     #: Sides (``a``/``b``) whose capture stopped before it finished
     #: (``novafabric._capsule_incomplete``): records may be missing from them.
     incomplete_captures: list[str] = field(default_factory=list)
+    #: Sides (``a``/``b``) whose ``capture-health.json`` counts model or tool calls that
+    #: were not recorded: ``model_calls`` / ``tool_calls`` (with ``*_uncertain`` for the
+    #: part not known to be lost), or ``report_unreadable`` when the report cannot say.
+    records_not_captured: dict[str, dict[str, int]] = field(default_factory=dict)
+    #: Request settings one side of a pair did not record in comparable form (an older
+    #: capsule, a value with no JSON form, no digest key). A note only, as :attr:`not_recorded`.
+    request_settings_not_compared: list[str] = field(default_factory=list)
+    #: Request settings whose two digests were made under different content-digest keys.
+    #: A note only: CI runners rarely keep a key, and they are neither equal nor changed.
+    request_settings_other_key: list[str] = field(default_factory=list)
     #: What a content policy withheld outside the model and tool calls and is not shown
     #: to be equal -> why (``diff._withheld``). Internal and experimental, as the policy.
     withheld_not_compared: dict[str, str] = field(default_factory=dict)
@@ -146,9 +156,9 @@ class DiffReport:
           skipped line can be the very record that pairs with an "added" or
           "removed" entry on the other side (Amendment 1);
         * nothing is listed, and either the alignment is approximate
-          (:attr:`approximate_without_changes`), a capture did not finish, or
-          some paired content could not be compared, so "no change found" does
-          not mean "no change".
+          (:attr:`approximate_without_changes`), a capture did not finish or
+          lost a call, or some paired content could not be compared, so "no
+          change found" does not mean "no change".
 
         With a change listed and no line skipped, the verdict "the runs differ"
         stands.
@@ -159,6 +169,7 @@ class DiffReport:
             self.content_not_comparable_count
             or self.assets_not_comparable
             or self.incomplete_captures
+            or self.records_not_captured
         )
 
     def as_dict(self) -> dict[str, Any]:
@@ -221,6 +232,10 @@ class DiffReport:
             document["assets_not_comparable"] = list(self.assets_not_comparable)
         if self.incomplete_captures:
             document["incomplete_captures"] = list(self.incomplete_captures)
+        if self.records_not_captured:
+            document["records_not_captured"] = {
+                side: dict(counts) for side, counts in self.records_not_captured.items()
+            }
         if self.withheld_not_compared:
             document["withheld_not_compared"] = dict(self.withheld_not_compared)
         if self.tool_definitions:
@@ -229,6 +244,10 @@ class DiffReport:
             document["skill_files"] = dict(self.skill_files)
         if self.not_recorded:
             document["not_recorded"] = dict(self.not_recorded)
+        if self.request_settings_not_compared:
+            document["request_settings_not_compared"] = list(self.request_settings_not_compared)
+        if self.request_settings_other_key:
+            document["request_settings_other_key"] = list(self.request_settings_other_key)
         return document
 
     def write(self, output_path: Path) -> None:

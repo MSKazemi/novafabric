@@ -26,6 +26,14 @@ def test_two_silent_runs_with_the_same_exit_code_compare_nothing(tmp_path: Path)
         measure_comparison(original, replay)
 
 
+def test_an_incomplete_stream_is_not_measured(tmp_path: Path) -> None:
+    original, replay = capsule_pair(tmp_path)
+    with (original / "capsule.yaml").open("a") as fh:
+        fh.write("metadata:\n  workload_output: incomplete\n")
+    with pytest.raises(UnsupportedEquivalenceError, match="incomplete"):
+        measure_comparison(original, replay)
+
+
 def test_the_recorded_call_files_are_part_of_the_comparison(tmp_path: Path) -> None:
     original, replay = capsule_pair(tmp_path)
     same = measure_comparison(original, replay)

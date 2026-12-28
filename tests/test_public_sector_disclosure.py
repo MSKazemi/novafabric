@@ -7,6 +7,8 @@ nothing are listed for manual completion — never fabricated. Output is always 
 """
 from __future__ import annotations
 
+import pytest
+
 from novafabric.compliance.export.public._public_sector import (
     PUBLIC_SECTOR_REQUIRED,
     PublicSectorDisclosure,
@@ -80,3 +82,26 @@ def test_no_reauthor_or_assertion_or_verdict_field():
         "system_card_body", "authority_assertion", "verdict", "lawful", "compliant", "grade",
     ):
         assert forbidden not in PublicSectorDisclosure.model_fields
+
+
+@pytest.mark.parametrize(
+    ("value", "said"),
+    [
+        ("sha256:abc", "must be a list of strings, got str"),
+        ("", "must be a list of strings, got str"),
+        ({"run1": "d1"}, "must be a list of strings, got dict"),
+        (3, "must be a list of strings, got int"),
+        (None, "must be a list of strings, got NoneType"),
+        (["capsule://root/run1#d1", 2], "must contain only non-empty strings"),
+        ([["capsule://root/run1#d1"]], "must contain only non-empty strings"),
+        (["  "], "must contain only non-empty strings"),
+    ],
+)
+def test_capsule_refs_that_are_not_a_list_of_strings_are_refused(value, said):
+    with pytest.raises(ValueError, match=f"capsule_refs {said}"):
+        build_public_sector_disclosure(capsule_refs=value)
+
+
+def test_a_tuple_of_refs_is_a_list():
+    rec = build_public_sector_disclosure(capsule_refs=("c1", "c2"))
+    assert rec.capsule_refs == ["c1", "c2"]

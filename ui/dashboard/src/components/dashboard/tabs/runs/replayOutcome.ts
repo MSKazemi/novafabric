@@ -3,7 +3,8 @@
  * real outcome: success only for a completed result, error for a failed,
  * aborted (refused) or incomplete one. The Runs tab used to flash a
  * success-toned "Forensic replay failure" and "Semantic analysis complete"
- * whatever the server answered.
+ * whatever the server answered. A completed semantic replay that had nothing
+ * to compare (tool-call-only turns, one response) is `info`: neither.
  *
  * Status vocabulary (`ReplayResult.status` on the server): `success`,
  * `failure`, `aborted`, `dry_run`. Anything else, or none, is not a success.
@@ -15,7 +16,7 @@ import type { ReplayResult, RunAction } from './types';
 export type ReplayAction = Extract<RunAction, 'replay' | 'dry-run' | 'semantic' | 'exact'>;
 
 export interface ReplayFlash {
-  tone: 'success' | 'error';
+  tone: 'success' | 'error' | 'info';
   text: string;
 }
 
@@ -78,7 +79,12 @@ export function replayActionFlash(action: ReplayAction, r: ReplayResult): Replay
   if (action === 'semantic') {
     if (typeof r.similarity_score !== 'number') {
       const why = reason(r);
-      return { tone: 'error', text: `Semantic replay: no similarity score${why ? ` — ${why}` : ''}` };
+      // Completed with nothing to compare is healthy; lines it could not read are not.
+      const unread = r.env_warnings?.some(w => w.field === 'model-calls.jsonl');
+      return {
+        tone: unread ? 'error' : 'info',
+        text: `Semantic replay: no similarity score${why ? ` — ${why}` : ''}`,
+      };
     }
     return {
       tone: 'success',

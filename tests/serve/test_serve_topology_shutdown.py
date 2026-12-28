@@ -87,6 +87,19 @@ def test_close_stops_a_worker_that_is_still_computing(monkeypatch: pytest.Monkey
     assert not _running(pid, started[2])
 
 
+def test_the_layout_worker_is_not_forked_from_the_server() -> None:
+    """A fork of a threaded server can hang on a lock that another thread held.
+
+    ``nova serve --topology`` hung at start this way: the worker was forked while another
+    thread was importing ``numpy.random``, and waited for that import for ever.
+    """
+    pipe = LayoutPipeline3D(SnapshotStore3D())
+    try:
+        assert pipe._executor.submit(os.getppid).result(timeout=60) != os.getpid()
+    finally:
+        pipe.close()
+
+
 @pytest.mark.parametrize("method", ["fork", "forkserver", "spawn"])
 def test_sigterm_leaves_no_child_of_serve_topology(tmp_path: Path, method: str) -> None:
     """Whatever the start method: Python 3.14 defaults to ``forkserver`` on Linux, 3.12 to ``fork``."""

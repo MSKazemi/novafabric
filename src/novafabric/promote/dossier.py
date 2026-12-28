@@ -315,6 +315,8 @@ def _approval(
     if result.bypass_used:
         gaps.append("approval: nobody approved; a bypass skipped the maker-checker checks")
         return ApprovalEvidence("bypassed", message=result.message)
+    if not result.evidence_checked:
+        gaps.append(f"approval: evidence files not checked: {result.evidence_not_checked}")
     if not trust.anchors:
         gaps.append("approval: the approver identity is self-asserted (no trust root)")
     return ApprovalEvidence("approved", result.approver_subject, result.message)

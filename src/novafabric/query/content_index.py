@@ -5,6 +5,20 @@ capsules, stored in the registry database beside ``runs_cache``. Same
 contract as ``runs_cache``: a derived, rebuildable cache — never the source
 of truth; per-run deletable; rebuilt from disk by ``nova search --reindex``.
 
+Text that leaves the index should leave the database file too. Three things
+reduce what is left: every writer deletes with ``secure_delete``; the FTS5 index
+is merged later (:func:`scrub_database`), because its segments keep the terms of
+deleted rows; and each run records a stamp of the files it was read
+from (:func:`source_stamp`), so a capsule that was rewritten is read again
+instead of being skipped as already indexed. None of this promises that removed
+text is gone: only a rebuild (``nova search --reindex --all``) removes it from
+the index.
+
+The merge takes time in proportion to the index, so no delete and no ingest
+runs it inside its own transaction. They count the removal in
+``capsule_index_scrub``, in the same transaction, and whoever scrubs next merges
+once for all of them: the count survives an interrupted command.
+
 Normative invariants (``the private design/spec/content-search-v0.md``):
 
 1. **Corpus ⊆ secret-scan targets** — only files listed in
@@ -32,6 +46,7 @@ import json
 import logging
 import os
 import sqlite3
+import time
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
@@ -45,6 +60,7 @@ from novafabric._capsule_fs import (
 )
 from novafabric._lines import MAX_JSONL_LINE_BYTES, iter_bounded_lines
 from novafabric._time_bounds import lower_bound, upper_bound
+from novafabric._utf8 import encodable
 from novafabric.capture.secrets import SCAN_TARGETS
 
 logger = logging.getLogger(__name__)
@@ -114,7 +130,8 @@ CREATE TABLE IF NOT EXISTS capsule_index_state (
     indexed_at TEXT NOT NULL,
     doc_count  INTEGER NOT NULL,
     skipped    INTEGER NOT NULL DEFAULT 0,
-    corpus_rev TEXT NOT NULL
+    corpus_rev TEXT NOT NULL,
+    source_stamp TEXT
 );
 """
 
@@ -170,6 +187,9 @@ def ensure_content_index(conn: sqlite3.Connection) -> None:
     """
     if not fts5_available():
         raise ContentIndexUnavailableError(FTS5_UNAVAILABLE_MSG)
+    # Before anything is written: a segment merged away by a connection without
+    # it would keep its words in free pages, past any later delete.
+    conn.execute("PRAGMA secure_delete=ON")
     # One transaction for the whole schema. ``executescript`` commits each
     # statement on its own, so the tables used to appear one by one, and a
     # concurrent delete saw ``capsule_docs`` without ``capsule_index_state``
@@ -181,6 +201,43 @@ def ensure_content_index(conn: sqlite3.Connection) -> None:
         if conn.in_transaction:
             conn.rollback()
         raise
+    _add_stamp_column(conn)
+
+
+def _has_stamp_column(conn: sqlite3.Connection) -> bool:
+    rows = conn.execute("PRAGMA table_info(capsule_index_state)").fetchall()
+    return any(r[1] == "source_stamp" for r in rows)
+
+
+def _add_stamp_column(conn: sqlite3.Connection) -> None:
+    """Add ``source_stamp`` to a table an earlier release made.
+
+    Nullable and unnamed by that release's inserts, so it goes on working there. A
+    registry that cannot be written stays as it is and can still be searched.
+    """
+    if _has_stamp_column(conn):
+        return
+    try:
+        conn.execute("ALTER TABLE capsule_index_state ADD COLUMN source_stamp TEXT")
+    except sqlite3.OperationalError as exc:  # read-only, busy, or added meanwhile
+        logger.debug("content index: source_stamp not added: %s", exc)
+
+
+def source_stamp(capsule_dir: Path) -> str:
+    """What the corpus files of *capsule_dir* look like now, without reading them.
+
+    A rewrite (redaction, masking, migration, a new upload) changes it. Take it
+    before the files are read, so that a change during the read is seen next time.
+    """
+    parts: list[str] = []
+    for filename, _ in _CORPUS:
+        try:
+            st = os.lstat(os.path.join(capsule_dir, filename))
+        except OSError:
+            parts.append("-")
+        else:
+            parts.append(f"{st.st_size}:{st.st_mtime_ns}:{st.st_ctime_ns}:{st.st_ino}")
+    return "|".join(parts)
 
 
 def content_index_enabled() -> bool:
@@ -248,6 +305,8 @@ class IndexResult:
     run_id: str
     doc_count: int
     skipped: int
+    #: The capsule was rewritten while it was read, so nothing of it was stored.
+    changed: bool = False
 
 
 @dataclass
@@ -258,6 +317,8 @@ class ReindexStats:
     removed: int = 0
     skipped_docs: int = 0
     errors: list[str] = field(default_factory=list)
+    #: The registry was ``VACUUM``ed (``force``).
+    compacted: bool = False
 
 
 def _truncate_utf8(text: str, max_bytes: int) -> str:
@@ -426,7 +487,8 @@ def _manifest_docs(path: Path, run_id: str, stream: str, left: _Left) -> list[Do
     if not isinstance(manifest, dict):
         left.unusable += 1
         return []
-    text = _extract_capsule_yaml(manifest)
+    # A lone surrogate has no UTF-8 form: neither the cut below nor SQLite takes it.
+    text = encodable(_extract_capsule_yaml(manifest))
     if not text:
         return []
     kept = _truncate_utf8(text, _max_doc_bytes())
@@ -480,6 +542,7 @@ def _record_docs(
                 continue
             if not text:
                 continue  # record with no extractable text — no doc, not skipped
+            text = str(encodable(text))
             if len(docs) >= doc_share:
                 left.over_docs += 1
                 continue
@@ -589,8 +652,49 @@ def _tables_present(conn: sqlite3.Connection) -> bool:
     return _present_tables(conn) == _REQUIRED_TABLES
 
 
-def _delete_run_rows(conn: sqlite3.Connection, run_id: str) -> None:
-    """FTS5 external-content delete protocol + content/state row removal."""
+#: One row: how often rows left the index, and how many of those a scrub has
+#: covered. A table of its own, so that an older release ignores it.
+_SCRUB_DDL = (
+    "CREATE TABLE IF NOT EXISTS capsule_index_scrub ("
+    " id INTEGER PRIMARY KEY CHECK (id = 1),"
+    " removed INTEGER NOT NULL, scrubbed INTEGER NOT NULL)"
+)
+
+
+def _note_removed(conn: sqlite3.Connection) -> None:
+    """Count a removal. Call inside the transaction that removes the rows."""
+    conn.execute(_SCRUB_DDL)
+    conn.execute(
+        "INSERT INTO capsule_index_scrub (id, removed, scrubbed) VALUES (1, 1, 0)"
+        " ON CONFLICT(id) DO UPDATE SET removed = removed + 1"
+    )
+
+
+def _removal_counts(conn: sqlite3.Connection) -> tuple[int, int]:
+    """``(removed, scrubbed)``; zeros on a registry that never counted."""
+    if conn.execute(
+        "SELECT 1 FROM sqlite_master WHERE name = 'capsule_index_scrub'"
+    ).fetchone() is None:
+        return 0, 0
+    row = conn.execute("SELECT removed, scrubbed FROM capsule_index_scrub").fetchone()
+    return (int(row[0]), int(row[1])) if row else (0, 0)
+
+
+def scrub_needed(conn: sqlite3.Connection) -> bool:
+    """Whether rows left the index and their words may still be in its files."""
+    removed, scrubbed = _removal_counts(conn)
+    return removed > scrubbed
+
+
+def _delete_run_rows(conn: sqlite3.Connection, run_id: str) -> int:
+    """FTS5 external-content delete protocol + content/state row removal.
+
+    Returns how many documents were removed. Their terms stay in the FTS5
+    segments until :func:`scrub_database` runs, which :func:`scrub_needed`
+    reports from the commit on.
+    """
+    # Zero what is deleted, so that less of it stays readable in free space.
+    conn.execute("PRAGMA secure_delete=ON")
     # Take the write lock before reading: sqlite3 only opens a transaction at the
     # first write, so two processes could both read the same rows and both send
     # the FTS5 'delete' for them, which corrupts the index.
@@ -607,10 +711,194 @@ def _delete_run_rows(conn: sqlite3.Connection, run_id: str) -> None:
         )
     conn.execute("DELETE FROM capsule_docs WHERE run_id = ?", (run_id,))
     conn.execute("DELETE FROM capsule_index_state WHERE run_id = ?", (run_id,))
+    if rows:
+        _note_removed(conn)
+    return len(rows)
+
+
+def compact_index(conn: sqlite3.Connection) -> None:
+    """Rebuild the FTS5 index from the stored documents.
+
+    Reads every document again under the write lock: the repair step. A delete
+    uses :func:`merge_out_removed`. Inside an open transaction it commits with the
+    caller.
+    """
+    if not _tables_present(conn):
+        return
+    conn.execute("PRAGMA secure_delete=ON")
+    own = not conn.in_transaction
+    conn.execute("INSERT INTO capsule_fts(capsule_fts) VALUES('rebuild')")
+    if own:
+        conn.commit()
+
+
+#: Pages of the index one merge step writes. Other writers wait for one step.
+_MERGE_PAGES = 128
+#: A bound on the loop, far above what an index of many gigabytes needs.
+_MERGE_STEPS_MAX = 100_000
+#: Waiting for readers of the write-ahead log: this long, so many times. It holds
+#: the write lock meanwhile, so each wait is short.
+_TRUNCATE_WAIT_MS = 200
+_TRUNCATE_ATTEMPTS = 10
+
+
+def truncate_wal(conn: sqlite3.Connection) -> bool:
+    """Empty the write-ahead log, which holds earlier page images; False when in use."""
+    wait = conn.execute("PRAGMA busy_timeout").fetchone()[0]
+    conn.execute(f"PRAGMA busy_timeout={_TRUNCATE_WAIT_MS}")
+    try:
+        for attempt in range(_TRUNCATE_ATTEMPTS):
+            if attempt:
+                time.sleep(_TRUNCATE_WAIT_MS / 1000)
+            row = conn.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()
+            if row is None or not row[0]:
+                return True
+        return False
+    finally:
+        conn.execute(f"PRAGMA busy_timeout={wait}")
+
+
+def _index_levels(conn: sqlite3.Connection) -> list[tuple[int, int]]:
+    """``(segments being merged, segments)`` of each level of the FTS5 index.
+
+    Read from the structure record, whose format SQLite documents
+    (https://www.sqlite.org/fts5.html#structure_record_format).
+    """
+    row = conn.execute("SELECT block FROM capsule_fts_data WHERE id = 10").fetchone()
+    if row is None:
+        return []
+    block = bytes(row[0])
+    # A 4-byte cookie; the second format, which has more per segment, then says so.
+    second = block[4:8] == b"\xff\x00\x00\x01"
+    at = 8 if second else 4
+
+    def varint() -> int:
+        nonlocal at
+        value = 0
+        for length in range(1, 10):
+            byte = block[at]
+            at += 1
+            if length == 9:
+                return (value << 8) | byte
+            value = (value << 7) | (byte & 0x7F)
+            if not byte & 0x80:
+                break
+        return value
+
+    levels = []
+    count, _segments, _writes = varint(), varint(), varint()
+    for _ in range(count):
+        merging, segments = varint(), varint()
+        for _ in range(segments * (8 if second else 3)):
+            varint()
+        levels.append((merging, segments))
+    return levels
+
+
+def _merge_of_everything(levels: list[tuple[int, int]]) -> int | None:
+    """The level of a running merge that takes every segment, else ``None``."""
+    total = sum(segments for _, segments in levels)
+    for level, (merging, segments) in enumerate(levels[:-1]):
+        output = levels[level + 1][1]
+        if merging and merging == segments and output == 1 and total == segments + 1:
+            return level
+    return None
+
+
+def _merge(conn: sqlite3.Connection, pages: int) -> bool:
+    """One FTS5 ``'merge'`` command; False when it found nothing to do."""
+    before = conn.total_changes
+    conn.execute("INSERT INTO capsule_fts(capsule_fts, rank) VALUES('merge', ?)", (pages,))
+    return conn.total_changes - before >= 2
+
+
+def _merge_step(conn: sqlite3.Connection, level: int | None) -> tuple[bool, int | None]:
+    """``(done, level)``; *level* is where the merge of everything runs, once begun."""
+    levels = _index_levels(conn)
+    if sum(segments for _, segments in levels) <= 1:
+        return True, None
+    if level is None:  # a negative number puts every segment into one merge
+        _merge(conn, -_MERGE_PAGES)
+        levels = _index_levels(conn)
+        done = sum(segments for _, segments in levels) <= 1
+        return done, _merge_of_everything(levels)
+    if not any(merging for merging, _ in levels[level:]):
+        return True, None  # finished, by this or by a writer's own merging
+    # Segments written meanwhile can draw the merge to them, and leave this one
+    # unfinished with nothing to do: begin again with every segment.
+    return False, level if _merge(conn, _MERGE_PAGES) else None
+
+
+def merge_out_removed(conn: sqlite3.Connection) -> None:
+    """Merge the FTS5 index, which drops most words of removed rows.
+
+    A deleted row is only marked in the index; merging its segment with the mark
+    drops its words, and ``secure_delete`` zeroes the freed pages. Some can stay:
+    FTS5 may keep a mark, with its words, in a segment it does not merge again,
+    and :func:`compact_index` is what removes those. Each
+    step is its own transaction, followed by a pause as long, so that other
+    writers go on. Writers may add segments meanwhile: what they add is not
+    waited for, only the merge of what was there.
+
+    Raises:
+        sqlite3.Error: the database is in use or cannot be written.
+    """
+    level: int | None = None
+    for _ in range(_MERGE_STEPS_MAX):
+        started = time.monotonic()
+        conn.execute("PRAGMA secure_delete=ON")
+        conn.execute("BEGIN IMMEDIATE")
+        try:
+            done, level = _merge_step(conn, level)
+            conn.commit()
+        except BaseException:
+            conn.rollback()
+            raise
+        if done:
+            return
+        time.sleep(time.monotonic() - started)
+    raise sqlite3.OperationalError("search index merge did not finish")
+
+
+def scrub_database(conn: sqlite3.Connection, *, rewrite: bool = False) -> None:
+    """Reduce what is left of removed text in the database's files.
+
+    Commits what is pending, merges the FTS5 index when rows left it since the
+    last scrub, and empties the write-ahead log. Other writers go on meanwhile.
+    Removed text can remain, in the index or in unused space of a page.
+
+    *rewrite* is for the upgrade and repair step, run with nothing else using the
+    store: it rebuilds the index, so that removed text is gone from it, and
+    ``VACUUM`` copies the whole database, which holds the write lock throughout.
+
+    Raises:
+        sqlite3.Error: the database is in use or cannot be written. The removals
+            stay counted, so a later call does it.
+    """
+    conn.commit()
+    removed, scrubbed = _removal_counts(conn)
+    if rewrite:
+        conn.execute("PRAGMA secure_delete=ON")
+        compact_index(conn)
+        conn.execute("VACUUM")
+    elif removed > scrubbed and _tables_present(conn):
+        merge_out_removed(conn)
+    if not truncate_wal(conn):
+        raise sqlite3.OperationalError("write-ahead log still in use by a reader")
+    if removed > scrubbed:
+        # Only up to what was counted before the merge: a delete since then
+        # is not covered by it.
+        conn.execute("UPDATE capsule_index_scrub SET scrubbed = ?", (removed,))
+        conn.commit()
+
+
+def _doc_key(doc: Doc) -> tuple[str, str, int | None, str]:
+    return (doc.stream, doc.ref, doc.line_no, doc.text)
 
 
 def index_docs(conn: sqlite3.Connection, run_id: str, docs: list[Doc], *,
-               skipped: int = 0, capsule_dir: Path | None = None) -> IndexResult:
+               skipped: int = 0, capsule_dir: Path | None = None,
+               stamp: str | None = None) -> IndexResult:
     """Replace ``run_id``'s rows with ``docs`` in one transaction.
 
     Enforces the corpus-subset invariant: any doc whose ``stream`` is not a
@@ -619,7 +907,8 @@ def index_docs(conn: sqlite3.Connection, run_id: str, docs: list[Doc], *,
     last, so an interrupted index leaves an absent state row ⇒ "reindex me".
 
     With *capsule_dir*, nothing is written if that directory has gone by the
-    time the write lock is held: its rows are only removed.
+    time the write lock is held: its rows are only removed. If it no longer
+    matches *stamp*, the run is left marked as not indexed.
     """
     for doc in docs:
         if doc.stream not in _ALLOWED_STREAMS:
@@ -630,48 +919,78 @@ def index_docs(conn: sqlite3.Connection, run_id: str, docs: list[Doc], *,
             )
     ensure_content_index(conn)
     with conn:
-        _delete_run_rows(conn, run_id)
-        # A delete moves the capsule away before it removes the rows, so docs
-        # extracted before it must not be written back. Checked under the write lock.
-        if capsule_dir is not None and not capsule_dir.is_dir():
-            return IndexResult(run_id=run_id, doc_count=0, skipped=0)
-        for doc in docs:
-            cur = conn.execute(
-                "INSERT INTO capsule_docs(run_id, stream, ref, line_no, text)"
-                " VALUES (?,?,?,?,?)",
-                (doc.run_id, doc.stream, doc.ref, doc.line_no, doc.text),
-            )
-            conn.execute(
-                "INSERT INTO capsule_fts(rowid, text) VALUES (?, ?)",
-                (cur.lastrowid, doc.text),
-            )
-        conn.execute(
-            "INSERT OR REPLACE INTO capsule_index_state"
-            " (run_id, indexed_at, doc_count, skipped, corpus_rev)"
-            " VALUES (?,?,?,?,?)",
-            (
-                run_id,
-                datetime.now(timezone.utc).isoformat(),
-                len(docs),
-                skipped,
-                CORPUS_REV,
-            ),
+        if not conn.in_transaction:
+            conn.execute("BEGIN IMMEDIATE")
+        # A delete moves the capsule away before it removes the rows, and a
+        # redaction rewrites its files: docs extracted before either must not be
+        # written back. Checked under the write lock.
+        gone = capsule_dir is not None and not capsule_dir.is_dir()
+        changed = (
+            not gone and capsule_dir is not None and stamp is not None
+            and source_stamp(capsule_dir) != stamp
         )
-    return IndexResult(run_id=run_id, doc_count=len(docs), skipped=skipped)
+        stored = [] if gone or changed else docs
+        old = [
+            tuple(row) for row in conn.execute(
+                "SELECT stream, ref, line_no, text FROM capsule_docs"
+                " WHERE run_id = ? ORDER BY doc_id",
+                (run_id,),
+            )
+        ]
+        if gone or changed or old != [_doc_key(doc) for doc in stored]:
+            _delete_run_rows(conn, run_id)
+            for doc in stored:
+                cur = conn.execute(
+                    "INSERT INTO capsule_docs(run_id, stream, ref, line_no, text)"
+                    " VALUES (?,?,?,?,?)",
+                    (doc.run_id, *_doc_key(doc)),
+                )
+                conn.execute(
+                    "INSERT INTO capsule_fts(rowid, text) VALUES (?, ?)",
+                    (cur.lastrowid, doc.text),
+                )
+        if changed:
+            # What the run holds now was not read: searches say so until it is.
+            _write_unindexed_state(conn, run_id)
+        elif not gone:
+            conn.execute(
+                "INSERT OR REPLACE INTO capsule_index_state"
+                " (run_id, indexed_at, doc_count, skipped, corpus_rev, source_stamp)"
+                " VALUES (?,?,?,?,?,?)",
+                (
+                    run_id,
+                    datetime.now(timezone.utc).isoformat(),
+                    len(docs),
+                    skipped,
+                    CORPUS_REV,
+                    stamp,
+                ),
+            )
+    return IndexResult(
+        run_id=run_id,
+        doc_count=len(stored),
+        skipped=0 if gone or changed else skipped,
+        changed=changed,
+    )
 
 
-def index_capsule(
-    conn: sqlite3.Connection, capsule_dir: Path, run_id: str
-) -> IndexResult:
-    """Extract + (re)index one capsule. Idempotent delete-then-insert."""
+def index_capsule(conn: sqlite3.Connection, capsule_dir: Path, run_id: str) -> IndexResult:
+    """Extract + (re)index one capsule. Idempotent."""
+    stamp = source_stamp(capsule_dir)
     docs, skipped = extract_docs(capsule_dir, run_id)
     # A held capsule that changed while it was read: nothing of it is indexed.
     check_capsule_root_pins(operation="content indexing")
-    return index_docs(conn, run_id, docs, skipped=skipped, capsule_dir=capsule_dir)
+    return index_docs(
+        conn, run_id, docs, skipped=skipped, capsule_dir=capsule_dir,
+        stamp=stamp,
+    )
 
 
-def delete_run(conn: sqlite3.Connection, run_id: str) -> None:
+def delete_run(conn: sqlite3.Connection, run_id: str) -> int:
     """Remove a run's content-index rows (erasure/GC contract). Idempotent.
+
+    Returns how many documents were removed. The caller of an erasure then runs a
+    scrub, which reduces what is left of their words in the files.
 
     A partial schema (an older install, or one another connection is still
     creating) is completed first rather than failing the delete.
@@ -682,13 +1001,12 @@ def delete_run(conn: sqlite3.Connection, run_id: str) -> None:
     """
     present = _present_tables(conn)
     if not present:
-        return
+        return 0
     if not conn.in_transaction:
         if present != _REQUIRED_TABLES:
             ensure_content_index(conn)
         with conn:
-            _delete_run_rows(conn, run_id)
-        return
+            return _delete_run_rows(conn, run_id)
     # A savepoint, because a caller may go on after a failure: committing half of
     # the FTS5 delete protocol would corrupt the index.
     conn.execute("SAVEPOINT delete_content_run")
@@ -699,47 +1017,126 @@ def delete_run(conn: sqlite3.Connection, run_id: str) -> None:
             # Not ensure_content_index: ``executescript`` commits what is pending.
             for statement in _DDL.split(";"):
                 conn.execute(statement)
-        _delete_run_rows(conn, run_id)
+        removed = _delete_run_rows(conn, run_id)
     except BaseException:
         if conn.in_transaction:  # SQLite ends it itself on some errors (disk full)
             conn.execute("ROLLBACK TO delete_content_run")
             conn.execute("RELEASE delete_content_run")
         raise
     conn.execute("RELEASE delete_content_run")
+    return removed
+
+
+def mark_unindexed(conn: sqlite3.Connection, run_id: str) -> int:
+    """Record that a capsule's text is not in the index; searches then say so.
+
+    What the index held for *run_id* is removed, as it may be what was redacted,
+    in the same transaction. The state row has no stamp, so the next sweep reads
+    the capsule again. Returns how many documents were removed.
+    """
+    run_id = str(encodable(run_id))
+    ensure_content_index(conn)
+    with conn:
+        removed = _delete_run_rows(conn, run_id)
+        _write_unindexed_state(conn, run_id)
+    return removed
+
+
+def _write_unindexed_state(conn: sqlite3.Connection, run_id: str) -> None:
+    conn.execute(
+        "INSERT OR REPLACE INTO capsule_index_state"
+        " (run_id, indexed_at, doc_count, skipped, corpus_rev) VALUES (?,?,0,1,?)",
+        (run_id, datetime.now(timezone.utc).isoformat(), CORPUS_REV),
+    )
+
+
+
+def _skipped_key(conn: sqlite3.Connection, capsule_dir: Path) -> str:
+    """The id a capsule that could not be indexed is reported under.
+
+    Its directory name, unless that is the run_id of another capsule's row.
+    """
+    from novafabric.registry.runs_cache import rival_holder  # noqa: PLC0415
+
+    name = str(encodable(capsule_dir.name))
+    return name if rival_holder(conn, name, capsule_dir) is None else f"{name} (directory)"
+
+
+def note_unreadable_capsule(conn: sqlite3.Connection, capsule_dir: Path) -> None:
+    """Fail-open ingest hook for a capsule whose ``capsule.yaml`` cannot be read.
+
+    Text the index already holds for it stays: a manifest still being written
+    looks the same, and ``--reindex`` is what removes it.
+    """
+    if not content_index_enabled() or not fts5_available():
+        return
+    try:
+        if not _tables_present(conn):  # creating them takes the write lock
+            ensure_content_index(conn)
+        key = _skipped_key(conn, capsule_dir)
+        if _index_state(conn, key) is None:  # not written again on every poll
+            with conn:
+                _write_unindexed_state(conn, key)
+    except (sqlite3.Error, OSError, ValueError) as exc:
+        logger.warning(
+            "content index: could not record that %r is not indexed: %s",
+            capsule_dir.name, exc,
+        )
+
+
+def _index_state(conn: sqlite3.Connection, run_id: str) -> tuple[str, str | None] | None:
+    """(corpus_rev, source_stamp) of an indexed run, else ``None``."""
+    stamp = "source_stamp" if _has_stamp_column(conn) else "NULL"
+    row = conn.execute(
+        f"SELECT corpus_rev, {stamp} FROM capsule_index_state WHERE run_id = ?",
+        (run_id,),
+    ).fetchone()
+    return None if row is None else (row[0], row[1])
+
+
+#: The database would not take a write that it may take later.
+_TRY_AGAIN_CODES = (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED, sqlite3.SQLITE_FULL)
 
 
 def maybe_index_capsule(
     conn: sqlite3.Connection, capsule_dir: Path, run_id: str
-) -> None:
+) -> bool:
     """Fail-open ingest hook — never raises into the ingest pipeline.
 
-    No-op when ``NOVA_CONTENT_INDEX=off`` or FTS5 is unavailable. Runs that
-    already carry a current ``capsule_index_state`` row are skipped (capsules
-    are immutable post-capture; ``--reindex --all`` forces re-extraction), so
-    repeated full scans — e.g. serve-startup ``ingest_all`` — stay O(new
-    capsules). A failure is logged and leaves the run without a state row, so
-    the next ``--reindex`` repairs it; ``runs_cache`` population is never
-    blocked.
+    No-op when ``NOVA_CONTENT_INDEX=off`` or FTS5 is unavailable. A run whose
+    index was read from the files the capsule still has is skipped, so repeated
+    full scans — e.g. serve-startup ``ingest_all`` — only stat what is indexed
+    already. A rewritten capsule is read again. A failure is logged and recorded
+    by :func:`mark_unindexed`, so that searches say their results are incomplete
+    and the next pass tries again; ``runs_cache`` population is never blocked.
+    ``False`` means the database was busy or full: call again later.
     """
     if not content_index_enabled():
-        return
+        return True
     if not fts5_available():
         logger.debug("content index: FTS5 unavailable — skipping %s", run_id)
-        return
+        return True
     try:
         if _tables_present(conn):
-            row = conn.execute(
-                "SELECT corpus_rev FROM capsule_index_state WHERE run_id = ?",
-                (run_id,),
-            ).fetchone()
-            if row is not None and row[0] == CORPUS_REV:
-                return
+            if _index_state(conn, run_id) == (CORPUS_REV, source_stamp(capsule_dir)):
+                return True
     except sqlite3.Error:  # pragma: no cover — treat as "not indexed yet"
         pass
     try:
         index_capsule(conn, capsule_dir, run_id)
     except Exception as exc:  # noqa: BLE001 — fail-open by contract (D3)
         logger.warning("content index: indexing %s failed: %s", run_id, exc)
+        try:
+            mark_unindexed(conn, run_id)
+        except Exception as again:  # noqa: BLE001 — fail-open, as above
+            logger.warning(
+                "content index: could not remove the earlier text of run %s: %s;"
+                " run `nova search --reindex --all`",
+                run_id, again,
+            )
+        code = getattr(exc, "sqlite_errorcode", None)
+        return code is None or code & 0xFF not in _TRY_AGAIN_CODES
+    return True
 
 
 def reindex(
@@ -750,41 +1147,95 @@ def reindex(
 ) -> ReindexStats:
     """Backfill/repair sweep over the capsule directory (idempotent).
 
-    Indexes capsules without a current ``capsule_index_state`` row (all
-    capsules when ``force``), and garbage-collects rows whose capsule
-    directory no longer exists.
-    """
-    import yaml  # noqa: PLC0415
+    Indexes capsules that have no current ``capsule_index_state`` row or were
+    rewritten since (all capsules when ``force``), and garbage-collects rows
+    whose capsule directory no longer exists (from the runs list, only rows of
+    *capsule_dir*). When text left the index since the
+    last scrub (in this sweep, in an interrupted one, or in a delete), and always
+    with ``force``, the registry is then scrubbed (:func:`scrub_database`): with
+    ``force`` the index is rebuilt, so the removed text is gone from it, and
+    without it what is left is only reduced.
 
-    from novafabric.registry.runs_cache import manifest_run_id  # noqa: PLC0415
+    A capsule that cannot be indexed never stops the sweep: it is named in
+    ``errors`` and recorded by :func:`mark_unindexed`. One whose run_id another
+    capsule of the directory holds is treated the same way. The runs list is
+    filled too, as ``since``, ``until`` and ``status`` filter on it.
+    """
+    from novafabric.registry.runs_cache import (  # noqa: PLC0415
+        ensure_runs_cache,
+        index_runs,
+        manifest_run_id,
+        prune_gone_runs_under,
+        rival_holder,
+    )
     from novafabric.serve.capsule_loader import (  # noqa: PLC0415
         discover_capsule_dirs,
         load_manifest_for_index,
     )
 
     ensure_content_index(conn)
+    ensure_runs_cache(conn)
+    # Also decides which capsule holds a run_id that several claim.
+    index_runs(capsule_dir, conn, incremental=False, index_content=False, commit_each=True)
+    # Before the scrub, so that with ``force`` their command lines leave the file.
+    gone = prune_gone_runs_under(conn, capsule_dir)
     stats = ReindexStats()
     state_rows = conn.execute("SELECT run_id FROM capsule_index_state").fetchall()
     already = {r[0] for r in state_rows}
 
     present: set[str] = set()
+    unread: set[str] = set()  # directories whose manifest could not be read
+    root = Path(os.path.realpath(capsule_dir))
+
+    def skip(key: str, message: str) -> None:
+        stats.errors.append(message)
+        key = str(encodable(key))  # as it is stored, or the sweep below removes it
+        present.add(key)
+        mark_unindexed(conn, key)
+
     for d in discover_capsule_dirs(capsule_dir):
+        run_id: str | None = None
+        name = str(encodable(d.name))
         try:
             with capsule_roots_held(d):
                 try:
                     m = load_manifest_for_index(d)
-                except (FileNotFoundError, yaml.YAMLError):
+                except FileNotFoundError:
                     continue
                 check_capsule_root_pins(operation="content indexing")
                 run_id = manifest_run_id(m, d.name) or d.name
+                holder = rival_holder(conn, run_id, d)
+                taken = run_id != d.name and run_id in unread
+                if taken or (holder is not None and holder.parent == root):
+                    other = run_id if holder is None else holder.name
+                    skip(
+                        _skipped_key(conn, d),
+                        f"{name}: not indexed: run_id {run_id} is held by capsule {other}",
+                    )
+                    continue
                 present.add(run_id)
-                if not force and run_id in already:
+                if (
+                    not force
+                    and run_id in already
+                    and _index_state(conn, run_id) == (CORPUS_REV, source_stamp(d))
+                ):
                     continue
                 result = index_capsule(conn, d, run_id)
         except StreamNotAllowedError:
             raise
-        except (ContentSearchError, CapsuleRootChangedError) as exc:
-            stats.errors.append(f"{d.name}: {exc}")
+        except (StreamNotAllowedError, sqlite3.OperationalError):
+            raise  # not this capsule's fault: the next one would fail the same way
+        except Exception as exc:  # noqa: BLE001 — one capsule never stops the sweep
+            if isinstance(exc, ContentSearchError | CapsuleRootChangedError):
+                message = f"{name}: {exc}"
+            else:  # the text of a parse error can quote the capsule
+                message = f"{name}: not indexed ({type(exc).__name__})"
+            if run_id is None:
+                unread.add(d.name)
+            skip(_skipped_key(conn, d) if run_id is None else run_id, message)
+            continue
+        if result.changed:
+            stats.errors.append(f"{name}: not indexed: it changed while it was read")
             continue
         stats.indexed += 1
         stats.skipped_docs += result.skipped
@@ -796,7 +1247,17 @@ def reindex(
     for (run_id,) in known:
         if run_id not in present:
             delete_run(conn, run_id)
-            stats.removed += 1
+            gone.add(run_id)
+    stats.removed = len(gone)
+    if force or scrub_needed(conn):
+        try:
+            scrub_database(conn, rewrite=force)
+            stats.compacted = force
+        except sqlite3.Error as exc:
+            stats.errors.append(
+                f"removed text may remain in the registry file ({exc}); stop what "
+                "is using it and run `nova search --reindex --all`"
+            )
     return stats
 
 
@@ -940,9 +1401,9 @@ def partly_indexed_runs(
     where, params = _run_filters(since, until, status)
     covered = ""
     if where:
-        # The status and date of an unreadable run were never read, so no
-        # filter may leave it out of the notice.
-        covered = f" AND (({' AND '.join(where)}) OR r.status = ?)"
+        # The status and date of an unreadable run, or of one the runs list does
+        # not have, were never read, so no filter may leave it out of the notice.
+        covered = f" AND (({' AND '.join(where)}) OR r.status = ? OR r.run_id IS NULL)"
         params.append(UNREADABLE_STATUS)
     source = (
         " FROM capsule_index_state s LEFT JOIN runs_cache r ON r.run_id = s.run_id"

@@ -111,6 +111,8 @@ def sqlite_file_problem(path: Path, what: str = "registry database") -> str | No
         return None
     except OSError as exc:
         return f"the {what} {path} cannot be read ({exc.strerror})."
+    except ValueError:  # a config file can hold one; an argument cannot
+        return f"the {what} path holds a NUL byte."
     if header and header != b"SQLite format 3\x00":
         return f"the {what} {path} is not a SQLite database."
     return None
@@ -144,6 +146,22 @@ def require_directory(path: Path | None, option: str, *, must_exist: bool = Fals
         return
     typer.echo(f"error: {option} is not a directory: {path}", err=True)
     raise typer.Exit(code=2)
+
+
+def unlistable_directory_problem(path: Path) -> str | None:
+    """Why the entries of the directory *path* cannot be listed, or None.
+
+    A missing path is no problem. A file, or a directory without permission, was
+    read as a capsule store with nothing in it.
+    """
+    try:
+        with os.scandir(path):
+            pass
+    except FileNotFoundError:
+        return None
+    except OSError as exc:
+        return exc.strerror or type(exc).__name__
+    return None if os.access(path, os.X_OK) else "Permission denied"
 
 
 def output_directory_problem(path: Path) -> str | None:

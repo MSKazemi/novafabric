@@ -102,6 +102,7 @@ For a run that recorded model calls and tool calls but was not sealed, the table
 │ EX-LOG-1  │ Agent activity is logged   │ covered │  100% │        1 │
 │ EX-TOOL-1 │ Tool use is logged         │ covered │  100% │        1 │
 │ EX-SEAL-1 │ Records are tamper-evident │ missing │    0% │        0 │
+"covered" means a supporting record exists in a scanned capsule, not that the obligation is met.
 ```
 
 The command exits **1** because a required control is missing, so it can gate a CI job. It exits
@@ -124,6 +125,9 @@ licensed copy**:
 - write each `title` and `description` in your own words — do not paste the publisher's text into a
   file you will share or commit;
 - map each control only to evidence types whose check (the table above) genuinely bears on it;
+- set `asks_about: evaluation` or `asks_about: data_outcome` on a control that asks for more
+  than a record of a run can show, so it is not reported `covered` from the record alone
+  ([rules](../cli-reference.md#what-covered-means));
 - leave controls that no evidence type fits **out of the catalog** and assess them separately. A
   control with no evidence requirements is refused when the catalog loads, because with nothing to
   check it would otherwise be scored as covered.

@@ -43,6 +43,7 @@ from novafabric._capsule_fs import (
     read_required_capsule_member,
     read_required_capsule_text,
 )
+from novafabric._safe_path import publish_bytes
 from novafabric.compliance.export._seal_guard import (
     ReportSeal,
     capture_incomplete_reason,
@@ -141,6 +142,14 @@ _ENTITY_TYPE_MAP: dict[str, str] = {
     "FINGERPRINT": "biometric_identifiers",
 }
 
+#: What a ``redacted`` status does and does not say. A redaction record shows the
+#: instances a detector found, so it cannot show that none was missed.
+REDACTED_MEANING: str = (
+    "A status of 'redacted' means that at least one detected instance was masked. "
+    "Other instances of the same identifier may remain in clear text: the captured "
+    "content is not checked for what detection missed."
+)
+
 #: Legal disclaimer that MUST appear in every proof artifact.
 LEGAL_DISCLAIMER: str = (
     "This artifact is a technical evidence record only. "
@@ -151,12 +160,16 @@ LEGAL_DISCLAIMER: str = (
     "Image, biometric, and free-text inferred PHI assessment may require external expert review. "
     "Whether these capabilities satisfy your organisation's specific regulatory requirements "
     "must be determined by qualified legal, compliance, and regulatory professionals. "
-    "Do not rely on this document as legal or compliance guidance."
+    "Do not rely on this document as legal or compliance guidance. "
+    + REDACTED_MEANING
 )
 
 #: Standard limitations list included in every proof artifact.
 STANDARD_LIMITATIONS: list[str] = [
     "This artifact is technical evidence only and is not legal advice or compliance certification.",
+    REDACTED_MEANING,
+    "'evidence_status' stays 'incomplete' because detection records are the only evidence "
+    "read; 'unreadable_files' lists any of them that could not be read.",
     "NovaFabric cannot determine operator actual knowledge of re-identifiability "
     "(45 CFR §164.514(b)(1)(ii)).",
     "Image, biometric, and free-text inferred PHI assessment may require external expert review.",
@@ -167,13 +180,16 @@ STANDARD_LIMITATIONS: list[str] = [
 
 #: Status vocabulary. ``not_present`` and ``present_unredacted`` need a scan of the
 #: captured content and are never emitted by :class:`HIPAASafeHarborExporter`.
+#: ``redacted`` is :data:`REDACTED_MEANING`, not "every instance".
 STATUS_NOT_PRESENT = "not_present"
 STATUS_REDACTED = "redacted"
 STATUS_PRESENT_UNREDACTED = "present_unredacted"
 STATUS_NOT_ASSESSABLE = "not_assessable"
 
-#: Proof-level ``evidence_status``: every redaction-evidence file present was read,
-#: or at least one could not be (listed in ``unreadable_files``).
+#: Proof-level ``evidence_status``. ``complete`` is reserved for an assessment with
+#: more than detection behind it: redaction records say what a detector found, not
+#: what it missed. :class:`HIPAASafeHarborExporter` reads nothing else, so it always
+#: emits ``incomplete``.
 EVIDENCE_COMPLETE = "complete"
 EVIDENCE_INCOMPLETE = "incomplete"
 
@@ -201,7 +217,8 @@ class HIPAASafeHarborIdentifierAssessment(UnverifiedMarker):
     status: str = Field(
         ...,
         description=(
-            "One of: 'not_present', 'redacted', 'present_unredacted', 'not_assessable'."
+            "One of: 'not_present', 'redacted', 'present_unredacted', 'not_assessable'. "
+            "'redacted' means at least one detected instance was masked, not every one."
         ),
     )
     evidence_count: int = Field(
@@ -268,12 +285,12 @@ class HIPAASafeHarborProof(SealStatusFields):
         ),
     )
     evidence_status: str = Field(
-        default=EVIDENCE_COMPLETE,
+        default=EVIDENCE_INCOMPLETE,
         description=(
-            "'complete' when every redaction-evidence file present was read; 'incomplete' "
-            "when any is listed in unreadable_files, or the capsule's capture did not finish "
-            "(said in limitations). Says whether the evidence was read, "
-            "never whether Safe Harbor is met."
+            "'incomplete' from this exporter, because detection records are the only "
+            "evidence it reads; 'complete' is reserved. Unread files are in "
+            "unreadable_files and an unfinished capture is said in limitations. "
+            "Never says whether Safe Harbor is met."
         ),
     )
     expert_determination_ref: str | None = Field(
@@ -299,7 +316,8 @@ class HIPAASafeHarborExporter:
 
     The exporter reads available redaction evidence files from the capsule
     directory and maps PII entity types to Safe Harbor identifier categories.
-    Categories with redaction evidence are ``redacted``. Every other category is
+    Categories with redaction evidence are ``redacted``, which means at least one
+    detected instance was masked. Every other category is
     ``not_assessable``: the exporter reads redaction-evidence files, never the
     captured content, so it cannot say an identifier is absent. ``not_present``
     and ``present_unredacted`` are reserved for a scan of the content (planned);
@@ -415,12 +433,10 @@ class HIPAASafeHarborExporter:
             assessment_date=assessment_date,
             identifiers=identifiers,
             source_files=source_files,
-            # A redaction file that could not be read may hold evidence this proof
-            # does not show; the evidence is then incomplete, never "complete".
             unreadable_files=unreadable,
-            evidence_status=(
-                EVIDENCE_INCOMPLETE if unreadable or incomplete else EVIDENCE_COMPLETE
-            ),
+            # Detection records are all this exporter reads, so it can never show
+            # that the evidence is complete, however many of them were readable.
+            evidence_status=EVIDENCE_INCOMPLETE,
             limitations=limitations,
             proof_digest="",  # computed below
         )
@@ -428,12 +444,16 @@ class HIPAASafeHarborExporter:
         proof.proof_digest = self._compute_digest(proof)
         return proof
 
-    def export_json(self, proof: HIPAASafeHarborProof, output_path: Path) -> Path:
-        """Write *proof* as JSON to *output_path*.
+    def export_json(
+        self, proof: HIPAASafeHarborProof, output_path: Path, *, chosen: bool = True
+    ) -> Path:
+        """Write *proof* as JSON to *output_path*, once it is rendered.
 
         Args:
             proof: The proof artifact to write.
             output_path: Destination path.
+            chosen: ``False`` for a default name inside a capsule: nothing is
+                written through a link or a hard link there.
 
         Returns:
             The path written.
@@ -441,9 +461,8 @@ class HIPAASafeHarborExporter:
         from novafabric.capsule._manifest_write import check_export_target  # noqa: PLC0415
 
         check_export_target(output_path)
-        output_path.parent.mkdir(parents=True, exist_ok=True)
-        output_path.write_text(proof.model_dump_json(indent=2), encoding="utf-8")
-        return output_path
+        data = proof.model_dump_json(indent=2).encode("utf-8")
+        return publish_bytes(output_path, data, chosen=chosen)
 
     # ------------------------------------------------------------------
     # Private helpers

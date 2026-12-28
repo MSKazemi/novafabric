@@ -457,6 +457,9 @@ class CapsuleToolSchemaReport:
     #: Records with a check that did not finish (also counted in ``unresolved``).
     not_checked: int = 0
     violations: list[dict[str, Any]] = field(default_factory=list)
+    #: Records that hold a ``False`` verdict from capture which this pass could not
+    #: redo. Not in ``violations``; a gate must not pass over them.
+    recorded_violations: int = 0
     verdicts: list[dict[str, Any] | None] = field(default_factory=list)
 
     @property
@@ -518,6 +521,9 @@ def validate_capsule_tool_calls(capsule_dir: Path) -> CapsuleToolSchemaReport:
         )
         report.not_checked += bool(unfinished)
         report.verdicts.append(verdict)
+        report.recorded_violations += _violation_not_redone(
+            verdict, record.get("schema_validation")
+        )
         if verdict is None:
             report.no_schema += 1
             continue
@@ -542,6 +548,19 @@ def validate_capsule_tool_calls(capsule_dir: Path) -> CapsuleToolSchemaReport:
             })
     sandbox.close()
     return report
+
+
+def _violation_not_redone(verdict: dict[str, Any] | None, stored: Any) -> bool:
+    """Whether *stored* records a violation that *verdict* neither confirms nor refutes.
+
+    Capture honours an absolute schema_ref and a re-check does not (module docstring),
+    so the recorded verdict can be the only one there is.
+    """
+    return isinstance(stored, dict) and any(
+        stored.get(f"{target}_valid") is False
+        and (verdict is None or verdict[f"{target}_valid"] is None)
+        for target in ("arguments", "result")
+    )
 
 
 def _keep_undecided(verdict: dict[str, Any], stored: Any) -> bool | None:
@@ -631,6 +650,7 @@ def write_back_verdicts(capsule_dir: Path) -> int:
             is never written through.
     """
     from novafabric.capsule._manifest_write import SealedCapsuleError, is_sealed
+    from novafabric.capsule._relist import relisted
 
     if is_sealed(capsule_dir):
         raise SealedCapsuleError(
@@ -670,6 +690,7 @@ def write_back_verdicts(capsule_dir: Path) -> int:
         # Never through a link, even one planted after the read above.
         with (
             _recorded_tool_call_change(capsule_dir, annotated),
+            relisted(capsule_dir / "tool-calls.jsonl"),
             open_capsule_file_for_write(
                 capsule_dir, "tool-calls.jsonl", mode="w", operation="nova validate --write"
             ) as fh,

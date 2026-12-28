@@ -9,7 +9,7 @@ from __future__ import annotations
 import os
 
 from alembic import context
-from sqlalchemy import create_engine
+from sqlalchemy import create_engine, event
 
 from novafabric import _paths as _nf_paths
 from novafabric.metadata_store.version_table import (
@@ -32,6 +32,10 @@ def get_url() -> str:
 
 def run_migrations_online() -> None:
     engine = create_engine(get_url())
+    # A migration can rewrite a table: zero what it frees.
+    event.listen(
+        engine, "connect", lambda raw, _record: raw.execute("PRAGMA secure_delete=ON")
+    )
     with engine.connect() as connection:
         # The registry track keeps `alembic_version`; this track keeps its own
         # table. A stamp an earlier build left in `alembic_version` is moved

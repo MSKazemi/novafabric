@@ -52,12 +52,15 @@ Honest limitations (**experimental**):
 
 from __future__ import annotations
 
-import io
+import functools
 import json
+import os
 import re
+import shutil
 import tempfile
 import zipfile
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Literal
 
@@ -72,11 +75,13 @@ from novafabric._safe_path import (
     PathEscapeError,
     UnsafePathSegmentError,
     atomic_write_bytes,
+    replacing_file,
     require_path_segment,
     safe_child,
 )
 from novafabric.capsule._held import check_held_output
-from novafabric.compliance.export._seal_guard import sealed_export
+from novafabric.compliance.export._redaction_gate import refuse_unredacted
+from novafabric.compliance.export._seal_guard import sealed_view
 from novafabric.science.provenance import (
     ScienceNode,
     ScienceProvenanceError,
@@ -597,18 +602,29 @@ def _canonical_bytes(doc: dict[str, Any]) -> bytes:
     return (json.dumps(doc, indent=2, sort_keys=True, ensure_ascii=False) + "\n").encode("utf-8")
 
 
-def _write_deterministic_zip(path: Path, members: dict[str, bytes]) -> None:
-    """Write members in sorted order with fixed timestamps and permissions."""
+def _member_info(name: str) -> zipfile.ZipInfo:
+    info = zipfile.ZipInfo(name, date_time=_ZIP_EPOCH)
+    info.compress_type = zipfile.ZIP_DEFLATED
+    info.external_attr = 0o644 << 16
+    return info
+
+
+def _write_deterministic_zip(path: Path, carrier: zipfile.ZipFile, metadata: bytes) -> None:
+    """*metadata*, then the carrier's files in sorted order, with fixed timestamps and modes.
+
+    The files are streamed: they can be any size.
+    """
     path.parent.mkdir(parents=True, exist_ok=True)
-    buf = io.BytesIO()
-    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
-        ordered = [_METADATA_NAME, *sorted(k for k in members if k != _METADATA_NAME)]
-        for name in ordered:
-            info = zipfile.ZipInfo(name, date_time=_ZIP_EPOCH)
-            info.compress_type = zipfile.ZIP_DEFLATED
-            info.external_attr = 0o644 << 16
-            zf.writestr(info, members[name])
-    atomic_write_bytes(path, buf.getvalue())
+    with replacing_file(path) as out:
+        if hasattr(os, "fchmod"):
+            os.fchmod(out.fileno(), 0o644)
+        with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as zf:
+            zf.writestr(_member_info(_METADATA_NAME), metadata)
+            for name in sorted(n for n in carrier.namelist() if n != _METADATA_NAME):
+                info = _member_info(name)
+                info.file_size = carrier.getinfo(name).file_size  # decides ZIP64
+                with carrier.open(name) as source, zf.open(info, "w") as member:
+                    shutil.copyfileobj(source, member, 1 << 20)
 
 
 def _output_stem(manifest: Mapping[str, Any], capsule_dir: Path) -> str:
@@ -635,23 +651,28 @@ def _confined_output(out_dir: Path, stem: str, suffix: str) -> Path:
         raise UnsafeOutputNameError(str(exc)) from exc
 
 
-def _carrier_members(capsule_dir: Path) -> dict[str, bytes]:
-    """Run the NF-040 carrier and return its archive members by name."""
+@contextmanager
+def _carrier(capsule_dir: Path) -> Iterator[zipfile.ZipFile]:
+    """Run the NF-040 carrier and give its archive, open for reading."""
     from novafabric.compliance.export.ro_crate import export_ro_crate  # noqa: PLC0415
 
     with tempfile.TemporaryDirectory(prefix="nova-rocrate-science-") as tmp:
-        carrier_zip = export_ro_crate(capsule_dir, Path(tmp) / "carrier.zip")
+        # The carrier stays in this temporary folder; the caller refuses an
+        # unredacted capsule before anything is written for the user.
+        carrier_zip = export_ro_crate(
+            capsule_dir, Path(tmp) / "carrier.zip", allow_unsafe_skips=True
+        )
         with zipfile.ZipFile(carrier_zip) as zf:
-            return {name: zf.read(name) for name in zf.namelist()}
+            yield zf
 
 
-@sealed_export()
 def export_science_rocrate(
     capsule_dir: Path,
     out_dir: Path,
     *,
     profile: RocrateProfile | None = None,
     pids: PersistentIdentifiers | None = None,
+    allow_unsafe_skips: bool = False,
 ) -> ScienceCrateExport:
     """Export a capsule as a Workflow-Run-RO-Crate science profile.
 
@@ -666,10 +687,30 @@ def export_science_rocrate(
         UnsupportedProfileError: see :func:`select_profile`.
         CrateCarrierError: the manifest or carrier output is unusable.
         ScienceProvenanceError: the declared DAG is malformed.
+        UnsafeSkipsExportError: ``redaction-proof.json`` records ``unsafe_skips``
+            or is not usable, and *allow_unsafe_skips* is not set.
     """
     from novafabric.capsule._manifest_write import check_export_directory  # noqa: PLC0415
 
-    check_export_directory(out_dir)
+    check_export_directory(out_dir)  # before the capsule is read or copied
+    # On the capsule itself, not the view, which lacks an uncovered proof.
+    refuse = functools.partial(
+        refuse_unredacted,
+        capsule_dir,
+        allow_unsafe_skips=allow_unsafe_skips,
+        operation="FAIR RO-Crate",
+    )
+    with sealed_view(capsule_dir) as view:
+        return _export_science_view(view, out_dir, profile, pids, refuse)
+
+
+def _export_science_view(
+    capsule_dir: Path,
+    out_dir: Path,
+    profile: RocrateProfile | None,
+    pids: PersistentIdentifiers | None,
+    refuse: Callable[[], None],
+) -> ScienceCrateExport:
     manifest = _read_manifest(capsule_dir)
     check_receipt_block(manifest)
     facet = facet_from_capsule(manifest)
@@ -688,30 +729,32 @@ def export_science_rocrate(
     chosen = select_profile(receipt, profile)
     pids = pids or PersistentIdentifiers()
 
-    members = _carrier_members(capsule_dir)
-    if _METADATA_NAME not in members:
-        raise CrateCarrierError("carrier archive has no ro-crate-metadata.json")
-    try:
-        carrier_doc = json.loads(members[_METADATA_NAME])
-    except ValueError as exc:
-        raise CrateCarrierError(f"carrier metadata is not JSON: {exc}") from without_document(exc)
+    with _carrier(capsule_dir) as carrier:
+        if _METADATA_NAME not in carrier.namelist():
+            raise CrateCarrierError("carrier archive has no ro-crate-metadata.json")
+        try:
+            carrier_doc = json.loads(carrier.read(_METADATA_NAME))
+        except ValueError as exc:
+            raise CrateCarrierError(
+                f"carrier metadata is not JSON: {exc}"
+            ) from without_document(exc)
 
-    doc = build_science_metadata(
-        carrier_doc,
-        facet=facet,
-        receipt=receipt,
-        profile=chosen,
-        manifest=manifest,
-        pids=pids,
-    )
-    metadata_bytes = _canonical_bytes(doc)
-    members[_METADATA_NAME] = metadata_bytes
+        doc = build_science_metadata(
+            carrier_doc,
+            facet=facet,
+            receipt=receipt,
+            profile=chosen,
+            manifest=manifest,
+            pids=pids,
+        )
+        metadata_bytes = _canonical_bytes(doc)
 
-    run_id = _output_stem(manifest, capsule_dir)
-    crate_path = _confined_output(out_dir, run_id, ".science.rocrate.zip")
-    binding_path = _confined_output(out_dir, run_id, BINDING_SUFFIX)
-    check_held_output(crate_path, binding_path)
-    _write_deterministic_zip(crate_path, members)
+        run_id = _output_stem(manifest, capsule_dir)
+        crate_path = _confined_output(out_dir, run_id, ".science.rocrate.zip")
+        binding_path = _confined_output(out_dir, run_id, BINDING_SUFFIX)
+        check_held_output(crate_path, binding_path)
+        refuse()
+        _write_deterministic_zip(crate_path, carrier, metadata_bytes)
 
     unbound: list[str] = []
     if not facet.bound_root:

@@ -16,26 +16,36 @@
 #
 # required_field_paths: capsule paths that MUST be present for "complete" status
 # optional_field_paths: capsule paths that improve completeness if present
+# capsule_can_complete: false when those paths answer only part of the element's
+#   subject. The element is then "partial" at best, until the operator supplies it.
+#
+# record_files: capsule files whose records are evidence for the element, "partial" at
+#   best. A file counts only when it holds at least one record.
+#
+# List a path only when it says something about the element's own subject. The
+# templates may quote other fields; a quoted field does not count as evidence.
+# With no listed path present, the element is "missing".
 
 elements:
   - element_id: 1
     element_title: "General description of the AI system"
     population_method: capsule_derived
+    capsule_can_complete: false
     required_field_paths:
       - "command"
-      - "novafabric_version"
-      - "schema_version"
     optional_field_paths:
       - "working_directory"
       - "host.os"
       - "host.arch"
     description_template: >
       AI system captured as run capsule {run_id} by NovaFabric {novafabric_version}.
-      Command: {command}. Platform: {host.os}/{host.arch}.
+      Command: {command}. Platform: {host.os}/{host.arch}. The capsule does not record
+      the intended purpose, the provider or the system version.
 
   - element_id: 2
     element_title: "Detailed description of the elements and the development process"
     population_method: capsule_derived
+    capsule_can_complete: false
     required_field_paths:
       - "model_calls_ref"
       - "model_call_count"
@@ -46,29 +56,32 @@ elements:
     description_template: >
       {model_call_count} model calls and {tool_call_count} tool calls recorded.
       Model call log: {model_calls_ref}. Tool call log: {tool_calls_ref}.
+      A record of one run does not describe how the system was designed or developed.
 
   - element_id: 3
     element_title: "Detailed information about the monitoring, functioning and control of the AI system"
     population_method: capsule_derived
+    capsule_can_complete: false
     required_field_paths:
       - "trace_ref"
-      - "trace_root_span_id"
-    optional_field_paths:
-      - "replay_policy_ref"
-      - "capture_mode"
+    optional_field_paths: []
     description_template: >
       Execution trace reference: {trace_ref} (root span: {trace_root_span_id}).
-      Capture mode: {capture_mode}. Replay policy: {replay_policy_ref}.
+      Capture mode: {capture_mode}. Replay policy: {replay_policy_ref}. This is the record
+      of one run, not a description of how the system is monitored or controlled.
 
   - element_id: 4
     element_title: "Description of the appropriateness of the performance metrics for the specific AI system"
     population_method: capsule_derived
+    capsule_can_complete: false
     required_field_paths: []
     optional_field_paths:
       - "eval_results_ref"
       - "regression_report_ref"
+    record_files:
+      - "scores.jsonl"
     description_template: >
-      Eval results reference: {eval_results_ref}.
+      Results alone do not say why the metrics are appropriate for the system.
 
   - element_id: 5
     element_title: "Detailed description of the risk management system"
@@ -83,16 +96,13 @@ elements:
 
   - element_id: 6
     element_title: "Description of any change made through the lifetime of the system"
-    population_method: capsule_derived
-    required_field_paths:
-      - "created_at"
-      - "finished_at"
-      - "schema_version"
-    optional_field_paths:
-      - "novafabric_version"
+    population_method: operator_declared
+    required_field_paths: []
+    optional_field_paths: []
     description_template: >
-      Capsule created: {created_at}, finished: {finished_at}.
-      Schema version: {schema_version}. NovaFabric version: {novafabric_version}.
+      Operator must describe the changes made over the lifetime of the system. This
+      capsule records one run: created {created_at}, finished {finished_at},
+      NovaFabric {novafabric_version}, capsule schema {schema_version}.
 
   - element_id: 7
     element_title: "List of the harmonised standards applied"
@@ -114,14 +124,15 @@ elements:
   - element_id: 9
     element_title: "Detailed description of the system to evaluate the AI system performance in the post-market phase"
     population_method: capsule_derived
+    capsule_can_complete: false
     required_field_paths: []
     optional_field_paths:
       - "eval_results_ref"
-      - "model_call_count"
+    record_files:
+      - "scores.jsonl"
     description_template: >
       NovaFabric replay and eval suites can support post-market monitoring; this export
       does not show that any monitoring was done.
-      Eval results ref: {eval_results_ref}.
 
   - element_id: 10
     element_title: "Intended purpose and reasonably foreseeable misuse (NovaFabric item; Annex IV(1)(a), Art. 9(2)(b))"
@@ -136,25 +147,30 @@ elements:
   - element_id: 11
     element_title: "Human oversight measures (NovaFabric item; Annex IV(2)(e) and (3), Art. 14)"
     population_method: capsule_derived
+    capsule_can_complete: false
     required_field_paths: []
     optional_field_paths:
       - "tool_permission_events_ref"
       - "policy_ref"
+    record_files:
+      - "human_approvals.jsonl"
+      - "tool-permission-events.jsonl"
+      - "tool_permission_events.jsonl"
     description_template: >
       Human-oversight measures must be confirmed by the operator.
-      Tool permission events: {tool_permission_events_ref}.
 
   - element_id: 12
     element_title: "Measures taken in the design and development phase (NovaFabric item; Annex IV(2))"
     population_method: capsule_derived
+    capsule_can_complete: false
     required_field_paths:
       - "host"
       - "environment_ref"
-    optional_field_paths:
-      - "novafabric_version"
+    optional_field_paths: []
     description_template: >
       Environment lock: {environment_ref}. Host: {host.os} {host.arch}
-      ({host.cpu_count} CPUs, {host.memory_bytes} bytes RAM).
+      ({host.cpu_count} CPUs, {host.memory_bytes} bytes RAM). This describes the machine
+      of one run, not the measures taken while the system was designed and developed.
 
   - element_id: 13
     element_title: "What the AI system has done or is required to do (NovaFabric item; a run record is no point of Annex IV)"
@@ -175,24 +191,27 @@ elements:
   - element_id: 14
     element_title: "Algorithms and computing infrastructure (NovaFabric item; Annex IV(1)(e), (2)(b) and (2)(c))"
     population_method: capsule_derived
+    capsule_can_complete: false
     required_field_paths:
       - "host"
       - "environment_ref"
     optional_field_paths:
       - "host.gpu"
-      - "novafabric_version"
     description_template: >
       Computing infrastructure: {host.os} {host.arch}, Python {host.python},
-      {host.cpu_count} CPUs. Environment lock: {environment_ref}.
+      {host.cpu_count} CPUs. Environment lock: {environment_ref}. The capsule does not
+      describe the algorithms.
 
   - element_id: 15
     element_title: "Accuracy, robustness and cybersecurity test reports (NovaFabric item; Annex IV(2)(g) and (2)(h), Art. 15)"
     population_method: capsule_derived
-    required_field_paths: []
-    optional_field_paths:
+    capsule_can_complete: false
+    required_field_paths:
       - "eval_results_ref"
-      - "redaction_proof_ref"
-      - "seal_ref"
+    optional_field_paths: []
+    record_files:
+      - "scores.jsonl"
     description_template: >
-      Secret-scan record: {redaction_proof_ref}. Seal: {seal_ref}.
-      Eval results: {eval_results_ref}.
+      NovaFabric does not check that eval results cover accuracy, robustness and
+      cybersecurity. The secret-scan record
+      ({redaction_proof_ref}) covers the capture, not the system, and is not a test report.

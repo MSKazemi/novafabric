@@ -79,6 +79,7 @@ def _run(tmp_path: Path, *, events: str, output: int = 10) -> Path:
     cdir = tmp_path / "runs" / "run-a"
     (cdir / "outputs").mkdir(parents=True)
     (cdir / "capsule.yaml").write_text("run_id: run-a\nexit_code: 0\n", encoding="utf-8")
+    (cdir / "redaction-proof.json").write_text("{}")
     (cdir / EVENTS).write_text(events, encoding="utf-8")
     (cdir / "outputs" / OUTPUT).write_text("x" * output, encoding="utf-8")
     return cdir
@@ -129,6 +130,21 @@ def test_a_record_over_the_byte_limit_is_refused(
     assert EVENTS in response.json()["detail"]
     assert "--max-diff-bytes" in response.json()["detail"]
     assert max(reads[EVENTS]) <= LIMIT + 1
+
+
+def test_evidence_bind_refuses_a_record_over_the_byte_limit(tmp_path: Path) -> None:
+    cdir = _run(tmp_path, events=_event())
+    call = json.dumps({"status": "error", "pad": "x" * 3 * LIMIT}) + "\n"
+    (cdir / "model-calls.jsonl").write_text(call, encoding="utf-8")
+    with _limited(tmp_path) as client:
+        response = client.post(
+            "/api/evidence/run-a/bind",
+            headers=AUTH,
+            json={"profile": "nist-ai-rmf", "confirmed": True},
+        )
+    assert response.status_code == 413, response.text
+    assert "model-calls.jsonl" in response.json()["detail"]
+    assert "--max-diff-bytes" in response.json()["detail"]
 
 
 def test_local_server_audits_a_large_record(tmp_path: Path) -> None:

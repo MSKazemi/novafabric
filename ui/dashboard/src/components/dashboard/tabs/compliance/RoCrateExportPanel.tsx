@@ -3,6 +3,9 @@ import { api } from '../../../../lib/api';
 import { SuggestInput } from '../../../ui/SuggestInput';
 import { FIELD_EDGE } from '../../../../lib/fieldClass';
 import { ErrorBox } from '../../helpers';
+import RedactionRefusalHelp from '../../RedactionRefusalHelp';
+import { isRedactionRefusal } from '../../../../lib/redactionRefusal';
+import { novaCommand, placeholder } from '../../../../lib/shell';
 
 // ---------- RO-Crate export panel (nova export-rocrate) ----------
 
@@ -88,6 +91,13 @@ export default function RoCrateExportPanel({ runIds }: { runIds: string[] }) {
 
       {error && current && (
         <ErrorBox size="compact" message={error} />
+      )}
+      {current && isRedactionRefusal(error) && (
+        <RedactionRefusalHelp
+          command={novaCommand('nova export-rocrate', {
+            args: [placeholder('capsule_dir')], options: ['--allow-unsafe-skips'],
+          })}
+        />
       )}
 
       {result && current && (

@@ -176,7 +176,7 @@ describe('diagnoseContract', () => {
   });
 
   it('a higher minor contract or an unknown capability is newer', () => {
-    expect(diagnoseContract(ok({ api_contract: '1.12' })).status).toBe('server-newer');
+    expect(diagnoseContract(ok({ api_contract: '1.13' })).status).toBe('server-newer');
     const d = diagnoseContract(ok({ capabilities: [...ALWAYS, 'something_new'] }));
     expect(d.status).toBe('server-newer');
     expect(d.unknownToDashboard).toEqual(['something_new']);

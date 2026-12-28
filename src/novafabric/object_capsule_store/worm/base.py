@@ -23,7 +23,25 @@ from __future__ import annotations
 from abc import ABC, abstractmethod
 from collections.abc import Iterator
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
+
+#: Slack between the writer's clock, which sets when a lock ends, and the store's, which
+#: records when the object arrived. It also covers the time a slow upload takes.
+_LOCK_AGE_SLACK = timedelta(hours=1)
+
+
+def lock_covers(locked_until: datetime, stored_at: datetime, retention_days: int) -> bool:
+    """True when the lock on an already stored object is as good as a new put's.
+
+    It must be in force now and end no earlier than *retention_days* after *stored_at*,
+    when the store recorded the object. A naive datetime is read as UTC.
+    """
+    if locked_until.tzinfo is None:
+        locked_until = locked_until.replace(tzinfo=timezone.utc)
+    if stored_at.tzinfo is None:
+        stored_at = stored_at.replace(tzinfo=timezone.utc)
+    wanted = stored_at + timedelta(days=retention_days) - _LOCK_AGE_SLACK
+    return locked_until > datetime.now(tz=timezone.utc) and locked_until >= wanted
 
 
 @dataclass
@@ -39,6 +57,10 @@ class WormPutResult:
     #: holds until ``locked_until_ms``. ``False``: it looked and could not confirm
     #: one. ``None``: this adapter does not report it.
     lock_verified: bool | None = None
+    #: Additive. ``True``: the operator configured the adapter to accept this object
+    #: without a lock on the object itself. Nothing was verified for it, so
+    #: ``lock_verified`` stays ``False``, but the store may commit it.
+    accepted_unverified: bool = False
 
 
 class WormAdapter(ABC):
@@ -181,6 +203,32 @@ class WormAdapter(ABC):
     @abstractmethod
     def object_exists(self, key: str) -> bool:
         """Return True if *key* exists in the backend."""
+
+    def confirm_lock(self, key: str, retention_days: int) -> bool | None:
+        """Whether the object already at *key* is held by a retention lock.
+
+        The store asks before it commits an object that it did not upload in the same
+        call: such an object may be what a put left behind when its lock could not be
+        confirmed. This only reads; nothing is changed or removed.
+
+        Returns ``True``: the backend shows a lock that is in force and lasts at least
+        *retention_days* from when it recorded the object (:func:`lock_covers`).
+        ``False``: it looked and could not confirm one, and nothing is committed.
+        ``None`` (this default): there is no per-object answer, because the adapter
+        does not report locks or was configured to accept this object without one, and
+        the object is reused. A read that fails raises; it is never an answer.
+
+        An adapter that locks objects must override this, and one that wraps another
+        adapter must pass the call on.
+        """
+        return None
+
+    def lock_refusal_hint(self, key: str) -> str:
+        """A sentence that names a way out when *key* is refused for its lock, or ``""``.
+
+        The store adds it to the error. One that wraps another adapter passes it on.
+        """
+        return ""
 
 
 # ---------------------------------------------------------------------------

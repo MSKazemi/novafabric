@@ -20,6 +20,10 @@ Implements the three NIS2 reporting phases per Directive (EU) 2022/2555:
 
 Fields requiring cap-006 (cross-session lineage) are explicitly marked
 ``missing`` with reason ``requires_cap_006_cross_session_lineage``.
+
+When an incident was first detected is the operator's statement. A capsule
+records when a run started, which is not that, so the field is never read
+from it.
 """
 
 from __future__ import annotations
@@ -60,6 +64,28 @@ _CAP006_REASON = "requires_cap_006_cross_session_lineage"
 
 def _now() -> str:
     return datetime.now(timezone.utc).isoformat()
+
+
+def parse_detected_at(value: str) -> str:
+    """Validate an operator's detection time and return it in UTC.
+
+    Raises ``ValueError`` unless *value* is an ISO 8601 date and time with a UTC
+    offset: the reporting periods run from this instant, so a missing zone is
+    never guessed.
+    """
+    example = "2026-06-12T10:00:00+02:00 or 2026-06-12T08:00:00Z"
+    try:
+        parsed = datetime.fromisoformat(value)
+    except (TypeError, ValueError) as exc:
+        raise ValueError(
+            f"the detection time must be an ISO 8601 date and time, such as {example}"
+        ) from exc
+    if parsed.tzinfo is None:
+        raise ValueError(f"the detection time needs a UTC offset, such as {example}")
+    try:
+        return parsed.astimezone(timezone.utc).isoformat()
+    except OverflowError as exc:  # year 1 or 9999 shifted past the range
+        raise ValueError("the detection time is out of range") from exc
 
 
 def _read_tool_permission_events(
@@ -214,6 +240,12 @@ def _build_completeness(
         val = report.get(f)
         status = COMPLETENESS_COMPLETE if val is not None else COMPLETENESS_MISSING
         present_str = _present(f) if status == COMPLETENESS_COMPLETE else "missing"
+        if f == "first_detection_timestamp":
+            present_str += (
+                " (operator-supplied)"
+                if status == COMPLETENESS_COMPLETE
+                else "; only the operator can supply it (--detected-at)"
+            )
         entries.append(_entry(
             field_name=f,
             status=status,
@@ -318,7 +350,7 @@ def _build_completeness(
 class NIS2Exporter:
     """Builds an :class:`NIS2IncidentReport` from a capsule directory.
 
-    Phase 1 (within 24 h): uses the capsule manifest and tool permission events.
+    Phase 1 (within 24 h): the operator's own statements about the incident.
     Phase 2 (within 72 h): adds scope and action detail from tool_permission_events.
     Phase 3 (within 1 month): adds final root cause and lessons learned.
 
@@ -349,6 +381,8 @@ class NIS2Exporter:
             phase: NIS2 reporting phase (1, 2, or 3).
             operator_inputs: Optional dict of operator-supplied field values
                              (e.g. ``{"preliminary_classification": "unauthorized_tool_use"}``).
+                             ``first_detection_timestamp`` is taken from here only;
+                             see :func:`parse_detected_at`.
 
         Returns:
             A :class:`NIS2IncidentReport` with completeness_summary populated.
@@ -367,7 +401,7 @@ class NIS2Exporter:
         operator_inputs: dict[str, Any] | None,
         seal: ReportSeal,
     ) -> NIS2IncidentReport:
-        manifest = self._load_manifest(capsule_dir)
+        self._load_manifest(capsule_dir)  # refuses a manifest that cannot be read
         events, unreadable_events, legacy_events = _read_tool_permission_events(capsule_dir)
         op = operator_inputs or {}
 
@@ -378,12 +412,11 @@ class NIS2Exporter:
         capsule_derived: set[str] = set()
 
         # Phase 1 fields
-        if "first_detection_timestamp" not in op and manifest.get("created_at"):
-            capsule_derived.add("first_detection_timestamp")
-        # Review compliance-privacy-14: never a fabricated value. What neither the
-        # operator nor the capsule supplied stays None and is reported missing —
-        # "medium severity, no cross-border impact" is a regulatory statement.
-        first_detection = op.get("first_detection_timestamp", manifest.get("created_at"))
+        # Review compliance-privacy-14: never a fabricated value. What the operator
+        # did not supply stays None and is reported missing — "medium severity, no
+        # cross-border impact" is a regulatory statement, and so is a detection time.
+        detected_at = op.get("first_detection_timestamp")
+        first_detection = None if detected_at is None else parse_detected_at(detected_at)
         classification = op.get("preliminary_classification")
         severity = op.get("preliminary_severity_indicator")
         raw_cross_border = op.get("cross_border_dimensions_flag")

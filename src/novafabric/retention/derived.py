@@ -4,7 +4,9 @@ A capsule's run is indexed in three local SQLite files: the registry database
 (runs cache, content search, lineage graph), the metadata store and the query
 row cache; also in the local knowledge graph and its ingest tracker, if present.
 The server's replay jobs of the capsule go from the jobs database, with the report
-files a job wrote. Replay capsules, other replay output, Evidence Bundles, the copy an
+files a job wrote. So do the OTLP log records linked to the run (``runs/<run_id>.jsonl``
+in the log store, ADR-0293), unless the manifest names another run than the directory: the
+capsule may be a copy. Replay capsules, other replay output, Evidence Bundles, the copy an
 export has staged and seal proposals are kept and named: some are signed.
 A ``DELETE`` alone leaves the deleted bytes on free pages, in old
 full-text index segments and in the write-ahead log, so a sweep that purged
@@ -19,19 +21,22 @@ log of the knowledge graph and the lineage file (KuzuDB), graph counts
 added without a capsule key (NATS, earlier versions), a knowledge graph
 kept at a path this process is not configured with, the NATS JetStream streams,
 OpenLineage output, local spool segments, the DuckDB and ClickHouse evidence
-stores, and blocks the filesystem has already released. :func:`not_erased`
+stores, OTLP log records filed by trace id or day, or received after the delete,
+and blocks the filesystem has already released. :func:`not_erased`
 reports the stores this process can tell are configured or present and that the
 delete did not clear.
 """
 
 from __future__ import annotations
 
+import contextlib
 import logging
 import os
 import re
 import shutil
 import sqlite3
 import time
+import uuid
 import zipfile
 from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass, field, replace
@@ -42,6 +47,7 @@ import yaml
 from novafabric import _bounded_yaml
 from novafabric._bounded_yaml import YamlLimitError
 from novafabric._capsule_fs import read_capsule_member_or_none
+from novafabric._command_line import nova_command
 from novafabric._paths import (
     default_replays_dir,
     evidence_dir,
@@ -59,7 +65,9 @@ from novafabric.kg.capsule_ingest import manifest_run_id, recorded_run_id
 from novafabric.kg.isolated import IsolatedKG, KGBusyError
 from novafabric.lineage._store import remove_run_lineage
 from novafabric.metadata_store.sqlite import remove_run_rows
+from novafabric.otel.logs_ingest import ENV_LOG_DIR, default_log_store_dir, run_log_path
 from novafabric.query.cache import cache_db_path, forget_capsule
+from novafabric.query.content_index import scrub_database
 from novafabric.registry.runs_cache import ensure_runs_cache
 from novafabric.retention.external import (
     JANUSGRAPH_LINEAGE,
@@ -72,11 +80,15 @@ from novafabric.retention.external import (
     postgres_lineage_dsns,
     postgres_registry_selected,
 )
+from novafabric.retention.holds import unresolved_link_on_path
 from novafabric.retention.models import SweepItem
 from novafabric.retention.sweep import scan_capsules
 from novafabric.server import capsule_index
 
 log = logging.getLogger(__name__)
+
+#: What :func:`not_erased` calls the OTLP log records linked to a run.
+OTLP_LOG_STORE = "otlp-logs"
 
 #: A reader (a status or topology query) holds the graph for a moment: wait for it.
 _GRAPH_BUSY_ATTEMPTS = 10
@@ -295,6 +307,11 @@ def not_erased(
     graph = env.get("NOVA_KG_PATH")
     if graph and not os.path.exists(graph) and "knowledge-graph" not in left:
         left.append("knowledge-graph")
+    # And for the log store: named and not here, or behind a link that leads nowhere.
+    logs = env.get(ENV_LOG_DIR, "").strip()
+    unreachable = unresolved_link_on_path(default_log_store_dir() / "runs") is not None
+    if (unreachable or (logs and not os.path.exists(logs))) and OTLP_LOG_STORE not in left:
+        left.append(OTLP_LOG_STORE)
     return left + _copy_stores()
 
 
@@ -692,6 +709,69 @@ def _kept_records(run_ids: Iterable[str], known: RunIdDirs) -> list[str]:
     return left
 
 
+def _has_run_logs(log_store: Path) -> bool:
+    """False when *log_store* has never filed a record under a run."""
+    try:
+        os.stat(log_store / "runs")
+    except (FileNotFoundError, NotADirectoryError):
+        return False
+    except PermissionError:
+        pass  # it cannot be looked into, which is not "no records"
+    return True
+
+
+def _any_run_log(log_store: Path) -> bool:
+    """True when some run has records, or when that cannot be seen."""
+    try:
+        return any(name.endswith(".jsonl") for name in os.listdir(log_store / "runs"))
+    except (FileNotFoundError, NotADirectoryError):
+        return False
+    except PermissionError:
+        return True
+
+
+def _drop_run_logs(
+    log_store: Path,
+    ids: list[str],
+    kept: set[str],
+    doubt: dict[str, list[str]],
+    unsure: bool,
+) -> str:
+    """Remove the log files of *ids*; say why records may remain, else ``""``.
+
+    Raises:
+        OSError: a file that is there cannot be removed.
+    """
+    # A manifest that names another run than its directory may be a copy, and the
+    # capsule of that run may be in a store that cannot be searched from here.
+    mismatch = len(ids) > 1
+    hidden = named = unclear = False
+    for i in ids:
+        log_file = run_log_path(log_store, i)
+        if log_file is None:
+            continue
+        try:
+            os.lstat(log_file)
+        except (FileNotFoundError, NotADirectoryError):
+            continue
+        except PermissionError:
+            hidden = True
+            continue
+        if mismatch:
+            named = True
+        elif i not in kept:
+            log_file.unlink(missing_ok=True)
+        elif i in doubt:
+            unclear = True
+    if hidden:
+        return "this user cannot look into the log store"
+    if named:
+        return "the manifest names another run than the directory"
+    if unclear or (unsure and _any_run_log(log_store)):
+        return "a manifest does not say which run it has"
+    return ""
+
+
 def drop_derived_rows(
     run_id: str,
     capsule_path: Path,
@@ -705,8 +785,9 @@ def drop_derived_rows(
 ) -> None:
     """Remove the run's rows from every local derived store that exists.
 
-    The capsule's replay jobs go too. *left* also gets the names of the records of
-    the run that are kept (replay output, Evidence Bundles, seal proposals).
+    The capsule's replay jobs go too, and the OTLP log records linked to the run.
+    *left* also gets the names of the records of the run that are kept (replay output,
+    Evidence Bundles, seal proposals).
 
     *registry_path* is the registry database of a server started on another one.
     *graph* is :func:`graph_entry` of the capsule, read before it was moved: the
@@ -735,11 +816,21 @@ def drop_derived_rows(
     may have the run id, or when the manifest names another run than the directory:
     that run may be a capsule kept elsewhere.
 
+    The caller scrubs the databases once for all its runs (:func:`scrub`, or a
+    server's background scrub). Deleted text can stay in them, above all until
+    then, while :func:`scrub_pending` is true.
+
     Raises on any other failure, so the caller keeps the capsule and can retry. The
     graph is purged first, before any database is write-locked, because that call
     can wait many seconds. No SQLite delete is committed until every database has
     taken its own, so one that refuses leaves the rows in the others too; the
     graph has lost the run by then, and ingest adds the kept capsule again.
+
+    A log file cannot be put back, so it is removed last, before the commits. One
+    that cannot be removed raises. None is removed when the manifest names another
+    run than the directory, because only this capsule store can be searched for the
+    run's own capsule; ``otlp-logs`` is named instead. A copy that kept its run id
+    as directory name, in another store that shares the log store, is not seen.
     """
     paths = (registry_path or registry_db_path(), metadata_db_path(), cache_db_path())
     opened: dict[Path, sqlite3.Connection] = {}  # one per file, or we block ourselves
@@ -763,7 +854,9 @@ def drop_derived_rows(
         unsure = not graph.run_id_known
         has_graph = any(path.exists() for path in _by_graph([graph]))
         has_external = external is not None and external.present()
-        if registry is not None or metadata is not None or has_graph or has_external:
+        log_store = default_log_store_dir()
+        has_logs = _has_run_logs(log_store)
+        if registry is not None or metadata is not None or has_graph or has_external or has_logs:
             ids = sorted({run_id, graph.run_id, graph.capsule_path.name})
             # Before the first delete: an unlistable store removes nothing.
             entries = [replace(graph, run_id=i) for i in ids]
@@ -813,8 +906,20 @@ def drop_derived_rows(
             records = _kept_records({run_id, graph.run_id, graph.capsule_path.name}, known)
             if running and "replay-outputs" not in records:
                 records.insert(0, "replay-outputs")
+        if has_logs and (why := _drop_run_logs(log_store, ids, kept, doubt, unsure)):
+            records.append(OTLP_LOG_STORE)
+            log.warning(
+                "capsule %s: log records of its run may be kept in %s, because %s",
+                graph.capsule_path.name,
+                OTLP_LOG_STORE,
+                why,
+            )
+        if opened:
+            _note_scrub_pending()  # before the commits: it outlives a kill
         for conn in opened.values():
             conn.commit()
+        if opened:
+            _note_scrub_pending()  # again: a scrub that ran meanwhile saw the rows
         if remains:
             unclear = {name for names in doubt.values() for name in names}
             if unsure:
@@ -892,7 +997,7 @@ def drop_index_rows(
             conn.commit()
         finally:
             conn.close()
-        _scrub_one(path)
+        _scrub_one(path, vacuum=True)
     return remains, sorted({name for names in doubt.values() for name in names})
 
 
@@ -907,39 +1012,149 @@ def _lists_another(conn: sqlite3.Connection, run_id: str) -> bool:
     return bool(row and row[0]) and Path(row[0]).name != run_id
 
 
-def _scrub_one(path: Path) -> None:
+def _vacuum_database(conn: sqlite3.Connection) -> None:
+    """Optimize the search index, ``VACUUM`` the database and empty its log.
+
+    The scrub of a delete or a sweep. ``VACUUM`` leaves out free space, where
+    zeroing alone leaves copies of rows that SQLite has moved. The search index
+    can still hold words of deleted runs: only its rebuild removes them.
+    """
+    conn.execute("PRAGMA secure_delete=ON")
+    if conn.execute("SELECT 1 FROM sqlite_master WHERE name = 'capsule_fts'").fetchone():
+        # FTS5 only marks a term deleted until its segments are merged.
+        conn.execute("INSERT INTO capsule_fts(capsule_fts) VALUES('optimize')")
+        conn.commit()
+    conn.execute("VACUUM")
+    if conn.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()[0]:
+        raise sqlite3.OperationalError("write-ahead log still in use by a reader")
+
+
+def _scrub_one(path: Path, *, vacuum: bool = False, rewrite: bool = False) -> None:
     conn = connect_sqlite(path)
     try:
-        conn.execute("PRAGMA secure_delete=ON")
-        if conn.execute(
-            "SELECT 1 FROM sqlite_master WHERE name = 'capsule_fts'"
-        ).fetchone():
-            # FTS5 only marks a term deleted until its segments are merged.
-            conn.execute("INSERT INTO capsule_fts(capsule_fts) VALUES('optimize')")
-            conn.commit()
-        conn.execute("VACUUM")
-        busy = conn.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()[0]
-        if busy:
-            raise sqlite3.OperationalError("write-ahead log still in use by a reader")
+        if vacuum:
+            _vacuum_database(conn)
+        else:
+            scrub_database(conn, rewrite=rewrite)  # the index is merged only if rows left it
     finally:
         conn.close()
 
 
-def scrub() -> list[str]:
-    """Rewrite each derived database so deleted text does not stay in it.
+#: A file beside the registry, there from before a purge commits until every
+#: database has been ``VACUUM``ed. An interrupted or failed delete or sweep leaves
+#: it, and so does a server's delete, whose background scrub does not ``VACUUM``.
+_SCRUB_PENDING = "scrub-pending"
+
+
+def _scrub_marker() -> Path:
+    return registry_db_path().with_name(_SCRUB_PENDING)
+
+
+def scrub_pending() -> bool:
+    """Whether rows were purged and no ``VACUUM`` of the databases has succeeded since."""
+    return os.path.lexists(_scrub_marker())
+
+
+def _note_scrub_pending() -> None:
+    """Best effort: a delete on a full volume has to go through.
+
+    Each note is new, so that a scrub can tell one made while it ran.
+    """
+    try:
+        _scrub_marker().write_text(uuid.uuid4().hex, encoding="ascii")
+    except OSError as exc:
+        log.warning("retention: could not note that a scrub is due: %s", exc)
+
+
+@dataclass(frozen=True)
+class ScrubJob:
+    """What one :func:`scrub` covers, resolved when it was asked for."""
+
+    databases: tuple[Path, ...]
+    marker: Path
+    #: ``VACUUM`` each database, as a delete and a sweep do. It holds the write
+    #: lock while it copies the file, so a server's background scrub does not.
+    vacuum: bool = False
+    #: Rebuild the search index too (:func:`rewrite_beside`).
+    rewrite: bool = False
+
+    def _note(self) -> bytes | None:
+        try:
+            return self.marker.read_bytes()
+        except OSError:
+            return None
+
+    def _settle(self, noted: bytes | None) -> None:
+        """Remove the note that was read as *noted*, unless another was made since.
+
+        A note made meanwhile is of rows the caller may not have covered.
+        """
+        if noted is not None and self._note() == noted:
+            with contextlib.suppress(OSError):
+                self.marker.unlink()
+
+    def run(self) -> list[str]:
+        """Scrub the databases; one message for each that failed. Never raises."""
+        noted = self._note()
+        failures: list[str] = []
+        for path in self.databases:
+            try:
+                if path.exists():
+                    _scrub_one(path, vacuum=self.vacuum, rewrite=self.rewrite)
+            except Exception as exc:  # noqa: BLE001 -- the purge already happened
+                log.warning("retention: could not scrub %s: %s", path, exc)
+                failures.append(f"{path}: {exc}")
+        if self.vacuum and not failures:  # only a VACUUM settles the note
+            self._settle(noted)
+        return failures
+
+
+def scrub_job(registry_path: Path | None = None) -> ScrubJob:
+    """The databases a scrub covers. *registry_path* is another server registry."""
+    paths = [registry_db_path(), metadata_db_path(), cache_db_path(), default_jobs_db_path()]
+    if registry_path is not None and registry_path.resolve() != paths[0].resolve():
+        paths.insert(0, registry_path)
+    return ScrubJob(tuple(paths), _scrub_marker())
+
+
+def scrub_advice(failure: str) -> str:
+    """What clears the database of *failure*, one of :func:`scrub`'s messages."""
+    path = Path(failure.partition(": ")[0])
+    known = (registry_db_path(), metadata_db_path(), cache_db_path(), default_jobs_db_path())
+    named = None if path in known else ("--db-path", path)
+    return f"run `{nova_command('nova search', options=['--reindex', '--all', named])}`"
+
+
+def scrub_note() -> bytes | None:
+    """The note that a scrub is due, to give to :func:`rewrite_beside`."""
+    return scrub_job()._note()
+
+
+def rewrite_beside(registry_path: Path, *, noted: bytes | None = None) -> list[str]:
+    """Compact the databases other than *registry_path*, for the offline repair step.
+
+    ``nova search --reindex --all`` rewrites the registry itself. Returns one
+    message per database that could not be rewritten; never raises.
+
+    Pass *noted*, the :func:`scrub_note` read before that rewrite, only when the
+    registry was compacted: the note is then removed if every database here is.
+    """
+    job = scrub_job(registry_path)
+    others = tuple(p for p in job.databases if p.resolve() != registry_path.resolve())
+    failures = replace(job, databases=others, rewrite=True).run()
+    if not failures:
+        job._settle(noted)
+    return failures
+
+
+def scrub(registry_path: Path | None = None) -> list[str]:
+    """Rewrite each derived database after a delete or a sweep.
 
     ``VACUUM`` copies the whole file: the time grows with the database size, it
     needs that much free disk again, and writers wait while it runs. It is
-    therefore run once per sweep, not once per capsule. Returns one message per
-    database that could not be scrubbed; never raises.
+    therefore run once per sweep, not once per capsule. It reduces what is left
+    of deleted text: words can stay in the search index until
+    ``nova search --reindex --all``. Returns one message per database that could
+    not be scrubbed; never raises.
     """
-    failures: list[str] = []
-    for path in (registry_db_path(), metadata_db_path(), cache_db_path(), default_jobs_db_path()):
-        if not path.exists():
-            continue
-        try:
-            _scrub_one(path)
-        except Exception as exc:  # noqa: BLE001 -- the purge already happened
-            log.warning("retention: could not scrub %s: %s", path, exc)
-            failures.append(f"{path}: {exc}")
-    return failures
+    return replace(scrub_job(registry_path), vacuum=True).run()

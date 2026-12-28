@@ -17,7 +17,8 @@
 ``export_batch`` writes members content-addressed (idempotent → resumable) and
 emits the signed manifest **last** as the atomic completion marker.
 ``verify_export_manifest`` is offline and total: DSSE signature, batch digest,
-and every member's bytes at the destination.
+and every member's bytes in the folder that holds the manifest, or at the
+destination the caller names.
 """
 
 from __future__ import annotations
@@ -29,7 +30,7 @@ import os
 import tarfile
 import tempfile
 from collections.abc import Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import date, datetime, time, timezone
 from enum import Enum
 from importlib.metadata import PackageNotFoundError, version
@@ -41,14 +42,28 @@ from cryptography.hazmat.primitives import serialization
 
 from novafabric import _bounded_yaml, _capsule_fs
 from novafabric._capsule_fs import CapsuleRequiredFileError, read_required_capsule_member
+from novafabric._capsule_incomplete import left_out_reason, shown_folder_name
+from novafabric._command_line import quote
+from novafabric._oneline import one_line
 from novafabric._safe_path import capsule_ref_path
 from novafabric.capture._ulid import new_ulid
+from novafabric.compliance.export._redaction_gate import (
+    RedactionProofError as RedactionProofError,
+)
+from novafabric.compliance.export._redaction_gate import (
+    UnsafeSkipsExportError as UnsafeSkipsExportError,
+)
+from novafabric.compliance.export._redaction_gate import (
+    count_unsafe_skips as _check_unsafe_skips,  # noqa: F401  (registry reads it here)
+)
+from novafabric.compliance.export._redaction_gate import refuse_unredacted
 from novafabric.evidence.intoto import dsse_pae, dsse_sign_payload
 from novafabric.evidence.signing import verify_with_pem
 from novafabric.export_blob.destinations import (
     DestinationError,
     ExportDestination,
     LocalDirDestination,
+    blob_key,
     read_bounded,
     resolve_destination,
 )
@@ -58,6 +73,7 @@ from novafabric.export_blob.digest import (
     sort_members,
 )
 from novafabric.export_blob.models import (
+    LEFT_OUT_EXTENSION,
     MANIFEST_FILENAME,
     MANIFEST_PAYLOAD_TYPE,
     SCHEMA_VERSION,
@@ -73,6 +89,8 @@ from novafabric.export_blob.models import (
 from novafabric.export_blob.packing import (
     NOT_COVERED_HEADER,
     SEAL_COVERAGE_HEADER,
+    CapsuleChangedError,
+    CapsulePackError,
     CapsulePackLinkError,
     DuplicateCapsuleIdError,
     capsule_identifier,
@@ -160,12 +178,14 @@ class CapsuleSelection:
     query_resolved_at: str
     #: Capsules a filter could not be applied to, so left out of the batch.
     unusable: tuple[str, ...] = ()
+    #: ``(folder, reason)`` of each folder a scan could not take for a capsule.
+    left_out: tuple[tuple[str, str], ...] = ()
 
 
-def _run_ids_matching_query(
+def _folders_matching_query(
     query_text: str, root: Path
 ) -> tuple[set[str], str, set[str]]:
-    """Run an ADR-0129 query as a **filter** and return the matching run ids.
+    """Run an ADR-0129 query as a **filter** and return the matching folder names.
 
     Deliberately uses the query's ``where`` clause rather than its grouping:
     ``run_id`` is not one of the DSL's allow-listed ``DIMENSIONS``, so
@@ -173,14 +193,23 @@ def _run_ids_matching_query(
     documented public surface and invite exactly the high-cardinality grouping
     the DSL's cardinality cap exists to prevent. Filtering needs neither.
 
-    Returns the run ids, the canonical query object as recorded provenance (so
+    The index names a run by its manifest's ``run_id``, which need not be the name of
+    its folder, and two folders can claim one. The selection is a set of folders, so
+    here each row is keyed by the folder it was read from.
+
+    Returns the folder names, the canonical query object as recorded provenance (so
     the manifest states what was asked, not merely what came back), and the
-    directory names of the capsules the query could not index.
+    names of the folders the query could not index.
     """
     from novafabric.query.engine import QueryIndex  # noqa: PLC0415
     from novafabric.query.errors import QueryError  # noqa: PLC0415
     from novafabric.query.executor import resolve_time_window  # noqa: PLC0415
-    from novafabric.query.indexer import scan_capsule_dir  # noqa: PLC0415
+    from novafabric.query.indexer import (  # noqa: PLC0415
+        CallRow,
+        IndexRows,
+        UnusableCapsule,
+        each_capsule_folder,
+    )
     from novafabric.query.parser import parse_where  # noqa: PLC0415
 
     # parse_where, not plan_from_query_object: a full plan requires a `select`
@@ -197,8 +226,17 @@ def _run_ids_matching_query(
     since_epoch, until_epoch, _s, _u = resolve_time_window(
         None, None, datetime.now(timezone.utc)
     )
-    scanned = scan_capsule_dir(root)
-    index = QueryIndex.build(scanned, engine=None)
+    folders: list[str] = []
+    calls: list[CallRow] = []
+    unusable: list[UnusableCapsule] = []
+    for folder, (found, _scores) in each_capsule_folder(root, unusable):
+        # A number, not the folder name: a name need not be encodable for the index.
+        calls += [replace(row, run_id=str(len(folders))) for row in found]
+        folders.append(folder.name)
+    index = QueryIndex.build(
+        IndexRows(calls=calls, scores=[], capsule_count=len(folders), unusable=unusable),
+        engine=None,
+    )
     try:
         rows = index.fetch_calls(predicates, since_epoch, until_epoch)
     except QueryError as exc:
@@ -206,14 +244,14 @@ def _run_ids_matching_query(
     finally:
         index.close()
 
-    run_ids = {str(row["run_id"]) for row in rows if row.get("run_id")}
+    matched = {folders[int(row["run_id"])] for row in rows}
     # Predicate.normalized() is the spec's own canonical rendering — use it
     # rather than hand-formatting, so the manifest and `nova query` agree on
     # how a predicate is written.
     recorded = json.dumps(
         {"where": [p.normalized() for p in predicates]}, sort_keys=True
     )
-    return run_ids, recorded, {u.capsule_id for u in scanned.unusable}
+    return matched, recorded, {u.capsule_id for u in unusable}
 
 
 def select_capsules(
@@ -260,16 +298,17 @@ def select_capsules(
     if until and until_ts is None:
         raise ExportSelectionError(f"invalid --until timestamp: {until!r}")
 
-    matching_run_ids: set[str] | None = None
+    matching_folders: set[str] | None = None
     query_object: str | None = None
     unindexed: set[str] = set()
     unusable: list[str] = []
     if query:
-        matching_run_ids, query_object, unindexed = _run_ids_matching_query(
+        matching_folders, query_object, unindexed = _folders_matching_query(
             query, resolved_root
         )
 
     dirs = []
+    left_out: list[tuple[str, str]] = []
     if resolved_root.is_dir():
         for child in sorted(resolved_root.iterdir()):
             # A scan never lists a linked entry (novafabric._capsule_fs). A
@@ -278,6 +317,9 @@ def select_capsules(
             if child.is_symlink() or not child.is_dir():
                 continue
             if not os.path.lexists(child / "capsule.yaml"):
+                # No created_at to filter by, so it is named whatever the window.
+                if reason := left_out_reason(child):
+                    left_out.append((shown_folder_name(child.name), reason))
                 continue
             if not (child / "capsule.yaml").is_file() or (child / "capsule.yaml").is_symlink():
                 raise ExportSelectionError(
@@ -288,7 +330,7 @@ def select_capsules(
             if child.name in unindexed:
                 unusable.append(child.name)
                 continue
-            if matching_run_ids is not None and child.name not in matching_run_ids:
+            if matching_folders is not None and child.name not in matching_folders:
                 continue
             if since_ts or until_ts:
                 try:
@@ -331,7 +373,11 @@ def select_capsules(
             first_ids(unusable),
         )
     return CapsuleSelection(
-        dirs, query=provenance, query_resolved_at=resolved_at, unusable=tuple(unusable)
+        dirs,
+        query=provenance,
+        query_resolved_at=resolved_at,
+        unusable=tuple(unusable),
+        left_out=tuple(left_out),
     )
 
 
@@ -350,59 +396,6 @@ class ExportResult:
     skipped: int
     #: ``--worm`` only: content hash -> why that already-present blob is not protected.
     unlocked: dict[str, str] = field(default_factory=dict)
-
-
-class UnsafeSkipsExportError(RuntimeError):
-    """A batch member's redaction proof records unsafe_skips (export refused)."""
-
-
-class RedactionProofError(UnsafeSkipsExportError):
-    """A batch member has no usable redaction proof, so its redaction is unproven."""
-
-
-def _check_unsafe_skips(capsule_dir: Path) -> int:
-    """Count ``unsafe_skips`` entries in the capsule's redaction proof.
-
-    Fails closed, as the ``nova export-evidence`` gate does (review
-    storage-backup-05): an absent proof (redaction never ran), one that is not
-    valid JSON (a torn write), not an object, or whose ``unsafe_skips`` is not a
-    list raises :class:`RedactionProofError` — it used to read as "0 unsafe
-    skips" (or crash), so an incompletely redacted capsule left quietly.
-
-    Raises:
-        RedactionProofError: no usable redaction proof.
-        CapsuleRequiredFileError: the proof is a link, FIFO or directory.
-    """
-    name = capsule_dir.name
-    text = read_required_capsule_member(
-        capsule_dir / "redaction-proof.json", operation="export-blob"
-    )
-    if text is None:
-        raise RedactionProofError(
-            f"capsule {name} has no redaction-proof.json: its redaction never ran"
-        )
-    try:
-        data = json.loads(text)
-    except ValueError:
-        raise RedactionProofError(
-            f"capsule {name}: redaction-proof.json is not valid JSON (a torn write?)"
-        ) from None
-    if not isinstance(data, dict):
-        raise RedactionProofError(f"capsule {name}: redaction-proof.json is not a JSON object")
-    from novafabric.trust.novaseal.capsule_verify import (  # noqa: PLC0415
-        redaction_proof_not_covered,
-    )
-
-    if redaction_proof_not_covered(capsule_dir):
-        raise RedactionProofError(
-            f"capsule {name}: the seal does not cover redaction-proof.json, so it is not evidence"
-        )
-    skips = data.get("unsafe_skips") or []
-    if not isinstance(skips, list):
-        raise RedactionProofError(
-            f"capsule {name}: redaction-proof.json's unsafe_skips is not a list"
-        )
-    return len(skips)
 
 
 def _seal_coverage_record(
@@ -518,6 +511,47 @@ def _member_findings(content_hash: str, data: bytes) -> _MemberFindings:
     return found
 
 
+@dataclass(frozen=True)
+class _PackRecipe:
+    """What builds one member's bytes again, so a batch never holds them all."""
+
+    capsule_dir: Path
+    excluded: frozenset[str]
+    among: frozenset[str]
+    headers: dict[str, str]
+
+    def pack(self) -> bytes:
+        return pack_capsule(
+            self.capsule_dir, excluded=self.excluded, among=self.among, headers=self.headers
+        )
+
+
+def _blob_is_intact(dest: ExportDestination, content_hash: str) -> bool:
+    present = dest.get_blob(content_hash)
+    return present is not None and "sha256:" + compute_sha256(present) == content_hash
+
+
+def _write_member(
+    dest: ExportDestination, content_hash: str, recipe: _PackRecipe, *, worm: bool
+) -> None:
+    """Pack one member again and write it, if it still packs to *content_hash*.
+
+    Raises:
+        CapsuleChangedError: the capsule no longer packs to what was checked.
+    """
+    changed = (
+        f"capsule {recipe.capsule_dir.name} changed while the batch was being exported; "
+        "no manifest was written"
+    )
+    try:
+        data = recipe.pack()
+    except CapsulePackError as exc:
+        raise CapsuleChangedError(f"{changed} ({exc})") from exc
+    if "sha256:" + compute_sha256(data) != content_hash:
+        raise CapsuleChangedError(changed)
+    dest.put_blob(content_hash, data, worm=worm)
+
+
 def export_batch(
     selection: CapsuleSelection,
     dest: ExportDestination,
@@ -545,10 +579,15 @@ def export_batch(
     is set: exporting distributes the capsule bytes, so an incompletely-redacted
     capsule must not leave quietly. A member whose ``.seal`` fails verification
     refuses the batch (:class:`CapsuleSealInvalidError`), waived or not.
+
+    One member's bytes are in memory at a time. Every member is checked, packed
+    and hashed before anything is written, then packed again as it is written; a
+    capsule that changed in between raises :class:`CapsuleChangedError`, leaving
+    the blobs already written and no manifest.
     """
     members: list[ExportMember] = []
     seen: dict[str, tuple[str, Path]] = {}  # capsule_id -> first (content_hash, dir)
-    payloads: dict[str, bytes] = {}
+    recipes: dict[str, _PackRecipe] = {}  # content_hash -> how to build its bytes
     coverage: dict[str, dict[str, Any]] = {}  # content_hash -> seal coverage record
     trust: dict[str, dict[str, Any]] = {}  # content_hash -> trust flags
     from novafabric.compliance.export._seal_guard import (  # noqa: PLC0415
@@ -564,19 +603,7 @@ def export_batch(
         seal_is_valid_or_refuse(capsule_dir)
         if strict:
             refuse_uncovered(capsule_dir)
-        try:
-            skips = _check_unsafe_skips(capsule_dir)
-        except RedactionProofError as exc:
-            if not allow_unsafe_skips:
-                raise RedactionProofError(
-                    f"{exc}; pass --allow-unsafe-skips to export anyway"
-                ) from None
-            skips = 0
-        if skips and not allow_unsafe_skips:
-            raise UnsafeSkipsExportError(
-                f"capsule {capsule_dir.name} has {skips} unsafe_skips entries in "
-                "redaction-proof.json; pass --allow-unsafe-skips to export anyway"
-            )
+        refuse_unredacted(capsule_dir, allow_unsafe_skips=allow_unsafe_skips)
         # Listed before the seal is compared: a file added after that is not packed.
         listed = _capsule_fs.list_capsule(
             capsule_dir, operation="a blob export", error=CapsulePackLinkError
@@ -590,12 +617,13 @@ def export_batch(
         if record and record.get("note"):
             headers[SEAL_COVERAGE_HEADER] = str(record["note"])
         note_seal_limits(capsule_dir, outside, run=capsule_dir.resolve().name)
-        data = pack_capsule(
+        recipe = _PackRecipe(
             capsule_dir,
-            excluded={item.path for item in outside},
-            among=set(listed),
+            excluded=frozenset(item.path for item in outside),
+            among=frozenset(listed),
             headers=headers,
         )
+        data = recipe.pack()
         content_hash = "sha256:" + compute_sha256(data)
         capsule_id = capsule_identifier(capsule_dir)
         first_hash, first_dir = seen.setdefault(capsule_id, (content_hash, capsule_dir))
@@ -608,7 +636,8 @@ def export_batch(
         members.append(
             ExportMember(capsule_id=capsule_id, content_hash=content_hash, size=len(data))
         )
-        payloads[content_hash] = data
+        recipes[content_hash] = recipe
+        del data  # before the next member is packed
         if record is not None:
             coverage[content_hash] = {"content_hash": content_hash, **record}
         trust[content_hash] = {
@@ -619,7 +648,7 @@ def export_batch(
 
     written = skipped = 0
     unlocked: dict[str, str] = {}
-    for content_hash, data in sorted(payloads.items()):
+    for content_hash, recipe in sorted(recipes.items()):
         if dest.blob_exists(content_hash):
             if worm is not None:
                 skipped += 1
@@ -629,12 +658,11 @@ def export_batch(
                 continue
             # The name alone proves nothing: a truncated or altered blob skipped
             # here would be signed into a manifest that can never verify.
-            present = dest.get_blob(content_hash)
-            if present is not None and "sha256:" + compute_sha256(present) == content_hash:
+            if _blob_is_intact(dest, content_hash):
                 skipped += 1
                 continue
             log.warning("blob %s at the destination is damaged; writing it again", content_hash)
-        dest.put_blob(content_hash, data, worm=worm is not None)
+        _write_member(dest, content_hash, recipe, worm=worm is not None)
         written += 1
 
     batch_digest = compute_batch_digest(members)
@@ -660,6 +688,10 @@ def export_batch(
         extensions[SEAL_COVERAGE_EXTENSION] = [coverage[key] for key in sorted(coverage)]
     if trust:
         extensions[TRUST_FLAGS_EXTENSION] = [trust[key] for key in sorted(trust)]
+    if selection.left_out:
+        extensions[LEFT_OUT_EXTENSION] = [
+            {"directory": name, "reason": reason} for name, reason in selection.left_out
+        ]
     manifest = ExportManifest(
         export_id=export_id,
         created_at=_now_rfc3339(),
@@ -742,6 +774,23 @@ class VerifyReport:
     #: Verified members that carry no seal: their bytes are the signed batch's, but
     #: nothing checked them against what was captured.
     unsealed: int = 0
+    #: Folders the export says it left out of the batch. From the unsigned extensions,
+    #: so it is said and changes no verdict.
+    left_out: list[str] = field(default_factory=list)
+    #: The folder or URI the member blobs were looked for in; "" if none was opened.
+    read_from: str = ""
+    #: Set when blobs in that folder are symbolic links to bytes held elsewhere.
+    linked: str | None = None
+
+
+def _left_out(extensions: dict[str, Any] | None) -> list[str]:
+    records = (extensions or {}).get(LEFT_OUT_EXTENSION)
+    # The manifest is untrusted input: neither field may start a line of its own.
+    return [
+        f"{one_line(r.get('directory'), 255)} ({one_line(r.get('reason'))})"
+        for r in (records if isinstance(records, list) else [])
+        if isinstance(r, dict)
+    ]
 
 
 def verify_export_manifest(
@@ -755,8 +804,12 @@ def verify_export_manifest(
 ) -> VerifyReport:
     """Offline, total verification of an export manifest (spec §Verify).
 
+    Member blobs are read from the folder *manifest_path* is in, or from
+    *dest_override*. The destination the manifest records is never opened on its
+    own: a copy that lost its blobs must not pass because the original has them.
+
     ``INVALID`` — bad structure, DSSE signature, count, or batch digest.
-    ``INCOMPLETE`` — a member missing at the destination, or size/hash mismatch.
+    ``INCOMPLETE`` — a member missing where it was looked for, or size/hash mismatch.
     ``VALID`` — signature + digest + every member check pass.
 
     The ``max_*`` limits bound what is read from a local directory; None is no limit.
@@ -824,11 +877,9 @@ def verify_export_manifest(
             VerifyStatus.INVALID, problems, members_total=len(manifest.members)
         )
 
-    # 3. Every member's bytes at the destination.
+    # 3. Every member's bytes, in this folder or at the named destination.
     try:
-        dest = _resolve_verify_destination(
-            manifest, manifest_path, dest_override, s3_client=s3_client
-        )
+        dest = _resolve_verify_destination(manifest_path, dest_override, s3_client=s3_client)
         if isinstance(dest, LocalDirDestination):
             dest.max_blob_bytes = max_blob_bytes
     except DestinationError as exc:
@@ -839,6 +890,7 @@ def verify_export_manifest(
         )
 
     members_ok = 0
+    missing = 0
     notes: list[str] = []
     flags: list[str] = []
     unsealed = 0
@@ -849,6 +901,7 @@ def verify_export_manifest(
             problems.append(f"member unreadable: {member.capsule_id} ({type(exc).__name__})")
             continue
         if data is None:
+            missing += 1
             problems.append(
                 f"member missing at dest: {member.capsule_id} ({member.content_hash}), "
                 f"looked in {dest.uri}"
@@ -874,6 +927,12 @@ def verify_export_manifest(
         flags.extend(found.flags)
         unsealed += found.unsealed
 
+    if missing and dest_override is None and not _is_same_folder(manifest.dest, dest.uri):
+        problems.append(
+            f"only the folder of the manifest was checked ({dest.uri}). The export was "
+            "written to the destination the manifest records; to check that one instead "
+            f"of this folder, add --dest {quote(manifest.dest)}"
+        )
     status = VerifyStatus.VALID if not problems else VerifyStatus.INCOMPLETE
     return VerifyReport(
         status,
@@ -883,29 +942,45 @@ def verify_export_manifest(
         notes=notes,
         flags=flags,
         unsealed=unsealed,
+        left_out=_left_out(manifest.extensions),
+        read_from=dest.uri,
+        linked=_linked_blobs(dest, manifest.members),
+    )
+
+
+def _is_same_folder(recorded: str, folder: str) -> bool:
+    return "://" not in recorded and os.path.realpath(recorded) == os.path.realpath(folder)
+
+
+def _linked_blobs(dest: ExportDestination, members: Sequence[ExportMember]) -> str | None:
+    """What to say when a local folder's blobs are links to bytes it does not hold."""
+    if not isinstance(dest, LocalDirDestination):
+        return None
+    blobs = [dest.root / blob_key(h) for h in sorted({m.content_hash for m in members})]
+    links = [path for path in (dest.root / "objects", *blobs) if path.is_symlink()]
+    if not links:
+        return None
+    return (
+        f"read through a symbolic link: {links[0]} points to {os.path.realpath(links[0])}. "
+        "This folder does not hold those bytes itself"
     )
 
 
 def _resolve_verify_destination(
-    manifest: ExportManifest,
     manifest_path: Path,
     dest_override: str | None,
     *,
     s3_client: object | None,
 ) -> ExportDestination:
-    """Destination to read member bytes from during verification.
+    """Where to read member bytes from during verification.
 
-    Priority: explicit override → the manifest's recorded ``dest`` → (for local
-    paths that don't resolve, e.g. a manifest moved off-box) the directory the
-    manifest file itself sits in, since the manifest is written at the
-    destination root.
+    The named override, else the folder the manifest file is in (the manifest is
+    written at the destination root). The folder is not resolved: a linked
+    manifest file does not move the check to where it points.
     """
-    if dest_override:
-        return resolve_destination(dest_override, s3_client=s3_client)
-    if manifest.dest.startswith(("s3://", "azure://", "gcs://")):
-        return resolve_destination(manifest.dest, s3_client=s3_client)
-    recorded = Path(manifest.dest)
-    # A recorded ``..`` is not followed: the manifest's own directory is read instead.
-    if ".." not in recorded.parts and (recorded / "objects").is_dir():
-        return LocalDirDestination(recorded, uri=manifest.dest)
-    return LocalDirDestination(manifest_path.parent, uri=str(manifest_path.parent))
+    if dest_override is None:
+        folder = manifest_path.parent.absolute()
+        return LocalDirDestination(folder, uri=str(folder))
+    if not dest_override:
+        raise DestinationError("--dest is empty")
+    return resolve_destination(dest_override, s3_client=s3_client)

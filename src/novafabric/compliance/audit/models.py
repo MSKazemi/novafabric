@@ -20,6 +20,13 @@ from typing import Literal
 
 from pydantic import BaseModel, Field
 
+#: What a status says, stated on every audit output: the reader must not take it for a
+#: judgement on the obligation.
+COVERED_MEANING = (
+    '"covered" means a supporting record exists in a scanned capsule, '
+    "not that the obligation is met."
+)
+
 
 class EvidenceRequirement(BaseModel):
     """A single evidence requirement for a compliance control."""
@@ -47,6 +54,16 @@ class Control(BaseModel):
         description="Evidence types required to satisfy this control",
     )
     weight: float = Field(default=1.0, description="Relative weight for scoring (>0)")
+    asks_about: Literal["evaluation", "data_outcome"] | None = Field(
+        default=None,
+        description=(
+            "Set when the control asks for more than a record of a run can show. "
+            "'evaluation' (accuracy, testing, performance, improvement): failed model calls "
+            "do not count, and without a score or eval result in a capsule the control is at "
+            "most 'partial'. 'data_outcome' (erasure, minimisation, accuracy of personal "
+            "data): always at most 'partial'. Additive, optional."
+        ),
+    )
 
 
 class ControlProfile(BaseModel):
@@ -185,6 +202,10 @@ class AuditReport(BaseModel):
     )
     coverages: list[ControlCoverage] = Field(
         ..., description="Per-control coverage details"
+    )
+    status_meaning: str = Field(
+        default=COVERED_MEANING,
+        description="What a control status does and does not say (additive)",
     )
     evidence_seal_verified: bool = Field(
         default=False,

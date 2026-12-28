@@ -19,6 +19,7 @@ from typing import TYPE_CHECKING, Any
 import networkx as nx  # type: ignore[import-untyped]
 
 from novafabric._oneline import visible
+from novafabric.cost.pricing_catalog import UNNAMED_MODEL
 from novafabric.evidence_fabric._event_fields import MODEL_CALL_EVENT_TYPES
 from novafabric.lineage.analytics._graph import build_nx_graph
 from novafabric.lineage.analytics.centrality import (
@@ -222,16 +223,15 @@ def _cost_from_duckdb(path: Path) -> tuple[list[dict[str, Any]] | None, str]:
         )
         rows = conn.execute(
             f"""
-            SELECT model,
+            SELECT COALESCE(NULLIF(model, ''), '{UNNAMED_MODEL}') AS model_name,
                    COUNT(*) AS calls,
                    COALESCE(SUM(tokens_in), 0) + COALESCE(SUM(tokens_out), 0)
                        AS estimated_tokens,
                    {without} AS calls_without_usage
             FROM capsule_events
             WHERE event_type IN ({", ".join("?" * len(MODEL_CALL_EVENT_TYPES))})
-              AND model IS NOT NULL AND model != ''
-            GROUP BY model
-            ORDER BY estimated_tokens DESC, model
+            GROUP BY model_name
+            ORDER BY estimated_tokens DESC, model_name
             LIMIT ?
             """,
             [*MODEL_CALL_EVENT_TYPES, _COST_HOTSPOT_CAP],

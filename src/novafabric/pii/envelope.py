@@ -614,9 +614,10 @@ def _protected_files(capsule_dir: Path) -> list[str]:
     fixed = [name for name, _ in (*secrets.SCAN_TARGETS, *secrets.ARTIFACT_SCAN_TARGETS)]
     found = [name for name in fixed if os.path.lexists(capsule_dir / name)]
     refused: list[Path] = []
-    for _path, ref, _kind in secrets.iter_artifact_targets(capsule_dir, refused.append):
-        if ref not in fixed:
-            found.append(ref)
+    for targets in (secrets.iter_artifact_targets, secrets.iter_other_targets):
+        for _path, ref, _kind in targets(capsule_dir, refused.append):
+            if ref not in fixed:
+                found.append(ref)
     refused += [
         capsule_dir / name
         for name, _ in secrets.ARTIFACT_SCAN_DIRS

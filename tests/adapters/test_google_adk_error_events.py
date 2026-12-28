@@ -19,14 +19,19 @@ from novafabric.adapters.google_adk import NovaAdkPlugin
 
 
 def _event(author: str, *, code: str | None = None, content: str | None = None) -> Any:
+    part = SimpleNamespace(executable_code=None, code_execution_result=None)
     return SimpleNamespace(
-        author=author, error_code=code, error_message="quoted prompt", content=content
+        author=author, invocation_id="i1", error_code=code, error_message="quoted prompt",
+        content=SimpleNamespace(parts=[part]) if content else None,
+        actions=SimpleNamespace(transfer_to_agent=None, escalate=None),
+        is_final_response=lambda: True,
     )
 
 
 def _run(tmp_path: Path, events: list[Any]) -> dict[str, Any]:
     plugin = NovaAdkPlugin(tmp_path)
-    ctx = SimpleNamespace(invocation_id="i1")
+    # the session ADK keeps the run's events in: success is read from it
+    ctx = SimpleNamespace(invocation_id="i1", session=SimpleNamespace(events=events))
 
     async def _main() -> None:
         await plugin.before_run_callback(invocation_context=ctx)

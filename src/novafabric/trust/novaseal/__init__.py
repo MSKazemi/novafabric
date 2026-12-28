@@ -37,6 +37,7 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Self, TypeGuard
 
+from novafabric._bounded_read import read_regular_bytes
 from novafabric.trust.novaseal._quoted import NOT_WELL_FORMED, SHA256_HEX, quoted
 from novafabric.trust.novaseal.envelope import (
     EnvelopeError,
@@ -347,6 +348,19 @@ class NovaSeal:
 
     def __exit__(self, *exc_info: object) -> None:
         self.close()
+
+    def holds_leaf(self, leaf_index: int, leaf_hash: str, keyid: str) -> bool:
+        """Whether *keyid* is the current key and the log has *leaf_hash* at *leaf_index*.
+
+        For a caller that kept a :class:`SealBundle` and wants to use it later: the
+        key or the log can have been changed, or the log restored, meanwhile.
+        """
+        if keyid != _keyid_from_cert(self._cert_path):
+            return False
+        try:
+            return self._merkle.get_leaf_hash(leaf_index) == leaf_hash
+        except MerkleError:
+            return False
 
     def seal(
         self,
@@ -912,7 +926,7 @@ def verify_with_profile(seal_dir: Path | str, profile: Any) -> VerificationResul
     anchors_pem: bytes | None = None
     tsa_ca_certs = list(getattr(profile, "tsa_ca_certs", None) or [])
     if tsa_ca_certs:
-        anchors_pem = b"\n".join(Path(p).read_bytes() for p in tsa_ca_certs)
+        anchors_pem = b"\n".join(read_regular_bytes(p) for p in tsa_ca_certs)
     def _open(location: Any) -> "MerkleLog | PostgresMerkleLog | None":
         # SQLite mode=ro: verification never migrates or writes a log (ADR-0297 S2).
         return open_existing_merkle_log(location, read_only=not is_postgres_dsn(location))
@@ -1339,7 +1353,7 @@ def _keyid_from_cert(cert_path: Path) -> str:
     from cryptography.hazmat.primitives import serialization
     from cryptography.x509 import load_pem_x509_certificate
 
-    pem = cert_path.read_bytes()
+    pem = read_regular_bytes(cert_path)
     cert = load_pem_x509_certificate(pem)
     der = cert.public_bytes(serialization.Encoding.DER)
     return hashlib.sha256(der).hexdigest()

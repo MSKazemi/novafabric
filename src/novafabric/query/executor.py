@@ -88,6 +88,16 @@ def _percentile(values: Iterable[float], p: int) -> float:
 _TOKEN_METRICS: Final = frozenset({"prompt_tokens", "completion_tokens", "total_tokens"})
 
 
+def _is_call(row: dict[str, Any]) -> bool:
+    """Whether *row* is a model call, not the row for a capsule without any.
+
+    That row holds nothing. A call may name no model and still has its duration.
+    """
+    return any(
+        row.get(column) is not None for column in ("model", "latency", "cost", *_TOKEN_METRICS)
+    )
+
+
 def _aggregate_values(func: str, values: Sequence[float]) -> float | None:
     if not values:
         return None
@@ -179,8 +189,7 @@ class _Groups:
             value = row.get(agg.metric or "")
             if value is not None:
                 bucket.setdefault(agg.alias, array("d")).append(float(value))
-            elif agg.func == "sum" and agg.metric in _TOKEN_METRICS and row.get("model"):
-                # No model: the row that stands for a capsule without model calls.
+            elif agg.func == "sum" and agg.metric in _TOKEN_METRICS and _is_call(row):
                 missing = self._unreported.setdefault(key, {})
                 missing[agg.alias] = missing.get(agg.alias, 0) + 1
 

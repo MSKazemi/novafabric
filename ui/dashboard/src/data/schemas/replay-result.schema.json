@@ -466,6 +466,11 @@
           },
           "description": "ADR-0306 r3 amendment: served tool calls whose result did not come from the tool record itself, by source. `model-request-echo`: a record captured without its result, served from the tool result the next recorded model request sent back, only when it matches the recorded result_digest. Also counted in tool_calls_mocked. Additive and optional; omitted when empty."
         },
+        "tool_calls_server_unchecked": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Served MCP tool calls whose server was not compared with the recorded one, because the live session or the record names no server: the result was matched on tool name and arguments only. Additive and optional; omitted when zero."
+        },
         "tool_calls_not_interceptable_tools": {
           "type": "array",
           "items": {
@@ -755,7 +760,7 @@
             "failed",
             "not_compared"
           ],
-          "description": "faithful: every required comparison was made and none differs -- every computed check equal, every recorded file effect compared and matching (or a complete record listing none), no divergence, no live or unintercepted call that replay can observe, in a launched Python process replay observed, with something beyond the exit code compared; never for a zero live-call count alone. diverged: a computed check is unequal. failed: the replayed command did not run to completion (refused, timed out, not launched, dispatcher not installed). not_compared: a required check could not be computed, for any reason: no recorded exit code or output; no usable file-effects record (an older release, a workload that is not Python, a container or batch runner, incomplete, redacted, not matching its digest); a record that did not observe every operation; a recorded file effect not compared (a served tool's write, a file written and then deleted, or one the replay did not change included); the launched process not observed; nothing beyond the exit code compared; or network_observation_coverage not complete, so a live call cannot be ruled out (check network_coverage); or a line of model-calls.jsonl or tool-calls.jsonl that could not be read, so a recorded call may be missing (check recorded_calls_read). Results written before that rule can say faithful with partial coverage: read network_observation_coverage beside the verdict. Never faithful by default."
+          "description": "faithful: every required comparison was made and none differs -- every computed check equal, every recorded file effect compared and matching (or a complete record listing none), no divergence, no live or unintercepted call that replay can observe, in a launched Python process replay observed, with something beyond the exit code compared; never for a zero live-call count alone. diverged: a computed check is unequal. failed: the replayed command did not run to completion (refused, timed out, not launched, dispatcher not installed). not_compared: a required check could not be computed, for any reason: no recorded exit code or output; no usable file-effects record (an older release, a workload that is not Python, a container or batch runner, incomplete, redacted, not matching its digest); a record that did not observe every operation; a recorded file effect not compared (a served tool's write, a file written and then deleted, or one the replay did not change included); the launched process not observed; nothing beyond the exit code compared; or network_observation_coverage not complete, so a live call cannot be ruled out (check network_coverage); or a line of model-calls.jsonl or tool-calls.jsonl that could not be read, so a recorded call may be missing (check recorded_calls_read); or served replies that appear swapped between parallel model calls (check served_call_identity; its absence does not prove that no replies were swapped). Results written before that rule can say faithful with partial coverage: read network_observation_coverage beside the verdict. Never faithful by default."
         },
         "normalization": {
           "type": "string",
@@ -791,7 +796,7 @@
             "properties": {
               "name": {
                 "type": "string",
-                "description": "exit_code, stdout_normalized_sha256, stdout_sha256, stderr_sha256, file_effects, file_writes_not_recorded, model_call_sequence, tool_call_sequence, divergence, live_calls, tool_result_echo, model_request_content, observation, outcome_evidence, stream_bytes (only when a streamed call was served), network_coverage (only when network_observation_coverage is not complete, and then null), recorded_calls_read (only when a line of a recorded call stream could not be read, and then null), undeclared_tool_calls (only when a served model reply asked for a tool the capsule holds no result for, and then null; advisory when no tool is known to have run); more may be added."
+                "description": "exit_code, stdout_normalized_sha256, stdout_sha256, stderr_sha256, file_effects, file_writes_not_recorded, model_call_sequence, tool_call_sequence, divergence, live_calls, tool_result_echo, model_request_content, observation, outcome_evidence, stream_bytes (only when a streamed call was served), network_coverage (only when network_observation_coverage is not complete, and then null), recorded_calls_read (only when a line of a recorded call stream could not be read, and then null), served_call_identity (only when served replies appear swapped between parallel model calls, and then null), undeclared_tool_calls (only when a served model reply asked for a tool the capsule holds no result for, and then null; advisory when no tool is known to have run); more may be added."
               },
               "equal": {
                 "type": [

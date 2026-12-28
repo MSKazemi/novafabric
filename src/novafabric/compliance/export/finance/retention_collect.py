@@ -39,6 +39,8 @@ from pydantic import ValidationError
 
 from novafabric._decode_error import without_document
 from novafabric._sqlite_snapshot import read_without_writing
+from novafabric.events.hygiene import sanitize_stored_error
+from novafabric.proxy._url import redacted_url
 
 from .retention import AuditFacts, BundleFacts, HoldFacts, PolicyFacts, TimestampFacts, WormFacts
 
@@ -354,10 +356,18 @@ def _check_token(zf: zipfile.ZipFile, tsr: bytes) -> tuple[bool, str]:
 def _tsr_facts(zf: zipfile.ZipFile, manifest: dict[str, Any]) -> TimestampFacts:
     from novafabric.trust._rfc3161 import TimestampError, _parse_pki_status
 
+    # A bundle written by an earlier release may hold the TSA URL as it was configured,
+    # credentials included; the retention record must not repeat them.
+    reason = manifest.get("timestamp_failure_reason")
+    if isinstance(reason, str):
+        reason = sanitize_stored_error(reason)
+    tsa_url = manifest.get("timestamp_tsa_url")
+    if isinstance(tsa_url, str) and tsa_url:
+        tsa_url = redacted_url(tsa_url)
     base: dict[str, Any] = {
         "manifest_status": manifest.get("timestamp_status"),
-        "failure_reason": manifest.get("timestamp_failure_reason"),
-        "tsa_url": manifest.get("timestamp_tsa_url"),
+        "failure_reason": reason,
+        "tsa_url": tsa_url,
         "manifest_tsr_sha256": manifest.get("manifest_dsse_tsr_sha256"),
     }
     if _TSR not in zf.namelist():

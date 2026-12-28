@@ -114,7 +114,7 @@ given back afterwards.
    hand: that leaves no audit entry.
 2. Run the delete or the sweep again. Each capsule that goes makes room for the next one.
 3. `VACUUM` at the end of these two commands needs free space in proportion to the databases. If it does not
-   fit, a warning names the database; the delete stands.
+   fit, a warning names the database and the command to run once there is room; the delete stands.
 
 A delete is also refused, with the capsule whole, when the audit log cannot be written for
 another reason: its path is a directory, a pipe or a device, or a file that the user cannot read and

@@ -23,6 +23,7 @@ from dataclasses import dataclass
 from typing import Any, Literal
 
 from novafabric._capsule_fs import CapsuleRequiredFileError
+from novafabric._oneline import visible
 from novafabric.replay._contract import (
     NO_COVERAGE,
     TOOL_SURFACE_MCP,
@@ -202,12 +203,16 @@ def decide_intercepted(
     return "live" if permitted else "refuse"
 
 
+#: What ``--dry-run`` says of one recorded tool call.
+Decision = Literal["mock", "allow", "deny", "live", "covered", "not_run"]
+
+
 @dataclass
 class PolicyDecision:
     tool_call_id: str
     tool_name: str
     mutation_class: str
-    decision: Literal["mock", "allow", "deny", "live", "covered"]
+    decision: Decision
     reason: str
     #: Extra words printed after the label in the dry-run report.
     label_note: str = ""
@@ -223,12 +228,12 @@ class PolicyEvaluator:
         try:
             self._overrides = load_tool_overrides(replay_policy)
         except ReplayPolicyMalformedError as exc:
-            # Only `mocked` enforces overrides (ADR-0306); there an unreadable deny
-            # must stop the replay. Every other mode runs no tool dispatcher, so
-            # overrides only colour --dry-run: a read-only check (forensic,
-            # semantic, exact) of a stored capsule stays readable, with nothing
-            # from the file loaded and the reason named in the report.
-            if flags.mode == "mocked":
+            # `mocked` and `intervention` run the workload: there an unreadable
+            # deny must stop the replay (`mocked` enforces it, `intervention`
+            # refuses to start on it). A read-only check (forensic, semantic,
+            # exact) of a stored capsule stays readable, with nothing from the
+            # file loaded and the reason named in the report.
+            if flags.mode in ("mocked", "intervention"):
                 raise
             self._overrides = {}
             self.overrides_error = exc.reason
@@ -263,6 +268,30 @@ class PolicyEvaluator:
             {"tool_name": name, "transports": sorted(found)}
             for name, found in sorted(transports.items())
         ]
+
+    # ── intervention: no tool is intercepted ────────────────────────────────
+
+    def unheld_denies(self, tool_calls: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        """Every ``allow: false`` override, for ``intervention``, which installs no
+        tool dispatcher (ADR-0300): the re-executed workload may call a denied
+        tool whether or not the capsule recorded a call to it, and it would run
+        live."""
+        found: dict[str, set[str]] = {
+            name: set() for name, override in self._overrides.items() if not override.allow
+        }
+        for tc in tool_calls:
+            name = tc.get("tool_name")
+            if isinstance(name, str) and name in found:
+                found[name].add(str(tc.get("transport", "unknown")))
+        return [
+            {"tool_name": name, "transports": sorted(transports)}
+            for name, transports in sorted(found.items())
+        ]
+
+    def intervention_refuses(self) -> bool:
+        """A strict intervention does not start on an ``allow: false`` it cannot
+        hold. The engine and ``--dry-run`` both ask here."""
+        return self.has_deny_override() and not self._flags.permissive
 
     def override_report(self, tool_calls: list[dict[str, Any]]) -> list[dict[str, Any]]:
         """``replay_contract.tool_overrides`` (ADR-0306 D11): one entry per
@@ -364,14 +393,19 @@ class PolicyEvaluator:
     # ── what --dry-run prints ───────────────────────────────────────────────
 
     def check_tool(
-        self, tool_call: dict[str, Any], coverage: NestedCoverage = NO_COVERAGE,
+        self,
+        tool_call: dict[str, Any],
+        coverage: NestedCoverage = NO_COVERAGE,
+        *,
+        not_run: str | None = None,
     ) -> PolicyDecision:
+        """*not_run*: why an intervention re-executes nothing, when it does not."""
         tool_call_id = tool_call.get("tool_call_id", "")
         tool_name = tool_call.get("tool_name", "")
         mutation_class = tool_call.get("mutation_class", "unknown")
 
         def decided(
-            decision: Literal["mock", "allow", "deny", "live", "covered"], reason: str,
+            decision: Decision, reason: str,
             note: str = "",
         ) -> PolicyDecision:
             return PolicyDecision(
@@ -403,7 +437,10 @@ class PolicyEvaluator:
         if self._flags.mode == "forensic":
             return decided("mock", "forensic mode: read-only inspection")
 
-        # Other modes install no tool dispatcher; the legacy table is kept.
+        if self._flags.mode == "intervention":
+            return self._check_intervention(override, decided, not_run)
+
+        # semantic and exact run nothing; the legacy table is kept.
         if override is not None:
             return decided(
                 "allow" if override.allow else "deny",
@@ -417,6 +454,36 @@ class PolicyEvaluator:
         return decided(
             "deny", f"mutation_class={mutation_class!r} not permitted by current flags"
         )
+
+    def _check_intervention(
+        self,
+        override: ToolOverride | None,
+        decided: Callable[..., PolicyDecision],
+        not_run: str | None,
+    ) -> PolicyDecision:
+        """What ``--mode intervention`` does with a tool: it gates none, so neither
+        ``replay.yaml`` nor the ``--allow-*`` flags decide whether a body runs."""
+        if not_run is not None:
+            return decided("not_run", f"intervention mode: {not_run}, so no tool runs")
+        denied = override is not None and not override.allow
+        if self.intervention_refuses():
+            if denied:
+                return decided("deny", (
+                    "intervention mode: no tool is intercepted, so tool_override "
+                    "allow=false cannot be enforced and a strict replay refuses to "
+                    "start (ToolOverrideUnenforceable)"
+                ), "replay refuses to start")
+            return decided("not_run", (
+                "intervention mode: a strict replay refuses to start on an allow=false "
+                "override, so no tool runs"
+            ), "replay refuses to start")
+        base = "intervention mode: not intercepted; runs live if the workload calls it"
+        if denied:
+            return decided(
+                "live", f"{base}, although replay.yaml says allow=false",
+                "override cannot be enforced",
+            )
+        return decided("live", base)
 
     def _check_mocked(
         self,
@@ -520,18 +587,24 @@ class PolicyEvaluator:
             tail = "the call is refused, never run live"
         return decided("deny", f"mocked mode: intercepted via {surface} but {why}; {tail}")
 
-    def check_all(self, tool_calls: list[dict[str, Any]]) -> list[PolicyDecision]:
+    def check_all(
+        self, tool_calls: list[dict[str, Any]], *, not_run: str | None = None
+    ) -> list[PolicyDecision]:
         coverage = self.coverage(tool_calls)
-        return [self.check_tool(tc, coverage) for tc in tool_calls]
+        return [self.check_tool(tc, coverage, not_run=not_run) for tc in tool_calls]
 
     def dry_run_report(
-        self, tool_calls: list[dict[str, Any]], *, unreadable: dict[str, int] | None = None
+        self,
+        tool_calls: list[dict[str, Any]],
+        *,
+        unreadable: dict[str, int] | None = None,
+        not_run: str | None = None,
     ) -> str:
         """*unreadable*: per call stream, the lines that are not in *tool_calls* or the
         model calls because they could not be read."""
-        decisions = self.check_all(tool_calls)
+        decisions = self.check_all(tool_calls, not_run=not_run)
         not_loaded = (
-            f"replay.yaml tool_overrides not loaded: {self.overrides_error}; "
+            f"replay.yaml tool_overrides not loaded: {visible(self.overrides_error)}; "
             "--mode mocked refuses this capsule until it is fixed\n"
             if self.overrides_error else ""
         )
@@ -540,18 +613,32 @@ class PolicyEvaluator:
                 f"{name}: {n} line{'' if n == 1 else 's'} could not be read; not part of "
                 "this report or of a replay\n"
             )
+        if (
+            self._flags.mode == "intervention"
+            and not_run is None
+            and not self.intervention_refuses()
+        ):
+            not_loaded += (
+                "--mode intervention intercepts no tool: replay.yaml and the --allow-* "
+                "flags do not apply, and every tool the re-executed workload calls runs "
+                "live\n"
+            )
         if not decisions:
             which = "tool calls could be read from" if unreadable else "tool calls in"
             return f"[dry-run] No {which} this capsule.\n" + not_loaded
 
         lines = ["[dry-run: no execution]\n", "Tool call policy report:\n", not_loaded]
         for d in decisions:
-            icon = {"mock": "MOCK", "allow": "ALLOW", "live": "LIVE"}.get(d.decision, "DENY")
+            icon = {
+                "mock": "MOCK", "allow": "ALLOW", "live": "LIVE", "not_run": "NOT RUN",
+            }.get(d.decision, "DENY")
             if d.decision == "covered":
                 icon = f"COVERED by {d.label_note}"
             elif d.label_note:
                 icon = f"{icon} ({d.label_note})"
+            # Names, classes and reasons quote the capsule: each stays on its line.
             lines.append(
-                f"  [{icon}] {d.tool_name}  mutation_class={d.mutation_class}  ({d.reason})\n"
+                f"  [{visible(icon)}] {visible(d.tool_name)}  "
+                f"mutation_class={visible(d.mutation_class)}  ({visible(d.reason)})\n"
             )
         return "".join(lines)

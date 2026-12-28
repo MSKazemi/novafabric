@@ -15,7 +15,6 @@ from pathlib import Path
 import pytest
 
 from novafabric.compliance.export.hipaa_safe_harbor import (
-    EVIDENCE_COMPLETE,
     EVIDENCE_INCOMPLETE,
     STATUS_REDACTED,
     HIPAASafeHarborExporter,
@@ -124,21 +123,21 @@ def test_unreadable_legal_hold_copy_is_reported(tmp_path: Path) -> None:
     assert proof.evidence_status == EVIDENCE_INCOMPLETE
 
 
-def test_no_redaction_files_is_complete_and_lists_nothing(tmp_path: Path) -> None:
+def test_no_redaction_files_is_incomplete_and_lists_nothing(tmp_path: Path) -> None:
     proof = _proof(_capsule(tmp_path))
-    assert proof.evidence_status == EVIDENCE_COMPLETE
+    assert proof.evidence_status == EVIDENCE_INCOMPLETE
     assert proof.unreadable_files == []
 
 
-def test_all_readable_is_complete(tmp_path: Path) -> None:
+def test_all_readable_detection_records_are_still_incomplete(tmp_path: Path) -> None:
     cap = _capsule(tmp_path)
     (cap / "redaction_manifest.json").write_text(_EMAIL, encoding="utf-8")
     proof = _proof(cap)
-    assert proof.evidence_status == EVIDENCE_COMPLETE
+    assert proof.evidence_status == EVIDENCE_INCOMPLETE
     assert proof.unreadable_files == []
 
 
-def test_incomplete_status_is_covered_by_the_digest(tmp_path: Path) -> None:
+def test_unreadable_files_are_covered_by_the_digest(tmp_path: Path) -> None:
     (tmp_path / "a").mkdir()
     (tmp_path / "b").mkdir()
     good = _capsule(tmp_path / "a")

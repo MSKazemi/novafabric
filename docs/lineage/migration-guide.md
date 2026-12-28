@@ -79,7 +79,25 @@ Adding `--commit`:
 
 - Writes the edges into the SQLite store at `--db`.
 - Runs a post-load divergence check (unless `--no-validate` is passed) and exits 2 if a
-  `MigrationDivergenceError` is detected.
+  `MigrationDivergenceError` is detected. The check compares the graph queries and each
+  edge record.
+
+**Check the first word of the result.** `incomplete` means something was not carried, and
+the `not carried:` line under it names it: a field, or an `edge_id` that a later line repeats
+with a different record (a store keeps the first). `ok` means the file held all of it. It does
+not by itself mean the target does: only the divergence check confirms that, so with
+`--no-validate` a target that already had a different record keeps it and the command still
+prints `ok`.
+An edge whose `edge_id` the target already holds is compared and not written again, so it
+adds no node. A value of the wrong type in a text field (`null` included) is replaced by the
+default and named; a row whose `edge_id` or `edge_type` is not text refuses the file.
+An empty `schema_version` is not a version: it is kept as it is and named.
+`capsule_run_id` is named when an artifact's capsule is in neither the file nor the target:
+a line that names none cannot be attributed from a Parquet file, and equal paths of two runs
+are then one node.
+A Parquet file written by an earlier release has no columns for `direction`, `emitter`,
+`facets` or `evidence_refs`: regenerate it from the JSONL, and migrate into a new `--db`
+file, because a store keeps the first record it holds for an `edge_id`.
 
 **works today** (deprecated path) — the target is the `SqliteLineageStore`; the Parquet
 argument routes through the deprecated `migrate()` (`lineage/migration/kit.py`, emits a
@@ -97,8 +115,12 @@ with exit 1**, says that `--ocs-data-dir` was not read, and creates no target st
 Python function `novafabric.lineage.migration.kit.migrate_from_ocs()` still works against an
 `ObjectCapsuleStore` you construct yourself over a real WORM adapter. Its result reports
 `skipped_lines` (lineage lines that held no usable edge) and `capsules_unreadable` (each
-`run_id:uri` whose archive could not be read); the divergence check cannot see either, so
-check both are empty before treating a migration as complete. A committing call also has
+`run_id:uri` whose archive could not be read); the divergence check cannot see either. It
+also reports `not_carried`, the edge fields that did not reach the target or cannot be read
+back from it, and on a committing call each repeated
+`edge_id` whose records differ. Check all three are empty before treating a migration as complete. Only the
+SQLite and Postgres backends give edge records back; into KuzuDB, Apache AGE or JanusGraph,
+which store the graph and not the whole record, `not_carried` lists every field beyond it. A committing call also has
 limits on the lineage it reads, and capsules it refuses count toward the byte and value
 limits; over a limit it raises `MigrationTooLargeError` and writes nothing *(works today)*. `--ocs-tenant`,
 `--ocs-run-ids` and `--ocs-data-dir` are kept so existing scripts fail loudly rather than

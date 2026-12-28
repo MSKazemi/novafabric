@@ -46,6 +46,7 @@ from __future__ import annotations
 import io
 import json
 import logging
+import socket
 import subprocess
 import threading
 import time
@@ -57,6 +58,7 @@ from typing import IO, TYPE_CHECKING, Any, TypeGuard
 from novafabric.capture._mcp_offer import (
     UNKNOWN_DEFINITION,
     ToolOffers,
+    describes_session,
     identity_text,
     server_identity,
 )
@@ -72,6 +74,7 @@ from novafabric.mcp.exchanges import (
 )
 from novafabric.proxy import _bounded
 from novafabric.proxy._bounded import Answer, BoundedMessage
+from novafabric.proxy._hangup import HangupWatch, UpstreamAbort
 from novafabric.proxy._relay import (
     HandlerSink,
     QuietHangUp,
@@ -82,7 +85,11 @@ from novafabric.proxy._relay import (
 from novafabric.proxy._stop import STOP_DRAIN_SECONDS as _STOP_DRAIN_SECONDS
 from novafabric.proxy._stop import StopSignals as _StopSignals
 from novafabric.proxy._url import failure_text, redacted_url, upstream_url_error
-from novafabric.proxy.api_proxy import _filter_forwarded_headers, _filter_response_headers
+from novafabric.proxy.api_proxy import (
+    _CONNECT_TIMEOUT_S,
+    _filter_forwarded_headers,
+    _filter_response_headers,
+)
 
 _log = logging.getLogger(__name__)
 
@@ -101,6 +108,8 @@ def _new_tracker() -> ExchangeTracker:
     return ExchangeTracker()
 
 if TYPE_CHECKING:
+    import httpx
+
     from novafabric.capture.capsule import CapsuleWriter
 
 
@@ -134,6 +143,8 @@ class _ServerIdentity:
 class _ProxyState:
     pending: dict[str, _PendingCall] = field(default_factory=dict)
     server: _ServerIdentity = field(default_factory=_ServerIdentity)
+    #: What a call's result named: it may be a server behind this one.
+    answered: _ServerIdentity = field(default_factory=_ServerIdentity)
     lock: threading.Lock = field(default_factory=threading.Lock)
     #: The tool definitions offered. HTTP clients share it, as they share
     #: ``server``. Locks internally.
@@ -494,12 +505,7 @@ class MCPProxy:
         finished_at: str,
         duration_ms: int,
     ) -> dict[str, Any]:
-        with self._state.lock:
-            server = _ServerIdentity(
-                name=self._state.server.name,
-                version=self._state.server.version,
-                protocol_version=self._state.server.protocol_version,
-            )
+        server = _record_identity(self._state, response_envelope.get("result"))
         is_error = "error" in response_envelope
         if pending.typed:
             response_envelope = omit_error_text(response_envelope)
@@ -552,10 +558,25 @@ def _note_identity(state: _ProxyState, result: Any) -> None:
     """Remember the server name and version *result* gives, whichever way it does."""
     name, version = server_identity(result)
     with state.lock:
+        target = state.server if describes_session(result) else state.answered
         if name is not None:
-            state.server.name = name
+            target.name = name
         if version is not None:
-            state.server.version = version
+            target.version = version
+
+
+def _record_identity(state: _ProxyState, result: Any) -> _ServerIdentity:
+    """The server a call's record names: the session's, which replay compares with;
+    else what *result* says; else what an earlier answer did."""
+    said_name, said_version = server_identity(result)
+    with state.lock:
+        held, earlier = state.server, state.answered
+        return _ServerIdentity(
+            name=held.name if held.name != "unknown" else said_name or earlier.name,
+            version=held.version if held.version != "unknown"
+            else said_version or earlier.version,
+            protocol_version=held.protocol_version,
+        )
 
 
 def _note_offer(state: _ProxyState, ticket: int, result: Any, *, truncated: bool) -> None:
@@ -906,6 +927,21 @@ class _Flight:
 _MCP_PROXY_SET_HEADERS = frozenset({"content-type", "accept", "accept-encoding", "content-length"})
 
 
+#: Default limit on each upstream read of the HTTP proxy. A tool can work for a long
+#: time without sending a byte, so this is far above the usual request timeout.
+DEFAULT_UPSTREAM_TIMEOUT_S = 3600.0
+#: Longest wait for a client, or the upstream, to take bytes; not raised with the
+#: read limit.
+_WRITE_TIMEOUT_S = 60.0
+#: Read limit for a message that expects no reply (a notification): no tool is at
+#: work on it, and its client is not watched.
+_NO_REPLY_TIMEOUT_S = 60.0
+
+
+def _media_type(response: "httpx.Response") -> str:
+    return str(response.headers.get("content-type", "application/json")).split(";")[0].strip()
+
+
 class MCPHttpProxy:
     """Transparent MCP HTTP proxy.
 
@@ -924,14 +960,14 @@ class MCPHttpProxy:
         upstream_url: str,
         writer: "CapsuleWriter",
         parent_span_id: str,
-        upstream_timeout_s: float = 60.0,
+        upstream_timeout_s: float = DEFAULT_UPSTREAM_TIMEOUT_S,
         allowed_hosts: frozenset[str] = frozenset(),
     ) -> None:
         if (problem := upstream_url_error(upstream_url)) is not None:
             raise ValueError(f"upstream_url {problem}")
         self._listen_host = listen_host
         self._listen_port = listen_port
-        self._upstream_url = upstream_url.rstrip("/")
+        self._upstream_url = upstream_url
         self._writer = writer
         self._parent_span_id = parent_span_id
         self._upstream_timeout_s = upstream_timeout_s
@@ -942,6 +978,17 @@ class MCPHttpProxy:
         self._flights: dict[int, _Flight] = {}
         self._flight_lock = threading.Lock()
         self._stopped = False
+        self._hangups = HangupWatch()
+
+    def _timeout(self, *, expects_reply: bool = True) -> "httpx.Timeout":
+        import httpx
+
+        read = self._upstream_timeout_s
+        return httpx.Timeout(
+            read if expects_reply else min(read, _NO_REPLY_TIMEOUT_S),
+            connect=min(self._upstream_timeout_s, _CONNECT_TIMEOUT_S),
+            write=min(self._upstream_timeout_s, _WRITE_TIMEOUT_S),
+        )
 
     def serve_one_request_for_test(self, request_body: bytes) -> tuple[int, bytes, str | None]:
         """Test seam: process a single client POST as if received over HTTP,
@@ -990,7 +1037,7 @@ class MCPHttpProxy:
                 self._upstream_url,
                 content=request_body,
                 headers=upstream_headers,
-                timeout=self._upstream_timeout_s,
+                timeout=self._timeout(),
             )
         except httpx.HTTPError as exc:
             # Upstream unreachable. Synthesize a JSON-RPC error response so
@@ -1013,6 +1060,7 @@ class MCPHttpProxy:
 
     def _relay(
         self, request_body: bytes, request_headers: dict[str, str] | None, sink: ResponseSink,
+        *, client: socket.socket | None = None,
     ) -> None:
         """Forward one POST, relaying an SSE answer to the client as it arrives.
 
@@ -1021,6 +1069,8 @@ class MCPHttpProxy:
         arrives instead. A ``tools/call`` is recorded once the
         stream ends, from what reached the client, before the client is told the
         stream is complete; a failure to record never cuts the client's stream.
+        A hang-up on *client* during an SSE answer ends the upstream request,
+        however silent the stream is; nothing is ended before its headers arrive.
         If the matching JSON-RPC response arrived, the record is that response
         however the stream ended. If it did not, the record is an error: the
         upstream failed (``UpstreamError``) or the client hung up
@@ -1057,16 +1107,23 @@ class MCPHttpProxy:
         client_gone = False
         closed = False  # the proxy was stopped, and has recorded this request
         failure: Exception | None = None
+        abort = UpstreamAbort()
+        expects_reply = any("method" in m and "id" in m for m in _messages(request_msg))
         try:
-            with httpx.stream(
-                "POST", self._upstream_url, content=request_body,
-                headers=self._upstream_headers(request_headers),
-                timeout=self._upstream_timeout_s,
-            ) as response:
+            with (
+                httpx.Client(timeout=self._timeout(expects_reply=expects_reply)) as upstream,
+                upstream.stream(
+                    "POST", self._upstream_url, content=request_body,
+                    headers=self._upstream_headers(request_headers),
+                ) as response,
+                self._hangups.watching(
+                    client if expects_reply and _media_type(response) == "text/event-stream"
+                    else None,
+                    abort, response,
+                ),
+            ):
                 status = response.status_code
-                content_type = (
-                    response.headers.get("content-type", "application/json").split(";")[0].strip()
-                )
+                content_type = _media_type(response)
                 relay_headers = _filter_response_headers(response.headers)
                 if keep:
                     answer = _answer_for(request_msg, content_type)
@@ -1110,13 +1167,18 @@ class MCPHttpProxy:
             failure = exc
         except Exception as exc:  # noqa: BLE001 - recorded and logged, never silent
             failure = exc
-            _log.warning("mcp-proxy: relay to %s failed: %s: %s",
-                         redacted_url(self._upstream_url), type(exc).__name__, failure_text(exc))
+            if not abort.aborted:
+                _log.warning("mcp-proxy: relay to %s failed: %s: %s",
+                             redacted_url(self._upstream_url), type(exc).__name__,
+                             failure_text(exc))
         if closed:
             # Cut short, like the connection when the process ends: never marked complete.
             if not streaming:
                 sink.start(503, None, [], 0)
             return
+        if abort.aborted:
+            # Whatever ending the request made the upstream read raise is not its failure.
+            client_gone, failure = True, None
         failed_with = failure_text(failure) if failure is not None else None
 
         if failure is not None and not streaming:
@@ -1350,12 +1412,7 @@ class MCPHttpProxy:
     ) -> None:
         """Record one ``tools/call``. ``no_response`` is ``(status, error type,
         message)`` when no JSON-RPC response to it arrived."""
-        with self._state.lock:
-            server = _ServerIdentity(
-                name=self._state.server.name,
-                version=self._state.server.version,
-                protocol_version=self._state.server.protocol_version,
-            )
+        server = _record_identity(self._state, response_msg.get("result"))
         # Before the call's own record, as the stdio pumps order them. A truncated
         # answer holds only its naming fields, which give no legs.
         _capture_legs(
@@ -1418,7 +1475,10 @@ class MCPHttpProxy:
                 hdrs = {str(k): str(v) for k, v in self.headers.items()}
                 proxy_self._relay(
                     body, hdrs,
-                    HandlerSink(self, write_timeout_s=proxy_self._upstream_timeout_s),
+                    HandlerSink(self, write_timeout_s=min(
+                        proxy_self._upstream_timeout_s, _WRITE_TIMEOUT_S
+                    )),
+                    client=self.connection,
                 )
 
             def log_message(self, fmt: str, *args: Any) -> None:  # noqa: N802

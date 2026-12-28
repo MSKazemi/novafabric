@@ -63,6 +63,18 @@ def test_the_configured_endpoint_is_validated(
     assert built == ["https://s3.internal:9000", "https://s3.internal:9000"]
 
 
+def test_the_answer_leaves_out_the_credentials_of_the_endpoint(
+    client: TestClient, built: list[str | None], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    password = "s3cr" + "et-pw"
+    configured = f"https://user:{password}@s3.internal:9000"
+    monkeypatch.setenv("NOVA_S3_ENDPOINT_URL", configured)
+    response = client.get("/api/storage/validate", headers=HEADERS)
+    assert response.json()["endpoint"] == "https://s3.internal:9000"
+    assert password not in response.text
+    assert built == [configured]
+
+
 def test_with_no_configured_endpoint_a_caller_endpoint_is_refused(
     client: TestClient, built: list[str | None], monkeypatch: pytest.MonkeyPatch
 ) -> None:

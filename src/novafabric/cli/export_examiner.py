@@ -80,13 +80,25 @@ def export_bagit(
         "--no-audit-report",
         help="Exclude audit-report.json from the bag payload even if present.",
     ),
+    allow_unsafe_skips: bool = typer.Option(
+        False,
+        "--allow-unsafe-skips",
+        help=(
+            "Permit export when redaction-proof.json records unsafe_skips or is not "
+            "usable (as nova export-blob)."
+        ),
+    ),
 ) -> None:
     """Export a BagIt-packaged evidence archive from a capsule.
 
     BagIt (RFC 8493) is a standard for digital preservation and evidence
-    exchange used by forensic examiners and archivists. A capsule holding a
+    exchange used by forensic examiners and archivists. The bag is not signed:
+    its verify.sh shows that the files agree with the bag's own manifests, not
+    who made the bag. A capsule holding a
     symbolic link is refused (exit 1, nothing written), and so is a capsule whose
-    .seal fails verification (exit 2, nothing written).
+    .seal fails verification (exit 2, nothing written). A capsule whose
+    redaction-proof.json is missing, unusable or records unsafe_skips is refused
+    (exit 1) unless --allow-unsafe-skips.
 
     Scope: single capsule.
 
@@ -110,6 +122,7 @@ def export_bagit(
             output_dir=output_dir,
             include_audit_report=not no_audit_report,
             contact_email=contact_email,
+            allow_unsafe_skips=allow_unsafe_skips,
         )
     except CapsuleSealInvalidError as exc:
         # A seal that exists but fails is evidence of tampering: exit 2, no bag written.
@@ -241,7 +254,10 @@ def export_iso42001(
 ) -> None:
     """Export an ISO/IEC 42001 AI Management System evidence package.
 
-    Scope: single capsule.
+    --data-dir is the directory that holds the capsule directories. If no capsule
+    in it is inside --period, nothing is written (exit 1).
+
+    Scope: the capsules of one audit period.
 
     \b
     Examples:
@@ -252,7 +268,10 @@ def export_iso42001(
     data_dir = data_dir.resolve()
     try:
         from novafabric.compliance.export._seal_guard import CapsuleSealInvalidError
-        from novafabric.compliance.export.examiner import ISO42001Exporter
+        from novafabric.compliance.export.examiner import (
+            ISO42001Exporter,
+            NoCapsulesInPeriodError,
+        )
     except ImportError as exc:
         console.print(f"[red]✗[/red] examiner module not available: {safe(exc)}")
         raise typer.Exit(code=1) from exc
@@ -281,6 +300,13 @@ def export_iso42001(
         # An in-period capsule whose seal fails is evidence of tampering: exit 2, no
         # package written.
         raise typer.BadParameter(str(exc)) from exc
+    except NoCapsulesInPeriodError as exc:
+        console.print(f"[red]✗[/red] ISO 42001 export failed: {safe(exc)}.")
+        console.print(
+            "Nothing was written. Check --period, and that --data-dir is the directory "
+            f"holding the capsule directories: {safe(data_dir)}"
+        )
+        raise typer.Exit(code=1) from exc
     except Exception as exc:
         console.print(f"[red]✗[/red] ISO 42001 export failed: {safe(exc)}")
         raise typer.Exit(code=1) from exc

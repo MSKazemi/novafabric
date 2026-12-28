@@ -9,8 +9,9 @@ Converse exchange onto the canonical model-call record:
 
 * request: ``gen_ai.request.model`` from ``/model/<modelId>/converse[-stream]``
   (URL-decoded), ``inferenceConfig`` onto the semconv request attributes, the
-  ``messages`` verbatim (Bedrock content blocks), and ``system`` / ``toolConfig`` /
-  ``additionalModelRequestFields`` verbatim under ``io.novafabric.bedrock.request``;
+  ``messages`` verbatim (Bedrock content blocks), and a keyed digest of each of
+  ``system`` / ``toolConfig`` / ``additionalModelRequestFields`` (never the value) under
+  ``io.novafabric.bedrock.request``;
 * response: ``gen_ai.response.choices[0].message`` -- role, the concatenated text
   blocks, ``toolUse`` blocks as canonical ``{id, name, arguments}`` refs (``id`` =
   ``toolUseId``); ``finish_reason`` from ``stopReason`` (raw value kept in
@@ -35,6 +36,7 @@ from dataclasses import dataclass, field
 from typing import Any
 from urllib.parse import unquote, urlsplit
 
+from novafabric.capture._request_digests import digest_settings
 from novafabric.capture.hooks._aws_eventstream import Decoder, Message
 from novafabric.capture.hooks._finish_reason import attach_provider_finish_reasons
 from novafabric.capture.hooks._ollama import RESPONSE_NOT_RECORDED_EXT
@@ -160,12 +162,9 @@ def request_body(body: dict[str, Any], url: str) -> dict[str, Any]:
 
 
 def request_extension(body: dict[str, Any]) -> dict[str, Any] | None:
-    """``system`` / ``toolConfig`` / ``additionalModelRequestFields``, verbatim."""
+    """Keyed digests of ``system`` / ``toolConfig`` / ``additionalModelRequestFields``."""
     extras = {k: body[k] for k in _REQUEST_EXTRAS if k in body}
-    if not extras:
-        return None
-    kept = _bounded(extras)
-    return kept if kept is not None else {"omitted": f"larger than {MAX_VERBATIM_BYTES} bytes"}
+    return digest_settings(extras) if extras else None
 
 
 def recorded_headers(headers: Any) -> list[list[str]]:

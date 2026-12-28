@@ -141,6 +141,15 @@ wrote every call into `capsule_dir` itself, so a second call overwrote
   records how it ended. A coroutine that is never awaited leaves its capture
   open. A returned generator is not followed this way; put `@agent` directly on
   the generator function.
+- **Not followed: a plain function that returns an `asyncio` Task or Future**
+  (`ensure_future`, `create_task`, `gather`, `run_in_executor`). The capsule is
+  written when the function returns, with `success` even if the work later
+  fails, and calls that start after that are not recorded. When the Task or
+  Future is still pending at that moment, the capsule says
+  `metadata.wire_capture: scoped-truncated` (and the warning
+  `sdk_capsule_work_still_running` is logged); one that has already finished is
+  not marked. What you get back is unchanged. Make the function `async def` and
+  await the work inside it: `return await asyncio.gather(...)`.
 - The OpenTelemetry span of a generator agent is current only while the
   generator's own code runs, so your spans between two `yield`s are not
   parented under it.
@@ -151,6 +160,16 @@ wrote every call into `capsule_dir` itself, so a second call overwrote
   sealed**, and `metadata.finalization_error` names the failed step, e.g.
   `capture incomplete: env.lock: OSError`. Invalid *explicit* tagging arguments
   still raise before the function runs.
+- A library that raises while NovaFabric installs its hook (installing imports
+  the library) does not stop the call. That hook is left out and the others
+  still record; the warning `the <name> hook did not install` names the
+  exception type. The capsule then has `metadata.wire_capture:
+  scoped-truncated` and `capture-health.json` counts one dropped record for the
+  hook, however many calls were made. Framework adapters behave the same.
+  `KeyboardInterrupt`, `SystemExit` and a strict-mode refusal are still raised.
+  The same marks are made when a hook catches the import error of its own
+  installed library, or finds nothing in it to patch, and when a plugin hook does
+  not install.
 - Thread-safe: each call writes to its own capsule directory.
 
 > The capsule this produces has the same shape as one produced by
@@ -581,7 +600,7 @@ The result's `hermetic` field describes the isolation used.
 |---|---|---|
 | `forensic` | Read-only inspection. No subprocess, no network. | Audit / post-incident |
 | `mocked` | Re-spawns the command (Python workloads). Serves recorded responses for OpenAI `chat.completions.create` and `responses.create` / Anthropic `messages.create` — **sync or async, streamed or not** (ADR-0304; Anthropic: experimental, tested mostly against a stand-in SDK); experimental: Ollama `/api/chat` / `/api/generate`, AWS Bedrock `Converse` / `ConverseStream`, and other URL-registry model hosts reached through `httpx` or `requests`, from their recorded response bytes (the full list: `nova replay --help`) — and recorded **MCP** `ClientSession.call_tool` results, one per call, plus — experimental — results of functions declared with [`record.tool`](#extended-event-recording-experimental) and of Google ADK tools run with `novafabric.adapters.google_adk.make_tool_plugin()` and OpenAI Agents function tools passed through `novafabric.adapters.openai_agents.wrap_tools()` (both shipped in v0.106.0; the latter relies on an undocumented SDK seam), and — new in v0.109.0 — LangChain / LangGraph tools passed through `novafabric.adapters.langchain_tools.wrap_tools()` (a generated subclass of each tool, not a LangChain API; other LangChain tools are recorded and, when the capsule holds their results — capture level `forensic` — served too; a strict replay of a capsule whose observed records cannot be served refuses to start, `ToolSurfaceNotServed`, and each one that runs live is counted in `tool_calls_live`), and Pydantic AI function tools of an agent with `novafabric.adapters.pydantic_ai.make_tool_capability()`. **Other tools run live** (HTTP, shell, files, other framework-native tools, undeclared functions); `replay_contract.network_connections_live` reports the IPv4/IPv6 `connect` calls made on Python sockets; connections native code opens itself (`grpcio`, `uvloop`'s own TCP connect), Unix sockets, UDP sent without `connect`, DNS lookups and the connections of non-Python children are not listed. **Fails closed** (ADR-0300): an extra or unmatched call, an unsupported model surface (`parse`, legacy completions, `with_raw_response`), an unconsumed recording, or a changed model or message in a served request (experimental; `allow_request_changes=True` only reports that one) makes the result `failure` with a `divergence_reason`; `permissive=True` only reports them. | CI / regression |
-| `semantic` | **Does not re-execute.** Scores how similar the capsule's *recorded* model responses are to each other (mean pairwise text similarity, 0.0–1.0); no live model is called; returns `similarity_score`. | Consistency check of recorded responses |
+| `semantic` | **Does not re-execute.** Scores how similar the capsule's *recorded* model responses are to each other (mean pairwise text similarity, 0.0–1.0); no live model is called; returns `similarity_score`, which is `None` with fewer than two responses or none with text, and past a comparison limit (`status` `"failure"`). | Consistency check of recorded responses |
 | `exact` | **Does not re-execute.** Eligibility check for byte-exact replay (`exact_eligible` + reasons): deterministic env.lock, per-call seed, no tool-schema drift, no recorded call line that cannot be read. | Local / on-prem / compliance |
 | `intervention` | Re-executes with a spec-driven intervention overlay (experimental, ADR-0086). | What-if / counterfactual analysis |
 
@@ -609,7 +628,7 @@ sandbox or against test credentials.
 | `capsule_dir` | `Path` |
 | `flags` | `ReplayFlags` |
 | `base_dir` | `Path \| None` — defaults to `$NOVAFABRIC_HOME/replays/` (`_paths.default_replays_dir()`; `./.novafabric/replays/` under the current directory up to v0.106.0) |
-| `actor` | `str` — the identity the `replay_mutating` policy gate evaluates (`subject.user`, consulted when a write-permitting flag is set) and the audit log records; default `"cli"` |
+| `actor` | `str` — the identity the `replay_mutating` policy gate evaluates (`subject.user`, consulted when a write-permitting flag is set) and the audit log records; default `"cli"`. No roles are sent, so with `opa` installed the built-in policy, which allows only `admin`, denies; without `opa` and without a policy bundle the gate allows |
 
 ### `ReplayEngine.run() → ReplayResult`
 
@@ -1032,7 +1051,7 @@ instead of truncating. See the CLI reference for the command equivalents
 | Function | Returns | Notes |
 |---|---|---|
 | `compute_graph_metrics(store, *, top_n=20, betweenness_sample_threshold=2000, seed=0)` | `GraphMetricsReport` | hubs and articulation points as `NodeMetric` rows; an empty graph gives an empty report |
-| `rank_root_causes(store, run_id, *, depth=5, capsule_dir=None, half_life_hours=24.0)` | `RootCauseReport` | upstream `SuspectNode`s for a failed run; raises `UnknownLineageRunError` (a `KeyError` subclass) when `run_id` has no lineage node |
+| `rank_root_causes(store, run_id, *, depth=5, capsule_dir=None, half_life_hours=24.0)` | `RootCauseReport` | upstream `SuspectNode`s for a failed run; raises `UnknownLineageRunError` (a `KeyError` subclass) when `run_id` has no lineage node. A captured run's status is read from `capsule_dir/<run-id>/capsule.yaml`; `unchecked_runs` lists the upstream run ids whose outcome or capsule could not be read that way, which does not mean they succeeded |
 | `build_insights_report(store, *, top_n=10, seed=0, cost_db=None)` | `InsightsReport` | node/edge counts, hubs, communities, orphans, cost hot spots |
 | `to_graphml(nodes, edges)`, `to_gexf(nodes, edges)`, `to_cypher(nodes, edges)` | `str` | serialise `store.all_nodes()` / `store.all_edges()` |
 
@@ -1083,9 +1102,10 @@ default the message is a `WARNING` log record of `novafabric.capture.key_notice`
 own function to show it elsewhere.
 
 Raises (all importable from `novafabric.registry.service`):
-- `DuplicateAssetError` — `name@version` is already registered.
+- `DuplicateAssetError` — `name@version` is already registered, under this or another spelling
+  (`1.0` for `1.0.0`).
 - `VersionReuseError` (a `DuplicateAssetError` subclass) — `name@version` was in
-  `production` before; its version number can never be reused.
+  `production` before; its version number can never be reused, under any spelling.
 - `RegistrationStatusError` — the spec declares a status other than `development`.
 
 ### `list_assets(asset_type, status, db_path=None) → list[dict]`

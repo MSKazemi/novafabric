@@ -6,6 +6,7 @@ import functools
 import hashlib
 import heapq
 import hmac
+import io
 import itertools
 import json
 import logging
@@ -18,7 +19,13 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, BinaryIO, NamedTuple
 
-from novafabric._capsule_fs import CapsuleEntryError, open_capsule_file, replace_capsule_file
+from novafabric._capsule_fs import (
+    CapsuleEntryError,
+    open_capsule_file,
+    remove_capsule_file,
+    replace_capsule_file,
+    writable_folder,
+)
 from novafabric._json_depth import check_nesting
 from novafabric.capture._control_sequences import (
     SEQUENCE_PATTERN,
@@ -129,7 +136,13 @@ PACK_NAME = "gitleaks-core-v0"
 #        under a quoted key such as `accessToken` or `client_secret`, and
 #        `split-bearer-token`, a `Bearer` token with an apostrophe inside it.
 # 0.15.7: one new rule, `split-api-key`, an `sk-` key with an apostrophe inside it.
-PACK_VERSION = "0.15.7"
+# 0.15.8: one new rule, `api-key-field`, the value under a quoted key such as `api_key` or
+#        `apiKey`. A log or a text document with a few bytes that are not text, and no key in
+#        it, is also read by the rules that go by a name (see :func:`_holds_named_text`).
+# 0.15.9: no new rule; `private-key` reads a further line of a key only where no value can
+#        follow on it, or where it starts with 40 base64 characters or more. A name, a JWT or
+#        a prefixed token after a key that was cut off is left to its own rule.
+PACK_VERSION = "0.15.9"
 #                        0.4.0: + novafabric-webhook-secret (nvwh_, ADR-0205)
 
 # A rule that must not start inside a longer token is bounded on the left. In a
@@ -299,15 +312,55 @@ _PEM_PREFIX = (
     r"|-(?!-)|[>|#*;])"
 )
 _PEM_GAP = r"(?:" + _PEM_BREAK + r"|" + _PEM_PREFIX + r")*+"
+# A key that was cut off has no END line to stop at, and a name (`password`, `api_key`) or
+# the start of a token (`glpat`, `xoxb`, the header of a JWT) is a run of base64 characters
+# too. Taken for a line of the key, it is lost to the rule that reads the value behind it.
+# So a further line counts only where no value can follow on it, or where its run is long.
+_PEM_BLANK = r"(?:[ \t]|\\++t)"
+_PEM_LINE_END = (
+    # Blanks and colour codes. Not the backslash of a continued line: the next line is there.
+    r"(?:(?!\\++[\r\n])(?:" + _PEM_BLANK + r"|" + SEQUENCE_PATTERN
+    + r"|\\++33\[[0-9;]{0,32}+m))*+"
+    # Punctuation that holds nothing: a bracket, a comma, the `$` of `cat -A`, a gutter.
+    r"(?:\^M|[,;)\]}$|\u2502\u2503])*+" + _PEM_BLANK + r"*+"
+    # The end of the line, raw or written; a quote that closes a string (not one that opens
+    # a value or ends the name of a key); the END line; a truncation mark or closing tag.
+    r"(?:\Z|[\r\n\f\v\x00\x85\u2028\u2029]"
+    r"|\\++(?:[rnfv\r\n]|u000[aAdD]|u202[89]|x0[aAdD]|01[25]|\Z)|&#(?:1[03]|x[aAdD]);"
+    r"|(?:\\*+[\"'`]|\\++u00(?:22|27|60))"
+    r"(?=" + _PEM_BLANK + r"*+(?:[,;)\]}+>|<.#\"'`](?![A-Za-z0-9])|[\r\n]|\\++[rn\"'`]|\Z))"
+    r"|-----|\.\.\.|\u2026|(?:<|\\++u003[cC])(?:/|br))"
+)
+# A run this long is a line of a key whatever follows it, unless a separator joins it to
+# more, as in a JWT or another token written in parts.
+_PEM_LONG_RUN = (
+    r"(?:[A-Za-z0-9+/]|\\++/){40,}+={0,2}+(?![A-Za-z0-9+/=]|[._\-][A-Za-z0-9])"
+)
+#: Where the run that follows is a JWT, which is no key material: its own rule reads it.
+_PEM_NOT_JWT = r"(?!eyJ[A-Za-z0-9_\-]++\.eyJ)"
+# The next of the blank-separated parts of a key that was joined onto one line and wrapped.
+_PEM_NEXT_PART = (
+    r"(?:" + _PEM_LONG_RUN
+    + r"|(?:[A-Za-z0-9+/]|\\++/){16,}+={0,2}+(?=" + _PEM_LINE_END
+    + r"|" + _PEM_BLANK + r"++[A-Za-z0-9+/])"
+    + r"|" + _PEM_CHAR + r"++(?=" + _PEM_BLANK + r"*+-----END ))"
+)
+_PEM_FURTHER_LINE = (
+    r"(?:" + _PEM_CHAR + r"++(?=" + _PEM_LINE_END
+    + r"|" + _PEM_BLANK + r"++" + _PEM_NEXT_PART + r")"
+    + r"|" + _PEM_LONG_RUN + r")"
+)
 _PRIVATE_KEY = (
     r"-----BEGIN [A-Z0-9 ]{0,40}PRIVATE KEY(?: BLOCK)?-----" + _PEM_GAP +
     r"((?:[A-Za-z][A-Za-z\-]{0,30}:[^\\\r\n\"]{0,200}+" + _PEM_BREAK + _PEM_GAP + r"){0,8}+"
-    r"(?:[A-Za-z0-9+/]|\\++/){16}+" + _PEM_CHAR + r"*+"  # some JSON writers escape a `/`
+    + _PEM_NOT_JWT
+    + r"(?:[A-Za-z0-9+/]|\\++/){16}+" + _PEM_CHAR + r"*+"  # some JSON writers escape a `/`
     # A further line of the body; or, for a key joined onto one line, a long run or the
     # last one before the END line -- so words after a cut-off key are not taken.
-    r"(?:(?:[ \t]|\\++t)*+(?:\r?\n|\\++[rn])" + _PEM_GAP + _PEM_CHAR + r"++"
+    r"(?:(?:[ \t]|\\++t)*+(?:\r?\n|\\++[rn])" + _PEM_GAP + _PEM_FURTHER_LINE +
     r"|(?:[ \t]|\\++t)++"
-    r"(?:" + _PEM_CHAR + r"{16,}+|" + _PEM_CHAR + r"++(?=(?:[ \t]|\\++t)*+-----END ))"
+    r"(?:" + _PEM_NOT_JWT + _PEM_CHAR + r"{16,}+|"
+    + _PEM_CHAR + r"++(?=(?:[ \t]|\\++t)*+-----END ))"
     r")*+)"
 )
 # Programs that read keys (libcrypto, ssh-keygen) hold the BEGIN and END lines as plain
@@ -690,7 +743,7 @@ _MARKED_REST_RE = re.compile(
 # `password-field`: the value under a quoted key, as JSON and a Python dictionary write it. A
 # structure redacted string by string reads the same key (:func:`_mask_password_field`), so a
 # digest over the structure agrees with the stored line. Only words for a password: under
-# `token`, `secret` or `api_key` a document often holds something else.
+# `token` or `secret` a document often holds something else.
 _PASSWORD_WORD = r"(?i:pass(?:word|wd|phrase))"
 _PASSWORD_KEY_RE = re.compile(_PASSWORD_WORD + r"\Z")
 _MARKERS = r"(?:\[REDACTED:[a-z0-9\-]{1,64}+(?::sha256:[0-9a-f]{8})?\])++"
@@ -737,6 +790,27 @@ _CREDENTIAL_FIELD = (
     + r"""\\*+["'][ \t]{0,4}+:[ \t]{0,4}+(\\*+)(["'])"""
     + rf"(?!{_BRACED_NAME}\\*+[\"'])({_FIELD_VALUE})"
     + r"(?=\1\2(?:\s|\\++[rnt]){0,64}+[,}\]])"
+)
+
+# `api-key-field`: the same for a key that says it holds an API key: `api_key`, `apiKey`,
+# `x-api-key`. Not `api_key_id` or `apiKeyEnv`, which do not end in the word.
+_API_KEY_WORD = r"(?i:api[_\-]?key)"
+_API_KEY_KEY_RE = re.compile(_API_KEY_WORD + r"\Z")
+#: A config often says here where the key is: a variable, a template, a placeholder in angle
+#: brackets or the name of an environment variable.
+_KEY_REFERENCE = (
+    r"(?:\$\{|\$\(|\$[A-Z_]|\{\{|<|%[A-Z_][A-Z0-9_]*+%|os\.environ/"
+    rf"|[A-Z]++(?:_[A-Z0-9]++)++(?!{_FIELD_CHAR}))"
+)
+_API_KEY_VALUE = rf"(?!{_KEY_REFERENCE}){_FIELD_VALUE}"
+_API_KEY_VALUE_RE = re.compile(_API_KEY_VALUE)
+# A line that holds only the pair, as a fragment of a config prints it, is read too.
+_API_KEY_FIELD = (
+    r"(?=[aA])" + _API_KEY_WORD
+    + r"""\\*+["'][ \t]{0,4}+:[ \t]{0,4}+(\\*+)(["'])"""
+    + rf"({_API_KEY_VALUE})"
+    + r"(?=\1\2(?:(?:\s|\\++[rnt]){0,64}+(?:[,}\]]|\Z)"
+    + r"""|[ \t]{0,4}+(?:\r?\n|\\++[rn]|\\*+["'])))"""
 )
 
 # An opaque bearer token has no shape of its own. After an `Authorization` name any run
@@ -962,6 +1036,8 @@ _RULES: list[dict[str, Any]] = [
      "pattern": re.compile(_PASSWORD_FIELD)},
     {"id": "credential-field", "severity": "medium", "secret_group": 3,
      "pattern": re.compile(_CREDENTIAL_FIELD)},
+    {"id": "api-key-field", "severity": "medium", "secret_group": 3,
+     "pattern": re.compile(_API_KEY_FIELD)},
     # Last: it reads a name only, so any rule that knows the value names it better.
     {"id": "named-secret-value", "severity": "medium",
      "secret_group": 1, "yields": True,
@@ -994,10 +1070,11 @@ _RULE_SINCE: dict[str, tuple[int, ...]] = {
     "password-field": (0, 15, 4),
     **dict.fromkeys(("credential-field", "split-bearer-token"), (0, 15, 6)),
     "split-api-key": (0, 15, 7),
+    "api-key-field": (0, 15, 8),
 }
 #: The last pack that changed what an existing rule reads. Leaving out newer rules gives
 #: exactly the rules of this pack and of later ones, and not those of an earlier one.
-_LAST_CHANGED_RULE = (0, 15, 5)
+_LAST_CHANGED_RULE = (0, 15, 9)
 
 
 def _pack_number(version: object) -> tuple[int, ...] | None:
@@ -1084,18 +1161,23 @@ _BINARY_BLOCK_RE = re.compile(rb"[\x07\x09-\x0f\x1b\x20-\x7e]{8,}")
 _BINARY_BLOCK_RULES = [r for r in _RULES if r["id"] in ("aws-secret-access-key", "private-key")]
 _EMPTY_HASH = "sha256:" + hashlib.sha256(b"").hexdigest()
 # A binary with a match is DROPPED, so only rules with a distinctive key prefix may
-# decide it. These three match any 40/32-char alphanumeric or 64-hex run -- e.g. a
+# decide it. The first three match any 40/32-char alphanumeric or 64-hex run -- e.g. a
 # PDF's uppercase-hex /ID -- and would delete ordinary binaries (media blobs that
 # model-calls.jsonl references by hash). They still apply to text artifacts, where
-# a false positive only masks a string. The fourth knows a name, not a key.
+# a false positive only masks a string. The others know a name, not a key.
 _BINARY_EXCLUDED_RULES = frozenset(
     {"cohere-api-key", "together-api-key", "mistral-api-key", "named-secret-value",
-     "password-field", "credential-field"}
+     "password-field", "credential-field", "api-key-field"}
 )
 # The rules allowed to DROP a file: on binary content, and on a file *name*. A path
 # like `outputs/media/<64-hex>` must never be dropped by the bare-hex Together rule.
 _DROP_RULES: list[dict[str, Any]] = [
     r for r in _RULES if r["id"] not in _BINARY_EXCLUDED_RULES
+]
+# The rules that go by a name: what a text file with a few bad bytes is read by as well. Not
+# the shape-only ones, which match a digest or a run of pixels in a binary.
+_NAME_RULES: list[dict[str, Any]] = [
+    r for r in _RULES if r["id"] in _BINARY_EXCLUDED_RULES and not r.get("shape_only")
 ]
 
 # Residual pass (ADR-0009 "every byte written to the capsule"): a file in the
@@ -1132,8 +1214,8 @@ def _sha256(data: bytes) -> str:
 #: kept in the proof or in a ``hash`` replacement, would let a reader try candidates.
 _GUESSABLE_RULES = frozenset(
     {"url-password", "url-token-userinfo", "url-credential", "secret-flag-value",
-     "named-secret-value", "password-field", "credential-field", "encoded-url-credential",
-     "encoded-url-password"}
+     "named-secret-value", "password-field", "credential-field", "api-key-field",
+     "encoded-url-credential", "encoded-url-password"}
 )
 
 
@@ -1249,18 +1331,21 @@ def _mask_password_field(
     key: Any, value: Any, strategy_for: Callable[[str], str],
     without: frozenset[str] = frozenset(),
 ) -> Any:
-    """*value*, already redacted on its own, as ``password-field`` or ``credential-field``
-    leaves it under *key*.
+    """*value*, already redacted on its own, as ``password-field``, ``credential-field`` or
+    ``api-key-field`` leaves it under *key*.
     """
     if not (isinstance(key, str) and isinstance(value, str)):
         return value
+    shape = _PASSWORD_VALUE_RE
     if _PASSWORD_KEY_RE.search(key):
         rule_id = "password-field"
     elif _CREDENTIAL_KEY_RE.search(key) and not _BRACED_NAME_RE.fullmatch(value):
         rule_id = "credential-field"
+    elif _API_KEY_KEY_RE.search(key):
+        rule_id, shape = "api-key-field", _API_KEY_VALUE_RE
     else:
         return value
-    if rule_id in without or not _PASSWORD_VALUE_RE.fullmatch(value):
+    if rule_id in without or not shape.fullmatch(value):
         return value
     return _replacement(rule_id, strategy_for(rule_id), value)
 
@@ -1512,6 +1597,116 @@ def iter_artifact_targets(
                     unreadable(Path(dirpath))
         for path in sorted(found):
             yield path, path.relative_to(capsule_dir).as_posix(), kind
+
+
+def _regular_files(
+    capsule_dir: Path, unreadable: Callable[[Path], object] | None = None
+) -> list[Path]:
+    """Every regular file of a capsule outside ``.seal/``, sorted; no link is followed.
+
+    *unreadable* is told of each folder that cannot be listed or searched. Without it
+    such a folder is passed over, or its files raise.
+    """
+    found: list[Path] = []
+
+    def _not_listed(exc: OSError) -> None:
+        if unreadable is not None:
+            unreadable(Path(exc.filename or capsule_dir))
+
+    for dirpath, dirnames, filenames in os.walk(
+        capsule_dir, onerror=_not_listed, followlinks=False
+    ):
+        if Path(dirpath) == capsule_dir:
+            dirnames[:] = [d for d in dirnames if d not in _RESIDUAL_EXCLUDED_DIRS]
+        dirnames.sort()
+        for name in filenames:
+            path = Path(dirpath) / name
+            try:
+                if _is_regular_file(path):
+                    found.append(path)
+            except OSError:  # listed, but the folder cannot be searched
+                if unreadable is None:
+                    raise
+                unreadable(Path(dirpath))
+    return sorted(found)
+
+
+def _is_pii_manifest(path: Path) -> bool:
+    """Whether *path* is in the form of the ``--pii-subject`` stage's redaction manifest.
+
+    The stage writes it after the maskers, so a file of the name that they meet is the
+    workload's unless it reads exactly as one (a recovered capture that got that far).
+    """
+    from novafabric.compliance.pii.manifest import (  # noqa: PLC0415
+        RedactionManifest,
+        RedactionManifestEntry,
+    )
+
+    try:
+        if path.stat().st_size > MAX_ARTIFACT_SCAN_BYTES:
+            return False
+        data = json.loads(path.read_bytes())
+        manifest = RedactionManifest.model_validate(data)
+    except (OSError, ValueError, RecursionError):
+        return False
+    fields = set(RedactionManifestEntry.model_fields)
+    return (
+        set(data) == set(RedactionManifest.model_fields)
+        and bool(manifest.entries)
+        and all(set(entry) <= fields for entry in data["entries"])
+        and all(
+            re.fullmatch(r"sha256:[0-9a-f]{64}", entry.subject_id_hmac)
+            for entry in manifest.entries
+        )
+    )
+
+
+def _is_own_record(path: Path, ref: str) -> bool:
+    """Whether *ref* is NovaFabric's own file, which the maskers do not read.
+
+    The manifest is masked as a mapping before it is written; the proof, the redaction
+    manifest (:func:`_is_pii_manifest`) and the replay policy are composed here; a
+    workload's hook and capture-health
+    reports are read and removed before the seal; and the hook loader is known by its
+    bytes, so a file the workload put in its place is read like any other.
+    """
+    from novafabric.capture.workload_health import WORKLOAD_HEALTH_PREFIX  # noqa: PLC0415
+    from novafabric.capture.workload_hooks import HOOKS_PREFIX  # noqa: PLC0415
+    from novafabric.runners._sitecustomize import HOOK_LOADER  # noqa: PLC0415
+
+    if ref in _RESIDUAL_EXCLUDED or ref == "replay.yaml":
+        return True
+    if ref == "redaction_manifest.json":
+        return _is_pii_manifest(path)
+    if ref.startswith((WORKLOAD_HEALTH_PREFIX, HOOKS_PREFIX)) and ref.endswith(".json"):
+        return "/" not in ref
+    if ref != "sitecustomize.py":
+        return False
+    loader = HOOK_LOADER.encode()
+    try:
+        return path.stat().st_size == len(loader) and path.read_bytes() == loader
+    except OSError:
+        return False
+
+
+def iter_other_targets(
+    capsule_dir: Path, unreadable: Callable[[Path], object] | None = None
+) -> Iterator[tuple[Path, str, str]]:
+    """``(path, ref, kind)`` for every other file the capsule keeps.
+
+    What no list names and :func:`iter_artifact_targets` does not walk: a job
+    scheduler's log files, the kept job script, anything the workload wrote into the
+    capsule directory. The maskers read these too, so that no file a capsule keeps
+    goes round them.
+    """
+    listed = {name for name, _ in (*_SCAN_TARGETS, *ARTIFACT_SCAN_TARGETS)}
+    walked = {name for name, _ in ARTIFACT_SCAN_DIRS}
+    for path in _regular_files(capsule_dir, unreadable):
+        ref = path.relative_to(capsule_dir).as_posix()
+        top, slash, _rest = ref.partition("/")
+        if ref in listed or (slash and top in walked) or _is_own_record(path, ref):
+            continue
+        yield path, ref, OTHER_FILE_KIND
 
 
 _VALID_STRATEGIES = {"mask", "hash", "drop"}
@@ -1802,17 +1997,23 @@ def _limit_secret(start: int, end: int) -> str:
 
 
 def _utf8_length(text: str, start: int, end: int) -> int:
-    """``len(text[start:end].encode())`` without a copy of the whole span."""
+    """``len(text[start:end].encode())`` without a copy of the whole span.
+
+    A byte that was not UTF-8 counts as the one byte it was (``surrogateescape``).
+    """
     step = max(1, _SCAN_PIECE_CHARS)
-    return sum(len(text[at : min(end, at + step)].encode()) for at in range(start, end, step))
+    return sum(
+        len(text[at : min(end, at + step)].encode(errors="surrogateescape"))
+        for at in range(start, end, step)
+    )
 
 
 def _pieces(text: str) -> Iterator[tuple[int, int, bool]]:
     """``(start, end, over_limit)`` pieces that tile *text*.
 
-    A cut follows whitespace, moved on past any match that starts before it (a key
-    name stays with its value), so a rule sees what it sees in the whole text. What
-    follows a key name after a gap too long to match is a piece of its own, refused.
+    A cut follows whitespace and falls inside no match (a key name stays with its
+    value), so a rule sees what it sees in the whole text. What follows a key name
+    after a gap too long to match is a piece of its own, refused.
     """
     pos = 0
     try:
@@ -1843,14 +2044,12 @@ def _cut(text: str, lo: int, hi: int) -> Iterator[tuple[int, int, bool]]:
         else:
             limit = stop if budget is None else budget
             found = max(text.rfind(c, pos, limit) for c in _CUT_CHARS)
+            end = pos
             if found >= pos:
-                end = _extend_cut(text, found + 1, hi, _SCAN_OVERLAP_CHARS)
-                if end > found + 1:
-                    space = _WHITESPACE_RE.search(text, end, hi)
-                    end = space.end() if space else hi
-            else:  # a run without whitespace: it ends at the next
-                space = _WHITESPACE_RE.search(text, limit, hi)
-                end = space.end() if space else hi
+                end = _last_clean_cut(text, pos, found + 1, _SCAN_OVERLAP_CHARS, _RULES)
+            if end == pos:  # a run without a clean cut: it ends at the next one
+                after = found + 1 if found >= pos else limit
+                end = _first_clean_cut(text, after, hi, _SCAN_OVERLAP_CHARS, _RULES)
         # A long piece is only a run of non-whitespace (or the rest of a text with
         # none): it may hold no sequence at all, since each one costs memory.
         allowed = 0 if end - pos > _SCAN_RUN_CHARS else _SCAN_SEQUENCE_HARD
@@ -2960,6 +3159,132 @@ def _is_binary(data: bytes) -> bool:
     return False
 
 
+# A file that is not clean UTF-8 is read as a binary: only the key rules, and a match drops
+# it. A program that prints one Latin-1 word, or one NUL, makes its whole output such a file,
+# and a password beside its name would be kept. But to change bytes in a file that only looks
+# like text destroys it (a length, an offset or a checksum no longer fits), and no share of
+# bad bytes tells the two apart. So such a file is masked only where all of these show text:
+# it is named as a log or a text document, it starts with no binary signature, and it holds
+# neither two NUL bytes in a row nor a control byte that text does not hold.
+_TEXT_SUFFIXES = (
+    # `.txt` takes the captured stdout and stderr.
+    ".txt", ".log", ".env", ".json", ".jsonl", ".yaml", ".yml", ".ini", ".cfg", ".conf",
+    ".toml", ".csv", ".md",
+)
+_BINARY_SIGNATURES = (
+    # Images, audio and video.
+    b"\x89PNG", b"\xff\xd8\xff", b"GIF8", b"II*\x00", b"MM\x00*", b"RIFF", b"OggS", b"fLaC",
+    b"ID3", b"P4\n", b"P5\n", b"P6\n",
+    # Archives and compressed streams.
+    b"PK\x03\x04", b"PK\x05\x06", b"PK\x07\x08", b"\x1f\x8b", b"BZh", b"\xfd7zXZ",
+    b"\x28\xb5\x2f\xfd", b"\x04\x22\x4d\x18", b"7z\xbc\xaf", b"Rar!", b"!<arch>",
+    # Programs.
+    b"\x7fELF", b"\xfe\xed\xfa", b"\xce\xfa\xed\xfe", b"\xcf\xfa\xed\xfe", b"\xca\xfe\xba\xbe",
+    b"\x00asm",
+    # Data: databases, tables, arrays, models, pickles (protocols 2 to 5), Java streams, PDF.
+    b"SQLite format 3\x00", b"PAR1", b"ORC", b"ARROW1", b"\x89HDF", b"\x93NUMPY", b"GGUF",
+    b"Obj\x01", b"\x80\x02", b"\x80\x03", b"\x80\x04", b"\x80\x05", b"\xac\xed", b"%PDF-",
+)
+#: Control bytes that text does not hold. Not NUL (`env -0` separates lines by it), tab, a
+#: line or page break, BEL, backspace or ESC.
+_CONTROL_BYTES = bytes([*range(1, 7), *range(0x0E, 0x1B), *range(0x1C, 0x20), 0x7F])
+#: The words a name rule starts from, where a value can follow: not `max_tokens`. One
+#: pattern each, so that each search is for a literal. Looked for in lower-cased bytes.
+_NAME_WORD_RES = tuple(
+    re.compile(word + rb"""(?=[\\"'\]\s:=_\-\x07\x08\x1b\x91-\x94])""")
+    for word in (
+        rb"pass(?:word|wd|phrase)", rb"secret(?:[_\-]?key)?", rb"token",
+        rb"api[_ \-]?key", rb"access[_ \-]?key",
+    )
+)
+#: Terminal codes and line continuations, which can stand inside a name.
+_SPLITTING_BYTES_RE = re.compile(rb"\x1b\[[0-?]{0,64}[ -/]{0,8}[@-~]|[\x07\x08\x1b]|\\\r?\n[ \t]*")
+#: Bytes that are not UTF-8 and no Latin-1 letter, as ``surrogateescape`` reads them: no
+#: value goes over one. 0xC0-0xFF are letters there, and can be part of a value.
+_STRAY_BYTES_RE = re.compile(r"([\udc80-\udcbf]+)")
+#: No shorter piece of text holds a name and a value.
+_SHORTEST_NAMED = 12
+#: cp1252's curly quotes, as ``surrogateescape`` reads them: quotes to a name rule. The text
+#: is read once as it is and once with these, so nothing is masked that was not before.
+_CP1252_QUOTES = str.maketrans({0xDC91: "'", 0xDC92: "'", 0xDC93: '"', 0xDC94: '"'})
+_ASCII_QUOTE_RE = re.compile(r"""["']""")
+_WRITTEN_QUOTE_RE = re.compile("[\"'\udc91-\udc94]")
+
+
+def _readings(text: str) -> tuple[str, ...]:
+    """*text*, and *text* with cp1252's quotes read as quotes where it has any."""
+    quoted = text.translate(_CP1252_QUOTES)
+    return (text,) if quoted == text else (text, quoted)
+
+
+def _with_quotes_of(masked: str, original: str) -> str:
+    """*masked* with each quote written as *original* wrote it: masking takes no quote."""
+    written = _WRITTEN_QUOTE_RE.findall(original)
+    if len(written) != len(_ASCII_QUOTE_RE.findall(masked)):
+        return masked
+    marks = iter(written)
+    return _ASCII_QUOTE_RE.sub(lambda _m: next(marks), masked)
+
+
+#: A byte-order mark that shows UTF-16 text, and the codec behind it.
+_UTF16_BOMS = {codecs.BOM_UTF16_LE: "utf-16-le", codecs.BOM_UTF16_BE: "utf-16-be"}
+
+
+def _utf16_text(data: bytes, ref: str) -> tuple[str, str] | None:
+    """``(codec, text)`` of a text file written as UTF-16 with a byte-order mark, else None.
+
+    As PowerShell's ``>`` writes. Read as bytes, no rule sees a value in it.
+    """
+    codec = _UTF16_BOMS.get(data[:2])
+    if codec is None or data.startswith(codecs.BOM_UTF32_LE):
+        return None
+    if not ref.lower().endswith(_TEXT_SUFFIXES):
+        return None
+    try:
+        return codec, data[2:].decode(codec)
+    except UnicodeDecodeError:
+        return None
+
+
+def _between_stray_bytes(text: str) -> Iterator[tuple[int, int]]:
+    """The spans of *text* between its stray bytes, one at a time: a file full of them
+    would otherwise be held as millions of small strings."""
+    start = 0
+    for stray in _STRAY_BYTES_RE.finditer(text):
+        yield start, stray.start()
+        start = stray.end()
+    yield start, len(text)
+
+
+def _holds_name_word(data: bytes) -> bool:
+    lowered = data.lower()
+    if any(word.search(lowered) for word in _NAME_WORD_RES):
+        return True
+    joined = _SPLITTING_BYTES_RE.sub(b"", lowered)
+    return len(joined) != len(lowered) and any(word.search(joined) for word in _NAME_WORD_RES)
+
+
+def _holds_named_text(fh: BinaryIO, ref: str) -> bool:
+    """Whether *fh* is text in which a name rule may find a value to mask (see above).
+
+    It stops at the first byte that shows a binary, so a large binary costs little.
+    """
+    if not ref.lower().endswith(_TEXT_SUFFIXES):
+        return False
+    named = False
+    tail = b""
+    for chunk in iter(lambda: fh.read(1 << 20), b""):
+        checkpoint()
+        if not tail and (chunk.startswith(_BINARY_SIGNATURES) or chunk[257:262] == b"ustar"):
+            return False
+        window = tail + chunk
+        if b"\0\0" in window or len(chunk.translate(None, _CONTROL_BYTES)) != len(chunk):
+            return False
+        named = named or _holds_name_word(window)
+        tail = window[-256:]
+    return named
+
+
 #: Window and overlap for streaming an artifact over MAX_ARTIFACT_SCAN_BYTES.
 #: The overlap bounds the longest match that is always seen whole.
 _STREAM_WINDOW_BYTES = 8 * 1024 * 1024
@@ -3000,44 +3325,177 @@ def _byte_windows(fh: BinaryIO, digest: Any) -> Iterator[tuple[int, bytes, bool]
         carry = window[len(window) - keep:]
 
 
-def _extend_cut(text: str, safe: int, stop: int, overlap: int) -> int:
-    """*safe*, or the end of the last match that starts before it.
+#: What a rule may read after its match: the closing quote and the bracket behind a field's
+#: value, or the END line behind a key. A cut in there would lose the match.
+_MATCH_TAIL_RE = re.compile(
+    r"""(?:\\*+["'])?+(?:\s|\\++[rnt]){0,64}+(?:[,}\]]|-----END )?+"""
+)
 
-    Only a match starting within one overlap of *safe* can cross it (the overlap
-    bounds the match length); *stop* ends the search, so the work is bounded by the
-    overlap, not by the text. A compiled pattern given *pos* still sees the text
-    before it for look-behinds and word boundaries.
+
+#: A part that began right behind one of these would lose what says that the ``token`` there
+#: marks a place in a list (:data:`_PAGING_WORDS`), and mask it.
+_PAGING_BEHIND_RE = re.compile("(?:" + "|".join(_PAGING_WORDS) + r")[ _-]\Z")
+_PAGING_BEHIND_CHARS = max(len(word) for word in _PAGING_WORDS) + 1
+
+
+def _match_spans(
+    text: str, start: int, stop: int, rules: list[dict[str, Any]]
+) -> Iterator[tuple[int, int]]:
+    """The span of every match of *rules* in ``text[start:stop]``, as offsets of *text*.
+
+    A compiled pattern given *start* still sees the text before it for look-behinds
+    and word boundaries. A rule's ``body`` is read where it has one, the pattern
+    without its boundaries: a value with another key right behind it is matched only
+    once that key is replaced, and a cut must not have separated it from its name.
     """
-    cut = safe
-    lookback = max(0, safe - overlap)
-    region_end = min(stop, safe + overlap)
-    for rule in _RULES:
-        for m in rule["pattern"].finditer(text, lookback, region_end):
-            if m.start() >= safe:
-                break
-            if m.end() > cut:
-                cut = m.end()
+    for rule in rules:
+        checkpoint()
+        for m in rule.get("body", rule["pattern"]).finditer(text, start, stop):
+            yield m.span()
+    part = text[start:stop]
     # The same without control sequences. The whole match counts, not just
     # the secret: an anchoring key name must stay with its value.
-    for view in views(text[lookback:region_end]):
-        for rule in _RULES:
-            for m in rule["pattern"].finditer(view.text):
-                start, end = view.span(*m.span())
-                if lookback + start < safe:
-                    cut = max(cut, lookback + end)
-    return cut
+    for view in views(part):
+        for rule in rules:
+            checkpoint()
+            for m in rule.get("body", rule["pattern"]).finditer(view.text):
+                first, last = view.span(*m.span())
+                yield start + first, start + last
+    # A name with a gap too long to match is refused, not matched: it counts too.
+    try:
+        for m in _long_gaps(part):
+            yield start + m.start(), start + m.end()
+    except RecursionError:  # as in :func:`_pieces`, which then refuses the whole text
+        return
 
 
-def _text_segments(fh: BinaryIO, digest: Any) -> Iterator[str]:
+def _protected_spans(
+    text: str, lo: int, hi: int, overlap: int, rules: list[dict[str, Any]],
+    between_strays: bool = False,
+) -> list[tuple[int, int]]:
+    """The stretches that a cut in ``(lo, hi]`` must not fall inside, merged and ascending.
+
+    A match of at most *overlap* characters that crosses such a cut lies whole within
+    one overlap of the range, so only that much is read. With *between_strays* the
+    text is matched as :meth:`SecretScannerV0._mask_named_in_text` matches it.
+    """
+    start, stop = max(0, lo - overlap), min(len(text), hi + overlap)
+    if not between_strays:
+        found = list(_match_spans(text, start, stop, rules))
+    else:
+        found = []
+        for reading in _readings(text[start:stop]):
+            for first, last in _between_stray_bytes(reading):
+                if last - first >= _SHORTEST_NAMED:
+                    piece = reading[first:last]
+                    found += (
+                        (start + first + a, start + first + b)
+                        for a, b in _match_spans(piece, 0, len(piece), rules)
+                    )
+    merged: list[tuple[int, int]] = []
+    for first, last in sorted(found):
+        tail = _MATCH_TAIL_RE.match(text, last)
+        last = tail.end() if tail else last
+        # Matches that only touch leave a place to cut between them.
+        if merged and first < merged[-1][1]:
+            merged[-1] = (merged[-1][0], max(merged[-1][1], last))
+        else:
+            merged.append((first, last))
+    return merged
+
+
+def _clean_cuts(
+    text: str, lo: int, hi: int, overlap: int, rules: list[dict[str, Any]],
+    between_strays: bool, *, backwards: bool,
+) -> Iterator[int]:
+    """The positions in ``(lo, hi]`` that follow whitespace and split no match.
+
+    Cuts follow whitespace because rules anchor on word boundaries and look-behinds:
+    a cut inside a run of word characters would give the next part a different
+    context than the whole text has.
+    """
+    after_space = [m.end() for m in _WHITESPACE_RE.finditer(text, lo, hi)]
+    if not after_space:
+        return
+    spans = _protected_spans(text, lo, hi, overlap, rules, between_strays)
+    starts = [start for start, _end in spans]
+    for position in reversed(after_space) if backwards else after_space:
+        before = bisect.bisect_left(starts, position)
+        if (not before or spans[before - 1][1] <= position) and not _PAGING_BEHIND_RE.search(
+            text, max(0, position - _PAGING_BEHIND_CHARS), position
+        ):
+            yield position
+
+
+#: How many overlaps are read at once when the first one held no clean cut. Each read
+#: takes one overlap more on both sides, so longer ones cost less per character.
+_CUT_SEARCH_GROWTH = 8
+
+
+def _last_clean_cut(
+    text: str, floor: int, upto: int, overlap: int, rules: list[dict[str, Any]],
+    between_strays: bool = False,
+) -> int:
+    """The last clean cut in ``(floor, upto]``, or *floor* if there is none."""
+    hi, step = upto, max(1, overlap)
+    while hi > floor:
+        lo = max(floor, hi - step)
+        cuts = _clean_cuts(text, lo, hi, overlap, rules, between_strays, backwards=True)
+        cut = next(cuts, None)
+        if cut is not None:
+            return cut
+        hi, step = lo, max(1, overlap) * _CUT_SEARCH_GROWTH
+    return floor
+
+
+def _first_clean_cut(
+    text: str, after: int, stop: int, overlap: int, rules: list[dict[str, Any]]
+) -> int:
+    """The first clean cut in ``(after, stop]``, or *stop* if there is none."""
+    lo, step = after, max(1, overlap)
+    while lo < stop:
+        hi = min(stop, lo + step)
+        cut = next(_clean_cuts(text, lo, hi, overlap, rules, False, backwards=False), None)
+        if cut is not None:
+            return cut
+        lo, step = hi, max(1, overlap) * _CUT_SEARCH_GROWTH
+    return stop
+
+
+def _forced_cut(
+    text: str, safe: int, overlap: int, limit: int, rules: list[dict[str, Any]],
+    between_strays: bool,
+) -> int:
+    """Where to cut a text of *limit* characters or more that has no clean cut.
+
+    *safe*, or an edge of the match around it: its start, or, where that would carry
+    too much, its end if the match was read to one. Documented residual: a match
+    longer than the overlap, or matches that run into one another over the whole
+    text, can be split.
+    """
+    for start, end in _protected_spans(text, safe, safe, overlap, rules, between_strays):
+        if start < safe < end:
+            if start and len(text) - start < limit:
+                return start
+            return end if end < len(text) else safe
+    return safe
+
+
+def _text_segments(fh: BinaryIO, digest: Any, errors: str = "replace") -> Iterator[str]:
     """Decoded text of *fh* as consecutive segments that tile it exactly.
 
     Each segment ends at least :data:`_STREAM_OVERLAP_BYTES` before the decoded
-    window's end, extended to the end of any match that starts before that point,
-    so a match up to the overlap's length is never split. *digest*, if given, is
-    updated with the raw bytes.
+    window's end, after whitespace and inside no match (:func:`_last_clean_cut`),
+    so a match up to the overlap's length is never split. What follows is carried
+    into the next read, at most :data:`_STREAM_MAX_CARRY_WINDOWS` windows of it.
+    *digest*, if given, is updated with the raw bytes. ``surrogateescape`` is read
+    for :meth:`SecretScannerV0._mask_named_in_text`, so by its rules.
     """
-    decoder = codecs.getincrementaldecoder("utf-8")(errors="replace")
+    decoder = codecs.getincrementaldecoder("utf-8")(errors=errors)
+    named_only = errors == "surrogateescape"
+    rules = _NAME_RULES if named_only else _RULES
     carry = ""
+    searched = 0  # up to here the carried text has no clean cut: more text adds none
     while True:
         raw = fh.read(_STREAM_WINDOW_BYTES)
         if digest is not None:
@@ -3049,20 +3507,18 @@ def _text_segments(fh: BinaryIO, digest: Any) -> Iterator[str]:
                 yield text
             return
         safe = max(0, len(text) - _STREAM_OVERLAP_BYTES)
-        cut = _extend_cut(text, safe, len(text), _STREAM_OVERLAP_BYTES)
-        # Cut just after whitespace: rules anchor on word boundaries and
-        # look-behinds, so a cut inside a run of word characters would give the
-        # next segment a different context than the whole file has.
-        space = _WHITESPACE_RE.search(text, cut)
-        if space is not None:
-            cut = space.end()
-        elif len(text) < _STREAM_MAX_CARRY_WINDOWS * _STREAM_WINDOW_BYTES:
-            cut = 0  # no clean cut yet: carry the whole window into the next read
-        # else: a whitespace-free run longer than the carry bound is cut where
-        # it is (documented residual: matches at that one point may differ).
+        cut = _last_clean_cut(
+            text, searched, safe, _STREAM_OVERLAP_BYTES, rules, named_only
+        )
+        if cut == searched:
+            cut = 0
+        limit = _STREAM_MAX_CARRY_WINDOWS * _STREAM_WINDOW_BYTES
+        if len(text) - cut >= limit:
+            cut = _forced_cut(text, safe, _STREAM_OVERLAP_BYTES, limit, rules, named_only)
         if cut:
             yield text[:cut]
         carry = text[cut:]
+        searched = max(0, safe - cut)
 
 
 def _stream_hash(fh: BinaryIO) -> str:
@@ -3196,10 +3652,11 @@ class SecretScannerV0:
         staged: StagedRedaction | None = None,
         as_written: Mapping[str, bytes] | None = None,
     ) -> None:
-        """*all_streams*: the main pass also scans every other ``*.jsonl`` at the capsule's
-        root. Capture passes it, so ``capsule.yaml``, written after that pass, is never on
-        disk beside a raw stream. ``nova redact`` does not: a finished capsule may hold
-        signed files added after capture.
+        """*all_streams*: the main pass also scans every other file the capsule keeps
+        (:func:`iter_other_targets`). Capture passes it, so ``capsule.yaml``, written after
+        that pass, is never on disk beside a raw stream, and a masker reads each file after
+        the built-in rules. ``nova redact`` does not: a finished capsule may hold signed
+        files added after capture.
 
         *staged*: rewrites and removals are held there instead of made, so a scan that
         stops has changed nothing. *as_written*: ``ref -> bytes`` to scan in place of a
@@ -3376,24 +3833,7 @@ class SecretScannerV0:
         structured = dict(_SCAN_TARGETS)
         fixed = dict(ARTIFACT_SCAN_TARGETS)
         dirs = dict(ARTIFACT_SCAN_DIRS)
-        found: list[Path] = []
-        def _not_listed(exc: OSError) -> None:
-            self._unread.add(Path(exc.filename or self._dir))
-
-        for dirpath, dirnames, filenames in os.walk(
-            self._dir, onerror=_not_listed, followlinks=False
-        ):
-            if Path(dirpath) == self._dir:
-                dirnames[:] = [d for d in dirnames if d not in _RESIDUAL_EXCLUDED_DIRS]
-            dirnames.sort()
-            for name in filenames:
-                path = Path(dirpath) / name
-                try:
-                    if _is_regular_file(path):
-                        found.append(path)
-                except OSError:  # listed, but the folder cannot be searched
-                    self._unread.add(Path(dirpath))
-        for path in sorted(found):
+        for path in _regular_files(self._dir, self._unread.add):
             ref = path.relative_to(self._dir).as_posix()
             if ref in _RESIDUAL_EXCLUDED:
                 continue
@@ -3464,15 +3904,18 @@ class SecretScannerV0:
 
     def _replace(self, ref: str, data: bytes | Iterable[bytes], file_mode: int) -> None:
         if self._staged is None:
-            replace_capsule_file(
-                self._dir, ref, data, operation=_SCAN_OPERATION, file_mode=file_mode
-            )
+            with writable_folder(self._dir, ref):
+                replace_capsule_file(
+                    self._dir, ref, data, operation=_SCAN_OPERATION, file_mode=file_mode
+                )
         else:
             self._staged.replace(ref, data, file_mode=file_mode)
 
     def _remove(self, path: Path) -> None:
         if self._staged is None:
-            path.unlink()
+            ref = path.relative_to(self._dir).as_posix()
+            with writable_folder(self._dir, ref):
+                remove_capsule_file(self._dir, ref, operation=_SCAN_OPERATION)
         else:
             self._staged.remove(path.relative_to(self._dir).as_posix())
 
@@ -3489,6 +3932,27 @@ class SecretScannerV0:
                 findings=[],
                 hash_before=_EMPTY_HASH,
                 hash_after=_EMPTY_HASH,
+                skip_reason=reason[:500],
+            ),
+            [],
+            0,
+        )
+
+    def _unreadable(
+        self, ref: str, kind: str
+    ) -> tuple[dict[str, Any], list[dict[str, Any]], int]:
+        """A skipped target for a file that may not be opened.
+
+        The scan goes on, so the maskers still run and withhold this one file rather
+        than a failed finalisation withholding all of them. One that stays unreadable
+        fails ``evidence_digests``: it is never sealed unread.
+        """
+        reason = f"the file {ref} cannot be read, so it was not read"
+        logger.warning("novafabric.secrets: %s", reason)
+        return (
+            self._target(
+                kind, ref, bytes_scanned=0, findings=[],
+                hash_before=_EMPTY_HASH, hash_after=_EMPTY_HASH,
                 skip_reason=reason[:500],
             ),
             [],
@@ -3529,7 +3993,14 @@ class SecretScannerV0:
         # No finding means no rule matched, so redacting would scan it all again
         # to replace nothing.
         if findings:
-            content = keep_structure(ref, content, self._redact_text(content))
+            masked = keep_structure(ref, content, self._redact_text(content))
+            if ref == "energy-receipts.jsonl":  # its lines carry a hash of themselves
+                from novafabric.energy._receipt import (  # noqa: PLC0415
+                    rehash_redacted_receipts,
+                )
+
+                masked = rehash_redacted_receipts(content, masked)
+            content = masked
         redacted = _unshield(content, signatures).encode("utf-8")
         removed = 0
         if redacted != original:
@@ -3558,6 +4029,10 @@ class SecretScannerV0:
             fh = self._open(ref)
         except (CapsuleEntryError, IsADirectoryError, NotADirectoryError) as exc:
             return self._refused(ref, kind, exc)
+        except PermissionError:
+            if self._staged is not None:
+                raise  # a redaction must not succeed past what it did not read
+            return self._unreadable(ref, kind)
         with fh:
             return self._scan_open_artifact(path, fh, ref, kind)
 
@@ -3583,6 +4058,20 @@ class SecretScannerV0:
         findings = self._binary_findings(original, len(original), kind, ref, 0)
         hash_before = _sha256(original)
         if not findings:
+            wide = _utf16_text(original, ref)
+            if wide is not None:
+                masked_wide = self._mask_utf16(
+                    ref, kind, original, wide, stat.S_IMODE(st.st_mode), hash_before
+                )
+                if masked_wide is not None:
+                    return masked_wide
+            data = io.BytesIO(original)
+            if _holds_named_text(data, ref):
+                masked = self._mask_named_in_text(
+                    data, ref, kind, len(original), stat.S_IMODE(st.st_mode), hash_before
+                )
+                if masked is not None:
+                    return masked
             return (
                 self._target(
                     kind, ref,
@@ -3614,6 +4103,26 @@ class SecretScannerV0:
             len(original),
         )
 
+    def _mask_utf16(
+        self, ref: str, kind: str, original: bytes, wide: tuple[str, str],
+        file_mode: int, hash_before: str,
+    ) -> tuple[dict[str, Any], list[dict[str, Any]], int] | None:
+        """Mask UTF-16 text as any text, written back as it was; None when nothing matches."""
+        codec, text = wide
+        findings = self._span_findings(text, _RULES, kind, ref, 0)
+        if not findings:
+            return None
+        redacted = original[:2] + self._redact_text(text).encode(codec, errors="replace")
+        self._replace(ref, redacted, file_mode)
+        return (
+            self._target(
+                kind, ref, bytes_scanned=len(original), findings=findings,
+                hash_before=hash_before, hash_after=_sha256(redacted),
+            ),
+            findings,
+            max(0, len(original) - len(redacted)),
+        )
+
     def _scan_large_artifact(
         self, path: Path, fh: BinaryIO, ref: str, kind: str, size: int, file_mode: int
     ) -> tuple[dict[str, Any], list[dict[str, Any]], int]:
@@ -3631,7 +4140,16 @@ class SecretScannerV0:
         first = fh.read(_STREAM_WINDOW_BYTES)
         fh.seek(0)
         if _looks_binary(first):
-            return self._scan_large_binary(path, fh, ref, kind, size)
+            dropped_or_kept = self._scan_large_binary(path, fh, ref, kind, size)
+            if dropped_or_kept[1]:  # it has a key, so it is gone
+                return dropped_or_kept
+            fh.seek(0)
+            if _holds_named_text(fh, ref):
+                hash_before = dropped_or_kept[0]["hash_before_redaction"]
+                masked = self._mask_named_in_text(fh, ref, kind, size, file_mode, hash_before)
+                if masked is not None:
+                    return masked
+            return dropped_or_kept
         before = hashlib.sha256()
         findings: list[dict[str, Any]] = []
         offset = 0
@@ -3656,6 +4174,92 @@ class SecretScannerV0:
             nonlocal written
             for segment in _text_segments(fh, None):
                 chunk = self._redact_text(segment).encode("utf-8")
+                after.update(chunk)
+                written += len(chunk)
+                yield chunk
+
+        self._replace(ref, redacted(), file_mode)
+        return (
+            self._target(
+                kind, ref, bytes_scanned=size, findings=findings,
+                hash_before=hash_before, hash_after="sha256:" + after.hexdigest(),
+            ),
+            findings,
+            max(0, size - written),
+        )
+
+    def _mask_named_in_text(
+        self, fh: BinaryIO, ref: str, kind: str, size: int, file_mode: int, hash_before: str
+    ) -> tuple[dict[str, Any], list[dict[str, Any]], int] | None:
+        """Mask what a name marks in text that has some bad bytes; only the values change.
+
+        None when there is nothing to mask, or when the text cannot be read within the
+        scan's limits: the file then stays as it is.
+        """
+        whole = size <= _STREAM_WINDOW_BYTES
+
+        def segments() -> Iterator[str]:
+            # A byte that is not UTF-8 becomes a lone surrogate, written back as it was.
+            fh.seek(0)
+            if whole:
+                yield fh.read().decode("utf-8", errors="surrogateescape")
+            else:
+                yield from _text_segments(fh, None, "surrogateescape")
+
+        findings: list[dict[str, Any]] = []
+        offset = 0
+        for segment in segments():
+            # Each rule sees only what lies between the stray bytes.
+            first_of_segment = len(findings)
+            for reading in _readings(segment):
+                seen = {f["byte_offset"] for f in findings[first_of_segment:]}
+                for start, end in _between_stray_bytes(reading):
+                    checkpoint()
+                    if end - start >= _SHORTEST_NAMED:
+                        piece = reading[start:end]
+                        matches = _matches(piece, _NAME_RULES)
+                        if any(m[2] is _SCAN_LIMIT_RULE for m in matches):
+                            return None
+                        findings += (
+                            f
+                            for f in self._match_findings(
+                                piece, matches, kind, ref, offset + start, None
+                            )
+                            if f["byte_offset"] not in seen
+                        )
+            offset += len(segment)
+        if not findings:
+            return None
+        after = hashlib.sha256()
+        written = 0
+
+        def mask_pieces(segment: str) -> str:
+            parts: list[str] = []
+            done = 0
+            for start, end in _between_stray_bytes(segment):
+                checkpoint()
+                if end - start < _SHORTEST_NAMED:
+                    continue
+                piece = segment[start:end]
+                masked = _redact(piece, _NAME_RULES, self._strategy_for)
+                if masked != piece:
+                    parts += (segment[done:start], masked)
+                    done = end
+            parts.append(segment[done:])
+            return "".join(parts)
+
+        def redacted() -> Iterator[bytes]:
+            nonlocal written
+            for segment in segments():
+                text = mask_pieces(segment)
+                quoted = text.translate(_CP1252_QUOTES)
+                if quoted != text:
+                    masked = mask_pieces(quoted)
+                    if masked != quoted:
+                        text = _with_quotes_of(masked, text)
+                if whole:  # quotes a JSON or YAML value that the marker would retype
+                    text = keep_structure(ref, segment, text)
+                chunk = text.encode("utf-8", errors="surrogateescape")
                 after.update(chunk)
                 written += len(chunk)
                 yield chunk
@@ -4033,14 +4637,9 @@ class SecretScannerV0:
 
         artifacts = list(self._artifact_targets())
         self._refuse_unread()
-        targets.extend(self._skipped_folders(set()))
         if self._all_streams:
-            listed = {name for name, _ in (*_SCAN_TARGETS, *ARTIFACT_SCAN_TARGETS)}
-            artifacts += [
-                (path, path.name, OTHER_FILE_KIND)
-                for path in sorted(self._dir.glob("*.jsonl"))
-                if path.name not in listed and path.is_file() and not path.is_symlink()
-            ]
+            artifacts += list(iter_other_targets(self._dir, self._unread.add))
+        targets.extend(self._skipped_folders(set()))
         for path, ref, kind in artifacts:
             checkpoint()
             target, file_findings, removed = self._scan_artifact(path, ref, kind)

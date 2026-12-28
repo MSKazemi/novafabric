@@ -10,6 +10,7 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import (
     Ed25519PublicKey,
 )
 
+from novafabric._bounded_read import read_regular_bytes
 from novafabric._safe_path import atomic_write_bytes, write_private_file
 
 
@@ -35,8 +36,7 @@ class LocalSigner:
                 the installed ``cryptography`` cannot load). Every caller
                 reports ``OSError``/``ValueError`` as a clean error.
         """
-        with open(private_key_path, "rb") as fh:
-            data = fh.read()
+        data = read_regular_bytes(private_key_path)
         try:
             key = serialization.load_pem_private_key(data, password=None)
         except TypeError as exc:

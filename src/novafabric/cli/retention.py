@@ -591,7 +591,9 @@ class _Sweep:
         """
         return sorted(str(u.path.absolute()) for u in self.unreadable)
 
-    def preview(self, registry: str, plan: list[PlannedDecision]) -> list[RetentionActionRecord]:
+    def preview(
+        self, registry: str, plan: list[PlannedDecision], retention_months: int | None = None
+    ) -> list[RetentionActionRecord]:
         """Dry-run *plan* over apply's own inventory: shows the skips apply would make.
 
         The excluded items are shown as if the policy included them: beside the others,
@@ -605,6 +607,7 @@ class _Sweep:
             hold_roots=self.locations,
             pepper=_pii_pepper(),
             read_keys=_subject_keys,
+            retention_months=retention_months,
         )
         records = executor.execute(
             self.plan if excluded else plan,
@@ -841,6 +844,13 @@ def _emit_records(
             "tell which subject a capsule names (pii_pepper_unavailable).",
             err=True,
         )
+    if any((r.reason or "").startswith("inventory_incomplete") for r in records):
+        typer.echo(
+            "Note: a capsule that cannot be examined can stop the crypto-shred of any subject "
+            "(inventory_incomplete), not only its own. Repair each named capsule, or delete or "
+            "purge it, then run again; --json lists them under unknown_subjects.",
+            err=True,
+        )
     notice = sweep.notice(registry)
     if json_out:
         payload = plan_record(
@@ -1025,7 +1035,9 @@ def apply_cmd(
 
     A purge also removes the run's search, lineage, metadata and query-cache
     rows, then VACUUMs those SQLite databases once. That takes time and free disk
-    in proportion to their size; a database in use is reported on stderr.
+    in proportion to their size; a database in use is reported on stderr. Words
+    of purged runs can stay in the search index; only `nova search --reindex
+    --all` removes them.
 
     Capture capsules (capsule.yaml, written by `nova capture` and the adapters)
     are acted on only when retention-policy.yaml sets
@@ -1220,13 +1232,15 @@ def apply_cmd(
             + _leftover_advice(resolved_dir, tomb, registry, capsule_dir),
             err=True,
         )
+    from novafabric.retention.derived import scrub_advice  # noqa: PLC0415
+
     for failure in executor.scrub_failures:
         typer.echo(
-            f"Warning: purged, but deleted text may remain in {failure}. "
-            "Stop what is using the database and run VACUUM on it.",
+            f"Warning: deleted text may remain in {failure}. "
+            f"Stop what is using the database, then {scrub_advice(failure)}.",
             err=True,
         )
-    excluded = sweep.preview(registry, sweep.excluded)
+    excluded = sweep.preview(registry, sweep.excluded, retention_months)
     mode = "dry-run" if dry_run else "apply"
     _emit_records(
         records, registry=registry, mode=mode, json_out=json_out,
@@ -1343,11 +1357,12 @@ def status_cmd(
     resolved_dir = capsule_dir if capsule_dir is not None else _default_capsule_dir()
     sweep = _build_plan(registry, resolved_dir, worm_db, None)
     now = datetime.now(tz=timezone.utc)
-    # Due items apply would refuse (unknown subjects): the same check, via the preview.
+    # Due items apply would refuse (unknown subjects) or defer: the same check, via the preview.
     refused = {
         d.item.item_id
         for d, r in zip(sweep.acted, sweep.preview(registry, sweep.acted), strict=True)
-        if d.decision is Decision.DUE and r.outcome is SweepOutcome.SKIPPED
+        if d.decision is Decision.DUE
+        and r.outcome in (SweepOutcome.SKIPPED, SweepOutcome.DEFERRED)
     }
 
     rows = status_rows(

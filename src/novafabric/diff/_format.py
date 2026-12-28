@@ -4,6 +4,7 @@ import json
 from typing import Any
 
 from novafabric._oneline import DEFAULT_LIMIT, PATH_LIMIT, one_line
+from novafabric.capture.hooks._otel_genai import REQUEST_SETTING_NAMES
 from novafabric.diff._first_divergence import format_first_divergence
 from novafabric.diff._report import DiffReport
 from novafabric.diff._withheld import NOT_RECORDED
@@ -49,19 +50,59 @@ def content_not_comparable_messages(report: DiffReport) -> list[str]:
 
 
 def not_recorded_messages(report: DiffReport) -> list[str]:
-    """One sentence per stream or message a run left out at its capture level."""
-    return [
+    """One sentence per stream or message a run left out at its capture level, and one
+    per reason request settings were not compared."""
+    messages = [
         f"{name}: content not recorded, not compared ({reason})"
         if reason != NOT_RECORDED
         else f"{name}: {reason}, not compared"
         for name, reason in report.not_recorded.items()
     ]
+    if names := report.request_settings_not_compared:
+        messages.append(
+            "request settings that a run did not record (an older capsule, a value with no "
+            "JSON form such as a generator, or no digest key), not compared: "
+            f"{', '.join(_shown(name) for name in names)}"
+        )
+    if names := report.request_settings_other_key:
+        messages.append(
+            "request settings digested under different content-digest keys, not compared: "
+            f"{', '.join(_shown(name) for name in names)}. To compare them, capture both runs "
+            "with the same $NOVAFABRIC_HOME/content-digest.key (32 bytes, mode 0600)"
+        )
+    return messages
+
+
+def not_captured_messages(report: DiffReport) -> list[str]:
+    """One sentence per side and kind of call that capture did not record."""
+    run_ids = {"a": report.run_a_id, "b": report.run_b_id}
+    messages: list[str] = []
+    for side, counts in sorted(report.records_not_captured.items()):
+        run = f"run {side.upper()} ({_shown(run_ids[side], PATH_LIMIT)})"
+        if counts.get("report_unreadable"):
+            messages.append(
+                f"capture-health.json of {run} cannot be read, so it is not known "
+                "whether calls were lost"
+            )
+        for key, kind in (("model_calls", "model"), ("tool_calls", "tool")):
+            if count := counts.get(key):
+                up_to = "up to " if counts.get(f"{key}_uncertain") else ""
+                messages.append(
+                    f"capture of {run} did not record {up_to}{count} {kind} call(s) "
+                    "(capture-health.json), so they were not compared"
+                )
+    return messages
 
 
 def _no_diff_verdict(report: DiffReport) -> str:
     """The verdict line when nothing differs among what was compared."""
     if report.malformed_line_count or report.approximate_without_changes:
         return NO_DIFF_INCOMPLETE
+    if report.records_not_captured:
+        return (
+            "No differences found in what was captured; capture lost records or cannot "
+            "say, so the comparison is incomplete."
+        )
     if report.incomplete_captures:
         return (
             "No differences found in what was captured; a capture did not finish, "
@@ -203,6 +244,16 @@ def _shown(value: Any, limit: int = DEFAULT_LIMIT) -> str:
     return one_line(value, limit)
 
 
+def _settings_note(pair: dict[str, Any]) -> str:
+    """Which request settings changed: the name only, the record holds no value."""
+    names = [
+        name
+        for param in pair.get("changed_params") or []
+        if (name := str(param).removeprefix("gen_ai.request.")) in REQUEST_SETTING_NAMES
+    ]
+    return f" (request settings changed: {_shown(', '.join(names))})" if names else ""
+
+
 def _placeholder_note(pair: dict[str, Any]) -> str:
     """`` (replay placeholder: live, not recorded)`` for a pair holding a replay
     capsule placeholder: the replay never recorded that call's content."""
@@ -242,7 +293,10 @@ def format_text(report: DiffReport) -> str:
     if changed_models or added_models or removed_models:
         lines.append("Model calls:")
         for p in changed_models:
-            lines.append(f"  ~ call at span {_shown(p.get('span_id', '?'))}{_placeholder_note(p)}")
+            lines.append(
+                f"  ~ call at span {_shown(p.get('span_id', '?'))}"
+                f"{_placeholder_note(p)}{_settings_note(p)}"
+            )
         for p in added_models:
             lines.append(
                 f"  + call at span {_shown(p.get('span_id', '?'))} (added){_placeholder_note(p)}"
@@ -288,14 +342,19 @@ def format_text(report: DiffReport) -> str:
         for message in malformed:
             lines.append(f"  ! {message}")
 
+    not_captured = not_captured_messages(report)
+    if not_captured:
+        lines.append("Not captured (not compared):")
+        lines.extend(f"  ! {message}" for message in not_captured)
+
     not_comparable = content_not_comparable_messages(report)
     if not_comparable:
-        lines.append("Content not compared (keyed digests):")
+        lines.append("Content not compared:")
         for message in not_comparable:
             lines.append(f"  ? {message}")
-    if report.not_recorded:
+    if notes := not_recorded_messages(report):
         lines.append("Note (does not change the exit code):")
-        lines.extend(f"  ? {message}" for message in not_recorded_messages(report))
+        lines.extend(f"  ? {message}" for message in notes)
 
     definitions = tool_definition_messages(report)
     if definitions:
@@ -380,7 +439,7 @@ def format_github_annotations(report: DiffReport) -> str:
     )
     lines.extend(
         f"::warning title=NovaFabric Diff::{_annotation_data(m[:1].upper() + m[1:])}"
-        for m in content_not_comparable_messages(report)
+        for m in (*not_captured_messages(report), *content_not_comparable_messages(report))
     )
     lines.extend(
         f"::warning title=NovaFabric Diff::{_annotation_data(m)}"

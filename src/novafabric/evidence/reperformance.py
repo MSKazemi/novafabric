@@ -51,7 +51,7 @@ MatchVerdict = Literal["exact", "semantic-match", "mismatch", "not-compared"]
 #: and comparing nothing; and ``intervention``, which changes the replayed inputs by design.
 _NOT_COMPARED_NOTE = (
     "replay mode '{mode}' compared no output with the recorded run; this attestation records "
-    "that the replay completed, not that its result matched"
+    "{ended}, not that its result matched"
 )
 
 
@@ -166,7 +166,9 @@ def verdict_for(result: ReplayResult, *, binding: dict[str, Any] | None = None) 
     ``mocked`` replay makes one (its ``fidelity`` block, ADR-0321, compares the
     replayed process with the recorded run), so:
 
-    - a replay that did not succeed is ``mismatch`` (unchanged);
+    - a replay that did not succeed is ``mismatch``, except a ``semantic`` ``failure``: that
+      mode executes nothing, and fails only when a limit cut its comparison, so it found no
+      difference;
     - ``mocked`` with a ``faithful`` fidelity verdict whose required checks all compared and
       agreed, and whose comparison is bound (*binding*, from :func:`derive_binding`) to the
       original and replay capsules, is ``semantic-match``, unless the result says its network
@@ -176,7 +178,8 @@ def verdict_for(result: ReplayResult, *, binding: dict[str, Any] | None = None) 
       and execute nothing; ``intervention`` changes the inputs; ``mocked`` with no
       completed or no bound comparison) is ``not-compared``.
     """
-    if result.status != "success":
+    cut_comparison = result.mode == "semantic" and result.status == "failure"
+    if result.status != "success" and not cut_comparison:
         return "mismatch"
     if result.mode == "mocked":
         fidelity = _bound_fidelity(result, binding)
@@ -250,12 +253,18 @@ def build_reperformance_attestation(
     binding, unbound = _binding_for(capsule_dir, result, replay_capsule)
     match = verdict_for(result, binding=binding)
     if notes is None and match == "not-compared":
-        notes = _NOT_COMPARED_NOTE.format(mode=result.mode)
+        notes = _NOT_COMPARED_NOTE.format(
+            mode=result.mode,
+            ended="that the replay completed" if result.status == "success"
+            else f"a replay that ended with status '{result.status}'",
+        )
         if _fidelity_too_large(result):
             notes += (
                 f"; the fidelity comparison was dropped because it lists more than "
                 f"{MAX_CHECKS} checks"
             )
+        if result.mode == "semantic" and result.status != "success":
+            notes += "; a limit cut the similarity comparison, so there is no similarity score"
         if _coverage_incomplete(result):
             notes += "; the replay's network observation coverage is not complete"
         if unbound:

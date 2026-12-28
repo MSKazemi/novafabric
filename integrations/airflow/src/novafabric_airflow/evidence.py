@@ -3,7 +3,9 @@
 No Airflow import and no NovaFabric import.
 
 Capture is fail-open: without ``nova`` or a usable capsule root the command
-still runs, uncaptured. The check is fail-closed: only ``VALID`` is a pass.
+still runs, uncaptured, and a capsule directory that cannot be read afterwards
+leaves the command's exit status as it is, with no capsule claimed. The check is
+fail-closed: only ``VALID`` is a pass.
 The task identity in a reference is what the scheduler reported; nothing signs it.
 """
 
@@ -257,13 +259,18 @@ def capture(
     executable = shutil.which(nova or "nova")
     if executable is None:
         return _uncaptured(command, "the nova command was not found", stopper)
-    if not capsule_root or not Path(capsule_root).is_dir():
-        return _uncaptured(command, "the capsule root is not a directory", stopper)
-    out = Path(capsule_root).resolve() / attempt.directory_name() / uuid.uuid4().hex
+    # Even looking at the root can raise (no permission, a stale mount).
     try:
-        out.mkdir(parents=True)
+        if not capsule_root or not Path(capsule_root).is_dir():
+            problem = "the capsule root is not a directory"
+        else:
+            out = Path(capsule_root).resolve() / attempt.directory_name() / uuid.uuid4().hex
+            out.mkdir(parents=True)
+            problem = ""
     except OSError as exc:
-        return _uncaptured(command, f"cannot create the capsule directory: {exc.strerror}", stopper)
+        problem = f"cannot create the capsule directory: {exc.strerror}"
+    if problem:  # outside the try: an error of the command itself must not run it again
+        return _uncaptured(command, problem, stopper)
 
     try:
         exit_code = stopper.run(
@@ -272,7 +279,13 @@ def capture(
     except OSError as exc:
         # Only starting nova raises this, so neither it nor the command has run.
         return _uncaptured(command, f"the nova command cannot be started: {exc.strerror}", stopper)
-    capsules = [d for d in out.iterdir() if (d / "capsule.yaml").is_file()]
+    try:
+        capsules = [d for d in out.iterdir() if (d / "capsule.yaml").is_file()]
+    except OSError as exc:
+        # The command has run: raising here would fail it, and a retry would run it again.
+        reason = f"cannot read the capsule directory: {exc.strerror}"
+        log.warning("capture evidence not collected: %s", reason)
+        return Outcome(exit_code, UNAVAILABLE, None, reason)
     if len(capsules) != 1:
         return Outcome(exit_code, UNAVAILABLE, None, "nova capture wrote no capsule")
     return Outcome(exit_code, CAPTURED, str(capsules[0]), "")

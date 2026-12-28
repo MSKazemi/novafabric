@@ -63,15 +63,15 @@ class TestConstruction:
                 writer=_writer(tmp_path), parent_span_id="0" * 16,
             )
 
-    def test_strips_trailing_slash_from_upstream(self, tmp_path: Path) -> None:
+    def test_keeps_the_trailing_slash_of_the_upstream(self, tmp_path: Path) -> None:
         proxy = MCPHttpProxy(
             listen_host="127.0.0.1", listen_port=0,
             upstream_url="http://upstream.local/mcp/",
             writer=_writer(tmp_path), parent_span_id="0" * 16,
         )
-        # Internal field; this is the only place we cross the implementation
-        # boundary, to confirm the URL is normalized before forwarding.
-        assert proxy._upstream_url == "http://upstream.local/mcp"
+        with patch("httpx.post", side_effect=httpx.ConnectError("nope")) as post:
+            proxy.serve_one_request_for_test(b"{}")
+        assert post.call_args.args[0] == "http://upstream.local/mcp/"
 
 
 # ── tools/call over JSON-only response ───────────────────────────────────────
@@ -576,7 +576,7 @@ def listener(tmp_path: Path) -> Iterator[Callable[..., tuple[int, list[bytes]]]]
     forwarded: list[bytes] = []
     started: list[MCPHttpProxy] = []
 
-    def _upstream(method: str, url: str, **kwargs: Any) -> Any:
+    def _upstream(client: httpx.Client, method: str, url: str, **kwargs: Any) -> Any:
         forwarded.append(kwargs["content"])
         return contextlib.nullcontext(httpx.Response(200, json={}))
 
@@ -596,7 +596,7 @@ def listener(tmp_path: Path) -> Iterator[Callable[..., tuple[int, list[bytes]]]]
         started.append(proxy)
         return int(proxy._server.server_address[1]), forwarded
 
-    with patch("httpx.stream", _upstream):
+    with patch("httpx.Client.stream", _upstream):
         yield _start
     for proxy in started:
         proxy._server.shutdown()

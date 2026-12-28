@@ -25,6 +25,7 @@ from typing import Any
 from fastapi import APIRouter, Depends, Request, Response
 
 from novafabric.backup.inventory import DEFAULT_LIMIT, list_backup_sets
+from novafabric.serve import off_loop
 from novafabric.serve.http_cache import conditional_json
 from novafabric.serve.shown_paths import full_paths, shown_path, shown_text
 
@@ -36,7 +37,8 @@ def build_backup_status_router(verify_token: Callable[..., Any]) -> APIRouter:
     router = APIRouter(dependencies=[Depends(verify_token)], tags=["infra"])
 
     @router.get("/api/infra/backups")
-    async def backup_status_endpoint(request: Request) -> Response:
+    @off_loop.whole_handler
+    def backup_status_endpoint(request: Request) -> Response:
         configured = os.environ.get(BACKUP_DIR_ENV, "").strip()
         if not configured:
             payload: dict[str, Any] = {

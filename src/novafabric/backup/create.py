@@ -45,6 +45,7 @@ from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING, Callable, Optional
 
 from novafabric import __version__ as _nova_version
+from novafabric._bounded_read import FileTooLargeError, NotRegularFileError, read_regular_text
 from novafabric._capsule_dir_mismatch import first_capsule
 from novafabric._capsule_fs import CapsuleLinkError
 from novafabric._dsn import connect_bounds, libpq_args, redact_dsn
@@ -431,8 +432,12 @@ def create_backup(
         if config_src.is_file():
             redacted_config = "config.redacted.yaml"
             redacted_path = stage / redacted_config
+            try:
+                config_text = read_regular_text(config_src)
+            except (NotRegularFileError, FileTooLargeError) as exc:
+                raise BackupCreateError(f"Cannot read a component to back up: {exc}") from exc
             redacted_path.write_text(
-                redact_structured_text(config_src.name, config_src.read_text()),
+                redact_structured_text(config_src.name, config_text),
                 encoding="utf-8",
             )
             members.append(
@@ -864,7 +869,9 @@ def _collect_object_store(
             raise BackupCreateError(
                 f"Local WAL at {wal_db_path} has {poisoned} dead-lettered upload(s) "
                 "that will never be chained — a manifest-only set cannot cover them. "
-                "Resolve them, or pass --allow-pending-wal to record the gap and proceed."
+                "No nova command requeues them: repair the cause, then call "
+                "requeue_dead_lettered() and drain_wal() on your ObjectCapsuleStore "
+                "in Python, or pass --allow-pending-wal to record the gap and proceed."
             )
 
     fingerprint = BackendFingerprint(

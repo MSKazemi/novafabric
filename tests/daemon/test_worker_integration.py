@@ -20,10 +20,14 @@ def test_worker_runs_command_and_writes_capsule(tmp_path, monkeypatch):
             "argv": ["python", "-c", "print('hi')"],
             "cwd": str(tmp_path),
             "env": dict(os.environ),
+            "umask": 0o022,
+            "gid": os.getegid(),
+            "groups": sorted(os.getgroups()),
         },
     )
     devnull = os.open(os.devnull, os.O_RDWR)
     send_fds(parent_sock, [devnull, devnull, devnull])
+    write_frame(parent_sock, {"op": "start"})  # read once the worker has said `ready`
 
     pid = os.fork()
     if pid == 0:  # child: behave like the daemon's worker
@@ -44,12 +48,10 @@ def test_worker_runs_command_and_writes_capsule(tmp_path, monkeypatch):
     assert os.WIFEXITED(status)
     assert os.WEXITSTATUS(status) == 0
 
+    assert read_frame(parent_sock) == {"event": "ready"}
     msg = read_frame(parent_sock)
     parent_sock.close()
-    assert msg is not None
-    assert msg["event"] == "exit"
-    assert msg["code"] == 0
-    assert "capsule_dir" in msg
+    assert msg == {"event": "exit", "code": 0}
 
     capsules = list((tmp_path / "capsules").glob("*"))
     assert len(capsules) == 1

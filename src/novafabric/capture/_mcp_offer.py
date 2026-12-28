@@ -302,6 +302,14 @@ def identity_text(value: Any) -> str | None:
     return value[: _MAX_IDENTITY_CHARS - 1] + "…"
 
 
+def describes_session(result: Any) -> bool:
+    """Whether *result* answers for the session (``initialize``, ``server/discover``,
+    ``tools/list``) and not for one call. Replay sees these and no recorded call's."""
+    return isinstance(result, dict) and any(
+        key in result for key in ("protocolVersion", "supportedVersions", "tools")
+    )
+
+
 def server_identity(result: Any) -> tuple[str | None, str | None]:
     """The server's own ``(name, version)`` in a *result*, as :func:`identity_text`."""
     if not isinstance(result, dict):

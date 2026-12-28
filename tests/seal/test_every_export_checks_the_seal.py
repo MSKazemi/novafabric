@@ -273,10 +273,12 @@ def _document(name: str, out: Path) -> Any:
 def _check_labels(name: str, document: Any) -> None:
     """Every value the report read from the capsule says it is unverifiable."""
     if name == "export-annex-iv":
-        assert "unverifiable" in [e["evidence_source"] for e in document["elements"]]
+        sources = {e["evidence_source"] for e in document["elements"]}
+        assert "unverifiable" in sources and "capsule_verified" not in sources
     elif name == "export-nis2":
+        # A phase 1 report reads no value from the capsule, so none is vouched for.
         entries = document["completeness_summary"]
-        assert any("failed verification" in e["reason"] for e in entries)
+        assert "capsule_verified" not in {e["evidence_source"] for e in entries}
     elif name == "export-hipaa-proof":
         assert {a["evidence_source"] for a in document["identifiers"]} == {"unverifiable"}
         assert all(a["reason"] for a in document["identifiers"])

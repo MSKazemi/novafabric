@@ -404,6 +404,7 @@ def finalize_capsule(
     proof: dict[str, Any],
     masking_pipeline: Any = None,
     before_residual: Callable[[], None] | None = None,
+    after_residual: Callable[[dict[str, Any]], dict[str, Any]] | None = None,
     before_digests: Callable[[], None] | None = None,
     digests: Callable[[Path], dict[str, Any]] | None = None,
     seal: Callable[[Path, dict[str, Any]], str | None] | None = None,
@@ -416,7 +417,8 @@ def finalize_capsule(
     result = _finalize_capsule(
         capsule_dir, manifest, run_id=run_id, writer=writer, scanner=scanner, proof=proof,
         masking_pipeline=masking_pipeline, before_residual=before_residual,
-        before_digests=before_digests, digests=digests, seal=seal,
+        before_digests=before_digests, after_residual=after_residual, digests=digests,
+        seal=seal,
     )
     getattr(writer, "publish", lambda: None)()
     return result
@@ -432,6 +434,7 @@ def _finalize_capsule(
     proof: dict[str, Any],
     masking_pipeline: Any = None,
     before_residual: Callable[[], None] | None = None,
+    after_residual: Callable[[dict[str, Any]], dict[str, Any]] | None = None,
     before_digests: Callable[[], None] | None = None,
     digests: Callable[[Path], dict[str, Any]] | None = None,
     seal: Callable[[Path, dict[str, Any]], str | None] | None = None,
@@ -441,7 +444,9 @@ def _finalize_capsule(
     Call after ``capsule.yaml`` was written by :func:`write_redacted_manifest`
     and every other evidence file exists. *before_residual* runs immediately
     before the residual pass, for a file that must be scanned and bound but is
-    only known late (``nova capture``'s ``capture-health.json``). *before_digests*
+    only known late (``nova capture``'s ``capture-health.json``). *after_residual*
+    is given the proof once that pass is done and returns the one to write; it may
+    only remove bytes from a file, and updates that file's target. *before_digests*
     runs after the final redaction proof is written and before anything is hashed,
     for a file that is derived from the finished evidence and so cannot exist
     earlier (a replay's ``replay_result.yaml``): nothing may be written into the
@@ -483,6 +488,8 @@ def _finalize_capsule(
     # proof's after-hashes are reconciled to the bytes on disk. Only then is
     # the one final proof written, so evidence_digests binds it.
     proof = scanner.residual_scan(proof)
+    if after_residual is not None:
+        proof = after_residual(proof)
     writer.write_text("redaction-proof.json", json.dumps(proof, indent=2))
 
     if before_digests is not None:

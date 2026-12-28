@@ -440,22 +440,78 @@ store.stop_wal_drainer(timeout=5.0)   # True once the thread has exited
 
 The drainer is one daemon thread. Its first tick runs at once, so rows left by an
 earlier process get one attempt without the constructor waiting on NovaSeal. Each
-tick tries at most `max_per_tick` rows, oldest first, and stops at the first
-"NovaSeal unavailable". After a tick that tried rows and drained none, the wait
-grows exponentially, with random jitter, from `interval_s` up to `max_backoff_s`;
-a tick that drains a row resets it. A second `start_wal_drainer()` while one runs
-raises `WalDrainerAlreadyRunning`. `drain_wal(limit=N)` still drains by hand, and
-two drains on one store never overlap.
+tick tries at most `max_per_tick` rows and ends early at the first "NovaSeal
+unavailable", after two rows in a row for which the object store gave no answer,
+or at a failed write to the WAL. After a tick that tried rows and drained none,
+the wait grows exponentially, with random jitter, from `interval_s` up to
+`max_backoff_s`; a tick that drains a row resets it. A second
+`start_wal_drainer()` while one runs raises `WalDrainerAlreadyRunning`.
+`drain_wal(limit=N)` still drains by hand, and two drains on one store never
+overlap.
 
-A drain reads each uploaded object back before signing it. A missing or altered
-object is not committed; the row is counted as a failed attempt and is
-dead-lettered after `max_wal_attempts`. The same applies when a `novaseal.json`
-already at the capsule's key is not a seal of that capsule; `put_capsule()` then
-raises `CapsuleIntegrityError`.
+Ticks and `drain_wal(limit=N)` work through the pending rows in rounds: a round
+covers the rows that were waiting when it began, and the next one starts again at
+the oldest. So rows that keep failing do not hold back the others, and newly
+arriving rows do not keep a failed row from being retried. `drain_wal()` without a limit tries every row, oldest first. After a
+failure, capsules can therefore be committed in another order than they were
+uploaded. Many rows with no answer in one block (one jurisdiction's backend down,
+for example) are passed two per tick.
+
+A drain reads each uploaded object back before signing it. Whether a failed row
+counts an attempt, and is dead-lettered after `max_wal_attempts`, depends on the
+error:
+
+| Failure | Counted |
+|---|---|
+| NovaSeal does not sign | no |
+| An error of the S3, Azure or GCS client or its HTTP layer: network, timeout, throttling, 5xx, refused access or login, missing bucket | no |
+| Any other operating-system error (including a missing local key file or login token file), a WAL database error, a rejected upload checksum, an Object Lock that cannot be applied or read back, a chain commit conflict | no |
+| The object is gone (S3 `NoSuchKey`, Azure `BlobNotFound`, GCS "No such object") or its bytes are not the ones uploaded | yes |
+| AWS KMS rejects the wrapped data key (`InvalidCiphertextException`) | yes |
+| Everything else: a `novaseal.json` at the capsule's key that is not a seal of it, a damaged chain, a shredded or undecryptable object (including with a wrong or malformed local key file) | yes |
+
+An error that wraps another is judged by the outermost one in its chain of causes
+that the table names; the last line is for chains where none is named. A row that
+is not counted stays pending for as long as the error lasts, so it shows as a growing
+oldest-pending age, not as a dead-lettered row. This includes errors that will not
+go away by themselves, such as access denied to one object, or a damaged wrapped
+key under Azure Key Vault or GCP KMS. `put_capsule()` raises
+`CapsuleIntegrityError` when what is already at the key is not the capsule or its
+seal, and `WormPolicyViolation` when the retention lock of either cannot be
+confirmed. A drain leaves a row with an unconfirmed lock pending, uncounted. On
+Azure Blob with only a container-level immutability policy, set
+`container_policy_retention=True` on the adapter
+([developer guide](../developer-guide.md)); pending rows then drain.
+
+The NovaSeal leaf of a row is saved in the WAL before anything is committed, and
+used again, so a failing upload or commit does not sign the row again. With a
+`NovaSeal` signer, a saved leaf is dropped, and the row signed again, when the
+signing certificate changed or the Merkle log no longer holds that leaf (another
+log, or one restored from a backup). A `novaseal.json` already uploaded is never
+replaced, so it keeps the signature it was written with, as after `put_capsule()`. A failed
+WAL write ends the pass. A leaf that the WAL did not take is kept in memory, so the
+same store object does not sign that row again, and a row that was committed but
+could not be marked is found in the chain and not committed again.
+
+A dead-lettered row is not retried and is no longer in the pending count. List
+such rows, repair the cause, and requeue them; their attempts start again at zero.
+A requeued capsule that the chain already lists, because it was stored again, is
+not committed twice. No `nova` command does this:
+
+```python
+store.dead_lettered_count()
+store.dead_lettered_entries()      # [(row_id, WalEntry), ...]
+store.requeue_dead_lettered()      # or requeue_dead_lettered(row_id)
+store.drain_wal()
+```
+
+Earlier releases counted store errors too, so a WAL written by one of them can
+hold rows that an outage dead-lettered; requeueing recovers them.
 
 `store.pending_signature_count()` and `store.oldest_pending_age_s()` read the
-backlog from the WAL. To scrape them, register two gauges on a Prometheus registry
-your process owns (needs `prometheus-client`, in the `[server]` extra):
+backlog from the WAL. To scrape them, register the gauges on a Prometheus registry
+your process owns (needs `prometheus-client`, in the `[server]` extra); a third
+gauge counts the dead-lettered rows:
 
 ```python
 from prometheus_client import CollectorRegistry
@@ -469,6 +525,7 @@ register_wal_signature_gauges(store, registry)
 |---|---|---|
 | `nova_object_store_pending_signatures` | gauge | capsules waiting in the WAL; read at scrape time; NaN if the WAL cannot be read |
 | `nova_object_store_oldest_pending_signature_seconds` | gauge | age of the oldest waiting capsule; 0 when none; NaN if the WAL cannot be read |
+| `nova_object_store_dead_lettered_signatures` | gauge | rows no longer retried until requeued; NaN if the WAL cannot be read |
 
 These gauges are not on the `nova server` or `nova serve` `/metrics` endpoint,
 because neither process hosts the store. NovaFabric ships no alert rules; a

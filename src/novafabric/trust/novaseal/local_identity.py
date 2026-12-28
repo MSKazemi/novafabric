@@ -38,6 +38,7 @@ from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.x509.oid import NameOID
 
+from novafabric._bounded_read import read_regular_bytes, read_regular_text
 from novafabric._command_line import gap, nova_command
 from novafabric._safe_path import atomic_write_bytes, fsync_dir
 
@@ -153,15 +154,15 @@ class LocalIdentityResult:
 def is_managed_config(path: Path) -> bool:
     """True when *path* starts with :data:`MANAGED_MARKER` (written by ``nova seal init``)."""
     try:
-        with path.open(encoding="utf-8") as handle:
-            return handle.readline().strip() == MANAGED_MARKER
+        first_line = read_regular_text(path, encoding="utf-8").split("\n", 1)[0]
+        return first_line.strip() == MANAGED_MARKER
     except (OSError, UnicodeDecodeError):
         return False
 
 
 def keyid_of_cert_file(cert_path: Path) -> str:
     """SHA-256 of the certificate DER — the ``keyid`` NovaSeal writes into envelopes."""
-    cert = x509.load_pem_x509_certificate(cert_path.read_bytes())
+    cert = x509.load_pem_x509_certificate(read_regular_bytes(cert_path))
     return hashlib.sha256(cert.public_bytes(serialization.Encoding.DER)).hexdigest()
 
 
@@ -373,13 +374,13 @@ def _describe_existing(paths: LocalIdentityPaths) -> LocalIdentityResult:
     not_after: Optional[datetime.datetime] = None
     ca_fp: Optional[str] = None
     try:
-        leaf = x509.load_pem_x509_certificate(paths.signing_cert.read_bytes())
+        leaf = x509.load_pem_x509_certificate(read_regular_bytes(paths.signing_cert))
         keyid = keyid_of_cert_file(paths.signing_cert)
         not_after = leaf.not_valid_after_utc
     except (OSError, ValueError):
         pass
     try:
-        ca_fp = _fingerprint(x509.load_pem_x509_certificate(paths.ca_cert.read_bytes()))
+        ca_fp = _fingerprint(x509.load_pem_x509_certificate(read_regular_bytes(paths.ca_cert)))
     except (OSError, ValueError):
         pass
     return LocalIdentityResult(
@@ -459,7 +460,7 @@ def _configured_merkle_db(config: Path) -> Optional[str]:
     from novafabric import _bounded_yaml  # noqa: PLC0415
 
     try:
-        raw = _bounded_yaml.safe_load(config.read_text(encoding="utf-8"))
+        raw = _bounded_yaml.safe_load(read_regular_text(config, encoding="utf-8"))
     except (OSError, yaml.YAMLError):
         return None
     value = raw.get("merkle_db") if isinstance(raw, dict) else None
@@ -559,7 +560,7 @@ def _issue_leaf(
 
 def _load_ec_key(path: Path) -> Optional[ec.EllipticCurvePrivateKey]:
     try:
-        key = serialization.load_pem_private_key(path.read_bytes(), password=None)
+        key = serialization.load_pem_private_key(read_regular_bytes(path), password=None)
     except (OSError, ValueError, TypeError):
         return None
     if isinstance(key, ec.EllipticCurvePrivateKey) and isinstance(key.curve, ec.SECP256R1):
@@ -588,7 +589,7 @@ def _load_ca(
     if key is None:
         return None
     try:
-        cert = x509.load_pem_x509_certificate(paths.ca_cert.read_bytes())
+        cert = x509.load_pem_x509_certificate(read_regular_bytes(paths.ca_cert))
     except (OSError, ValueError):
         return None
     if _spki(cert.public_key()) != _spki(key.public_key()):
@@ -689,7 +690,7 @@ def _profile_name(path: Path) -> Optional[str]:
 
         from novafabric import _bounded_yaml  # noqa: PLC0415
 
-        raw = _bounded_yaml.safe_load(path.read_text(encoding="utf-8"))
+        raw = _bounded_yaml.safe_load(read_regular_text(path, encoding="utf-8"))
     except Exception:  # noqa: BLE001 — description only
         return None
     if isinstance(raw, dict):

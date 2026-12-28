@@ -99,6 +99,7 @@ class JobStore:
         conn = sqlite3.connect(self._db_path, timeout=30.0)
         conn.row_factory = sqlite3.Row
         conn.execute("PRAGMA busy_timeout=30000")
+        conn.execute("PRAGMA secure_delete=ON")  # zero what is deleted
         ensure_wal(conn, what="jobs database")
         return conn
 

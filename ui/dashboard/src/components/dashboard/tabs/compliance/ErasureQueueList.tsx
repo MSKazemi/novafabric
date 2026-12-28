@@ -19,6 +19,10 @@ function meaning(r: ErasureRequestRow): string {
     case 'COMPLETED':
       return 'The data key was destroyed.';
     case 'DEFERRED': {
+      // The reason says whether the date is the end of the window or what has to be repaired
+      // first, so it is preferred over the date alone.
+      const why = text(r.receipt?.reason);
+      if (why) return `Not erased: the key is kept. ${why}`;
       const until = text(r.receipt?.earliest_erasure_at);
       return `Not erased: the retention window keeps the key${until ? ` until ${until}` : ''}.`;
     }
