@@ -37,11 +37,23 @@ def _inputs(rule: Path) -> list[str]:
 
 
 def _tracked(root: Path, inputs: list[str]) -> list[str]:
-    """Tracked files only: an editor's or a tool's stray file is no input."""
-    out = subprocess.run(
-        ["git", "ls-files", "-z", "--", *inputs], cwd=root, capture_output=True, check=True
-    ).stdout.decode()
-    return [name for name in out.split("\0") if name and (root / name).is_file()]
+    """Tracked files only: an editor's or a tool's stray file is no input.
+
+    A file that a ``.gitignore`` names is no input either, also where a checkout tracks it:
+    it is a local artefact, such as a demo signing key, that the committed build never had.
+    """
+
+    def listed(*options: str) -> set[str]:
+        out = subprocess.run(
+            ["git", "ls-files", "-z", *options, "--", *inputs],
+            cwd=root,
+            capture_output=True,
+            check=True,
+        ).stdout.decode()
+        return {name for name in out.split("\0") if name}
+
+    ignored = listed("-ci", "--exclude-per-directory=.gitignore")
+    return sorted(name for name in listed() - ignored if (root / name).is_file())
 
 
 def _digest(root: Path, names: list[str]) -> str:
