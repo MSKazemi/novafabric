@@ -283,6 +283,10 @@ def _actors(server: Server, call: Callable[[], Any]) -> list[str]:
     ]
 
 
+#: The registry's provenance says where its actor came from, ahead of the whole subject.
+PREFIXED = {("PUT", "/v0/assets/{asset_id}/promote"): "server:"}
+
+
 @pytest.mark.parametrize("operation", sorted(CALLS), ids=" ".join)
 def test_each_record_names_the_whole_subject(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, operation: tuple[str, str]
@@ -291,7 +295,7 @@ def test_each_record_names_the_whole_subject(
         server = _server(tmp_path / subject.rsplit("-", 1)[1], monkeypatch, subject)
         named = _actors(server, CALLS[operation](server))
         assert named, "the call left no record"
-        assert set(named) == {subject}
+        assert {n.removeprefix(PREFIXED.get(operation, "")) for n in named} == {subject}
 
 
 @pytest.mark.parametrize(("status", "role"), [(404, "writer"), (409, "admin")])
