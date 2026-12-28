@@ -10,6 +10,7 @@ the server must receive no model request during the replay.
 
 from __future__ import annotations
 
+import base64
 import json
 import sys
 from pathlib import Path
@@ -338,3 +339,64 @@ def test_a_changed_converse_request_fails_the_replay(
     assert divergence["kind"] == "model_request_mismatch"
     assert divergence["fields"] == [changed]
     assert _hits(env) == []
+
+
+# ── inline media (ADR-0125) ──────────────────────────────────────────────────
+
+_IMAGE_B64 = base64.b64encode(b"inline-image-bytes").decode()
+_MEDIA_PLAN = [{"op": "converse", "tools": True, "tool_result": "x", "media": True}]
+
+
+def _with_bytes_inline(value: Any) -> Any:
+    """*value* with media references turned back into the inline blocks a capture
+    made before they were externalised holds."""
+    if isinstance(value, list):
+        return [_with_bytes_inline(v) for v in value]
+    if not isinstance(value, dict):
+        return value
+    if "media" in value:
+        return {"image": {"format": "png", "source": {"bytes": _IMAGE_B64}}}
+    return {k: _with_bytes_inline(v) for k, v in value.items()}
+
+
+@pytest.mark.parametrize("captured_as", ["references", "inline"])
+def test_a_converse_call_with_inline_media_replays_as_matched(
+    env: dict[str, Path], monkeypatch: pytest.MonkeyPatch, captured_as: str
+) -> None:
+    capsule, captured, _ = _capture(env, monkeypatch, _MEDIA_PLAN)
+    records = _records(capsule)
+    assert _IMAGE_B64 not in (capsule / "model-calls.jsonl").read_text()
+    if captured_as == "inline":
+        for record in records:
+            record["gen_ai.request.messages"] = _with_bytes_inline(
+                record["gen_ai.request.messages"]
+            )
+        (capsule / "model-calls.jsonl").write_text(
+            "".join(json.dumps(r) + "\n" for r in records)
+        )
+
+    result, replay, replayed = _replay(env, monkeypatch, capsule)
+
+    _assert_faithful(env, result, replay, captured, replayed, model_calls=2)
+    contract = replay["replay_contract"]
+    assert contract["divergences"] == []
+    (check,) = [
+        c for c in replay["fidelity"]["checks"] if c["name"] == "model_request_content"
+    ]
+    assert (check["equal"], check["recorded"], check["replayed"]) == (True, 2, 2), check
+    assert contract["tool_result_echo"]["matched"] == 1, contract["tool_result_echo"]
+    assert contract["tool_result_echo"]["mismatched"] == 0
+
+
+def test_another_inline_image_at_replay_is_a_changed_request(
+    env: dict[str, Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    capsule, _captured, _ = _capture(env, monkeypatch, _MEDIA_PLAN)
+    monkeypatch.setenv("BEDROCK_IMAGE", "another-image")
+
+    result, replay, _replayed = _replay(env, monkeypatch, capsule)
+
+    assert result.exit_code == 1, (result.output, replay)
+    contract = replay["replay_contract"]
+    assert {d["kind"] for d in contract["divergences"]} == {"model_request_mismatch"}
+    assert contract["tool_result_echo"]["mismatched"] == 1, contract["tool_result_echo"]

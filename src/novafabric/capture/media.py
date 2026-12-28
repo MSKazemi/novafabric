@@ -25,6 +25,12 @@ Contract (ADR-0125 D1–D4):
 - **Fail-open.** Any error in the media path leaves the part untouched and
   never blocks the captured workload.
 
+An AWS Bedrock Converse block has no ``type`` (``{"image": {"format": …,
+"source": {"bytes": …}}}``). It is rewritten to the same part, wherever Converse
+puts one: in a message, in ``toolResult.content``, or as ``guardContent.image``.
+What the block says beside its bytes (a document's ``name`` and ``context``) is
+kept on the part.
+
 Parts that reference media by URL (no inline bytes at the boundary) are left
 untouched — NovaFabric never fetches content just to hash it (spec §Edge cases).
 """
@@ -33,6 +39,7 @@ from __future__ import annotations
 
 import base64
 import binascii
+import copy
 import hashlib
 import json
 import logging
@@ -95,6 +102,32 @@ _AUDIO_FORMAT_MEDIA_TYPE: dict[str, str] = {
     "flac": "audio/flac",
     "ogg": "audio/ogg",
     "pcm16": "audio/L16",
+}
+
+#: Bedrock Converse block ``format`` → IANA media type, per block kind. A format
+#: not listed here is still externalised, as ``application/octet-stream``.
+_CONVERSE_MEDIA_TYPES: dict[str, dict[str, str]] = {
+    "image": {
+        "png": "image/png", "jpeg": "image/jpeg", "gif": "image/gif", "webp": "image/webp",
+    },
+    "document": {
+        "pdf": "application/pdf", "csv": "text/csv", "html": "text/html",
+        "txt": "text/plain", "md": "text/markdown", "doc": "application/msword",
+        "docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        "xls": "application/vnd.ms-excel",
+        "xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    },
+    "video": {
+        "mkv": "video/x-matroska", "mov": "video/quicktime", "mp4": "video/mp4",
+        "webm": "video/webm", "flv": "video/x-flv", "mpeg": "video/mpeg",
+        "mpg": "video/mpeg", "wmv": "video/x-ms-wmv", "three_gp": "video/3gpp",
+    },
+    "audio": {
+        "mp3": "audio/mpeg", "mpeg": "audio/mpeg", "mpga": "audio/mpeg", "opus": "audio/opus",
+        "wav": "audio/wav", "aac": "audio/aac", "x-aac": "audio/aac", "flac": "audio/flac",
+        "mp4": "audio/mp4", "m4a": "audio/mp4", "ogg": "audio/ogg", "webm": "audio/webm",
+        "mkv": "audio/x-matroska", "mka": "audio/x-matroska", "pcm": "audio/L16",
+    },
 }
 
 _MEDIA_TYPE_RE = re.compile(r"^[a-z]+/[A-Za-z0-9.+-]+\Z")
@@ -194,6 +227,35 @@ def _extract_inline_media(part: dict[str, Any]) -> tuple[str, str, bytes] | None
     return None
 
 
+def _extract_converse_media(
+    part: dict[str, Any],
+) -> tuple[str, str, bytes, dict[str, Any]] | None:
+    """``(kind, media_type, raw_bytes, beside)`` for an inline Converse media block.
+
+    A Converse block has exactly one member, named by the kind. *beside* is what
+    that member holds other than ``format`` and ``source``. ``None`` for a source
+    that is not inline ``bytes`` (``s3Location``, a document's ``text``).
+    """
+    if len(part) != 1:
+        return None
+    ((kind, block),) = part.items()
+    if kind not in MEDIA_TYPES or not isinstance(block, dict):
+        return None
+    source = block.get("source")
+    data = source.get("bytes") if isinstance(source, dict) else None
+    if isinstance(data, str):
+        raw = _b64decode(data)
+    else:
+        raw = bytes(data) if isinstance(data, (bytes, bytearray)) else None
+    if raw is None:
+        return None
+    media_type = _CONVERSE_MEDIA_TYPES[kind].get(
+        str(block.get("format")), "application/octet-stream"
+    )
+    beside = {k: v for k, v in block.items() if k not in ("format", "source")}
+    return kind, media_type, raw, beside
+
+
 def _store_blob(
     capsule_dir: Path, hex_digest: str, raw: bytes, media_type: str
 ) -> str | None:
@@ -242,6 +304,31 @@ def _media_reference_part(
     }
 
 
+def _rewrite_part(
+    part: dict[str, Any], capsule_dir: Path, capture_bytes: bool
+) -> dict[str, Any] | None:
+    """*part* with its inline media as references; ``None`` when it holds none."""
+    found = _extract_inline_media(part)
+    if found is not None:
+        return _media_reference_part(*found, capsule_dir, capture_bytes)
+    converse = _extract_converse_media(part)
+    if converse is not None:
+        kind, media_type, raw, beside = converse
+        reference = _media_reference_part(kind, media_type, raw, capsule_dir, capture_bytes)
+        return {**beside, **reference}
+    result = part.get("toolResult")
+    if isinstance(result, dict):
+        content = _process_content(result.get("content"), capsule_dir, capture_bytes)
+        if content is None:
+            return None
+        return {**part, "toolResult": {**result, "content": content}}
+    guard = part.get("guardContent")
+    if isinstance(guard, dict) and isinstance(guard.get("image"), dict):
+        image = _rewrite_part({"image": guard["image"]}, capsule_dir, capture_bytes)
+        return None if image is None else {**part, "guardContent": image}
+    return None
+
+
 def _process_content(
     content: Any, capsule_dir: Path, capture_bytes: bool
 ) -> list[Any] | None:
@@ -258,18 +345,12 @@ def _process_content(
     for part in content:
         if isinstance(part, dict):
             try:
-                found = _extract_inline_media(part)
-            except Exception:  # noqa: BLE001 — fail-open per part
-                found = None
-            if found is not None:
-                kind, media_type, raw = found
-                try:
-                    part = _media_reference_part(
-                        kind, media_type, raw, capsule_dir, capture_bytes
-                    )
-                    changed = True
-                except Exception:  # noqa: BLE001 — leave the part untouched
-                    pass
+                rewritten = _rewrite_part(part, capsule_dir, capture_bytes)
+            except Exception:  # noqa: BLE001 — fail-open: leave the part untouched
+                rewritten = None
+            if rewritten is not None:
+                part = rewritten
+                changed = True
         out.append(part)
     return out if changed else None
 
@@ -333,25 +414,66 @@ def annotate_model_call_media(
                 }
 
 
+def _iter_content_media(content: Any) -> Iterator[dict[str, Any]]:
+    """Yield the MediaPart blocks of one message content, in order, including those
+    under a Converse ``toolResult.content`` or ``guardContent``."""
+    pending = list(reversed(content)) if isinstance(content, list) else []
+    while pending:  # a stack, not recursion: a capsule's nesting is untrusted
+        part = pending.pop()
+        if not isinstance(part, dict):
+            continue
+        if isinstance(part.get("media"), dict):
+            yield part["media"]
+            continue
+        result = part.get("toolResult")
+        nested = result.get("content") if isinstance(result, dict) else None
+        if isinstance(nested, list):
+            pending.extend(reversed(nested))
+        pending.append(part.get("guardContent"))
+
+
+def _iter_message_media(messages: Any) -> Iterator[dict[str, Any]]:
+    """Yield the MediaPart blocks of a message list."""
+    if isinstance(messages, list):
+        for message in messages:
+            if isinstance(message, dict):
+                yield from _iter_content_media(message.get("content"))
+
+
 def _iter_record_media(record: dict[str, Any]) -> Iterator[dict[str, Any]]:
     """Yield every MediaPart block embedded in one model-call record."""
-    contents: list[Any] = []
-    messages = record.get("gen_ai.request.messages")
-    if isinstance(messages, list):
-        contents.extend(
-            m.get("content") for m in messages if isinstance(m, dict)
-        )
+    yield from _iter_message_media(record.get("gen_ai.request.messages"))
     choices = record.get("gen_ai.response.choices")
     if isinstance(choices, list):
         for choice in choices:
-            if isinstance(choice, dict) and isinstance(choice.get("message"), dict):
-                contents.append(choice["message"].get("content"))
-    for content in contents:
-        if not isinstance(content, list):
-            continue
-        for part in content:
-            if isinstance(part, dict) and isinstance(part.get("media"), dict):
-                yield part["media"]
+            if isinstance(choice, dict):
+                yield from _iter_message_media([choice.get("message")])
+
+
+def converse_comparison_form(messages: Any) -> Any:
+    """Bedrock Converse *messages* as they are compared: media by its content.
+
+    Inline bytes (a request just sent, or a capture made before Converse media was
+    externalised) become the reference capture records, and ``blob_ref`` -- which
+    says only whether the bytes were stored -- is cleared. Nothing is written, and
+    *messages* is not modified.
+    """
+    rewritten = _process_messages(messages, Path(), False)  # no bytes, so no directory
+    messages = messages if rewritten is None else rewritten
+    if next(_iter_message_media(messages), None) is None:
+        return messages
+    out = copy.deepcopy(messages)
+    for media in _iter_message_media(out):
+        media["blob_ref"] = None
+    return out
+
+
+def compared_request_messages(record: dict[str, Any]) -> Any:
+    """``gen_ai.request.messages`` of *record* as ``nova diff`` compares them."""
+    messages = record.get("gen_ai.request.messages")
+    if record.get("gen_ai.system") == "aws.bedrock":
+        return converse_comparison_form(messages)
+    return messages
 
 
 def iter_media_parts(capsule_dir: Path) -> Iterator[tuple[str | None, dict[str, Any]]]:

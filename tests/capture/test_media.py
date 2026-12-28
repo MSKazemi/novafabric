@@ -567,3 +567,32 @@ def test_annotate_is_fail_open_on_bad_capsule_dir(tmp_path: Path) -> None:
     media = record["gen_ai.request.messages"][0]["content"][1]["media"]
     assert media["content_hash"] == f"sha256:{PNG_SHA}"
     assert media["blob_ref"] is None
+
+
+def test_a_diff_of_the_same_converse_request_captured_inline_and_as_a_reference(
+    tmp_path: Path,
+) -> None:
+    """A capture made before Converse media was externalised holds the bytes."""
+    from novafabric.diff._engine import DiffEngine
+
+    def converse(raw: bytes) -> list[dict[str, Any]]:
+        source = {"bytes": base64.b64encode(raw).decode()}
+        return [{"role": "user", "content": [{"image": {"format": "png", "source": source}}]}]
+
+    def capsule(name: str, raw: bytes, *, inline: bool) -> Path:
+        record = _record(converse(raw), **{"gen_ai.system": "aws.bedrock"})
+        directory = tmp_path / name
+        directory.mkdir()
+        (directory / "capsule.yaml").write_text(f"run_id: {RUN_ID}\n")
+        if not inline:
+            annotate_model_call_media(record, directory, False)
+        (directory / "model-calls.jsonl").write_text(json.dumps(record) + "\n")
+        return directory
+
+    old = capsule("old", PNG_BYTES, inline=True)
+    new = capsule("new", PNG_BYTES, inline=False)
+    other = capsule("other", WAV_BYTES, inline=False)
+    (same,) = DiffEngine().compare(old, new).model_call_pairs
+    assert not same["request_changed"], same
+    (changed,) = DiffEngine().compare(old, other).model_call_pairs
+    assert changed["request_changed"], changed

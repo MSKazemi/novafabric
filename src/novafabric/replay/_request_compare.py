@@ -27,6 +27,10 @@ A ``system`` argument is compared only when the record holds it as a leading
 ``system`` message. Not compared: any other system prompt passed outside
 ``messages`` (Responses ``instructions`` and Ollama ``system`` are compared),
 tool definitions and sampling parameters.
+
+A request holding inline media is not compared, except a Bedrock Converse one:
+both sides are reduced to the media's type, size and SHA-256
+(:func:`compared_messages`).
 """
 
 from __future__ import annotations
@@ -40,6 +44,10 @@ from typing import Any
 from novafabric._lines import split_lines
 from novafabric.capture._jsonable import to_jsonable
 from novafabric.capture._tool_codec import redact_for_digest
+from novafabric.capture.hooks._bedrock import (
+    BEDROCK_CONVERSE_STREAM_SURFACE,
+    BEDROCK_CONVERSE_SURFACE,
+)
 from novafabric.capture.hooks._ollama import OLLAMA_GENERATE_SURFACE
 from novafabric.capture.hooks._ollama import request_body as ollama_request_body
 from novafabric.capture.hooks._otel_genai import (
@@ -47,6 +55,7 @@ from novafabric.capture.hooks._otel_genai import (
     _with_system,
 )
 from novafabric.capture.hooks._tool_call_refs import parse_tool_arguments
+from novafabric.capture.media import converse_comparison_form
 from novafabric.pii.envelope import TOKEN_RE
 from novafabric.replay._recorded_pack import pack_of
 from novafabric.replay._served_answer import served_answer
@@ -93,6 +102,8 @@ _TIME_VALUE = re.compile(
     rf"(?<![\w-])(?:(?:{_WEEKDAY})?{_DATE}(?:(?:T| at | ){_CLOCK})?|(?<![.:]){_CLOCK})"
     r"(?![\w-]|:\d)"
 )
+
+_CONVERSE_QUEUES = (BEDROCK_CONVERSE_SURFACE, BEDROCK_CONVERSE_STREAM_SURFACE)
 
 _MODEL_CALLS_REF = re.compile(r"model-calls\.jsonl#L(\d+)(?: (.*))?", re.DOTALL)
 #: Record fields a served reply is built from.
@@ -151,9 +162,11 @@ def _served_fields(message: Any) -> Any:
     content = message.get("content")
     raw_calls = message.get("tool_calls")
     calls = [_call(c) for c in raw_calls] if isinstance(raw_calls, list) else []
-    # Typed blocks (Anthropic, content parts); Bedrock blocks carry no "type".
+    # Typed blocks (Anthropic, content parts). Bedrock blocks carry no "type", and a
+    # media reference in a Converse message is compared whole.
     if isinstance(content, list) and all(
-        isinstance(b, dict) and isinstance(b.get("type"), str) for b in content
+        isinstance(b, dict) and isinstance(b.get("type"), str) and "media" not in b
+        for b in content
     ):
         kept = [b for b in content if b["type"] in _KEPT_BLOCK_TYPES]
         calls += [
@@ -209,9 +222,15 @@ def _output_turns(items: list[Any]) -> list[Any]:
     return out
 
 
+def compared_messages(queue: str, messages: Any) -> Any:
+    """A recorded or sent message list as *queue* compares it."""
+    return converse_comparison_form(messages) if queue in _CONVERSE_QUEUES else messages
+
+
 def _view(queue: str, messages: list[Any], pack: str | None) -> list[Any]:
     """*messages* as they are compared: JSON values, redacted, earlier replies
     reduced to what replay serves."""
+    messages = compared_messages(queue, messages)
     plain = redact_for_digest(_set_fields(to_jsonable(messages)), pack=pack)
     # Twice: masking one of two keys written together can uncover the other, and the recorded
     # side has been through the rules once more than the sent one.
@@ -252,7 +271,9 @@ def _recorded_messages(record: Mapping[str, Any], queue: str) -> list[Any] | Non
     recorded = record.get("gen_ai.request.messages")
     if queue == OLLAMA_GENERATE_SURFACE and isinstance(recorded, list):
         recorded = _without_repeated_system(recorded)
-    if not isinstance(recorded, list) or not recorded or _has_media(recorded):
+    if not isinstance(recorded, list) or not recorded:
+        return None
+    if queue not in _CONVERSE_QUEUES and _has_media(recorded):
         return None
     return recorded
 

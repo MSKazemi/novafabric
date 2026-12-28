@@ -205,6 +205,7 @@ from novafabric.replay._request_compare import (
     TIME_ONLY_OUTCOME,
     RecordedRequests,
     compare_request,
+    compared_messages,
     describe_difference,
     differs_only_in_time,
     rewritten_at_capture,
@@ -2201,10 +2202,12 @@ class MockModelDispatcher:
         never ``matched``.
         """
         try:
-            live = tool_result_messages(request_messages(request))
+            live = tool_result_messages(compared_messages(queue, request_messages(request)))
             if live is None:  # no readable message list: nothing to say either way
                 return
-            recorded_messages = tool_result_messages(record.get("gen_ai.request.messages"))
+            recorded_messages = tool_result_messages(
+                compared_messages(queue, record.get("gen_ai.request.messages"))
+            )
             recorded = recorded_messages or {}
             rewritten = self._served_rewritten or rewritten_at_capture(record)[0]
             pack = pack_of(record)
