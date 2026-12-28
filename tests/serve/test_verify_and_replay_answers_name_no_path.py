@@ -16,6 +16,7 @@ pytest.importorskip("fastapi")
 from compliance.export.test_seal_invalid_is_refused import _sealed_capsule  # noqa: E402
 from fastapi.testclient import TestClient  # noqa: E402
 
+from novafabric.evidence.bundle_verify import BundleSignatureReport  # noqa: E402
 from novafabric.serve import app as app_module  # noqa: E402
 from novafabric.serve import evidence_verify, token_store  # noqa: E402
 from novafabric.serve.app import create_app  # noqa: E402
@@ -102,14 +103,14 @@ def test_bundle_verify_gives_a_reader_no_server_path(
 ) -> None:
     client, srv = stack
     check = SimpleNamespace(
-        outcome=SimpleNamespace(problems=lambda: []),
+        outcome=SimpleNamespace(problems=lambda: [], signatures=BundleSignatureReport()),
         timestamp_errors=[],
         run_ids=["cap"],
         run_id="cap",
         ok=True,
         timestamp_ok=None,
         tsa_chain_ok=None,
-        fields=lambda: {},
+        fields=lambda: {"seal_notes": [], "unsigned_members": []},
     )
     monkeypatch.setattr(evidence_verify, "verify_bundle_file", lambda *a, **k: check)
     (srv / "runs" / "cap" / ".seal" / "manifest.dsse").unlink()  # "Missing <path>"
