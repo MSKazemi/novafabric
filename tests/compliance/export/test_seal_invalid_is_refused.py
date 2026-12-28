@@ -122,7 +122,10 @@ def _unsealed_capsule(root: Path, name: str = "unsealed") -> Path:
     cap.mkdir()
     (cap / "model-calls.jsonl").write_text('{"model":"m"}\n', encoding="utf-8")
     (cap / "capsule.yaml").write_text(
-        yaml.safe_dump({"run_id": f"r-{name}", "status": "success"}), encoding="utf-8"
+        yaml.safe_dump(
+            {"run_id": f"r-{name}", "status": "success", "created_at": "2024-06-01T00:00:00Z"}
+        ),
+        encoding="utf-8",
     )
     return cap
 
