@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import multiprocessing
 import threading
 import time
 from concurrent.futures import ProcessPoolExecutor
@@ -117,12 +118,28 @@ def _clustered_layout_3d(edges: list[tuple[str, str]]) -> dict[str, list[float]]
     return positions
 
 
+def _worker_context() -> multiprocessing.context.BaseContext:
+    """The start method of the layout worker: the one in effect, but never ``fork``.
+
+    The server has other threads by the time the first layout is submitted. A forked child
+    gets their locks as they are and none of the threads that would release them, so a fork
+    during another thread's import of ``numpy.random`` hung the server at start.
+    """
+    # allow_none, and the first of the list (the platform's default), so that asking does
+    # not fix the start method for the rest of the process.
+    method = multiprocessing.get_start_method(allow_none=True)
+    method = method or multiprocessing.get_all_start_methods()[0]
+    return multiprocessing.get_context("forkserver" if method == "fork" else method)
+
+
 class LayoutPipeline3D:
     """Computes 3D force-directed layout for TV-5 topology snapshots."""
 
     def __init__(self, snapshot_store: "SnapshotStore3D") -> None:
         self._store = snapshot_store
-        self._executor: ProcessPoolExecutor = ProcessPoolExecutor(max_workers=1)
+        self._executor: ProcessPoolExecutor = ProcessPoolExecutor(
+            max_workers=1, mp_context=_worker_context()
+        )
         self._latest_window_id: str | None = None
         self._callbacks: list[Any] = []
         self._failure_callbacks: list[Any] = []
