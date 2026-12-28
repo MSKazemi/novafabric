@@ -549,12 +549,16 @@ def test_a_legal_hold_protects_a_capsule_whose_run_is_unclear(home: Path) -> Non
 
 
 def _reindexed(home: Path, name: str, run_id: str) -> Path:
-    """A capsule whose only derived rows are those ``nova search --reindex`` writes."""
+    """A capsule whose only derived rows are the search rows ``nova search --reindex`` writes."""
     capsule = home / "capsules" / name
     capsule.mkdir()
     (capsule / "capsule.yaml").write_text(f"run_id: {run_id}\ncommand: [find-me]\n")
     result = CliRunner().invoke(app, ["search", "--reindex"])
     assert result.exit_code == 0, result.output
+    # The reindex lists the run too; that row is a registry row of the run, not a search row.
+    with sqlite3.connect(home / "registry.db") as conn:
+        conn.execute("DELETE FROM runs_cache")
+    conn.close()
     return capsule
 
 
