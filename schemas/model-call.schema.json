@@ -728,6 +728,29 @@
         }
       }
     },
+    "ConverseContentBlock": {
+      "$comment": "Additive. An AWS Bedrock Converse content block, recorded as sent: a tagged union with exactly one member and no 'type'. The keys are the members of the Converse API's ContentBlock; each 'required' list is what AWS requires of that member. Fields inside a member are not restricted further.",
+      "type": "object",
+      "additionalProperties": false,
+      "minProperties": 1,
+      "maxProperties": 1,
+      "properties": {
+        "text": {"type": "string"},
+        "image": {"type": "object", "required": ["format", "source"]},
+        "document": {"type": "object", "required": ["name", "source"]},
+        "video": {"type": "object", "required": ["format", "source"]},
+        "audio": {"type": "object", "required": ["format", "source"]},
+        "toolUse": {"type": "object", "required": ["toolUseId", "name", "input"]},
+        "toolResult": {"type": "object", "required": ["toolUseId", "content"]},
+        "guardContent": {"type": "object", "minProperties": 1},
+        "cachePoint": {"type": "object", "required": ["type"]},
+        "reasoningContent": {"type": "object", "minProperties": 1},
+        "citationsContent": {"type": "object"},
+        "searchResult": {"type": "object", "required": ["source", "title", "content"]},
+        "toolAddition": {"type": "object", "required": ["tool"]},
+        "toolRemoval": {"type": "object", "required": ["tool"]}
+      }
+    },
     "MediaPart": {
       "$comment": "ADR-0125 (multimodal-capture-v0): folded verbatim from media-part.schema.json. Additive and optional; text-only parts remain valid unchanged.",
       "type": "object",
@@ -965,7 +988,10 @@
             {
               "type": "array",
               "items": {
-                "$ref": "#/$defs/ContentPart"
+                "anyOf": [
+                  {"$ref": "#/$defs/ContentPart"},
+                  {"$ref": "#/$defs/ConverseContentBlock"}
+                ]
               }
             },
             {

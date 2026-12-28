@@ -143,11 +143,8 @@ def hook(
 
 
 def _validate(record: dict[str, Any]) -> None:
-    """The record against the in-force schema -- except ``gen_ai.request.messages``,
-    which holds Bedrock-native content blocks (``{"text": ...}``, ``{"toolUse": ...}``)
-    verbatim, as before this change and as Anthropic's native blocks are kept; the
-    schema's ``ContentPart`` does not describe provider-native blocks."""
-    jsonschema.validate({**record, "gen_ai.request.messages": []}, _SCHEMA)
+    """The whole record against the in-force schema, Bedrock content blocks included."""
+    jsonschema.validate(record, _SCHEMA)
 
 
 def _records(tmp_path: Path) -> list[dict[str, Any]]:
