@@ -1351,6 +1351,13 @@ def coverage_gap_words(gaps: Iterable[Any]) -> str:
     return " and ".join(parts)
 
 
+def _unlisted_library_words(libraries: Iterable[str]) -> str:
+    """Name the ``unlisted_native_libraries``, the first few of them."""
+    names = sorted(libraries)
+    more = f" and {len(names) - 5} more" if len(names) > 5 else ""
+    return f"compiled code that can open connections ({', '.join(names[:5])}{more}) loaded"
+
+
 def _coverage_check(report: ReplayContractReport) -> FidelityCheck | None:
     """``None`` when every process of the tree reported in and no gap is known.
 
@@ -1362,11 +1369,13 @@ def _coverage_check(report: ReplayContractReport) -> FidelityCheck | None:
         return None
     if coverage == COVERAGE_NONE:
         why = "no network observer reported in"
-    elif report.network_observation_gaps:
-        why = (
-            f"{coverage_gap_words(sorted(report.network_observation_gaps))} in an observed "
-            "process, whose connections are not seen"
-        )
+    elif report.network_observation_gaps or report.unlisted_native_libraries:
+        parts = []
+        if report.network_observation_gaps:
+            parts.append(coverage_gap_words(sorted(report.network_observation_gaps)))
+        if report.unlisted_native_libraries:
+            parts.append(_unlisted_library_words(report.unlisted_native_libraries))
+        why = f"{' and '.join(parts)} in an observed process, whose connections are not seen"
     elif report.child_processes_unobserved:
         why = f"{report.child_processes_unobserved} child process(es) did not report in"
     else:

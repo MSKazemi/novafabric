@@ -96,6 +96,7 @@ from novafabric.replay._bedrock_serve import request_json as bedrock_request_jso
 from novafabric.replay._bedrock_serve import request_queue as bedrock_request_queue
 from novafabric.replay._child_observer import (
     ConnectCounter,
+    NativeLibraryObserver,
     NativeTransportObserver,
     SocketPathObserver,
     observe_connect,
@@ -3527,6 +3528,7 @@ def install_from_env() -> None:
         # Native transports connect in native code, which the observer above cannot see:
         # say when this process may have used one (the verdict is then never faithful).
         NativeTransportObserver(events).install()
+        NativeLibraryObserver(events).install()
         # ADR-0319: the network observer sees this process only; say which
         # child processes it started, whose activity it cannot see.
         if ProcessObserver(events).install():

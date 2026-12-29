@@ -1570,6 +1570,9 @@ The result lists the outbound connections the replay made
 IPv4/IPv6 `connect` calls on Python sockets are listed. Connections that native code opens
 itself (`grpcio`; `httpx.AsyncClient` on a `uvloop` loop), Unix sockets (named as a gap) and DNS lookups are not, and a command that is not Python
 is not observed itself, so an empty list never shows that nothing reached the network.
+On Linux, loading another compiled library that can open connections (`pyarrow`, `duckdb`, a
+database driver) makes the coverage `partial` and keeps the verdict from `faithful`, used or
+not ([details](architecture/replay-modes.md#unlisted-compiled-libraries); experimental).
 In a strict replay (the default) a listed connection past loopback fails the replay with the
 divergence `unserved_network`, since nothing served opens a socket
 (`replay_contract.network_connections_unserved`; `--permissive` only counts it;

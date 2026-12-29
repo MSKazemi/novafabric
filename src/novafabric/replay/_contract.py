@@ -16,6 +16,7 @@ Pure functions and small dataclasses only; no import-time IO.
 from __future__ import annotations
 
 import json
+import re
 import threading
 from collections import Counter, deque
 from dataclasses import dataclass, field
@@ -58,6 +59,7 @@ from novafabric.capture.record_roles import (
 from novafabric.mcp.exchanges import is_exchange_leg
 from novafabric.replay._child_observer import (
     NAME_LOOKUP_EVENT,
+    NATIVE_LIBRARY_EVENT,
     NATIVE_TRANSPORT_EVENT,
     NATIVE_TRANSPORTS,
     UNOBSERVED_PATH_EVENT,
@@ -1439,6 +1441,10 @@ class ReplayContractReport:
     #: Native transports (``NATIVE_TRANSPORTS``) an observed process may have used: their
     #: connections are invisible to the socket observer, so the live count is a lower bound.
     network_observation_gaps: set[str] = field(default_factory=set)
+    #: Compiled code in no list that can open connections and that an observed process
+    #: loaded. The published gaps are a closed set, so these are named in the verdict's
+    #: ``network_coverage`` check instead; the coverage is partial either way.
+    unlisted_native_libraries: set[str] = field(default_factory=set)
     #: Name lookups the observed processes made through Python's ``socket`` module:
     #: reported, neither a connection nor a gap.
     network_name_lookups: int = 0
@@ -1504,6 +1510,7 @@ class ReplayContractReport:
             or self.child_processes_capped
             or not self.child_processes_observed
             or self.network_observation_gaps
+            or self.unlisted_native_libraries
         ):
             return COVERAGE_PARTIAL
         return COVERAGE_COMPLETE
@@ -1884,6 +1891,14 @@ def summarize(
             transport = ev.get("transport")
             if isinstance(transport, str) and transport in NATIVE_TRANSPORTS:
                 report.network_observation_gaps.add(transport)
+        elif kind == NATIVE_LIBRARY_EVENT:
+            # The name is read from a file the workload can write: keep it one short word.
+            # A name that is missing still says that a library was loaded.
+            library = ev.get("library")
+            report.unlisted_native_libraries.add(
+                re.sub(r"[^A-Za-z0-9_.+-]", "_", library[:80])
+                if isinstance(library, str) and library else "unknown"
+            )
         elif kind == UNOBSERVED_PATH_EVENT:
             path = ev.get("path")
             if isinstance(path, str) and path in UNOBSERVED_PATHS:

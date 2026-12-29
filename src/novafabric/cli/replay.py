@@ -340,8 +340,10 @@ def replay_cmd(
     datagrams sent with sendto/sendmsg (also on a direct _socket; once per
     socket and destination).
     Not counted: connections native code opens itself (grpcio, uvloop TCP),
-    Unix sockets (named as a gap, coverage partial) and DNS lookups. With
-    partial coverage the fidelity verdict is never faithful. A
+    Unix sockets (named as a gap, coverage partial) and DNS lookups. On Linux,
+    loading any other compiled library that can open connections (pyarrow, a
+    database driver) also makes the coverage partial; the verdict's reason
+    names it. With partial coverage the fidelity verdict is never faithful. A
     command that is not Python is not observed itself (only the Python
     processes it starts with the replay's environment report in). A zero
     count never shows that nothing reached the network.
@@ -857,13 +859,14 @@ def _print_network(contract: dict[str, Any], *, blocked: bool = False) -> None:
                else " — observed, not blocked")
             + "; counted: IPv4/IPv6 connect() on Python sockets "
             "and datagrams sent with sendto/sendmsg (also on a direct _socket), not native "
-            "code (grpcio, uvloop), Unix sockets or DNS lookups"
+            "code (grpcio, uvloop, a database driver), Unix sockets or DNS lookups"
         )
         if (
             unobserved
             or contract.get("network_observation_gaps")
             or contract.get("child_processes_capped")
             or contract.get("launched_process_observed") is False  # a wrapper ran unseen
+            or contract.get("network_observation_coverage") == "partial"  # any other reason
         ):
             line += "; a lower bound (network_observation_coverage: partial)"
         console.print(visible(line), markup=False, highlight=False)
