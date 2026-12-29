@@ -86,6 +86,18 @@ def k8s_audit_import_cmd(
     collected_at: Annotated[
         Optional[str], typer.Option("--collected-at", help="When the log was exported")
     ] = None,
+    since: Annotated[
+        Optional[str],
+        typer.Option(
+            "--since", help="Copy events received at or after this ISO 8601 time (no zone = UTC)"
+        ),
+    ] = None,
+    until: Annotated[
+        Optional[str],
+        typer.Option(
+            "--until", help="Copy events received before this ISO 8601 time (no zone = UTC)"
+        ),
+    ] = None,
 ) -> None:
     """Sign a derived statement about an exported audit log.
 
@@ -107,6 +119,8 @@ def k8s_audit_import_cmd(
             namespaces=namespace,
             otlp_trace=otlp,
             collected_at=collected_at,
+            since=since,
+            until=until,
             signer=signer,
         )
         output.parent.mkdir(parents=True, exist_ok=True)

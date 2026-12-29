@@ -46,6 +46,25 @@ result = verify_k8s_audit_evidence(
 print(result.status, result.reasons)
 ```
 
+## Time range
+
+`--since` and `--until` (experimental) bound which events are copied, by the time the API server
+received the request (`requestReceivedTimestamp`, else `stageTimestamp`). `--since` is inside the
+range and `--until` is not. Both take an ISO 8601 time, and one without a zone is UTC. The
+statement states the range in UTC and counts the events left out (`out_of_range_events`). An event
+with no usable time is not copied into a range and makes the result `UNKNOWN`
+(`undated_events`). A span whose audit ID is outside the range is an unmatched span, so export the
+trace for the same period. The range does not say that the log covers it.
+
+```bash
+nova evidence k8s-audit import --audit audit.jsonl --namespace agents \
+    --since 2026-01-01T00:00:00Z --until 2026-01-02T00:00:00Z \
+    --key ed25519.pem -o k8s-audit.intoto.json
+```
+
+A statement made with a range needs this version or a later one to verify. One made without a
+range has the same fields as before.
+
 ## What is trusted
 
 The audit log and the trace are unsigned. The signature is yours, added after collection: it

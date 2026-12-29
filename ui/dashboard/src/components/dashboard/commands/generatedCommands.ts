@@ -842,6 +842,8 @@ const COMPACT: readonly CompactCommand[] = [
     ["--output", "Signed statement to write", {"required": true}],
     ["--otlp", "OTLP/JSON trace export; needed to link tool calls"],
     ["--collected-at", "When the log was exported"],
+    ["--since", "Copy events received at or after this ISO 8601 time (no zone = UTC)"],
+    ["--until", "Copy events received before this ISO 8601 time (no zone = UTC)"],
   ]],
   ["evidence k8s-audit verify", "audit", "Check a derived statement offline against its sources and a pinned key.", [
     ["statement", "", {"required": true}],

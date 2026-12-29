@@ -13,6 +13,9 @@ What the statement does and does not mean:
 * A span is linked to an audit event only when it carries the same audit ID.
   Nothing is joined by time, name or order, and no actor, decision or ID is
   filled in when the source has none.
+* A time range (``since`` inclusive, ``until`` exclusive) bounds what is copied by
+  the time the API server received the request. An event without a usable time is
+  not copied into a range, and is a gap.
 * Only allow-listed metadata is copied. Request and response objects, request
   URIs, source addresses, user agents and groups never enter the statement.
 * ``PASS`` means every line was usable and the records reproduce from these
@@ -121,6 +124,9 @@ class Coverage(_Strict):
     truncated_tail: bool = False
     spans_linked: int = 0
     spans_unmatched: int = 0
+    #: These two are counted only when a time range was given.
+    out_of_range_events: int = 0
+    undated_events: int = 0
 
 
 class SourceDigest(_Strict):
@@ -133,6 +139,9 @@ class Derivation(_Strict):
 
     schema_version: Literal["0.1.0"] = "0.1.0"
     namespaces: list[str]
+    #: The time range that was asked for, in UTC; ``None`` when that end is open.
+    since: str | None = None
+    until: str | None = None
     collected_at: str | None
     derived_at: str
     audit_source: SourceDigest
@@ -185,6 +194,38 @@ def _mapping(value: Any) -> dict[str, Any]:
     if not isinstance(value, dict):
         raise ValueError("not an object")
     return value
+
+
+def _instant(value: str) -> datetime:
+    """An ISO 8601 time; one without a zone is UTC. Raises ``ValueError``."""
+    when = datetime.fromisoformat(value)
+    return when if when.tzinfo is not None else when.replace(tzinfo=timezone.utc)
+
+
+def _bound(value: str | None, name: str) -> str | None:
+    if value is None:
+        return None
+    try:
+        return _instant(value).astimezone(timezone.utc).isoformat()
+    except (ValueError, OverflowError) as exc:
+        raise ValueError(f"{name} is not an ISO 8601 time: {value!r}") from exc
+
+
+def _outside_range(received: str | None, since: str | None, until: str | None) -> str | None:
+    """The coverage counter of an event that the range leaves out, or ``None`` if it is in."""
+    if since is None and until is None:
+        return None
+    try:
+        when = _instant(received) if received is not None else None
+    except ValueError:
+        when = None
+    if when is None:
+        return "undated_events"
+    if (since is not None and when < _instant(since)) or (
+        until is not None and when >= _instant(until)
+    ):
+        return "out_of_range_events"
+    return None
 
 
 def _project(line: bytes) -> dict[str, Any]:
@@ -293,6 +334,8 @@ def _build(
     namespaces: list[str],
     collected_at: str | None,
     derived_at: str,
+    since: str | None = None,
+    until: str | None = None,
 ) -> Derivation:
     counts = dict.fromkeys(
         (
@@ -304,6 +347,8 @@ def _build(
             "incomplete_records",
             "spans_linked",
             "spans_unmatched",
+            "out_of_range_events",
+            "undated_events",
         ),
         0,
     )
@@ -324,6 +369,12 @@ def _build(
             fields[key] = next((e[key] for e in events if e[key] is not None), None)
         if fields["namespace"] not in namespaces:
             counts["out_of_scope_events"] += len(events)
+            continue
+        left_out = _outside_range(
+            fields["request_received_at"] or fields["stage_at"], since, until
+        )
+        if left_out is not None:
+            counts[left_out] += len(events)
             continue
         fields.pop("stage")
         terminal = _STAGE_RANK[best] == 2
@@ -353,6 +404,7 @@ def _build(
             ("incomplete_records", coverage.incomplete_records),
             ("truncated_tail", coverage.truncated_tail),
             ("spans_unmatched", coverage.spans_unmatched),
+            ("undated_events", coverage.undated_events),
             ("no_records_in_scope", not records),
         )
         if present
@@ -360,6 +412,8 @@ def _build(
     status: Status = "INVALID" if invalid else "UNKNOWN" if gaps else "PASS"
     return Derivation(
         namespaces=namespaces,
+        since=since,
+        until=until,
         collected_at=collected_at,
         derived_at=derived_at,
         audit_source=_digest(audit),
@@ -379,28 +433,40 @@ def derive_k8s_audit_evidence(
     signer: Any,
     otlp_trace: Path | None = None,
     collected_at: str | None = None,
+    since: str | None = None,
+    until: str | None = None,
 ) -> dict[str, Any]:
     """Return a signed DSSE envelope derived from the exported sources.
 
     ``namespaces`` is the authorized scope; events for any other namespace (and
     cluster-scoped ones) are counted but never copied. ``collected_at`` is the
     caller's statement of when the log was exported and is not invented here.
-    The sources are only read. Raises :class:`K8sAuditSourceError`.
+    ``since`` (inclusive) and ``until`` (exclusive) are ISO 8601 times that bound
+    which events are copied; a time without a zone is UTC.
+    The sources are only read. Raises :class:`K8sAuditSourceError`, and
+    ``ValueError`` for no namespace or an unusable range.
     """
     if not namespaces or not all(namespaces):
         raise ValueError("at least one non-empty namespace is required")
+    since, until = _bound(since, "since"), _bound(until, "until")
+    if since is not None and until is not None and _instant(since) >= _instant(until):
+        raise ValueError("since must be before until")
     derivation = _build(
         _read_source(audit_log, MAX_AUDIT_BYTES),
         _read_source(otlp_trace, MAX_OTLP_BYTES) if otlp_trace is not None else None,
         namespaces=sorted(set(namespaces)),
         collected_at=collected_at,
         derived_at=datetime.now(timezone.utc).isoformat(),
+        since=since,
+        until=until,
     )
+    predicate = derivation.model_dump(mode="json")
+    if since is None and until is None:  # as before the range existed: older verifiers
+        del predicate["since"], predicate["until"]
+        del predicate["coverage"]["out_of_range_events"]
+        del predicate["coverage"]["undated_events"]
     statement = make_intoto_statement(
-        PREDICATE_TYPE,
-        SUBJECT_NAME,
-        derivation.audit_source.sha256,
-        derivation.model_dump(mode="json"),
+        PREDICATE_TYPE, SUBJECT_NAME, derivation.audit_source.sha256, predicate
     )
     return dsse_sign(statement, signer)
 
@@ -466,8 +532,10 @@ def verify_k8s_audit_evidence(
             namespaces=claimed.namespaces,
             collected_at=claimed.collected_at,
             derived_at=claimed.derived_at,
+            since=claimed.since,
+            until=claimed.until,
         )
-    except K8sAuditSourceError:
+    except (K8sAuditSourceError, ValueError):
         return Verification(status="INVALID", reasons=["derivation_mismatch"])
     if expected != claimed:
         return Verification(status="INVALID", reasons=["derivation_mismatch"])
