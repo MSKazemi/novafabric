@@ -463,8 +463,10 @@ def _say_document_caveats(doc: dict[str, Any]) -> None:
     notes = doc.get("score_caveats")
     if isinstance(notes, list) and all(isinstance(note, str) for note in notes):
         for note in notes[:_MAX_DOCUMENT_CAVEATS]:
-            line = escape(one_line(note, _MAX_CAVEAT_CHARS))
-            err_console.print(f"[yellow]Note:[/yellow] {line}", soft_wrap=True)
+            err_console.print(
+                f"[yellow]Note:[/yellow] {escape(one_line(note, _MAX_CAVEAT_CHARS))}",
+                soft_wrap=True,
+            )
 
 
 def _window(spec: str, what: str) -> tuple[str | None, str | None]:
