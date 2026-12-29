@@ -1,12 +1,26 @@
 # Binding MCP tool calls to Kubernetes audit evidence
 
-**Status: experimental.** A Python API only; there is no `nova` command. Tested on synthetic
+**Status: experimental.** A Python API and `nova evidence k8s-audit bind`. Tested on synthetic
 data and on [one kind cluster](#try-it-on-a-real-cluster) with an MCP server written for the test,
 not on OpenShift or with a vendor's MCP server.
 
 This reports, for each MCP `tools/call` in a capsule, which API requests it can be linked to,
 which API user made them and what the API server decided. It uses the signed envelope from
 [derived audit evidence](k8s-audit-evidence.md). It only reads local files.
+
+```bash
+nova evidence k8s-audit bind capsule-dir --statement k8s-audit.intoto.json \
+    --pubkey ed25519.pub.pem --audit audit.jsonl --otlp trace.json \
+    --expected-user system:serviceaccount:agents:mcp-server -o binding.json
+```
+
+The command exits 0 only when the evidence is `PASS` and every call is `allowed`, 1 when the
+evidence is `INVALID` or a call is `denied`, 2 when an input is unreadable or the output is
+refused, and 3 otherwise, including a capsule with no MCP tool calls. It takes a capsule
+directory, not a run ID, and refuses one whose capture was stopped before its files were redacted
+(run `nova doctor --recover` first). It says nothing about tool calls that were never recorded.
+
+The same from Python:
 
 ```python
 from pathlib import Path

@@ -39,7 +39,7 @@ On such a server the Commands tab can run those commands, also the ones marked
 | [Capture & replay](#capture--replay) | 27 | 9 | 13 | 5 | 2 |
 | [Inspect & compare](#inspect--compare) | 28 | 14 | 14 | 0 | 1 |
 | [Lineage & provenance](#lineage--provenance) | 46 | 29 | 16 | 1 | 4 |
-| [Trust & evidence](#trust--evidence) | 43 | 19 | 21 | 3 | 3 |
+| [Trust & evidence](#trust--evidence) | 46 | 19 | 24 | 3 | 3 |
 | [Evaluation & assurance](#evaluation--assurance) | 59 | 13 | 46 | 0 | 2 |
 | [Registry & promotion](#registry--promotion) | 35 | 16 | 19 | 0 | 12 |
 | [Compliance & governance](#compliance--governance) | 50 | 40 | 10 | 0 | 0 |
@@ -47,7 +47,7 @@ On such a server the Commands tab can run those commands, also the ones marked
 | [Data governance & retention](#data-governance--retention) | 33 | 16 | 17 | 0 | 0 |
 | [Server & operations](#server--operations) | 40 | 12 | 15 | 13 | 0 |
 | [Setup & diagnostics](#setup--diagnostics) | 5 | 3 | 0 | 2 | 0 |
-| **All** | 398 | 186 | 188 | 24 | 24 |
+| **All** | 401 | 186 | 191 | 24 | 24 |
 
 ## Capture & replay
 
@@ -216,6 +216,9 @@ On such a server the Commands tab can run those commands, also the ones marked
 | `nova evidence check-admissibility` | Re-witness the five-point FRE-902(14) gate for a custody block. | experimental | builder only | — | — |
 | `nova evidence completeness` | Compute (and optionally attest) the capsule completeness assertion. | experimental | panel (`evidence` tab) | `GET /api/evidence/completeness/{run_id}` | — |
 | `nova evidence export-selection` | Export some of the runs in scope as one bundle that says what it leaves out. | experimental | builder only | — | — |
+| `nova evidence k8s-audit bind` | Report what the audit evidence shows about each recorded MCP tool call. | experimental | builder only | — | — |
+| `nova evidence k8s-audit import` | Sign a derived statement about an exported audit log. | experimental | builder only | — | — |
+| `nova evidence k8s-audit verify` | Check a derived statement offline against its sources and a pinned key. | experimental | builder only | — | — |
 | `nova evidence runai import` | Sign a derived statement about one workload from saved Run:ai exports. | experimental | builder only | — | — |
 | `nova evidence runai verify` | Check a derived statement offline against the exports and a pinned key. | experimental | builder only | — | — |
 | `nova evidence sample-index` | Sign which runs were sampled for review, and their Evidence Bundles. | experimental | builder only | — | — |
@@ -591,7 +594,7 @@ On such a server the Commands tab can run those commands, also the ones marked
 - **Capture & replay:** `session add`, `session export`, `session import`, `session new`, `session reindex`, `session replay`, `session verify-bundle`, `capture-ui show`, `capture-ui verify`, `media list`, `collector rebuild`, `replay-equivalence check`, `replay-equivalence regime`
 - **Inspect & compare:** `view run`, `trend`, `insights`, `cost estimate`, `cost rollup`, `pricing add`, `pricing show`, `energy attest`, `energy probe`, `energy verify`, `toolschema conformance`, `toolschema deprecations`, `toolschema impact`, `toolschema track`
 - **Lineage & provenance:** `lineage export-graph`, `lineage metrics`, `lineage root-cause`, `lineage-store migrate`, `graph agent`, `memory lineage`, `memory trace`, `memstore access ledger`, `memstore derive`, `memstore provenance`, `kg build`, `kg build-provenance`, `provenance bind`, `model chain verify`, `dataset provenance-card`, `export-rocrate-science`
-- **Trust & evidence:** `seal approve`, `seal propose`, `verify-envelope`, `merkle-tree`, `evidence attest-replay`, `evidence bind-custody`, `evidence check-admissibility`, `evidence export-selection`, `evidence runai import`, `evidence runai verify`, `evidence sample-index`, `evidence verify-sample`, `export`, `export-blob`, `import`, `trust-path verify`, `ledger anchor`, `ledger status`, `mcp card show`, `mcp card validate`, `mcp conformance`
+- **Trust & evidence:** `seal approve`, `seal propose`, `verify-envelope`, `merkle-tree`, `evidence attest-replay`, `evidence bind-custody`, `evidence check-admissibility`, `evidence export-selection`, `evidence k8s-audit bind`, `evidence k8s-audit import`, `evidence k8s-audit verify`, `evidence runai import`, `evidence runai verify`, `evidence sample-index`, `evidence verify-sample`, `export`, `export-blob`, `import`, `trust-path verify`, `ledger anchor`, `ledger status`, `mcp card show`, `mcp card validate`, `mcp conformance`
 - **Evaluation & assurance:** `eval card new`, `eval card register`, `eval card sign`, `eval contamination-check`, `eval cost`, `eval dataset-version verify`, `eval evidence-gate`, `eval export-inspect`, `eval import-inspect`, `eval inter-rater`, `eval offline`, `eval score add`, `eval score config add`, `eval suite-chain verify`, `experiment compare`, `experiment list`, `experiment run`, `experiment show`, `annotate confirm`, `annotate next`, `annotate queue add`, `annotate queue create`, `annotate queue list`, `annotate queue populate`, `annotate queue show`, `annotate skip`, `annotate submit`, `comment add`, `comment list`, `comment thread`, `assure-case`, `assure-coverage`, `assure-baseline pin`, `assure-baseline verify`, `assure-run check`, `assure-run record`, `assure-impact report`, `assure-alarm check`, `assure-canary record`, `drift collect`, `drift detect`, `drift fingerprint`, `drift root-cause`, `drift silent-failure`, `safety-case export`, `safety-case verify`
 - **Registry & promotion:** `promote approve`, `promote keygen`, `promote propose`, `prompt compose`, `prompt diff`, `prompt get`, `prompt history`, `prompt list`, `prompt promote`, `prompt register`, `prompt tree`, `label approve-move`, `label get`, `label history`, `label list`, `label propose-move`, `label protect`, `label set`, `label status`
 - **Compliance & governance:** `incident handover`, `export-compliance genai-profile`, `export-compliance gpai53`, `export-compliance iso42001`, `export-compliance pmm`, `aibom validate`, `export-model-independence`, `export-retention`, `export-adverse-action`, `export-cat`

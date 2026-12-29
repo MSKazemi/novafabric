@@ -322,6 +322,7 @@ _OTHER_PATHS = frozenset(
     --check-redaction --root-pubkey --config --corpus --cost-db --crl-dir --data-dir --dataset --db
     --db-path --delegation --env --exclusions --experiments-dir --facet --facts --fields
     --file --findings --from-capsule --from-db --from-schema --home --input --intervention-file --key
+    --otlp
     --key-path --ledger-pubkey --lineage-db --log --manifest --map --masking-config --migrated-artifact
     --pq-public-key
     --new-schema --objects --ocs-data-dir --path --pin --policy --policy-ref --population --pubkey

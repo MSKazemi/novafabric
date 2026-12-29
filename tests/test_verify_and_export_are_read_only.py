@@ -79,6 +79,8 @@ COMMANDS: dict[str, tuple[str, int]] = {
         1,
     ),
     "evidence check-admissibility": ("{doc} --capsule {cap}", 3),
+    # 3: no trusted key is given and the capsule holds no MCP call, so nothing is established
+    "evidence k8s-audit bind": ("{cap} --statement {doc} --output {out}/binding.json", 3),
     "export": ("{cap} --html --output {out}/view.html", 0),
     "export-adverse-action": ("--run-id {run} --capsule-dir {base} --out {out}/aa", 0),
     "export-aibom": ("{cap} --output {out}/aibom.json", 0),
@@ -154,6 +156,8 @@ NO_CAPSULE = (
     "dashboard validate",
     "eval card verify",
     "eval dataset-version verify",
+    "evidence k8s-audit import",
+    "evidence k8s-audit verify",
     # Reads a capsule only with ``--capsule`` and a statement that names it; that it changes
     # nothing is tested in tests/evidence/test_runai_capsule_binding.py.
     "evidence runai verify",

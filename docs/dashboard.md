@@ -1133,8 +1133,9 @@ could be hidden: a listed bundle failed its check, so the list cannot say every 
 server's list was cut.
 
 The other `nova evidence` commands are under **Commands that run in a terminal**, each **Copy only**
-with its reason: `sample-index`, `export-selection`, `bind-custody`, `attest-replay` and `runai import`
-sign with a private key on the host, and `verify-sample`, `check-admissibility` and `runai verify` need
+with its reason: `sample-index`, `export-selection`, `bind-custody`, `attest-replay`, `runai import` and
+`k8s-audit import` *(experimental)* sign with a private key on the host, and `verify-sample`,
+`check-admissibility`, `runai verify`, `k8s-audit verify` and `k8s-audit bind` *(experimental)* need
 a file you hold, which this screen does not upload. On a server started with `--console-read`, the form of
 `evidence runai verify` in the Commands tab takes the files and
 [runs the check](#checks-of-a-file-you-hold-experimental) *(experimental)*.

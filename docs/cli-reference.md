@@ -5795,6 +5795,23 @@ rule above). The same finding is carried by
 sealing, not who signed them (a capsule re-sealed with another key also verifies, and the signer is never
 anchored here).
 
+#### nova evidence k8s-audit (experimental)
+
+```text
+nova evidence k8s-audit import --audit FILE --namespace NS [--namespace NS ...] --key KEY.pem \
+    -o STATEMENT [--otlp FILE] [--collected-at WHEN]
+nova evidence k8s-audit verify STATEMENT [--pubkey PUB.pem] [--audit FILE] [--otlp FILE]
+nova evidence k8s-audit bind CAPSULE --statement STATEMENT [--pubkey PUB.pem] [--audit FILE] \
+    [--otlp FILE] [--expected-user USER] [-o REPORT]
+```
+
+Offline only. `import` signs a derived statement about an exported Kubernetes API audit log,
+`verify` checks it against the same files and a public key you trust, and `bind` reports what it
+shows about the MCP tool calls recorded in a capsule. Exit codes: 0 `PASS`, 1 `INVALID`, 2 unusable
+input or refused output, 3 `UNKNOWN`. For `bind`, 0 also needs every call `allowed`, and a denied
+call exits 1. Details and limits: [derived audit evidence](ops/k8s-audit-evidence.md) and
+[tool-call binding](ops/k8s-tool-call-binding.md).
+
 #### nova evidence runai (experimental)
 
 ```text

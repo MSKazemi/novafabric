@@ -1,0 +1,9 @@
+---
+section: Added
+---
+
+- **`nova evidence k8s-audit` (experimental).** `import` signs a derived statement about an
+  exported Kubernetes API audit log, `verify` checks it offline, and `bind` reports what it shows
+  about the MCP tool calls in a Run Capsule. Calls that cannot be linked through trace and audit
+  IDs are `unknown`. Offline files only; the commands are tested on synthetic data only. See
+  [RFC-0007](docs/rfcs/RFC-0007-k8s-audit-offline-evidence-cli.md).

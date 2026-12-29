@@ -504,6 +504,15 @@
     "tab": "evidence",
     "api": "/api/evidence/completeness/"
   },
+  "nova evidence k8s-audit bind": {
+    "status": "builder-only"
+  },
+  "nova evidence k8s-audit import": {
+    "status": "builder-only"
+  },
+  "nova evidence k8s-audit verify": {
+    "status": "builder-only"
+  },
   "nova evidence runai import": {
     "status": "builder-only"
   },
