@@ -19,6 +19,7 @@ pytest.importorskip("fastapi")
 
 from fastapi.testclient import TestClient  # noqa: E402
 
+from novafabric._capture_gaps import capsule_capture_gaps  # noqa: E402
 from novafabric.registry.runs_cache import build_runs_index, ensure_runs_cache  # noqa: E402
 from novafabric.registry.store import get_connection, init_schema  # noqa: E402
 from novafabric.serve import reports  # noqa: E402
@@ -144,3 +145,55 @@ def test_only_recorded_fixed_words_are_reported(
     from novafabric._capture_gaps import mark_capture_gaps
 
     assert _gaps(mark_capture_gaps(rows)) == {GAP: expected, "no-path": None}
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        '{"run_id": "r", "metadata": {"wire_capture":"unavailable"}}',
+        "run_id: r\nmetadata:\n  'wire_capture': 'unavailable'\n",
+        'run_id: r\nmetadata:\n  "wire_capture" : unavailable\n',
+        # Larger than 4 MiB and within the 16 MiB a manifest may have.
+        "run_id: r\nnote: " + "x" * (5 * 1024 * 1024) + "\nmetadata:\n  wire_capture: unavailable\n",
+    ],
+    ids=["json", "single-quoted", "double-quoted", "five-mib"],
+)
+def test_the_gap_is_found_however_the_manifest_is_written(tmp_path: Path, text: str) -> None:
+    (tmp_path / "capsule.yaml").write_text(text, encoding="utf-8")
+
+    assert capsule_capture_gaps(tmp_path) == {"wire_capture": "unavailable"}
+
+
+@pytest.mark.parametrize(
+    "text",
+    [None, "metadata: {wire_capture: unavailable", "x" * (16 * 1024 * 1024 + 1)],
+    ids=["missing", "malformed", "too-large"],
+)
+def test_a_manifest_that_cannot_be_read_is_not_answered_as_without_gaps(
+    tmp_path: Path, text: str | None
+) -> None:
+    if text is not None:
+        (tmp_path / "capsule.yaml").write_text(text, encoding="utf-8")
+
+    assert capsule_capture_gaps(tmp_path) is None
+
+
+@pytest.mark.parametrize("name", ["executive-summary", "cost-burn"])
+def test_summed_reports_count_a_run_whose_gaps_were_not_checked(
+    runs: Path, tmp_path: Path, name: str
+) -> None:
+    db_path = tmp_path / "registry.db"
+    conn = get_connection(db_path)
+    try:
+        init_schema(conn)
+        ensure_runs_cache(conn)
+        build_runs_index(runs, conn)
+    finally:
+        conn.close()
+    # Indexed, then damaged: the run stays in the totals.
+    (runs / WHOLE / "capsule.yaml").write_text("wire_capture: [", encoding="utf-8")
+
+    body = _client(runs, db_path).get(f"/api/reports/{name}", headers=HEADERS).json()
+
+    assert [row["capture_gaps_unchecked_runs"] for row in body["rows"]] == [1]
+    assert [row["runs_with_capture_gaps"] for row in body["rows"]] == [2]

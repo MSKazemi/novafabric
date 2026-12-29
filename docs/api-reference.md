@@ -1351,7 +1351,8 @@ an object of fixed words, never the recorded reason: `wire_capture` (`unavailabl
 optional: a run with nothing missing does not carry it. In the reports,
 `GET /api/reports/run-history` adds a `capture_gaps` column (`wire_capture=unavailable`) for the
 call records, and `executive-summary` and `cost-burn` add `runs_with_capture_gaps` (and
-`capture_gaps_unchecked_runs` beyond the 10,000 newest capsules), only when not zero.
+`capture_gaps_unchecked_runs` for runs beyond the 10,000 newest capsules or whose manifest
+could not be read), only when not zero.
 
 `GET /api/runs/{run_id}` skips a JSONL line it cannot parse (for example a record cut short
 when the disk filled) instead of failing, and then adds `"unparsed_lines": {"<file>": <count>}`

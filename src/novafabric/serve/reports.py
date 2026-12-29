@@ -545,17 +545,22 @@ def _state_missing_counts(
     return columns, rows
 
 
-def _call_gap_paths(paths: Iterable[object]) -> tuple[set[str], int]:
-    """The paths whose capsule says calls may be missing, and how many were not read.
+def _call_gap_paths(paths: Iterable[object]) -> tuple[set[str], list[str]]:
+    """The paths whose capsule says calls may be missing, and those not checked.
 
-    At most :data:`MAX_REPORT_ROWS` capsules are read; pass the newest first.
+    At most :data:`MAX_REPORT_ROWS` capsules are read; pass the newest first. The
+    rest, and any whose manifest could not be read, are not checked.
     """
     named = [path for path in paths if isinstance(path, str) and path]
-    gapped = {
-        path for path in named[:MAX_REPORT_ROWS]
-        if call_gap_text(capsule_capture_gaps(Path(path)))
-    }
-    return gapped, max(len(named) - MAX_REPORT_ROWS, 0)
+    gapped: set[str] = set()
+    unchecked = named[MAX_REPORT_ROWS:]
+    for path in named[:MAX_REPORT_ROWS]:
+        gaps = capsule_capture_gaps(Path(path))
+        if gaps is None:
+            unchecked.append(path)
+        elif call_gap_text(gaps):
+            gapped.add(path)
+    return gapped, unchecked
 
 
 def _state_gaps(
@@ -576,7 +581,7 @@ def _state_gaps(
             row[GAP_RUNS_COLUMN] = counts[row[columns[0]]]
         stated.append(GAP_RUNS_COLUMN)
     if unread:
-        unchecked = Counter(list(key_of.values())[MAX_REPORT_ROWS:])
+        unchecked = Counter(key_of[path] for path in unread)
         for row in rows:
             row[GAP_UNCHECKED_COLUMN] = unchecked[row[columns[0]]]
         stated.append(GAP_UNCHECKED_COLUMN)
@@ -768,7 +773,7 @@ def report_executive_summary(
         out[0][MISSING_COUNTS_FIELD] = missing
         columns.append(MISSING_COUNTS_FIELD)
     gapped, unread = _call_gap_paths(paths)
-    for column, value in ((GAP_RUNS_COLUMN, len(gapped)), (GAP_UNCHECKED_COLUMN, unread)):
+    for column, value in ((GAP_RUNS_COLUMN, len(gapped)), (GAP_UNCHECKED_COLUMN, len(unread))):
         if value:
             out[0][column] = value
             columns.append(column)

@@ -24,13 +24,11 @@ _WIRE_CAPTURE_GAPS: Final[frozenset[str]] = frozenset(
 #: The keys that mean model or tool call records may be missing.
 _CALL_GAPS: Final[tuple[str, ...]] = ("wire_capture", "in_pod_capsule_sync")
 
-#: As ``yaml.dump`` writes a gap: a manifest without it is not parsed.
+#: A gap key, plain or quoted, in YAML or JSON: a manifest without one is not parsed.
 _MAYBE_GAP: Final[re.Pattern[bytes]] = re.compile(
-    rb"wire_capture: (?!(?:installed|installed-contended|scoped-concurrent)\s)"
-    rb"|in_pod_capsule_sync: |workload_output: "
+    rb"""wire_capture["']?[ \t]*:(?![ \t]*(?:installed|installed-contended|scoped-concurrent)\s)"""
+    rb"""|in_pod_capsule_sync["']?[ \t]*:|workload_output["']?[ \t]*:"""
 )
-#: Larger manifests are not read, as for the incomplete-capture check.
-_MAX_MANIFEST_BYTES: Final[int] = 4 * 1024 * 1024
 
 
 def capture_gaps(manifest: Any) -> dict[str, str]:
@@ -54,28 +52,31 @@ def capture_gaps(manifest: Any) -> dict[str, str]:
     return gaps
 
 
-def capsule_capture_gaps(capsule_dir: Path) -> dict[str, str]:
+def capsule_capture_gaps(capsule_dir: Path) -> dict[str, str] | None:
     """:func:`capture_gaps` of ``capsule.yaml`` in *capsule_dir*. Never raises.
 
-    The file is read without following a link and bounded in size; a missing or
-    malformed manifest answers empty (other checks report it).
+    The file is read without following a link, up to the size a manifest may have.
+    ``None`` means the manifest was not checked (missing, unreadable, too large or
+    malformed), which is not the same as a manifest that records no gap.
     """
-    from novafabric._capsule_fs import CapsuleEntryError, read_capsule_file  # noqa: PLC0415
+    from novafabric._capsule_fs import (  # noqa: PLC0415
+        MAX_CAPSULE_MANIFEST_BYTES,
+        read_capsule_file,
+    )
 
     try:
         raw = read_capsule_file(
             capsule_dir, "capsule.yaml", operation="capture-gap check",
-            max_bytes=_MAX_MANIFEST_BYTES,
+            max_bytes=MAX_CAPSULE_MANIFEST_BYTES,
         )
-        if len(raw) > _MAX_MANIFEST_BYTES or not _MAYBE_GAP.search(raw):
+        if not _MAYBE_GAP.search(raw):
             return {}
         from novafabric import _bounded_yaml  # noqa: PLC0415
 
-        return capture_gaps(_bounded_yaml.safe_load(raw.decode("utf-8", "replace")))
-    except (OSError, CapsuleEntryError, ValueError):
-        return {}
-    except Exception:  # noqa: BLE001 -- a malformed manifest is not this check's to report
-        return {}
+        manifest = _bounded_yaml.safe_load(raw.decode("utf-8", "replace"))
+        return capture_gaps(manifest) if isinstance(manifest, dict) else None
+    except Exception:  # noqa: BLE001 -- whatever the cause, the answer is "not checked"
+        return None
 
 
 def call_gap_text(gaps: dict[str, str]) -> str | None:
