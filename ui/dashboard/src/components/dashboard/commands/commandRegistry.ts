@@ -137,7 +137,7 @@ const CURATED_COMMANDS: readonly CommandDef[] = [
         ],
         hint: 'The command to run. NovaFabric wraps it and captures all activity.',
       },
-      { key: 'runner', label: '--runner', type: 'select', options: ['local', 'docker', 'kubernetes', 'slurm', 'pbs', 'lsf'], defaultValue: 'local', hint: 'Execution environment. Docker/Kubernetes/Slurm/PBS/LSF require additional cluster config.' },
+      { key: 'runner', label: '--runner', type: 'select', options: ['local', 'docker', 'kubernetes', 'slurm', 'pbs', 'lsf'], defaultValue: 'local', hint: 'Execution environment. Docker/Kubernetes/Slurm/PBS/LSF require additional cluster config. Only the Docker options image, network, workdir and user have a field here: for --runner-option see nova capture --help, and docs/operator-guide.md for the keys each runner reads. Add the others in your terminal.' },
       { key: 'timeout', label: '--timeout', type: 'number', hint: 'Seconds before capture aborts. Default: 600 for local, docker and kubernetes; slurm, lsf and pbs wait longer.' },
       { key: 'image', label: '--runner-option image', type: 'text', runnerOption: true,
         visibleWhen: { field: 'runner', value: 'docker' },

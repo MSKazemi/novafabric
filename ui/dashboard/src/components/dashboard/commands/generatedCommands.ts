@@ -251,7 +251,7 @@ const COMPACT: readonly CompactCommand[] = [
     ["command", "", {"required": true, "argv": true}],
     ["--output-dir", "Base directory for capsule runs"],
     ["--runner", "Runner backend for executing the captured command.", {"type": "select", "defaultValue": "local", "options": ["", "local", "docker", "kubernetes", "slurm", "lsf", "pbs"]}],
-    ["--runner-option", "Runner-specific option as key=value. Example: --runner-option image=myorg/agent:latest (repeatable — add more in your terminal)"],
+    ["--runner-option", "Runner-specific option as key=value. Example: --runner-option image=myorg/agent:latest. The keys each runner reads are listed in docs/operator-guide.md. (repeatable — add more in your terminal)"],
     ["--timeout", "Wall-clock deadline in seconds for the captured command. Default: 600 for local, docker and kubernetes; slurm, lsf and pbs wait 3600 plus the time limit requested from the scheduler.", {"type": "number"}],
     ["--asset", "Named asset to check before capturing (e.g. my-agent@v1). Used with --require-asset-status or --warn-if-asset-status."],
     ["--require-asset-status", "Comma-separated list of lifecycle statuses the asset must be in before capture starts. Exits with a non-zero code if not satisfied. Example: --require-asset-status staging,production"],
