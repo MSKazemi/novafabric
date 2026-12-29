@@ -570,7 +570,7 @@ def compare_run(
 
     git = manifest.get("git")
     ours = _capsule_calls(directory, capsule_run_id, manifest.get("metadata"))
-    imported = manifest.get("capture_mode") in _IMPORT_MODES
+    imported = str(manifest.get("capture_mode")) in _IMPORT_MODES
     return RunComparison(
         mlflow_run_id=mlflow_run_id,
         mlflow_source=_describe_source(tracking_uri),

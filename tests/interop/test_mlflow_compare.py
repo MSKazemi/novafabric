@@ -144,6 +144,17 @@ def test_two_sides_that_agree(capsule: Path) -> None:
     assert "complete" not in report.model_dump_json()
 
 
+@pytest.mark.parametrize("mode", [["x"], {"a": 1}, 3], ids=["list", "object", "number"])
+def test_a_capture_mode_that_is_no_text_still_gives_a_report(capsule: Path, mode: Any) -> None:
+    client = Mlflow(capsule)
+    _write(capsule, capture_mode=mode)
+    client.tags["novafabric.capsule.digest"] = link_run(capsule, RUN).capsule_digest
+
+    report = compare_run(capsule, RUN, client=client)
+
+    assert {i.state for i in report.items} == {"same"}, report
+
+
 def test_differences_carry_both_values(capsule: Path) -> None:
     client = Mlflow(capsule)
     client.tags.update({
