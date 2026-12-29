@@ -337,14 +337,13 @@ def _run_history_table(
     (seals or SealListing()).flag(probes)
     gap_probes = mark_capture_gaps([dict(r) for r in raw])
     rows = _run_history_project(raw)
-    extra: dict[str, None] = {}  # the columns some row needs, in order
     for row, probe, gap_probe in zip(rows, probes, gap_probes, strict=True):
         if text := call_gap_text(gap_probe.get(CAPTURE_GAPS_FIELD) or {}):
             row[CAPTURE_GAPS_FIELD] = text
-            extra[CAPTURE_GAPS_FIELD] = None
         if probe.get(SEAL_INVALID_FIELD):
             row[SEAL_INVALID_FIELD] = True
-            extra[SEAL_INVALID_FIELD] = None
+    # Only the columns some row needs; the newer one is last.
+    extra = [c for c in (SEAL_INVALID_FIELD, CAPTURE_GAPS_FIELD) if any(c in r for r in rows)]
     return [*RUN_HISTORY_COLS, *extra] if extra else RUN_HISTORY_COLS, rows
 
 
@@ -460,7 +459,7 @@ def iter_run_history_csv(
     after: tuple[str | None, str] | None = None
     # The header goes out before later pages are verified, so a stream always
     # carries the seal column.
-    columns = [*RUN_HISTORY_COLS, CAPTURE_GAPS_FIELD, SEAL_INVALID_FIELD]
+    columns = [*RUN_HISTORY_COLS, SEAL_INVALID_FIELD, CAPTURE_GAPS_FIELD]
     seals = seals or SealListing()
     con = _cache_conn(db_path) if db_path is not None else None
     if con is None:

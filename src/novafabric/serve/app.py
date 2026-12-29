@@ -16080,7 +16080,7 @@ def create_app(
                 _reports.report_run_history,
                 capsule_dir, from_ts, to_ts, status, agent, seals=_seal_listing,
             )
-            columns = [*_reports.RUN_HISTORY_COLS, CAPTURE_GAPS_FIELD, SEAL_INVALID_FIELD]
+            columns = [*_reports.RUN_HISTORY_COLS, SEAL_INVALID_FIELD, CAPTURE_GAPS_FIELD]
             return _csv_response(columns, rows, "run-history", cut=True)
         if format == "csv":
             # Streamed in keyset pages — bounded memory at any store size

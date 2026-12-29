@@ -197,3 +197,25 @@ def test_summed_reports_count_a_run_whose_gaps_were_not_checked(
 
     assert [row["capture_gaps_unchecked_runs"] for row in body["rows"]] == [1]
     assert [row["runs_with_capture_gaps"] for row in body["rows"]] == [2]
+
+
+@pytest.mark.parametrize("cut", [False, True], ids=["streamed", "truncated"])
+def test_the_gap_column_is_appended_after_the_seal_column(
+    runs: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, cut: bool
+) -> None:
+    # A consumer reading the CSV by position keeps finding seal_invalid where it was.
+    monkeypatch.setattr(reports, "run_history_truncation", lambda *_args: cut)
+
+    csv = _client(runs, tmp_path / "registry.db").get(
+        "/api/reports/run-history?format=csv", headers=HEADERS
+    ).text
+
+    assert csv.splitlines()[0].split(",")[-2:] == ["seal_invalid", "capture_gaps"]
+
+
+def test_the_table_lists_the_seal_column_first(runs: Path) -> None:
+    (runs / GAP / ".seal").write_text("not a seal", encoding="utf-8")
+
+    columns, _rows = reports.report_run_history(runs)
+
+    assert columns[-2:] == ["seal_invalid", "capture_gaps"]
