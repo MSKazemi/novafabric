@@ -11,6 +11,8 @@ import hashlib
 import importlib.util
 import json
 import re
+import shutil
+import subprocess
 import sys
 from pathlib import Path
 
@@ -189,6 +191,42 @@ def test_example_readme_labels_the_status_and_is_indexed() -> None:
         assert needle not in readme, needle
     index = (ROOT.parent / "README.md").read_text()
     assert "[`hf-static-space/`](hf-static-space/)" in index
+
+
+def _bundle_block() -> str:
+    """The shell block of the README's Evidence Bundle section, as a reader would paste it."""
+    section = (ROOT / "README.md").read_text().split("## Reproduce with an Evidence Bundle")[1]
+    block = re.search(r"```bash\n(.*?)```", section.split("\n## ")[0], re.S)
+    assert block
+    return block.group(1)
+
+
+def test_the_page_lists_the_evidence_bundle_commands_of_the_readme() -> None:
+    block = _bundle_block()
+    for command in ("nova export-evidence", "nova verify run-a.zip"):
+        assert command in block
+        assert any(command in line for line in FIXTURES["reproduce"]), command
+        assert command in INDEX, command
+
+
+@pytest.mark.skipif(
+    not (Path(sys.executable).parent / "nova").exists() or shutil.which("bash") is None,
+    reason="needs bash and the `nova` console script next to this interpreter",
+)
+def test_the_readme_evidence_bundle_commands_pass_then_catch_the_edit(tmp_path: Path) -> None:
+    """Run the README block as written: the bundle verifies, the edited copy does not."""
+    env = build._sandbox_env(tmp_path)
+    env["TMPDIR"] = str(tmp_path)
+    done = subprocess.run(
+        ["bash", "-euo", "pipefail", "-c", _bundle_block()],
+        cwd=ROOT.parents[1], env=env, capture_output=True, text=True, timeout=300, check=False,
+    )
+    output = done.stdout + done.stderr
+    assert done.returncode == 1, output  # the last command is the failing verify
+    first, _, second = output.partition("Evidence Bundle verification: tampered.zip")
+    assert "Evidence Bundle verification PASSED" in first, output
+    assert "Evidence Bundle verification FAILED" in second, output
+    assert "run-capsule/tool-calls.jsonl" in second, output
 
 
 @pytest.mark.skipif(
