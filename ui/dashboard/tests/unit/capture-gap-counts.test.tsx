@@ -97,3 +97,25 @@ describe('call counts of a run with a capture gap', () => {
     expect(summaryFacts(run())).toEqual({ model: '0', tool: '0' });
   });
 });
+
+const NOT_CHECKED = { manifest: 'not-checked' };
+
+describe('call counts of a run whose manifest was not checked', () => {
+  it('says so in the run list, not 0', async () => {
+    const element = await row(run({ capture_gaps: NOT_CHECKED }));
+    expect(element).toHaveTextContent('calls not checked');
+    expect(element).not.toHaveTextContent('0m · 0t');
+  });
+
+  it('keeps recorded counts and says they were not checked', async () => {
+    const element = await row(run({ model_call_count: 3, tool_call_count: 1, capture_gaps: NOT_CHECKED }));
+    expect(element).toHaveTextContent('3m · 1t, not checked');
+  });
+
+  it('says so in the run summary', () => {
+    const facts = summaryFacts(run({ model_call_count: 2, capture_gaps: NOT_CHECKED }), {
+      model_calls: undefined, tool_calls: undefined,
+    });
+    expect(facts).toEqual({ model: '2 (not checked)', tool: 'not checked' });
+  });
+});

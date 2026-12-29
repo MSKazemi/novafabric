@@ -68,7 +68,12 @@ from novafabric._capsule_fs import (
     read_capsule_text,
     read_required_capsule_text,
 )
-from novafabric._capture_gaps import CAPTURE_GAPS_FIELD, mark_capture_gaps
+from novafabric._capture_gaps import (
+    CAPTURE_GAPS_FIELD,
+    CaptureGapCounter,
+    capsule_dirs_written_since,
+    mark_capture_gaps,
+)
 from novafabric._command_line import Option, gap, nova_argv, nova_command, or_gap, quote
 from novafabric._decode_error import without_document
 from novafabric._lines import split_lines
@@ -10416,6 +10421,19 @@ def create_app(
             "note": "All prices are estimates; actual billing may differ.",
         }
 
+    _cost_gaps = CaptureGapCounter()
+
+    def _cost_gap_fields(run_id: str | None, days: int) -> dict[str, int]:
+        """How many runs of a cost window may lack the call records a total is made of."""
+        try:
+            dirs = capsule_dirs_with_entry(capsule_dir, "capsule.yaml")
+        except OSError:
+            return {}  # the report itself says that the capsules cannot be read
+        if run_id:
+            dirs = [d for d in dirs if d.name == run_id]
+        since = time.time() - days * 86400
+        return _cost_gaps.fields(capsule_dirs_written_since(dirs, since))
+
     @app.get("/api/cost/report", dependencies=[Depends(verify_token)])
     async def cost_report_endpoint(
         request: Request,
@@ -10440,6 +10458,12 @@ def create_app(
         call counts are real; an unpriced call adds 0.0 to ``cost_usd``, which
         does not mean it was free.
         """
+        report = await _cost_report(request, run_id, days)
+        report.update(await asyncio.to_thread(_cost_gap_fields, run_id, days))
+        return report
+
+    async def _cost_report(request: Request, run_id: str | None, days: int) -> dict[str, Any]:
+        """The report of the first cost backend that answers."""
         import datetime as _dt  # noqa: PLC0415
 
         from novafabric.cost.pricing_catalog import UNNAMED_MODEL  # noqa: PLC0415

@@ -719,8 +719,12 @@ then 0, which is not "no call was made".
 - The **Run History** report gains a `capture_gaps` column, and **Executive Summary** and
   **Cost Burn** gain `runs_with_capture_gaps`, only when a listed run has such a gap (the
   streamed run-history CSV always has the column).
-- **Not in this slice:** the call totals of the Analytics view and of the Home tab, which are
-  sums from the runs index and do not say how many runs could not record calls.
+- A run whose manifest could not be checked (missing, unreadable, too large or malformed)
+  reads **calls not checked** or *not checked*, and its history cell is `manifest=not-checked`.
+- **Analytics**, the **Cost** view and the **Home** cost card say how many runs could not record
+  every call, or were not checked. Analytics and Home then mark call totals `≥`; Home and Cost
+  mark the spend as a lower bound. The spend chart and the per-day rows of Analytics are not
+  marked one by one.
 
 ### Broken seals in the run lists *(experimental)*
 

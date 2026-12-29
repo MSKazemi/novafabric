@@ -75,6 +75,10 @@ export interface AnalyticsSummary {
   seal_invalid_count?: number;
   /** Sealed runs in the totals that were not checked; absent when there is none. */
   seal_unchecked_count?: number;
+  /** Runs in the totals that may lack call records; absent when there is none. */
+  runs_with_capture_gaps?: number;
+  /** Runs in the totals that were not checked for that; absent when there is none. */
+  capture_gaps_unchecked_runs?: number;
 }
 
 // P4 dashboard query panel — POST /api/query (ADR-0129 read surface).
@@ -2715,6 +2719,8 @@ export const api = {
       unpriced_models?: string[];
       aggregate?: CostAggregate;
       note: string;
+      runs_with_capture_gaps?: number;
+      capture_gaps_unchecked_runs?: number;
     }>('/api/cost/report', params as Record<string, unknown>),
 
   // ---------- DB-SCH-1: Schema list (v0.19.0 — cap-001) ----------

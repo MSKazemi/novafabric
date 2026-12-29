@@ -39,6 +39,7 @@ from typing import Any
 
 from fastapi import APIRouter, Depends, Query, Request, Response
 
+from novafabric._capture_gaps import CaptureGapCounter
 from novafabric._counts import MISSING_COUNTS_FIELD
 from novafabric.serve.aggregates import (
     AggregateCondition,
@@ -105,6 +106,7 @@ def build_analytics_router(
 ) -> APIRouter:
     router = APIRouter(dependencies=[Depends(verify_token)], tags=["analytics"])
     seals = seal_listing or SealListing()
+    gaps = CaptureGapCounter()
 
     # Watermark cache (ADR-0199 rule 3): the aggregate pass reads every row's
     # (bucket, duration) pair — ~O(rows) per request. The dashboard polls the
@@ -217,13 +219,14 @@ def build_analytics_router(
             return conn
 
         # Outside the watermark cache: a seal can break while no index row changes.
-        def _seal_fields() -> dict[str, int]:
+        # So can a manifest: what the runs could not record is read from the capsules.
+        def _run_fields() -> dict[str, int]:
             conn = _connect()
             try:
                 paths = capsule_paths_in_window(conn, since=since, until=until)
             finally:
                 conn.close()
-            return seals.count(paths).fields()
+            return {**seals.count(paths).fields(), **gaps.fields(paths)}
 
         def _compute() -> tuple[dict[str, Any], int]:
             # Whole sqlite lifecycle inside the worker thread (B4).
@@ -344,7 +347,7 @@ def build_analytics_router(
         payload = {
             **result,
             "aggregate": computable(result["totals"], **notes).as_dict(),
-            **await asyncio.to_thread(_seal_fields),
+            **await asyncio.to_thread(_run_fields),
         }
         return conditional_json(request, payload, max_age=30)
 

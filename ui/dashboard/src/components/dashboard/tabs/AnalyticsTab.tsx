@@ -13,6 +13,7 @@ import { SeriesPatterns, SeriesPoint, SeriesSwatch, seriesDash, seriesFill } fro
 import DataTable, { type Column } from '../../ui/DataTable';
 import { FIELD_EDGE } from '../../../lib/fieldClass';
 import SealCountNotice from '../../ui/SealCountNotice';
+import CaptureGapNotice from '../../ui/CaptureGapNotice';
 import UnusableCapsulesNotice from '../../ui/UnusableCapsulesNotice';
 import { useChartWidth } from '../../../lib/useChartWidth';
 import LoadError from '../../ui/LoadError';
@@ -477,6 +478,8 @@ export default function AnalyticsTab() {
     };
   }, [data]);
 
+  const atLeast = data?.runs_with_capture_gaps ? '≥ ' : '';
+
   return (
     <TabShell
       title="Analytics"
@@ -508,6 +511,7 @@ export default function AnalyticsTab() {
         <LoadError stale={data !== null} what="the analytics summary" error={error} cli="nova trend" onRetry={() => void load()} />
       )}
       <SealCountNotice source={data} />
+      <CaptureGapNotice source={data} />
       {data?.aggregate && !data.aggregate.computable && (
         <AggregateRefusal verdict={data.aggregate} testId="analytics-refusal" />
       )}
@@ -519,7 +523,7 @@ export default function AnalyticsTab() {
           <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
             <StatTile label="runs" value={String(data.totals.run_count)} sub={`last ${loaded?.days} days`} />
             <StatTile label="failure rate" value={overall?.failRate ?? '—'} sub={`${data.totals.failed_count} failed`} />
-            <StatTile label="model calls" value={String(data.totals.model_call_count)} sub={`${data.totals.tool_call_count} tool calls`} />
+            <StatTile label="model calls" value={`${atLeast}${data.totals.model_call_count}`} sub={`${atLeast}${data.totals.tool_call_count} tool calls`} />
             <StatTile label="worst daily p95" value={overall?.worstP95 ?? '—'} sub="run duration" />
           </div>
           {showTable ? (

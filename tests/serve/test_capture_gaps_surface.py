@@ -219,3 +219,72 @@ def test_the_table_lists_the_seal_column_first(runs: Path) -> None:
     columns, _rows = reports.report_run_history(runs)
 
     assert columns[-2:] == ["seal_invalid", "capture_gaps"]
+
+
+def _indexed(runs: Path, tmp_path: Path) -> Path:
+    db_path = tmp_path / "registry.db"
+    conn = get_connection(db_path)
+    try:
+        init_schema(conn)
+        ensure_runs_cache(conn)
+        build_runs_index(runs, conn)
+    finally:
+        conn.close()
+    return db_path
+
+
+def _damage(runs: Path, run_id: str) -> None:
+    """Indexed, then unreadable: the run stays listed and counted."""
+    (runs / run_id / "capsule.yaml").write_text("wire_capture: [", encoding="utf-8")
+
+
+@pytest.mark.parametrize("path,key", [("/api/runs", "runs"), ("/api/runs/search", "items")])
+def test_run_lists_say_when_a_run_was_not_checked(
+    runs: Path, tmp_path: Path, path: str, key: str
+) -> None:
+    db_path = _indexed(runs, tmp_path)
+    _damage(runs, WHOLE)
+
+    body = _client(runs, db_path).get(path, headers=HEADERS).json()
+
+    assert _gaps(body[key])[WHOLE] == {"manifest": "not-checked"}
+
+
+def test_run_history_says_when_a_run_was_not_checked(runs: Path, tmp_path: Path) -> None:
+    db_path = _indexed(runs, tmp_path)
+    _damage(runs, WHOLE)
+
+    body = _client(runs, db_path).get("/api/reports/run-history", headers=HEADERS).json()
+
+    assert _gaps(body["rows"])[WHOLE] == "manifest=not-checked"
+
+
+@pytest.mark.parametrize("path", ["/api/analytics/summary", "/api/cost/report"])
+def test_totals_say_how_many_runs_they_may_not_cover(
+    runs: Path, tmp_path: Path, path: str
+) -> None:
+    db_path = _indexed(runs, tmp_path)
+    client = _client(runs, db_path)
+
+    body = client.get(path, headers=HEADERS).json()
+
+    assert body["runs_with_capture_gaps"] == 2
+    assert "capture_gaps_unchecked_runs" not in body
+
+    _damage(runs, WHOLE)  # the verdict kept for a manifest is not reused once it changes
+
+    body = client.get(path, headers=HEADERS).json()
+
+    assert body["runs_with_capture_gaps"] == 2
+    assert body["capture_gaps_unchecked_runs"] == 1
+
+
+@pytest.mark.parametrize("path", ["/api/analytics/summary", "/api/cost/report"])
+def test_totals_of_whole_runs_are_unchanged(tmp_path: Path, path: str) -> None:
+    base = tmp_path / "whole"
+    _capsule(base, WHOLE, 1, metadata={"wire_capture": "installed"})
+
+    body = _client(base, _indexed(base, tmp_path)).get(path, headers=HEADERS).json()
+
+    assert "runs_with_capture_gaps" not in body
+    assert "capture_gaps_unchecked_runs" not in body

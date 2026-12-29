@@ -11,6 +11,7 @@ import { usePolling } from '../../../lib/usePolling';
 import type { Tab } from '../Sidebar';
 import { FEATURE_CAPABILITY, isUnavailable, unavailableProps, useCapabilityStale, useCapabilityState } from '../../../lib/featureGate';
 import FeatureUnavailable from '../../ui/FeatureUnavailable';
+import CaptureGapNotice, { type CaptureGapCounts } from '../../ui/CaptureGapNotice';
 import { LoadFailedNotice } from '../../ui/SuggestionsNotice';
 import StatusMark, { type StatusTone } from '../../ui/primitives/StatusMark';
 import { toneFor } from '../../ui/primitives/StatusPill';
@@ -337,7 +338,7 @@ export default function HomeTab({ onNavigate, onOpenRun }: {
   const [evidenceTry, setEvidenceTry] = useState(0);
   const [costTry, setCostTry] = useState(0);
   const [healthTry, setHealthTry] = useState(0);
-  const [costSummary, setCostSummary] = useState<{ cost_usd: number | null; calls: number | null; available: boolean; refusal: string | null; costAtLeast: boolean; callsAtLeast: boolean; unchecked: boolean } | null>(null);
+  const [costSummary, setCostSummary] = useState<{ cost_usd: number | null; calls: number | null; available: boolean; refusal: string | null; costAtLeast: boolean; callsAtLeast: boolean; unchecked: boolean; gaps: CaptureGapCounts } | null>(null);
 
   // The run whose button should have the focus: the one opened before Back, or
   // the one focused when a refresh replaces the list.
@@ -439,7 +440,7 @@ export default function HomeTab({ onNavigate, onOpenRun }: {
     if (!getConnection().token) return;
     authedFetch('/api/cost/report?days=7')
       .then(r => r.ok ? r.json() : Promise.reject(new Error(`HTTP ${r.status}`)))
-      .then((data: { ok?: boolean; totals?: { cost_usd: number | null } | null; by_model?: Array<{ calls: number }>; aggregate?: CostAggregate }) => {
+      .then((data: CaptureGapCounts & { ok?: boolean; totals?: { cost_usd: number | null } | null; by_model?: Array<{ calls: number }>; aggregate?: CostAggregate }) => {
         setCostError(null);
         if (data.ok) {
           // Capsules left unread: no calls were counted, which is not zero calls.
@@ -454,8 +455,10 @@ export default function HomeTab({ onNavigate, onOpenRun }: {
             available: true,
             refusal: refused ? (data.aggregate?.reason ?? 'cost not computable') : null,
             // Runs that could not be read, or unpriced calls: the figures are not the whole.
-            costAtLeast: !!data.aggregate?.notes?.cost_is_lower_bound,
-            callsAtLeast: !!data.aggregate?.notes?.unreadable_runs,
+            // A run that could not record every call leaves both figures low.
+            costAtLeast: !!data.aggregate?.notes?.cost_is_lower_bound || !!data.runs_with_capture_gaps,
+            callsAtLeast: !!data.aggregate?.notes?.unreadable_runs || !!data.runs_with_capture_gaps,
+            gaps: data,
             unchecked: data.aggregate?.notes?.unreadable_runs_checked === false,
           });
         }
@@ -611,6 +614,8 @@ export default function HomeTab({ onNavigate, onOpenRun }: {
           />
         )}
       </div>
+
+      <CaptureGapNotice source={costSummary?.gaps} />
 
       {evidenceAbsent && (
         <FeatureUnavailable {...unavailableProps(FEATURE_CAPABILITY.homeEvidence, evidenceAbsent)} />
