@@ -441,3 +441,25 @@ def test_nova_redact_finishes_when_a_name_is_not_a_string(
 def _assert_agrees_in(capsule: Path, parts: list[dict[str, Any]]) -> None:
     (blob,) = (capsule / "outputs").glob("*.*")
     assert {p["blob_ref"] for p in parts} == {f"outputs/{blob.name}"}
+
+
+def test_nova_redact_lists_both_names_of_the_same_rewritten_bytes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    capsule = _captured_by_older_rules(tmp_path, monkeypatch, TEXT_DOC)
+    (blob,) = (capsule / "outputs").glob("*.*")
+    twin = blob.with_suffix(".pdf")
+    twin.write_bytes(blob.read_bytes())
+
+    def point_some_at_the_twin(index: int, media: dict[str, Any]) -> None:
+        if index % 2:
+            media["blob_ref"] = f"outputs/{twin.name}"
+
+    _rewrite_media(capsule, point_some_at_the_twin)
+    relist(capsule, {}, created=[f"outputs/{twin.name}"])
+
+    done = runner.invoke(app, ["redact", str(capsule)])
+
+    assert done.exit_code == 0, (done.output, done.exception)
+    assert len(list((capsule / "outputs").glob("*.*"))) == 2
+    _assert_valid_and_listed(capsule)

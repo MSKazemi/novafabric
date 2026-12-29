@@ -149,15 +149,27 @@ def settle_redacted_media(
     the new refs in ``evidence_digests`` with the other rewritten files.
     """
     from novafabric.capsule._manifest_write import write_capsule_manifest  # noqa: PLC0415
-    from novafabric.capture.media import collect_media_artifacts  # noqa: PLC0415
+    from novafabric.capture.media import (  # noqa: PLC0415
+        collect_media_artifacts,
+        iter_media_parts,
+    )
 
-    before = {a["path"] for a in collect_media_artifacts(capsule_dir)}
+    def stored() -> set[str]:
+        # Every name, not one per content: the same bytes can be stored twice.
+        return {
+            media["blob_ref"]
+            for _, media in iter_media_parts(capsule_dir)
+            if isinstance(media.get("blob_ref"), str)
+        }
+
+    before = stored()
     proof = settle_masked_media(capsule_dir, scanner, proof)
-    after = {a["path"]: a for a in collect_media_artifacts(capsule_dir)}
-    gone = before - set(after)
+    after = stored()
+    gone = before - after
     if not gone:
         return proof, ()
-    created = tuple(sorted(set(after) - before))
+    created = tuple(sorted(after - before))
+    artifacts = {a["path"]: a for a in collect_media_artifacts(capsule_dir)}
     text = read_required_capsule_member(
         capsule_dir / "capsule.yaml", operation="media masking"
     )
@@ -169,7 +181,8 @@ def settle_redacted_media(
             for e in outputs
             if not (isinstance(e, dict) and isinstance(e.get("path"), str) and e["path"] in gone)
         ]
-        manifest["outputs"] = kept + [after[ref] for ref in created]
+        # ``outputs`` lists one blob per content, as at capture.
+        manifest["outputs"] = kept + [artifacts[ref] for ref in created if ref in artifacts]
         write_capsule_manifest(capsule_dir, _fast_yaml.dump(manifest))
     return proof, created
 
