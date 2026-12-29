@@ -47,6 +47,7 @@ from novafabric.assure.baseline import BaselineError, BaselinePin, verify_pin
 from novafabric.capture.secrets import redact_secrets_in_text
 from novafabric.interop.mlflow_outcomes import (
     Binding,
+    RunOutcome,
     ScoreWindow,
     UnknownReason,
     WindowSelection,
@@ -338,6 +339,11 @@ def _evidence(refs: Sequence[ReceiptRef]) -> set[tuple[str, str, str, str, str]]
     }
 
 
+def _outcomes(runs: Sequence[RunOutcome | ReportRun]) -> set[tuple[str | None, bool]]:
+    """The runs that have an outcome: what an evaluation did with its evidence."""
+    return {(run.run_id, run.outcome) for run in runs if run.outcome is not None}
+
+
 def _coverage(window: ScoreWindow) -> Coverage:
     outcomes = window.outcomes
     selection = window.selection
@@ -384,8 +390,9 @@ def evaluate_trigger(
     ``max_score_age_seconds`` at ``as_of``, and not later than ``as_of`` or its receipt.
 
     With ``previous``, the report of an earlier call with the same policy, evidence that
-    report already held is ``insufficient_evidence`` (``no_new_evidence``). A score it
-    did not hold, or one that says something else now, is new whatever its time.
+    report already evaluated is ``insufficient_evidence`` (``no_new_evidence``). A score it
+    did not hold, or one that says something else now, is new whatever its time, and so
+    is a run that has an outcome now and did not have it there.
 
     Raises:
         TriggerError: no runs, the same run twice, numbers that do not add up, input over a
@@ -454,7 +461,10 @@ def evaluate_trigger(
     if previous is not None:
         if previous.policy_digest != policy_digest:
             reasons.append("previous_policy_differs")
-        elif not evidence - _evidence(previous.receipts):
+        elif not evidence - _evidence(previous.receipts) and not (
+            # Fingerprints leave out score times and whether a score counted.
+            _outcomes(window.runs) - _outcomes(previous.runs)
+        ):
             state, reasons = "insufficient_evidence", ["no_new_evidence"]
 
     checked: list[Checked] = ["baseline_pin"]

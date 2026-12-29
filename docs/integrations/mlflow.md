@@ -798,8 +798,9 @@ saved before score times existed (`schema_version` `0.1.0`) has an unknown age: 
 The report states what was `checked` and what was `not_checked`, and per run how the trace is tied
 to it: `derived` (the id an export of the run has), `recorded` (the capsule's own call records name
 it) or `asserted` (only the receipt says so). Pass the previous report as `previous=` to get
-`insufficient_evidence` (`no_new_evidence`) when it already held every score; `trigger_id` is the
-same for the same policy and scores. A score that arrived late or changed counts as new.
+`insufficient_evidence` (`no_new_evidence`) when it already evaluated the same scores; `trigger_id`
+is the same for the same policy and scores. A score that arrived late or changed counts as new, and
+so does a run the previous report had no outcome for, such as one whose receipt you saved again.
 
 Limits: at most 10,000 runs, 10,000 receipts, 100,000 scores and 64 MiB of receipts. Receipts are
 unsigned (`authenticity: unauthenticated`), and every value, source and time in them is what

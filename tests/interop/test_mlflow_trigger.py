@@ -308,6 +308,28 @@ def test_the_same_evidence_twice_is_one_id_and_nothing_new(tmp_path: Path) -> No
     assert world.evaluate(later, previous=second).reasons == ("no_new_evidence",)
 
 
+def test_scores_the_previous_report_could_not_evaluate_are_not_old_news(
+    tmp_path: Path,
+) -> None:
+    world = World(tmp_path, False, False, False, False, False)
+    without_times = []
+    for taken in world.receipts:
+        old = taken.model_dump(mode="json")
+        old["schema_version"] = "0.1.0"
+        for entry in old["scores"]:
+            del entry["create_time_ms"], entry["last_update_time_ms"]
+        without_times.append(ScoreReceipt.model_validate(old))
+    first = world.evaluate(receipts=without_times)
+    assert first.coverage.unknown_by_reason == {"no_score_time": 5}
+
+    # Saved again: the same scores, with their times.
+    second = world.evaluate(previous=first)
+
+    assert (second.state, second.reasons) == ("triggered", ())
+    assert second.plan
+    assert world.evaluate(previous=second).reasons == ("no_new_evidence",)
+
+
 @pytest.mark.parametrize("late", ["older_score", "edited_in_place"])
 def test_evidence_the_previous_report_did_not_hold_is_new_whatever_its_time(
     tmp_path: Path, late: str
