@@ -13335,6 +13335,54 @@ The same lifecycle is also available over REST at the admin-gated
 
 ---
 
+### nova server workspace, service-account, webhook (read-only, experimental)
+
+Read a running server's workspaces, memberships, service accounts and webhook
+deliveries. Each command is one `GET` on an existing route, always over HTTP, so
+the server decides who may read. Nothing here creates, changes, disables, retries
+or pings anything; those operations have no command.
+
+| Command | Route | Role needed | Workspace-bound key, with enforcement on |
+|---|---|---|---|
+| `nova server workspace list [--org ORG_ID]` | `GET /v0/workspaces` | admin | refused |
+| `nova server workspace show WORKSPACE_ID` | `GET /v0/workspaces/{ws_id}` | admin | its own workspace only |
+| `nova server service-account list` | `GET /v0/service-accounts` | admin | refused |
+| `nova server webhook list` | `GET /v0/webhooks` | auditor or admin | its own webhooks only |
+| `nova server webhook deliveries HOOK_ID` | `GET /v0/webhooks/{hook_id}/deliveries` | auditor or admin | its own webhooks only |
+
+**Workspace binding is off by default.** A workspace-bound key is limited as above
+only when the server sets `server.api_keys.enforce_workspace_binding: true`;
+otherwise it reads whatever its role reads, in every workspace.
+
+```bash
+nova server workspace list --server https://nova.example.com
+nova server workspace show <ws-id> --server https://nova.example.com --json
+nova server service-account list --server https://nova.example.com
+nova server webhook list --server https://nova.example.com
+nova server webhook deliveries <hook-id> --server https://nova.example.com --status failed --limit 20
+```
+
+Options (all five):
+- `--server URL` — required, `http://` or `https://`
+- `--token TEXT` — bearer token or API key (default: `NOVA_ADMIN_TOKEN`, then the
+  stored `nova login` credential)
+- `--json` — the server's answer, so `truncated`, `total`, `memberships_truncated`
+  and `next_cursor` are kept
+
+`webhook deliveries` also takes `--status STATE`, `--limit N` (1 to 500, default
+50) and `--cursor CURSOR`; the table names the next cursor and leaves the payload
+out. The delivery log is bounded and pruned by the server.
+
+`workspace show` lists the memberships of that workspace only. Global role
+assignments are not memberships, so it is not the full list of who can act there.
+Lists are cut at 10,000 rows and say so.
+
+Exit codes:
+- `0` — read
+- `1` — the server refused (401, 403, 404 or other), could not be reached, or
+  answered something else than the expected JSON
+- `2` — usage error (no `--server`, not an http(s) URL, malformed id)
+
 ### nova server usage reconcile (experimental, ADR-0208)
 
 Compare the metered usage ledger with the capsule store and report the drift

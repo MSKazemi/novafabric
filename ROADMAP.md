@@ -97,6 +97,10 @@ Offline evidence from an exported Kubernetes API audit log: `nova evidence k8s-a
 (**experimental**; synthetic data and one test cluster, not OpenShift;
 [RFC-0007](docs/rfcs/RFC-0007-k8s-audit-offline-evidence-cli.md)).
 
+Read-only server commands: `nova server workspace list|show`, `nova server service-account list` and
+`nova server webhook list|deliveries` (**experimental**). Commands that change these (create, disable,
+retry, ping) are **not planned** without their own decision.
+
 ### Landed — v0.127.0 (2026-12-27)
 
 A correctness and security release with some behaviour changes: `crypto-shred` keeps a key that a remaining capsule

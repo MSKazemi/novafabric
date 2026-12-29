@@ -1483,6 +1483,17 @@ from novafabric.cli.server_usage import usage_app  # noqa: E402
 
 server_app.add_typer(usage_app)
 
+# Read-only `nova server workspace|service-account|webhook` over HTTP (experimental).
+from novafabric.cli.server_read import (  # noqa: E402
+    service_account_app,
+    webhook_app,
+    workspace_app,
+)
+
+server_app.add_typer(workspace_app)
+server_app.add_typer(service_account_app)
+server_app.add_typer(webhook_app)
+
 
 @api_key_app.command("create")
 def api_key_create_cmd(

@@ -67,6 +67,11 @@ CLI: dict[str, str] = {
     "POST /v0/admin/offline-tokens/{token_id}/revoke": "nova server revoke-token",
     "POST /v0/admin/roles": "nova server assign-role",
     "DELETE /v0/admin/roles/{subject}/{role}": "nova server revoke-role",
+    "GET /v0/workspaces": "nova server workspace list",
+    "GET /v0/workspaces/{ws_id}": "nova server workspace show",
+    "GET /v0/service-accounts": "nova server service-account list",
+    "GET /v0/webhooks": "nova server webhook list",
+    "GET /v0/webhooks/{hook_id}/deliveries": "nova server webhook deliveries",
     "GET /v0/api-keys": "nova server api-key list",
     "POST /v0/api-keys": "nova server api-key create",
     "DELETE /v0/api-keys/{key_id}": "nova server api-key revoke",
@@ -104,9 +109,9 @@ TYPESCRIPT_SDK: dict[str, str] = {
     "GET /v0/evidence/{bundle_id}/download": "downloadEvidenceBundle",
 }
 
-_ORGS = "No command or SDK method yet: organizations and workspaces are managed over HTTP only."
-_ACCOUNTS = "No command or SDK method yet: service accounts are managed over HTTP only."
-_WEBHOOKS = "No command or SDK method yet: webhooks are managed over HTTP only."
+_ORGS = "No command or SDK method yet: organizations are managed, and workspaces changed, over HTTP only."
+_ACCOUNTS = "No command or SDK method yet: service accounts are changed over HTTP only."
+_WEBHOOKS = "No command or SDK method yet: `nova server webhook` only lists webhooks and deliveries."
 _REPLAYS = "No command or SDK method yet: `nova jobs` reads the local job store, not the server's."
 _SCIM = "SCIM 2.0 protocol (RFC 7644): the identity provider is the client."
 _SAML = "SAML protocol: the browser and the identity provider are the clients."
@@ -122,22 +127,17 @@ ALLOWED: dict[str, str] = {
     "POST /v0/orgs": _ORGS,
     "GET /v0/orgs/{org_id}": _ORGS,
     "DELETE /v0/orgs/{org_id}": _ORGS,
-    "GET /v0/workspaces": _ORGS,
     "POST /v0/workspaces": _ORGS,
-    "GET /v0/workspaces/{ws_id}": _ORGS,
     "DELETE /v0/workspaces/{ws_id}": _ORGS,
     "POST /v0/workspaces/{ws_id}/memberships": _ORGS,
     "DELETE /v0/workspaces/{ws_id}/memberships/{principal}/{role}": _ORGS,
-    "GET /v0/service-accounts": _ACCOUNTS,
     "POST /v0/service-accounts": _ACCOUNTS,
     "POST /v0/service-accounts/{account_id}/disable": _ACCOUNTS,
-    "GET /v0/webhooks": _WEBHOOKS,
     "POST /v0/webhooks": _WEBHOOKS,
     "GET /v0/webhooks/{hook_id}": _WEBHOOKS,
     "PATCH /v0/webhooks/{hook_id}": _WEBHOOKS,
     "DELETE /v0/webhooks/{hook_id}": _WEBHOOKS,
     "POST /v0/webhooks/{hook_id}/ping": _WEBHOOKS,
-    "GET /v0/webhooks/{hook_id}/deliveries": _WEBHOOKS,
     "POST /v0/webhooks/{hook_id}/deliveries/{delivery_id}/redeliver": _WEBHOOKS,
     "GET /v0/admin/roles": "No command or SDK method yet: roles can be assigned but not listed.",
     "POST /v0/capsules/bulk-delete": (

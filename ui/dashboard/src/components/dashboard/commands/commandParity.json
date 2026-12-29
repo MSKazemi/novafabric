@@ -1494,6 +1494,9 @@
   "nova server scim-map-group": {
     "status": "builder-only"
   },
+  "nova server service-account list": {
+    "status": "builder-only"
+  },
   "nova server start": {
     "status": "cli-only",
     "reason": "Starts the server process; cannot be launched from the dashboard it serves."
@@ -1502,6 +1505,18 @@
     "status": "builder-only"
   },
   "nova server usage reconcile": {
+    "status": "builder-only"
+  },
+  "nova server webhook deliveries": {
+    "status": "builder-only"
+  },
+  "nova server webhook list": {
+    "status": "builder-only"
+  },
+  "nova server workspace list": {
+    "status": "builder-only"
+  },
+  "nova server workspace show": {
     "status": "builder-only"
   },
   "nova session add": {

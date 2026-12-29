@@ -46,9 +46,9 @@ On such a server the Commands tab can run those commands, among them every one m
 | [Compliance & governance](#compliance--governance) | 50 | 40 | 1 | 9 | 0 | 0 |
 | [Sector & agent evidence](#sector--agent-evidence) | 32 | 15 | 9 | 8 | 0 | 0 |
 | [Data governance & retention](#data-governance--retention) | 33 | 16 | 3 | 14 | 0 | 0 |
-| [Server & operations](#server--operations) | 40 | 12 | 2 | 13 | 13 | 0 |
+| [Server & operations](#server--operations) | 45 | 12 | 2 | 18 | 13 | 0 |
 | [Setup & diagnostics](#setup--diagnostics) | 5 | 3 | 0 | 0 | 2 | 0 |
-| **All** | 401 | 186 | 50 | 141 | 24 | 24 |
+| **All** | 406 | 186 | 50 | 146 | 24 | 24 |
 
 ## Capture & replay
 
@@ -551,9 +551,14 @@ On such a server the Commands tab can run those commands, among them every one m
 | `nova server revoke-token` | Revoke an offline token by its token ID. | experimental | builder only | — | — |
 | `nova server saml-metadata` | Emit this SP's SAML metadata XML for IdP registration. | experimental | builder only | — | — |
 | `nova server scim-map-group` | Declare, --remove, or --list IdP-group → RBAC-role mappings in the server config. | experimental | builder only | — | — |
+| `nova server service-account list` | List the service accounts of a server (needs the admin role). | experimental | builder only | — | — |
 | `nova server start` | Start the multi-user REST API server. | experimental | CLI only | — | — |
 | `nova server usage export` | Export per-workspace usage for chargeback as CSV or NDJSON. | experimental | builder only | — | — |
 | `nova server usage reconcile` | Compare metered usage with the capsule store and report drift. | experimental | builder only | — | — |
+| `nova server webhook deliveries` | List delivery attempts of one webhook, newest first (auditor or admin). | experimental | builder only | — | — |
+| `nova server webhook list` | List webhook subscriptions (needs the auditor or admin role). | experimental | builder only | — | — |
+| `nova server workspace list` | List the workspaces of a server (needs the admin role). | experimental | builder only | — | — |
+| `nova server workspace show` | Show one workspace and its memberships (needs the admin role). | experimental | builder only | — | — |
 | `nova login` | Log in through a server's DEMO device grant (local testing only). | experimental | CLI only | — | — |
 | `nova logout` | Remove stored credentials for a NovaFabric server. | experimental | CLI only | — | — |
 | `nova events emit` | Manually emit one lifecycle event through the configured sinks. | experimental | CLI only | — | — |
@@ -614,7 +619,7 @@ On such a server the Commands tab can run those commands, among them every one m
 - **Compliance & governance:** `incident handover`, `export-compliance genai-profile`, `export-compliance gpai53`, `export-compliance iso42001`, `export-compliance pmm`, `export-model-independence`, `export-retention`, `export-adverse-action`, `export-cat`
 - **Sector & agent evidence:** `a2a-card capture`, `a2a-objects map`, `a2a-objects roundtrip`, `passport issue`, `hitl acted-as`, `insurance insurability`, `science receipt build`, `settlement chain`
 - **Data governance & retention:** `retention apply`, `capsule import-temporal`, `preservation ltv append`, `preservation reseal record`, `migrate-format`, `pii dek-rows list`, `pii dek-rows remove`, `pii dek-rows repair`, `dsar assemble`, `dsar sla`, `consent attest`, `consent record`, `consent verify-attestation`, `consent withdraw`
-- **Server & operations:** `server api-key create`, `server api-key revoke`, `server api-key rotate`, `server flush-jwks-cache`, `server issue-token`, `server list-scim-events`, `server revoke-token`, `server saml-metadata`, `server scim-map-group`, `server usage export`, `server usage reconcile`, `jobs cancel`, `db upgrade`
+- **Server & operations:** `server api-key create`, `server api-key revoke`, `server api-key rotate`, `server flush-jwks-cache`, `server issue-token`, `server list-scim-events`, `server revoke-token`, `server saml-metadata`, `server scim-map-group`, `server service-account list`, `server usage export`, `server usage reconcile`, `server webhook deliveries`, `server webhook list`, `server workspace list`, `server workspace show`, `jobs cancel`, `db upgrade`
 
 ### CLI only
 
