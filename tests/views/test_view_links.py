@@ -6,6 +6,8 @@ that followed one would write a file outside the directory.
 
 from __future__ import annotations
 
+import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import pytest
@@ -13,6 +15,7 @@ import pytest
 from novafabric.views import (
     SavedView,
     ViewError,
+    ViewExistsError,
     ViewNotFoundError,
     delete_view,
     list_views,
@@ -113,3 +116,24 @@ def test_delete_removes_the_link_not_its_target(views_dir: Path, outside: Path) 
 
     assert not (views_dir / "linked.yaml").is_symlink()
     assert outside.exists()
+
+
+def test_two_saves_at_once_do_not_both_create_the_view(
+    views_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The server saves in threads: the check for an existing view and the write are one step.
+    from novafabric.capsule import _held
+
+    monkeypatch.setattr(_held, "check_held_output", lambda *paths: time.sleep(0.2))
+
+    def save() -> str:
+        try:
+            save_view(_view("same"), views_dir)
+        except ViewExistsError:
+            return "refused"
+        return "saved"
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        outcomes = sorted(f.result() for f in [pool.submit(save), pool.submit(save)])
+
+    assert outcomes == ["refused", "saved"]

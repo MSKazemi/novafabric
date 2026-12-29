@@ -19,7 +19,8 @@ Exit codes: 0 `PASS`, 1 `INVALID`, 2 unusable input or refused output, 3 `UNKNOW
 that is not an Ed25519 public key gives `INVALID`, and an audit log or trace it cannot read gives
 `UNKNOWN`. `--collected-at` is copied as you wrote it and is not checked.
 `verify --json` prints `check` (`consistent`, `invalid` or `unknown`) and `reasons`, with the same
-exit codes. It prints nothing on stdout when the exit code is 2.
+exit codes, and `scope` when the statement's signature holds and the result is not `invalid`. It
+prints nothing on stdout when the exit code is 2.
 
 The same from Python:
 
@@ -57,6 +58,10 @@ statement states the range in UTC and counts the events left out (`out_of_range_
 with no usable time is not copied into a range and makes the result `UNKNOWN`
 (`undated_events`). A span whose audit ID is outside the range is an unmatched span, so export the
 trace for the same period. The range does not say that the log covers it.
+
+A `PASS` is a `PASS` for what the statement covers, not for the whole log. `verify` prints the
+namespaces, the range and the number of events left out (`scope` with `--json`, and in the `bind`
+report under `audit_evidence`).
 
 ```bash
 nova evidence k8s-audit import --audit audit.jsonl --namespace agents \

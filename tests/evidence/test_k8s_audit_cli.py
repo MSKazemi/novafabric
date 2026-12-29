@@ -180,7 +180,10 @@ def test_verify_json_states_the_result_and_keeps_the_exit_code(tmp_path: Path) -
         result = _run("verify", p["statement"], *extra, "--json")
         return result.exit_code, json.loads(result.stdout)
 
-    assert verify(*_sources(p)) == (0, {"check": "consistent", "reasons": []})
+    code, record = verify(*_sources(p))
+    assert (code, record["check"], record["reasons"]) == (0, "consistent", [])
+    assert record["scope"]["namespaces"]
+    assert record["scope"]["since"] is None and record["scope"]["until"] is None
     code, record = verify()
     assert (code, record["check"]) == (3, "unknown")
     assert record["reasons"]
@@ -188,6 +191,26 @@ def test_verify_json_states_the_result_and_keeps_the_exit_code(tmp_path: Path) -
     code, record = verify(*_sources(p))
     assert (code, record["check"]) == (1, "invalid")
     assert record["reasons"]
+    assert "scope" not in record
+
+
+def test_a_ranged_statement_does_not_read_like_a_full_one(tmp_path: Path) -> None:
+    p = _inputs(tmp_path)
+    event = json.loads(p["audit"].read_text(encoding="utf-8"))
+    event["requestReceivedTimestamp"] = "2026-01-01T00:00:00Z"
+    p["audit"].write_text(json.dumps(event) + "\n", encoding="utf-8")
+    ranged = _run(
+        "import", "--audit", p["audit"], "--otlp", p["otlp"], "--namespace", "agents",
+        "--key", p["private"], "--output", p["statement"], "--since", "2999-01-01T00:00:00Z",
+    )  # fmt: skip
+    assert p["statement"].exists(), ranged.output
+    result = _run("verify", p["statement"], *_sources(p), "--json")
+    scope = json.loads(result.stdout)["scope"]
+    assert scope["since"] == "2999-01-01T00:00:00+00:00"
+    assert scope["out_of_range_events"] > 0
+    text = " ".join(_run("verify", p["statement"], *_sources(p)).output.split())
+    assert "from 2999-01-01T00:00:00+00:00" in text
+    assert f"{scope['out_of_range_events']} outside the range" in text
 
 
 def test_bind_does_not_allow_another_user_than_expected(tmp_path: Path) -> None:

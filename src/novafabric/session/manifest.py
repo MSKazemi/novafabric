@@ -380,18 +380,27 @@ def list_sessions(root: Path | None = None) -> list[SessionManifest]:
 
 
 def iter_sessions(
-    root: Path | None = None, *, follow_links: bool = True, max_bytes: int | None = None
+    root: Path | None = None,
+    *,
+    follow_links: bool = True,
+    max_bytes: int | None = None,
+    quote_errors: bool = True,
 ) -> Iterator[SessionManifest | None]:
     """Each session of :func:`list_sessions`, read when asked for; ``None`` if unreadable.
 
-    A manifest over *max_bytes* counts as unreadable.
+    A manifest over *max_bytes* counts as unreadable. Without *quote_errors* the log
+    names the error class of an unreadable one, not its text, which can quote the file.
     """
     entries = session_dir_entries(sessions_root(root), follow_links=follow_links)
     for _name, path in reversed(entries):
         try:
             manifest = load_manifest_file(path, max_bytes=max_bytes)
         except SessionIntegrityError as exc:
-            logger.warning("Skipping unreadable session manifest: %s", exc)
+            if quote_errors:
+                logger.warning("Skipping unreadable session manifest: %s", exc)
+            else:
+                cause = type(exc.__cause__ or exc).__name__
+                logger.warning("Skipping unreadable session manifest %s (%s)", path, cause)
             yield None
         else:
             yield manifest

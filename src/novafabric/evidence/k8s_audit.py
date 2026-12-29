@@ -155,9 +155,22 @@ class Derivation(_Strict):
     records: list[AuditRecord]
 
 
+class Scope(_Strict):
+    """What the signer says a statement covers. What is left out is counted, never copied."""
+
+    namespaces: list[str]
+    since: str | None = None
+    until: str | None = None
+    out_of_scope_events: int = 0
+    out_of_range_events: int = 0
+    undated_events: int = 0
+
+
 class Verification(_Strict):
     status: Status
     reasons: list[str]
+    #: Set for a statement whose signature holds and that is not ``INVALID``.
+    scope: Scope | None = None
 
 
 def _read_source(path: Path, limit: int) -> bytes:
@@ -510,8 +523,16 @@ def verify_k8s_audit_evidence(
         return Verification(status="INVALID", reasons=["signature_or_statement_invalid"])
     if subject != claimed.audit_source.sha256:
         return Verification(status="INVALID", reasons=["subject_mismatch"])
+    scope = Scope(
+        namespaces=claimed.namespaces,
+        since=claimed.since,
+        until=claimed.until,
+        out_of_scope_events=claimed.coverage.out_of_scope_events,
+        out_of_range_events=claimed.coverage.out_of_range_events,
+        undated_events=claimed.coverage.undated_events,
+    )
     if audit_log is None or (claimed.otlp_source is not None and otlp_trace is None):
-        return Verification(status="UNKNOWN", reasons=["source_not_supplied"])
+        return Verification(status="UNKNOWN", reasons=["source_not_supplied"], scope=scope)
     try:
         audit = _read_source(audit_log, MAX_AUDIT_BYTES)
         otlp = (
@@ -520,7 +541,7 @@ def verify_k8s_audit_evidence(
             else None
         )
     except K8sAuditSourceError:
-        return Verification(status="UNKNOWN", reasons=["source_unreadable"])
+        return Verification(status="UNKNOWN", reasons=["source_unreadable"], scope=scope)
     if _digest(audit) != claimed.audit_source or (
         otlp is not None and _digest(otlp) != claimed.otlp_source
     ):
@@ -539,4 +560,4 @@ def verify_k8s_audit_evidence(
         return Verification(status="INVALID", reasons=["derivation_mismatch"])
     if expected != claimed:
         return Verification(status="INVALID", reasons=["derivation_mismatch"])
-    return Verification(status=claimed.status, reasons=claimed.reasons)
+    return Verification(status=claimed.status, reasons=claimed.reasons, scope=scope)

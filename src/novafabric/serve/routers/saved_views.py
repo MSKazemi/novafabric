@@ -398,7 +398,8 @@ def build_saved_views_router(
         full = full_paths(request)
         stored = await asyncio.to_thread(stored_view_ref, view_id, base, most=MAX_LISTED_ROWS)
         try:
-            path = delete_view(stored, base, by_id_only=True)
+            # In a thread: it waits for a save in progress.
+            path = await off_loop.in_thread(delete_view, stored, base, by_id_only=True)
         except ViewNotFoundError as exc:
             # The message lists the ids of other views.
             told_ids = shown_text(str(exc), base, full=False)  # never the views directory

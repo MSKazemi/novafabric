@@ -1132,7 +1132,9 @@ def _session_list(stores: ReadStores, params: NoParams, most: int) -> Answer:
 
     # The scan, not the SQLite index that the command tries first: opening the index
     # creates its side files. The two list the same sessions.
-    found = iter_sessions(stores.sessions, follow_links=False, max_bytes=_MAX_LOG_BYTES)
+    found = iter_sessions(
+        stores.sessions, follow_links=False, max_bytes=_MAX_LOG_BYTES, quote_errors=False
+    )
     read = list(itertools.islice(found, most))
     kept, cut = _cut((m.to_json_dict() for m in read if m is not None), most)
     more = cut or next(found, _END) is not _END

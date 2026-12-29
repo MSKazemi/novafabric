@@ -17,6 +17,7 @@ import logging
 import os
 import re
 import stat
+import threading
 from collections.abc import Callable
 from datetime import datetime, timezone
 from pathlib import Path
@@ -42,6 +43,10 @@ logger = logging.getLogger(__name__)
 VIEW_SUFFIXES: tuple[str, ...] = (".yaml", ".yml", ".json")
 
 _SLUG_RUN_RE = re.compile(r"[^a-z0-9]+")
+
+#: One save or delete at a time in this process: each looks before it writes, and the
+#: server runs them in threads.
+_WRITE_LOCK = threading.Lock()
 
 
 def default_views_dir() -> Path:
@@ -276,6 +281,18 @@ def save_view(
     as_json: bool = False,
     force: bool = False,
 ) -> Path:
+    """:func:`_save_view`, not interleaved with another save or delete of this process."""
+    with _WRITE_LOCK:
+        return _save_view(view, views_dir, as_json=as_json, force=force)
+
+
+def _save_view(
+    view: SavedView,
+    views_dir: Path | None = None,
+    *,
+    as_json: bool = False,
+    force: bool = False,
+) -> Path:
     """Persist a saved view — fail closed, refuse silent overwrites.
 
     The embedded ``query`` object must compile through the ADR-0129 parser
@@ -343,10 +360,11 @@ def delete_view(ref: str, views_dir: Path | None = None, *, by_id_only: bool = F
     named *ref*, with no view file of that name, is removed itself.
     """
     base = views_dir if views_dir is not None else default_views_dir()
-    linked = _links_for_id(base, ref)
-    if linked and not _files_for_id(base, ref):
-        path = linked[0]
-    else:
-        path = resolve_view_file(ref, base, by_id_only=by_id_only)
-    path.unlink()
+    with _WRITE_LOCK:
+        linked = _links_for_id(base, ref)
+        if linked and not _files_for_id(base, ref):
+            path = linked[0]
+        else:
+            path = resolve_view_file(ref, base, by_id_only=by_id_only)
+        path.unlink()
     return path

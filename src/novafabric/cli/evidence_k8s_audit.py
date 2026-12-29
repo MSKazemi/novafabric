@@ -20,6 +20,8 @@ from novafabric.cli.evidence_runai import _fail, _would_overwrite
 from novafabric.evidence.k8s_audit import (
     MAX_AUDIT_BYTES,
     K8sAuditSourceError,
+    Scope,
+    Verification,
     _read_source,
     derive_k8s_audit_evidence,
     verify_k8s_audit_evidence,
@@ -65,11 +67,27 @@ def _load(statement: Path, pubkey: Path | None) -> tuple[Any, bytes | None]:
     return envelope, public_pem
 
 
-def _report(status: str, reasons: list[str]) -> None:
-    detail = f" ({', '.join(reasons)})" if reasons else ""
-    console.print(f"{safe(status)}{safe(detail)}", soft_wrap=True)
-    if _EXIT_CODES[status]:
-        raise typer.Exit(code=_EXIT_CODES[status])
+def _covers(scope: Scope) -> str:
+    bounds = [
+        f"{word} {when}"
+        for word, when in (("from", scope.since), ("before", scope.until))
+        if when is not None
+    ]
+    return (
+        f"covers namespaces {', '.join(scope.namespaces)}; "
+        f"{' '.join(bounds) if bounds else 'no time range'}; left out: "
+        f"{scope.out_of_scope_events} of other namespaces, "
+        f"{scope.out_of_range_events} outside the range, {scope.undated_events} undated"
+    )
+
+
+def _report(result: Verification) -> None:
+    detail = f" ({', '.join(result.reasons)})" if result.reasons else ""
+    console.print(f"{safe(result.status)}{safe(detail)}", soft_wrap=True)
+    if result.scope is not None:
+        console.print(safe(_covers(result.scope)), soft_wrap=True)
+    if _EXIT_CODES[result.status]:
+        raise typer.Exit(code=_EXIT_CODES[result.status])
 
 
 @k8s_audit_app.command("import")
@@ -136,7 +154,7 @@ def k8s_audit_import_cmd(
         otlp_trace=otlp,
     )
     console.print(f"Wrote {safe(output)}", soft_wrap=True)
-    _report(result.status, result.reasons)
+    _report(result)
 
 
 @k8s_audit_app.command("verify")
@@ -156,9 +174,12 @@ def k8s_audit_verify_cmd(
         envelope, trusted_public_key_pem=public_pem, audit_log=audit, otlp_trace=otlp
     )
     if json_out:
-        emit_json(json.dumps(verification_record(result)))
+        record = verification_record(result)
+        if result.scope is not None:
+            record["scope"] = result.scope.model_dump(mode="json")
+        emit_json(json.dumps(record))
         raise typer.Exit(code=_EXIT_CODES[result.status])
-    _report(result.status, result.reasons)
+    _report(result)
 
 
 def _exit_code(report: BindingReport) -> int:

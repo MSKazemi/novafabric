@@ -14,6 +14,7 @@ import json
 import logging
 import sqlite3
 from collections.abc import Iterator
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -131,3 +132,19 @@ def test_comments_of_an_asset_need_no_manifest(
 )
 def test_an_operation_that_checks_a_seal_declares_the_seal_log(op_id: str) -> None:
     assert "seal_log" in OPERATIONS[op_id].stores
+
+
+def test_a_damaged_session_record_is_not_quoted_in_the_log(
+    client: TestClient, home: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    broken = home / "nova" / "sessions" / ("0" * 26)
+    broken.mkdir(parents=True)
+    (broken / "session.json").write_text(json.dumps({"session_id": MARKER}), encoding="utf-8")
+
+    with caplog.at_level(logging.DEBUG):
+        response = _post(client, "session.list")
+
+    assert response.status_code == 200, response.text
+    assert MARKER not in response.text
+    assert MARKER not in caplog.text
+    assert "unreadable session manifest" in caplog.text
