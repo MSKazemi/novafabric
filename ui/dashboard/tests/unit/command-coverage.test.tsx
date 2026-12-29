@@ -54,7 +54,7 @@ describe('coverage rows', () => {
   it('counts each class as the parity file does', () => {
     const counts = coverageCounts(coverageRows());
     expect(counts.screen).toBe(withStatus('real-panel').length);
-    expect(counts.form).toBe(withStatus('builder-only').length);
+    expect(counts.form).toBe(withStatus('builder-only').length + withStatus('console-run').length);
     expect(counts.cli).toBe(withStatus('cli-only').length);
     expect(counts.screen + counts.form + counts.cli).toBe(Object.keys(PARITY).length);
   });
@@ -88,25 +88,32 @@ describe('coverage rows', () => {
 });
 
 describe('form commands that can also run on a server', () => {
-  it('marks the commands of the read table, and only those, and they stay forms', () => {
+  it('marks the console-run commands, and only those, and they stay forms', () => {
     const marked = coverageRows().filter((row) => row.runs);
-    const table = [...Object.keys(readOperations), ...Object.keys(uploadOperations)];
-    const forms = table.filter((name) => PARITY[name]?.status === 'builder-only');
-    expect(marked.map((row) => row.command).sort()).toEqual(forms.sort());
+    expect(marked.map((row) => row.command).sort()).toEqual(withStatus('console-run').sort());
     expect(new Set(marked.map((row) => row.cls))).toEqual(new Set(['form']));
-    // The commands that can run; those that are on a screen already are not marked.
-    expect(Object.keys(readOperations).length).toBe(66);
-    expect(Object.keys(uploadOperations).length).toBe(14);
-    expect(marked.length).toBe(50);
     expect(marked.map((row) => row.command)).not.toContain('nova view list');
   });
 
-  it('a command on a screen or in the CLI only is never marked, even if the table names it', () => {
-    const rows = coverageRows(
-      { 'nova a': { status: 'real-panel', tab: 'diff' }, 'nova b': { status: 'cli-only', reason: 'x' }, 'nova c': { status: 'builder-only' } },
-      new Set(['nova a', 'nova b', 'nova c']),
-    );
+  it('the parity file classes every served command without a panel as console-run', () => {
+    const served = [...Object.keys(readOperations), ...Object.keys(uploadOperations)];
+    const without = served.filter((name) => PARITY[name]?.status !== 'real-panel');
+    expect(withStatus('console-run').sort()).toEqual(without.sort());
+    // The commands that can run; those that are on a screen already are not marked.
+    expect(Object.keys(readOperations).length).toBe(66);
+    expect(Object.keys(uploadOperations).length).toBe(14);
+    expect(without.length).toBe(50);
+  });
+
+  it('a command on a screen or in the CLI only is never marked', () => {
+    const rows = coverageRows({
+      'nova a': { status: 'real-panel', tab: 'diff' },
+      'nova b': { status: 'cli-only', reason: 'x' },
+      'nova c': { status: 'console-run' },
+      'nova d': { status: 'builder-only' },
+    });
     expect(rows.filter((row) => row.runs).map((row) => row.command)).toEqual(['nova c']);
+    expect(rows.map((row) => row.cls)).toEqual(['screen', 'cli', 'form', 'form']);
   });
 
   it('the view says so in the row, and the text filter finds these rows', () => {

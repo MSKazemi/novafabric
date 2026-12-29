@@ -3457,8 +3457,9 @@ exports as:
 ## Parity classification (ADR-0200; shipped v0.64.0)
 
 `ui/dashboard/src/components/dashboard/commands/commandParity.json` classifies **every**
-`nova` CLI command as `real-panel` (a wired dashboard panel exists), `builder-only`
-(copy-only Commands-tab builder), or `cli-only` with a mandatory reason
+`nova` CLI command as `real-panel` (a wired dashboard panel exists), `console-run`
+(*experimental*: no panel, but the Commands-tab form can run it on a server started with
+`--console-read`), `builder-only` (copy-only Commands-tab builder), or `cli-only` with a mandatory reason
 (process lifecycle, destructive filesystem operation, CI-oriented).
 `tests/serve/test_command_parity_classification.py` fails CI when a new CLI
 command lands unclassified — parity can no longer regress silently. For every `real-panel` command
@@ -3479,9 +3480,9 @@ address (`?tab=commands&cmdview=coverage&cov=cli`), so a filtered view can be sh
 you to copy. A form whose command a server can also run says so in its row: "Runs on a server started
 with --console-read (experimental)".
 
-A command keeps the class `builder-only` when a server can run it but no panel of its own shows the result: the
-class says where the result has a screen, and the read and upload tables
-(`consoleReadOperations.json`, `consoleUploadOperations.json`) say which forms offer **Run on the server**.
+A command of the read and upload tables (`consoleReadOperations.json`, `consoleUploadOperations.json`) that
+has no panel of its own has the class `console-run`; a guard holds the parity file and the two tables together.
+The Coverage view counts it as a form, because without `--console-read` it can only be copied.
 `trust-path verify` is a [console read](api-reference.md#console-read-operations-experimental) with no **Run**
 in its form, because the server takes its anchors as public-key text and the form has no field for one.
 

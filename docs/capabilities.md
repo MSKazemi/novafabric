@@ -19,6 +19,7 @@ for the libraries and HTTP APIs, [Python API](python-api.md) and
 | Dashboard | Meaning |
 |---|---|
 | panel | A tab of `nova serve --experimental` does this job with its own controls. A panel need not offer every option of the command; **limited** means a note under the table says what else differs. |
+| builder with Run | No panel. The Commands tab builds the command line for you to copy, and on a server started with `--console-read` (experimental) it can also run it and show the result. |
 | builder only | No panel. The Commands tab builds the command line for you to copy. |
 | CLI only | No panel, on purpose (the reason is [below](#cli-only)). The Commands tab has a copy form for these too: it never runs them. |
 
@@ -28,26 +29,26 @@ recorded.
 
 The console read operations (experimental, mounted only by `nova serve --experimental
 --console-read`) are not in the OpenAPI document, so these tables leave their routes out.
-On such a server the Commands tab can run those commands, also the ones marked
-**builder only**: see
+On such a server the Commands tab can run those commands, among them every one marked
+**builder with Run**: see
 [Console read operations](api-reference.md#console-read-operations-experimental).
 
 ## Command families
 
-| Family | Commands | Panel | Builder only | CLI only | Works today |
-|---|---:|---:|---:|---:|---:|
-| [Capture & replay](#capture--replay) | 27 | 9 | 13 | 5 | 2 |
-| [Inspect & compare](#inspect--compare) | 28 | 14 | 14 | 0 | 1 |
-| [Lineage & provenance](#lineage--provenance) | 46 | 29 | 16 | 1 | 4 |
-| [Trust & evidence](#trust--evidence) | 46 | 19 | 24 | 3 | 3 |
-| [Evaluation & assurance](#evaluation--assurance) | 59 | 13 | 46 | 0 | 2 |
-| [Registry & promotion](#registry--promotion) | 35 | 16 | 19 | 0 | 12 |
-| [Compliance & governance](#compliance--governance) | 50 | 40 | 10 | 0 | 0 |
-| [Sector & agent evidence](#sector--agent-evidence) | 32 | 15 | 17 | 0 | 0 |
-| [Data governance & retention](#data-governance--retention) | 33 | 16 | 17 | 0 | 0 |
-| [Server & operations](#server--operations) | 40 | 12 | 15 | 13 | 0 |
-| [Setup & diagnostics](#setup--diagnostics) | 5 | 3 | 0 | 2 | 0 |
-| **All** | 401 | 186 | 191 | 24 | 24 |
+| Family | Commands | Panel | Builder with Run | Builder only | CLI only | Works today |
+|---|---:|---:|---:|---:|---:|---:|
+| [Capture & replay](#capture--replay) | 27 | 9 | 4 | 9 | 5 | 2 |
+| [Inspect & compare](#inspect--compare) | 28 | 14 | 4 | 10 | 0 | 1 |
+| [Lineage & provenance](#lineage--provenance) | 46 | 29 | 2 | 14 | 1 | 4 |
+| [Trust & evidence](#trust--evidence) | 46 | 19 | 4 | 20 | 3 | 3 |
+| [Evaluation & assurance](#evaluation--assurance) | 59 | 13 | 13 | 33 | 0 | 2 |
+| [Registry & promotion](#registry--promotion) | 35 | 16 | 8 | 11 | 0 | 12 |
+| [Compliance & governance](#compliance--governance) | 50 | 40 | 1 | 9 | 0 | 0 |
+| [Sector & agent evidence](#sector--agent-evidence) | 32 | 15 | 9 | 8 | 0 | 0 |
+| [Data governance & retention](#data-governance--retention) | 33 | 16 | 3 | 14 | 0 | 0 |
+| [Server & operations](#server--operations) | 40 | 12 | 2 | 13 | 13 | 0 |
+| [Setup & diagnostics](#setup--diagnostics) | 5 | 3 | 0 | 0 | 2 | 0 |
+| **All** | 401 | 186 | 50 | 141 | 24 | 24 |
 
 ## Capture & replay
 
@@ -73,12 +74,12 @@ On such a server the Commands tab can run those commands, also the ones marked
 | `nova daemon start` | Start the daemon in the foreground. | experimental | CLI only | — | — |
 | `nova daemon status` | Report whether the daemon is reachable. | experimental | panel (`ops` tab) | `GET /api/ops/daemon-status` | — |
 | `nova daemon stop` | Signal a running daemon to drain and exit (SIGTERM). | experimental | CLI only | — | — |
-| `nova capture-ui show` | Print the recorded GUI actions and observations. | experimental | builder only | — | — |
-| `nova capture-ui verify` | Check that stored observation bytes still hash to their recorded `content_hash`. | experimental | builder only | — | — |
-| `nova media list` | List every content-addressed media part recorded on the capsule's model calls. | experimental | builder only | — | — |
+| `nova capture-ui show` | Print the recorded GUI actions and observations. | experimental | builder with Run | — | — |
+| `nova capture-ui verify` | Check that stored observation bytes still hash to their recorded `content_hash`. | experimental | builder with Run | — | — |
+| `nova media list` | List every content-addressed media part recorded on the capsule's model calls. | experimental | builder with Run | — | — |
 | `nova collector rebuild` | Rebuild the downstream store by replaying the buffer from offset 0. | experimental | builder only | — | — |
 | `nova replay` | Re-run a captured run against recorded or mocked LLM responses. | works today | panel (`runs` tab), **limited** | `POST /api/runs/{run_id}/replay/dry-run`<br>`POST /api/runs/{run_id}/replay/exact`<br>`POST /api/runs/{run_id}/replay/forensic`<br>`POST /api/runs/{run_id}/replay/semantic` | `novafabric.replay.ReplayEngine.run` |
-| `nova replay-equivalence check` | Emit the behavioral-equivalence verdict for two trajectories. | experimental | builder only | — | — |
+| `nova replay-equivalence check` | Emit the behavioral-equivalence verdict for two trajectories. | experimental | builder with Run | — | — |
 | `nova replay-equivalence regime` | Report whether a run was in a regime where a replay could match. | experimental | builder only | — | — |
 
 **Limited:** `nova session list` — The Runs tab (Sessions) runs this command only on a server started with --console-read (experimental).
@@ -99,9 +100,9 @@ On such a server the Commands tab can run those commands, also the ones marked
 | `nova view run` | Execute a saved view's stored query — exactly `nova query` over it (I2). | experimental | builder only | — | — |
 | `nova view save` | Persist a nova query under a name — validated fail-closed at save time. | experimental | panel (`runs` tab) | `POST /api/views` | — |
 | `nova view show` | Print a stored view — query, prefs, metadata. | experimental | panel (`runs` tab), **limited** | — | — |
-| `nova trend` | Bucket one metric over local capsules into a trend report. | experimental | builder only | — | — |
+| `nova trend` | Bucket one metric over local capsules into a trend report. | experimental | builder with Run | — | — |
 | `nova search` | Search the redacted text of local run capsules. | experimental | panel (`runs` tab), **limited** | `GET /api/runs/search` (with `scope=content`) | — |
-| `nova insights` | Synthesize the captured lineage graph into one intelligence report. | experimental | builder only | — | — |
+| `nova insights` | Synthesize the captured lineage graph into one intelligence report. | experimental | builder with Run | — | — |
 | `nova cost attribute` | Attribute recorded run cost to productive vs wasted outcomes — descriptive only. | experimental | panel (`cost` tab) | `POST /api/cost/attribute` | — |
 | `nova cost estimate` | Offline cost for one capsule's model calls. | experimental | builder only | — | — |
 | `nova cost fairness` | Report per-agent fairness (share, Gini, max/mean) over resource totals — descriptive only. | experimental | panel (`cost` tab) | `POST /api/cost/fairness` | — |
@@ -110,11 +111,11 @@ On such a server the Commands tab can run those commands, also the ones marked
 | `nova cost usage-breakdown` | Report the token usage-type composition of a capsule — descriptive only. | experimental | panel (`cost` tab) | `POST /api/cost/usage-breakdown` | — |
 | `nova pricing add` | Append or update an entry in the nearest writable catalog. | experimental | builder only | — | — |
 | `nova pricing list` | List the merged pricing catalog, showing each entry's source layer. | experimental | panel (`cost` tab) | `GET /api/cost/pricing` | — |
-| `nova pricing show` | Resolve and print the effective price for one model. | experimental | builder only | — | — |
+| `nova pricing show` | Resolve and print the effective price for one model. | experimental | builder with Run | — | — |
 | `nova energy attest` | Write energy receipts for every action in the capsule. | experimental | builder only | — | — |
 | `nova energy probe` | Report which energy counters this host can actually read. | experimental | builder only | — | — |
 | `nova energy report` | Tabulate the energy receipts in a capsule. | experimental | panel (`spine` tab) | `GET /api/runs/{run_id}/energy` | — |
-| `nova energy verify` | Verify receipt integrity + energy conservation (forgery-guard exit codes). | experimental | builder only | — | — |
+| `nova energy verify` | Verify receipt integrity + energy conservation (forgery-guard exit codes). | experimental | builder with Run | — | — |
 | `nova toolschema conformance` | Seal a capsule's recorded conformance verdicts, or compare their digest. | experimental | builder only | — | — |
 | `nova toolschema deprecations` | Flag every sealed run still pinned to a retired tool version. | experimental | builder only | — | — |
 | `nova toolschema impact` | Report which historical runs break under a new tool schema. | experimental | builder only | — | — |
@@ -143,7 +144,7 @@ On such a server the Commands tab can run those commands, also the ones marked
 | `nova lineage-store profile` | Print a docker-compose deployment profile for the chosen lineage backend. | experimental | panel (`infra` tab) | `GET /api/lineage-store/profile` | — |
 | `nova graph agent` | Reconstruct one run's execution DAG from its capsule — read-only, offline. | experimental | builder only | — | — |
 | `nova memory lineage` | List the memory provenance edges implied by a capsule. | experimental | builder only | — | — |
-| `nova memory trace` | Back-trace a memory key: which runs wrote it, and which read it. | experimental | builder only | — | — |
+| `nova memory trace` | Back-trace a memory key: which runs wrote it, and which read it. | experimental | builder with Run | — | — |
 | `nova memstore access ledger` | Who read/wrote which entry, and whether it was in declared scope. | experimental | builder only | — | — |
 | `nova memstore derive` | Back-trace a read in RUN to the store-write that seeded it. | experimental | builder only | — | — |
 | `nova memstore provenance` | Source → store-write → later runs for one entry. | experimental | builder only | — | — |
@@ -169,7 +170,7 @@ On such a server the Commands tab can run those commands, also the ones marked
 | `nova provenance verify` | Report `active_manifest_ok` / `hard_binding_ok` / `cert_chain_ok` per entry. | experimental | panel (`evidence` tab), **limited** | — | — |
 | `nova provenance watermark show` | Print recorded watermark-presence claims. | experimental | panel (`evidence` tab), **limited** | — | — |
 | `nova model chain show` | Print the checkpoint ancestry recorded in a capsule, hop by hop. | experimental | panel (`evidence` tab), **limited** | — | — |
-| `nova model chain verify` | Walk a capsule's checkpoint ancestry and check its recorded head. | experimental | builder only | — | — |
+| `nova model chain verify` | Walk a capsule's checkpoint ancestry and check its recorded head. | experimental | builder with Run | — | — |
 | `nova dataset provenance-card` | Emit (and optionally sign) a dataset provenance card. | experimental | builder only | — | — |
 | `nova export-rocrate` | Export a capsule as an RO-Crate v1.1 ZIP archive. | experimental | panel (`compliance` tab) | `POST /api/compliance/export/rocrate` | — |
 | `nova export-rocrate-science` | Export a science capsule as a Workflow-Run-RO-Crate science profile. | experimental | builder only | — | — |
@@ -220,7 +221,7 @@ On such a server the Commands tab can run those commands, also the ones marked
 | `nova evidence k8s-audit import` | Sign a derived statement about an exported audit log. | experimental | builder only | — | — |
 | `nova evidence k8s-audit verify` | Check a derived statement offline against its sources and a pinned key. | experimental | builder only | — | — |
 | `nova evidence runai import` | Sign a derived statement about one workload from saved Run:ai exports. | experimental | builder only | — | — |
-| `nova evidence runai verify` | Check a derived statement offline against the exports and a pinned key. | experimental | builder only | — | — |
+| `nova evidence runai verify` | Check a derived statement offline against the exports and a pinned key. | experimental | builder with Run | — | — |
 | `nova evidence sample-index` | Sign which runs were sampled for review, and their Evidence Bundles. | experimental | builder only | — | — |
 | `nova evidence verify-sample` | Check a sample index and its bundles offline, under pinned keys. | experimental | builder only | — | — |
 | `nova export` | Export a capsule as a shareable, self-contained offline HTML page. | experimental | builder only | — | — |
@@ -233,10 +234,10 @@ On such a server the Commands tab can run those commands, also the ones marked
 | `nova trust-path show` | Print the recorded trust path, UNVERIFIED (no signature is checked). | experimental | panel (`evidence` tab), **limited** | — | — |
 | `nova trust-path verify` | Walk the recorded trust path offline against anchors you pin. | experimental | builder only | — | — |
 | `nova ledger anchor` | Build sidecar chains + sign a checkpoint for every `.jsonl` stream. | experimental | builder only | — | — |
-| `nova ledger status` | Show per-stream sidecar-chain heads (chain health). | experimental | builder only | — | — |
+| `nova ledger status` | Show per-stream sidecar-chain heads (chain health). | experimental | builder with Run | — | — |
 | `nova ledger verify` | Verify the ledger; exit with the taxonomy. | experimental | panel (`spine` tab), **limited** | `GET /api/runs/{run_id}/ledger` | — |
-| `nova mcp card show` | Print the Server Card `nova serve` would publish. | experimental | builder only | — | — |
-| `nova mcp card validate` | Validate a Server Card against SEP-1649. | experimental | builder only | — | — |
+| `nova mcp card show` | Print the Server Card `nova serve` would publish. | experimental | builder with Run | — | — |
+| `nova mcp card validate` | Validate a Server Card against SEP-1649. | experimental | builder with Run | — | — |
 | `nova mcp conformance` | Replay MCP conformance vectors and assert wire compatibility. | experimental | builder only | — | — |
 | `nova mcp risk-report` | Generate a structured OWASP LLM risk report for an MCP server manifest. | experimental | panel (`infra` tab) | `POST /api/mcp/risk-report` | — |
 | `nova mcp scan` | Scan an MCP server manifest for OWASP LLM supply-chain risks. | experimental | panel (`infra` tab) | `POST /api/mcp/scan` | — |
@@ -261,7 +262,7 @@ On such a server the Commands tab can run those commands, also the ones marked
 | `nova eval compare` | Compare two EvalResult JSON files and report regressions. | experimental | panel (`eval` tab) | `POST /api/eval/compare` | — |
 | `nova eval contamination-check` | Flag a capsule run against a contaminated or superseded benchmark. | experimental | builder only | — | — |
 | `nova eval cost` | Render a self-reported eval-cost / compute disclosure. | experimental | builder only | — | — |
-| `nova eval dataset-version verify` | Verify a dataset-version chain and flag a split swap. | experimental | builder only | — | — |
+| `nova eval dataset-version verify` | Verify a dataset-version chain and flag a split swap. | experimental | builder with Run | — | — |
 | `nova eval evidence-gate` | Report PASS_CANDIDATE, FAIL or UNKNOWN for a candidate. | experimental | builder only | — | — |
 | `nova eval export-inspect` | Export a capsule's scores.jsonl as an Inspect-compatible JSON log. | experimental | builder only | — | — |
 | `nova eval import-inspect` | Import an Inspect-AI JSON eval log's scores into a capsule. | experimental | builder only | — | — |
@@ -275,33 +276,33 @@ On such a server the Commands tab can run those commands, also the ones marked
 | `nova eval score config list` | List score configurations (latest version per name by default). | experimental | panel (`eval` tab), **limited** | — | — |
 | `nova eval score config show` | Human-readable view of a config: shape, digest, and version history. | experimental | panel (`eval` tab), **limited** | — | — |
 | `nova eval score list` | List Scores in a scores.jsonl file (or a capsule's score log). | experimental | panel (`eval` tab), **limited** | — | — |
-| `nova eval suite-chain verify` | Walk suite -> tasks -> scorers; flag a missing or altered scorer or task. | experimental | builder only | — | — |
-| `nova experiment compare` | Compare two experiments; exit 3 on a regression. | experimental | builder only | — | — |
-| `nova experiment list` | List stored experiments (oldest first). | experimental | builder only | — | — |
+| `nova eval suite-chain verify` | Walk suite -> tasks -> scorers; flag a missing or altered scorer or task. | experimental | builder with Run | — | — |
+| `nova experiment compare` | Compare two experiments; exit 3 on a regression. | experimental | builder with Run | — | — |
+| `nova experiment list` | List stored experiments (oldest first). | experimental | builder with Run | — | — |
 | `nova experiment run` | Run a command across every dataset item; record an immutable Experiment. | experimental | builder only | — | — |
-| `nova experiment show` | Show one experiment record (per-item runs + aggregate). | experimental | builder only | — | — |
+| `nova experiment show` | Show one experiment record (per-item runs + aggregate). | experimental | builder with Run | — | — |
 | `nova score submit` | Submit one externally-computed score into a capsule (append-only, fail-closed). | experimental | panel (`eval` tab) | `POST /api/runs/{run_id}/scores` | `novafabric.scores.submit` |
 | `nova annotate confirm` | Checker step (maker-checker queues): confirm a submitted item. | experimental | builder only | — | — |
 | `nova annotate next` | Claim the next pending item (round-robin), or a named one with --item. | experimental | builder only | — | — |
 | `nova annotate queue add` | Enqueue one subject (a capsule, or a span within it) for human review. | experimental | builder only | — | — |
 | `nova annotate queue create` | Create an annotation queue. | experimental | builder only | — | — |
-| `nova annotate queue list` | List annotation queues with per-state progress. | experimental | builder only | — | — |
+| `nova annotate queue list` | List annotation queues with per-state progress. | experimental | builder with Run | — | — |
 | `nova annotate queue populate` | Enqueue every stored capsule matching the queue's subject selector. | experimental | builder only | — | — |
-| `nova annotate queue show` | Show one queue: definition, progress, and its items. | experimental | builder only | — | — |
+| `nova annotate queue show` | Show one queue: definition, progress, and its items. | experimental | builder with Run | — | — |
 | `nova annotate skip` | Skip an item (terminal; writes no score). | experimental | builder only | — | — |
 | `nova annotate submit` | Submit typed scores for an assigned item. | experimental | builder only | — | — |
 | `nova comment add` | Append an immutable comment to a capsule's comments.jsonl. | experimental | builder only | — | — |
-| `nova comment list` | List comments on a subject in write order. | experimental | builder only | — | — |
+| `nova comment list` | List comments on a subject in write order. | experimental | builder with Run | — | — |
 | `nova comment thread` | Resolve the reply chain containing a comment, root first. | experimental | builder only | — | — |
 | `nova assure` | Run OWASP Top 10 for LLMs evidence checks against a capsule. | experimental | panel (`risk` tab) | `GET /api/assure/{run_id}` | — |
 | `nova assure-case` | Inspect an assurance-case document: validity, currency, conformance, defeaters. | experimental | builder only | — | — |
 | `nova assure-coverage` | Report structural coverage of an assurance case — counts and gaps, never a grade. | experimental | builder only | — | — |
 | `nova assure-baseline pin` | Designate a sealed capsule as a golden baseline. | experimental | builder only | — | — |
-| `nova assure-baseline verify` | Recompute a pinned capsule's sealed root and report whether it still matches. | experimental | builder only | — | — |
-| `nova assure-run check` | Report whether the next assurance run is overdue. | experimental | builder only | — | — |
+| `nova assure-baseline verify` | Recompute a pinned capsule's sealed root and report whether it still matches. | experimental | builder with Run | — | — |
+| `nova assure-run check` | Report whether the next assurance run is overdue. | experimental | builder with Run | — | — |
 | `nova assure-run record` | Record that a scheduled assurance run executed. | experimental | builder only | — | — |
-| `nova assure-impact report` | Aggregate per-run equivalence verdicts into an impact report. | experimental | builder only | — | — |
-| `nova assure-alarm check` | Evaluate the standing regression alarm over a window. | experimental | builder only | — | — |
+| `nova assure-impact report` | Aggregate per-run equivalence verdicts into an impact report. | experimental | builder with Run | — | — |
+| `nova assure-alarm check` | Evaluate the standing regression alarm over a window. | experimental | builder with Run | — | — |
 | `nova assure-canary record` | Record one canary replay of a pinned baseline. | experimental | builder only | — | — |
 | `nova drift collect` | Read sealed capsules into the document a drift detector consumes. | experimental | builder only | — | — |
 | `nova drift detect` | Compute an offline two-sample drift record from supplied samples. | experimental | builder only | — | — |
@@ -310,7 +311,7 @@ On such a server the Commands tab can run those commands, also the ones marked
 | `nova drift silent-failure` | Flag runs that reported success but whose quality signal fell below a threshold. | experimental | builder only | — | — |
 | `nova safety-case build` | Compile a safety case from a capsule against a CAE template. | experimental | panel (`spine` tab) | `GET /api/runs/{run_id}/safety-case` | — |
 | `nova safety-case export` | Render a safety case as JSON, Markdown, an EU AI Act Annex IV section, or a NIST AI RMF report. | experimental | builder only | — | — |
-| `nova safety-case verify` | Re-verify a safety case against its capsule: artifacts, case_hash, I1, subject. | experimental | builder only | — | — |
+| `nova safety-case verify` | Re-verify a safety case against its capsule: artifacts, case_hash, I1, subject. | experimental | builder with Run | — | — |
 
 **Limited:** `nova eval card show`, `nova eval score config get`, `nova eval score config list`, `nova eval score config show` — The Eval tab runs this command only on a server started with --console-read (experimental).
 
@@ -336,21 +337,21 @@ On such a server the Commands tab can run those commands, also the ones marked
 | `nova rollback` | Roll back an asset to its most recent production version. | works today | panel (`registry` tab) | `POST /api/assets/{name}/rollback` | — |
 | `nova unregister` | Remove an asset version from the registry. | experimental | panel (`registry` tab) | `DELETE /api/assets/{name}/{version}` | — |
 | `nova prompt compose` | Resolve a prompt's full composition DAG. | experimental | builder only | — | — |
-| `nova prompt diff` | Structural diff of template/variables/config between two versions. | experimental | builder only | — | — |
-| `nova prompt get` | Fetch one prompt version, frozen to version + content hash. | experimental | builder only | — | — |
-| `nova prompt history` | Chronological version log with commit messages and content hashes. | experimental | builder only | — | — |
-| `nova prompt list` | List managed prompts, or all versions of one prompt. | experimental | builder only | — | — |
+| `nova prompt diff` | Structural diff of template/variables/config between two versions. | experimental | builder with Run | — | — |
+| `nova prompt get` | Fetch one prompt version, frozen to version + content hash. | experimental | builder with Run | — | — |
+| `nova prompt history` | Chronological version log with commit messages and content hashes. | experimental | builder with Run | — | — |
+| `nova prompt list` | List managed prompts, or all versions of one prompt. | experimental | builder with Run | — | — |
 | `nova prompt promote` | Promote a prompt version — a thin alias for `nova promote direct`. | experimental | builder only | — | — |
 | `nova prompt register` | Register a new immutable prompt version. | experimental | builder only | — | — |
 | `nova prompt tree` | Print a prompt's composition DAG as an indented tree. | experimental | builder only | — | — |
 | `nova label approve-move` | Approve (or --reject) a pending protected-label move (checker step). | experimental | builder only | — | — |
-| `nova label get` | Resolve a label to its current version + content hash. | experimental | builder only | — | — |
-| `nova label history` | The append-only label-move audit log (newest first). | experimental | builder only | — | — |
-| `nova label list` | List all labels on an asset and their current targets. | experimental | builder only | — | — |
+| `nova label get` | Resolve a label to its current version + content hash. | experimental | builder with Run | — | — |
+| `nova label history` | The append-only label-move audit log (newest first). | experimental | builder with Run | — | — |
+| `nova label list` | List all labels on an asset and their current targets. | experimental | builder with Run | — | — |
 | `nova label propose-move` | Propose a protected-label move (maker step) — the label does NOT move yet. | experimental | builder only | — | — |
 | `nova label protect` | Mark a label protected — its moves then require maker-checker approval. | experimental | builder only | — | — |
 | `nova label set` | Point a label at a version, appending an audit row. | experimental | builder only | — | — |
-| `nova label status` | Label protection config, current targets, pending moves and protection changes. | experimental | builder only | — | — |
+| `nova label status` | Label protection config, current targets, pending moves and protection changes. | experimental | builder with Run | — | — |
 | `nova policy capture-level get` | Show the capture level this process resolves. | experimental | panel (`policy` tab) | `GET /api/policy/capture-level` | — |
 | `nova policy capture-level set` | Validate a capture level and print the variable to export. | experimental | panel (`policy` tab) | `POST /api/policy/capture-level` | — |
 | `nova policy explain` | Show the full decision record for a past policy evaluation. | works today | panel (`policy` tab), **limited** | `GET /api/policy/explain` | — |
@@ -389,7 +390,7 @@ On such a server the Commands tab can run those commands, also the ones marked
 | `nova euaiact status` | Show the EU AI Act Art. 12 configuration (from environment variables). | experimental | panel (`governance` tab) | `GET /api/compliance/euaiact/status` | — |
 | `nova aibom generate` | Generate CycloneDX 1.7 AI-BOM(s) for one or all capsules. | experimental | panel (`compliance` tab) | `POST /api/aibom/generate` | — |
 | `nova aibom status` | Show how many capsules have a valid aibom.json. | experimental | panel (`compliance` tab) | `GET /api/aibom/status` | — |
-| `nova aibom validate` | Validate a CycloneDX 1.7 ML-BOM. | experimental | builder only | — | — |
+| `nova aibom validate` | Validate a CycloneDX 1.7 ML-BOM. | experimental | builder with Run | — | — |
 | `nova export-annex-iv` | Export EU AI Act Annex IV technical documentation from a capsule. | experimental | panel (`compliance` tab) | `GET /api/compliance/annex-iv` | — |
 | `nova export-nis2` | Export a NIS2 incident report from a capsule. | experimental | panel (`compliance` tab) | `GET /api/compliance/nis2` | — |
 | `nova export-ropa` | Export a GDPR Art.30 Records of Processing Activities entry from a capsule. | experimental | panel (`compliance` tab) | `POST /api/compliance/export/ropa` | — |
@@ -420,14 +421,14 @@ On such a server the Commands tab can run those commands, also the ones marked
 | Command | What it does | Maturity | Dashboard | HTTP route | Python |
 |---|---|---|---|---|---|
 | `nova a2a-card capture` | Record an A2A Agent Card as portable capsule evidence. | experimental | builder only | — | — |
-| `nova a2a-card verify` | Recompute the card fingerprint and report whether the card changed. | experimental | builder only | — | — |
+| `nova a2a-card verify` | Recompute the card fingerprint and report whether the card changed. | experimental | builder with Run | — | — |
 | `nova a2a-objects map` | Map A2A objects onto capsule entities. | experimental | builder only | — | — |
 | `nova a2a-objects roundtrip` | Re-export the mapped objects and assert the round-trip digest. | experimental | builder only | — | — |
 | `nova passport issue` | Project a portable agent passport (green/amber/red) from component refs. | experimental | builder only | — | — |
-| `nova passport verify` | Re-derive the passport verdict offline and confirm it matches the document. | experimental | builder only | — | — |
+| `nova passport verify` | Re-derive the passport verdict offline and confirm it matches the document. | experimental | builder with Run | — | — |
 | `nova hitl acted-as` | Show the delegation hop a turn was acted under (no re-derivation). | experimental | builder only | — | — |
 | `nova hitl context show` | Show what the human saw when deciding at a turn, with an offline re-check. | experimental | panel (`evidence` tab), **limited** | — | — |
-| `nova hitl context verify` | Re-perform every decision-context receipt offline (fail-closed). | experimental | builder only | — | — |
+| `nova hitl context verify` | Re-perform every decision-context receipt offline (fail-closed). | experimental | builder with Run | — | — |
 | `nova hitl handoff list` | List responsibility handoffs, with an offline signature check. | experimental | panel (`evidence` tab), **limited** | — | — |
 | `nova hitl override list` | List human overrides of agent actions, in stored order. | experimental | panel (`governance` tab) | — | — |
 | `nova hitl rationale show` | Show the agent's stated reason(s) surfaced to the human at a turn. | experimental | panel (`governance` tab) | — | — |
@@ -435,22 +436,22 @@ On such a server the Commands tab can run those commands, also the ones marked
 | `nova safety control show` | Show the external AI-control-protocol decisions recorded for a run. | experimental | panel (`evidence` tab), **limited** | — | — |
 | `nova safety signal list` | List the external alignment-risk signals recorded for a run. | experimental | panel (`evidence` tab), **limited** | — | — |
 | `nova safety tripwire list` | List the published framework indicators that fired on a run. | experimental | panel (`evidence` tab), **limited** | — | — |
-| `nova insurance coverage check` | Record exclusion-aware coverage-trigger facts — never whether the policy responds. | experimental | builder only | — | — |
+| `nova insurance coverage check` | Record exclusion-aware coverage-trigger facts — never whether the policy responds. | experimental | builder with Run | — | — |
 | `nova insurance insurability` | Classify recorded risk signals against a declared coverage map — decides nothing. | experimental | builder only | — | — |
 | `nova insurance liability show` | Show the liability-attribution chain — who was attributed, never who is at fault. | experimental | panel (`evidence` tab), **limited** | — | — |
-| `nova insurance sla verify` | Compare an observed value to a declared SLA/warranty threshold. | experimental | builder only | — | — |
+| `nova insurance sla verify` | Compare an observed value to a declared SLA/warranty threshold. | experimental | builder with Run | — | — |
 | `nova science instrument show` | Print a capsule's declared instrument / calibration provenance. | experimental | panel (`evidence` tab), **limited** | — | — |
 | `nova science lab show` | Print a capsule's declared lab experiment and its instruments. | experimental | panel (`evidence` tab), **limited** | — | — |
-| `nova science lab verify` | Offline-verify a capsule's declared lab experiment. | experimental | builder only | — | — |
+| `nova science lab verify` | Offline-verify a capsule's declared lab experiment. | experimental | builder with Run | — | — |
 | `nova science receipt build` | Build a reproducibility receipt — record-only, never re-executes. | experimental | builder only | — | — |
-| `nova science receipt verify` | Offline-verify a capsule's reproducibility receipt. | experimental | builder only | — | — |
+| `nova science receipt verify` | Offline-verify a capsule's reproducibility receipt. | experimental | builder with Run | — | — |
 | `nova settlement chain` | Walk the A2A payment-provenance chain offline. | experimental | builder only | — | — |
 | `nova embodied odd show` | Show the declared ODD and observed excursions. | experimental | panel (`evidence` tab), **limited** | — | — |
 | `nova embodied sim2real show` | Show the sim-trained policy → real deployment binding. | experimental | panel (`evidence` tab), **limited** | — | — |
-| `nova embodied sim2real verify` | Walk the sim→real binding offline. | experimental | builder only | — | — |
+| `nova embodied sim2real verify` | Walk the sim→real binding offline. | experimental | builder with Run | — | — |
 | `nova embodied teleop list` | List recorded autonomy↔human handoffs. | experimental | panel (`evidence` tab), **limited** | — | — |
 | `nova embodied timing show` | Show per-clock-domain offset and latency evidence. | experimental | panel (`evidence` tab), **limited** | — | — |
-| `nova embodied trajectory verify` | Walk the perception→actuation chain offline: acyclic, no broken parent. | experimental | builder only | — | — |
+| `nova embodied trajectory verify` | Walk the perception→actuation chain offline: acyclic, no broken parent. | experimental | builder with Run | — | — |
 
 **Limited:** `nova hitl context show` — The Evidence tab shows the decision-context receipts stored in a run, by its id. It can narrow them to one deciding turn, as --turn does, and draws the first 20 shown items of a receipt. It does not show what the command works out: whether the turn is in the thread, whether the context root matches the items, whether an item was rendered after the decision, a second receipt for the turn and whether the decider wrote the turn (nova hitl context verify stays in the CLI). It draws at most 200 rows of each list. A record that does not fit the record shape is left out and counted by its position, and an added field of a record is not shown. The page never refuses a run for its seal: when the seal does not verify, the server's finding stands above the record; the command does not check the seal. There is no JSON output.
 
@@ -492,9 +493,9 @@ On such a server the Commands tab can run those commands, also the ones marked
 | `nova storage inspect` | Show where a run's dual-object split is stored, under the layout in effect. | experimental | panel (`storage` tab) | `GET /api/storage/inspect/{run_id}` | — |
 | `nova storage validate` | Validate that S3 Object Lock is correctly configured for WORM compliance. | experimental | panel (`storage` tab) | `GET /api/storage/validate` | — |
 | `nova preservation ltv append` | Append an LTV archive-timestamp renewal. | experimental | builder only | — | — |
-| `nova preservation ltv verify` | Walk the LTV renewal chain offline. | experimental | builder only | — | — |
+| `nova preservation ltv verify` | Walk the LTV renewal chain offline. | experimental | builder with Run | — | — |
 | `nova preservation reseal record` | Record a crypto re-seal event. | experimental | builder only | — | — |
-| `nova preservation reseal verify` | Verify the crypto re-seal record offline. | experimental | builder only | — | — |
+| `nova preservation reseal verify` | Verify the crypto re-seal record offline. | experimental | builder with Run | — | — |
 | `nova migrate-format` | Record a format-migration hop in a preservation facet. | experimental | builder only | — | — |
 | `nova erasure request` | NOT IMPLEMENTED — use `nova pii erase <subject_id>`. | planned | panel (`compliance` tab), **limited** | `POST /api/compliance/erasure/request` | — |
 | `nova erasure status` | NOT IMPLEMENTED — this reported `status=pending` for any id. | planned | panel (`compliance` tab), **limited** | `GET /api/compliance/erasure/status` | — |
@@ -503,7 +504,7 @@ On such a server the Commands tab can run those commands, also the ones marked
 | `nova pii dek-rows repair` | Fill the damaged columns of one row. | experimental | builder only | — | — |
 | `nova pii erase` | Destroy the AES-256-GCM DEK for a data subject. | experimental | panel (`compliance` tab) | `POST /api/compliance/pii/erase` | — |
 | `nova pii erasure-queue list` | List persisted GDPR erasure requests, newest first. | experimental | panel (`compliance` tab) | `GET /api/compliance/erasure/status` | — |
-| `nova pii status` | Show PII encryption/erasure status for a capsule. | experimental | builder only | — | — |
+| `nova pii status` | Show PII encryption/erasure status for a capsule. | experimental | builder with Run | — | — |
 | `nova subject-proof` | Report the redaction records indexed for a data subject (GDPR Art.17 evidence). | experimental | panel (`compliance` tab) | `GET /api/compliance/subject-proof` | — |
 | `nova dsar assemble` | Assemble a subject's cross-capsule DSAR package (deterministic, keyed on HMAC pseudonym). | experimental | builder only | — | — |
 | `nova dsar sla` | Compute a DSAR's turnaround against a deadline (default GDPR Art. 12(3), one month). | experimental | builder only | — | — |
@@ -558,8 +559,8 @@ On such a server the Commands tab can run those commands, also the ones marked
 | `nova events emit` | Manually emit one lifecycle event through the configured sinks. | experimental | CLI only | — | — |
 | `nova events tail` | Read the local append-only lifecycle-event log (events.jsonl). | experimental | CLI only | — | — |
 | `nova jobs cancel` | Cancel a queued or running background job. | experimental | builder only | — | — |
-| `nova jobs list` | List durable background jobs, newest first. | experimental | builder only | — | — |
-| `nova jobs status` | Show one background job: state, attempts, lease, payload, result, error. | experimental | builder only | — | — |
+| `nova jobs list` | List durable background jobs, newest first. | experimental | builder with Run | — | — |
+| `nova jobs status` | Show one background job: state, attempts, lease, payload, result, error. | experimental | builder with Run | — | — |
 | `nova audit-log export` | Export an audit source over a time window, redacted, one entry per line. | experimental | CLI only | — | — |
 | `nova audit-log tail` | Stream audit entries to stdout as they are written. | experimental | panel (`audit` tab), **limited** | `GET /api/audit` | — |
 | `nova backup create` | Create a backup set of the local stores. | experimental | CLI only | — | — |
@@ -589,18 +590,31 @@ On such a server the Commands tab can run those commands, also the ones marked
 
 ## Commands with no dashboard panel
 
+### Builder with Run (experimental)
+
+- **Capture & replay:** `capture-ui show`, `capture-ui verify`, `media list`, `replay-equivalence check`
+- **Inspect & compare:** `trend`, `insights`, `pricing show`, `energy verify`
+- **Lineage & provenance:** `memory trace`, `model chain verify`
+- **Trust & evidence:** `evidence runai verify`, `ledger status`, `mcp card show`, `mcp card validate`
+- **Evaluation & assurance:** `eval dataset-version verify`, `eval suite-chain verify`, `experiment compare`, `experiment list`, `experiment show`, `annotate queue list`, `annotate queue show`, `comment list`, `assure-baseline verify`, `assure-run check`, `assure-impact report`, `assure-alarm check`, `safety-case verify`
+- **Registry & promotion:** `prompt diff`, `prompt get`, `prompt history`, `prompt list`, `label get`, `label history`, `label list`, `label status`
+- **Compliance & governance:** `aibom validate`
+- **Sector & agent evidence:** `a2a-card verify`, `passport verify`, `hitl context verify`, `insurance coverage check`, `insurance sla verify`, `science lab verify`, `science receipt verify`, `embodied sim2real verify`, `embodied trajectory verify`
+- **Data governance & retention:** `preservation ltv verify`, `preservation reseal verify`, `pii status`
+- **Server & operations:** `jobs list`, `jobs status`
+
 ### Builder only
 
-- **Capture & replay:** `session add`, `session export`, `session import`, `session new`, `session reindex`, `session replay`, `session verify-bundle`, `capture-ui show`, `capture-ui verify`, `media list`, `collector rebuild`, `replay-equivalence check`, `replay-equivalence regime`
-- **Inspect & compare:** `view run`, `trend`, `insights`, `cost estimate`, `cost rollup`, `pricing add`, `pricing show`, `energy attest`, `energy probe`, `energy verify`, `toolschema conformance`, `toolschema deprecations`, `toolschema impact`, `toolschema track`
-- **Lineage & provenance:** `lineage export-graph`, `lineage metrics`, `lineage root-cause`, `lineage-store migrate`, `graph agent`, `memory lineage`, `memory trace`, `memstore access ledger`, `memstore derive`, `memstore provenance`, `kg build`, `kg build-provenance`, `provenance bind`, `model chain verify`, `dataset provenance-card`, `export-rocrate-science`
-- **Trust & evidence:** `seal approve`, `seal propose`, `verify-envelope`, `merkle-tree`, `evidence attest-replay`, `evidence bind-custody`, `evidence check-admissibility`, `evidence export-selection`, `evidence k8s-audit bind`, `evidence k8s-audit import`, `evidence k8s-audit verify`, `evidence runai import`, `evidence runai verify`, `evidence sample-index`, `evidence verify-sample`, `export`, `export-blob`, `import`, `trust-path verify`, `ledger anchor`, `ledger status`, `mcp card show`, `mcp card validate`, `mcp conformance`
-- **Evaluation & assurance:** `eval card new`, `eval card register`, `eval card sign`, `eval contamination-check`, `eval cost`, `eval dataset-version verify`, `eval evidence-gate`, `eval export-inspect`, `eval import-inspect`, `eval inter-rater`, `eval offline`, `eval score add`, `eval score config add`, `eval suite-chain verify`, `experiment compare`, `experiment list`, `experiment run`, `experiment show`, `annotate confirm`, `annotate next`, `annotate queue add`, `annotate queue create`, `annotate queue list`, `annotate queue populate`, `annotate queue show`, `annotate skip`, `annotate submit`, `comment add`, `comment list`, `comment thread`, `assure-case`, `assure-coverage`, `assure-baseline pin`, `assure-baseline verify`, `assure-run check`, `assure-run record`, `assure-impact report`, `assure-alarm check`, `assure-canary record`, `drift collect`, `drift detect`, `drift fingerprint`, `drift root-cause`, `drift silent-failure`, `safety-case export`, `safety-case verify`
-- **Registry & promotion:** `promote approve`, `promote keygen`, `promote propose`, `prompt compose`, `prompt diff`, `prompt get`, `prompt history`, `prompt list`, `prompt promote`, `prompt register`, `prompt tree`, `label approve-move`, `label get`, `label history`, `label list`, `label propose-move`, `label protect`, `label set`, `label status`
-- **Compliance & governance:** `incident handover`, `export-compliance genai-profile`, `export-compliance gpai53`, `export-compliance iso42001`, `export-compliance pmm`, `aibom validate`, `export-model-independence`, `export-retention`, `export-adverse-action`, `export-cat`
-- **Sector & agent evidence:** `a2a-card capture`, `a2a-card verify`, `a2a-objects map`, `a2a-objects roundtrip`, `passport issue`, `passport verify`, `hitl acted-as`, `hitl context verify`, `insurance coverage check`, `insurance insurability`, `insurance sla verify`, `science lab verify`, `science receipt build`, `science receipt verify`, `settlement chain`, `embodied sim2real verify`, `embodied trajectory verify`
-- **Data governance & retention:** `retention apply`, `capsule import-temporal`, `preservation ltv append`, `preservation ltv verify`, `preservation reseal record`, `preservation reseal verify`, `migrate-format`, `pii dek-rows list`, `pii dek-rows remove`, `pii dek-rows repair`, `pii status`, `dsar assemble`, `dsar sla`, `consent attest`, `consent record`, `consent verify-attestation`, `consent withdraw`
-- **Server & operations:** `server api-key create`, `server api-key revoke`, `server api-key rotate`, `server flush-jwks-cache`, `server issue-token`, `server list-scim-events`, `server revoke-token`, `server saml-metadata`, `server scim-map-group`, `server usage export`, `server usage reconcile`, `jobs cancel`, `jobs list`, `jobs status`, `db upgrade`
+- **Capture & replay:** `session add`, `session export`, `session import`, `session new`, `session reindex`, `session replay`, `session verify-bundle`, `collector rebuild`, `replay-equivalence regime`
+- **Inspect & compare:** `view run`, `cost estimate`, `cost rollup`, `pricing add`, `energy attest`, `energy probe`, `toolschema conformance`, `toolschema deprecations`, `toolschema impact`, `toolschema track`
+- **Lineage & provenance:** `lineage export-graph`, `lineage metrics`, `lineage root-cause`, `lineage-store migrate`, `graph agent`, `memory lineage`, `memstore access ledger`, `memstore derive`, `memstore provenance`, `kg build`, `kg build-provenance`, `provenance bind`, `dataset provenance-card`, `export-rocrate-science`
+- **Trust & evidence:** `seal approve`, `seal propose`, `verify-envelope`, `merkle-tree`, `evidence attest-replay`, `evidence bind-custody`, `evidence check-admissibility`, `evidence export-selection`, `evidence k8s-audit bind`, `evidence k8s-audit import`, `evidence k8s-audit verify`, `evidence runai import`, `evidence sample-index`, `evidence verify-sample`, `export`, `export-blob`, `import`, `trust-path verify`, `ledger anchor`, `mcp conformance`
+- **Evaluation & assurance:** `eval card new`, `eval card register`, `eval card sign`, `eval contamination-check`, `eval cost`, `eval evidence-gate`, `eval export-inspect`, `eval import-inspect`, `eval inter-rater`, `eval offline`, `eval score add`, `eval score config add`, `experiment run`, `annotate confirm`, `annotate next`, `annotate queue add`, `annotate queue create`, `annotate queue populate`, `annotate skip`, `annotate submit`, `comment add`, `comment thread`, `assure-case`, `assure-coverage`, `assure-baseline pin`, `assure-run record`, `assure-canary record`, `drift collect`, `drift detect`, `drift fingerprint`, `drift root-cause`, `drift silent-failure`, `safety-case export`
+- **Registry & promotion:** `promote approve`, `promote keygen`, `promote propose`, `prompt compose`, `prompt promote`, `prompt register`, `prompt tree`, `label approve-move`, `label propose-move`, `label protect`, `label set`
+- **Compliance & governance:** `incident handover`, `export-compliance genai-profile`, `export-compliance gpai53`, `export-compliance iso42001`, `export-compliance pmm`, `export-model-independence`, `export-retention`, `export-adverse-action`, `export-cat`
+- **Sector & agent evidence:** `a2a-card capture`, `a2a-objects map`, `a2a-objects roundtrip`, `passport issue`, `hitl acted-as`, `insurance insurability`, `science receipt build`, `settlement chain`
+- **Data governance & retention:** `retention apply`, `capsule import-temporal`, `preservation ltv append`, `preservation reseal record`, `migrate-format`, `pii dek-rows list`, `pii dek-rows remove`, `pii dek-rows repair`, `dsar assemble`, `dsar sla`, `consent attest`, `consent record`, `consent verify-attestation`, `consent withdraw`
+- **Server & operations:** `server api-key create`, `server api-key revoke`, `server api-key rotate`, `server flush-jwks-cache`, `server issue-token`, `server list-scim-events`, `server revoke-token`, `server saml-metadata`, `server scim-map-group`, `server usage export`, `server usage reconcile`, `jobs cancel`, `db upgrade`
 
 ### CLI only
 
