@@ -474,7 +474,7 @@
         "tool_calls_answer_uncertain": {
           "type": "integer",
           "minimum": 0,
-          "description": "Experimental, additive: served MCP tool calls whose recorded result could be another call's: calls of one tool with the same arguments, on one server or on servers of the same or no name, ran at the same time and were answered differently. The served_call_identity check is then null. Omitted when zero."
+          "description": "Experimental, additive: served MCP tool calls whose recorded result could be another call's: calls of one tool with the same arguments, on one server or on servers of the same or no name, ran at the same time, or were made on another connection than the recorded one, and were answered differently. The served_call_identity check is then null. Omitted when zero."
         },
         "tool_calls_not_interceptable_tools": {
           "type": "array",

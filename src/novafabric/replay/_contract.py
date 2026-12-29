@@ -33,6 +33,7 @@ from novafabric.capture.hooks._bedrock import (
     BEDROCK_CONVERSE_SURFACE,
     BEDROCK_SYSTEM,
 )
+from novafabric.capture.hooks._mcp import MCP_SESSION_EXT
 from novafabric.capture.hooks._ollama import (
     OLLAMA_CHAT_SURFACE,
     OLLAMA_GENERATE_SURFACE,
@@ -1072,6 +1073,33 @@ def _answers_in_flight(
     return answers
 
 
+def recorded_session(record: dict[str, Any]) -> int | None:
+    """The number of the connection *record*'s MCP call was made on, or ``None``
+    when it was not recorded."""
+    extensions = record.get("extensions")
+    value = extensions.get(MCP_SESSION_EXT) if isinstance(extensions, dict) else None
+    return value if type(value) is int and value > 0 else None
+
+
+class _SessionAnswers:
+    """The (connection, answer) pairs of some records, to ask in constant time whether
+    another connection recorded another answer."""
+
+    def __init__(self, records: list[dict[str, Any]]) -> None:
+        self._pairs = {
+            (session, _answer_of(record))
+            for record in records
+            if (session := recorded_session(record)) is not None
+        }
+        self._by_session = Counter(session for session, _ in self._pairs)
+        self._by_answer = Counter(answer for _, answer in self._pairs)
+
+    def another_differs(self, session: int, answer: str) -> bool:
+        both = (session, answer) in self._pairs
+        alike = self._by_session[session] + self._by_answer[answer] - both
+        return len(self._pairs) > alike
+
+
 @dataclass
 class ToolMatch:
     """Outcome of matching one replayed tool call.
@@ -1087,8 +1115,10 @@ class ToolMatch:
     #: MCP only: the server of the call was not compared with the record's, because
     #: the live session or the record names none.
     server_unchecked: bool = False
-    #: MCP only: another record the call may have been served, in flight at the same
-    #: time as this one, holds a different answer (:func:`_answers_in_flight`).
+    #: MCP only: another record the call may have been served holds a different
+    #: answer, and nothing says which is the call's: it was in flight at the same time
+    #: (:func:`_answers_in_flight`), or the call is made on another connection than the
+    #: one recorded and the other record on another one too.
     answer_uncertain: bool = False
 
 
@@ -1141,6 +1171,9 @@ class ToolCallMatcher:
         self._server_raw_index: dict[tuple[str | None, Any, str], deque[int]] = {}
         #: :func:`_answers_in_flight` by raw and by redacted digest, built on first use.
         self._in_flight: dict[bool, dict[int, dict[str | None, set[str]]]] = {}
+        #: Record indices by (raw digest?, name, digest), and what was asked of them.
+        self._by_key: dict[tuple[bool, Any, str], list[int]] = {}
+        self._session_answers: dict[tuple[bool, Any, str, str | None], _SessionAnswers] = {}
         #: The servers that hold a record of (name, digest), consumed or not.
         self._holders: dict[tuple[Any, str], set[str | None]] = {}
         for idx, (rec, digest) in enumerate(zip(self._records, self._hashes)):
@@ -1150,8 +1183,10 @@ class ToolCallMatcher:
             self._server_index.setdefault((server, name, digest), deque()).append(idx)
             self._holders.setdefault((name, digest), set()).add(server)
             self._signatures_by_name.setdefault(name, set()).add(digest)
+            self._by_key.setdefault((False, name, digest or ""), []).append(idx)
             raw = self._raw_hashes[idx]
             if raw is not None:
+                self._by_key.setdefault((True, name, raw), []).append(idx)
                 self._raw_index.setdefault((name, raw), deque()).append(idx)
                 self._server_raw_index.setdefault((server, name, raw), deque()).append(idx)
 
@@ -1193,13 +1228,43 @@ class ToolCallMatcher:
         return None
 
     def _served(
-        self, idx: int, how: MatchHow, server: str | None, *, raw: bool = False
+        self, idx: int, how: MatchHow, server: str | None, *, raw: bool = False,
+        session: int | None = None,
     ) -> ToolMatch:
         match = self._take(idx, how)
         if tool_surface(self._records[idx]) == TOOL_SURFACE_MCP:
             match.server_unchecked = server is None or self._servers[idx] is None
-            match.answer_uncertain = self._answer_uncertain(idx, server, raw)
+            match.answer_uncertain = self._answer_uncertain(
+                idx, server, raw
+            ) or self._another_connections(idx, server, raw, session)
         return match
+
+    def _another_connections(
+        self, idx: int, server: str | None, raw: bool, session: int | None
+    ) -> bool:
+        """Was record *idx* made on another connection than *session*, and is there a
+        record the call may have been served, of another connection than *idx*'s, with
+        another answer?
+
+        Servers of one name, or of none, can only be told apart by the order in which
+        the program connects to them. When the two numbers agree, or one is unknown,
+        nothing contradicts the record. *raw*: it matched on the raw arguments.
+        """
+        record = self._records[idx]
+        recorded = recorded_session(record)
+        if session is None or recorded is None or session == recorded:
+            return False
+        digest = (self._raw_hashes if raw else self._hashes)[idx] or ""
+        key = (raw, record.get("tool_name"), digest)
+        answers = self._session_answers.get((*key, server))
+        if answers is None:
+            candidates = [
+                self._records[i]
+                for i in self._by_key.get(key, [])
+                if server is None or self._servers[i] in (server, None)
+            ]
+            answers = self._session_answers[(*key, server)] = _SessionAnswers(candidates)
+        return answers.another_differs(recorded, _answer_of(record))
 
     def _answer_uncertain(self, idx: int, server: str | None, raw: bool) -> bool:
         """Could a call on *server* that was served record *idx* have been another
@@ -1219,14 +1284,16 @@ class ToolCallMatcher:
 
     def match(
         self, tool_call_id: str | None, tool_name: str, arguments: Any,
-        *, server: str | None = None,
+        *, server: str | None = None, session: int | None = None,
     ) -> ToolMatch:
         """Match and consume one record. *server*: the MCP server the live call goes to,
-        ``None`` when the session gives no name (or the surface has no servers)."""
+        ``None`` when the session gives no name (or the surface has no servers).
+        *session*: the number of the live MCP session, ``None`` when it has none."""
         return self.match_digest(
             tool_call_id, tool_name, self.digest(arguments),
             raw_digest=normalized_arg_hash(arguments),
             server=comparable_server(server, pack=self._pack),
+            session=session,
         )
 
     def digest(self, arguments: Any) -> str:
@@ -1263,7 +1330,7 @@ class ToolCallMatcher:
     def match_digest(
         self, tool_call_id: str | None, tool_name: str, digest: str,
         *, raw_digest: str | None = None, holds_secret: bool | None = None,
-        server: str | None = None,
+        server: str | None = None, session: int | None = None,
     ) -> ToolMatch:
         """As :meth:`match`, for a caller that already hashed its arguments.
 
@@ -1288,14 +1355,15 @@ class ToolCallMatcher:
             if raw_digest is not None:
                 found = self._find(True, tool_name, raw_digest, server)
                 if found is not None:
-                    return self._served(found, "signature", server, raw=True)
+                    return self._served(found, "signature", server, raw=True, session=session)
             found = self._find(False, tool_name, digest, server)
             if found is not None:
                 # Redaction changed nothing in the live arguments, or the record
                 # holds them raw: no secret was collapsed to reach this record.
                 exact = raw_digest is None or raw_digest in (digest, self._raw_hashes[found])
                 return self._served(
-                    found, "signature" if exact else "redacted-signature", server
+                    found, "signature" if exact else "redacted-signature", server,
+                    session=session,
                 )
             signatures = self._signatures_by_name.get(tool_name)
             if signatures and digest in signatures:

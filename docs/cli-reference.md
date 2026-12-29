@@ -2271,7 +2271,11 @@ are not reported. **Not detected:** calls that finished in the order they were m
 made in another order with every date moved, and calls that sent the same model and messages.
 **MCP tool results** (experimental, same check): when calls of one tool with
 the same arguments, on one server or on servers that share a name or give none, ran at the
-same time and were answered differently, each served result may be another call's. The
+same time and were answered differently, each served result may be another call's. So may
+the result of a call made on another connection than the recorded one, when a record of a
+third connection or of the live one holds another result: servers of one name, called one
+after the other in another order
+([details and limits](architecture/replay-modes.md#the-mocked-replay-contract-adr-0300-adr-0304)). The
 check is `null`, `replay_contract.tool_calls_answer_uncertain` counts the calls, and
 `--require-faithful` exits `4`. See
 [changed model requests](architecture/replay-modes.md#changed-model-requests-experimental).

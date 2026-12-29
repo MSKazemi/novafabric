@@ -66,6 +66,8 @@ from novafabric.capture.hooks._mcp import (
     MCP_TOOL_ERROR,
     MCPHook,
     _note_identity,
+    numbered_init,
+    session_ordinal,
 )
 from novafabric.capture.hooks._reply_blocks import (
     CONTENT_BLOCKS_NOT_RECORDED_EXT,
@@ -3162,6 +3164,8 @@ class MockToolDispatcher:
             "mcp.client.session", "ClientSession", "call_tool", self._make_call_tool
         ):
             self.installed_surfaces.append(TOOL_SURFACE_MCP)
+            # Numbered as capture numbers them: the order the program connects in.
+            self._patcher.patch("mcp.client.session", "ClientSession", "__init__", numbered_init)
             # Where a session learns which server it talks to (``initialize``, or a
             # listing in the protocol without a handshake).
             for method in ("initialize", "list_tools"):
@@ -3377,7 +3381,9 @@ class MockToolDispatcher:
                 mutation_class=gating, override="allow", consumed=consumed,
             )
             return await self._run_live(original, inner_self, name, arguments, *args, **kwargs)
-        match = self._matcher.match(None, name, arguments, server=server)
+        match = self._matcher.match(
+            None, name, arguments, server=server, session=session_ordinal(inner_self)
+        )
         unservable = (
             _tool_codec.unservable_tool_record_reason(match.record)
             if match.record is not None else None

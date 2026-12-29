@@ -111,6 +111,8 @@ STRUCTURAL_EXTENSIONS: Final[frozenset[str]] = frozenset({
     "io.novafabric.smolagents.code_execution",
     "io.novafabric.capture_method",
     "io.novafabric.mcp_protocol_version",
+    # Which connection of the process the call was made on: a count, not content.
+    "io.novafabric.mcp_session",
     # A digest of the server's own definition, not of anything the run sent or got.
     codec.MCP_TOOL_DEFINITION_EXT,
     "io.novafabric.transport_kind",
