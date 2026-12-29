@@ -872,6 +872,39 @@ def _digest_fields(
     return no_seal_digest_fields(directory, removed=removed)
 
 
+#: ``wire_capture`` values under which every record the run counted is in the capsule.
+_WIRE_CAPTURE_WHOLE: Final[frozenset[str]] = frozenset(
+    {"installed", "installed-contended", "scoped-concurrent"}
+)
+#: ``wire_capture`` values that say calls may be missing from the capsule.
+_WIRE_CAPTURE_GAPS: Final[frozenset[str]] = frozenset(
+    {"unavailable", "not-reported", "none-active", "skipped-concurrent", "scoped-truncated"}
+)
+
+
+def _capture_gaps(manifest: dict[str, Any]) -> dict[str, dict[str, str]]:
+    """``{"capture_gaps": {...}}`` when the manifest says something was not captured.
+
+    Without it a ``model_call_count`` of 0 from a runner that cannot record calls reads as
+    "no call was made". Only fixed words are returned, never the recorded reason.
+    """
+    metadata = manifest.get("metadata")
+    tags = manifest.get("tags")
+    metadata = metadata if isinstance(metadata, dict) else {}
+    tags = tags if isinstance(tags, dict) else {}
+    gaps: dict[str, str] = {}
+    # Command capture and the SDK write ``metadata``; framework adapters write ``tags``.
+    state = metadata.get("wire_capture", tags.get("wire_capture"))
+    if state is not None and not (isinstance(state, str) and state in _WIRE_CAPTURE_WHOLE):
+        known = isinstance(state, str) and state in _WIRE_CAPTURE_GAPS
+        gaps["wire_capture"] = state if known else "unrecognised"
+    if metadata.get("in_pod_capsule_sync") == "failed":
+        gaps["in_pod_capsule_sync"] = "failed"
+    if metadata.get("workload_output") == "incomplete":
+        gaps["workload_output"] = "incomplete"
+    return {"capture_gaps": gaps} if gaps else {}
+
+
 def _capture_flags(manifest: dict[str, Any]) -> dict[str, bool]:
     """Whether capture stopped part way, or recorded tampering by the workload.
 
@@ -1474,6 +1507,7 @@ class EvidenceScope:
                 "signature_checked": False,
                 **_digest_fields(directory, signed, removed="tampered" in marks),
                 **_capture_flags(data),
+                **_capture_gaps(data),
                 **marks,
                 "fields": fields,
                 "withheld_fields": _bounded(withheld),
@@ -1600,6 +1634,7 @@ class EvidenceScope:
                 "manifest_source": manifest.source,
                 "sealed": manifest.sealed,
                 **_capture_flags(manifest.data),
+                **_capture_gaps(manifest.data),
                 **_tampered_flag(directory),
             }
 
