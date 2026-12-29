@@ -93,6 +93,23 @@ def test_utf16_text_with_a_byte_order_mark_is_masked_in_its_encoding(
     assert [f["rule_id"] for f in proof["findings"]] == ["named-secret-value"]  # type: ignore[attr-defined]
 
 
+@pytest.mark.parametrize("codec", ["utf-16-le", "utf-16-be"])
+def test_utf16_text_without_a_byte_order_mark_is_masked_in_its_encoding(
+    tmp_path: Path, codec: str
+) -> None:
+    text = "starting\r\n" + _LINE.decode() + "done\r\n"
+    after, proof = _scan(tmp_path, "outputs/stdout.txt", text.encode(codec))
+    assert after == text.replace(_VALUE, "[REDACTED:named-secret-value]").encode(codec)
+    assert [f["rule_id"] for f in proof["findings"]] == ["named-secret-value"]  # type: ignore[attr-defined]
+
+
+def test_small_integers_that_read_as_utf16_stay_byte_for_byte(tmp_path: Path) -> None:
+    data = struct.pack("<200H", *range(1, 201))
+    after, proof = _scan(tmp_path, "outputs/table.txt", data)
+    assert after == data
+    assert proof["findings"] == []
+
+
 def test_utf16_text_with_nothing_to_mask_stays_byte_for_byte(tmp_path: Path) -> None:
     data = b"\xff\xfe" + "nothing here\n".encode("utf-16-le")
     after, proof = _scan(tmp_path, "outputs/stdout.txt", data)
@@ -276,3 +293,19 @@ def test_a_file_longer_than_a_window_is_masked_in_segments(
     after, proof = _scan(tmp_path, "outputs/stdout.txt", before + _LINE)
     assert after == before + _MASKED
     assert [f["rule_id"] for f in proof["findings"]] == ["named-secret-value"]  # type: ignore[attr-defined]
+
+
+@pytest.mark.parametrize("bad", [b"", b"caf\xe9\n"])
+def test_a_named_value_on_a_segment_cut_of_a_large_file_is_masked(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, bad: bytes
+) -> None:
+    monkeypatch.setattr(secrets, "MAX_ARTIFACT_SCAN_BYTES", 8)
+    monkeypatch.setattr(secrets, "_STREAM_WINDOW_BYTES", 4096)
+    monkeypatch.setattr(secrets, "_STREAM_OVERLAP_BYTES", 256)
+    line = b"abc def ghi jkl\n"
+    # The first segment ends near 4096 - 256: move the value across that place.
+    for offset in range(3800, 3880):
+        head = bad + line * ((offset - len(bad)) // len(line))
+        head += b"x" * (offset - len(head) - 1) + b" "
+        after, _ = _scan(tmp_path, "outputs/stdout.txt", head + _LINE + line * 500)
+        assert after == head + _MASKED + line * 500, offset

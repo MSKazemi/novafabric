@@ -3233,18 +3233,25 @@ def _with_quotes_of(masked: str, original: str) -> str:
 _UTF16_BOMS = {codecs.BOM_UTF16_LE: "utf-16-le", codecs.BOM_UTF16_BE: "utf-16-be"}
 
 
-def _utf16_text(data: bytes, ref: str) -> tuple[str, str] | None:
-    """``(codec, text)`` of a text file written as UTF-16 with a byte-order mark, else None.
+def _utf16_text(data: bytes, ref: str) -> tuple[bytes, str, str] | None:
+    """``(mark, codec, text)`` of a text file written as UTF-16, else None.
 
-    As PowerShell's ``>`` writes. Read as bytes, no rule sees a value in it.
+    With a byte-order mark, as PowerShell's ``>`` writes, or without one where the
+    NUL bytes and printable characters show UTF-16 text (``mark`` is then empty).
+    Read as bytes, no rule sees a value in it.
     """
-    codec = _UTF16_BOMS.get(data[:2])
-    if codec is None or data.startswith(codecs.BOM_UTF32_LE):
+    if not ref.lower().endswith(_TEXT_SUFFIXES) or data.startswith(codecs.BOM_UTF32_LE):
         return None
-    if not ref.lower().endswith(_TEXT_SUFFIXES):
-        return None
+    mark = data[:2]
+    codec = _UTF16_BOMS.get(mark)
+    if codec is None:
+        from novafabric.pii.envelope import utf16_encoding  # noqa: PLC0415 - heavy
+
+        mark, codec = b"", utf16_encoding(data)
+        if codec is None:
+            return None
     try:
-        return codec, data[2:].decode(codec)
+        return mark, codec, data[len(mark):].decode(codec)
     except UnicodeDecodeError:
         return None
 
@@ -4107,15 +4114,15 @@ class SecretScannerV0:
         )
 
     def _mask_utf16(
-        self, ref: str, kind: str, original: bytes, wide: tuple[str, str],
+        self, ref: str, kind: str, original: bytes, wide: tuple[bytes, str, str],
         file_mode: int, hash_before: str,
     ) -> tuple[dict[str, Any], list[dict[str, Any]], int] | None:
         """Mask UTF-16 text as any text, written back as it was; None when nothing matches."""
-        codec, text = wide
+        mark, codec, text = wide
         findings = self._span_findings(text, _RULES, kind, ref, 0)
         if not findings:
             return None
-        redacted = original[:2] + self._redact_text(text).encode(codec, errors="replace")
+        redacted = mark + self._redact_text(text).encode(codec, errors="replace")
         self._replace(ref, redacted, file_mode)
         return (
             self._target(
