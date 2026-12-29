@@ -84,8 +84,11 @@ MAX_MIGRATION_VALUES = 8_000_000
 #: Names ``not_carried`` collects from the data; the edge's own fields are always named.
 MAX_NOT_CARRIED = 50
 _MORE_KEYS = "further keys (not named)"
-#: Not a version, but releases up to 0.127.0 stored it as it is: named, not rewritten.
-_EMPTY_SCHEMA_VERSION = "schema_version (empty: not a version, kept as it is)"
+#: Fields where empty text is no value. Releases up to 0.127.0 stored it as it is, so it
+#: is named, not rewritten.
+_NEVER_EMPTY = {
+    "confidence": "confidence", "direction": "direction", "schema_version": "version",
+}
 
 
 class MigrationDivergenceError(Exception):
@@ -125,6 +128,13 @@ def _note_uncarried(not_carried: set[str], names: Iterable[str]) -> None:
             not_carried.add(name[:64])
         elif name not in not_carried:
             not_carried.add(_MORE_KEYS)
+
+
+def _note_empty(not_carried: set[str], edge: LineageEdge) -> None:
+    """Name each field of *edge* that holds empty text where a value is expected."""
+    for name, what in _NEVER_EMPTY.items():
+        if not getattr(edge, name):
+            not_carried.add(f"{name} (empty: not a {what}, kept as it is)")
 
 
 def _write_new(
@@ -196,21 +206,26 @@ def _parquet_uncarried(row: dict[str, Any]) -> list[str]:
     return names
 
 
+def _parquet_text(row: dict[str, Any], column: str, default: str) -> str:
+    """The text of *column*, empty text included; *default* when the row has none."""
+    value = row.get(column)
+    return default if value is None else str(value)
+
+
 def _parquet_row_to_edge(row: dict[str, Any]) -> LineageEdge:
     """Reconstruct a LineageEdge from a Parquet row dict."""
     capsule_run_id = str(row.get("capsule_run_id") or "")
     emitter = _parquet_json(row, "emitter")
-    version = row.get("schema_version")
     return LineageEdge(
         edge_id=str(row.get("edge_id", "")),
         edge_type=str(row.get("edge_type", "")),
         source=with_artifact_run(_parquet_endpoint(row, "source"), capsule_run_id),
         target=with_artifact_run(_parquet_endpoint(row, "target"), capsule_run_id),
-        confidence=str(row.get("confidence") or DEFAULT_CONFIDENCE),
+        confidence=_parquet_text(row, "confidence", DEFAULT_CONFIDENCE),
         capsule_run_id=capsule_run_id,
-        schema_version="0.1.0" if version is None else str(version),
+        schema_version=_parquet_text(row, "schema_version", "0.1.0"),
         created_at=str(row.get("created_at") or ""),
-        direction=str(row.get("direction") or "source_to_target"),
+        direction=_parquet_text(row, "direction", "source_to_target"),
         emitter=unknown_emitter() if emitter is None else emitter,
         facets=_parquet_json(row, "facets"),
         evidence_refs=_parquet_json(row, "evidence_refs"),
@@ -320,8 +335,7 @@ def _parse_lineage_jsonl(
                 edges.append(edge)
                 if not_carried is not None:
                     _note_uncarried(not_carried, uncarried_keys(record))
-                    if not edge.schema_version:
-                        not_carried.add(_EMPTY_SCHEMA_VERSION)
+                    _note_empty(not_carried, edge)
                 if stated is not None:
                     if stated_run_id:
                         stated.setdefault("capsule_run_id", set()).add(edge.edge_id)
@@ -689,6 +703,11 @@ def migrate(
                     f"row {len(edges) + 1} has no {', '.join(absent)}: not a lineage "
                     "edge file (nothing was written)"
                 )
+            # An older writer wrote a line with no confidence as empty text, so
+            # in its files (no direction column) the two cannot be told apart.
+            if "direction" in absent_keys and row.get("confidence") == "":
+                row["confidence"] = None
+                not_carried.add("confidence")
             edge = _parquet_row_to_edge(row)
             try:
                 require_node_identity(edge.source)
@@ -697,8 +716,7 @@ def migrate(
                 raise ValueError(f"row {len(edges) + 1}: {exc} (nothing was written)") from exc
             edges.append(edge)
             _note_uncarried(not_carried, _parquet_uncarried(row))
-            if not edge.schema_version:
-                not_carried.add(_EMPTY_SCHEMA_VERSION)
+            _note_empty(not_carried, edge)
             run_id_set.add(str(row.get("source_run_id", "")))
             run_id_set.add(str(row.get("target_run_id", "")))
 

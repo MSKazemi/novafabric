@@ -15,6 +15,9 @@ section: Fixed
   divergence, also when another line of the same `edge_id` omits it, and so is an artifact's
   `capsule_run_id` that only the artifact ref states. `not_carried` lists a limited number of
   unknown keys.
-- **A Parquet migration no longer stores an empty `schema_version` as `0.1.0`.** It is kept as it
-  is, as a capsule migration keeps it, and named in `not_carried`, so the two migrations of one
-  line no longer diverge.
+- **A Parquet migration no longer stores an empty `schema_version`, `confidence` or `direction`
+  as the default.** It is kept as it is, as a capsule migration keeps it, so the two migrations of
+  one line no longer diverge. Both migrations name it in `not_carried`, so the result reads
+  `incomplete`. In a file written by an older release, which has no `direction` column, an empty
+  `confidence` can also mean that the line had none: the default is used there, and `confidence`
+  is named.

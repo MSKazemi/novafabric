@@ -629,6 +629,54 @@ def test_an_empty_schema_version_is_kept_and_named_by_both_routes(
     assert _stored(db)[0]["schema_version"] == ""
 
 
+@pytest.mark.parametrize("field", ["confidence", "direction"])
+@pytest.mark.parametrize("first", ["parquet", "capsule"])
+def test_an_empty_confidence_or_direction_is_kept_and_named_by_both_routes(
+    tmp_path: Path, first: str, field: str
+) -> None:
+    record = _record(**{field: ""})
+    db = tmp_path / "t.db"
+    target = SqliteLineageStore(db_path=db)
+    routes = [
+        lambda: _migrate(_parquet(tmp_path, record), target, commit=True),
+        lambda: _capsule(target, record),
+    ]
+    if first == "capsule":
+        routes.reverse()
+    for route in routes:
+        result = route()
+        assert result["diverged"] == 0
+        assert result["not_carried"] == [f"{field} (empty: not a {field}, kept as it is)"]
+    assert _stored(db)[0][field] == ""
+
+
+@pytest.mark.parametrize(("field", "default"), [
+    ("confidence", "observed"), ("direction", "source_to_target"),
+])
+def test_an_absent_confidence_or_direction_takes_the_default_without_a_note(
+    tmp_path: Path, field: str, default: str
+) -> None:
+    db = tmp_path / "t.db"
+    result = _migrate(
+        _parquet(tmp_path, _record(**{field: None})), SqliteLineageStore(db_path=db),
+        commit=True,
+    )
+    assert (result["diverged"], result["not_carried"]) == (0, [])
+    assert _stored(db)[0][field] == default
+
+
+def test_an_older_file_with_an_empty_confidence_takes_the_default_and_says_so(
+    tmp_path: Path,
+) -> None:
+    db = tmp_path / "t.db"
+    result = _migrate(
+        _old_parquet(tmp_path, _record(confidence="")), SqliteLineageStore(db_path=db),
+        commit=True,
+    )
+    assert "confidence" in result["not_carried"]
+    assert _stored(db)[0]["confidence"] == "observed"
+
+
 @pytest.mark.parametrize("commit", [False, True])
 def test_only_a_commit_collects_what_the_lines_state(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, commit: bool
