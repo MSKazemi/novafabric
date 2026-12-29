@@ -1343,6 +1343,16 @@ success. The field is additive and optional: a finished run does not carry it, a
 once, bounded, without following a link; a directory with no `capsule.yaml` is not a
 listed run.
 
+The same three answers add `capture_gaps` *(experimental)* for a run whose manifest says
+something was not captured, so that a call count of 0 is not read as "no call was made". It is
+an object of fixed words, never the recorded reason: `wire_capture` (`unavailable`,
+`not-reported`, `none-active`, `skipped-concurrent`, `scoped-truncated` or `unrecognised`),
+`in_pod_capsule_sync: "failed"` and `workload_output: "incomplete"`. The field is additive and
+optional: a run with nothing missing does not carry it. In the reports,
+`GET /api/reports/run-history` adds a `capture_gaps` column (`wire_capture=unavailable`) for the
+call records, and `executive-summary` and `cost-burn` add `runs_with_capture_gaps` (and
+`capture_gaps_unchecked_runs` beyond the 10,000 newest capsules), only when not zero.
+
 `GET /api/runs/{run_id}` skips a JSONL line it cannot parse (for example a record cut short
 when the disk filled) instead of failing, and then adds `"unparsed_lines": {"<file>": <count>}`
 naming each stream and how many non-blank lines were left out (**works today**, additive and

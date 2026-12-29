@@ -212,6 +212,9 @@ export interface RunSummary {
   /** #273: present (true) only when the capture stopped before its final manifest
    *  (`metadata.capture_incomplete`); absent means not flagged, never "verified". */
   capture_incomplete?: boolean;
+  /** Present only when the capture says something was not recorded (fixed words,
+   *  e.g. `wire_capture: unavailable`): a call count of 0 is then not "no call". */
+  capture_gaps?: Record<string, string>;
   /** Present (true) only when the capsule carries a seal; redaction is then refused. */
   sealed?: boolean;
   unsealed?: boolean;
@@ -281,6 +284,8 @@ export interface FullCapsule {
   findings?: Array<{ code: string; message: string }>;
   /** #273: true when the capture stopped before its final manifest (as on RunSummary). */
   capture_incomplete?: boolean;
+  /** As on the run summary. */
+  capture_gaps?: Record<string, string>;
   /** Sent for a read with `limit`/`offset` (ADR-0339): how many records each list has in
    *  all. Absent from a whole read, and from a server that does not page: all is here. */
   page?: { offset: number; limit: number | null; totals: Record<string, number> };

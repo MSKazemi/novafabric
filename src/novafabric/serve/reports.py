@@ -15,6 +15,12 @@ from typing import TYPE_CHECKING, Any
 
 from fastapi import HTTPException
 
+from novafabric._capture_gaps import (
+    CAPTURE_GAPS_FIELD,
+    call_gap_text,
+    capsule_capture_gaps,
+    mark_capture_gaps,
+)
 from novafabric._counts import MISSING_COUNTS_FIELD, stored_count
 from novafabric._numbers import finite_number
 from novafabric._safe_path import is_safe_path_segment
@@ -49,6 +55,10 @@ MAX_REPORT_ROWS = 10_000
 
 #: Newest rows the evaluation, policy and seal reports list.
 MAX_LISTED_ROWS = 500
+
+#: Columns of a summed report whose runs may lack call records.
+GAP_RUNS_COLUMN = "runs_with_capture_gaps"
+GAP_UNCHECKED_COLUMN = "capture_gaps_unchecked_runs"
 
 #: Answer headers of a CSV that is cut. A note line in the file would read as a row.
 CSV_TRUNCATED_HEADER = "X-Nova-Report-Truncated"
@@ -325,13 +335,17 @@ def _run_history_table(
     """Columns and rows; a run whose seal does not verify gains ``seal_invalid``."""
     probes = [{"capsule_path": r.get("capsule_path")} for r in raw]
     (seals or SealListing()).flag(probes)
+    gap_probes = mark_capture_gaps([dict(r) for r in raw])
     rows = _run_history_project(raw)
-    columns = RUN_HISTORY_COLS
-    for row, probe in zip(rows, probes, strict=True):
+    extra: dict[str, None] = {}  # the columns some row needs, in order
+    for row, probe, gap_probe in zip(rows, probes, gap_probes, strict=True):
+        if text := call_gap_text(gap_probe.get(CAPTURE_GAPS_FIELD) or {}):
+            row[CAPTURE_GAPS_FIELD] = text
+            extra[CAPTURE_GAPS_FIELD] = None
         if probe.get(SEAL_INVALID_FIELD):
             row[SEAL_INVALID_FIELD] = True
-            columns = [*RUN_HISTORY_COLS, SEAL_INVALID_FIELD]
-    return columns, rows
+            extra[SEAL_INVALID_FIELD] = None
+    return [*RUN_HISTORY_COLS, *extra] if extra else RUN_HISTORY_COLS, rows
 
 
 def _run_history_project(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -446,7 +460,7 @@ def iter_run_history_csv(
     after: tuple[str | None, str] | None = None
     # The header goes out before later pages are verified, so a stream always
     # carries the seal column.
-    columns = [*RUN_HISTORY_COLS, SEAL_INVALID_FIELD]
+    columns = [*RUN_HISTORY_COLS, CAPTURE_GAPS_FIELD, SEAL_INVALID_FIELD]
     seals = seals or SealListing()
     con = _cache_conn(db_path) if db_path is not None else None
     if con is None:
@@ -531,6 +545,44 @@ def _state_missing_counts(
     return columns, rows
 
 
+def _call_gap_paths(paths: Iterable[object]) -> tuple[set[str], int]:
+    """The paths whose capsule says calls may be missing, and how many were not read.
+
+    At most :data:`MAX_REPORT_ROWS` capsules are read; pass the newest first.
+    """
+    named = [path for path in paths if isinstance(path, str) and path]
+    gapped = {
+        path for path in named[:MAX_REPORT_ROWS]
+        if call_gap_text(capsule_capture_gaps(Path(path)))
+    }
+    return gapped, max(len(named) - MAX_REPORT_ROWS, 0)
+
+
+def _state_gaps(
+    columns: list[str],
+    rows: list[dict[str, Any]],
+    members: Iterable[tuple[object, object]],
+) -> tuple[list[str], list[dict[str, Any]]]:
+    """Say in each summed row how many of its runs may lack call records.
+
+    *members* as for :func:`_state_seals`. Columns are added only when not zero.
+    """
+    key_of = {path: key for path, key in members if isinstance(path, str) and path}
+    gapped, unread = _call_gap_paths(key_of)
+    stated = list(columns)
+    if gapped:
+        counts = Counter(key_of[path] for path in gapped)
+        for row in rows:
+            row[GAP_RUNS_COLUMN] = counts[row[columns[0]]]
+        stated.append(GAP_RUNS_COLUMN)
+    if unread:
+        unchecked = Counter(list(key_of.values())[MAX_REPORT_ROWS:])
+        for row in rows:
+            row[GAP_UNCHECKED_COLUMN] = unchecked[row[columns[0]]]
+        stated.append(GAP_UNCHECKED_COLUMN)
+    return stated, rows
+
+
 def _newest_first(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return sorted(rows, key=lambda r: _ts_str(r.get("created_at")), reverse=True)
 
@@ -563,7 +615,8 @@ def report_cost_burn(
                 out = aggregate_runs_by_agent(con, since=from_ts, until=to_ts)
                 groups = capsule_groups_in_window(con, since=from_ts, until=to_ts)
                 members = [(path, agent) for path, agent, _ in groups]
-                return _state_seals(*_state_missing_counts(COST_BURN_COLS, out), members, seals)
+                columns, out = _state_gaps(*_state_missing_counts(COST_BURN_COLS, out), members)
+                return _state_seals(columns, out, members, seals)
             except Exception:  # noqa: BLE001
                 pass  # fall through to the filesystem scan
             finally:
@@ -583,7 +636,8 @@ def report_cost_burn(
         b[MISSING_COUNTS_FIELD] += _lacks_a_count(r)
     out = sorted(buckets.values(), key=lambda x: x["runs"], reverse=True)
     scanned = [(r.get("capsule_path"), _agent_of(r)) for r in _newest_first(rows)]
-    return _state_seals(*_state_missing_counts(COST_BURN_COLS, out), scanned, seals)
+    columns, out = _state_gaps(*_state_missing_counts(COST_BURN_COLS, out), scanned)
+    return _state_seals(columns, out, scanned, seals)
 
 
 # ── 3. Throughput ─────────────────────────────────────────────────────────────
@@ -713,6 +767,11 @@ def report_executive_summary(
     if missing := totals.get(MISSING_COUNTS_FIELD):
         out[0][MISSING_COUNTS_FIELD] = missing
         columns.append(MISSING_COUNTS_FIELD)
+    gapped, unread = _call_gap_paths(paths)
+    for column, value in ((GAP_RUNS_COLUMN, len(gapped)), (GAP_UNCHECKED_COLUMN, unread)):
+        if value:
+            out[0][column] = value
+            columns.append(column)
     # The runs stay in the totals; the row says how many of them have a bad seal.
     counts = (seals or SealListing()).count(paths)
     for column, value in (

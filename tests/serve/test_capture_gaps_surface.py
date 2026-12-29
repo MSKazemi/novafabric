@@ -1,0 +1,146 @@
+"""``nova serve`` says when a run's call counts are not the whole run.
+
+A runner or adapter that could not record calls leaves ``metadata.wire_capture``
+(or ``tags.wire_capture``) in the manifest, and the counts are then 0. The run
+list, the run detail and the reports add ``capture_gaps`` for such a run, on the
+runs-cache path and the filesystem fallback, so a 0 is not read as "no call was
+made". A run with nothing missing carries no such field.
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+from typing import Any
+
+import pytest
+import yaml
+
+pytest.importorskip("fastapi")
+
+from fastapi.testclient import TestClient  # noqa: E402
+
+from novafabric.registry.runs_cache import build_runs_index, ensure_runs_cache  # noqa: E402
+from novafabric.registry.store import get_connection, init_schema  # noqa: E402
+from novafabric.serve import reports  # noqa: E402
+from novafabric.serve.app import create_app  # noqa: E402
+
+TOKEN = "test-token-1234567890abcdef"
+HEADERS = {"host": "127.0.0.1:4321", "Authorization": f"Bearer {TOKEN}"}
+GAP = "01GAPGAPGAPGAPGAPGAPGAPGAP"
+WHOLE = "01WHOLEWHOLEWHOLEWHOLEWHOL"
+ADAPTER = "01ADAPTERADAPTERADAPTERADA"
+
+
+def _capsule(base: Path, run_id: str, second: int, **extra: Any) -> None:
+    directory = base / run_id
+    directory.mkdir(parents=True)
+    manifest = {
+        "run_id": run_id,
+        "status": "success",
+        "exit_code": 0,
+        "created_at": f"2026-12-02T10:00:0{second}+00:00",
+        "command": ["python", "agent.py"],
+        "model_call_count": 0,
+        "tool_call_count": 0,
+        **extra,
+    }
+    (directory / "capsule.yaml").write_text(yaml.dump(manifest), encoding="utf-8")
+
+
+@pytest.fixture
+def runs(tmp_path: Path) -> Path:
+    base = tmp_path / "runs"
+    _capsule(base, GAP, 3, metadata={"wire_capture": "unavailable", "wire_capture_reason": "r"})
+    _capsule(base, ADAPTER, 2, tags={"wire_capture": "none-active"})
+    _capsule(base, WHOLE, 1, metadata={"wire_capture": "installed", "wire_capture_hooks": "httpx"})
+    return base
+
+
+def _client(runs: Path, db_path: Path) -> TestClient:
+    return TestClient(create_app(token=TOKEN, capsule_dir=runs, db_path=db_path))
+
+
+@pytest.fixture(params=["index", "no-index"])
+def client(request: pytest.FixtureRequest, runs: Path, tmp_path: Path) -> TestClient:
+    db_path = tmp_path / "registry.db"
+    if request.param == "index":
+        conn = get_connection(db_path)
+        try:
+            init_schema(conn)
+            ensure_runs_cache(conn)
+            build_runs_index(runs, conn)
+        finally:
+            conn.close()
+    return _client(runs, db_path)
+
+
+def _gaps(rows: list[dict[str, Any]]) -> dict[str, Any]:
+    return {row["run_id"]: row.get("capture_gaps") for row in rows}
+
+
+EXPECTED = {
+    GAP: {"wire_capture": "unavailable"},
+    ADAPTER: {"wire_capture": "none-active"},
+    WHOLE: None,
+}
+
+
+@pytest.mark.parametrize("path,key", [("/api/runs", "runs"), ("/api/runs/search", "items")])
+def test_run_lists_name_the_gap(client: TestClient, path: str, key: str) -> None:
+    body = client.get(path, headers=HEADERS).json()
+    assert _gaps(body[key]) == EXPECTED
+    assert "wire_capture_reason" not in str(body)
+
+
+def test_run_detail_names_the_gap(client: TestClient) -> None:
+    assert client.get(f"/api/runs/{GAP}", headers=HEADERS).json()["capture_gaps"] == EXPECTED[GAP]
+    assert "capture_gaps" not in client.get(f"/api/runs/{WHOLE}", headers=HEADERS).json()
+
+
+def test_run_history_report_has_a_column_only_where_a_run_has_a_gap(client: TestClient) -> None:
+    body = client.get("/api/reports/run-history", headers=HEADERS).json()
+    assert "capture_gaps" in body["columns"]
+    assert _gaps(body["rows"]) == {
+        GAP: "wire_capture=unavailable",
+        ADAPTER: "wire_capture=none-active",
+        WHOLE: None,
+    }
+    csv = client.get("/api/reports/run-history?format=csv", headers=HEADERS).text
+    assert "capture_gaps" in csv.splitlines()[0]
+    assert "wire_capture=unavailable" in csv
+
+
+@pytest.mark.parametrize("name", ["executive-summary", "cost-burn"])
+def test_summed_reports_say_how_many_runs_may_lack_calls(client: TestClient, name: str) -> None:
+    body = client.get(f"/api/reports/{name}", headers=HEADERS).json()
+    assert "runs_with_capture_gaps" in body["columns"]
+    assert [row["runs_with_capture_gaps"] for row in body["rows"]] == [2]
+
+
+def test_reports_without_a_gap_are_unchanged(tmp_path: Path) -> None:
+    base = tmp_path / "runs"
+    _capsule(base, WHOLE, 1, metadata={"wire_capture": "installed"})
+    columns, _rows = reports.report_run_history(base)
+    assert columns == reports.RUN_HISTORY_COLS
+    for report in (reports.report_executive_summary, reports.report_cost_burn):
+        columns, _rows = report(base)
+        assert "runs_with_capture_gaps" not in columns
+
+
+@pytest.mark.parametrize(
+    "extra,expected",
+    [
+        ({"metadata": {"in_pod_capsule_sync": "failed"}}, {"in_pod_capsule_sync": "failed"}),
+        ({"metadata": {"wire_capture": "something new"}}, {"wire_capture": "unrecognised"}),
+        ({"metadata": {"wire_capture": "installed"}}, None),
+        ({"command": ["echo", "wire_capture: unavailable"]}, None),
+    ],
+)
+def test_only_recorded_fixed_words_are_reported(
+    tmp_path: Path, extra: dict[str, Any], expected: dict[str, str] | None
+) -> None:
+    _capsule(tmp_path, GAP, 1, **extra)
+    rows = [{"run_id": GAP, "capsule_path": str(tmp_path / GAP)}, {"run_id": "no-path"}]
+    from novafabric._capture_gaps import mark_capture_gaps
+
+    assert _gaps(mark_capture_gaps(rows)) == {GAP: expected, "no-path": None}

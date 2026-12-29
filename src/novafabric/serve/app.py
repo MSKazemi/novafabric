@@ -68,6 +68,7 @@ from novafabric._capsule_fs import (
     read_capsule_text,
     read_required_capsule_text,
 )
+from novafabric._capture_gaps import CAPTURE_GAPS_FIELD, mark_capture_gaps
 from novafabric._command_line import Option, gap, nova_argv, nova_command, or_gap, quote
 from novafabric._decode_error import without_document
 from novafabric._lines import split_lines
@@ -2766,6 +2767,7 @@ def create_app(
                     # The cache holds no metadata: flag a capture that stopped part
                     # way from its capsule (additive capture_incomplete field).
                     mark_capture_incomplete(page)
+                    mark_capture_gaps(page)
                     mark_sealed(page)
                 else:
                     summaries, cut = list_run_summaries_bounded(capsule_dir)
@@ -3242,7 +3244,9 @@ def create_app(
                             page[-1]["created_at"], page[-1]["run_id"]
                         )
                     return {
-                        "items": _seal_listing.flag(mark_sealed(mark_capture_incomplete(page))),
+                        "items": _seal_listing.flag(
+                            mark_sealed(mark_capture_gaps(mark_capture_incomplete(page)))
+                        ),
                         "next_cursor": next_cursor,
                         "total_approx": total_approx,
                     }
@@ -16076,7 +16080,7 @@ def create_app(
                 _reports.report_run_history,
                 capsule_dir, from_ts, to_ts, status, agent, seals=_seal_listing,
             )
-            columns = [*_reports.RUN_HISTORY_COLS, SEAL_INVALID_FIELD]
+            columns = [*_reports.RUN_HISTORY_COLS, CAPTURE_GAPS_FIELD, SEAL_INVALID_FIELD]
             return _csv_response(columns, rows, "run-history", cut=True)
         if format == "csv":
             # Streamed in keyset pages — bounded memory at any store size

@@ -706,6 +706,22 @@ example with the disk full) leaves a `capsule.yaml` that still carries
   incomplete runs, and capsules with no `capsule.yaml` at all (the run list lists only
   directories that hold a `capsule.yaml`).
 
+### Calls a capture could not record *(experimental)*
+
+Some runners and adapters cannot record model or tool calls (a Kubernetes job, say), and the
+capsule says so in `metadata.wire_capture` (adapters: `tags.wire_capture`). Its call counts are
+then 0, which is not "no call was made".
+
+- The run list row reads **calls not captured** instead of `0m · 0t`; where some calls were
+  recorded, the counts stay and the row adds *may be partial*.
+- The run summary shows **not captured**, or *N (may be partial)*, with a line naming the
+  recorded value, such as `wire_capture: unavailable`.
+- The **Run History** report gains a `capture_gaps` column, and **Executive Summary** and
+  **Cost Burn** gain `runs_with_capture_gaps`, only when a listed run has such a gap (the
+  streamed run-history CSV always has the column).
+- **Not in this slice:** the call totals of the Analytics view and of the Home tab, which are
+  sums from the runs index and do not say how many runs could not record calls.
+
 ### Broken seals in the run lists *(experimental)*
 
 The run lists are a cached view; `nova verify` is authoritative. A change that moves no file
@@ -2221,7 +2237,7 @@ A short list, for completeness — the dashboard is not strictly a subset:
   that left bytes on the server's disk (`residue`) is shown the same way. Store names:
   [what is not erased](cli-reference.md#nova-capsule-delete-capsule-id).
 - **What could not be read is not shown as erased** *(experimental).* When an erasure leaves keys whose subject
-  cannot be read (`unreadable_keys`), both erasure panels say *Erasure may be incomplete*, how many keys stay,
+  cannot be read (`unreadable_keys`), both erasure panels say *Erasure may be partial*, how many keys stay,
   and that text encrypted with them may still be readable (only runs captured with `--pii-subject` encrypt text
   per subject). They say the same when the text of the destroyed key may still be in the files of the key store
   (`key_text_may_remain`), and what clears it; the list of requests says it beside the request.
