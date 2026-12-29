@@ -105,9 +105,28 @@ class YamlValueError(yaml.constructor.ConstructorError, ValueError):
     """
 
 
+#: The names PyYAML gives its tokens in ``<...>`` (``yaml.tokens``). A list, not a form:
+#: a tag is percent-decoded, so a document can write any words between angle brackets.
+_TOKEN_NAMES = (
+    "alias",
+    "anchor",
+    "block end",
+    "block mapping start",
+    "block sequence start",
+    "directive",
+    "document end",
+    "document start",
+    "scalar",
+    "stream end",
+    "stream start",
+    "tag",
+)
+
 #: What PyYAML's messages quote of their own: a token (``'<block end>'``) or a sign
 #: (``':'``). A sign can also be the one character it found, which gives nothing away.
-_OWN_QUOTE = re.compile(r"""'(?:<[a-z ]+>|[^\w\s'\\]| |\\t)'""")
+_OWN_QUOTE = re.compile(
+    rf"""'(?:<(?:{"|".join(_TOKEN_NAMES)})>|[^\w\s'\\]| |\\t)'"""
+)
 
 
 def _without_content(message: str | None) -> str | None:
