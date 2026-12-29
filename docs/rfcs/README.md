@@ -33,6 +33,7 @@ answer within a week.
 | [0004](RFC-0004-mcp-remote-http-246.md) | Opt-in remote Streamable HTTP transport for the MCP evidence server | **Draft** (blocked on tenant-partitioned capsule storage) | not started |
 | [0005](RFC-0005-runai-offline-evidence-cli.md) | `nova evidence runai`: offline evidence from Run:ai exports | **Accepted** (experimental) | none run |
 | [0007](RFC-0007-k8s-audit-offline-evidence-cli.md) | `nova evidence k8s-audit`: offline evidence from a Kubernetes audit log | **Accepted** (experimental) | none run |
+| [0008](RFC-0008-gateway-receipt-stream.md) | The AI gateway receipt record stream | **Proposed** (experimental stream exists) | not started |
 
 RFC-0001 is the worked example: a real defect, four options with no free one,
 accepted as option C and implemented the same day. Read it before writing your
