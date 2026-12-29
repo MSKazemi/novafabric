@@ -694,3 +694,39 @@ def test_only_a_commit_collects_what_the_lines_state(
         run_ids=["r1"], commit=commit,
     )
     assert (given[0] is None) is not commit
+
+
+@pytest.mark.parametrize("stated_first", [False, True])
+def test_a_stated_capsule_is_compared_when_its_repeated_consumption_is_dropped(
+    tmp_path: Path, stated_first: bool
+) -> None:
+    """Two lines, two ``edge_id``s, one consumption: one is kept, with what either states."""
+    omitted = _record(capsule_run_id=None)
+    stated = _record(edge_id="e2")
+    lines = [stated, omitted] if stated_first else [omitted, stated]
+    target = SqliteLineageStore(db_path=tmp_path / "t.db")
+    _migrate(_parquet(tmp_path, {**omitted, "edge_id": lines[0]["edge_id"]}), target, commit=True)
+    with pytest.raises(MigrationDivergenceError, match=f"{lines[0]['edge_id']}: capsule_run_id"):
+        _capsule(target, *lines)
+
+
+def test_an_artifact_capsule_stated_by_a_dropped_consumption_is_compared(
+    tmp_path: Path,
+) -> None:
+    omitted = {**_attributed_record(None), "edge_type": "consumed", "edge_id": "e1"}
+    stated = {**_attributed_record("r1"), "edge_type": "consumed", "edge_id": "e2"}
+    target = SqliteLineageStore(db_path=tmp_path / "t.db")
+    _migrate(_parquet(tmp_path, omitted), target, commit=True)
+    with pytest.raises(MigrationDivergenceError, match="e1: .*source"):
+        _capsule(target, omitted, stated)
+
+
+def test_two_consumptions_that_both_omit_the_capsule_are_one_without_a_divergence(
+    tmp_path: Path,
+) -> None:
+    first = _record(capsule_run_id=None)
+    second = _record(capsule_run_id=None, edge_id="e2")
+    target = SqliteLineageStore(db_path=tmp_path / "t.db")
+    _migrate(_parquet(tmp_path, first), target, commit=True)
+    result = _capsule(target, first, second)
+    assert (result["loaded"], result["diverged"], result["not_carried"]) == (1, 0, [])

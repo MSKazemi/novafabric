@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Any
@@ -137,19 +138,25 @@ def consumed_edge_id(
     return hashlib.sha256(f"consumed:{key}".encode()).hexdigest()[:26]
 
 
-def unique_consumed(edges: list[LineageEdge]) -> list[LineageEdge]:
+def unique_consumed(
+    edges: list[LineageEdge],
+    on_repeat: Callable[[LineageEdge, LineageEdge], None] | None = None,
+) -> list[LineageEdge]:
     """*edges* without repeated ``consumed`` facts; the first of each is kept.
 
     For ``lineage.jsonl`` files written with a random ``edge_id`` per repeated input.
+    *on_repeat* is told ``(kept, dropped)`` for each repeat.
     """
-    seen: set[str] = set()
+    first: dict[str, LineageEdge] = {}
     kept: list[LineageEdge] = []
     for edge in edges:
         if edge.edge_type == "consumed":
             key = _consumed_key(edge.capsule_run_id, edge.source, edge.target, edge.facets)
-            if key in seen:
+            earlier = first.setdefault(key, edge)
+            if earlier is not edge:
+                if on_repeat is not None:
+                    on_repeat(earlier, edge)
                 continue
-            seen.add(key)
         kept.append(edge)
     return kept
 

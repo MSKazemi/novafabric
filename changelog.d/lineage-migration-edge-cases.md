@@ -13,7 +13,8 @@ section: Fixed
   that only one of them knows. An artifact whose capsule is unknown is named as `capsule_run_id`
   in `not_carried`. A `capsule_run_id` that the source states and the target lacks is now a
   divergence, also when another line of the same `edge_id` omits it, and so is an artifact's
-  `capsule_run_id` that only the artifact ref states. `not_carried` lists a limited number of
+  `capsule_run_id` that only the artifact ref states. The same holds for a `consumed` line that is
+  dropped as a repeat of another one: what it states is compared. `not_carried` lists a limited number of
   unknown keys.
 - **A Parquet migration no longer stores an empty `schema_version`, `confidence` or `direction`
   as the default.** It is kept as it is, as a capsule migration keeps it, so the two migrations of
