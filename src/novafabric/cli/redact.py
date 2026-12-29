@@ -60,6 +60,7 @@ from novafabric.capture._redaction_limit import (
     resolve_time_limit,
     time_limit,
 )
+from novafabric.capture.finalize import settle_redacted_media
 from novafabric.capture.key_notice import credential_warning
 from novafabric.capture.secrets import (
     _RULES,
@@ -613,11 +614,15 @@ def _say_accepted(
 
 
 def _relist_and_say(
-    capsule_dir: Path, listed: dict[str, str], entry: dict[str, Any]
+    capsule_dir: Path,
+    listed: dict[str, str],
+    entry: dict[str, Any],
+    *,
+    created: tuple[str, ...] = (),
 ) -> None:
     """List the rewritten files in evidence_digests again, and say what still differs."""
     try:
-        changed = relist(capsule_dir, listed)
+        changed = relist(capsule_dir, listed, created=created)
     except RelistError as exc:
         console.print(
             f"[red]✗[/red] redacted, but capsule.yaml's evidence_digests was not updated: "
@@ -960,13 +965,27 @@ def redact_cmd(
                             # Asked before the writes: only a file that is as listed now,
                             # or differs as an earlier redaction recorded, is listed again.
                             listed = matching_entries(
-                                capsule_dir, [*staged.refs, proof_path.name]
+                                capsule_dir,
+                                [*staged.refs, proof_path.name, "model-calls.jsonl"],
                             )
                             accepted = explained_by_redaction(capsule_dir, earlier_proof)
                             writing = True
                             staged.commit(operation="nova redact")
+                            # A stored media blob is named by its bytes: a rewritten
+                            # one moves, and what refers to it follows.
+                            proof, new_blobs = settle_redacted_media(
+                                capsule_dir,
+                                SecretScannerV0(
+                                    capsule_dir=capsule_dir,
+                                    run_id=run_id,
+                                    strategy_overrides=overrides or None,
+                                ),
+                                proof,
+                            )
                             _write_proof(proof_path, proof)
-                        _relist_and_say(capsule_dir, listed | accepted, entry)
+                        _relist_and_say(
+                            capsule_dir, listed | accepted, entry, created=new_blobs
+                        )
                         _say_accepted(
                             accepted, earlier_proof, entry,
                             skips_dropped=clear_unsafe_skips,

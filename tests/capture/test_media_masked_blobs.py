@@ -19,6 +19,7 @@ import pytest
 import yaml
 from typer.testing import CliRunner
 
+from novafabric.capsule._relist import listed_digests, stale_entries
 from novafabric.capture.capsule import CapsuleWriter
 from novafabric.capture.finalize import finalize_in_process_capsule
 from novafabric.capture.media import (
@@ -299,3 +300,86 @@ def test_replay_does_not_compare_a_request_whose_stored_media_was_masked() -> No
     # Withheld bytes keep the original hash and size, so they still compare.
     media["blob_ref"] = None
     assert rewritten_at_capture(record) == (False, False)
+
+
+def _captured_by_older_rules(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, doc: bytes) -> Path:
+    """An unsealed capsule whose capture had no rule for the key in *doc*."""
+    monkeypatch.setenv("NOVAFABRIC_HOME", str(tmp_path / "home"))
+    script = tmp_path / "workload.py"
+    script.write_text(WORKLOAD.format(doc=base64.b64encode(doc).decode()))
+    with monkeypatch.context() as older:
+        for rules in ("_RULES", "_DROP_RULES", "_BINARY_BLOCK_RULES", "_NAME_RULES"):
+            older.setattr(f"novafabric.capture.secrets.{rules}", [])
+        result = CaptureOrchestrator(base_dir=tmp_path / "runs", capture_media=True).run(
+            command=[sys.executable, str(script)]
+        )
+    assert result.exit_code == 0
+    assert not result.sealed
+    assert KEY.encode() in b"".join(
+        p.read_bytes() for p in (result.capsule_dir / "outputs").glob("*.*")
+    )
+    return result.capsule_dir
+
+
+def _assert_valid_and_listed(capsule: Path) -> None:
+    for path in capsule.rglob("*"):
+        if path.is_file():
+            assert KEY.encode() not in path.read_bytes(), path
+    done = runner.invoke(app, ["validate", str(capsule)])
+    assert done.exit_code == 0, done.output
+    assert stale_entries(capsule) == ()
+    listed = listed_digests(capsule)
+    for path in (capsule / "outputs").glob("*.*"):
+        assert f"outputs/{path.name}" in listed
+
+
+def test_nova_redact_readdresses_a_blob_it_rewrites(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    capsule = _captured_by_older_rules(tmp_path, monkeypatch, TEXT_DOC)
+
+    done = runner.invoke(app, ["redact", str(capsule)])
+
+    assert done.exit_code == 0, done.output
+    _assert_agrees(capsule, _media(capsule))
+    _assert_valid_and_listed(capsule)
+
+
+def test_nova_redact_leaves_no_bytes_behind_a_blob_it_drops(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    capsule = _captured_by_older_rules(tmp_path, monkeypatch, BINARY_DOC)
+
+    done = runner.invoke(app, ["redact", str(capsule)])
+
+    assert done.exit_code == 0, done.output
+    for part in _media(capsule):
+        assert part["blob_ref"] is None
+        assert part["redacted"] is True
+    assert _outputs(capsule) == []
+    _assert_valid_and_listed(capsule)
+
+
+def test_the_server_redaction_readdresses_a_blob_it_rewrites(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    pytest.importorskip("fastapi")
+    from fastapi.testclient import TestClient
+
+    from novafabric.serve.app import create_app
+
+    capsule = _captured_by_older_rules(tmp_path, monkeypatch, TEXT_DOC)
+    client = TestClient(create_app(
+        token="t", capsule_dir=capsule.parent, static_dir=None,
+        db_path=tmp_path / "registry.db",
+    ), base_url="http://localhost")
+
+    done = client.post(
+        f"/api/runs/{capsule.name}/redact",
+        json={"confirmed": True},
+        headers={"Authorization": "Bearer t"},
+    )
+
+    assert done.status_code == 200, done.text
+    _assert_agrees(capsule, _media(capsule))
+    _assert_valid_and_listed(capsule)

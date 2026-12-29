@@ -6992,6 +6992,7 @@ def create_app(
                 UnreadableFolderError,
                 time_limit,
             )
+            from novafabric.capture.finalize import settle_redacted_media
             from novafabric.capture.secrets import STREAMS_READ_WHOLE, SecretScannerV0
             from novafabric.cli.redact import (
                 SEALED_REFUSAL,
@@ -7138,18 +7139,25 @@ def create_app(
                     with relist_lock(cdir):
                         try:
                             # Asked before the writes, as `nova redact` does.
-                            listed = matching_entries(cdir, [*staged.refs, proof_path.name])
+                            listed = matching_entries(
+                                cdir, [*staged.refs, proof_path.name, "model-calls.jsonl"]
+                            )
                             accepted = explained_by_redaction(cdir, prior)
                         except Exception as e:
                             raise _NotWrittenError(type(e).__name__) from e
                         writing = True
                         try:
                             staged.commit(operation="nova serve")
+                            proof, new_blobs = settle_redacted_media(
+                                cdir,
+                                SecretScannerV0(capsule_dir=cdir, run_id=proof_run_id),
+                                proof,
+                            )
                             _write_proof(proof_path, proof)
                         except Exception as e:
                             raise _WritesUnfinishedError(type(e).__name__) from e
                         try:
-                            relist(cdir, listed | accepted)
+                            relist(cdir, listed | accepted, created=new_blobs)
                         except RelistError as e:
                             # Redacted all the same; `nova redact` accounts for the files
                             # and lists them.

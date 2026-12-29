@@ -35,13 +35,14 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from novafabric import _fast_yaml
+from novafabric import _bounded_yaml, _fast_yaml
 from novafabric._capsule_fs import (
     CapsuleEntryError,
     find_capsule_special_entries,
     is_capsule_regular_file,
     make_capsule_dir,
     open_capsule_file,
+    read_required_capsule_member,
     replace_capsule_file,
 )
 from novafabric._capsule_incomplete import (
@@ -136,6 +137,39 @@ def settle_masked_media(
             type(exc).__name__,
         )
     return proof
+
+
+def settle_redacted_media(
+    capsule_dir: Path, scanner: SecretScannerV0, proof: dict[str, Any]
+) -> tuple[dict[str, Any], tuple[str, ...]]:
+    """:func:`settle_masked_media` for a finished capsule, whose manifest exists.
+
+    ``capsule.yaml`` lists each stored blob among its ``outputs``, so that list
+    follows the blobs too. Returns ``(proof, new blob refs)``; the caller lists
+    the new refs in ``evidence_digests`` with the other rewritten files.
+    """
+    from novafabric.capsule._manifest_write import write_capsule_manifest  # noqa: PLC0415
+    from novafabric.capture.media import collect_media_artifacts  # noqa: PLC0415
+
+    before = {a["path"] for a in collect_media_artifacts(capsule_dir)}
+    proof = settle_masked_media(capsule_dir, scanner, proof)
+    after = {a["path"]: a for a in collect_media_artifacts(capsule_dir)}
+    gone = before - set(after)
+    if not gone:
+        return proof, ()
+    created = tuple(sorted(set(after) - before))
+    text = read_required_capsule_member(
+        capsule_dir / "capsule.yaml", operation="media masking"
+    )
+    manifest = _bounded_yaml.safe_load(text or "")
+    outputs = manifest.get("outputs") if isinstance(manifest, dict) else None
+    if isinstance(outputs, list):
+        kept = [
+            e for e in outputs if not (isinstance(e, dict) and e.get("path") in gone)
+        ]
+        manifest["outputs"] = kept + [after[ref] for ref in created]
+        write_capsule_manifest(capsule_dir, _fast_yaml.dump(manifest))
+    return proof, created
 
 
 def extend_masker_results(

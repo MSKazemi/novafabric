@@ -1089,7 +1089,9 @@ of a capture its references follow the result. A masked text blob is stored unde
 the SHA-256 of the masked bytes, with `content_hash`, `byte_size` and `blob_ref`
 updated and `redacted: true`; a mocked replay then does not compare that request.
 A dropped binary blob leaves `blob_ref: null` and `redacted: true`, keeping the
-hash and size of the original bytes.
+hash and size of the original bytes. `nova redact` (and the redact action of
+`nova serve`) does the same when it rewrites or drops a stored blob, and updates
+the `outputs` and `evidence_digests` entries of `capsule.yaml` with it.
 
 ```bash
 nova media list <capsule-dir>          # table: type, media_type, hash, bytes, blob_ref, redacted
