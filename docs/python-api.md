@@ -473,7 +473,7 @@ automatically (OpenAI Agents guardrail spans, LangGraph state transitions)
 are documented in the capture tutorial; file/memory/evaluator/reranker
 events have **no auto-capture** — they record only when you call the façade.
 
-### `record.tool(fn=None, *, name=None, mutation_class="unknown", version=None, ignore=())`
+### `record.tool(fn=None, *, name=None, mutation_class="unknown", version=None, ignore=(), hold=None, hold_timeout_s=None, hold_fail_closed=False)`
 
 **Status: experimental** (ADR-0306 slice 1, since v0.105.0). Declares a
 Python function as a tool boundary that `nova capture` records and mocked
@@ -545,6 +545,69 @@ async def lookup_order(order_id: str) -> dict: ...
   `replay_contract.tool_result_echo` — report-only. The request carrying another
   result is also a changed model request, which fails a strict replay unless
   `allow_request_changes=True`.
+
+#### Hold a call for approval (`hold=`)
+
+**Status: experimental. Off unless you pass `hold=`.** The decorated body is not
+run until your function has answered, with or without `nova capture`.
+
+```python
+from novafabric.capture import record
+
+def ask(request: record.HoldRequest) -> bool:
+    # request.tool_name, .tool_version, .mutation_class, .args, .kwargs
+    return input(f"run {request.tool_name}{request.args}? [y/N] ") == "y"
+
+@record.tool(mutation_class="external-side-effect", hold=ask,
+             hold_timeout_s=120, hold_fail_closed=True)
+def send_invoice(customer_id: str, amount_cents: int) -> dict: ...
+```
+
+| Decider | `outcome` | Default (fail-open) | `hold_fail_closed=True` |
+|---|---|---|---|
+| returns `True` | `approved` | runs | runs |
+| returns `False` | `denied` | `record.ToolDeniedError` | `record.ToolDeniedError` |
+| no answer in `hold_timeout_s` (default 60) | `timeout` | runs | `record.ToolDeniedError` |
+| raises, or returns anything else | `error` | runs | `record.ToolDeniedError` |
+| not asked: an argument cannot be copied | `error` | runs | `record.ToolDeniedError` |
+
+Your function gets a **deep copy** of the arguments (`copy.deepcopy`), so changing them changes
+neither the call nor its record. Some objects cannot be copied, such as a lock, an open file or
+a client that holds one. Your function is then not asked, and the call follows the `error` row
+with a warning in the log. This includes `self` on a method and names in `ignore=`: keep such
+objects out of the arguments of a held tool. An object whose own `__deepcopy__` returns itself is
+still shared.
+
+⚠ **The default is fail-open.** A slow or broken approver does not stop the tool.
+If the call must not happen without a yes, set `hold_fail_closed=True`.
+
+A captured record carries these `extensions` keys, so an `approved` call can be
+told apart from one that ran because nobody answered: `io.novafabric.hold`
+(the outcome), `io.novafabric.hold_executed`, `io.novafabric.hold_fail_mode`
+(`proceed` / `deny`), `io.novafabric.hold_waited_ms`, and for `error`
+`io.novafabric.hold_error_type` (the exception class name; its message is not
+kept). A call that was not run has `status: "denied"`.
+
+Limits:
+
+- This is a check inside your process, not a security boundary: code that calls
+  the undecorated function, or a tool reached through MCP, a shell or HTTP, is
+  not held.
+- The record says who decided only as far as your decider does: no approver
+  identity is recorded.
+- Your decider sees the arguments as they are, before any redaction and whatever
+  the capture level. What it logs or sends elsewhere is up to you.
+- Without `nova capture`, or if writing the record fails, the hold still applies
+  and leaves no record. A captured call's `duration_ms` includes the wait.
+- A refused call does not show that its effect did not happen by another route,
+  and an approved one does not show that it did. A call with no `hold` keys was
+  not held: that is not an approval.
+- The decider must be a plain function. It runs in its own thread and cannot be
+  cancelled; after a timeout it keeps running and its answer is ignored.
+- A call interrupted while held (`Ctrl-C`, a cancelled task) does not run and
+  writes no record.
+- Mocked `nova replay` serves a recorded result without asking. A held call that
+  was not run cannot be served. A body that replay does run live is held again.
 
 ---
 

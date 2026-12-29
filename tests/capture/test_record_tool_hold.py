@@ -1,0 +1,332 @@
+"""The opt-in pre-execution hold on ``record.tool`` (experimental).
+
+The body runs only on a ``True`` decision, or -- unless fail-closed was asked
+for -- when the decider itself timed out or failed. Either way the record says
+which of those happened.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import json
+import threading
+from collections.abc import Iterator
+from pathlib import Path
+from typing import Any
+
+import jsonschema
+import pytest
+
+from novafabric.capture import _hold, record
+from novafabric.capture import _tool_codec as codec
+from novafabric.capture._tool_content_projection import STRUCTURAL_EXTENSIONS
+from novafabric.capture.hooks._python_tool import PythonToolHook
+from novafabric.replay._contract import ReplayEventLog
+from novafabric.replay._dispatcher import _PythonToolServer
+from novafabric.replay._errors import ReplayToolRecordNotServableError
+
+_SCHEMA = json.loads(
+    (Path(__file__).resolve().parents[2] / "src/novafabric/schemas/tool-call.schema.json")
+    .read_text()
+)
+
+
+class _ListWriter:
+    def __init__(self) -> None:
+        self.records: list[dict[str, Any]] = []
+
+    def append_tool_call(self, rec: dict[str, Any]) -> None:
+        self.records.append(rec)
+
+
+@contextlib.contextmanager
+def _capturing() -> Iterator[list[dict[str, Any]]]:
+    writer = _ListWriter()
+    hook = PythonToolHook(writer, "0123456789abcdef")  # type: ignore[arg-type]
+    hook.install()
+    try:
+        yield writer.records
+    finally:
+        hook.uninstall()
+
+
+def _tool(decider: Any, ran: list[int], **options: Any) -> Any:
+    @record.tool(hold=decider, **options)
+    def send(amount: int) -> dict[str, int]:
+        ran.append(amount)
+        return {"sent": amount}
+
+    return send
+
+
+def _raises(_request: _hold.HoldRequest) -> bool:
+    raise RuntimeError("approval service is down: token=abc")
+
+
+def _evidence(rec: dict[str, Any]) -> tuple[Any, ...]:
+    jsonschema.validate(rec, _SCHEMA)
+    ext = rec["extensions"]
+    return ext[_hold.HOLD_EXT], ext[_hold.HOLD_EXECUTED_EXT], ext[_hold.HOLD_FAIL_MODE_EXT]
+
+
+def test_approved_call_runs_and_the_decider_saw_the_call() -> None:
+    seen: list[_hold.HoldRequest] = []
+    ran: list[int] = []
+    send = _tool(lambda request: seen.append(request) or True, ran)
+    with _capturing() as records:
+        assert send(5) == {"sent": 5}
+    assert ran == [5]
+    assert (seen[0].tool_name, seen[0].args, seen[0].kwargs) == ("send", (5,), {})
+    assert _evidence(records[0]) == ("approved", True, "proceed")
+    assert records[0]["status"] == "success"
+
+
+@pytest.mark.parametrize("fail_closed", [False, True])
+def test_denied_call_never_runs_in_either_fail_mode(fail_closed: bool) -> None:
+    ran: list[int] = []
+    send = _tool(lambda _r: False, ran, hold_fail_closed=fail_closed)
+    with _capturing() as records, pytest.raises(record.ToolDeniedError) as caught:
+        send(5)
+    assert ran == [] and caught.value.outcome == "denied"
+    assert records[0]["status"] == "denied"
+    assert records[0]["extensions"][_hold.HOLD_EXECUTED_EXT] is False
+    assert records[0]["extensions"][codec.RESULT_CODEC_EXT] == codec.CODEC_NOT_SERVABLE
+    jsonschema.validate(records[0], _SCHEMA)
+
+
+@pytest.mark.parametrize(
+    ("decider", "outcome", "error_type"),
+    [(_raises, "error", "RuntimeError"), (lambda _r: None, "error", "TypeError")],
+)
+def test_broken_decider_proceeds_by_default_and_says_so(
+    decider: Any, outcome: str, error_type: str
+) -> None:
+    ran: list[int] = []
+    with _capturing() as records:
+        _tool(decider, ran)(5)
+    assert ran == [5]
+    assert _evidence(records[0]) == (outcome, True, "proceed")
+    assert records[0]["extensions"][_hold.HOLD_ERROR_TYPE_EXT] == error_type
+    assert "token=abc" not in json.dumps(records[0])
+
+
+def test_broken_decider_blocks_when_fail_closed() -> None:
+    ran: list[int] = []
+    send = _tool(_raises, ran, hold_fail_closed=True)
+    with _capturing() as records, pytest.raises(record.ToolDeniedError):
+        send(5)
+    assert ran == []
+    assert _evidence(records[0]) == ("error", False, "deny")
+
+
+@pytest.mark.parametrize("fail_closed", [False, True])
+def test_timeout_is_recorded_and_follows_the_fail_mode(fail_closed: bool) -> None:
+    release = threading.Event()
+    ran: list[int] = []
+    send = _tool(
+        lambda _r: release.wait(30), ran, hold_timeout_s=0.05, hold_fail_closed=fail_closed
+    )
+    with _capturing() as records:
+        if fail_closed:
+            with pytest.raises(record.ToolDeniedError):
+                send(5)
+        else:
+            send(5)
+    release.set()
+    assert ran == ([] if fail_closed else [5])
+    assert _evidence(records[0])[:2] == ("timeout", not fail_closed)
+
+
+def _set_amount(request: _hold.HoldRequest, amount: int) -> None:
+    request.args[0]["amount"] = amount
+    request.kwargs["lines"].append(amount)
+
+
+def test_a_decider_cannot_change_what_runs_or_what_is_recorded(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("NOVA_CAPTURE_LEVEL", "forensic")
+    ran: list[Any] = []
+
+    def decide(request: _hold.HoldRequest) -> bool:
+        _set_amount(request, 999)
+        return True
+
+    @record.tool(hold=decide)
+    def pay(order: dict[str, int], *, lines: list[int]) -> None:
+        ran.append((dict(order), list(lines)))
+
+    @record.tool(hold=decide)
+    async def pay_async(order: dict[str, int], *, lines: list[int]) -> None:
+        ran.append((dict(order), list(lines)))
+
+    order, lines = {"amount": 5}, [1]
+    with _capturing() as records:
+        pay(order, lines=lines)
+        asyncio.run(pay_async(order, lines=lines))
+    assert ran == [({"amount": 5}, [1])] * 2
+    assert (order, lines) == ({"amount": 5}, [1])
+    assert [r["arguments"] for r in records] == [{"order": {"amount": 5}, "lines": [1]}] * 2
+
+
+def test_a_late_decider_cannot_change_the_arguments_of_a_running_tool() -> None:
+    started, changed = threading.Event(), threading.Event()
+    ran: list[Any] = []
+
+    def decide(request: _hold.HoldRequest) -> bool:
+        started.wait(30)
+        _set_amount(request, 777)
+        changed.set()
+        return False
+
+    @record.tool(hold=decide, hold_timeout_s=0.05)
+    def pay(order: dict[str, int], *, lines: list[int]) -> None:
+        started.set()
+        assert changed.wait(30)
+        ran.append((order, lines))
+
+    pay({"amount": 5}, lines=[1])
+    assert ran == [({"amount": 5}, [1])]
+
+
+@pytest.mark.parametrize("fail_closed", [False, True])
+def test_arguments_that_cannot_be_copied_are_an_error_and_ask_nothing(fail_closed: bool) -> None:
+    asked: list[Any] = []
+    ran: list[int] = []
+
+    @record.tool(
+        ignore=("lock",),
+        hold=lambda request: asked.append(request) or True,
+        hold_fail_closed=fail_closed,
+    )
+    def send(lock: Any) -> None:
+        ran.append(1)
+
+    with _capturing() as records:
+        if fail_closed:
+            with pytest.raises(record.ToolDeniedError) as caught:
+                send(threading.Lock())
+            assert caught.value.outcome == "error"
+        else:
+            send(threading.Lock())
+    assert asked == []
+    assert ran == ([] if fail_closed else [1])
+    assert _evidence(records[0])[:2] == ("error", not fail_closed)
+    assert records[0]["extensions"][_hold.HOLD_ERROR_TYPE_EXT] == "TypeError"
+
+
+def test_body_error_after_approval_is_an_executed_error() -> None:
+    @record.tool(hold=lambda _r: True)
+    def boom() -> None:
+        raise ValueError("x")
+
+    with _capturing() as records, pytest.raises(ValueError):
+        boom()
+    assert records[0]["status"] == "error"
+    assert _evidence(records[0]) == ("approved", True, "proceed")
+
+
+def test_async_tool_is_held_too() -> None:
+    ran: list[int] = []
+
+    @record.tool(hold=lambda request: request.args[0] < 10)
+    async def send(amount: int) -> int:
+        ran.append(amount)
+        return amount
+
+    async def main() -> None:
+        assert await send(5) == 5
+        with pytest.raises(record.ToolDeniedError):
+            await send(50)
+
+    with _capturing() as records:
+        asyncio.run(main())
+    assert ran == [5]
+    assert [r["status"] for r in records] == ["success", "denied"]
+
+
+def test_hold_applies_outside_capture() -> None:
+    ran: list[int] = []
+    with pytest.raises(record.ToolDeniedError):
+        _tool(lambda _r: False, ran)(5)
+    assert ran == []
+
+
+def test_a_call_that_does_not_bind_is_not_put_to_the_decider() -> None:
+    asked: list[Any] = []
+    with pytest.raises(TypeError):
+        _tool(lambda r: asked.append(r) or True, [])(1, 2)
+    assert asked == []
+
+
+def test_without_a_hold_the_record_carries_no_hold_evidence() -> None:
+    @record.tool
+    def plain() -> int:
+        return 1
+
+    with _capturing() as records:
+        plain()
+    assert not [k for k in records[0]["extensions"] if k.startswith(_hold.HOLD_EXT)]
+
+
+def test_hold_evidence_survives_content_minimisation() -> None:
+    assert {
+        _hold.HOLD_EXT, _hold.HOLD_EXECUTED_EXT, _hold.HOLD_FAIL_MODE_EXT,
+        _hold.HOLD_WAITED_MS_EXT, _hold.HOLD_ERROR_TYPE_EXT,
+    } <= STRUCTURAL_EXTENSIONS
+
+
+@pytest.mark.parametrize(
+    ("options", "error"),
+    [
+        ({"hold_fail_closed": True}, ValueError),
+        ({"hold_timeout_s": 5}, ValueError),
+        ({"hold": lambda _r: True, "hold_timeout_s": 0}, ValueError),
+        ({"hold": lambda _r: True, "hold_timeout_s": float("inf")}, ValueError),
+        ({"hold": True}, TypeError),
+    ],
+)
+def test_bad_hold_options_are_rejected_at_decoration(
+    options: dict[str, Any], error: type[Exception]
+) -> None:
+    with pytest.raises(error):
+        record.tool(**options)(lambda: None)
+
+
+def test_coroutine_decider_is_rejected() -> None:
+    async def decide(_request: _hold.HoldRequest) -> bool:
+        return True
+
+    with pytest.raises(TypeError):
+        record.tool(hold=decide)(lambda: None)
+
+
+@pytest.mark.parametrize(("decision", "served"), [(True, True), (False, False)])
+def test_mocked_replay_asks_nothing_and_never_runs_the_body(
+    decision: bool, served: bool, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("NOVA_CAPTURE_LEVEL", "forensic")
+    asked: list[Any] = []
+    ran: list[int] = []
+    send = _tool(lambda request: asked.append(request) or decision, ran)
+    with _capturing() as records, contextlib.suppress(record.ToolDeniedError):
+        send(5)
+    asked.clear()
+    ran.clear()
+    server = _PythonToolServer(
+        records,
+        divergence_policy="fail",
+        events=ReplayEventLog(tmp_path / "events.jsonl"),
+        permitted=frozenset({"none"}),
+    )
+    previous = record._set_tool_handler(server)
+    try:
+        if served:
+            assert send(5) == {"sent": 5}
+        else:
+            with pytest.raises(ReplayToolRecordNotServableError, match="held and not run"):
+                send(5)
+    finally:
+        record._set_tool_handler(previous)
+    assert asked == [] and ran == []
