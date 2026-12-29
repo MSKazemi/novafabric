@@ -1,4 +1,5 @@
 import { looksLikeOption, shellQuote, splitCommandLine } from '../../../lib/shell';
+import { linesOf } from './compactCommands';
 import { GENERATED_COMMANDS } from './generatedCommands';
 
 export type FieldType = 'text' | 'number' | 'select' | 'toggle';
@@ -9,8 +10,8 @@ export type Journey = 'debug' | 'govern' | 'audit' | 'infra';
 // Generated defs always set `flag` so the exact CLI option name is preserved
 // even when it differs from the field key (e.g. key `output-dir` → `--output-dir`).
 export type CommandField =
-  | { key: string; label: string; type: 'text' | 'number' | 'toggle'; offFlag?: string; required?: boolean; positional?: boolean; argv?: boolean; defaultValue?: string; suggestions?: string[]; hint: string; runnerOption?: boolean; flag?: string; visibleWhen?: { field: string; value: string }; sectionBefore?: string }
-  | { key: string; label: string; type: 'select'; required?: boolean; positional?: boolean; argv?: boolean; defaultValue?: string; options: string[]; hint: string; runnerOption?: boolean; flag?: string; visibleWhen?: { field: string; value: string }; sectionBefore?: string };
+  | { key: string; label: string; type: 'text' | 'number' | 'toggle'; offFlag?: string; required?: boolean; positional?: boolean; argv?: boolean; multiple?: boolean; defaultValue?: string; suggestions?: string[]; hint: string; runnerOption?: boolean; flag?: string; visibleWhen?: { field: string; value: string }; sectionBefore?: string }
+  | { key: string; label: string; type: 'select'; required?: boolean; positional?: boolean; argv?: boolean; multiple?: false; defaultValue?: string; options: string[]; hint: string; runnerOption?: boolean; flag?: string; visibleWhen?: { field: string; value: string }; sectionBefore?: string };
 
 export interface CommandDef {
   id: string;
@@ -36,6 +37,11 @@ export interface CommandPart {
  * with `-`. The value is a directory, and `./-name` names the same one.
  */
 const READ_TWICE: ReadonlySet<string> = new Set(['nova mcp serve --scope']);
+
+/** A value as it is written after its flag. */
+function optionValue(cmd: CommandDef, flag: string, value: string): string {
+  return looksLikeOption(value) && READ_TWICE.has(`${cmd.name} ${flag}`) ? `./${value}` : value;
+}
 
 /**
  * The command as the form shows it. A required value that is empty stays in its place as
@@ -78,6 +84,10 @@ export function commandParts(cmd: CommandDef, values: Record<string, string>): C
       if (split?.ok && split.argv[0]) workload.push(...split.argv.map((word) => ({ text: shellQuote(word) })));
       // A line that cannot be split is reported by commandLineError instead.
       else if (field.required && split?.ok !== false) workload.push({ text: `‹${field.label}›`, missing: field });
+    } else if (field.multiple) {
+      const each = linesOf(val);
+      for (const line of each) parts.push({ text: `${flag} ${shellQuote(optionValue(cmd, flag, line))}` });
+      if (!each.length && field.required) parts.push({ text: `${flag} ‹value›`, missing: field });
     } else if (field.required && !val.trim()) {
       const text = field.positional ? `‹${field.label}›` : `${flag} ‹value›`;
       if (field.positional) argument({ text, missing: field });
@@ -90,8 +100,7 @@ export function commandParts(cmd: CommandDef, values: Record<string, string>): C
     } else if (field.runnerOption) {
       parts.push({ text: `--runner-option ${shellQuote(`${field.key}=${val}`)}` });
     } else {
-      const word = looksLikeOption(val) && READ_TWICE.has(`${cmd.name} ${flag}`) ? `./${val}` : val;
-      parts.push({ text: `${flag} ${shellQuote(word)}` });
+      parts.push({ text: `${flag} ${shellQuote(optionValue(cmd, flag, val))}` });
     }
   }
 
@@ -137,7 +146,7 @@ const CURATED_COMMANDS: readonly CommandDef[] = [
         ],
         hint: 'The command to run. NovaFabric wraps it and captures all activity.',
       },
-      { key: 'runner', label: '--runner', type: 'select', options: ['local', 'docker', 'kubernetes', 'slurm', 'pbs', 'lsf'], defaultValue: 'local', hint: 'Execution environment. Docker/Kubernetes/Slurm/PBS/LSF require additional cluster config.' },
+      { key: 'runner', label: '--runner', type: 'select', options: ['local', 'docker', 'kubernetes', 'slurm', 'pbs', 'lsf'], defaultValue: 'local', hint: 'Execution environment. Docker/Kubernetes/Slurm/PBS/LSF require additional cluster config. Only the Docker options image, network, workdir and user have a field here: for --runner-option see nova capture --help, and docs/operator-guide.md for the keys each runner reads. Add the others in your terminal.' },
       { key: 'timeout', label: '--timeout', type: 'number', hint: 'Seconds before capture aborts. Default: 600 for local, docker and kubernetes; slurm, lsf and pbs wait longer.' },
       { key: 'image', label: '--runner-option image', type: 'text', runnerOption: true,
         visibleWhen: { field: 'runner', value: 'docker' },

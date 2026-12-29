@@ -38,6 +38,7 @@ def write_recorded_manifest(
     from novafabric.server.capsule_delete import (  # noqa: PLC0415 - heavy
         DeleteBlockedError,
         check_rewritable,
+        rewrite_guard,
     )
 
     capsule = capsule_dir
@@ -49,10 +50,17 @@ def write_recorded_manifest(
     except DeleteBlockedError as exc:
         raise ManifestWriteError(f"{exc} Nothing was changed.") from exc
     try:
-        with recorded_rewrite(capsule, command=command, actor=actor) as details:
+        with (
+            recorded_rewrite(capsule, command=command, actor=actor) as details,
+            # A hold may have been placed since the check above: it is read again,
+            # and none is placed until the manifest is written.
+            rewrite_guard(capsule),
+        ):
             details["replaced_manifest_sha256"] = _sha256_of(capsule / MANIFEST_NAME)
             details["seal_overridden"] = sealed
             write_capsule_manifest(capsule, text, force_unseal=force_unseal)
+    except DeleteBlockedError as exc:
+        raise ManifestWriteError(f"{exc} Nothing was changed.") from exc
     except RewriteNotRecordableError as exc:
         raise ManifestWriteError(f"nothing was changed: {exc}") from exc
 

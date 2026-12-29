@@ -83,7 +83,7 @@ def test_a_zero_count_names_what_is_not_counted(capsys: pytest.CaptureFixture[st
     assert "network: 0 connect attempts from the replayed Python process" in line
     for phrase in (
         "counted: IPv4/IPv6 connect() on Python sockets and datagrams sent with sendto/sendmsg",
-        "not native code (grpcio, uvloop)",
+        "not native code (grpcio, uvloop, a database driver)",
         "Unix sockets",
         "DNS lookups",
     ):

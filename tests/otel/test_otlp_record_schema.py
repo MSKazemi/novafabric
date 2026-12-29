@@ -38,15 +38,8 @@ CANNOT_KNOW = {
         "gen_ai.request.messages",
         "gen_ai.response.choices",
     },
-    "tool": {
-        "started_at",
-        "finished_at",
-        "duration_ms",
-        "arguments",
-        "result",
-        "transport",
-        "mutates",
-    },
+    #: The tool-call schema makes each of these optional.
+    "tool": set(),
 }
 
 #: Operations a span can name that the model-call enum does not have. Kept as sent.
@@ -146,12 +139,8 @@ def test_a_tool_call_leaves_out_only_what_a_span_does_not_say(
 ) -> None:
     result = ingest_otlp_json(_export(_tool_span()), content=content)
     (record,) = _written(write_ingest_capsule(result, tmp_path), "tool-calls.jsonl")
-    assert _errors(record, "tool") == [
-        "missing arguments",
-        "missing mutates",
-        "missing result",
-        "missing transport",
-    ]
+    assert _errors(record, "tool") == []
+    assert not {"arguments", "mutates", "result", "transport"} & set(record)
     assert (record["tool_version"], record["mutation_class"]) == ("unknown", "unknown")
 
 
@@ -178,7 +167,8 @@ def test_a_tool_call_has_the_arguments_and_result_its_span_reports(
     }
     record = _tool_record(tmp_path, sent)
     assert (record.get("arguments"), record.get("result")) == (arguments, answer)
-    assert _errors(record, "tool") == ["missing mutates", "missing transport"]
+    assert _errors(record, "tool") == []
+    assert "mutates" not in record and "transport" not in record
     # The attributes as sent stay on the record.
     assert {key: record["otlp.unmapped"][key] for key in sent} == sent
 

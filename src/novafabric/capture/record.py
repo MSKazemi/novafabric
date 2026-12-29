@@ -50,12 +50,19 @@ import logging
 import os
 import stat
 import time
-from collections.abc import Callable, Collection, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any, Protocol, TypeVar, overload
 
 from novafabric.capture._content_policy import withholds_content
 from novafabric.capture._content_projection import NOT_RECORDED_TEXT, WITHHELD_TEXT
+from novafabric.capture._hold import (
+    DEFAULT_TIMEOUT_S,
+    Gate,
+    HoldPolicy,
+    HoldRequest,
+    ToolDeniedError,
+)
 from novafabric.capture._tool_codec import MUTATION_CLASSES
 from novafabric.capture.event_recorder import get_current_recorder, get_current_writer
 from novafabric.capture.run_settings import run_settings
@@ -65,6 +72,7 @@ from novafabric.policies.capture_level import PAYLOAD_LEVELS
 __all__ = [
     "active",
     "file_event",
+    "gateway_receipt",
     "state_transition",
     "memory_operation",
     "guardrail",
@@ -75,6 +83,8 @@ __all__ = [
     "tool",
     "asset",
     "skill",
+    "HoldRequest",
+    "ToolDeniedError",
 ]
 
 logger = logging.getLogger(__name__)
@@ -303,6 +313,39 @@ def vector_retrieval(
         )
 
 
+def gateway_receipt(
+    configured: Mapping[str, Any],
+    *,
+    observations: Sequence[Mapping[str, Any]] = (),
+    usage: Sequence[Mapping[str, Any]] = (),
+    cost: Sequence[Mapping[str, Any]] = (),
+    latency: Sequence[Mapping[str, Any]] = (),
+    model_call_id: str | None = None,
+) -> None:
+    """Record one AI gateway route receipt into ``gateway_receipts.jsonl`` (experimental).
+
+    *configured* is what the client was set to call; the rest is what was reported,
+    each entry with its source (:mod:`novafabric.provenance.gateway_receipt`). Leave
+    out what nobody reported. A receipt holds identifiers and numbers only, so it is
+    the same at every capture level.
+    """
+    recorder = get_current_recorder()
+    if recorder is None:
+        return
+    receipt: dict[str, Any] = {"configured": configured}
+    for name, entries in (
+        ("observations", observations),
+        ("usage", usage),
+        ("cost", cost),
+        ("latency", latency),
+    ):
+        if entries:
+            receipt[name] = entries
+    if model_call_id is not None:
+        receipt["model_call_id"] = model_call_id
+    recorder.record_gateway_receipt(receipt)
+
+
 def _documents_from(result: Any) -> list[dict[str, Any]]:
     """Best-effort ``RetrievedDocument`` payloads from a retriever result.
 
@@ -499,6 +542,9 @@ def tool(
     mutation_class: str = "unknown",
     version: str | None = None,
     ignore: Sequence[str] = (),
+    hold: Callable[[HoldRequest], bool] | None = None,
+    hold_timeout_s: float | None = None,
+    hold_fail_closed: bool = False,
 ) -> Callable[[_F], _F]: ...
 
 
@@ -510,6 +556,9 @@ def tool(
     mutation_class: str = "unknown",
     version: str | None = None,
     ignore: Sequence[str] = (),
+    hold: Callable[[HoldRequest], bool] | None = None,
+    hold_timeout_s: float | None = None,
+    hold_fail_closed: bool = False,
 ) -> Any:
     """Declare a Python function as a replayable tool boundary (ADR-0306, experimental).
 
@@ -539,6 +588,14 @@ def tool(
     numbers, ``bool``, ``None``) and at most 1 MiB
     (``NOVAFABRIC_TOOL_RESULT_MAX_BYTES``). Methods need ``ignore=("self",)``.
     Generator functions are rejected: streamed tool output is out of scope.
+
+    **Hold (experimental, off unless** ``hold=`` **is passed).** Before the body
+    would run -- with or without capture -- ``hold(HoldRequest)`` is asked and
+    waited for up to ``hold_timeout_s`` (default 60). ``True`` runs it, ``False``
+    raises :class:`ToolDeniedError`. A timeout, an exception or any other answer
+    runs it anyway unless ``hold_fail_closed=True``. A captured record carries
+    the outcome under ``io.novafabric.hold*`` extension keys. A result served by
+    mocked replay runs no body and asks nothing.
     """
     if mutation_class not in _MUTATION_CLASSES:
         raise ValueError(
@@ -547,6 +604,14 @@ def tool(
         )
     if isinstance(ignore, str):
         raise TypeError("record.tool: ignore must be a sequence of names, not a str")
+
+    if hold is None and (hold_timeout_s is not None or hold_fail_closed):
+        # Otherwise a caller could believe a tool is gated when it is not.
+        raise ValueError("record.tool: hold_timeout_s / hold_fail_closed need hold=")
+    policy = None
+    if hold is not None:
+        timeout_s = DEFAULT_TIMEOUT_S if hold_timeout_s is None else hold_timeout_s
+        policy = HoldPolicy(hold, timeout_s, hold_fail_closed)
 
     def decorate(func: Callable[..., Any]) -> Callable[..., Any]:
         if inspect.isgeneratorfunction(func) or inspect.isasyncgenfunction(func):
@@ -573,25 +638,36 @@ def tool(
             ignore=frozenset(ignore),
             signature=signature,
         )
+        def gate(args: tuple[Any, ...], kwargs: dict[str, Any]) -> Gate | None:
+            # No check that the call binds: the signature follows ``__wrapped__``, so a
+            # call an inner decorator completes would fail it and run unasked.
+            if policy is None:
+                return None
+            return Gate(policy, func, spec.name, spec.version, spec.mutation_class)
+
         wrapper: Callable[..., Any]
         if inspect.iscoroutinefunction(func):
 
             @functools.wraps(func)
             async def async_wrapper(*args: Any, **kwargs: Any) -> Any:
+                held = gate(args, kwargs)
+                body = func if held is None else held.run_async
                 handler = _tool_handler
                 if handler is None:
-                    return await func(*args, **kwargs)
-                return await handler.call_async(spec, func, args, kwargs)
+                    return await body(*args, **kwargs)
+                return await handler.call_async(spec, body, args, kwargs)
 
             wrapper = async_wrapper
         else:
 
             @functools.wraps(func)
             def sync_wrapper(*args: Any, **kwargs: Any) -> Any:
+                held = gate(args, kwargs)
+                body = func if held is None else held.run
                 handler = _tool_handler
                 if handler is None:
-                    return func(*args, **kwargs)
-                return handler.call(spec, func, args, kwargs)
+                    return body(*args, **kwargs)
+                return handler.call(spec, body, args, kwargs)
 
             wrapper = sync_wrapper
         wrapper.__dict__["__novafabric_tool__"] = spec

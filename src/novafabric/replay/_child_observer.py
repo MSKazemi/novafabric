@@ -65,6 +65,7 @@ import os
 import re
 import shutil
 import stat
+import struct
 import sys
 import threading
 import time
@@ -732,9 +733,10 @@ class SocketObserver:
 
 #: Transports that open their connections in native code, which the socket observer
 #: cannot see: ``grpcio``, ``uvloop``, the libcurl, Rust and Go HTTP client bindings, the
-#: AWS CRT HTTP client (its module in ``smithy_http``; ``awscrt`` itself is also loaded
-#: just to sign requests), and the BAML and TensorZero runtimes, which call model providers
-#: from their own Rust code. A closed set: a process that loads one is reported.
+#: AWS CRT HTTP client (its module in ``smithy_http``), and the BAML and TensorZero runtimes,
+#: which call model providers from their own Rust code. A closed set, named in
+#: ``network_observation_gaps``: a process that loads one is reported. Compiled code that is
+#: not listed here is the business of :class:`NativeLibraryObserver`.
 NATIVE_TRANSPORTS: tuple[str, ...] = (
     "grpc",
     "uvloop",
@@ -940,6 +942,224 @@ class NativeTransportObserver:
         for name in NATIVE_TRANSPORTS:
             if sys.modules.get(name) is not None and name not in self._watched:
                 self._note(name)
+
+
+#: The event naming one loaded library that can open connections and is in no list above.
+NATIVE_LIBRARY_EVENT = "native_library_loaded"
+#: Most such events one process writes: the first one already makes the coverage partial.
+NATIVE_LIBRARY_CAP = 20
+#: The C functions through which code reaches a peer. ``send`` and ``write`` need a socket
+#: that one of these connected, or that Python opened and the socket observer saw.
+_SOCKET_CALLS = frozenset({b"connect", b"sendto", b"sendmsg", b"sendmmsg"})
+#: Sections of a library built by Go, whose runtime makes its system calls itself: what it
+#: imports from the C library does not show whether it can connect.
+_GO_SECTIONS = frozenset({b".go.buildinfo", b".note.go.buildid"})
+#: Libraries that import those functions and are not reported, by the start of the file name:
+#: the C library and its resolver (a caller is what matters), the interpreter's own library,
+#: OpenSSL (its callers here hand it a socket Python opened), the X11 client libraries, which
+#: only speak to a display and which Pillow loads, ``libuuid``, which asks a local daemon, and
+#: Berkeley DB, whose replication the standard library's ``dbm`` does not offer.
+_QUIET_LIBRARIES = (
+    "ld-", "libc.so", "libc-", "libc.musl", "libpthread", "libresolv", "libanl", "libnss_",
+    "libpython", "libcrypto", "libssl", "libxcb", "libX11", "libuuid", "libdb-",
+)
+#: Packages that are not reported by library: the listed transports, which
+#: :class:`NativeTransportObserver` reports (``grpc`` and ``uvloop`` only on use), and
+#: ``cryptography``, which carries OpenSSL's connecting code and offers no way to call it.
+_QUIET_PACKAGES = frozenset({n.partition(".")[0] for n in NATIVE_TRANSPORTS} | {"cryptography"})
+_LIBRARY_FILE = re.compile(r"\.so(?:\.| |$)")
+
+
+def library_name(path: str) -> str:
+    """The package that owns the library at *path*, else its file name with no suffix.
+    Never the path, which can name a person or a project."""
+    parts = path.split("/")
+    name = parts[-1]
+    for i, part in enumerate(parts[:-1]):
+        if part in ("site-packages", "dist-packages"):
+            name = parts[i + 1]
+    return name.partition(".")[0] or "unknown"
+
+
+def opens_connections(path: str) -> bool:
+    """Whether the library at *path* can open a connection, from the functions it imports.
+
+    ``True`` when that cannot be read: a library that cannot be examined is not one that was
+    seen to be harmless. A mapped file that is no library is ``False``.
+    """
+    try:
+        with open(path, "rb", buffering=0) as file:
+            if os.pread(file.fileno(), 4, 0) != b"\x7fELF":
+                return False
+            return _elf_opens_connections(file.fileno())
+    except (ValueError, LookupError, OverflowError, struct.error):
+        return True
+    except OSError:  # e.g. removed after it was loaded: its name is all there is
+        return _LIBRARY_FILE.search(path) is not None
+
+
+def _elf_opens_connections(fd: int) -> bool:
+    size = os.fstat(fd).st_size
+
+    def read(form: str, at: int) -> tuple[Any, ...]:
+        return struct.unpack(order + form, os.pread(fd, struct.calcsize(order + form), at))
+
+    def text(at: int) -> bytes:
+        return os.pread(fd, 20, at).partition(b"\0")[0]  # longer than any name looked for
+
+    ident = os.pread(fd, 16, 0)
+    wide = {1: False, 2: True}[ident[4]]
+    order = {1: "<", 2: ">"}[ident[5]]
+    (table,), (step, count, titles) = (
+        (read("Q", 40), read("HHH", 58)) if wide else (read("I", 32), read("HHH", 46))
+    )
+    # name, type, flags, address, offset, size, link, info, alignment, entry size
+    sections = [read("IIQQQQIIQQ" if wide else "10I", table + i * step) for i in range(count)]
+    if any(text(sections[titles][4] + s[0]) in _GO_SECTIONS for s in sections):
+        return True
+    imports = [s for s in sections if s[1] == 11]  # SHT_DYNSYM
+    if not imports:
+        return True  # stripped of what would tell
+    for _, _, _, _, at, length, link, *_ in imports:
+        if at + length > size:
+            raise ValueError("a symbol table past the end of the file")
+        names = sections[link][4]
+        for symbol in struct.iter_unpack(
+            order + ("IBBHQQ" if wide else "IIIBBH"), os.pread(fd, length, at)
+        ):
+            # Section 0: not defined here, so taken from another library.
+            if symbol[3 if wide else 5] == 0 and text(names + symbol[0]) in _SOCKET_CALLS:
+                return True
+    return False
+
+
+class NativeLibraryObserver:
+    """Report -- never block -- compiled code, in no list, that can open connections.
+
+    :data:`NATIVE_TRANSPORTS` is a closed list, so a client that is not in it connects unseen.
+    This looks at the libraries themselves: each one this process has mapped is read once,
+    and one that imports a function that reaches a peer is reported, by package name. Whether
+    it did connect is not known, which is what a partial coverage says.
+
+    It looks when it is installed, after each compiled module is imported, when ``ctypes``
+    looks up a function in a library it opened, and at exit. Looking up ``connect`` itself
+    through ``ctypes`` is reported as ``ctypes``.
+
+    Linux only (``/proc/self/maps``); elsewhere ``install`` returns ``False`` and only the
+    listed transports are known. Not seen: code that makes its system calls without the C
+    library (other than Go's), and ``connect`` taken from the C library through ``cffi``.
+    The audit hook cannot be removed; ``uninstall`` makes it inert. Stdlib only: this module
+    is copied into replayed children.
+    """
+
+    def __init__(self, events: Any, *, maps: str = "/proc/self/maps") -> None:
+        self._events = events
+        self._maps = maps
+        self._active = False
+        self._hooked = False
+        self._atexit = False
+        self._loader: tuple[Any, Any, Any] | None = None
+        self._read: set[str] = set()
+        self._reported: set[str] = set()
+        #: A library may have been mapped since the last look.
+        self._pending = False
+        self._lock = threading.Lock()
+        self._pid = os.getpid()
+
+    def install(self) -> bool:
+        try:
+            from importlib.machinery import ExtensionFileLoader
+
+            with open(self._maps, "rb"):
+                pass
+            owner: Any = ExtensionFileLoader
+            original = owner.exec_module
+
+            @functools.wraps(original)
+            def exec_module(loader: Any, module: Any) -> None:
+                original(loader, module)
+                self.sweep()
+
+            if not self._hooked:
+                sys.addaudithook(self._hook)
+                self._hooked = True
+            self._loader = (owner, original, exec_module)
+            owner.exec_module = exec_module
+            atexit.register(self.sweep)
+            self._atexit = True
+            self._active = True
+        except Exception:  # noqa: BLE001 -- observation must never break the workload
+            return False
+        self.sweep()
+        return True
+
+    def uninstall(self) -> None:
+        self._active = False
+        if self._loader is not None:
+            owner, original, ours = self._loader
+            if owner.exec_module is ours:
+                owner.exec_module = original
+            self._loader = None
+        if self._atexit:
+            atexit.unregister(self.sweep)
+            self._atexit = False
+
+    def _hook(self, event: str, args: tuple[Any, ...]) -> None:
+        if not self._active:
+            return
+        if event == "ctypes.dlopen":
+            self._pending = True  # raised before the library is mapped
+        elif event == "ctypes.dlsym":
+            name = args[1] if len(args) > 1 else None
+            if isinstance(name, str):
+                name = name.encode("utf-8", "replace")
+            if name in _SOCKET_CALLS:
+                self._note("ctypes")
+            if self._pending:
+                self.sweep()
+
+    def sweep(self) -> None:
+        """Report what was mapped since the last look. Never waits: a look that is running,
+        in another thread or below this frame, looks again before it ends."""
+        try:
+            if self._pid != os.getpid():  # forked, perhaps while another thread was looking
+                self._pid, self._lock = os.getpid(), threading.Lock()
+            self._pending = True
+            while self._pending and self._lock.acquire(blocking=False):
+                try:
+                    self._pending = False
+                    self._look()
+                finally:
+                    self._lock.release()
+        except Exception as exc:  # noqa: BLE001 -- observation must never break the workload
+            if _raised_by_a_signal_handler(exc):
+                raise
+
+    def _look(self) -> None:
+        with open(self._maps, "rb") as file:
+            rows = [line.rstrip(b"\n").split(None, 5) for line in file]
+        mapped = {r[5] for r in rows if len(r) == 6 and b"x" in r[1] and r[5].startswith(b"/")}
+        for path in sorted(os.fsdecode(m) for m in mapped):
+            if path in self._read:
+                continue
+            if not self._quiet(path) and opens_connections(path):
+                self._note(library_name(path))
+            self._read.add(path)
+
+    @staticmethod
+    def _quiet(path: str) -> bool:
+        return (
+            path.rpartition("/")[2].startswith(_QUIET_LIBRARIES)
+            or "/lib-dynload/" in path  # the standard library's own modules
+            or library_name(path) in _QUIET_PACKAGES
+            or path == os.path.realpath("/proc/self/exe")
+        )
+
+    def _note(self, name: str) -> None:
+        if name in self._reported or len(self._reported) >= NATIVE_LIBRARY_CAP:
+            return
+        self._reported.add(name)
+        self._events.emit(NATIVE_LIBRARY_EVENT, library=name)
 
 
 def _under(path: str, root: str) -> bool:
@@ -1862,6 +2082,7 @@ def bootstrap_child(site_file: str) -> None:
     if SocketObserver(events).install():
         events.emit("network_observer_installed")
     NativeTransportObserver(events).install()
+    NativeLibraryObserver(events).install()
     if ProcessObserver(events).install():
         events.emit("process_observer_installed")
     start_tree_observation(events, observer="child-bootstrap")

@@ -19,6 +19,7 @@ from novafabric.capture.hooks._ollama import RESPONSE_NOT_RECORDED_EXT
 from novafabric.capture.hooks._otel_genai import (
     build_record_envelope,
     extract_request_attributes,
+    record_usage,
 )
 from novafabric.capture.hooks._reply_blocks import keep_reply_blocks
 from novafabric.capture.hooks._sdk_errors import (
@@ -384,10 +385,8 @@ class AnthropicHook:
         # No response object (an unread with_raw_response body): nothing to fold, and
         # a record with no choices is never served by mocked replay.
         record["gen_ai.response.choices"] = choices if response is not None else []
-        record["gen_ai.usage.input_tokens"] = getattr(usage, "input_tokens", 0) if usage else 0
-        record["gen_ai.usage.output_tokens"] = getattr(usage, "output_tokens", 0) if usage else 0
         # ADR-0132: the counts the provider reported, verbatim, and only those.
-        record["nova.usage"] = usage_from_anthropic(usage) or {}
+        record_usage(record, usage_from_anthropic(usage))
         if response is not None and finish_reason is not None:
             record["gen_ai.response.finish_reasons"] = [finish_reason]
         if isinstance(raw_finish, str) and raw_finish and finish_reason is not None:

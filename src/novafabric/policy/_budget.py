@@ -51,7 +51,7 @@ from typing import Any
 from novafabric._capsule_fs import read_capsule_member_or_none
 from novafabric._lines import split_lines
 from novafabric.capture.record_roles import logical_model_calls
-from novafabric.cost.pricing_catalog import usage_incomplete
+from novafabric.cost.pricing_catalog import measured_tokens, usage_incomplete
 
 MODEL_CALLS_FILE = "model-calls.jsonl"
 ENERGY_RECEIPTS_FILE = "energy-receipts.jsonl"
@@ -223,18 +223,13 @@ def _rollup_tokens(model_calls: list[dict[str, Any]]) -> tuple[dict[str, int] | 
     output_tokens = 0
     total_tokens = 0
     for record in model_calls:
-        counts = [
-            value
-            for key in ("gen_ai.usage.input_tokens", "gen_ai.usage.output_tokens")
-            if isinstance(value := record.get(key), int)
-            and not isinstance(value, bool)
-            and value >= 0
-        ]
-        if len(counts) != 2 or usage_incomplete(record):
+        read, written = measured_tokens(record)
+        if read is None or usage_incomplete(record):
             return None, False  # not recorded, or not a count: the sum would understate
-        input_tokens += counts[0]
-        output_tokens += counts[1]
-        total_tokens += _call_total_tokens(record, counts[0] + counts[1])
+        written = written or 0  # only a call that returns no output may lack it
+        input_tokens += read
+        output_tokens += written
+        total_tokens += _call_total_tokens(record, read + written)
     if not model_calls:
         return None, False
     return {

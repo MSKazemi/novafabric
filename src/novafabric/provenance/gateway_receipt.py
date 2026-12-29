@@ -15,8 +15,9 @@
 """AI gateway route, provider and cost-provenance receipt (experimental).
 
 What a client was *configured* to call through an AI gateway, beside what was *reported*
-about the call, with the origin of every number. Library only: nothing captures, writes,
-seals or sends a receipt, and nothing talks to a gateway.
+about the call, with the origin of every number. Nothing observes a gateway or talks to
+one: the caller reports a receipt through ``novafabric.capture.record.gateway_receipt``,
+which stores it in the current run's capsule.
 
 Three rules the shape enforces:
 

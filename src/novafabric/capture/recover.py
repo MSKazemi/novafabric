@@ -67,6 +67,7 @@ from novafabric.capture.secrets import SecretScannerV0, recompute_chain_hash
 
 if TYPE_CHECKING:
     from novafabric.retention.holds import HoldLocations
+    from novafabric.server.capsule_delete import DeleteBlockedError
 
 REASON = "killed before finalize; streams redacted at recovery"
 FAILED_REASON = "finalize failed; streams redacted when it did"
@@ -236,7 +237,7 @@ def _recover_one(
     try:
         outcome = _nothing_to_redact(run_id, capsule) or _held(run_id, capsule, locations)
         if outcome is None:
-            outcome = _redact_recorded(run_id, capsule, _masked(store, run_id))
+            outcome = _redact_recorded(run_id, capsule, _masked(store, run_id), locations)
     except BaseException:
         _let_go(store, run_id, fd, keep=had_lock)
         raise
@@ -260,7 +261,6 @@ def _nothing_to_redact(run_id: str, capsule: Path) -> Outcome | None:
 
 def _held(run_id: str, capsule: Path, locations: HoldLocations) -> Outcome | None:
     """The ``held`` outcome when a legal hold or WORM lock covers *capsule*, or may do so."""
-    from novafabric.retention.binding_holds import BINDING_HOLD_PREFIX  # noqa: PLC0415
     from novafabric.server.capsule_delete import (  # noqa: PLC0415 - heavy
         DeleteBlockedError,
         check_rewritable,
@@ -269,35 +269,52 @@ def _held(run_id: str, capsule: Path, locations: HoldLocations) -> Outcome | Non
     try:
         check_rewritable(capsule, locations=locations, unfinished=True)
     except DeleteBlockedError as exc:
-        how = ""
-        ids = exc.details.get("hold_ids")
-        if isinstance(ids, list) and ids and str(ids[0]).startswith(BINDING_HOLD_PREFIX):
-            how = (
-                " A killed capture has no manifest to match, so every retention binding "
-                "with legal_hold covers it. To recover it: stop deletes and retention runs, "
-                "set `enabled: false` on every such binding, run this again, then set them back."
-            )
-        return Outcome(run_id, "held", f"{exc} The raw files were kept.{how}")
+        return _held_outcome(run_id, exc)
     return None
+
+
+def _held_outcome(run_id: str, exc: DeleteBlockedError) -> Outcome:
+    from novafabric.retention.binding_holds import BINDING_HOLD_PREFIX  # noqa: PLC0415
+
+    how = ""
+    ids = exc.details.get("hold_ids")
+    if isinstance(ids, list) and ids and str(ids[0]).startswith(BINDING_HOLD_PREFIX):
+        how = (
+            " A killed capture has no manifest to match, so every retention binding "
+            "with legal_hold covers it. To recover it: stop deletes and retention runs, "
+            "set `enabled: false` on every such binding, run this again, then set them back."
+        )
+    return Outcome(run_id, "held", f"{exc} The raw files were kept.{how}")
 
 
 class _NotRedactedError(Exception):
     """Ends the recorded block of a redaction that failed, so its entry says so."""
 
 
-def _redact_recorded(run_id: str, capsule: Path, masked_why: str | None) -> Outcome:
+def _redact_recorded(
+    run_id: str, capsule: Path, masked_why: str | None, locations: HoldLocations
+) -> Outcome:
     """Redact *capsule* and leave one ``capsule.rewrite`` audit entry for it."""
     from novafabric.audit._rewrite import (  # noqa: PLC0415 - nova capture never needs it
         RewriteNotRecordableError,
         RewriteUnrecordedError,
         recorded_rewrite,
     )
+    from novafabric.server.capsule_delete import (  # noqa: PLC0415 - heavy
+        DeleteBlockedError,
+        rewrite_guard,
+    )
 
     outcome: Outcome | None = None
     try:
-        with recorded_rewrite(
-            capsule, command="nova doctor --recover", actor="cli-user"
-        ) as details:
+        with (
+            recorded_rewrite(
+                capsule, command="nova doctor --recover", actor="cli-user"
+            ) as details,
+            # A hold may have been placed since the check above: it is read again,
+            # and none is placed until the last write.
+            rewrite_guard(capsule, locations=locations, unfinished=True),
+        ):
             outcome = _redact_capsule(
                 run_id,
                 capsule,
@@ -309,6 +326,8 @@ def _redact_recorded(run_id: str, capsule: Path, masked_why: str | None) -> Outc
                 raise _NotRedactedError
     except _NotRedactedError:
         pass
+    except DeleteBlockedError as exc:
+        return _held_outcome(run_id, exc)
     except RewriteNotRecordableError as exc:
         return Outcome(run_id, "failed", str(exc))
     except RewriteUnrecordedError as exc:

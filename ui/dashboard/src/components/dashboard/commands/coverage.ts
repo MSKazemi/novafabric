@@ -7,8 +7,6 @@
  * second list: a command the file does not class is shown as "Not classified".
  */
 import parity from 'virtual:command-parity';
-import readOperations from './consoleReadOperations.json';
-import uploadOperations from './consoleUploadOperations.json';
 import { NAV_GROUPS, type Tab } from '../../../lib/tabRegistry';
 
 export type CoverageClass = 'screen' | 'form' | 'cli' | 'unclassified';
@@ -25,14 +23,9 @@ export const CLASS_LABEL: Record<CoverageClass, string> = {
 /** Said in the row of a form command that a server can also run. */
 export const RUNS_NOTE = 'Runs on a server started with --console-read (experimental)';
 
-/** The commands of the read and upload tables: the forms that offer Run when the server serves them. */
-const RUN_COMMANDS: ReadonlySet<string> = new Set([
-  ...Object.keys(readOperations),
-  ...Object.keys(uploadOperations),
-]);
-
 const STATUS_CLASS: Record<string, CoverageClass> = {
   'real-panel': 'screen',
+  'console-run': 'form',
   'builder-only': 'form',
   'cli-only': 'cli',
 };
@@ -66,10 +59,7 @@ export function familyOf(command: string): string {
   return command.split(' ')[1] ?? command;
 }
 
-export function coverageRows(
-  source: Record<string, ParityEntry> = parity,
-  runCommands: ReadonlySet<string> = RUN_COMMANDS,
-): CoverageRow[] {
+export function coverageRows(source: Record<string, ParityEntry> = parity): CoverageRow[] {
   return Object.entries(source)
     .map(([command, entry]): CoverageRow => {
       const cls = STATUS_CLASS[entry.status] ?? 'unclassified';
@@ -81,7 +71,7 @@ export function coverageRows(
         tab: tabLabel ? (entry.tab as Tab) : undefined,
         tabLabel,
         reason: cls === 'cli' ? entry.reason : undefined,
-        runs: cls === 'form' && runCommands.has(command) ? true : undefined,
+        runs: entry.status === 'console-run' ? true : undefined,
       };
     })
     .sort((a, b) => a.command.localeCompare(b.command));

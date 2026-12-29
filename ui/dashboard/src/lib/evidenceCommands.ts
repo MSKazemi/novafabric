@@ -81,6 +81,43 @@ export const TERMINAL_GROUPS: readonly TerminalGroup[] = [
     ],
   },
   {
+    title: 'Kubernetes audit records',
+    commands: [
+      {
+        name: 'nova evidence k8s-audit import',
+        what: 'Sign a statement about an exported Kubernetes audit log (experimental).',
+        reason: 'It signs with a private key on the host, from an audit log you hold.',
+        line: () => novaCommand('nova evidence k8s-audit import', {
+          options: [
+            ['--audit', placeholder('audit.jsonl')], ['--namespace', placeholder('namespace')], KEY,
+            out('k8s-audit.intoto.json'),
+          ],
+        }),
+      },
+      {
+        name: 'nova evidence k8s-audit verify',
+        what: 'Check a Kubernetes audit statement under a key you trust (experimental).',
+        reason: 'It needs the signed statement and its sources, and the console cannot upload them.',
+        line: () => novaCommand('nova evidence k8s-audit verify', {
+          args: [placeholder('k8s-audit.intoto.json')],
+          options: [['--pubkey', placeholder('signer.pub.pem')], ['--audit', placeholder('audit.jsonl')]],
+        }),
+      },
+      {
+        name: 'nova evidence k8s-audit bind',
+        what: 'Report what the audit evidence shows about each recorded MCP tool call (experimental).',
+        reason: 'It needs the signed statement and its sources, and the console cannot upload them.',
+        line: () => novaCommand('nova evidence k8s-audit bind', {
+          args: [placeholder('capsule_dir')],
+          options: [
+            ['--statement', placeholder('k8s-audit.intoto.json')], ['--pubkey', placeholder('signer.pub.pem')],
+            ['--audit', placeholder('audit.jsonl')], ['--otlp', placeholder('trace.json')],
+          ],
+        }),
+      },
+    ],
+  },
+  {
     title: 'Replay and Run:ai records',
     commands: [
       {

@@ -60,7 +60,7 @@ describe('the command index', () => {
       const hit = find(name).items[0]!;
       if (entry.status === 'real-panel') {
         expect(hit.place, name).toBe(`On a screen: ${TAB_LABEL[entry.tab as keyof typeof TAB_LABEL]}`);
-      } else if (entry.status === 'builder-only') {
+      } else if (entry.status === 'builder-only' || entry.status === 'console-run') {
         expect(hit.place, name).toBe('Form: copy the command');
       } else {
         expect(hit.place, name).toBe('CLI only');

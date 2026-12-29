@@ -42,7 +42,7 @@ import sqlite3
 import stat
 import threading
 from collections.abc import Callable, Iterable, Sequence
-from contextlib import closing, suppress
+from contextlib import AbstractContextManager, ExitStack, closing, suppress
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, TypeVar
@@ -481,6 +481,17 @@ class KeyCopiesRemainError(sqlite3.OperationalError):
     """The key store may still hold an older copy of a key, so the key was not destroyed."""
 
 
+def _placements_kept_out(hold_roots: Iterable[Path]) -> AbstractContextManager[None]:
+    """:func:`~novafabric.retention.holds.deletion_guard` over where the holds are read.
+
+    Raises:
+        HoldLockError: on entry, when a lock cannot be taken. The key is kept.
+    """
+    from novafabric.retention.holds import deletion_guard  # noqa: PLC0415 - imports pii.dek
+
+    return deletion_guard(hold_roots, store=_nf_paths.default_capsule_dir())
+
+
 def key_was_kept(exc: BaseException) -> bool:
     """Whether *exc*, from :meth:`DEKStore.erase_subject`, says that the store was in use.
 
@@ -863,7 +874,8 @@ class DEKStore:
             hold_roots = tuple(hold_roots)
 
         home = self._db_path.parent
-        with self._lock, self._conn:
+        # *kept_out* holds the hold-placement lock, taken below, until the key is gone.
+        with ExitStack() as kept_out, self._lock, self._conn:
             cur = self._conn.execute(
                 "SELECT subject_id, tenant_id, dek_hex, created_at "
                 "FROM data_subject_deks WHERE subject_id = ?",
@@ -1001,6 +1013,10 @@ class DEKStore:
             # and the destruction. A capture records its use of a key under that lock,
             # before it writes text, so a record that is the one judged shows that none
             # began since. No record: another erasure removed it, which the row shows below.
+            # No hold can be placed from here until the key is gone: one that was
+            # accepted before is read below, and a later one waits and is told. Taken
+            # before the write lock, so this never waits for it while captures wait.
+            kept_out.enter_context(_placements_kept_out(hold_roots))
             self._conn.execute("BEGIN IMMEDIATE")
             if seen_stores is not None:
                 use = _last_use(self._conn, used_keys)

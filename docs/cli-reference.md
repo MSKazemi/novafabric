@@ -504,7 +504,7 @@ Options:
 - `--timeout FLOAT` — wall-clock deadline in seconds for the captured command: a positive, finite number (`inf`, `nan`, zero and negative values are a usage error, exit 2). Unset, `local`, `docker` and `kubernetes` use 600 s. For `slurm`, `lsf` and `pbs` the value becomes the job's time limit (`--time` in minutes, rounded up, `-W`, `-l walltime=`; an explicit `time`/`walltime` runner option wins); unset, Slurm uses the partition default, LSF `1:00` and PBS `01:00:00`, and NovaFabric waits 3600 s before cancelling the job. With `--timeout` unset, a time limit you asked for (`time` or `SBATCH_TIMELIMIT` for Slurm, `walltime` for LSF and PBS) is added to those 3600 s, so queue wait beyond one hour still counts against it; an unlimited Slurm time (`UNLIMITED`, `0`) means no deadline. A Slurm or LSF job whose state cannot be read for 3600 s in a row (with any deadline) is no longer waited for: the runner tries to cancel it and records `timeout` (exit 124), with `runner_metadata.final_state: UNKNOWN` and the last state it did read in `last_state_read`. A longer partition or queue default is not read: pass `--timeout`. If the submit itself (`sbatch`, `bsub`, `qsub`, `kubectl apply`) times out, the job may exist all the same: the run is recorded as `timeout` (exit 124) and the runner tries to cancel it, with `runner_metadata.cancelled: false` when it could not confirm that. To find a job whose id never came back, Slurm and LSF jobs are named `nf-<run-id>` and PBS jobs `nf-<last 12 characters of the run id>` (PBS looks it up with `qselect`). A name you chose (`SBATCH_JOB_NAME`, the `job_name` runner option) is kept, and then nothing is cancelled. Increase for long-running agents: `nova capture --timeout 3600 python agent.py`
 - **Output cap.** For `slurm`, `lsf` and `pbs`, as for `local`, the capsule keeps the first 64 MiB of the job's stdout and of its stderr, with a line saying how many bytes were not kept. The log files themselves are left as the scheduler wrote them.
 - **Incomplete output** (experimental). When part of stdout or stderr may not be in the capsule, `capsule.yaml` says `metadata.workload_output: incomplete`, `metadata.incomplete_streams` names the streams (`stdout`, `stderr` or `stdout,stderr`), and `nova capture` prints `! Output is incomplete: …`. This covers output over the cap, a detached child still holding a pipe, output that could not be read (with `slurm`, `lsf` and `pbs` also a job log that is not a regular file, such as a symbolic link or a FIFO, which is not followed or waited on), a job log that never appears after the job finished or was cancelled (for `lsf`, the job report: a missing `-e` log alone is not counted), a failed `kubectl logs`, a submit (`bsub`, `qsub`, `sbatch`, `kubectl apply`) that timed out or was interrupted, a `docker` run ended at its deadline, and a `docker` or `kubernetes` capture interrupted while the workload runs, which stores no output. An interrupted capture prints the warning too. `status` and the exit code are unchanged; of the stored output only an unfinished end is removed (next item). `nova experiment run` records an item with an `expected` value and incomplete stdout as `error`, not as a mismatch. `nova replay` does not compare a stream named there (either one when none is named), so without stdout its verdict is not `faithful`; a `BIT_EXACT` comparison refuses such a capsule.
-- **Unfinished end of an output** (experimental). A stream cut at the cap, or left by a stopped workload (`--timeout`, a kill, an interrupt, exit 137 or 143, a failed read), can end in part of a secret value, which no rule recognises. The secret scan, the maskers and `--pii-subject` run on the stream as it was, and what they mask, drop or withhold does not change. Then, before the proof and the digests are written, that end is removed: the last run of characters without a space or line break, extended back to the start of a value the built-in rules match across the cut, of a secret flag value or an `extra_env` value of the run, or of a private key still being written. With maskers or `--pii-subject`, the whole unfinished line is removed. Where the scan or a masker rewrote part of that end, the file is cut back to where its line began, so the rest of that line goes too (with no line break, the whole stream). The place is found by an unchanged line before it, so earlier output is kept when a private key became one marker. Without an unchanged line among the 64 before it, the lines of that end are counted back or, where a key became one marker, the marker goes. Where another key was redacted between the unchanged line and that end, the lines between go too. The `not kept` count of the cap line includes the removed bytes; a stopped stream gets no new line, but `capsule.yaml` marks it `incomplete`. Limits: under LSF and Slurm the scheduler writes its own report or message after the job's output in the same file, so the partial end of a stopped job is not at the end of the stream and stays, as before; a value with spaces that no built-in rule matches is not recognised; only the last 64 KiB of a longer run or line is removed; output that ends in a space or line break is left as it is (apart from the values named above); a stream of a workload that exited by itself, also with a failure status or while a detached child still writes, is not cut; and if `nova capture` is killed or fails while it finalises the capsule, the end stays (`nova doctor --recover` does not remove it).
+- **Unfinished end of an output** (experimental). A stream cut at the cap, or left by a stopped workload (`--timeout`, a kill, an interrupt, exit 137 or 143, a failed read), can end in part of a secret value, which no rule recognises. The secret scan, the maskers and `--pii-subject` run on the stream as it was, and what they mask, drop or withhold does not change. Then, before the proof and the digests are written, that end is removed: the last run of characters without a space or line break, extended back to the start of a value the built-in rules match across the cut, of a secret flag value or an `extra_env` value of the run, or of a private key still being written. With maskers or `--pii-subject`, the whole unfinished line is removed. Where the scan or a masker rewrote part of that end, the file is cut back to where its line began, so the rest of that line goes too (with no line break, the whole stream). The place is found by an unchanged line before it, so earlier output is kept when a private key became one marker. Without an unchanged line among the 64 before it, the lines of that end are counted back or, where a key became one marker, the marker goes. Where another key was redacted between the unchanged line and that end, the lines between go too. The `not kept` count of the cap line includes the removed bytes; a stopped stream gets no new line, but `capsule.yaml` marks it `incomplete`. Under `slurm`, `lsf` and `pbs` the scheduler can write after the job's output in the same file. The end removed is then the job's, before that text: LSF's job report, or a note beginning `slurmstepd: error:`, `srun: error:`, `srun: forcing job termination`, `srun: Job step`, `srun: Terminating job step` or `=>> PBS: job killed`. LSF leaves a blank line before its report; where it left none, a stopped job can lose its last complete word. If a masker rewrote the scheduler's first line so that it cannot be found, that text is removed with the end. Limits: another message a scheduler or a site's epilogue appends is taken for the job's output, so the job's partial end before it stays; a value with spaces that no built-in rule matches is not recognised; only the last 64 KiB of a longer run or line is removed; output that ends in a space or line break is left as it is (apart from the values named above); a stream of a workload that exited by itself, also with a failure status or while a detached child still writes, is not cut; and if `nova capture` is killed or fails while it finalises the capsule, the end stays (`nova doctor --recover` does not remove it).
 - **Working directory.** A `slurm` job runs in the directory you ran `nova capture` in (`sbatch --chdir`), like `local`, `lsf` and `pbs` jobs, so that directory must be on the shared filesystem for relative paths in the command to resolve. Releases up to v0.110.0 ran it in the capsule store directory, where `python agent.py` could not find `agent.py`. An `lsf` job that LSF itself ends before it starts (`bjobs` exit reason `TERM_CWD_NOTEXIST`, as with `LSB_EXIT_IF_CWD_NOTEXIST=Y`, or `TERM_PRE_EXEC_FAIL`) is `failed_setup` with exit code 127: the command was not run. Not verified against a live LSF cluster.
 - **When `--timeout` passes**, the runner stops the job before the capsule is sealed, so it cannot keep writing into it: `local` kills the process group, `docker` removes the container (`docker rm -f`), and `slurm`/`lsf`/`pbs` cancel the job (`scancel`/`bkill`/`qdel`). `runner_metadata` records `cancelled` (and `cancel_error` when the cancel failed). Before, batch jobs and containers ran on after the timeout. For `local` the deadline applies to the workload's own exit: a detached child (`setsid`, a daemon it started) that keeps stdout or stderr open neither stretches the run nor turns a success into a timeout — the capsule records the workload's exit code and notes that later output was not captured (releases up to v0.107.0 waited for the pipes to close, recorded `exit_code: 124`, and could block for the detached child's whole life).
 - **A seal that fails** (a signing profile is configured, but the TSA is unreachable, the Merkle log is locked, or the manifest gate refuses): the capsule is left unsealed with the reason in `metadata.finalization_error` — as adapter and `@agent` capsules already did — and `nova capture` prints `✗ Capsule not sealed: <reason>` after `Capsule written`; the exit code stays the workload's. Releases up to v0.107.0 printed only `✓ Capsule written` and recorded nothing.
@@ -1930,7 +1930,7 @@ Options:
 - `--permissive` — `mocked` and `intervention` (ADR-0300): do **not** fail on divergence, and **send** a model call that has no recorded answer instead of refusing it (each one is printed and counted). On a served SDK surface whose recordings are exhausted it gets an empty reply with a warning (the pre-ADR-0300 behaviour), unsupported model surfaces run **live**, an unmatched MCP, `record.tool`, ADK, Agents SDK or LangChain tool call runs live only if a ladder flag permits its mutation class — `--allow-unknown-mutation` for MCP, the declared class for `record.tool`, ADK, Agents SDK and LangChain tools — and never when `replay.yaml` says `allow: false` (otherwise it is refused and counted in `replay_contract.tool_calls_refused`), and unconsumed recordings are only reported. *Changed in v0.105.0 (ADR-0306 Q3):* `--permissive` alone used to run every unmatched MCP call live. Every divergence is still recorded in `replay_result.yaml` (`divergence_reason`, `replay_contract.divergences`) and `--permissive` is listed in `policy_flags_used`. Exit 1 with any other mode than `mocked` and `intervention`; in `intervention`, which gates no tool, it lets model calls be sent and lets the replay start although `replay.yaml` says `allow: false`.
 - `--refuse-undeclared` — `mocked` mode only, **experimental**, opt-in: a recorded model reply that asks for a function the capsule holds no result for is refused before the reply is served, so that function never runs. The replay ends `status: aborted` with `error.type: UndeclaredToolRefused` (exit `2`), naming the call. It covers the OpenAI Chat Completions, OpenAI Responses and Anthropic Messages SDKs. Default off: such a function runs live, is named in a `[LIVE] tool call (undeclared: NAME)` line, and the fidelity verdict is not `faithful` (experimental). It permits no tool and is listed in `policy_flags_used`. Exit 1 with any other mode. See [undeclared functions](architecture/replay-modes.md#undeclared-functions-experimental).
 - `--allow-request-changes` — `mocked` mode only, **experimental**: a replayed model request whose model or messages differ from the recorded one is only reported (advisory `model_request_content` check and a `warning:` line). Without it such a request is the divergence `model_request_mismatch`: the recorded response is served, and the replay ends `status: failure` (exit `1`, verdict `diverged`). Messages that differ only in text written like a date or a time of day are noted (`request changed: time values only`), not failed — a heuristic — unless the request is exactly that of another recorded call, the two calls finished in the other order than they were made and were answered differently (their replies appear swapped), which is the divergence. Use it when you changed a prompt or model on purpose. It permits no tool and is listed in `policy_flags_used`. Exit 1 with any other mode. See [changed model requests](architecture/replay-modes.md#changed-model-requests-experimental).
-- `--require-faithful` — `mocked` mode only, **experimental** (ADR-0321): exit `4` unless the replay's `fidelity.verdict` is `faithful` (it means: it replays the recorded exit code, stdout — RFC 4122 UUIDs masked —, every file effect of the recorded run and the call sequence, with no divergence and no live call that replay can observe, in a launched Python process replay observed, with something beyond the exit code compared — see [what `faithful` covers](architecture/replay-modes.md#what-faithful-covers-the-supported-scope); raw stdout and stderr bytes are advisory; anything required that was not compared, such as a file a served tool wrote or a capsule with no file-effects record, is `not_compared`), and exit `0` when it is — also for a faithful replay of a run that failed at capture. When `replay_contract.network_observation_coverage` is not `complete` (a child that could not report in, a request made through `grpc` or `uvloop`, a Unix socket) the verdict is never `faithful`, because the live-call count is then a lower bound: exit `4`, with the reason printed. It replaces the replay's own exit code; a replay refused before it ran keeps its refusal code. Exit 1 with any other mode.
+- `--require-faithful` — `mocked` mode only, **experimental** (ADR-0321): exit `4` unless the replay's `fidelity.verdict` is `faithful` (it means: it replays the recorded exit code, stdout — RFC 4122 UUIDs masked —, every file effect of the recorded run and the call sequence, with no divergence and no live call that replay can observe, in a launched Python process replay observed, with something beyond the exit code compared — see [what `faithful` covers](architecture/replay-modes.md#what-faithful-covers-the-supported-scope); raw stdout and stderr bytes are advisory; anything required that was not compared, such as a file a served tool wrote or a capsule with no file-effects record, is `not_compared`), and exit `0` when it is — also for a faithful replay of a run that failed at capture. When `replay_contract.network_observation_coverage` is not `complete` (a child that could not report in, a request made through `grpc` or `uvloop`, a Unix socket, on Linux a loaded compiled library that can open connections) the verdict is never `faithful`, because the live-call count is then a lower bound: exit `4`, with the reason printed. It replaces the replay's own exit code; a replay refused before it ran keeps its refusal code. Exit 1 with any other mode.
 - `--hermetic` — `mocked` mode only, **experimental**, Linux (ADR-0322, new in v0.109.0): run the replayed process tree in a sandbox with no network beyond its own loopback (host loopback services included), a read-only host filesystem, and only a private copy of the working directory and a temporary directory of the replay writable (the directory you run from is **not written**; the workload's outputs are discarded with the copy, and a directory over 100,000 entries or 2 GiB is refused with `check: workspace`); served model/tool calls still work. Reads are not limited: the command can read any file your user can, outside the masked directories. Nor is the environment: the command gets all of your variables, API keys included, except `SSH_AUTH_SOCK`, `DBUS_SESSION_BUS_ADDRESS` and `DOCKER_HOST` (a server replay is limited to what its program needs; see the [server administration guide](ops/server-admin-guide.md)). The file-effects check reads only that copy: a recorded file anywhere else, or behind a symbolic link, is not compared. Under bubblewrap, `strace` (when installed and able to trace the sandbox) counts from outside it the IPv4/IPv6 `connect()` calls that failed with `ENETUNREACH`, `EHOSTUNREACH`, `EACCES` or `EPERM` (`counting: strace`, `connections_blocked`, ADR-0367); `EINPROGRESS`, `ECONNREFUSED` and a blocked UDP `sendto` with no `connect()` are not counted. Otherwise, and under Landlock, `counting` is `none` and the count is `null`, never 0. Two backends, chosen by preflight: bubblewrap (`bwrap`: a private network namespace; `/run`, `/tmp`, `/var/tmp` and `$XDG_RUNTIME_DIR` masked) and, where unprivileged user namespaces are restricted (stock Ubuntu 24.04), Landlock + seccomp (Linux >= 6.7, Landlock ABI >= 4: every TCP connect/bind denied, loopback included; UDP, raw, MPTCP and Unix socket creation denied; host `/tmp` and `/run` stay readable; `TMPDIR` points into the replay's temp dir; permissions, ownership, timestamps and extended attributes of the user's files **can still be changed**). The result carries a `hermetic` block naming the `mechanism` and what it does (`enforced`) and does not (`not_enforced`) enforce, and the summary a `hermetic:` line. If no backend can be set up (not Linux, no `bwrap` or its namespaces denied and no usable Landlock, or the working directory is `/`, a masked directory or under `/run`, or an adapter capsule records a working directory other than the one you run `nova replay` from) the replay is refused before anything runs: `error.type: HermeticUnavailable` with the failed `check` (`no-backend` lists every `attempts` entry), exit `5`, also under `--dry-run`. See [Hermetic replay](architecture/replay-modes.md#hermetic-replay---hermetic-experimental-adr-0322). Exit 1 with any other mode.
 - `--hermetic-backend auto|bwrap|landlock` — with `--hermetic` only, **experimental** (ADR-0322 amendment, new in v0.109.0): `auto` (default) tries bwrap, then Landlock + seccomp; `bwrap` or `landlock` is the only backend tried, refused with exit `5` if unavailable. A named backend appears in `policy_flags_used` as `--hermetic-backend=<name>`. Exit 1 without `--hermetic`.
 - `--output-dir, -o PATH` — base directory for replay output (default: `$NOVAFABRIC_HOME/replays/`, the directory `nova init` creates; up to v0.106.0 it was `./.novafabric/replays/` under the current directory)
@@ -2075,8 +2075,11 @@ loop for a connection, a name lookup or a child process, or that loads a native 
 `replay_contract.network_observation_gaps` (experimental; importing `grpcio` or `uvloop` without
 using it is not a gap) and makes the coverage `partial` too (`--hermetic` still blocks such a transport at the kernel). With
 `partial` coverage the fidelity verdict is never `faithful` (experimental): it is `not_compared`, or
-`diverged` when something differs, and `nova replay` prints the gap as the reason. Only the modules listed here are
-recognised, so `complete` coverage is still no proof that every connection was seen. File activity is not observed. Neither is a connection that
+`diverged` when something differs, and `nova replay` prints the gap as the reason. On Linux, loading any other
+[compiled library that can open connections](architecture/replay-modes.md#unlisted-compiled-libraries)
+(`pyarrow`, `duckdb`, a database driver, a library opened with `ctypes`) makes the coverage `partial` too, used or not, and the
+reason names it (experimental); on other systems only the modules listed here are
+recognised. `complete` coverage is still no proof that every connection was seen. File activity is not observed. Neither is a connection that
 native code opens itself, without Python's `socket` module (`grpcio`, `uvloop`'s own TCP
 connect, other native extensions), nor are Unix sockets (named in `network_observation_gaps`; the coverage reads `partial`) and DNS lookups (those made through Python's `socket` module are reported in
 `network_name_lookups`, without the name, and do not change the verdict): none is counted as a connection or fails a strict replay; a datagram sent with `sendto` / `sendmsg` and a direct `_socket` connect are counted (experimental); `--hermetic` (experimental, Linux) runs the replay without network
@@ -2258,11 +2261,19 @@ reply is served by the position at which its call finished at capture. A sent re
 that differs from the recorded one there, is exactly that of another recorded call with a
 different reply, and where the two calls finished in the other order than they were made,
 fails the replay and makes the check `null` (under `--allow-request-changes`: the check
-only, so `--require-faithful` still exits `4`). Calls that finish in the order they were
-made are not reported, however they overlap. **Not detected:** swaps where no sent request
-is exactly another call's (for example, all dates moved), calls that sent the same model
-and messages, and parallel MCP calls with the same arguments on servers that share a name
-or give none. See
+only, so `--require-faithful` still exits `4`). The same holds, whatever the timing, when
+requests were exchanged among calls (each sent exactly the recorded request of the next one,
+round to the first). When every date moved, so that no sent request equals a record, parallel
+calls that differ only in dates, finished in another order than they were made and were
+answered differently make the check `null` without a divergence (`--require-faithful` exits
+`4`). Calls that overlap and finish in the order they were made, and are sent in that order,
+are not reported. **Not detected:** calls that finished in the order they were made and are
+made in another order with every date moved, and calls that sent the same model and messages.
+**MCP tool results** (experimental, same check): when calls of one tool with
+the same arguments, on one server or on servers that share a name or give none, ran at the
+same time and were answered differently, each served result may be another call's. The
+check is `null`, `replay_contract.tool_calls_answer_uncertain` counts the calls, and
+`--require-faithful` exits `4`. See
 [changed model requests](architecture/replay-modes.md#changed-model-requests-experimental).
 `--allow-request-changes` reports changes without failing. See
 [changed model requests](architecture/replay-modes.md#changed-model-requests-experimental)
@@ -2306,7 +2317,7 @@ the optional `fidelity.recorded_call_substitution_exercised` key of `replay_resu
   capsule seal: verified
   model calls: 2 of 2 served from the capsule, 0 unmatched
   tool calls (MCP call_tool, record.tool, ADK, Agents SDK, LangChain, Pydantic AI): 2 of 2 served, 0 live, 0 unmatched; 0 recorded on surfaces replay does not intercept
-  network: 0 connect attempts from the replayed Python process — observed, not blocked; counted: IPv4/IPv6 connect() on Python sockets and datagrams sent with sendto/sendmsg (also on a direct _socket), not native code (grpcio, uvloop), Unix sockets or DNS lookups
+  network: 0 connect attempts from the replayed Python process — observed, not blocked; counted: IPv4/IPv6 connect() on Python sockets and datagrams sent with sendto/sendmsg (also on a direct _socket), not native code (grpcio, uvloop, a database driver), Unix sockets or DNS lookups
   fidelity: faithful
     scope: the launched Python process and the Python children that reported in, the intercepted call surfaces, IPv4/IPv6 connect() on Python sockets, and the compared outputs (files those processes opened for writing, renamed or removed); not proof that nothing else ran, was contacted or changed
     file effects: none (the complete record lists no file effect)
@@ -4885,8 +4896,8 @@ Options:
 - the record streams `model-calls.jsonl`, `tool-calls.jsonl`, `trace.jsonl`,
   `tool-permission-events.jsonl`, `file_events.jsonl`, `network_events.jsonl`,
   `human_approvals.jsonl`, `state_transitions.jsonl`, `memory_operations.jsonl`,
-  `guardrail_events.jsonl`, `evaluator_events.jsonl`, `reranker_events.jsonl` and
-  `vector_retrievals.jsonl`;
+  `guardrail_events.jsonl`, `evaluator_events.jsonl`, `reranker_events.jsonl`,
+  `vector_retrievals.jsonl` and `gateway_receipts.jsonl` (experimental);
 - `capsule.yaml`, `env.lock`, `assets.jsonl`, `lineage.jsonl` and `file-effects.json`;
 - every file under `inputs/` and `outputs/`. Links are not followed.
 
@@ -4976,6 +4987,9 @@ rewrote has to be restored from your own backup first.
 it follows the same limits as `nova capsule delete`: while a legal hold is active in any registry, a
 WORM lock is on the run, or one of the two cannot be read, it exits `2` and changes nothing. No flag
 overrides this, `--force-unseal` included. The retention window does not apply, because the capsule stays.
+The holds are read again after the scan, and a hold placed from then on
+[waits until the writes are done](#hold-and-running-delete). When the holds cannot be locked, it
+exits `2` and changes nothing.
 
 **Audit entry** (experimental). Every change appends one `capsule.rewrite` entry to the hash-chained
 audit log: the capsule, the number of findings, the files that were redacted (the first 20 names and
@@ -5788,6 +5802,23 @@ rule above). The same finding is carried by
 `POST /api/evidence/{run_id}/bind`. A valid seal means the bytes it names are unchanged since
 sealing, not who signed them (a capsule re-sealed with another key also verifies, and the signer is never
 anchored here).
+
+#### nova evidence k8s-audit (experimental)
+
+```text
+nova evidence k8s-audit import --audit FILE --namespace NS [--namespace NS ...] --key KEY.pem \
+    -o STATEMENT [--otlp FILE] [--collected-at WHEN]
+nova evidence k8s-audit verify STATEMENT [--pubkey PUB.pem] [--audit FILE] [--otlp FILE]
+nova evidence k8s-audit bind CAPSULE --statement STATEMENT [--pubkey PUB.pem] [--audit FILE] \
+    [--otlp FILE] [--expected-user USER] [-o REPORT]
+```
+
+Offline only. `import` signs a derived statement about an exported Kubernetes API audit log,
+`verify` checks it against the same files and a public key you trust, and `bind` reports what it
+shows about the MCP tool calls recorded in a capsule. Exit codes: 0 `PASS`, 1 `INVALID`, 2 unusable
+input or refused output, 3 `UNKNOWN`. For `bind`, 0 also needs every call `allowed`, and a denied
+call exits 1. Details and limits: [derived audit evidence](ops/k8s-audit-evidence.md) and
+[tool-call binding](ops/k8s-tool-call-binding.md).
 
 #### nova evidence runai (experimental)
 
@@ -9479,7 +9510,7 @@ A recorded event is a record in any of these streams: `model-calls.jsonl`, `tool
 `assets.jsonl`, `tool-permission-events.jsonl`, `file_events.jsonl`, `network_events.jsonl`,
 `human_approvals.jsonl`, `state_transitions.jsonl`, `memory_operations.jsonl`,
 `guardrail_events.jsonl`, `evaluator_events.jsonl`, `reranker_events.jsonl`,
-`vector_retrievals.jsonl`, `a2a-tasks.jsonl` and `bedrock-traces.jsonl`, or a span in
+`vector_retrievals.jsonl`, `gateway_receipts.jsonl`, `a2a-tasks.jsonl` and `bedrock-traces.jsonl`, or a span in
 `trace.jsonl`. Energy receipts and samples, `lineage.jsonl`, scores, comments and attestations
 are not events. Nor is a span NovaFabric writes about its own capture or import
 (`novafabric.capture`, `novafabric.otlp_ingest` and its grouping spans,
@@ -12462,7 +12493,9 @@ Batch-migrates capsule directories from schema v0 to v1.0.0. Walks every capsule
 
 The same holds for a capsule under a legal hold (any registry) or a WORM lock, and when one of the two
 cannot be read (experimental): it is not changed, with or without `--backup`. Release the hold, or use
-`nova migrate`.
+`nova migrate`. A hold placed while a capsule is being changed
+[waits until that capsule is done](#hold-and-running-delete); the capsules after it are then held. A
+capsule whose holds cannot be locked is not changed and is reported as failed.
 
 Each capsule that is changed gets one `capsule.rewrite` entry in the hash-chained audit log, with the
 changes and the SHA-256 of the replaced `manifest.json` (experimental). When the log cannot take the
@@ -14311,19 +14344,30 @@ the dashboard or API blocks this CLI. Holds written before this store existed �
 every deletion gate and can still be listed and released; nothing is moved. The registry
 name must be a single path component (no `/`, `\` or `..`; exit 1 otherwise).
 
-<a id="hold-and-running-delete"></a>**A delete that is running** (experimental). Every capsule delete and purge
+<a id="hold-and-running-delete"></a>**A delete or rewrite that is running** (experimental). Every capsule delete and purge
 (`nova capsule delete`, `nova retention apply`, the delete routes of `nova server` and
-`nova serve`, the run-index delete) reads the holds once more right before it removes, and keeps
-hold placement out until the capsule is gone. So a hold reported as placed is not followed by the
-removal of a capsule it covers: a delete that had not reached that point is refused, and
-`nova hold create` and `POST /api/holds` wait for one that had. The command then warns that what
-was removed is not covered, and the `hold.create` audit entry carries `waited_for_delete`. A delete
-that cannot take a lock removes nothing, and `nova hold create` and `release` that cannot take one
+`nova serve`, the run-index delete), every crypto-shred (`nova pii erase`, the erasure routes,
+`nova retention apply`), `nova redact`, the redact route of `nova serve`, `nova migrate-schema`,
+`nova doctor --recover`, the [commands that rewrite `capsule.yaml`](#commands-that-rewrite-capsuleyaml),
+`nova pii dek-rows remove` and tenant key revocation (`revoke_tenant_kek`) read the holds once more right
+before they remove or replace, and keep hold placement out until they have finished. So a hold
+reported as placed is not followed by the removal or the rewrite of what it covers: one that had not
+reached that point is refused, and `nova hold create` and `POST /api/holds` wait for one that had.
+The command then warns that what was removed or replaced is not covered, and the `hold.create` audit
+entry carries `waited_for_delete` (also after a rewrite). A redaction scans before it takes the
+lock, so a placement does not wait for the scan; a recovery takes it before its scan. A delete,
+rewrite, revocation or crypto-shred that cannot take a
+lock changes nothing (`nova doctor --recover` reports the capsule as `held`, `nova pii erase` exits 1,
+`POST /api/compliance/pii/erase` answers `503`, an erasure request ends `FAILED`), and `nova hold create` and `release` that cannot take one
 exit 1; each names the file and what to change. `nova hold create` exits 2 instead when
 `NOVAFABRIC_HOME` itself cannot be written, as other first writes do. `POST /api/holds` and the release route answer `503`
 and write the file and remedy to the server log.
 
-A placement locks the registries of its own `NOVAFABRIC_HOME`. A delete locks every place it reads
+A placement locks the registries of its own `NOVAFABRIC_HOME`. Below, "delete" also means a
+redaction, a migration, a recovery, a `capsule.yaml` rewrite, a crypto-shred or a key revocation.
+For a rewrite of a capsule, the folder the capsule is in counts
+as its capsule store, so for a capsule outside your store a `registries` folder with the lock files
+may appear one level above that folder. A delete locks every place it reads
 holds from: its own `$NOVAFABRIC_HOME/registries`, `./.novafabric/registries` and
 `<capsule store>/../registries`, so a process with another home waits too. The lock files,
 `.delete.lock` and `.delete-gate.lock`, need to be openable by every user that deletes or places
@@ -14341,10 +14385,11 @@ Over NFS, Linux needs write access to a file for an exclusive lock: a delete tha
 another user's lock file takes it shared where that still keeps a placement out, and placing or
 releasing a hold needs write access (not yet tested on an NFS mount). Also,
 processes of an earlier release do not take the lock, so stop them when you upgrade. A hold placed
-by editing a retention policy (`legal_hold: true`) takes no lock. A crypto-shred
-(`nova pii erase`, the erasure routes, `nova retention apply`), tenant key revocation, and the
-commands that change a capsule's files in place (`redact`, `migrate-schema` and those below) read
-the holds before they act but do not keep placement out.
+by editing a retention policy (`legal_hold: true`) takes no lock.
+[The other commands that replace a file of a capsule](#what-a-hold-keeps) read the holds before they
+act but do not keep placement out: a hold placed while one of them runs can be reported as placed
+and still be followed by the change. So does the redaction a capture does itself when it cannot
+finish its capsule.
 
 <a id="what-a-hold-keeps"></a>**What a hold keeps in a capsule** (experimental). A hold does not stop a
 command that only adds a file or appends a record, such as a comment or a score; what was recorded
@@ -16391,17 +16436,20 @@ model-call record as an additive `nova.usage` block — `cached_tokens`
 `total_tokens`, plus an open `extra` map for provider usage types NovaFabric does
 not yet name. Values are copied verbatim from the provider payload (never
 re-tokenized locally); an absent field means *not reported*, never zero. The
-older `gen_ai.usage.input_tokens` and `gen_ai.usage.output_tokens` fields differ:
-a captured call's record always holds them, so they read 0 when the provider sent
-nothing, while `nova.usage` omits the count. Every new record has the block (works
-today): `{}` means that no count was reported. That holds for the SDK and HTTP hooks,
-Ollama and Bedrock included, `nova api-proxy` and OTLP ingest; a third-party hook plugin
-writes its own record and may leave it out. Readers treat a 0 that the block does not
-state as unknown (works today): the capsule viewer, the dashboard's token fields, the
-`nova query` index, the OTel GenAI and OTLP export, the spool events, the AIBOM, cost and
-budgets. The one exception is a reply whose total equals its input: its output is 0.
-A record with no block is from an older version and reads as before: a 0 output beside
-a reported input counts as measured. At
+older `gen_ai.usage.input_tokens` and `gen_ai.usage.output_tokens` fields follow the
+same rule (works today): a count the provider did not send has no field, and a reported
+0 stays 0. Every new record has the block (works today): `{}` means that no count was
+reported. That holds for the SDK and HTTP hooks, Ollama and Bedrock included,
+`nova api-proxy` and OTLP ingest; a third-party hook plugin writes its own record and
+may leave it out. Records from earlier versions hold 0 where nothing was sent, so
+readers still treat a 0 that the block does not state as unknown (works today): the
+capsule viewer, the dashboard's token fields, the `nova query` index, the OTel GenAI and
+OTLP export, the spool events, the AIBOM, cost and budgets. A reply whose total equals
+its input has no output: it reads as 0. A record with no block is from an older version
+still and reads as before: a 0 output beside a reported input counts as measured.
+Mocked replay still serves 0 for a count the record does not hold, because the provider
+SDKs' reply types require a number. A tool that reads `model-calls.jsonl` itself must
+allow the two fields to be absent. At
 capsule finalize the per-type sums are rolled up into an optional `usage_totals`
 block in `capsule.yaml` — all offline, no server required. A `model-calls.jsonl`
 line that is not valid JSON, or a count that is negative, not an integer or past the
@@ -16420,8 +16468,8 @@ recorded cost are priced from the merged local pricing catalog and labeled
 `basis=estimated`; models absent from every catalog layer stay `unpriced`
 (cost 0.0, exactly the pre-catalog behavior). Row amounts and totals are summed
 at full precision and rounded to 6 decimal places only when printed.
-A `0`/`0` token pair with no `nova.usage` count means the provider sent no usage, so
-the call is `unpriced`. So is a cut stream, or a call with only one of the two counts:
+A call with no token counts (or, from an earlier version, a `0`/`0` pair with no
+`nova.usage` count) is one the provider sent no usage for, so it is `unpriced`. So is a cut stream, or a call with only one of the two counts:
 its counts are only part of the call (an embeddings call has no output tokens and is priced). `unpriced_calls` (JSON) counts the calls in no total; when it
 is not zero the totals are lower bounds, and the table adds a `partial:` line.
 

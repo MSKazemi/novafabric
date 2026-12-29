@@ -289,7 +289,7 @@ def _read_log(path: Path, stream: str) -> tuple[bytes, bool, str | None]:
         return b"", False, str(exc.strerror)
     finally:
         os.close(fd)
-    note_stream(stream, data, ahead, capped=dropped > 0)
+    note_stream(stream, data, ahead, capped=dropped > 0, job_log_end=dropped <= len(ahead))
     if dropped > 0:
         data += (
             f"\n[novafabric] {dropped} byte(s) of {stream} not kept "

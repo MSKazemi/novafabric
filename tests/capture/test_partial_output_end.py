@@ -13,11 +13,13 @@ from typing import Any
 import pytest
 import yaml
 
-from novafabric.capture import secrets
+from novafabric.capture import _output_tail, secrets
 from novafabric.capture._output_tail import OutputWatch, _cut_point
 from novafabric.capture.orchestrator import CaptureOrchestrator, CaptureResult
 from novafabric.masking import load_project_pipeline
-from novafabric.runners import _local
+from novafabric.runners import _local, _poll
+from novafabric.runners._poll import read_log_pair
+from novafabric.runners._types import RunnerJobResult
 
 # Fake values, built from two pieces so no scanner reads this file as holding one.
 _TOKEN = "gh" + "p_" + "Ab12" * 9
@@ -272,3 +274,121 @@ def test_a_withheld_stream_is_left_as_the_stage_left_it(
     )
 
     assert b"withheld" in (result.capsule_dir / "outputs/stdout.txt").read_bytes()
+
+
+# ── a batch scheduler writes after the job's output ──────────────────────────
+
+_LSF_REPORT = (
+    "\n" + "-" * 60 + "\nSender: LSF System <lsfadmin@host>\n"
+    "Subject: Job 1: <w> in cluster <c> Exited\n\nExited with exit code 143.\n\n"
+    "The output (if any) is above this job summary.\n"
+)
+_SLURM_NOTE = (
+    "slurmstepd: error: *** JOB 1 ON node01 CANCELLED AT 2026-01-01T00:00:00 ***\n"
+)
+_SLURM_NOTES = "srun: forcing job termination\n" + _SLURM_NOTE
+_PBS_NOTE = "=>> PBS: job killed: walltime 2 exceeded limit 1\n"
+_PART = _TOKEN[:20]
+
+
+class _JobRunner:
+    """Stands in for a batch runner: the job's log is on disk and was stopped."""
+
+    name = "slurm"
+
+    def __init__(self, log: Path, *, status: str = "killed", code: int = 143) -> None:
+        self.log, self.status, self.code = log, status, code
+
+    def run(self, spec: Any) -> RunnerJobResult:
+        out, err = read_log_pair(self.log, self.log.with_suffix(".err"), metadata={})
+        return RunnerJobResult(
+            exit_code=self.code, runner_status=self.status, stdout=out, stderr=err,
+            runner_metadata={},
+        )
+
+
+def _job(
+    tmp_path: Path, log: str, *, orchestrator: dict[str, Any] | None = None, **runner: Any
+) -> CaptureResult:
+    path = tmp_path / "job.out"
+    path.write_text(log)
+    capture = CaptureOrchestrator(base_dir=tmp_path / "runs", **(orchestrator or {}))
+    capture._runner = _JobRunner(path, **runner)
+    return capture.run(["true"])
+
+
+@pytest.mark.parametrize("after", [_LSF_REPORT, _SLURM_NOTE, _SLURM_NOTES, _PBS_NOTE],
+                         ids=["lsf", "slurm", "slurm-srun", "pbs"])
+@pytest.mark.parametrize("before", [_LINES, _LINES + "token is "], ids=["own", "same"])
+def test_a_stopped_job_loses_the_unfinished_end_before_the_schedulers_text(
+    tmp_path: Path, before: str, after: str
+) -> None:
+    result = _job(tmp_path, before + _PART + after)
+
+    assert _stored(result).decode() == before + after
+    assert result.output_incomplete
+
+
+@pytest.mark.parametrize("after", [_LSF_REPORT, _SLURM_NOTE], ids=["lsf", "slurm"])
+def test_a_stopped_job_that_ended_its_last_line_keeps_it(tmp_path: Path, after: str) -> None:
+    result = _job(tmp_path, _LINES + after)
+
+    assert _stored(result).decode() == _LINES + after
+
+
+def test_a_jobs_own_line_that_starts_like_a_note_is_still_its_output(tmp_path: Path) -> None:
+    result = _job(tmp_path, _LINES + "srun: token is " + _PART)
+
+    assert _stored(result).decode() == _LINES + "srun: token is "
+
+
+def test_a_job_that_ended_by_itself_keeps_its_end_before_the_report(tmp_path: Path) -> None:
+    result = _job(tmp_path, _LINES + _PART + _LSF_REPORT, status="completed", code=1)
+
+    assert _stored(result).decode() == _LINES + _PART + _LSF_REPORT
+
+
+def test_a_report_the_scan_rewrote_is_still_found(tmp_path: Path) -> None:
+    report = _LSF_REPORT.replace("Exited with", f"token {_TOKEN}\nExited with")
+    result = _job(tmp_path, _LINES + _PART + report)
+
+    text = _stored(result).decode()
+    assert _PART not in text and _TOKEN not in text
+    assert text.startswith(_LINES + "\n" + "-" * 60)
+    assert text.endswith("is above this job summary.\n")
+
+
+def test_a_report_a_masker_rewrote_beyond_recognition_goes_with_the_end(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(_output_tail, "_own_lines_start", lambda *a: None)
+    result = _job(tmp_path, _LINES + _PART + _SLURM_NOTE)
+
+    assert _stored(result).decode() == _LINES
+
+
+@pytest.mark.parametrize("extra", [0, 40], ids=["cap-in-the-report", "report-past-the-cap"])
+def test_a_cap_inside_the_report_still_cuts_the_jobs_unfinished_end(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, extra: int
+) -> None:
+    log = _LINES + _PART + _LSF_REPORT
+    cap = len(_LINES + _PART) + 70 + extra
+    _lower_the_cap(monkeypatch, cap)
+    result = _job(tmp_path, log)
+
+    text = _stored(result).decode()
+    assert _PART not in text
+    assert text.startswith(_LINES + "\n" + "-" * 60)
+
+
+def test_a_workload_line_like_a_scheduler_note_does_not_hide_a_cap_cut(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    before = _LINES + "srun: "
+    cap = len(before) + 10
+    _lower_the_cap(monkeypatch, cap)
+    monkeypatch.setattr(_poll, "LOOKAHEAD_BYTES", 8)
+    data = before + _TOKEN + " tail\n"
+    result = _job(tmp_path, data)
+
+    assert _stored(result).startswith(before.encode() + b"\n[novafabric] ")

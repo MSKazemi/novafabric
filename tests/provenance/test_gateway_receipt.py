@@ -1,4 +1,4 @@
-"""AI gateway route, provider and cost-provenance receipts (experimental, library only).
+"""AI gateway route, provider and cost-provenance receipts (experimental): the receipt types.
 
 The fixtures are checked twice: by the typed parser and by the published JSON Schema, so
 the two cannot drift apart unnoticed.

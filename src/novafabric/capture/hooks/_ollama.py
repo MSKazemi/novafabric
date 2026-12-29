@@ -33,6 +33,7 @@ from urllib.parse import urlparse
 
 from novafabric.capture.hooks._fail_open import exception_text
 from novafabric.capture.hooks._finish_reason import attach_provider_finish_reasons
+from novafabric.capture.hooks._otel_genai import record_usage
 from novafabric.capture.hooks._sdk_streams import (
     API_SURFACE_EXT,
     STREAMED_EXT,
@@ -327,10 +328,6 @@ def _final_fields(final: dict[str, Any]) -> dict[str, Any]:
     return out
 
 
-def _count(value: Any) -> int:
-    return value if isinstance(value, int) and not isinstance(value, bool) and value >= 0 else 0
-
-
 def apply_response(
     record: dict[str, Any],
     acc: OllamaAccumulator,
@@ -382,9 +379,7 @@ def apply_response(
         if raw_reason is not None:
             attach_provider_finish_reasons(record, [raw_reason], [finish])
     if final is not None:
-        record["gen_ai.usage.input_tokens"] = _count(final.get("prompt_eval_count"))
-        record["gen_ai.usage.output_tokens"] = _count(final.get("eval_count"))
-        record["nova.usage"] = usage_from_ollama(final)
+        record_usage(record, usage_from_ollama(final))
         extensions[OLLAMA_FINAL_EXT] = _final_fields(final)
     thinking = "".join(acc.thinking)
     if thinking:

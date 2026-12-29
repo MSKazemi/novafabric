@@ -16,6 +16,8 @@ describe('measuredTokens', () => {
     ['an embeddings reply', call(10, 0, { input_tokens: 10, total_tokens: 10 }), 10, 0],
     ['both reported', call(10, 5, { input_tokens: 10, output_tokens: 5 }), 10, 5],
     ['an imported call with one count', { 'gen_ai.usage.input_tokens': 9, 'nova.usage': { input_tokens: 9 } }, 9, undefined],
+    ['an embeddings reply without an output field', { 'gen_ai.usage.input_tokens': 10, 'nova.usage': { input_tokens: 10, total_tokens: 10 } }, 10, 0],
+    ['no count reported and no field', { 'nova.usage': {} }, undefined, undefined],
     ['a record of an older version', call(0, 0), 0, 0],
     ['a value that is not a number', call('7', null), undefined, undefined],
   ])('%s', (_name, raw, input, output) => {

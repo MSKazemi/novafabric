@@ -70,6 +70,24 @@ describe('a Langfuse prompt an imported call carries', () => {
   });
 });
 
+describe('a tool record that does not say whether it changes state', () => {
+  it('is unknown, not "does not mutate"', () => {
+    expect(normalizeToolCall({ tool_name: 't' }).mutates).toBeUndefined();
+    expect(normalizeToolCall({ mutates: 'no' }).mutates).toBeUndefined();
+    expect(normalizeToolCall({ mutates: false }).mutates).toBe(false);
+  });
+
+  it('is marked in the conversation', () => {
+    render(<ConversationThread modelCalls={[]} toolCalls={[tool()]} />);
+    expect(screen.getByText('mutation not recorded')).toBeTruthy();
+  });
+
+  it('is not marked when the record says', () => {
+    render(<ConversationThread modelCalls={[]} toolCalls={[tool({ mutates: false })]} />);
+    expect(screen.queryByText('mutation not recorded')).toBeNull();
+  });
+});
+
 describe('captured content that is not a plain string', () => {
   const listed = [{ type: 'text', text: 'You are the Planner.' }];
 

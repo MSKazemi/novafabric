@@ -7,6 +7,9 @@ non-hidden CLI leaf command as one of:
 - ``real-panel``  — a dashboard tab has a real panel backed by a server
   endpoint (the ``api`` value must appear in both ``ui/dashboard/src/lib/api.ts`` and
   ``src/novafabric/serve/``);
+- ``console-run`` — no panel of its own, but its Commands-tab form can run it on a
+  server started with ``--console-read`` (experimental) and shows the result
+  below the form; the commands of the console read and upload tables;
 - ``builder-only`` — only the copy-only Commands-tab builder (ADR-0027
   Layer C) covers it — the honest default;
 - ``cli-only``    — intentionally has no panel (process lifecycle, local
@@ -59,7 +62,8 @@ API_TS = REPO_ROOT / "ui/dashboard/src/lib/api.ts"
 SERVE_DIR = REPO_ROOT / "src/novafabric/serve"
 TAB_REGISTRY_TS = REPO_ROOT / "ui/dashboard/src/lib/tabRegistry.ts"
 
-VALID_STATUSES = {"real-panel", "builder-only", "cli-only"}
+VALID_STATUSES = {"real-panel", "console-run", "builder-only", "cli-only"}
+COMMANDS_DIR = PARITY_JSON.parent
 
 
 def _cli_command_paths() -> set[str]:
@@ -129,6 +133,22 @@ def test_statuses_are_valid() -> None:
     }
     assert not bad, (
         f"Invalid status values (must be one of {sorted(VALID_STATUSES)}): {bad}"
+    )
+
+
+def test_console_run_is_what_a_server_serves_without_a_panel() -> None:
+    """The class follows the read and upload tables, so it cannot fall behind them."""
+    served: set[str] = set()
+    for name in ("consoleReadOperations.json", "consoleUploadOperations.json"):
+        served |= set(json.loads((COMMANDS_DIR / name).read_text(encoding="utf-8")))
+    parity = _parity()
+
+    with_panel = {cmd for cmd in served if parity[cmd]["status"] == "real-panel"}
+    classed = {cmd for cmd, entry in parity.items() if entry["status"] == "console-run"}
+
+    assert sorted(classed) == sorted(served - with_panel), (
+        "a command of the console read or upload table that has no panel is "
+        '"console-run", and nothing else is'
     )
 
 
@@ -215,7 +235,7 @@ def test_hitl_panel_claims_stop_at_what_the_panel_does() -> None:
             "status": "real-panel", "tab": "governance", "api": "/api/runs/",
         }, name
     for name in _HITL_NEEDS_A_CHECK:
-        assert parity[f"nova hitl {name}"]["status"] == "builder-only", name
+        assert parity[f"nova hitl {name}"]["status"] != "real-panel", name
     for name, not_checked in _HITL_SHOWN_AS_STORED.items():
         entry = parity[f"nova hitl {name}"]
         assert (entry["status"], entry["tab"], entry["api"]) == (
@@ -333,9 +353,9 @@ def test_the_evidence_tab_shows_the_stored_embodied_records_of_a_run() -> None:
         assert "never refuses a run for its seal" in limited, name
         assert "no JSON output" in limited, name
         assert entry == {"status": "real-panel", "tab": "evidence", "api": "/api/runs/"}, name
-    # Both checks walk or hash evidence: no route does either.
+    # Both checks walk or hash evidence: the server can run them, no screen does.
     for name in ("trajectory verify", "sim2real verify"):
-        assert parity[f"nova embodied {name}"] == {"status": "builder-only"}, name
+        assert parity[f"nova embodied {name}"] == {"status": "console-run"}, name
 
 
 _EMBODIED_SENTENCES = (
@@ -399,9 +419,10 @@ def test_the_evidence_tab_shows_the_stored_lab_records_of_a_run() -> None:
         assert "never refuses a run for its seal" in limited, name
         assert "no JSON output" in limited, name
         assert entry == {"status": "real-panel", "tab": "evidence", "api": "/api/runs/"}, name
-    # The verifiers compute and `build` can write: no route does either.
-    for name in ("lab verify", "receipt build", "receipt verify"):
-        assert parity[f"nova science {name}"] == {"status": "builder-only"}, name
+    # The server can run the verifiers, no screen does; `build` can write and no route does.
+    for name in ("lab verify", "receipt verify"):
+        assert parity[f"nova science {name}"] == {"status": "console-run"}, name
+    assert parity["nova science receipt build"] == {"status": "builder-only"}
 
 
 def test_the_page_repeats_what_the_science_commands_print(tmp_path: Path) -> None:
@@ -455,9 +476,9 @@ def test_the_evidence_tab_shows_the_stored_conversation_records_of_a_run() -> No
         "consent withdraw",
         "consent attest",
         "consent verify-attestation",
-        "hitl context verify",
     ):
         assert parity[f"nova {name}"] == {"status": "builder-only"}, name
+    assert parity["nova hitl context verify"] == {"status": "console-run"}
 
 
 def test_the_page_repeats_what_the_conversation_commands_print(tmp_path: Path) -> None:
@@ -521,8 +542,9 @@ def test_the_evidence_tab_shows_the_trust_and_liability_records_of_a_run() -> No
         assert "no JSON output" in limited, name
         assert entry == {"status": "real-panel", "tab": "evidence", "api": "/api/runs/"}, name
     # The verifiers walk a chain or check signatures: the server can run both, no screen does.
-    for name in ("model chain verify", "trust-path verify"):
-        assert parity[f"nova {name}"] == {"status": "builder-only"}, name
+    assert parity["nova model chain verify"] == {"status": "console-run"}
+    # Its form has no field for the anchors the server takes, so it offers no Run.
+    assert parity["nova trust-path verify"] == {"status": "builder-only"}
 
 
 def test_the_page_repeats_what_the_trust_and_liability_commands_print(tmp_path: Path) -> None:

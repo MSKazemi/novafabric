@@ -10,6 +10,7 @@ Writes to:
 - ``evaluator_events.jsonl``   (EvaluatorScored)
 - ``reranker_events.jsonl``    (RerankerApplied)
 - ``vector_retrievals.jsonl``  (VectorRetrieval{Started,Completed,Failed})
+- ``gateway_receipts.jsonl``   (GatewayReceipt, one per line, no ``event_type``)
 
 Design principle: every public method is fail-open. A bookkeeping failure
 must never surface to the agent workflow. All exceptions are swallowed inside
@@ -1460,3 +1461,36 @@ class EventRecorder:
             # Fail-open, never fail-silent: an event its model rejects is
             # counted (review capture-runners-06).
             self._note_drop("vector_retrievals.jsonl")
+
+    def record_gateway_receipt(self, receipt: Mapping[str, Any]) -> None:
+        """Append one gateway receipt to ``gateway_receipts.jsonl``. Fail-open.
+
+        The run id is this run's: a receipt naming another run is refused. A refused
+        receipt is counted as a drop. Each line is a receipt as its schema has it.
+        """
+        stream = "gateway_receipts.jsonl"
+        try:
+            # Imported here: this module is on the workload's start-up path.
+            from novafabric.provenance.gateway_receipt import (
+                SCHEMA_VERSION,
+                GatewayReceiptError,
+                parse_gateway_receipt,
+            )
+
+            if receipt.get("run_id") not in (None, self._run_id):
+                logger.warning("novafabric: gateway receipt names another run; not recorded")
+                self._note_drop(stream)
+                return
+            try:
+                parsed = parse_gateway_receipt(
+                    {**receipt, "schema_version": SCHEMA_VERSION, "run_id": self._run_id}
+                )
+            except GatewayReceiptError as exc:
+                # The message names fields and rules, never values.
+                logger.warning("novafabric: gateway receipt not recorded: %s", exc)
+                self._note_drop(stream)
+                return
+            # exclude_unset: what nobody reported stays absent, not null or empty.
+            self._append(stream, parsed.model_dump(mode="json", exclude_unset=True))
+        except Exception:
+            self._note_drop(stream)

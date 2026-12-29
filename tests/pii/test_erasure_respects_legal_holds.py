@@ -26,7 +26,7 @@ from typer.testing import CliRunner
 
 from novafabric.cli.main import app
 from novafabric.pii.dek import DEKStore
-from novafabric.retention.holds import place_hold, release_hold
+from novafabric.retention.holds import canonical_holds_root, place_hold, release_hold
 
 runner = CliRunner()
 SUBJECT = "user-42"
@@ -205,4 +205,41 @@ def test_rest_pii_erase_under_a_hold_is_409(home: Path, client: Any) -> None:
     )
     assert r.status_code == 409, r.text
     assert r.json()["erased"] is False
+    assert _dek_exists(home)
+
+
+def test_rest_pii_erase_keeps_the_key_when_the_holds_cannot_be_locked(
+    home: Path, tmp_path: Path, client: Any
+) -> None:
+    pytest.importorskip("fcntl")
+    # A directory under the lock's name: it cannot be opened for writing.
+    (canonical_holds_root() / ".delete.lock").mkdir(parents=True)
+
+    r = client.post(
+        "/api/compliance/pii/erase",
+        headers=H,
+        json={"subject_id": SUBJECT, "capsule_ids": [RUN], "retention_months": 0},
+    )
+
+    assert r.status_code == 503, r.text
+    assert "the key was kept" in r.json()["detail"]
+    assert str(tmp_path) not in r.text
+    assert _dek_exists(home)
+
+
+def test_rest_erasure_request_fails_and_keeps_the_key_when_the_holds_cannot_be_locked(
+    home: Path, client: Any
+) -> None:
+    pytest.importorskip("fcntl")
+    (canonical_holds_root() / ".delete.lock").mkdir(parents=True)
+
+    r = client.post(
+        "/api/compliance/erasure/request",
+        headers=H,
+        json={"subject_id": SUBJECT, "capsule_ids": [RUN], "confirmed": True},
+    )
+
+    assert r.status_code == 500, r.text
+    assert r.json()["request"]["state"] == "FAILED"
+    assert r.json()["request"]["receipt"]["error_class"] == "HoldLockError"
     assert _dek_exists(home)

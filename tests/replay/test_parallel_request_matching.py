@@ -15,7 +15,7 @@ from typer.testing import CliRunner
 from novafabric.cli.main import app
 from novafabric.replay._contract import ReplayEventLog, read_events
 from novafabric.replay._dispatcher import MockModelDispatcher
-from novafabric.replay._fidelity import _served_identity_check
+from novafabric.replay._fidelity import _served_identity_check, model_request_check
 from novafabric.replay._served_answer import served_answer
 
 _runner = CliRunner()
@@ -61,7 +61,10 @@ def _events(
     for idx, prompt in enumerate(prompts):
         sent = prompt if isinstance(prompt, dict) else _sent(prompt)
         dispatcher._check_request("openai", idx, records[idx], sent)
-    return [e for e in read_events(log) if e.get("event") in ("model_request", "divergence")]
+    return [
+        e for e in read_events(log)
+        if e.get("event") in ("model_request", "model_request_swapped", "divergence")
+    ]
 
 
 def _outcomes(events: list[dict[str, Any]]) -> list[tuple[str, bool]]:
@@ -145,10 +148,72 @@ def test_swapped_calls_that_answered_the_same_are_not_reported(tmp_path: Path) -
     assert _outcomes(events) == [("time_only", False)] * 2
 
 
-def test_parallel_calls_whose_dates_all_moved_are_not_detected(tmp_path: Path) -> None:
-    events = _events(
-        tmp_path, _SWAPPED, ["revenue for 2027-01-01", "revenue for 2027-01-02"]
+_MOVED = ["revenue for 2027-01-01", "revenue for 2027-01-02"]
+
+
+@pytest.mark.parametrize("allow_changes", [False, True])
+def test_parallel_calls_whose_dates_all_moved_are_not_faithful(
+    tmp_path: Path, allow_changes: bool
+) -> None:
+    """Which reply belongs to which call cannot be known, so nothing is called unequal."""
+    events = _events(tmp_path, _SWAPPED, _MOVED, allow_changes=allow_changes)
+    assert _outcomes(events) == [("time_only", False)] * 2
+    assert _divergences(events) == []
+    check = _served_identity_check(events)
+    assert check is not None and check.equal is None
+    assert "differ only in dates or times" in (check.note or "")
+
+
+def test_moved_dates_in_calls_that_finished_in_order_are_not_marked(tmp_path: Path) -> None:
+    records = [
+        _record("revenue for 2026-12-01", "one", ident="a", start=0, end=2),
+        _record("revenue for 2026-12-02", "two", ident="b", start=1, end=5),
+    ]
+    events = _events(tmp_path, records, _MOVED)
+    assert _outcomes(events) == [("time_only", False)] * 2
+    assert _served_identity_check(events) is None
+
+
+def test_calls_that_differ_in_more_than_dates_do_not_mark_each_other(tmp_path: Path) -> None:
+    records = [
+        _record("costs for 2026-12-02", "two", ident="b", start=1, end=2),
+        _record("revenue for 2026-12-01", "one", ident="a", start=0, end=5),
+    ]
+    events = _events(tmp_path, records, ["costs for 2027-01-02", "revenue for 2027-01-01"])
+    assert _served_identity_check(events) is None
+
+
+def _in_order(*days: int) -> list[dict[str, Any]]:
+    return [
+        _record(f"revenue for 2026-12-0{day}", f"of {day}", ident=str(day),
+                start=2 * position, end=2 * position + 1)
+        for position, day in enumerate(days)
+    ]
+
+
+@pytest.mark.parametrize("sent", [(2, 1), (2, 3, 1), (3, 1, 2), (1, 3, 2)])
+def test_requests_sent_in_another_order_are_a_mismatch_however_they_finished(
+    tmp_path: Path, sent: tuple[int, ...]
+) -> None:
+    records = _in_order(*sorted(sent))
+    events = _events(tmp_path, records, [f"revenue for 2026-12-0{day}" for day in sent])
+    moved = sum(1 for position, day in enumerate(sent) if day != position + 1)
+    assert [d["kind"] for d in _divergences(events)] == ["model_request_mismatch"] * moved
+    check = _served_identity_check(events)
+    assert check is not None and check.equal is None
+    counted = model_request_check(events)
+    assert (counted.equal, counted.recorded, counted.replayed) == (
+        False, len(sent), len(sent) - moved
     )
+    assert "time values only" not in (counted.note or "")
+
+
+def test_reordered_requests_that_were_answered_the_same_are_not_a_swap(
+    tmp_path: Path,
+) -> None:
+    records = [{**r, "gen_ai.response.choices": _SWAPPED[0]["gen_ai.response.choices"]}
+               for r in _in_order(1, 2)]
+    events = _events(tmp_path, records, ["revenue for 2026-12-02", "revenue for 2026-12-01"])
     assert _outcomes(events) == [("time_only", False)] * 2
     assert _served_identity_check(events) is None
 
@@ -162,13 +227,19 @@ def test_identical_parallel_requests_are_not_evidence(tmp_path: Path) -> None:
     assert _outcomes(events) == [("matched", False)] * 2
 
 
-@pytest.mark.parametrize("missing", ["started_at", "gen_ai.request.messages"])
+@pytest.mark.parametrize("missing", ["gen_ai.request.messages"])
 def test_records_without_the_evidence_replay_as_before(
     tmp_path: Path, missing: str
 ) -> None:
     records = [{k: v for k, v in r.items() if k != missing} for r in _SWAPPED]
     events = _events(tmp_path, records, _AS_CAPTURED)
     assert not any(flag for _, flag in _outcomes(events))
+
+
+def test_exchanged_requests_need_no_start_times(tmp_path: Path) -> None:
+    records = [{k: v for k, v in r.items() if k != "started_at"} for r in _SWAPPED]
+    check = _served_identity_check(_events(tmp_path, records, _AS_CAPTURED))
+    assert check is not None and check.equal is None
 
 
 def test_another_models_record_is_not_an_exact_match(tmp_path: Path) -> None:
@@ -340,6 +411,7 @@ else:
     ("stream-loop", "2026-12-02", 0, "faithful"),
     ("prefetch", "2026-12-02", 0, "faithful"),
     ("swap", "2026-12-01", 4, "diverged"),
+    ("swap", "2027-01-15", 4, "not_compared"),
 ])
 def test_captured_overlapping_calls(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, shape: str, day: str,

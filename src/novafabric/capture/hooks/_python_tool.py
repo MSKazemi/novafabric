@@ -26,6 +26,7 @@ from typing import TYPE_CHECKING, Any
 from novafabric.capture import _tool_codec as codec
 from novafabric.capture import _tool_scope
 from novafabric.capture._content_projection import NOT_RECORDED_TEXT
+from novafabric.capture._hold import Gate, Verdict
 from novafabric.capture._ulid import new_ulid
 from novafabric.capture.event_recorder import get_current_writer
 from novafabric.capture.hooks._fail_open import (
@@ -70,6 +71,12 @@ class _Pending:
         return self.boundary.nested
 
 
+def _verdict(fn: Callable[..., Any]) -> Verdict | None:
+    """The hold verdict of this call, when *fn* is a gated body."""
+    owner = getattr(fn, "__self__", None)
+    return owner.verdict if isinstance(owner, Gate) else None
+
+
 class PythonToolHook:
     """Registers the capture sink for ``record.tool`` while installed."""
 
@@ -108,12 +115,12 @@ class PythonToolHook:
         try:
             value = fn(*args, **kwargs)
         except Exception as exc:
-            self._finish(pending, pending.close(), error=exc)
+            self._finish(pending, pending.close(), error=exc, verdict=_verdict(fn))
             raise
         except BaseException:
             pending.close()
             raise
-        self._finish(pending, pending.close(), value=value)
+        self._finish(pending, pending.close(), value=value, verdict=_verdict(fn))
         return value
 
     @tracked(TOOL_CALLS)
@@ -127,12 +134,12 @@ class PythonToolHook:
         try:
             value = await fn(*args, **kwargs)
         except Exception as exc:
-            self._finish(pending, pending.close(), error=exc)
+            self._finish(pending, pending.close(), error=exc, verdict=_verdict(fn))
             raise
         except BaseException:
             pending.close()
             raise
-        self._finish(pending, pending.close(), value=value)
+        self._finish(pending, pending.close(), value=value, verdict=_verdict(fn))
         return value
 
     # ── recording ───────────────────────────────────────────────────────────
@@ -158,16 +165,20 @@ class PythonToolHook:
     def _finish(
         self, pending: _Pending, nested: int, *,
         value: Any = None, error: BaseException | None = None,
+        verdict: Verdict | None = None,
     ) -> None:
         # Recording never raises into the workload; a failure is logged and
         # counted in capture-health.json rather than silently dropped.
         with fail_open("record.tool", TOOL_CALLS_STREAM):
-            record = self.build_record(pending, nested, value=value, error=error)
+            record = self.build_record(
+                pending, nested, value=value, error=error, verdict=verdict
+            )
             get_current_writer(self._writer).append_tool_call(record)
 
     def build_record(
         self, pending: _Pending, nested: int, *,
         value: Any = None, error: BaseException | None = None,
+        verdict: Verdict | None = None,
     ) -> dict[str, Any]:
         from novafabric.capture.record import _payloads_enabled
 
@@ -238,6 +249,12 @@ class PythonToolHook:
             # Kept whenever capture may keep it -- even on a record that is not
             # servable for another reason -- so the value is evidence either way.
             record["result"] = encoded.result
+        if verdict is not None:
+            ext.update(verdict.extensions())
+            if not verdict.executed:
+                # Nothing ran, so there is no outcome a replay could serve.
+                record["status"] = "denied"
+                reasons.append("the call was held and not run")
         if reasons:
             ext[codec.RESULT_CODEC_EXT] = codec.CODEC_NOT_SERVABLE
             ext[codec.NOT_SERVABLE_REASON_EXT] = "; ".join(reasons)

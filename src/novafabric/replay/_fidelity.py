@@ -123,6 +123,7 @@ from novafabric.replay._normalize import NORMALIZER_ID, normalize_volatile
 from novafabric.replay._reach import Reach
 from novafabric.replay._request_compare import (
     REQUEST_CHECK_REWRITTEN,
+    SWAPPED_REQUEST_EVENT,
     TIME_ONLY_NOTE,
     TIME_ONLY_OUTCOME,
 )
@@ -167,7 +168,8 @@ REQUIRED_CHECKS: tuple[str, ...] = (
 #: ``stream_bytes``, when a streamed call was served from the capsule;
 #: ``network_coverage``, when the replay cannot say that it saw every connection attempt;
 #: ``recorded_calls_read``, when lines of a recorded call stream could not be read;
-#: ``served_call_identity``, when served replies appear swapped between calls.
+#: ``served_call_identity``, when served replies appear swapped between calls or a
+#: served MCP tool result may be another call's.
 REQUIRED_WHEN_PRESENT: tuple[str, ...] = (
     "stream_bytes", "network_coverage", "recorded_calls_read", "served_call_identity",
 )
@@ -1351,6 +1353,13 @@ def coverage_gap_words(gaps: Iterable[Any]) -> str:
     return " and ".join(parts)
 
 
+def _unlisted_library_words(libraries: Iterable[str]) -> str:
+    """Name the ``unlisted_native_libraries``, the first few of them."""
+    names = sorted(libraries)
+    more = f" and {len(names) - 5} more" if len(names) > 5 else ""
+    return f"compiled code that can open connections ({', '.join(names[:5])}{more}) loaded"
+
+
 def _coverage_check(report: ReplayContractReport) -> FidelityCheck | None:
     """``None`` when every process of the tree reported in and no gap is known.
 
@@ -1362,11 +1371,13 @@ def _coverage_check(report: ReplayContractReport) -> FidelityCheck | None:
         return None
     if coverage == COVERAGE_NONE:
         why = "no network observer reported in"
-    elif report.network_observation_gaps:
-        why = (
-            f"{coverage_gap_words(sorted(report.network_observation_gaps))} in an observed "
-            "process, whose connections are not seen"
-        )
+    elif report.network_observation_gaps or report.unlisted_native_libraries:
+        parts = []
+        if report.network_observation_gaps:
+            parts.append(coverage_gap_words(sorted(report.network_observation_gaps)))
+        if report.unlisted_native_libraries:
+            parts.append(_unlisted_library_words(report.unlisted_native_libraries))
+        why = f"{' and '.join(parts)} in an observed process, whose connections are not seen"
     elif report.child_processes_unobserved:
         why = f"{report.child_processes_unobserved} child process(es) did not report in"
     else:
@@ -1403,30 +1414,67 @@ def _records_read_check(unreadable: Mapping[str, int] | None) -> FidelityCheck |
     )
 
 
-def _served_identity_check(events: list[dict[str, Any]]) -> FidelityCheck | None:
-    """``None`` unless a served reply appears to be another recorded call's.
-
-    Where changed requests are allowed this is no divergence, so the check is ``null``:
-    the verdict is not ``faithful``, and nothing is reported unequal.
-    """
-    swapped = [
-        ev for ev in events if ev.get("event") == "model_request" and ev.get("swapped")
+def _request_outcomes(events: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The ``model_request`` events, those later shown to be swapped marked so."""
+    swapped = {
+        (ev.get("surface"), ev.get("call_index"))
+        for ev in events if ev.get("event") == SWAPPED_REQUEST_EVENT
+    }
+    return [
+        {**ev, "outcome": "mismatched", "swapped": True}
+        if (ev.get("surface"), ev.get("call_index")) in swapped else ev
+        for ev in events if ev.get("event") == "model_request"
     ]
-    if not swapped:
+
+
+def _served_identity_check(events: list[dict[str, Any]]) -> FidelityCheck | None:
+    """``None`` unless a served reply or tool result is, or may be, another recorded
+    call's.
+
+    Neither is a divergence here, so the check is ``null``: the verdict is not
+    ``faithful``, and nothing is reported unequal.
+    """
+    requests = _request_outcomes(events)
+    swapped = [ev for ev in requests if ev.get("swapped")]
+    unknown = [ev for ev in requests if ev.get("uncertain") and not ev.get("swapped")]
+    uncertain = [
+        ev for ev in events
+        if ev.get("event") == "tool_mocked" and ev.get("answer_uncertain")
+    ]
+    if not swapped and not unknown and not uncertain:
         return None
-    listed = ", ".join(
-        f"{ev.get('surface')}:{ev.get('model_call_id')}" for ev in swapped[:5]
-    )
-    if len(swapped) > 5:
-        listed += f" (+{len(swapped) - 5} more)"
-    return FidelityCheck(
-        "served_call_identity", None,
-        note=(
+    notes = []
+    if swapped:
+        listed = ", ".join(
+            f"{ev.get('surface')}:{ev.get('model_call_id')}" for ev in swapped[:5]
+        )
+        if len(swapped) > 5:
+            listed += f" (+{len(swapped) - 5} more)"
+        notes.append(
             f"{len(swapped)} served call(s) sent exactly another recorded call's request, "
-            "and the two calls finished in the other order than they were made, so their "
-            f"replies appear swapped: {listed}"
-        ),
-    )
+            "and the two calls finished in the other order than they were made, or each "
+            f"was sent the other's, so their replies appear swapped: {listed}"
+        )
+    if unknown:
+        notes.append(
+            f"{len(unknown)} served call(s) may have been given another call's reply: their "
+            "requests differ only in dates or times from more than one recorded request, "
+            "and those calls finished in another order than they were made and were "
+            f"answered differently: {_listed_requests(unknown)}"
+        )
+    if uncertain:
+        listed = ", ".join(
+            f"{ev.get('tool_name')}:{ev.get('record_id')}" for ev in uncertain[:5]
+        )
+        if len(uncertain) > 5:
+            listed += f" (+{len(uncertain) - 5} more)"
+        notes.append(
+            f"{len(uncertain)} served MCP call(s) may have been given another call's result: "
+            "calls of one tool with the same arguments, on one server or on another MCP "
+            "server of the same or no name, ran at the same time and were answered "
+            f"differently: {listed}"
+        )
+    return FidelityCheck("served_call_identity", None, note="; ".join(notes))
 
 
 def served_recorded_call(events: list[dict[str, Any]]) -> bool:
@@ -1474,7 +1522,7 @@ def model_request_check(
     (a heuristic). *enforced*: the
     check decides the verdict once a served request exists (else advisory)."""
     name = "model_request_content"
-    outcomes = [ev for ev in events if ev.get("event") == "model_request"]
+    outcomes = _request_outcomes(events)
     differing = [ev for ev in outcomes if ev.get("outcome") == "mismatched"]
     time_only = [ev for ev in outcomes if ev.get("outcome") == TIME_ONLY_OUTCOME]
     matched = sum(1 for ev in outcomes if ev.get("outcome") == "matched")

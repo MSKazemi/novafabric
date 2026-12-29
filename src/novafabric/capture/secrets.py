@@ -1120,6 +1120,9 @@ _SCAN_TARGETS = [
     # A tool name, a reason or an argument summary can hold a secret. The generic
     # kind, so the secret-redaction schema's closed enum is unchanged.
     ("tool-permission-events.jsonl", "capsule-file"),
+    # Identifiers are checked when a receipt is recorded; scanned again here like
+    # every other stream, and reached by configured masking rules.
+    ("gateway_receipts.jsonl", "capsule-file"),
 ]
 
 # Public alias: the structured streams. The ADR-0135 masking pipeline walks these

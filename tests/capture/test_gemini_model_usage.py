@@ -304,7 +304,7 @@ def test_reading_an_interaction_back_does_not_count_it_again(capsule: Path) -> N
     record = _record(capsule)
     assert record["gen_ai.response.model"] == "gemini-fx-001"
     assert record["nova.usage"] == {}
-    assert record["gen_ai.usage.input_tokens"] == 0
+    assert "gen_ai.usage.input_tokens" not in record
 
 
 # A cancel call replies with the Interaction resource. The API reference does not say
@@ -330,8 +330,8 @@ def test_a_cancel_reply_counts_no_tokens_and_says_so(
     record = _record(capsule)
     assert record["gen_ai.response.model"] == "gemini-fx-001"
     assert record["nova.usage"] == {}
-    assert record["gen_ai.usage.input_tokens"] == 0
-    assert record["gen_ai.usage.output_tokens"] == 0
+    assert "gen_ai.usage.input_tokens" not in record
+    assert "gen_ai.usage.output_tokens" not in record
     assert "cancel" in record["extensions"][USAGE_NOT_RECORDED]
 
 
@@ -342,7 +342,8 @@ def test_a_cancel_path_written_another_way_counts_no_tokens(capsule: Path) -> No
     for tail in tails:
         _send(HOST + INTERACTIONS + tail, _interaction(usage=INTERACTION_USAGE))
     records = _records(capsule)
-    assert [r["gen_ai.usage.input_tokens"] for r in records] == [0] * len(tails)
+    assert not any("gen_ai.usage.input_tokens" in r for r in records)
+    assert len(records) == len(tails)
     assert all(USAGE_NOT_RECORDED in r["extensions"] for r in records)
 
 
@@ -372,7 +373,7 @@ def test_the_api_proxy_reads_a_cancel_path_with_a_query(tmp_path: Path, tail: st
         proxy.serve_one_request_for_test(
             method="POST", path=INTERACTIONS + tail, headers={}, body=b"")
     record = _record(writer.capsule_dir)
-    assert record["gen_ai.usage.input_tokens"] == 0
+    assert "gen_ai.usage.input_tokens" not in record
     assert "cancel" in record["extensions"][USAGE_NOT_RECORDED]
 
 
@@ -381,7 +382,7 @@ def test_cancelling_a_finished_interaction_counts_it_once(capsule: Path) -> None
     _send(CANCEL_URLS[0], _interaction(usage=INTERACTION_USAGE))
     lines = (capsule / "model-calls.jsonl").read_text().splitlines()
     records = [json.loads(line) for line in lines]
-    assert [r["gen_ai.usage.input_tokens"] for r in records] == [7, 0]
+    assert [r.get("gen_ai.usage.input_tokens") for r in records] == [7, None]
     assert [USAGE_NOT_RECORDED in r["extensions"] for r in records] == [False, True]
 
 
@@ -412,7 +413,7 @@ def test_the_api_proxy_counts_no_tokens_of_a_cancel_reply(tmp_path: Path) -> Non
             method="POST", path=INTERACTIONS + "/int_1/cancel", headers={}, body=b"")
     record = _record(writer.capsule_dir)
     assert record["nova.usage"] == {}
-    assert record["gen_ai.usage.input_tokens"] == 0
+    assert "gen_ai.usage.input_tokens" not in record
     assert "cancel" in record["extensions"][USAGE_NOT_RECORDED]
 
 

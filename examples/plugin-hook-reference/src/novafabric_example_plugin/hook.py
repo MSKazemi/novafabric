@@ -144,6 +144,12 @@ class ExampleHook:
         model: str, prompt: str, response: dict[str, Any],
     ) -> None:
         usage = response.get("usage") or {}
+        # Only the counts the provider sent: an unreported one is left out, not 0.
+        counts = {
+            name: usage[name]
+            for name in ("input_tokens", "output_tokens")
+            if isinstance(usage.get(name), int)
+        }
         # Mirror the OTel GenAI semconv field shape used by the built-in
         # hooks. A plugin records into the same model-calls.jsonl as
         # everything else; the capsule's reader doesn't know (or care)
@@ -167,15 +173,9 @@ class ExampleHook:
                             "content": response.get("completion", "")},
                 "finish_reason": "stop",
             }],
-            "gen_ai.usage.input_tokens": int(usage.get("input_tokens", 0) or 0),
-            "gen_ai.usage.output_tokens": int(usage.get("output_tokens", 0) or 0),
-            # The two fields above are required, so they hold 0 when the provider sent
-            # nothing. This block holds only the counts it did send.
-            "nova.usage": {
-                name: usage[name]
-                for name in ("input_tokens", "output_tokens")
-                if isinstance(usage.get(name), int)
-            },
+            **{f"gen_ai.usage.{name}": count for name, count in counts.items()},
+            # Required whenever a count above is left out.
+            "nova.usage": counts,
             "status": "success",
             "extensions": {
                 # Plugins get their own slot under `extensions` so the
@@ -204,8 +204,6 @@ class ExampleHook:
             "gen_ai.response.model": model,
             "gen_ai.request.messages": [{"role": "user", "content": prompt}],
             "gen_ai.response.choices": [],
-            "gen_ai.usage.input_tokens": 0,
-            "gen_ai.usage.output_tokens": 0,
             "nova.usage": {},
             "status": "error",
             "error": {

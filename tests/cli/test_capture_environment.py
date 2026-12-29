@@ -6,6 +6,7 @@ import sys
 from pathlib import Path
 
 import pytest
+import typer
 import yaml
 from _help_assert import assert_flag_in_help
 from typer.testing import CliRunner
@@ -141,3 +142,11 @@ def test_validate_passes_old_capsule_without_environment(tmp_path: Path) -> None
     result = runner.invoke(app, ["validate", str(_single_capsule_dir(runs_dir))])
     assert result.exit_code == 0
     assert "Valid capsule" in result.output
+
+
+def test_the_runner_option_help_says_where_the_keys_are_listed() -> None:
+    """Keys differ per runner, so the one example in the help cannot name them all."""
+    capture = typer.main.get_command(app).commands["capture"]  # type: ignore[attr-defined]
+    option = next(p for p in capture.params if p.name == "runner_options")
+
+    assert "docs/operator-guide.md" in option.help

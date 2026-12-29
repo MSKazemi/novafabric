@@ -257,6 +257,11 @@ function ToolBubble({
             <span className="text-[10px] font-mono text-[var(--color-text-faint)] tabular-nums">
               {durationText(data.raw)}
             </span>
+            {data.mutates === undefined && (
+              <span className="text-2xs uppercase tracking-wider text-[var(--color-text-faint)]">
+                mutation not recorded
+              </span>
+            )}
             {data.mutates && (
               <span className="text-[9px] uppercase tracking-wider px-1 py-px rounded bg-[color-mix(in_oklab,var(--color-status-pending)_15%,transparent)] text-[var(--color-status-pending)]">
                 mutating

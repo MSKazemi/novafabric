@@ -169,7 +169,7 @@ def test_abandoned_anthropic_stream_has_no_output_count(capsule: Path) -> None:
     _stream(ANTHROPIC_URL, ANTHROPIC_SSE, read=2)
     record = _record(capsule)
     assert record["gen_ai.usage.input_tokens"] == 11
-    assert record["gen_ai.usage.output_tokens"] == 0
+    assert "gen_ai.usage.output_tokens" not in record
     assert "output_tokens" not in record["nova.usage"]
     assert "gen_ai.response.finish_reasons" not in record
 
@@ -364,7 +364,7 @@ def test_cohere_cut_stream_invents_nothing(capsule: Path) -> None:
     _stream(COHERE_URL, COHERE_SSE, read=2)
     record = _record(capsule)
     assert record["nova.usage"] == {}
-    assert record["gen_ai.usage.output_tokens"] == 0
+    assert "gen_ai.usage.output_tokens" not in record
     assert "gen_ai.response.finish_reasons" not in record
 
 

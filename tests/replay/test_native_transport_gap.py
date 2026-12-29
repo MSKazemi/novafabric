@@ -24,6 +24,7 @@ import importlib
 import importlib.util
 import json
 import socket
+import struct
 import subprocess
 import sys
 import threading
@@ -38,11 +39,16 @@ from typer.testing import CliRunner
 
 from novafabric.cli.main import app
 from novafabric.replay._child_observer import (
+    NATIVE_LIBRARY_CAP,
+    NATIVE_LIBRARY_EVENT,
     NATIVE_TRANSPORT_EVENT,
     NATIVE_TRANSPORTS,
     UNOBSERVED_PATHS,
     EventLog,
+    NativeLibraryObserver,
     NativeTransportObserver,
+    library_name,
+    opens_connections,
 )
 from novafabric.replay._contract import summarize
 from novafabric.replay._hermetic import HermeticUnavailableError, select_sandbox
@@ -134,6 +140,21 @@ elif STEP == "novafabric":
 elif STEP.startswith("native:"):
     import importlib
     importlib.import_module(STEP.partition(":")[2]).request(PORT)
+elif STEP == "libpq":
+    # A compiled client that is in no list: libpq dials from C.
+    import psycopg
+    try:
+        psycopg.connect(host="127.0.0.1", port=PORT, user="u", dbname="d", connect_timeout=3)
+    except psycopg.OperationalError:
+        pass  # the listener does not speak the protocol: the connection is the point
+elif STEP == "unlisted-child":
+    import subprocess
+    subprocess.run([sys.executable, "-c", f"import acme_http; acme_http.request({PORT})"],
+                   check=True, cwd=os.getcwd())
+elif STEP == "compiled-only":
+    import pydantic_core
+    from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+    AESGCM(AESGCM.generate_key(128)).encrypt(b"0" * 12, b"x", None)
 elif STEP == "nothing":
     pass
 with open(os.environ["AGENT_OUT"], "w") as f:
@@ -367,6 +388,47 @@ def test_a_request_through_a_native_http_client_leaves_coverage_partial(
     assert strict.exit_code == 4, strict.output
 
 
+@pytest.mark.skipif(sys.platform != "linux", reason="reads /proc/self/maps")
+@pytest.mark.parametrize(
+    ("step", "library"),
+    [("native:acme_http", "ctypes"), ("unlisted-child", "ctypes"), ("libpq", "psycopg_binary")],
+)
+def test_a_request_through_native_code_in_no_list_leaves_coverage_partial(
+    work: Workload, step: str, library: str
+) -> None:
+    """The list of transports is closed; what a run may claim must not depend on it."""
+    if step == "libpq":
+        pytest.importorskip("psycopg")  # first: psycopg_binary refuses to be
+        pytest.importorskip("psycopg_binary")
+    (work.root / "acme_http.py").write_text(NATIVE_CLIENT)
+    result, doc = work.run(step)
+    assert result.exit_code == 0, result.output
+    assert work.listener.take() >= 1  # the oracle: the request left the process
+    contract = doc["replay_contract"]
+    assert contract["network_connections_live"] == 0  # ... and was not counted
+    assert contract["network_observation_coverage"] == "partial"
+    # The published list of gaps is closed, so the name is in the verdict's reason.
+    assert "network_observation_gaps" not in contract
+    fidelity = doc["fidelity"]
+    assert fidelity["verdict"] == "not_compared", fidelity
+    assert library in fidelity["reason"]
+    flat = _flat(result.output)
+    assert library in flat and "lower bound" in flat
+    strict, _ = work.replay(next(work.runs.iterdir()), "--require-faithful")
+    assert strict.exit_code == 4, strict.output
+    assert library in _flat(strict.output)
+
+
+def test_compiled_code_that_opens_no_connection_costs_no_verdict(work: Workload) -> None:
+    """Most compiled extensions cannot dial. `cryptography` holds OpenSSL's code to, and offers
+    no way to call it."""
+    pytest.importorskip("cryptography")
+    result, doc = work.run("compiled-only", "--require-faithful")
+    assert doc["replay_contract"]["network_observation_coverage"] == "complete", doc
+    assert doc["fidelity"]["verdict"] == "faithful", doc["fidelity"]
+    assert result.exit_code == 0, result.output
+
+
 # ── --hermetic stops a native transport at the kernel ───────────────────────
 
 
@@ -445,6 +507,27 @@ def test_an_unknown_transport_is_ignored_never_a_crash_or_a_gap(event: dict[str,
     out = _fold([event])
     assert "network_observation_gaps" not in out
     assert out["network_observation_coverage"] == _fold([])["network_observation_coverage"]
+
+
+def test_an_unlisted_library_makes_coverage_partial_and_is_no_listed_gap() -> None:
+    out = _fold([{"event": NATIVE_LIBRARY_EVENT, "pid": 11, "library": "acme"}])
+    assert out["network_observation_coverage"] == "partial"
+    assert "network_observation_gaps" not in out
+    assert out.keys() == _fold([]).keys()  # the published shape is the same
+
+
+@pytest.mark.parametrize("library", [None, 7, "", "x" * 5000, "a\x1b[31m\nb"])
+def test_a_library_event_with_a_damaged_name_still_makes_coverage_partial(library: Any) -> None:
+    """The event says that a library was loaded; a bad name must not read as none."""
+    report = summarize(
+        [], [],
+        [{"event": "network_observer_installed", "pid": 10},
+         {"event": NATIVE_LIBRARY_EVENT, "pid": 10, "library": library}],
+        divergence_policy="fail", substitute_tools=True,
+    )
+    assert report.network_observation_coverage == "partial"
+    (name,) = report.unlisted_native_libraries
+    assert name and len(name) <= 80 and name.isprintable()
 
 
 def test_without_a_network_observer_there_is_no_coverage_to_make_partial() -> None:
@@ -705,3 +788,170 @@ def test_novafabrics_own_capture_and_exporter_modules_do_not_create_a_gap(tmp_pa
     assert result["imported"] > 200, result  # it really imported NovaFabric, not nothing
     assert result["loaded"] == [], result
     assert not log.exists() or log.read_text() == ""
+
+
+# ── native code in no list ───────────────────────────────────────────────────
+
+
+def _elf(
+    symbols: list[tuple[str, bool]], *, bits: int = 64, order: str = "<", sections: str = "",
+    dynsym: bool = True,
+) -> bytes:
+    """A shared object with only a symbol table: ``[(name, imported)]``."""
+    names, table = b"\0", bytes(24 if bits == 64 else 16)
+    for name, imported in symbols:
+        at, names = len(names), names + name.encode() + b"\0"
+        index = 0 if imported else 1
+        table += (
+            struct.pack(order + "IBBHQQ", at, 0x12, 0, index, 0, 0) if bits == 64
+            else struct.pack(order + "IIIBBH", at, 0, 0, 0x12, 0, index)
+        )
+    titles = b"\0.dynsym\0" + sections.encode() + b"\0"
+    head = 64 if bits == 64 else 52
+    at_table, at_names = head, head + len(table)
+    at_titles = at_names + len(names)
+    form = order + ("IIQQQQIIQQ" if bits == 64 else "IIIIIIIIII")
+    rows = [(0,) * 10, (1, 11 if dynsym else 1, 0, 0, at_table, len(table), 2, 0, 0, 0),
+            (0, 3, 0, 0, at_names, len(names), 0, 0, 0, 0),
+            (0, 3, 0, 0, at_titles, len(titles), 0, 0, 0, 0),
+            (9, 1, 0, 0, 0, 0, 0, 0, 0, 0)]  # named by *sections*
+    at_rows = at_titles + len(titles)
+    ident = b"\x7fELF" + bytes([2 if bits == 64 else 1, 1 if order == "<" else 2, 1]) + bytes(9)
+    size = struct.calcsize(form)
+    header = ident + (
+        struct.pack(order + "HHIQQQIHHHHHH", 3, 62, 1, 0, 0, at_rows, 0, 64, 0, 0, size, 5, 3)
+        if bits == 64
+        else struct.pack(order + "HHIIIIIHHHHHH", 3, 3, 1, 0, 0, at_rows, 0, 52, 0, 0, size, 5, 3)
+    )
+    return header + table + names + titles + b"".join(struct.pack(form, *row) for row in rows)
+
+
+@pytest.mark.parametrize("bits", [64, 32])
+@pytest.mark.parametrize("order", ["<", ">"])
+def test_a_library_that_imports_a_socket_call_can_open_connections(
+    tmp_path: Path, bits: int, order: str
+) -> None:
+    def says(symbols: list[tuple[str, bool]], **more: Any) -> bool:
+        (tmp_path / "lib.so").write_bytes(_elf(symbols, bits=bits, order=order, **more))
+        return opens_connections(str(tmp_path / "lib.so"))
+
+    for call in ("connect", "sendto", "sendmsg", "sendmmsg"):
+        assert says([("malloc", True), (call, True)])
+    assert not says([("malloc", True), ("SSL_connect", True), ("getaddrinfo", True)])
+    assert not says([("malloc", True), ("connect", False)])  # its own function of that name
+    # The Go runtime makes its system calls itself, so its imports show nothing.
+    assert says([("malloc", True)], sections=".go.buildinfo")
+
+
+@pytest.mark.parametrize(
+    "data",
+    [_elf([], dynsym=False), _elf([("malloc", True)])[:200], b"\x7fELF", b"\x7fELF" + b"\xff" * 300],
+)
+def test_a_library_that_cannot_be_read_may_open_connections(tmp_path: Path, data: bytes) -> None:
+    (tmp_path / "lib.so").write_bytes(data)
+    assert opens_connections(str(tmp_path / "lib.so"))
+    assert opens_connections(str(tmp_path / "gone.so (deleted)"))
+
+
+def test_a_mapped_file_that_is_no_library_opens_none(tmp_path: Path) -> None:
+    (tmp_path / "cache.bin").write_bytes(b"\0" * 100)
+    assert not opens_connections(str(tmp_path / "cache.bin"))
+    assert not opens_connections(str(tmp_path / "ffi1234 (deleted)"))
+
+
+@pytest.mark.parametrize(
+    ("path", "name"),
+    [
+        ("/v/lib/python3.12/site-packages/hf_xet/hf_xet.abi3.so", "hf_xet"),
+        ("/v/lib/python3.12/site-packages/psycopg_binary.libs/libpq-e9.so.5", "psycopg_binary"),
+        ("/v/lib/python3.12/site-packages/_duckdb.abi3.so", "_duckdb"),
+        ("/usr/lib/python3/dist-packages/acme/x.so", "acme"),
+        ("/home/someone/secret-project/libcurl.so.4.8.0", "libcurl"),
+    ],
+)
+def test_the_name_of_a_library_is_its_package_never_its_path(path: str, name: str) -> None:
+    assert library_name(path) == name
+
+
+class _Libraries(_Sink):
+    @property
+    def names(self) -> list[str]:
+        return [f["library"] for e, f in self.events if e == NATIVE_LIBRARY_EVENT]
+
+
+def _maps(tmp_path: Path, *paths: str, access: str = "r-xp") -> Path:
+    file = tmp_path / "maps"
+    file.write_text("".join(f"7f00-7f01 {access} 0000 08:01 42   {p}\n" for p in paths))
+    return file
+
+
+def test_a_library_is_reported_once_and_known_ones_never(tmp_path: Path) -> None:
+    site = tmp_path / "site-packages"
+    dials = _elf([("connect", True)])
+    paths = []
+    for name in ("acme/a.so", "acme.libs/liba-1.so.2", "grpc/_cython/cygrpc.so", "uvloop/loop.so",
+                 "cryptography/hazmat/bindings/_rust.abi3.so", "pillow.libs/libxcb-90.so.1.1.0",
+                 "libc.so.6", "libcrypto.so.3", "libdb-5.3.so", "libnss_resolve.so.2", "libnss3.so", "plain.so"):
+        (site / name).parent.mkdir(parents=True, exist_ok=True)
+        (site / name).write_bytes(_elf([("malloc", True)]) if name == "plain.so" else dials)
+        paths.append(str(site / name))
+    sink = _Libraries()
+    obs = NativeLibraryObserver(sink, maps=str(_maps(tmp_path, *paths, "[vdso]")))
+    obs.sweep()
+    obs.sweep()
+    # grpc and uvloop report themselves, by use.
+    assert sink.names == ["acme", "libnss3"]
+
+
+def test_a_library_mapped_only_as_data_is_not_loaded(tmp_path: Path) -> None:
+    (tmp_path / "a.so").write_bytes(_elf([("connect", True)]))
+    sink = _Libraries()
+    maps = _maps(tmp_path, str(tmp_path / "a.so"), access="r--p")
+    NativeLibraryObserver(sink, maps=str(maps)).sweep()
+    assert sink.names == []
+
+
+def test_the_library_events_of_a_process_are_bounded(tmp_path: Path) -> None:
+    paths = []
+    for i in range(NATIVE_LIBRARY_CAP + 30):
+        (tmp_path / f"lib{i}.so").write_bytes(_elf([("connect", True)]))
+        paths.append(str(tmp_path / f"lib{i}.so"))
+    sink = _Libraries()
+    NativeLibraryObserver(sink, maps=str(_maps(tmp_path, *paths))).sweep()
+    assert len(sink.names) == NATIVE_LIBRARY_CAP
+
+
+def test_a_process_whose_libraries_cannot_be_listed_goes_on(tmp_path: Path) -> None:
+    obs = NativeLibraryObserver(_Libraries(), maps=str(tmp_path / "none"))
+    assert obs.install() is False
+    obs.sweep()  # never raises
+    obs.uninstall()
+
+
+_KILLED = r"""
+import os, sys
+from novafabric.replay._child_observer import EventLog, NativeLibraryObserver
+assert NativeLibraryObserver(EventLog(sys.argv[1])).install()
+import {module}
+os._exit(0)  # no atexit: as a server that is killed
+"""
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="reads /proc/self/maps")
+@pytest.mark.parametrize(
+    ("module", "names"), [("psycopg", ["psycopg_binary"]), ("pydantic_core", [])]
+)
+def test_a_library_is_reported_when_it_is_loaded(
+    tmp_path: Path, module: str, names: list[str]
+) -> None:
+    if importlib.util.find_spec(module.partition(".")[0]) is None:
+        pytest.skip(f"{module} is not installed")
+    log = tmp_path / "events.jsonl"
+    done = subprocess.run(
+        [sys.executable, "-c", _KILLED.replace("{module}", module), str(log)],
+        capture_output=True, text=True, timeout=60,
+        env={"PATH": "/usr/bin:/bin", "HOME": str(tmp_path), "PYTHONPATH": str(REPO / "src")},
+    )
+    assert done.returncode == 0, done.stderr
+    lines = [json.loads(x) for x in log.read_text().splitlines()] if log.exists() else []
+    assert [x["library"] for x in lines] == names

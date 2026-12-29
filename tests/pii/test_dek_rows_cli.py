@@ -17,6 +17,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from retention.test_hold_during_delete import _Placement
 from typer.testing import CliRunner, Result
 
 from novafabric.audit import AuditEventType, AuditLog
@@ -29,7 +30,7 @@ from novafabric.pii.dek.store import (
     dek_fingerprint,
 )
 from novafabric.registry.store import get_connection, init_schema
-from novafabric.retention.holds import place_hold
+from novafabric.retention.holds import WAITED_FOR_DELETE, place_hold
 from novafabric.storage._local_worm import LocalWormAdapter
 
 PEPPER = "dek-row-pepper"
@@ -984,3 +985,44 @@ def test_a_backup_set_says_that_it_leaves_the_row_backups_out(
         assert member is not None
         coverage = json.loads(member.read())["coverage"]
     assert [c["status"] for c in coverage if c["component"] == "dek-row-backups"] == ["excluded"]
+
+
+# -- a hold placed while the row is removed ---------------------------------
+
+
+def test_a_placement_waits_while_a_row_is_removed(
+    home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    pytest.importorskip("fcntl")
+    _damage(home, "dek_hex")
+    row_id = _row_id()
+    placement = _Placement()
+    real = dek_rows._commit_with_record
+
+    def commit(*args: Any, **kwargs: Any) -> Any:
+        placement.start()  # after the last read of the holds, before the row is gone
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(dek_rows, "_commit_with_record", commit)
+
+    done = _run(
+        "remove", row_id, "--retention-months", "0", "--confirm", "--no-erasure-record"
+    )
+
+    placement.finish()
+    assert done.exit_code == 0, done.output
+    assert not placement.returned_early, "the hold was accepted and the key still destroyed"
+    assert WAITED_FOR_DELETE in placement.warnings
+
+
+def test_a_row_stays_when_the_holds_cannot_be_locked(home: Path) -> None:
+    pytest.importorskip("fcntl")
+    _damage(home, "dek_hex")
+    before = _table(home)
+    (home / "registries" / ".delete.lock").mkdir(parents=True)
+
+    done = _remove("--confirm", "--no-erasure-record")
+
+    assert done.exit_code == 1, done.output
+    assert "cannot be locked" in " ".join(done.output.split())
+    _unchanged(home, before)

@@ -163,6 +163,10 @@ of sixty-six read commands can also [run on the server](#parity-classification-a
 - **Options that are on by default** (`capture --daemon`, `aibom generate --include-datasets`,
   `kg build --validate`, `kg build-provenance --validate`) start ticked. Clearing one writes its off flag,
   for example `--no-daemon`.
+- **A repeatable option takes one value per line** *(experimental)*. The command repeats the option for
+  each line (`--score accuracy=1 --score tone=pass`); blank lines are left out. A required one that holds
+  no line blocks Copy. The `--runner-option` fields of `nova capture` are the four Docker fields, not a
+  free list.
 
 The form knows what the `nova` parser requires, and a few values the curated forms mark as required. It
 does not know rules between options, such as *a capsule directory or `--all`*: there the command itself
@@ -477,7 +481,8 @@ the run's actions: **Replay dry-run**, **Forensic replay**, **Export evidence** 
 the usual confirm dialog with its CLI equivalent) and **Copy link**. The view switcher is a
 keyboard tablist (←/→, Home/End):
 
-- **Inspect / Trace** — manifest, model and tool calls, waterfall. The Trace view's
+- **Inspect / Trace** — manifest, model and tool calls, waterfall. A tool call whose record does not say
+  whether it changes state is marked `mutation not recorded`. The Trace view's
   Waterfall shares the selected event with the Events view; see *Synchronized trace*
   below.
 - **Events** — every model call, HTTP attempt and tool call in one list, with where each
@@ -1133,8 +1138,9 @@ could be hidden: a listed bundle failed its check, so the list cannot say every 
 server's list was cut.
 
 The other `nova evidence` commands are under **Commands that run in a terminal**, each **Copy only**
-with its reason: `sample-index`, `export-selection`, `bind-custody`, `attest-replay` and `runai import`
-sign with a private key on the host, and `verify-sample`, `check-admissibility` and `runai verify` need
+with its reason: `sample-index`, `export-selection`, `bind-custody`, `attest-replay`, `runai import` and
+`k8s-audit import` *(experimental)* sign with a private key on the host, and `verify-sample`,
+`check-admissibility`, `runai verify`, `k8s-audit verify` and `k8s-audit bind` *(experimental)* need
 a file you hold, which this screen does not upload. On a server started with `--console-read`, the form of
 `evidence runai verify` in the Commands tab takes the files and
 [runs the check](#checks-of-a-file-you-hold-experimental) *(experimental)*.
@@ -2158,6 +2164,11 @@ The supported deployment is the bundled one: the dashboard and the server come f
 | A flag-dependent capability left off (`topology` without `--topology`) | Configuration, not a version difference: names the flag | "a flag left off is configuration, not a version difference" |
 | Topology viewer | Ships in the same wheel and is served by the same server; since this change *(experimental)* it reads `GET /api/version` once and shows a notice when the contract MAJOR differs, or the server's `identity.topology_protocols` lacks the stream protocol or a data format the viewer decodes. It blocks nothing, and says nothing about an answer it cannot read. A viewer opened on another origin receives a read-only credential from the server (`POST /api/topology/credential`, since v0.121.0); a server without that route gives it nothing and the viewer says its token is missing | `server-compat.test.tsx`, `test_topology_viewer_version_pins.py`, `test_topology_viewer_credential.py`, `topology-launcher-url.test.ts` |
 | A browser holding an old page after an upgrade | The server answers every HTML page with `Cache-Control: no-cache` (since v0.121.0), so the browser asks again before using it; the hashed files under `/_astro/` and `/topology/assets/` are left to the browser, and a new build names them differently | `test_static_html_is_revalidated.py` |
+
+**NOT_RUN:** the topology viewer of one release against a running server of another. Its notice is
+checked with constructed `/api/version` answers only (`server-compat.test.tsx`), and the two-release
+browser check (`mixed-version.spec.ts`) does not open the viewer. A live topology stream from a server
+that speaks another protocol version has not been run.
 
 **Not supported and not tested:** the dashboard served from one release against a server of another
 (a standalone UI with a remote backend), and any N/N-1 promise between releases. When the contract
@@ -3455,8 +3466,9 @@ exports as:
 ## Parity classification (ADR-0200; shipped v0.64.0)
 
 `ui/dashboard/src/components/dashboard/commands/commandParity.json` classifies **every**
-`nova` CLI command as `real-panel` (a wired dashboard panel exists), `builder-only`
-(copy-only Commands-tab builder), or `cli-only` with a mandatory reason
+`nova` CLI command as `real-panel` (a wired dashboard panel exists), `console-run`
+(*experimental*: no panel, but the Commands-tab form can run it on a server started with
+`--console-read`), `builder-only` (copy-only Commands-tab builder), or `cli-only` with a mandatory reason
 (process lifecycle, destructive filesystem operation, CI-oriented).
 `tests/serve/test_command_parity_classification.py` fails CI when a new CLI
 command lands unclassified — parity can no longer regress silently. For every `real-panel` command
@@ -3477,9 +3489,9 @@ address (`?tab=commands&cmdview=coverage&cov=cli`), so a filtered view can be sh
 you to copy. A form whose command a server can also run says so in its row: "Runs on a server started
 with --console-read (experimental)".
 
-A command keeps the class `builder-only` when a server can run it but no panel of its own shows the result: the
-class says where the result has a screen, and the read and upload tables
-(`consoleReadOperations.json`, `consoleUploadOperations.json`) say which forms offer **Run on the server**.
+A command of the read and upload tables (`consoleReadOperations.json`, `consoleUploadOperations.json`) that
+has no panel of its own has the class `console-run`; a guard holds the parity file and the two tables together.
+The Coverage view counts it as a form, because without `--console-read` it can only be copied.
 `trust-path verify` is a [console read](api-reference.md#console-read-operations-experimental) with no **Run**
 in its form, because the server takes its anchors as public-key text and the form has no field for one.
 

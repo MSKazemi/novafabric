@@ -147,11 +147,14 @@ def _maturity(command: str) -> str:
     return "works today" if usable else "experimental"
 
 
+_PLACE = {"console-run": "builder with Run", "builder-only": "builder only", "cli-only": "CLI only"}
+
+
 def _dashboard(entry: dict[str, str]) -> str:
     if entry["status"] == "real-panel":
         limited = ", **limited**" if "limited" in entry else ""
         return f"panel (`{entry['tab']}` tab){limited}"
-    return "builder only" if entry["status"] == "builder-only" else "CLI only"
+    return _PLACE[entry["status"]]
 
 
 def _anchor(title: str) -> str:
@@ -186,6 +189,9 @@ def _intro() -> list[str]:
         "| panel | A tab of `nova serve --experimental` does this job with its own controls. "
         "A panel need not offer every option of the command; **limited** means a note under "
         "the table says what else differs. |",
+        "| builder with Run | No panel. The Commands tab builds the command line for you to copy, "
+        "and on a server started with `--console-read` (experimental) it can also run it and "
+        "show the result. |",
         "| builder only | No panel. The Commands tab builds the command line for you to copy. |",
         "| CLI only | No panel, on purpose (the reason is [below](#cli-only)). The Commands "
         "tab has a copy form for these too: it never runs them. |",
@@ -196,8 +202,8 @@ def _intro() -> list[str]:
         "",
         "The console read operations (experimental, mounted only by `nova serve --experimental",
         "--console-read`) are not in the OpenAPI document, so these tables leave their routes out.",
-        "On such a server the Commands tab can run those commands, also the ones marked",
-        "**builder only**: see",
+        "On such a server the Commands tab can run those commands, among them every one marked",
+        "**builder with Run**: see",
         "[Console read operations](api-reference.md#console-read-operations-experimental).",
         "",
     ]
@@ -208,7 +214,8 @@ def _families(rows: list[tuple[str, str, str]], registry: dict[str, dict[str, st
         status = [registry[name]["status"] for name in names]
         works = sum(_maturity(name) == "works today" for name in names)
         return " | ".join(str(n) for n in (
-            len(names), status.count("real-panel"), status.count("builder-only"),
+            len(names), status.count("real-panel"), status.count("console-run"),
+            status.count("builder-only"),
             status.count("cli-only"), works))
 
     grouped: dict[str, list[str]] = {}
@@ -217,8 +224,8 @@ def _families(rows: list[tuple[str, str, str]], registry: dict[str, dict[str, st
     return [
         "## Command families",
         "",
-        "| Family | Commands | Panel | Builder only | CLI only | Works today |",
-        "|---|---:|---:|---:|---:|---:|",
+        "| Family | Commands | Panel | Builder with Run | Builder only | CLI only | Works today |",
+        "|---|---:|---:|---:|---:|---:|---:|",
         *(f"| [{family}](#{_anchor(family)}) | {counts(names)} |"
           for family, names in grouped.items()),
         f"| **All** | {counts([name for _, name, _ in rows])} |",
@@ -268,16 +275,23 @@ def _family_tables(
 def _without_panel(
     rows: list[tuple[str, str, str]], registry: dict[str, dict[str, str]],
 ) -> list[str]:
-    builder: dict[str, list[str]] = {}
-    for family, name, _ in rows:
-        if registry[name]["status"] == "builder-only":
-            builder.setdefault(family, []).append(f"`{name}`")
+    def listed(status: str) -> list[str]:
+        grouped: dict[str, list[str]] = {}
+        for family, name, _ in rows:
+            if registry[name]["status"] == status:
+                grouped.setdefault(family, []).append(f"`{name}`")
+        return [f"- **{family}:** {', '.join(names)}" for family, names in grouped.items()]
+
     return [
         "## Commands with no dashboard panel",
         "",
+        "### Builder with Run (experimental)",
+        "",
+        *listed("console-run"),
+        "",
         "### Builder only",
         "",
-        *(f"- **{family}:** {', '.join(names)}" for family, names in builder.items()),
+        *listed("builder-only"),
         "",
         "### CLI only",
         "",

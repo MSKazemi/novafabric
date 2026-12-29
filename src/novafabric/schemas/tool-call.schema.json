@@ -54,18 +54,11 @@
             "schema_version",
             "tool_call_id",
             "parent_span_id",
-            "started_at",
-            "finished_at",
-            "duration_ms",
             "tool_name",
             "tool_version",
             "tool_provider",
-            "transport",
-            "mutates",
             "mutation_class",
-            "arguments",
             "arguments_schema_ref",
-            "result",
             "result_schema_ref",
             "status",
             "agent_call_id"
@@ -91,17 +84,17 @@
     "started_at": {
       "type": "string",
       "format": "date-time",
-      "description": "UTC call start, microsecond precision (RFC 3339)."
+      "description": "UTC call start, microsecond precision (RFC 3339). Optional: absent means the source did not report it, which is unknown, never false, empty or zero."
     },
     "finished_at": {
       "type": "string",
       "format": "date-time",
-      "description": "UTC call end, microsecond precision (RFC 3339)."
+      "description": "UTC call end, microsecond precision (RFC 3339). Optional: absent means the source did not report it, which is unknown, never false, empty or zero."
     },
     "duration_ms": {
       "type": "integer",
       "minimum": 0,
-      "description": "Wall-clock duration in milliseconds."
+      "description": "Wall-clock duration in milliseconds. Optional: absent means the source did not report it, which is unknown, never false, empty or zero."
     },
     "tool_name": {
       "type": "string",
@@ -129,11 +122,11 @@
         "filesystem",
         "non-mcp"
       ],
-      "description": "Protocol used to invoke the tool."
+      "description": "Protocol used to invoke the tool. Optional: absent means the source did not report it, which is unknown, never false, empty or zero."
     },
     "mutates": {
       "type": "boolean",
-      "description": "True if the call modifies state outside the agent's local cache."
+      "description": "True if the call modifies state outside the agent's local cache. Optional: absent means the source did not report it, which is unknown, never false, empty or zero."
     },
     "mutation_class": {
       "type": "string",
@@ -149,7 +142,7 @@
     },
     "arguments": {
       "type": "object",
-      "description": "Structured arguments passed to the tool. Validated against arguments_schema_ref if present."
+      "description": "Structured arguments passed to the tool. Validated against arguments_schema_ref if present. Optional: absent means the source did not report it, which is unknown, never false, empty or zero."
     },
     "arguments_schema_ref": {
       "oneOf": [
@@ -172,7 +165,7 @@
           "type": "null"
         }
       ],
-      "description": "Structured result. Null if tool returned no value or errored."
+      "description": "Structured result. Null if tool returned no value or errored. Optional: absent means the source did not report it, which is unknown, never false, empty or zero."
     },
     "result_schema_ref": {
       "oneOf": [

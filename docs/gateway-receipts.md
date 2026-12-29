@@ -1,8 +1,8 @@
 # AI gateway receipts
 
-**Status: experimental.** Library API only; there is no CLI command. Nothing in NovaFabric
-creates a receipt during capture, stores one in a Run Capsule, seals it, or talks to a
-gateway. No gateway product has been tested against it. The shape can change.
+**Status: experimental.** Library API only; there is no CLI command. NovaFabric does not
+observe or talk to a gateway: a receipt exists only when your code reports one. No gateway
+product has been tested against it. The shape can change.
 
 A gateway receipt records one model call made through an AI gateway: the route the client was
 configured to call, what was reported about the call, and where each number came from. The
@@ -23,6 +23,35 @@ result = compare_route(receipt)
 print(result.model.status, result.model.observed)        # mismatch ('gpt-4o',)
 print(result.provider.status, result.provider.observed)  # unobserved ()
 ```
+
+## Storing a receipt in a capsule
+
+During a captured run, report what you configured and what you were told:
+
+```python
+from novafabric.capture import record
+
+record.gateway_receipt(
+    {"route": "chat-default", "provider": "openai", "model": "gpt-4o-mini"},
+    observations=[{"source": "gateway_response", "model": "gpt-4o"}],
+    usage=[{"source": "provider_response", "unit": "tokens", "input_tokens": 120}],
+)
+```
+
+Each call adds one line to `gateway_receipts.jsonl` in the run's capsule. The line is a
+receipt as the schema has it; `parse_gateway_receipt` reads it back.
+
+- `run_id` is set to the current run. `model_call_id` is stored if you pass it; it is not
+  checked against `model-calls.jsonl`.
+- What you leave out is absent from the line. A provider or cost nobody reported stays
+  unknown.
+- A receipt has no content fields, so every capture level stores the same thing. The
+  capsule secret scanner covers the file.
+- A capsule seal covers the file, so a later change fails verification. The seal does not
+  make the reports true.
+- A refused receipt is not stored and does not stop your code. It is logged without the
+  refused values and counted in `capture-health.json`.
+- Outside a captured run the call does nothing.
 
 ## What the status means
 

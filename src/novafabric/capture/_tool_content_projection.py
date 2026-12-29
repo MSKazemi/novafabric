@@ -61,6 +61,13 @@ from novafabric.capture._content_projection import (
     _structural,
     _without_parameters,
 )
+from novafabric.capture._hold import (
+    HOLD_ERROR_TYPE_EXT,
+    HOLD_EXECUTED_EXT,
+    HOLD_EXT,
+    HOLD_FAIL_MODE_EXT,
+    HOLD_WAITED_MS_EXT,
+)
 from novafabric.capture._record_names import extension_name, field_name
 from novafabric.capture._tool_codec import CONTENT_EXT, WITHHELD_TOOL_REASON
 
@@ -109,6 +116,11 @@ STRUCTURAL_EXTENSIONS: Final[frozenset[str]] = frozenset({
     "io.novafabric.transport_kind",
     codec.RECORD_TRUNCATED_EXT,
     "io.novafabric.replay_placeholder",
+    HOLD_EXT,
+    HOLD_EXECUTED_EXT,
+    HOLD_FAIL_MODE_EXT,
+    HOLD_WAITED_MS_EXT,
+    HOLD_ERROR_TYPE_EXT,
 })
 
 _TEXT: Final[tuple[str, ...]] = (

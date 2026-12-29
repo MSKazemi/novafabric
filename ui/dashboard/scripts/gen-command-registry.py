@@ -183,8 +183,9 @@ def make_field(p: click.Parameter) -> dict | None:
     else:
         field["flag"] = opt or f"--{key}"
         hint = help_txt
-        if getattr(p, "multiple", False):
-            hint = (hint + " (repeatable — add more in your terminal)").strip()
+        if getattr(p, "multiple", False) and ftype in {"text", "number"}:
+            field["multiple"] = True  # the form takes one value per line
+            hint = (hint + " (repeatable: one value per line)").strip()
         field["hint"] = hint or f"Option {field['flag']}."
 
     if getattr(p, "required", False):
@@ -261,7 +262,7 @@ def compact_field(field: dict) -> list:
     name = field["label"]
     extra = {
         k: field[k]
-        for k in ("type", "required", "argv", "defaultValue", "options", "offFlag")
+        for k in ("type", "required", "argv", "multiple", "defaultValue", "options", "offFlag")
         if k in field and (k, field[k]) != ("type", "text")
     }
     hint = "" if field["hint"] == _stock_hint(name) else field["hint"]

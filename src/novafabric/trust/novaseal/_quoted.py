@@ -100,6 +100,7 @@ _OWN_FILES: Final[frozenset[str]] = frozenset(
         "env.lock",
         "evaluator_events.jsonl",
         "file-effects.json",
+        "gateway_receipts.jsonl",
         "guardrail_events.jsonl",
         "memory_operations.jsonl",
         "outputs/stderr.txt",

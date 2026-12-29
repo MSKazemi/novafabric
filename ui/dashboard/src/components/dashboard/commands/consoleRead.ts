@@ -7,6 +7,7 @@
  */
 import { api, ServeApiError } from '../../../lib/api';
 import type { CommandDef } from './commandRegistry';
+import { linesOf } from './compactCommands';
 import operations from './consoleReadOperations.json';
 
 /**
@@ -154,14 +155,17 @@ export function readParams(
   cmd: CommandDef,
   values: Record<string, string>,
   fieldOf: Readonly<Record<string, string>>,
-): Record<string, string | number | boolean> {
-  const params: Record<string, string | number | boolean> = {};
+): Record<string, string | number | boolean | string[] | number[]> {
+  const params: Record<string, string | number | boolean | string[] | number[]> = {};
   for (const [name, key] of Object.entries(fieldOf)) {
     const field = cmd.fields.find((f) => f.key === key);
     if (!field) continue;
     const raw = (values[key] ?? '').trim();
     if (field.type === 'toggle') {
       if (raw === 'true') params[name] = true;
+    } else if (field.multiple) {
+      const each = linesOf(values[key] ?? '');
+      if (each.length) params[name] = field.type === 'number' ? each.map(Number) : each;
     } else if (raw !== '') {
       params[name] = field.type === 'number' ? Number(raw) : raw;
     }

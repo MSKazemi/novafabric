@@ -37,9 +37,13 @@ stamp ``released_at``.
 
 **Deletes and placements take turns.** Each delete or purge of a capsule holds
 :func:`deletion_guard` (shared) from its last read of the holds until the capsule is
-gone, and :func:`place_hold` takes the same lock exclusively. A placement locks the
-registries of its own ``NOVAFABRIC_HOME``; a delete locks every location it reads
-holds from, because another process's home can be one of them. So a hold that was
+gone, and :func:`place_hold` takes the same lock exclusively. So do a crypto-shred,
+``nova pii dek-rows remove``,
+``nova redact`` (CLI and ``nova serve``), ``nova migrate-schema``,
+``nova doctor --recover``, the writers of ``capsule.yaml`` and the revocation of a
+key encryption key, from their last read of the holds until their last change. A
+placement locks the registries of its own ``NOVAFABRIC_HOME``; a delete locks every
+location it reads holds from, because another process's home can be one of them. So a hold that was
 reported as placed there is seen by every delete that has not finished, and a placement
 made while one runs returns only after it. Not locked: a location that does not exist
 and that the delete may not make (:func:`deletion_guard`). A lock that cannot be taken
@@ -1208,9 +1212,9 @@ _guarded = threading.local()
 def deletion_guard(
     extra_roots: Iterable[Path] = (), *, store: Path | None = None
 ) -> Iterator[None]:
-    """Keep hold placement out while a capsule is deleted.
+    """Keep hold placement out while a capsule is deleted or rewritten, or a key deleted.
 
-    Read the holds **inside** the block, then delete. Deletes do not exclude each other.
+    Read the holds **inside** the block, then act. Holders do not exclude each other.
 
     Every location of :func:`hold_roots` (*extra_roots*) is locked, one after the
     other in an order common to all deletes, so that two of them cannot wait for each
@@ -1255,8 +1259,8 @@ def _no_delete_running() -> Iterator[bool]:
 
 #: What a placement that had to wait says.
 WAITED_FOR_DELETE = (
-    "a delete or purge was running, so this hold was placed after it finished: "
-    "what it removed is not covered"
+    "a delete, purge, rewrite or key destruction was running, so this hold was placed "
+    "after it finished: what it removed or replaced is not covered"
 )
 
 
@@ -1338,7 +1342,7 @@ def place_hold(
     *reason* is stored as written; *warn* gets a message when it looks like it holds a
     credential, and *not_recorded* when the hold was placed but its audit entry was lost.
 
-    Returns only when no delete or purge runs that did not see the hold (:func:`deletion_guard`).
+    Returns only when nothing under :func:`deletion_guard` runs that did not see the hold.
     When one ran, *warn* is told (:data:`WAITED_FOR_DELETE`) and the audit entry says
     ``waited_for_delete``.
 

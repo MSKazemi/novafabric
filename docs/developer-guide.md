@@ -530,7 +530,8 @@ evaluation, deployment). To add an eighth:
    with no entry (`uv run python ui/dashboard/scripts/gen-parity-skeleton.py` lists the
    missing ones). `{"status": "builder-only"}` is the honest default; use
    `"status": "real-panel"` + `tab`/`api` only when a dashboard panel really exists, or
-   `"cli-only"` with a `reason`. Then run `python scripts/gen_capability_page.py`, which
+   `"cli-only"` with a `reason`. A command you add to the console read or upload table and that has no
+   panel is `"console-run"`. Then run `python scripts/gen_capability_page.py`, which
    rewrites [`docs/capabilities.md`](capabilities.md). A new operation in `api/*.yaml` also
    needs a line in `scripts/capability_operations.json` naming the commands that do the same
    job, or `[]`. `tests/docs/test_capability_page.py` fails until both are done.
@@ -857,7 +858,7 @@ response reveals *who did what*.
 
 Add tests in `tests/test_serve_app.py` using the `client` fixture — three tests minimum: auth required (no token → 401), unknown run → 404, happy path → expected shape.
 
-The matching dashboard panel goes in that tab's directory — `ui/dashboard/src/components/dashboard/tabs/<tab>/<Panel>.tsx` — and is rendered by the tab shell (see *Tab structure* above). Add a `Dashboard equivalent:` note in `docs/cli-reference.md` under the corresponding CLI command, and if the command now has a real panel, upgrade its `commandParity.json` entry from `builder-only` to `real-panel` with its `tab` and `api` (the guard checks the `api` string appears in **both** `ui/dashboard/src/lib/api.ts` and `src/novafabric/serve/`), and name the panel in `tests/serve/command_parity_screens.json`: the file the tab draws and the code in it that does the command's job.
+The matching dashboard panel goes in that tab's directory — `ui/dashboard/src/components/dashboard/tabs/<tab>/<Panel>.tsx` — and is rendered by the tab shell (see *Tab structure* above). Add a `Dashboard equivalent:` note in `docs/cli-reference.md` under the corresponding CLI command, and if the command now has a real panel, upgrade its `commandParity.json` entry from `builder-only` (or `console-run`) to `real-panel` with its `tab` and `api` (the guard checks the `api` string appears in **both** `ui/dashboard/src/lib/api.ts` and `src/novafabric/serve/`), and name the panel in `tests/serve/command_parity_screens.json`: the file the tab draws and the code in it that does the command's job.
 
 ## Extending the query surface (filter bar, widgets, anything user-facing)
 
@@ -2002,6 +2003,7 @@ agent workflow:
 | `record_evaluator` | `evaluator_events.jsonl` | `EvaluatorScored` |
 | `record_reranker` | `reranker_events.jsonl` | `RerankerApplied` |
 | `record_vector_retrieval` | `vector_retrievals.jsonl` | `VectorRetrieval{Started,Completed,Failed}` (by `phase`) |
+| `record_gateway_receipt` (experimental) | `gateway_receipts.jsonl` | none: each line is a [gateway receipt](gateway-receipts.md) |
 
 ```python
 recorder = get_current_recorder()

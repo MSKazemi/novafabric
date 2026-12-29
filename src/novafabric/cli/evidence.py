@@ -35,6 +35,7 @@ from novafabric.cli._capsule_ref import (
 from novafabric.cli._markup import safe
 from novafabric.cli._markup import safe as escape
 from novafabric.cli._sealed_output import check_chosen_output
+from novafabric.cli.evidence_k8s_audit import k8s_audit_app
 from novafabric.cli.evidence_runai import runai_app
 from novafabric.compliance.export._seal_guard import (
     ReportSeal,
@@ -89,6 +90,7 @@ evidence_app = typer.Typer(
     no_args_is_help=True,
 )
 evidence_app.add_typer(runai_app, name="runai")
+evidence_app.add_typer(k8s_audit_app, name="k8s-audit")
 
 
 class AttestReplayMode(str, Enum):

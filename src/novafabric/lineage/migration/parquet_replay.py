@@ -129,7 +129,7 @@ def edges_from_jsonl(path: Path, *, bad_lines: list[int] | None = None) -> pa.Ta
             rows["created_at"].append(text_field(obj, "created_at"))
             rows["source_node"].append(source_node)
             rows["target_node"].append(target_node)
-            rows["direction"].append(text_field(obj, "direction"))
+            rows["direction"].append(text_field(obj, "direction", "source_to_target"))
             for key, encoded in details.items():
                 rows[key].append(encoded)
             rows["uncarried"].append(json.dumps(extra) if extra else None)

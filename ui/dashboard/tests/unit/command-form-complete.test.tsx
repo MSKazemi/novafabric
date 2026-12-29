@@ -171,3 +171,13 @@ describe('a command with a required value still empty', () => {
     expect(offenders).toEqual([]);
   });
 });
+
+describe('the runner options the capture form has no field for', () => {
+  it('points to the CLI help and the operator guide, whatever the runner', () => {
+    open('nova capture');
+    expect(document.body.textContent).toContain('nova capture --help');
+    expect(document.body.textContent).toContain('docs/operator-guide.md');
+    fireEvent.change(document.getElementById('cmd-field-runner')!, { target: { value: 'slurm' } });
+    expect(document.body.textContent).toContain('nova capture --help');
+  });
+});

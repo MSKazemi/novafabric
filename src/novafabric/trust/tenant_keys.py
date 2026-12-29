@@ -26,6 +26,8 @@ from __future__ import annotations
 import os
 import re
 import threading
+from collections.abc import Iterator
+from contextlib import contextmanager, nullcontext
 from pathlib import Path
 
 from novafabric._decode_error import without_document
@@ -195,6 +197,9 @@ def revoke_tenant_kek(kek_dir: Path, tenant: str, *, actor: str = "python-api") 
 
     While any legal hold is active, a tenant that has a key file is not revoked:
     the key is what makes its stored objects readable. There is no override.
+    The holds are read and the key deleted under the lock that deletes take
+    (:func:`~novafabric.retention.holds.deletion_guard`), so a hold placed
+    meanwhile waits until the key is gone and is told so.
 
     One ``tenant_key.revoke`` entry goes to the chained audit log after the tombstone
     and **before** the key is deleted, so a key is never deleted without it. *actor*
@@ -212,16 +217,40 @@ def revoke_tenant_kek(kek_dir: Path, tenant: str, *, actor: str = "python-api") 
         TenantKeyHeldError: a legal hold is active or cannot be read. Nothing was changed.
         TenantRevocationListError: the existing tombstone file is unreadable.
         OSError: also when the audit log did not take the entry. The key file is still
-            there and the tenant may be tombstoned; call it again.
+            there and the tenant may be tombstoned; call it again. When the holds
+            cannot be locked (:class:`~novafabric.retention.holds.HoldLockError`),
+            nothing was changed.
     """
     if not _TENANT_NAME.match(tenant):
         raise ValueError(f"invalid tenant name {tenant!r}")
     key = kek_dir / f"{tenant}.kek"
     has_key = os.path.lexists(key)
-    if has_key:
-        holds, problem = _active_holds()
-        if holds:
-            raise TenantKeyHeldError(tenant, holds, problem)
+    # Only the deletion of a key has to keep holds out: a tombstone destroys nothing.
+    with _no_hold_placed() if has_key else nullcontext():
+        if has_key:
+            holds, problem = _active_holds()
+            if holds:
+                raise TenantKeyHeldError(tenant, holds, problem)
+        return _tombstone_and_delete(kek_dir, tenant, actor, has_key=has_key)
+
+
+@contextmanager
+def _no_hold_placed() -> Iterator[None]:
+    """:func:`~novafabric.retention.holds.deletion_guard` over where the holds are read."""
+    from novafabric._paths import default_capsule_dir  # noqa: PLC0415
+    from novafabric.retention.holds import (  # noqa: PLC0415 - trust stays importable alone
+        HoldLocations,
+        deletion_guard,
+    )
+
+    store = default_capsule_dir()
+    with deletion_guard(HoldLocations(store), store=store):
+        yield
+
+
+def _tombstone_and_delete(kek_dir: Path, tenant: str, actor: str, *, has_key: bool) -> bool:
+    """The changes of :func:`revoke_tenant_kek`, in the order it documents."""
+    key = kek_dir / f"{tenant}.kek"
     tombstoned = tenant in revoked_tenants(kek_dir)
     if not tombstoned:
         path = kek_dir / REVOKED_TENANTS_FILE

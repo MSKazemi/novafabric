@@ -1,20 +1,24 @@
 """Every new model-call record has ``nova.usage``, with the counts that were reported.
 
-``gen_ai.usage.*`` is required and holds 0 when the provider sent nothing, so on its
-own a 0 does not say whether it was measured. The block does.
+A count the provider did not send has no ``gen_ai.usage.*`` field either: capture
+writes no filler 0, and a reported 0 stays 0.
 """
 
 from __future__ import annotations
 
 import json
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
+import jsonschema
 import pytest
 
+import novafabric
 from novafabric.capture._content_policy import ContentRetention, RunContentPolicy
-from novafabric.capture._content_projection import _skeleton
+from novafabric.capture._content_projection import _project, _skeleton
 from novafabric.capture.capsule import CapsuleWriter
+from novafabric.capture.hooks._anthropic import AnthropicHook
 from novafabric.capture.hooks._bedrock import apply_response as apply_bedrock
 from novafabric.capture.hooks._bedrock import fold_converse
 from novafabric.capture.hooks._ollama import OllamaAccumulator
@@ -30,9 +34,41 @@ def _started() -> dict[str, Any]:
     return extract_request_attributes({"model": "m", "messages": []})
 
 
+def _counts(record: dict[str, Any]) -> dict[str, int]:
+    """The ``gen_ai.usage.*`` counts a record holds, under their short names."""
+    prefix = "gen_ai.usage."
+    return {k.removeprefix(prefix): v for k, v in record.items() if k.startswith(prefix)}
+
+
+def _scalars(block: dict[str, int]) -> dict[str, int]:
+    return {k: v for k, v in block.items() if k in ("input_tokens", "output_tokens")}
+
+
+def _schema_errors(record: dict[str, Any]) -> list[str]:
+    path = Path(novafabric.__file__).parent / "schemas" / "model-call.schema.json"
+    validator = jsonschema.Draft202012Validator(json.loads(path.read_text(encoding="utf-8")))
+    return [error.message for error in validator.iter_errors(record)]
+
+
+def _sdk_record(tmp_path: Path, hook_type: Any, surface: str | None, reply: Any) -> dict[str, Any]:
+    """The record an SDK hook writes for a call that returns *reply*."""
+    writer = CapsuleWriter(run_id="01KUSAGEBLOCK0000000000001", base_dir=tmp_path)
+    writer.open()
+    hook = hook_type(writer=writer, parent_span_id="0" * 16)
+    if surface is None:
+        hook._intercept(lambda **_: reply, model="m", messages=[])
+    else:
+        hook._intercept_surface(
+            surface, lambda **_: reply, "", {"model": "m", "messages": []}
+        )
+    path = writer.capsule_dir / "model-calls.jsonl"
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
 def test_a_record_starts_with_no_count_reported() -> None:
     record = _started()
     assert record["nova.usage"] == {}
+    assert _counts(record) == {}
     assert measured_tokens(record) == (None, None)
 
 
@@ -53,7 +89,7 @@ def test_ollama(final: dict[str, Any], block: dict[str, int]) -> None:
     apply_ollama(record, acc, streamed=False, chunk_count=1, first_ms=None)
     assert record["nova.usage"] == block
     assert measured_tokens(record) == (block.get("input_tokens"), block.get("output_tokens"))
-    assert record["gen_ai.usage.input_tokens"] == block.get("input_tokens", 0)
+    assert _counts(record) == _scalars(block)
 
 
 @pytest.mark.parametrize(
@@ -88,6 +124,7 @@ def test_bedrock(usage: dict[str, int], block: dict[str, int]) -> None:
     }
     apply_bedrock(record, "bedrock.converse", fold_converse(body))
     assert record["nova.usage"] == block
+    assert _counts(record) == _scalars(block)
     assert measured_tokens(record) == (block.get("input_tokens"), block.get("output_tokens"))
 
 
@@ -123,7 +160,56 @@ def test_a_failed_sdk_call(tmp_path: Path) -> None:
     with pytest.raises(RuntimeError):
         hook._intercept(refuse, model="m", messages=[])
     path = writer.capsule_dir / "model-calls.jsonl"
-    assert json.loads(path.read_text(encoding="utf-8"))["nova.usage"] == {}
+    record = json.loads(path.read_text(encoding="utf-8"))
+    assert record["nova.usage"] == {}
+    assert _counts(record) == {}
+    assert _schema_errors(record) == []
+
+
+@pytest.mark.parametrize(
+    ("hook_type", "surface", "names"),
+    [
+        (OpenAIHook, "chat", ("prompt_tokens", "completion_tokens")),
+        (OpenAIHook, "responses", ("input_tokens", "output_tokens")),
+        (AnthropicHook, None, ("input_tokens", "output_tokens")),
+    ],
+)
+@pytest.mark.parametrize(
+    "sent", [None, {}, {"input_tokens": 9}, {"output_tokens": 0}, {"input_tokens": 0, "output_tokens": 0}]
+)
+def test_an_sdk_reply_holds_only_the_counts_it_reported(
+    tmp_path: Path,
+    hook_type: Any,
+    surface: str | None,
+    names: tuple[str, str],
+    sent: dict[str, int] | None,
+) -> None:
+    wire = dict(zip(("input_tokens", "output_tokens"), names, strict=True))
+    usage = None if sent is None else SimpleNamespace(**{wire[k]: v for k, v in sent.items()})
+    reply = SimpleNamespace(model="m", choices=[], content=[], output=[], usage=usage)
+
+    record = _sdk_record(tmp_path, hook_type, surface, reply)
+
+    assert record["nova.usage"] == (sent or {})
+    assert _counts(record) == (sent or {})
+    assert _schema_errors(record) == []
+
+
+@pytest.mark.parametrize("retention", [ContentRetention.MINIMIZED, ContentRetention.FULL])
+@pytest.mark.parametrize("block", [None, {}, {"input_tokens": 3}])
+def test_the_content_projection_writes_no_filler_count(
+    retention: ContentRetention, block: dict[str, int] | None
+) -> None:
+    record = {**_started(), **{f"gen_ai.usage.{k}": v for k, v in (block or {}).items()}}
+    if block is None:
+        del record["nova.usage"]  # a plugin record that left the counts and the block out
+    else:
+        record["nova.usage"] = block
+    policy = RunContentPolicy(retention=retention)
+
+    for projected in (_project(record, policy), _skeleton(record, policy)):
+        assert _counts(projected) == (block or {})
+        assert projected["nova.usage"] == (block or {})
 
 
 @pytest.mark.parametrize("block", [{}, {"input_tokens": 3}])

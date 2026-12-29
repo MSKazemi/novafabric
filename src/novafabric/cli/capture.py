@@ -102,7 +102,8 @@ def capture_cmd(
             "--runner-option",
             help=(
                 "Runner-specific option as key=value. "
-                "Example: --runner-option image=myorg/agent:latest"
+                "Example: --runner-option image=myorg/agent:latest. The keys each "
+                "runner reads are listed in docs/operator-guide.md."
             ),
         ),
     ] = None,

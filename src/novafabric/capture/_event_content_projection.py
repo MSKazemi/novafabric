@@ -20,7 +20,9 @@ The withheld values are named, and committed to when the run has a key, in the s
 as an adapter's own stream. *Full* with a usable key: the event is stored as recorded,
 with that block beside it.
 
-``assets.jsonl`` holds names, versions and file hashes, and no content.
+``assets.jsonl`` holds names, versions and file hashes, and ``gateway_receipts.jsonl``
+identifiers and numbers in a closed shape. Neither has content, so both are stored as
+recorded under every policy.
 """
 
 from __future__ import annotations
@@ -48,6 +50,10 @@ CONTENT_FIELDS: Final[dict[str, tuple[str, ...]]] = {
     "guardrail_events.jsonl": ("details",),
     "evaluator_events.jsonl": ("rationale",),
 }
+#: Streams with no content to withhold.
+_CONTENT_FREE_STREAMS: Final[frozenset[str]] = frozenset(
+    {"assets.jsonl", "gateway_receipts.jsonl"}
+)
 _STATE_DIGESTS: Final[frozenset[str]] = frozenset({"state_digest_before", "state_digest_after"})
 _EXCEPTION_ENDINGS: Final[tuple[str, ...]] = ("Error", "Exception", "Timeout", "Interrupt")
 _DOCUMENT_CONTENT: Final[frozenset[str]] = frozenset({"content", "content_hash"})
@@ -85,7 +91,7 @@ def apply_event_content_policy(
     stream: str, event: dict[str, Any], policy: RunContentPolicy
 ) -> dict[str, Any]:
     """The event of *stream* to store under *policy*; a legacy policy returns *event*."""
-    if policy.is_legacy or stream == "assets.jsonl":
+    if policy.is_legacy or stream in _CONTENT_FREE_STREAMS:
         return event
     if policy.retention is ContentRetention.FULL and policy.has_key:
         named = (*CONTENT_FIELDS.get(stream, ()), "url", "error", "documents", *_STATE_DIGESTS)

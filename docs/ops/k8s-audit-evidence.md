@@ -1,11 +1,25 @@
 # Derived evidence from a Kubernetes audit log
 
-**Status: experimental.** A Python API only; there is no `nova` command. Tested on synthetic
+**Status: experimental.** A Python API and `nova evidence k8s-audit`. Tested on synthetic
 data and on [one kind cluster](k8s-tool-call-binding.md#try-it-on-a-real-cluster), not on OpenShift.
 
 An operator who is authorized to read the API server's audit log exports it (JSON lines of
 `audit.k8s.io/v1` events). NovaFabric reads that file, and optionally an OTLP/JSON trace
 export, and signs a derived statement. Nothing runs in the cluster and nothing is sent.
+
+```bash
+nova evidence k8s-audit import --audit audit.jsonl --namespace agents \
+    --otlp trace.json --key ed25519.pem -o k8s-audit.intoto.json
+nova evidence k8s-audit verify k8s-audit.intoto.json --pubkey ed25519.pub.pem \
+    --audit audit.jsonl --otlp trace.json
+```
+
+Exit codes: 0 `PASS`, 1 `INVALID`, 2 unusable input or refused output, 3 `UNKNOWN`.
+`import` writes the statement for 0, 1 and 3, so check the code. For `verify`, a `--pubkey` file
+that is not an Ed25519 public key gives `INVALID`, and an audit log or trace it cannot read gives
+`UNKNOWN`. `--collected-at` is copied as you wrote it and is not checked.
+
+The same from Python:
 
 ```python
 from pathlib import Path

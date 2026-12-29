@@ -763,6 +763,9 @@ function ToolCallsView({ calls, hoveredSpan }: { calls: unknown[]; hoveredSpan: 
                 {c.transport && (
                   <span className="text-[10px] uppercase tracking-wider text-[var(--color-text-faint)] px-1.5 py-0.5 border border-[var(--color-border)] rounded">{c.transport}</span>
                 )}
+                {c.mutates === undefined && (
+                  <span className="text-[10px] uppercase tracking-wider text-[var(--color-text-faint)]">mutation not recorded</span>
+                )}
                 {c.mutates && (
                   <span className="text-[10px] uppercase tracking-wider text-[var(--color-status-pending)] px-1.5 py-0.5 border border-[var(--color-status-pending)]/30 rounded">mutating</span>
                 )}

@@ -3,7 +3,7 @@
     "status": "builder-only"
   },
   "nova a2a-card verify": {
-    "status": "builder-only"
+    "status": "console-run"
   },
   "nova a2a-objects map": {
     "status": "builder-only"
@@ -22,7 +22,7 @@
     "api": "/api/aibom/status"
   },
   "nova aibom validate": {
-    "status": "builder-only"
+    "status": "console-run"
   },
   "nova annotate confirm": {
     "status": "builder-only"
@@ -37,13 +37,13 @@
     "status": "builder-only"
   },
   "nova annotate queue list": {
-    "status": "builder-only"
+    "status": "console-run"
   },
   "nova annotate queue populate": {
     "status": "builder-only"
   },
   "nova annotate queue show": {
-    "status": "builder-only"
+    "status": "console-run"
   },
   "nova annotate skip": {
     "status": "builder-only"
@@ -71,13 +71,13 @@
     "api": "/api/assure/"
   },
   "nova assure-alarm check": {
-    "status": "builder-only"
+    "status": "console-run"
   },
   "nova assure-baseline pin": {
     "status": "builder-only"
   },
   "nova assure-baseline verify": {
-    "status": "builder-only"
+    "status": "console-run"
   },
   "nova assure-canary record": {
     "status": "builder-only"
@@ -89,10 +89,10 @@
     "status": "builder-only"
   },
   "nova assure-impact report": {
-    "status": "builder-only"
+    "status": "console-run"
   },
   "nova assure-run check": {
-    "status": "builder-only"
+    "status": "console-run"
   },
   "nova assure-run record": {
     "status": "builder-only"
@@ -150,10 +150,10 @@
     "reason": "Wraps and runs the user workload as a local process (ADR-0027 Layer C)."
   },
   "nova capture-ui show": {
-    "status": "builder-only"
+    "status": "console-run"
   },
   "nova capture-ui verify": {
-    "status": "builder-only"
+    "status": "console-run"
   },
   "nova classify from-capsule": {
     "status": "real-panel",
@@ -177,7 +177,7 @@
     "status": "builder-only"
   },
   "nova comment list": {
-    "status": "builder-only"
+    "status": "console-run"
   },
   "nova comment thread": {
     "status": "builder-only"
@@ -329,7 +329,7 @@
     "limited": "The Evidence tab shows the simulation-to-real binding stored in a run, by its id. It checks nothing (nova embodied sim2real verify does; a server started with --console-read can run it from the Commands tab, experimental, without re-hashing local files). The page never refuses a run for its seal: when the seal does not verify, the server's finding stands above the record; the command does not check the seal. There is no JSON output."
   },
   "nova embodied sim2real verify": {
-    "status": "builder-only"
+    "status": "console-run"
   },
   "nova embodied teleop list": {
     "status": "real-panel",
@@ -344,7 +344,7 @@
     "limited": "The Evidence tab shows the clock-domain timing entries stored in a run, by its id. It draws at most 200 rows. It does not compare the sensor clock domain names with the timing entries, so the command's warnings for a missing one are not shown. An entry that does not fit the record shape is left out and counted; the command reports the whole list as defective. The page never refuses a run for its seal: when the seal does not verify, the server's finding stands above the record; the command does not check the seal. There is no JSON output."
   },
   "nova embodied trajectory verify": {
-    "status": "builder-only"
+    "status": "console-run"
   },
   "nova energy attest": {
     "status": "builder-only"
@@ -358,7 +358,7 @@
     "api": "/energy"
   },
   "nova energy verify": {
-    "status": "builder-only"
+    "status": "console-run"
   },
   "nova erasure request": {
     "status": "real-panel",
@@ -420,7 +420,7 @@
     "status": "builder-only"
   },
   "nova eval dataset-version verify": {
-    "status": "builder-only"
+    "status": "console-run"
   },
   "nova eval export-inspect": {
     "status": "builder-only"
@@ -475,7 +475,7 @@
     "limited": "The Eval tab runs this command only on a server started with --console-read (experimental). It reads a run by its id, not a scores file."
   },
   "nova eval suite-chain verify": {
-    "status": "builder-only"
+    "status": "console-run"
   },
   "nova events emit": {
     "status": "cli-only",
@@ -504,23 +504,32 @@
     "tab": "evidence",
     "api": "/api/evidence/completeness/"
   },
+  "nova evidence k8s-audit bind": {
+    "status": "builder-only"
+  },
+  "nova evidence k8s-audit import": {
+    "status": "builder-only"
+  },
+  "nova evidence k8s-audit verify": {
+    "status": "builder-only"
+  },
   "nova evidence runai import": {
     "status": "builder-only"
   },
   "nova evidence runai verify": {
-    "status": "builder-only"
+    "status": "console-run"
   },
   "nova experiment compare": {
-    "status": "builder-only"
+    "status": "console-run"
   },
   "nova experiment list": {
-    "status": "builder-only"
+    "status": "console-run"
   },
   "nova experiment run": {
     "status": "builder-only"
   },
   "nova experiment show": {
-    "status": "builder-only"
+    "status": "console-run"
   },
   "nova export": {
     "status": "builder-only"
@@ -703,7 +712,7 @@
     "limited": "The Evidence tab shows the decision-context receipts stored in a run, by its id. It can narrow them to one deciding turn, as --turn does, and draws the first 20 shown items of a receipt. It does not show what the command works out: whether the turn is in the thread, whether the context root matches the items, whether an item was rendered after the decision, a second receipt for the turn and whether the decider wrote the turn (nova hitl context verify stays in the CLI). It draws at most 200 rows of each list. A record that does not fit the record shape is left out and counted by its position, and an added field of a record is not shown. The page never refuses a run for its seal: when the seal does not verify, the server's finding stands above the record; the command does not check the seal. There is no JSON output."
   },
   "nova hitl context verify": {
-    "status": "builder-only"
+    "status": "console-run"
   },
   "nova hitl handoff list": {
     "status": "real-panel",
@@ -774,7 +783,7 @@
     "reason": "Initializes local project/registry files on the developer filesystem."
   },
   "nova insights": {
-    "status": "builder-only"
+    "status": "console-run"
   },
   "nova inspect": {
     "status": "real-panel",
@@ -782,7 +791,7 @@
     "api": "/api/assets/"
   },
   "nova insurance coverage check": {
-    "status": "builder-only"
+    "status": "console-run"
   },
   "nova insurance insurability": {
     "status": "builder-only"
@@ -794,16 +803,16 @@
     "limited": "The Evidence tab shows the liability-attribution chain stored in a run, by its id. It attributes nothing and is not a finding of fault or of coverage. It shows only the stored chain: a chain file (--chain), --write and --force-unseal are not offered. A chain that does not fit the record shape shows nothing, as the command refuses it. The page never refuses a run for its seal: when the seal does not verify, the server's finding stands above the record; the command does not check the seal. There is no JSON output."
   },
   "nova insurance sla verify": {
-    "status": "builder-only"
+    "status": "console-run"
   },
   "nova jobs cancel": {
     "status": "builder-only"
   },
   "nova jobs list": {
-    "status": "builder-only"
+    "status": "console-run"
   },
   "nova jobs status": {
-    "status": "builder-only"
+    "status": "console-run"
   },
   "nova kg alias list": {
     "status": "real-panel",
@@ -899,13 +908,13 @@
     "status": "builder-only"
   },
   "nova label get": {
-    "status": "builder-only"
+    "status": "console-run"
   },
   "nova label history": {
-    "status": "builder-only"
+    "status": "console-run"
   },
   "nova label list": {
-    "status": "builder-only"
+    "status": "console-run"
   },
   "nova label propose-move": {
     "status": "builder-only"
@@ -917,13 +926,13 @@
     "status": "builder-only"
   },
   "nova label status": {
-    "status": "builder-only"
+    "status": "console-run"
   },
   "nova ledger anchor": {
     "status": "builder-only"
   },
   "nova ledger status": {
-    "status": "builder-only"
+    "status": "console-run"
   },
   "nova ledger verify": {
     "status": "real-panel",
@@ -1001,10 +1010,10 @@
     "reason": "Removes locally stored credentials on the developer machine."
   },
   "nova mcp card show": {
-    "status": "builder-only"
+    "status": "console-run"
   },
   "nova mcp card validate": {
-    "status": "builder-only"
+    "status": "console-run"
   },
   "nova mcp conformance": {
     "status": "builder-only"
@@ -1028,13 +1037,13 @@
     "reason": "Long-running local proxy process; dashboard is copy-only for process lifecycle (ADR-0027 Layer C)."
   },
   "nova media list": {
-    "status": "builder-only"
+    "status": "console-run"
   },
   "nova memory lineage": {
     "status": "builder-only"
   },
   "nova memory trace": {
-    "status": "builder-only"
+    "status": "console-run"
   },
   "nova memstore access ledger": {
     "status": "builder-only"
@@ -1071,7 +1080,7 @@
     "limited": "The Evidence tab shows the model id and the checkpoint chain stored in a run, by its id: stage, checkpoint id, digest and parents. It walks nothing: the chain status the command prints (intact, unbound, broken or absent) is not shown. nova model chain verify works it out: a server started with --console-read can run it from the Commands tab (experimental). The values that only --json prints (flags, findings, the recorded and computed chain head, the fingerprint results and attestation references) are not shown. It draws at most 200 checkpoints and 20 parents of each. A record that does not fit the record shape shows nothing, as the command refuses it. The page never refuses a run for its seal: when the seal does not verify, the server's finding stands above the record; the command does not check the seal. There is no JSON output."
   },
   "nova model chain verify": {
-    "status": "builder-only"
+    "status": "console-run"
   },
   "nova new-run-id": {
     "status": "real-panel",
@@ -1082,7 +1091,7 @@
     "status": "builder-only"
   },
   "nova passport verify": {
-    "status": "builder-only"
+    "status": "console-run"
   },
   "nova pii dek-rows list": {
     "status": "builder-only"
@@ -1104,7 +1113,7 @@
     "api": "/api/compliance/erasure/status"
   },
   "nova pii status": {
-    "status": "builder-only"
+    "status": "console-run"
   },
   "nova policy capture-level get": {
     "status": "real-panel",
@@ -1141,13 +1150,13 @@
     "status": "builder-only"
   },
   "nova preservation ltv verify": {
-    "status": "builder-only"
+    "status": "console-run"
   },
   "nova preservation reseal record": {
     "status": "builder-only"
   },
   "nova preservation reseal verify": {
-    "status": "builder-only"
+    "status": "console-run"
   },
   "nova pricing add": {
     "status": "builder-only"
@@ -1158,7 +1167,7 @@
     "api": "/api/cost/pricing"
   },
   "nova pricing show": {
-    "status": "builder-only"
+    "status": "console-run"
   },
   "nova promote approve": {
     "status": "builder-only"
@@ -1178,16 +1187,16 @@
     "status": "builder-only"
   },
   "nova prompt diff": {
-    "status": "builder-only"
+    "status": "console-run"
   },
   "nova prompt get": {
-    "status": "builder-only"
+    "status": "console-run"
   },
   "nova prompt history": {
-    "status": "builder-only"
+    "status": "console-run"
   },
   "nova prompt list": {
-    "status": "builder-only"
+    "status": "console-run"
   },
   "nova prompt promote": {
     "status": "builder-only"
@@ -1258,7 +1267,7 @@
     "limited": "The Runs tab runs the checks that execute nothing (forensic, dry run, exact, semantic). The `mocked` and `intervention` modes, which re-run the workload, are command line only."
   },
   "nova replay-equivalence check": {
-    "status": "builder-only"
+    "status": "console-run"
   },
   "nova replay-equivalence regime": {
     "status": "builder-only"
@@ -1345,7 +1354,7 @@
     "status": "builder-only"
   },
   "nova safety-case verify": {
-    "status": "builder-only"
+    "status": "console-run"
   },
   "nova scan-secrets": {
     "status": "real-panel",
@@ -1370,13 +1379,13 @@
     "limited": "The Evidence tab shows the declared lab experiment stored in a run, by its id, with its instrument records. It checks nothing (nova science lab verify does; a server started with --console-read can run it from the Commands tab, experimental): no digest is computed again, no instrument reference is matched to a record and no calibration time is compared. It draws at most 200 instruments. A record that does not fit the record shape is left out; the command refuses the experiment and the instruments together when any one of them does not fit. The commands run the secret scanner of the capture over every text; the page looks only for common key shapes. The page never refuses a run for its seal: when the seal does not verify, the server's finding stands above the record; the command does not check the seal. There is no JSON output."
   },
   "nova science lab verify": {
-    "status": "builder-only"
+    "status": "console-run"
   },
   "nova science receipt build": {
     "status": "builder-only"
   },
   "nova science receipt verify": {
-    "status": "builder-only"
+    "status": "console-run"
   },
   "nova score submit": {
     "status": "real-panel",
@@ -1568,7 +1577,7 @@
     "status": "builder-only"
   },
   "nova trend": {
-    "status": "builder-only"
+    "status": "console-run"
   },
   "nova trust-path show": {
     "status": "real-panel",

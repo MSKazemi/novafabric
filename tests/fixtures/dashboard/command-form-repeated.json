@@ -1,0 +1,18 @@
+[
+  {
+    "name": "nova memory trace",
+    "values": {
+      "capsule": "01HZ8S9K3M4YZ2K7N9DPBYK2W0",
+      "key": "user:42",
+      "also-capsule": "run-a\nrun b\n\n"
+    },
+    "command": "nova memory trace 01HZ8S9K3M4YZ2K7N9DPBYK2W0 --key user:42 --output text --also-capsule run-a --also-capsule 'run b'",
+    "params": { "capsule": "01HZ8S9K3M4YZ2K7N9DPBYK2W0", "key": "user:42", "also": ["run-a", "run b"] }
+  },
+  {
+    "name": "nova annotate submit",
+    "values": { "item-id": "item-1", "score": "accuracy=1\ntone=pass" },
+    "command": "nova annotate submit item-1 --score accuracy=1 --score tone=pass",
+    "params": { "item_id": "item-1", "score": ["accuracy=1", "tone=pass"] }
+  }
+]
