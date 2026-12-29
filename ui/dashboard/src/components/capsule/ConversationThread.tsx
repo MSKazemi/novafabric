@@ -258,7 +258,7 @@ function ToolBubble({
               {durationText(data.raw)}
             </span>
             {data.mutates === undefined && (
-              <span className="text-[9px] uppercase tracking-wider text-[var(--color-text-faint)]">
+              <span className="text-2xs uppercase tracking-wider text-[var(--color-text-faint)]">
                 mutation not recorded
               </span>
             )}
