@@ -263,14 +263,14 @@ for (const width of [390, 1440]) {
     await page.getByRole('link', { name: 'Evidence of this run' }).focus();
     await page.keyboard.press('Enter');
     await expect(page.getByRole('textbox', { name: 'Run ID' })).toHaveValue('run-002');
-    await expect(page.getByRole('heading', { level: 1 })).toBeFocused();
+    await expect(page.getByRole('main')).toBeFocused();
     expect(urlParam(page, 'tab')).toBe('evidence');
     expect(urlParam(page, 'run')).toBe('run-002');
     await back();
 
     await page.getByRole('link', { name: 'Compare with another run' }).click();
     await expect.poll(() => urlParam(page, 'tab')).toBe('diff');
-    await expect(page.getByRole('heading', { level: 1 })).toBeFocused();
+    await expect(page.getByRole('main')).toBeFocused();
     expect(urlParam(page, 'run_a')).toBe('run-002');
     expect(urlParam(page, 'run_b')).toBeNull();
     await expect(page.getByLabel('Run A', { exact: true })).toHaveValue('run-002');
@@ -290,7 +290,7 @@ for (const width of [390, 1440]) {
       await page.keyboard.press(key);
       await expect.poll(() => urlParam(page, 'run')).toBe(id);
       await expect(opened(page, id)).toBeVisible();
-      await expect(page.getByRole('heading', { level: 1 })).toBeFocused();
+      await expect(page.getByRole('main')).toBeFocused();
 
       await page.goBack();
       await expect.poll(() => urlParam(page, 'run')).toBeNull();

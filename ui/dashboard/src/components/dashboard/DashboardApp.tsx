@@ -173,7 +173,7 @@ function DashboardInner() {
   const startingView = useStartingView();
   const headingRef = useRef<HTMLHeadingElement>(null);
   const viewRef = useRef<HTMLDivElement>(null);
-  useViewHeadingFocus(tab, headingRef, viewRef);
+  useViewHeadingFocus(tab, layout === 'areas', headingRef, viewRef);
   const current = TAB_REGISTRY.find(t => t.id === tab)!;
   const [sidebarCollapsed, setSidebarCollapsed] = useState<boolean>(() => readCollapsed(readLayout()));
   // Each layout has its own width. A narrow window keeps the width it shows.

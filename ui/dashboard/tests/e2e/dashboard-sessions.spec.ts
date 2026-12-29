@@ -100,7 +100,7 @@ test('keyboard only: palette, session, first failure, and Back to the same turn'
   await page.keyboard.type('sessions');
   actions += 1;
   await press('Enter');
-  await expect(page.getByRole('heading', { level: 1 })).toBeFocused();
+  await expect(page.locator('#main-content')).toBeFocused();
   await expect(page.getByRole('button', { name: new RegExp(SID) })).toBeVisible();
   actions += await reach(page, new RegExp(SID));
   await press('Enter');

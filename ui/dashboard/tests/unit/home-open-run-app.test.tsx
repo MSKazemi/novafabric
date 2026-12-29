@@ -51,7 +51,7 @@ it('opens the chosen run, and Back returns to its button', { timeout: 30_000 }, 
   expect(query()).toEqual({ tab: 'runs', run: 'run-B' });
   expect(window.history.length).toBe(entries + 1);
   await screen.findByText('runs view');
-  expect(screen.getByRole('heading', { level: 1, name: 'Runs' })).toHaveFocus();
+  expect(screen.getByRole('main')).toHaveFocus();
 
   await act(async () => { window.history.back(); });
   await waitFor(() => expect(query()).toEqual({}));

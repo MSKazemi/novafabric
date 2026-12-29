@@ -1,8 +1,8 @@
 /**
  * The five-area navigation behind a layout switch.
  *
- * The classic sidebar stays the default, and its saved preferences are read and never written
- * while the five areas are on. Both layouts move focus to the view heading.
+ * The classic sidebar stays the default, its saved preferences are read and never written
+ * while the five areas are on, and only the new layout moves focus to the view heading.
  */
 import { act, cleanup, render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
@@ -266,11 +266,11 @@ describe('the classic preferences', () => {
   });
 });
 
-function Harness({ viewFocuses = false }: { viewFocuses?: boolean }) {
+function Harness({ enabled, viewFocuses = false }: { enabled: boolean; viewFocuses?: boolean }) {
   const [view, setView] = useState('home');
   const heading = useRef<HTMLHeadingElement>(null);
   const content = useRef<HTMLDivElement>(null);
-  useViewHeadingFocus(view, heading, content);
+  useViewHeadingFocus(view, enabled, heading, content);
   return (
     <>
       <button type="button" onClick={() => setView('runs')}>go</button>
@@ -285,15 +285,22 @@ function Harness({ viewFocuses = false }: { viewFocuses?: boolean }) {
 describe('focus after navigation', () => {
   it('goes to the view heading, but not on the first load', async () => {
     const user = userEvent.setup();
-    render(<Harness />);
+    render(<Harness enabled />);
     expect(document.body).toHaveFocus();
     await user.click(screen.getByRole('button', { name: 'go' }));
     expect(screen.getByRole('heading')).toHaveFocus();
   });
 
+  it('stays where it was in the classic layout', async () => {
+    const user = userEvent.setup();
+    render(<Harness enabled={false} />);
+    await user.click(screen.getByRole('button', { name: 'go' }));
+    expect(screen.getByRole('button', { name: 'go' })).toHaveFocus();
+  });
+
   it('is left with a view that takes it itself', async () => {
     const user = userEvent.setup();
-    render(<Harness viewFocuses />);
+    render(<Harness enabled viewFocuses />);
     await user.click(screen.getByRole('button', { name: 'go' }));
     expect(screen.getByRole('textbox', { name: 'search' })).toHaveFocus();
   });
