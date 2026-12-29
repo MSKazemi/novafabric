@@ -5,7 +5,7 @@
  */
 import { test, expect, type Page } from '@playwright/test';
 import AxeBuilder from '@axe-core/playwright';
-import { gotoDashboard, mockApi, urlParam, VERSION } from './fixtures/dashboard';
+import { gotoDashboard, mockApi, revealTab, tabButton, urlParam, VERSION } from './fixtures/dashboard';
 import { pageLevelOverflow } from './fixtures/overflow';
 
 const SID = '01JSESSIONAAAAAAAAAAAAAAAA';
@@ -123,6 +123,56 @@ test('keyboard only: palette, session, first failure, and Back to the same turn'
   // Once for the list and once per opening of the session: no write at any step.
   expect(reads.filter((r) => r === 'session-show').length).toBe(2);
   expect(writes).toEqual([]);
+});
+
+/**
+ * The same task with a pointer, from the Runs view to the run where the session first failed. It
+ * also runs on a build without the screen, where the way is through the two session command forms,
+ * so the numbers before and after come from one script. One action is one click, one typed value
+ * or one key.
+ */
+test('main task: the actions and time to the run of the first failure', async ({ page }, testInfo) => {
+  await open(page, 'tab=runs');
+  const sessions = page.getByRole('button', { name: 'Sessions', exact: true });
+  await expect(page.getByRole('button', { name: /python job_3\.py/ })).toBeVisible();
+  const journey = (await sessions.count()) ? 'one screen' : 'before the screen';
+  let actions = 0;
+  const act = async (step: () => Promise<unknown>) => { actions += 1; await step(); };
+  const run = page.getByRole('region', { name: 'Run detail' });
+  const started = Date.now();
+
+  if (journey === 'one screen') {
+    await act(() => sessions.click());
+    await act(() => page.getByRole('button', { name: new RegExp(SID) }).click());
+    await expect(turns(page).nth(2)).toContainText('First failure');
+    await act(() => page.getByRole('button', { name: 'Open first failure' }).click());
+  } else {
+    // The palette opens the form of a command that has no screen.
+    const openForm = async (command: string) => {
+      await act(() => page.keyboard.press('Control+k'));
+      const palette = page.getByRole('dialog', { name: 'Command palette' });
+      await act(() => palette.getByRole('combobox', { name: 'Search commands' }).fill(command));
+      await expect(palette.getByRole('option', { selected: true })).toContainText(command);
+      await act(() => page.keyboard.press('Enter'));
+      await expect(page.getByRole('heading', { name: command, exact: true })).toBeVisible();
+    };
+    const runIt = () => act(() => page.getByRole('button', { name: 'Run on the server' }).click());
+    await openForm('nova session list');
+    await runIt();
+    await expect(page.getByRole('table')).toContainText(SID);
+    await openForm('nova session show');
+    await act(() => page.locator('#cmd-field-session-id').fill(SID));
+    await runIt();
+    await expect(page.getByText('run-003', { exact: false }).first()).toBeVisible();
+    await revealTab(page, 'Runs');
+    await act(() => tabButton(page, 'Runs').click());
+    await act(() => page.getByRole('button', { name: /python job_3\.py/ }).click());
+  }
+  await expect(run.getByRole('heading', { name: 'run-003' })).toBeVisible();
+
+  const measured = { journey, actions, scriptedMs: Date.now() - started };
+  console.log(`[sessions] ${JSON.stringify(measured)}`);
+  await testInfo.attach('measure', { body: JSON.stringify(measured), contentType: 'application/json' });
 });
 
 test('the Runs list leads to the sessions and back', async ({ page }) => {
