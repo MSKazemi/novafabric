@@ -15,15 +15,19 @@ from rich.console import Console
 from novafabric._capsule_fs import CapsuleEntryError
 from novafabric._capsule_incomplete import is_unfinished_capture, unredacted_capsule_message
 from novafabric.cli._markup import safe
+from novafabric.cli._output import emit_json
 from novafabric.cli.evidence_runai import _fail, _would_overwrite
 from novafabric.evidence.k8s_audit import (
     MAX_AUDIT_BYTES,
     K8sAuditSourceError,
+    Scope,
+    Verification,
     _read_source,
     derive_k8s_audit_evidence,
     verify_k8s_audit_evidence,
 )
 from novafabric.evidence.k8s_tool_binding import BindingReport, bind_tool_calls_to_k8s_audit
+from novafabric.evidence.runai import verification_record
 from novafabric.evidence.signing import LocalSigner
 
 console = Console(emoji=False)
@@ -63,11 +67,27 @@ def _load(statement: Path, pubkey: Path | None) -> tuple[Any, bytes | None]:
     return envelope, public_pem
 
 
-def _report(status: str, reasons: list[str]) -> None:
-    detail = f" ({', '.join(reasons)})" if reasons else ""
-    console.print(f"{safe(status)}{safe(detail)}", soft_wrap=True)
-    if _EXIT_CODES[status]:
-        raise typer.Exit(code=_EXIT_CODES[status])
+def _covers(scope: Scope) -> str:
+    bounds = [
+        f"{word} {when}"
+        for word, when in (("from", scope.since), ("before", scope.until))
+        if when is not None
+    ]
+    return (
+        f"covers namespaces {', '.join(scope.namespaces)}; "
+        f"{' '.join(bounds) if bounds else 'no time range'}; left out: "
+        f"{scope.out_of_scope_events} of other namespaces, "
+        f"{scope.out_of_range_events} outside the range, {scope.undated_events} undated"
+    )
+
+
+def _report(result: Verification) -> None:
+    detail = f" ({', '.join(result.reasons)})" if result.reasons else ""
+    console.print(f"{safe(result.status)}{safe(detail)}", soft_wrap=True)
+    if result.scope is not None:
+        console.print(safe(_covers(result.scope)), soft_wrap=True)
+    if _EXIT_CODES[result.status]:
+        raise typer.Exit(code=_EXIT_CODES[result.status])
 
 
 @k8s_audit_app.command("import")
@@ -85,6 +105,18 @@ def k8s_audit_import_cmd(
     ] = None,
     collected_at: Annotated[
         Optional[str], typer.Option("--collected-at", help="When the log was exported")
+    ] = None,
+    since: Annotated[
+        Optional[str],
+        typer.Option(
+            "--since", help="Copy events received at or after this ISO 8601 time (no zone = UTC)"
+        ),
+    ] = None,
+    until: Annotated[
+        Optional[str],
+        typer.Option(
+            "--until", help="Copy events received before this ISO 8601 time (no zone = UTC)"
+        ),
     ] = None,
 ) -> None:
     """Sign a derived statement about an exported audit log.
@@ -107,6 +139,8 @@ def k8s_audit_import_cmd(
             namespaces=namespace,
             otlp_trace=otlp,
             collected_at=collected_at,
+            since=since,
+            until=until,
             signer=signer,
         )
         output.parent.mkdir(parents=True, exist_ok=True)
@@ -120,7 +154,7 @@ def k8s_audit_import_cmd(
         otlp_trace=otlp,
     )
     console.print(f"Wrote {safe(output)}", soft_wrap=True)
-    _report(result.status, result.reasons)
+    _report(result)
 
 
 @k8s_audit_app.command("verify")
@@ -129,6 +163,7 @@ def k8s_audit_verify_cmd(
     pubkey: _PubkeyOpt = None,
     audit: _AuditOpt = None,
     otlp: _OtlpOpt = None,
+    json_out: Annotated[bool, typer.Option("--json", help="Emit the result as JSON.")] = False,
 ) -> None:
     """Check a derived statement offline against its sources and a pinned key.
 
@@ -138,7 +173,13 @@ def k8s_audit_verify_cmd(
     result = verify_k8s_audit_evidence(
         envelope, trusted_public_key_pem=public_pem, audit_log=audit, otlp_trace=otlp
     )
-    _report(result.status, result.reasons)
+    if json_out:
+        record = verification_record(result)
+        if result.scope is not None:
+            record["scope"] = result.scope.model_dump(mode="json")
+        emit_json(json.dumps(record))
+        raise typer.Exit(code=_EXIT_CODES[result.status])
+    _report(result)
 
 
 def _exit_code(report: BindingReport) -> int:

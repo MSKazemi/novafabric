@@ -193,7 +193,6 @@ def _view_predicates(
     view: str,
     views_dir: Path | None,
     *,
-    follow_links: bool = True,
     most: int | None = None,
     on_file: Callable[[], None] | None = None,
 ) -> tuple[str, tuple[Predicate, ...]]:
@@ -205,9 +204,7 @@ def _view_predicates(
     """
     try:
         saved = read_view_file(
-            resolve_view_file(
-                view, views_dir, follow_links=follow_links, most=most, on_file=on_file
-            )
+            resolve_view_file(view, views_dir, most=most, on_file=on_file)
         )
     except ViewError as exc:
         raise TrendError(str(exc)) from exc
@@ -290,7 +287,6 @@ def build_trend_report(
     view: str | None = None,
     views_dir: Path | None = None,
     now: datetime | None = None,
-    follow_view_links: bool = True,
     name_errors: bool = True,
     on_capsule: Callable[[Path], str | None] | None = None,
     view_files_most: int | None = None,
@@ -304,7 +300,7 @@ def build_trend_report(
     problems never raise — they are tallied in ``skipped_count`` with a
     warning (ADR-0131 D6).
 
-    A server passes ``follow_view_links=False``, ``name_errors=False`` (a warning then
+    A server passes ``name_errors=False`` (a warning then
     names a capsule and not why, which can hold a path) and *on_capsule*, which is
     called with each capsule before it is read: it may raise to stop the scan, or give
     a sentence that says why this capsule is left out. A view named by its ``name`` is
@@ -322,7 +318,6 @@ def build_trend_report(
         view_id, predicates = _view_predicates(
             view,
             views_dir,
-            follow_links=follow_view_links,
             most=view_files_most,
             on_file=on_view_file,
         )

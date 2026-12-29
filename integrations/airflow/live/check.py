@@ -25,6 +25,7 @@ import signal
 import socket
 import subprocess
 import sys
+import tempfile
 import time
 import traceback
 import urllib.error
@@ -52,8 +53,19 @@ CONF_TOKEN = "glpat-" + "aB3dE5gH7jK9mN1pQ2rS"
 CONNECTION_PASSWORD = "Pw" + "9xK2mQ7vL4"
 SECRET_RUN_ID = "rerun-" + "ghp" + "_" + "a1B2" * 9
 ENVIRONMENTS = ("nova-venv", "airflow-venv", "mlflow-venv")
-DAGS = ("nova_live_operators", "nova_live_interrupt", "nova_live_gate",
+#: What the version matrix names, and the environment each is read from.
+VERSIONS = {
+    "airflow-venv": (
+        "apache-airflow", "apache-airflow-task-sdk", "apache-airflow-providers-standard",
+        "apache-airflow-providers-openlineage", "novafabric-airflow",
+    ),
+    "nova-venv": ("novafabric",),
+    "mlflow-venv": ("mlflow",),
+}
+DAGS = ("nova_live_operators", "nova_live_interrupt", "nova_live_gate", "nova_live_archive",
         "nova_live_daily", "nova_live_security", "novafabric_synthetic_agent")
+#: A capsule root in memory, for the case that may never be called archived.
+MEMORY_DISK = Path("/dev/shm")
 START_TIMEOUT_S = 240
 RUN_TIMEOUT_S = 420
 
@@ -94,6 +106,7 @@ class Live:
         self.token: str | None = None
         self.runs: dict[str, str] = {}
         self.server: subprocess.Popen[bytes] | None = None
+        self.volatile: Path | None = None
         self.env = self._environment()
 
     def _environment(self) -> dict[str, str]:
@@ -130,6 +143,7 @@ class Live:
             }),
             "NOVAFABRIC_HOME": str(self.work / "nova-home"),
             "NOVA_LIVE_ROOT": str(self.root),
+            "NOVA_LIVE_VOLATILE": str(self.root / "volatile"),
             "NOVA_LIVE_NOVA": self.nova,
             "NOVA_LIVE_PYTHON": self.nova_python,
             "NOVA_LIVE_API": self.api,
@@ -173,6 +187,11 @@ class Live:
         for source in (REPO / "examples" / "airflow-dag").glob("*.py"):
             shutil.copy(source, self.work / "dags")
         shutil.copy(Path(__file__).with_name("nova_live_dags.py"), self.work / "dags")
+        if MEMORY_DISK.is_dir():
+            self.volatile = Path(tempfile.mkdtemp(prefix="nova-airflow-live-", dir=MEMORY_DISK))
+            self.env["NOVA_LIVE_VOLATILE"] = str(self.volatile)
+        else:  # not Linux: the `memory` case then fails, and says so
+            (self.root / "volatile").mkdir()
         # The library code below starts nova too; it must not use the caller's settings.
         os.environ.update(self.env)
         _run([self.nova, "seal", "init"], env=self.env)
@@ -234,6 +253,13 @@ class Live:
         _until(ready, START_TIMEOUT_S, "the MLflow server")
 
     def stop(self) -> None:
+        try:
+            self._stop_servers()
+        finally:
+            if self.volatile is not None:
+                shutil.rmtree(self.volatile, ignore_errors=True)
+
+    def _stop_servers(self) -> None:
         if self.mlflow is not None and self.mlflow.poll() is None:
             os.killpg(self.mlflow.pid, signal.SIGKILL)
             self.mlflow.wait(timeout=30)
@@ -286,10 +312,11 @@ class Live:
         actual = {task: states.get((task, -1), ("absent", 0))[0] for task in wanted}
         expect(actual, wanted, f"task states of {name}")
 
-    def reference(self, task_id: str, name: str = "operators") -> dict[str, Any]:
+    def reference(
+        self, task_id: str, name: str = "operators", key: str = "nova_evidence"
+    ) -> dict[str, Any]:
         value = self.call(
-            "GET", f"{self.runs[name]}/taskInstances/{task_id}"
-            "/xcomEntries/nova_evidence")["value"]
+            "GET", f"{self.runs[name]}/taskInstances/{task_id}/xcomEntries/{key}")["value"]
         decoded = json.loads(value) if isinstance(value, str) else value
         assert isinstance(decoded, dict)
         return decoded
@@ -358,6 +385,22 @@ class Live:
         ).returncode == 0
 
 
+def installed_versions(python: str, names: tuple[str, ...]) -> dict[str, str | None]:
+    """The version of each distribution in the environment of *python*; None if absent."""
+    code = (
+        "import importlib.metadata as m, json, sys\n"
+        "found = {}\n"
+        "for name in sys.argv[1:]:\n"
+        "    try:\n"
+        "        found[name] = m.version(name)\n"
+        "    except m.PackageNotFoundError:\n"
+        "        found[name] = None\n"
+        "print(json.dumps(found))"
+    )
+    found: dict[str, str | None] = json.loads(_run([python, "-I", "-c", code, *names]))
+    return found
+
+
 def _free_ports() -> tuple[int, int]:
     with socket.socket() as first, socket.socket() as second:
         first.bind(("127.0.0.1", 0))
@@ -393,6 +436,21 @@ def _is_running(pid_file: Path) -> bool:
 # -- checks: installation ------------------------------------------------------
 
 
+@check("installed-versions", "each component of the version matrix is listed in versions.json")
+def _(live: Live) -> None:
+    record = {
+        "python": "{}.{}.{}".format(*sys.version_info[:3]),
+        "environments": {
+            name: installed_versions(str(live.work / name / "bin" / "python"), wanted)
+            for name, wanted in VERSIONS.items()
+        },
+    }
+    (live.work / "versions.json").write_text(json.dumps(record, indent=1), encoding="utf-8")
+    print(f"      {json.dumps(record)}", flush=True)
+    absent = [n for found in record["environments"].values() for n, v in found.items() if not v]
+    expect(absent, [], "components without a version")
+
+
 @check("core-without-airflow", "the NovaFabric wheel neither installs nor imports Airflow")
 def _(live: Live) -> None:
     out = _run([live.nova_python, "-c",
@@ -410,6 +468,12 @@ def _(live: Live) -> None:
     listed = _run([live.airflow, "providers", "list", "--output", "json"], env=live.env)
     if "novafabric-airflow" not in listed:
         raise AssertionError("`airflow providers list` does not name novafabric-airflow")
+
+
+@check("dag-parse", "the installed Airflow parses every DAG file without an import error")
+def _(live: Live) -> None:
+    errors = live.call("GET", "/api/v2/importErrors")
+    expect((errors["total_entries"], errors["import_errors"]), (0, []), "import errors")
 
 
 # -- checks: the example DAG ---------------------------------------------------
@@ -553,6 +617,30 @@ def _(live: Live) -> None:
 @check("killed", "a task marked failed while it runs ends the agent and leaves a valid capsule")
 def _(live: Live) -> None:
     _interrupted(live, "killed")
+
+
+# -- checks: what may be called archived ---------------------------------------
+
+
+@check("archive-states", "only a declared, persisted and unchanged capsule is ARCHIVED")
+def _(live: Live) -> None:
+    states = live.states("archive")
+    for case, at_capture in (("undeclared", "UNKNOWN"), ("memory", "UNKNOWN"),
+                             ("unlisted", "UNKNOWN"), ("changed", "ARCHIVED")):
+        # The workload's result and the evidence check stay apart from the archive state.
+        expect({task: states.get((task, -1), ("absent", 0))[0]
+                for task in (case, f"check_{case}", f"require_{case}")},
+               {case: "success", f"check_{case}": "success", f"require_{case}": "failed"},
+               f"task states of {case}")
+        reference = live.reference(case, "archive")
+        expect((reference["exit_code"], reference["evidence"], reference["archive"]),
+               (0, "CAPTURED", at_capture), f"reference of {case}")
+        answer = live.reference(f"check_{case}", "archive", key="return_value")
+        expect((answer["state"], answer["archive"]), ("VALID", "UNKNOWN"), f"check of {case}")
+    log = "".join(p.read_text(encoding="utf-8", errors="replace")
+                  for p in (live.work / "airflow-home" / "logs").rglob("*.log")
+                  if "task_id=require_" in str(p))
+    expect("evidence gate: archive UNKNOWN" in log, True, "why the requiring task failed")
 
 
 # -- checks: completeness gate -------------------------------------------------
@@ -727,8 +815,9 @@ def drive(live: Live) -> None:
     live.trigger("example", "novafabric_synthetic_agent", "example", {})
     for name, damage in (("complete", ""), ("withheld", "withhold"), ("changed", "edit")):
         live.trigger(f"gate-{name}", "nova_live_gate", name, {"damage": damage})
+    live.trigger("archive", "nova_live_archive", "archive", {})
     live.trigger("daily", "nova_live_daily", "by-hand", {})
-    live.call("POST", "/api/v2/backfills", {
+    post_while_busy(live, "/api/v2/backfills", {
         "dag_id": "nova_live_daily", "from_date": "2026-01-02T00:00:00Z",
         "to_date": "2026-01-03T00:00:00Z"})
     _until((live.root / "killed.pid").exists, RUN_TIMEOUT_S, "the agent to kill")
@@ -749,6 +838,21 @@ def drive(live: Live) -> None:
                    for path in live.runs.values())
 
     _until(ended, RUN_TIMEOUT_S, "the end of every DAG run")
+
+
+def post_while_busy(live: Live, path: str, body: object) -> None:
+    """POST, and again while Airflow answers 503: its SQLite database was locked."""
+
+    def done() -> bool:
+        try:
+            live.call("POST", path, body)
+        except urllib.error.HTTPError as error:
+            if error.code != 503:
+                raise
+            return False
+        return True
+
+    _until(done, RUN_TIMEOUT_S, f"POST {path}")
 
 
 def publish(live: Live) -> None:

@@ -1471,7 +1471,8 @@ def _served_identity_check(events: list[dict[str, Any]]) -> FidelityCheck | None
         notes.append(
             f"{len(uncertain)} served MCP call(s) may have been given another call's result: "
             "calls of one tool with the same arguments, on one server or on another MCP "
-            "server of the same or no name, ran at the same time and were answered "
+            "server of the same or no name, ran at the same time, or were made on "
+            "another connection than the recorded one, and were answered "
             f"differently: {listed}"
         )
     return FidelityCheck("served_call_identity", None, note="; ".join(notes))

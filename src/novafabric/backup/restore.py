@@ -151,6 +151,7 @@ from novafabric.retention.holds import (
     RegistryStateUnreadableError,
     capsule_base_holds_roots,
     carry_holds,
+    deletion_guard,
     entry_present,
     link_does_not_resolve,
     read_holds_to_carry,
@@ -1589,7 +1590,13 @@ class _ReplayedKeys:
     """What the replay did with each key in the restored store that a log or the queue names."""
 
     #: Several records can judge one key: the word of the highest rank counts.
-    _RANK = {"newer_key": 0, "not_proven": 1, "cannot_be_told": 2, "legal_hold_active": 3}
+    _RANK = {
+        "newer_key": 0,
+        "not_proven": 1,
+        "cannot_be_told": 2,
+        "holds_not_locked": 3,
+        "legal_hold_active": 3,
+    }
 
     def __init__(self) -> None:
         #: By subject, which never leaves this object: ``(rank, evidence, details)``.
@@ -2099,21 +2106,30 @@ def _replay_shred_evidence(
                 newer[subject_id] = (key[0], key[1], item_id, record_id)
                 replayed.kept(subject_id, key[0], "newer_key", item_id, record_id=record_id)
                 continue
-            hold_ids = _holds_binding_replay(home, capsule_dir, held_before, dek_db, subject_id)
-            if hold_ids:
-                held.append(item_id)
-                held_by.update(dict.fromkeys(hold_ids))
-                held_subjects.add(subject_id)
-                replayed.kept(
-                    subject_id, key[0], "legal_hold_active", item_id,
-                    record_id=record_id, hold_ids=hold_ids,
+            with _placements_kept_out(home, capsule_dir) as not_locked:
+                if not_locked is not None:
+                    destroy_errors.append(f"{item_id}: {not_locked}")
+                    replayed.kept(
+                        subject_id, key[0], "holds_not_locked", item_id, record_id=record_id
+                    )
+                    continue
+                hold_ids = _holds_binding_replay(
+                    home, capsule_dir, held_before, dek_db, subject_id
                 )
-                continue
-            error, text_left, copies_left, other = _try_force_shred(dek_db, subject_id, key[0])
-            replayed.destroyed(
-                subject_id, key[0], item_id, error=error, text_left=text_left,
-                copies_left=copies_left, other_key_copies=other, record_id=record_id,
-            )
+                if hold_ids:
+                    held.append(item_id)
+                    held_by.update(dict.fromkeys(hold_ids))
+                    held_subjects.add(subject_id)
+                    replayed.kept(
+                        subject_id, key[0], "legal_hold_active", item_id,
+                        record_id=record_id, hold_ids=hold_ids,
+                    )
+                    continue
+                error, text_left, copies_left, other = _try_force_shred(dek_db, subject_id, key[0])
+                replayed.destroyed(
+                    subject_id, key[0], item_id, error=error, text_left=text_left,
+                    copies_left=copies_left, other_key_copies=other, record_id=record_id,
+                )
             if error is not None:
                 destroy_errors.append(f"{record.get('item_id')}: {error}")
                 continue
@@ -2153,19 +2169,28 @@ def _replay_shred_evidence(
             erasure = f"erasure {fingerprint[:19]}" if logged else f"shred {noted[fingerprint]}"
             if not logged and name_in_store in held_subjects:
                 continue  # its record was stopped by the hold, and is named
-            hold_ids = _holds_binding_replay(home, capsule_dir, held_before, dek_db, name_in_store)
-            if hold_ids:
-                held.append(erasure)
-                held_by.update(dict.fromkeys(hold_ids))
-                replayed.kept(
-                    name_in_store, dek_hex, "legal_hold_active", erasure, hold_ids=hold_ids
+            with _placements_kept_out(home, capsule_dir) as not_locked:
+                if not_locked is not None:
+                    destroy_errors.append(f"{erasure}: {not_locked}")
+                    replayed.kept(name_in_store, dek_hex, "holds_not_locked", erasure)
+                    continue
+                hold_ids = _holds_binding_replay(
+                    home, capsule_dir, held_before, dek_db, name_in_store
                 )
-                continue
-            error, text_left, copies_left, other = _try_force_shred(dek_db, name_in_store, dek_hex)
-            replayed.destroyed(
-                name_in_store, dek_hex, erasure, error=error, text_left=text_left,
-                copies_left=copies_left, other_key_copies=other,
-            )
+                if hold_ids:
+                    held.append(erasure)
+                    held_by.update(dict.fromkeys(hold_ids))
+                    replayed.kept(
+                        name_in_store, dek_hex, "legal_hold_active", erasure, hold_ids=hold_ids
+                    )
+                    continue
+                error, text_left, copies_left, other = _try_force_shred(
+                    dek_db, name_in_store, dek_hex
+                )
+                replayed.destroyed(
+                    name_in_store, dek_hex, erasure, error=error, text_left=text_left,
+                    copies_left=copies_left, other_key_copies=other,
+                )
             if error is not None:
                 destroy_errors.append(f"{erasure}: {error}")
                 continue
@@ -2480,21 +2505,32 @@ def _check_recorded_erasures(
             returned.append(row.request_id)
             replayed.kept(subject, dek_hex, "not_proven", request, request_id=request)
             continue
-        hold_ids = _holds_binding_replay(home, capsule_dir, held_before, dek_db, row.subject_id)
-        if hold_ids:
-            held.append(row.request_id)
-            held_subjects.add(row.subject_id)
-            held_by.update(dict.fromkeys(hold_ids))
-            replayed.kept(
-                subject, dek_hex, "legal_hold_active", request,
-                request_id=request, hold_ids=hold_ids,
+        with _placements_kept_out(home, capsule_dir) as not_locked:
+            if not_locked is not None:
+                errors.append(f"{request}: {not_locked}")
+                replayed.kept(
+                    subject, dek_hex, "holds_not_locked", request, request_id=request
+                )
+                continue
+            hold_ids = _holds_binding_replay(
+                home, capsule_dir, held_before, dek_db, row.subject_id
             )
-            continue
-        error, text_left, copies_left, other = _try_force_shred(dek_db, row.subject_id, dek_hex)
-        replayed.destroyed(
-            subject, dek_hex, request, error=error, text_left=text_left,
-            copies_left=copies_left, other_key_copies=other, request_id=request,
-        )
+            if hold_ids:
+                held.append(row.request_id)
+                held_subjects.add(row.subject_id)
+                held_by.update(dict.fromkeys(hold_ids))
+                replayed.kept(
+                    subject, dek_hex, "legal_hold_active", request,
+                    request_id=request, hold_ids=hold_ids,
+                )
+                continue
+            error, text_left, copies_left, other = _try_force_shred(
+                dek_db, row.subject_id, dek_hex
+            )
+            replayed.destroyed(
+                subject, dek_hex, request, error=error, text_left=text_left,
+                copies_left=copies_left, other_key_copies=other, request_id=request,
+            )
         if error is not None:
             errors.append(f"{row.request_id}: {error}")
             continue
@@ -4278,6 +4314,36 @@ def _binding_hold_ids(
         return [f"__unreadable__:{exc.__class__.__name__}"]
 
 
+def _hold_search_roots(home: Path, capsule_dir: Optional[Path]) -> list[Path]:
+    """The restored home's ``registries/`` and the old hold locations beside its stores."""
+    roots = [home / REGISTRIES_DIR]
+    for store in capsule_stores(home, capsule_dir):
+        roots.extend(capsule_base_holds_roots(store))
+    return roots
+
+
+@contextlib.contextmanager
+def _placements_kept_out(home: Path, capsule_dir: Optional[Path]) -> Iterator[Optional[str]]:
+    """Keep hold placement out while one key is checked against the holds and destroyed.
+
+    Yields why the holds cannot be locked, or None. With a reason, keep the key.
+    """
+    from novafabric._paths import capsule_dir_for_home  # noqa: PLC0415
+
+    with contextlib.ExitStack() as held:
+        problem: Optional[str] = None
+        try:
+            held.enter_context(
+                deletion_guard(
+                    _hold_search_roots(home, capsule_dir),
+                    store=capsule_dir or capsule_dir_for_home(home),
+                )
+            )
+        except OSError as exc:
+            problem = str(exc)
+        yield problem
+
+
 def _active_hold_ids(home: Path, capsule_dir: Optional[Path] = None) -> list[str]:
     """Active legal holds that bind this deployment or the restored home.
 
@@ -4289,11 +4355,8 @@ def _active_hold_ids(home: Path, capsule_dir: Optional[Path] = None) -> list[str
     """
     from novafabric.retention.holds import active_hold_ids  # noqa: PLC0415
 
-    roots = [home / REGISTRIES_DIR]
-    for store in capsule_stores(home, capsule_dir):
-        roots.extend(capsule_base_holds_roots(store))
     try:
-        return active_hold_ids(extra_roots=roots)
+        return active_hold_ids(extra_roots=_hold_search_roots(home, capsule_dir))
     except OSError as exc:
         return [f"__unreadable__:{exc.__class__.__name__}"]
 

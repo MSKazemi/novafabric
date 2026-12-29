@@ -611,7 +611,11 @@ published.
   restored `dek.db` that a shred record, an erasure entry or the queue names, the restore appends one
   `restore.key_replay` entry to the log it writes to, and a `key-replay-record` step gives the numbers.
   `outcome` is `destroyed`, `kept` or `failed`, and a kept key has a `reason`: `newer_key`, `cannot_be_told`,
-  `not_proven` (only the queue names the erasure) or `legal_hold_active`, with `hold_ids`. The entry names
+  `not_proven` (only the queue names the erasure), `legal_hold_active`, with `hold_ids`, or `holds_not_locked`
+  (experimental): the legal holds could not be locked against a placement, so the key was kept, the step
+  failed and names the lock file. The restore takes the same lock as
+  [every other key destruction](../cli-reference.md#hold-and-running-delete) before each key: a hold placed
+  meanwhile waits, and says that it did. The entry names
   the key by `dek_fingerprint`, the evidence by `record_id` or `request_id`, and the restored `home`; it
   never names the subject. `key_text_may_remain: true` beside `destroyed` means that another program began to
   read `dek.db` meanwhile, so the text of the key can stay in the file until every program that uses it is

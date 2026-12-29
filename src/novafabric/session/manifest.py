@@ -59,6 +59,10 @@ class SessionIntegrityError(SessionError):
     """The manifest violates a session invariant (ordering, uniqueness, ids)."""
 
 
+class SessionTooLargeError(SessionIntegrityError):
+    """The manifest is over the size its caller reads."""
+
+
 class SessionFinalizedError(SessionError):
     """The session is finalized; adding members requires ``reopen=True``."""
 
@@ -276,7 +280,11 @@ def save_session(manifest: SessionManifest, root: Path | None = None) -> Path:
 
 
 def load_session(
-    session_id: str, root: Path | None = None, *, follow_links: bool = True
+    session_id: str,
+    root: Path | None = None,
+    *,
+    follow_links: bool = True,
+    max_bytes: int | None = None,
 ) -> SessionManifest:
     """Load and integrity-check one session manifest.
 
@@ -285,6 +293,7 @@ def load_session(
         SessionIntegrityError: *session_id* is not a ULID, the manifest is
             malformed or breaks ordering, or it declares a different
             ``session_id`` than the directory it was read from.
+        SessionTooLargeError: The manifest is over *max_bytes* and was not read.
 
     Without *follow_links* a session whose directory or manifest is a link is not found.
     """
@@ -295,7 +304,7 @@ def load_session(
             f"unknown session {session_id!r}: no {SESSION_MANIFEST_FILENAME} "
             f"under {path.parent.parent}"
         )
-    manifest = load_manifest_file(path)
+    manifest = load_manifest_file(path, max_bytes=max_bytes)
     if manifest.session_id != session_id:
         # save_session writes to the directory named by manifest.session_id, so
         # a copied or edited manifest would otherwise overwrite another session.
@@ -306,15 +315,24 @@ def load_session(
     return manifest
 
 
-def load_manifest_file(path: Path) -> SessionManifest:
+def load_manifest_file(path: Path, *, max_bytes: int | None = None) -> SessionManifest:
     """Parse and integrity-check one ``session.json`` file.
 
     Raises:
         SessionIntegrityError: Unreadable JSON, a schema violation, or an
             ordering violation.
+        SessionTooLargeError: The file is over *max_bytes* (``None``: any size).
     """
     try:
-        raw = json.loads(path.read_text(encoding="utf-8"))
+        if max_bytes is None:
+            text = path.read_text(encoding="utf-8")
+        else:
+            with path.open("rb") as handle:
+                data = handle.read(max_bytes + 1)
+            if len(data) > max_bytes:
+                raise SessionTooLargeError(f"{path} is over the limit of {max_bytes} bytes")
+            text = data.decode("utf-8")
+        raw = json.loads(text)
         manifest = SessionManifest.model_validate(raw)
     except (ValueError, OSError) as exc:  # json, pydantic, io
         raise SessionIntegrityError(
@@ -362,15 +380,27 @@ def list_sessions(root: Path | None = None) -> list[SessionManifest]:
 
 
 def iter_sessions(
-    root: Path | None = None, *, follow_links: bool = True
+    root: Path | None = None,
+    *,
+    follow_links: bool = True,
+    max_bytes: int | None = None,
+    quote_errors: bool = True,
 ) -> Iterator[SessionManifest | None]:
-    """Each session of :func:`list_sessions`, read when asked for; ``None`` if unreadable."""
+    """Each session of :func:`list_sessions`, read when asked for; ``None`` if unreadable.
+
+    A manifest over *max_bytes* counts as unreadable. Without *quote_errors* the log
+    names the error class of an unreadable one, not its text, which can quote the file.
+    """
     entries = session_dir_entries(sessions_root(root), follow_links=follow_links)
     for _name, path in reversed(entries):
         try:
-            manifest = load_manifest_file(path)
+            manifest = load_manifest_file(path, max_bytes=max_bytes)
         except SessionIntegrityError as exc:
-            logger.warning("Skipping unreadable session manifest: %s", exc)
+            if quote_errors:
+                logger.warning("Skipping unreadable session manifest: %s", exc)
+            else:
+                cause = type(exc.__cause__ or exc).__name__
+                logger.warning("Skipping unreadable session manifest %s (%s)", path, cause)
             yield None
         else:
             yield manifest

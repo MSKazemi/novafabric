@@ -281,13 +281,13 @@ async def verify_seal_chain(
             raise BadRequestError(path_refusal(exc, field="capsule_id")) from exc
         if not checked_path.is_dir():
             # Not read by its name, which may be filled meanwhile.
-            return _verify_absent(capsule_id, held=True)
+            return await off_loop.one_at_a_time(_verify_absent, capsule_id, held=True)
         held_path = hold_run_directory(capsule_path)
         return await off_loop.one_at_a_time(_verify_chain, capsule_id, held_path)
     try:
         lease = await lend_capsule(store, capsule_id, field="capsule_id")
     except CapsuleNotStoredError:
-        return _verify_absent(capsule_id, held=False)
+        return await off_loop.one_at_a_time(_verify_absent, capsule_id, held=False)
     with lease as lent:
         return await off_loop.one_at_a_time(_verify_chain, capsule_id, lent)
 

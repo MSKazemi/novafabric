@@ -29,7 +29,7 @@ process](governance/rfc-process.md), not an ADR. RFCs are public and live in
 | **rejected** | Considered and declined; kept as provenance. |
 
 
-**391 decisions recorded** — **332** accepted · **56** proposed · **3** superseded.
+**404 decisions recorded** — **336** accepted · **65** proposed · **3** superseded.
 
 | ADR | Title | Status | Date |
 |---|---|---|---|
@@ -413,7 +413,7 @@ process](governance/rfc-process.md), not an ADR. RFCs are public and live in
 | `ADR-0400` | Experiment tracking for batch jobs is a separate, explicit publish after the job | proposed | 2026-12-24 |
 | `ADR-0401` | An experimental A2A Agent Card extension that points at an Evidence Bundle | proposed | 2026-12-24 |
 | `ADR-0402` | Keep a delegation token's record with its run, in one bundle | proposed | 2026-12-24 |
-| `ADR-0403` | How the Annex IV document names its elements | proposed | 2026-12-24 |
+| `ADR-0403` | How the Annex IV document names its elements | accepted | 2026-12-24 |
 | `ADR-0404` | MLflow versions: claim only what was run | proposed | 2026-12-24 |
 | `ADR-0405` | An MLflow issue is a pointer to evidence, never evidence | proposed | 2026-12-24 |
 | `ADR-0406` | The promotion dossier joins existing records and gives no verdict | proposed | 2026-12-24 |
@@ -424,3 +424,16 @@ process](governance/rfc-process.md), not an ADR. RFCs are public and live in
 | `ADR-0412` | The members statement's own manifest entries are checked, not signed | accepted | 2026-12-24 |
 | `ADR-0413` | A start of nova serve reads only changed manifests | accepted | 2026-12-24 |
 | `ADR-0414` | Whatever changes a stored capsule follows holds and WORM locks | accepted | 2026-12-24 |
+| `ADR-0415` | The console runs read commands through one typed registry | accepted | 2026-12-25 |
+| `ADR-0416` | A crypto-shred and capsules captured under another pepper | proposed | 2026-12-25 |
+| `ADR-0417` | Repair or remove a key row that cannot be read | proposed | 2026-12-26 |
+| `ADR-0418` | Ray integration: scope, identity and trust | proposed | 2026-12-26 |
+| `ADR-0419` | OTLP import: a record of what was exported, with its provenance stated | proposed | 2026-12-26 |
+| `ADR-0420` | Comparing a capsule with another system: what a count may say | proposed | 2026-12-26 |
+| `ADR-0421` | Versions from outside the registry are bound at use, and say who reported them | proposed | 2026-12-26 |
+| `ADR-0422` | A detached receipt of imported Langfuse scores has a public, experimental schema | proposed | 2026-12-26 |
+| `ADR-0425` | Online evaluation results reach offline assurance only as saved receipts, on explicit call | proposed | 2026-12-26 |
+| `ADR-0426` | A registry version is recorded as a claim about a run, not as proof of the model | proposed | 2026-12-26 |
+| `ADR-0427` | A link to another system is a detached, content-addressed record that never changes the capsule | proposed | 2026-12-27 |
+| `ADR-0428` | Record schemas: unreported token counts and MCP exchange records | accepted | 2026-12-28 |
+| `ADR-0429` | Model-call records may carry Bedrock Converse content blocks | accepted | 2026-12-28 |

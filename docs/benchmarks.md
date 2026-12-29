@@ -249,6 +249,28 @@ faster changed nothing that a user can feel.
 
 That is the whole reason this page exists.
 
+## 4. Server event loop with a manifest at the read limit
+
+Parsing YAML takes seconds for each MiB, so both servers parse a capsule manifest in a
+thread. This measures what other requests still wait while one run with the largest
+manifest a server reads (16 MiB, a sequence of one-character items) is read: the longest
+time the event loop did not run a 10 ms timer.
+
+| Request | Time of the request | Longest loop stall |
+|---|---|---|
+| `nova server` `GET /v0/capsules/{run_id}` | 11.2 s | 0.09 s |
+| `nova serve` run detail | 11.7 s | 0.06 s |
+| `nova serve` forensics timeline | 9.3 s | 0.05 s |
+| `nova serve` run children | 8.9 s | 0.06 s |
+
+One run on 2026-12-29, an AMD Ryzen 5 PRO 4650U (12 threads, 30 GiB) with other work on
+the machine (load average 6 to 10). One run is one measurement, not a guarantee. To repeat
+it (minutes, and some GiB of memory):
+
+```bash
+uv run pytest tests/bench/measure_manifest_stalls.py -s
+```
+
 ---
 
 ## What we do *not* claim

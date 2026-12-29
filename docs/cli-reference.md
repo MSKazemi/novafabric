@@ -2271,7 +2271,11 @@ are not reported. **Not detected:** calls that finished in the order they were m
 made in another order with every date moved, and calls that sent the same model and messages.
 **MCP tool results** (experimental, same check): when calls of one tool with
 the same arguments, on one server or on servers that share a name or give none, ran at the
-same time and were answered differently, each served result may be another call's. The
+same time and were answered differently, each served result may be another call's. So may
+the result of a call made on another connection than the recorded one, when a record of a
+third connection or of the live one holds another result: servers of one name, called one
+after the other in another order
+([details and limits](architecture/replay-modes.md#the-mocked-replay-contract-adr-0300-adr-0304)). The
 check is `null`, `replay_contract.tool_calls_answer_uncertain` counts the calls, and
 `--require-faithful` exits `4`. See
 [changed model requests](architecture/replay-modes.md#changed-model-requests-experimental).
@@ -3082,6 +3086,14 @@ override the directory with `--views-dir` or `NOVAFABRIC_VIEWS_DIR`). View
 files are meant to be committed to the project repo: sharing a view is
 committing a file, reviewing a view is reading a diff. No server, no network.
 Wire contract: `schemas/saved-view.schema.json`; spec: `saved-views-v0`.
+
+A view file that is a symbolic link is neither read nor written, so a linked file that
+came with a project cannot make a save write through it. The views directory itself is
+still followed when it is a link, so check that in a project you did not write.
+`nova view list` names it in a warning, `view show`/`view run` and
+`nova trend --view` answer that it is a link, `view save` refuses it (also with
+`--force`), and `view rm` removes the link itself, never its target. To share one
+view between projects, copy the file.
 
 ```bash
 # Save a query under a name (validated fail-closed at save time)
@@ -5807,15 +5819,17 @@ anchored here).
 
 ```text
 nova evidence k8s-audit import --audit FILE --namespace NS [--namespace NS ...] --key KEY.pem \
-    -o STATEMENT [--otlp FILE] [--collected-at WHEN]
-nova evidence k8s-audit verify STATEMENT [--pubkey PUB.pem] [--audit FILE] [--otlp FILE]
+    -o STATEMENT [--otlp FILE] [--collected-at WHEN] [--since TIME] [--until TIME]
+nova evidence k8s-audit verify STATEMENT [--pubkey PUB.pem] [--audit FILE] [--otlp FILE] [--json]
 nova evidence k8s-audit bind CAPSULE --statement STATEMENT [--pubkey PUB.pem] [--audit FILE] \
     [--otlp FILE] [--expected-user USER] [-o REPORT]
 ```
 
 Offline only. `import` signs a derived statement about an exported Kubernetes API audit log,
 `verify` checks it against the same files and a public key you trust, and `bind` reports what it
-shows about the MCP tool calls recorded in a capsule. Exit codes: 0 `PASS`, 1 `INVALID`, 2 unusable
+shows about the MCP tool calls recorded in a capsule. `--since` (inclusive) and `--until`
+(exclusive) bound [which events `import` copies](ops/k8s-audit-evidence.md#time-range).
+Exit codes: 0 `PASS`, 1 `INVALID`, 2 unusable
 input or refused output, 3 `UNKNOWN`. For `bind`, 0 also needs every call `allowed`, and a denied
 call exits 1. Details and limits: [derived audit evidence](ops/k8s-audit-evidence.md) and
 [tool-call binding](ops/k8s-tool-call-binding.md).
@@ -14349,7 +14363,8 @@ name must be a single path component (no `/`, `\` or `..`; exit 1 otherwise).
 `nova serve`, the run-index delete), every crypto-shred (`nova pii erase`, the erasure routes,
 `nova retention apply`), `nova redact`, the redact route of `nova serve`, `nova migrate-schema`,
 `nova doctor --recover`, the [commands that rewrite `capsule.yaml`](#commands-that-rewrite-capsuleyaml),
-`nova pii dek-rows remove` and tenant key revocation (`revoke_tenant_kek`) read the holds once more right
+`nova pii dek-rows remove`, tenant key revocation (`revoke_tenant_kek`) and the key replay of
+`nova restore` read the holds once more right
 before they remove or replace, and keep hold placement out until they have finished. So a hold
 reported as placed is not followed by the removal or the rewrite of what it covers: one that had not
 reached that point is refused, and `nova hold create` and `POST /api/holds` wait for one that had.
@@ -14358,7 +14373,8 @@ entry carries `waited_for_delete` (also after a rewrite). A redaction scans befo
 lock, so a placement does not wait for the scan; a recovery takes it before its scan. A delete,
 rewrite, revocation or crypto-shred that cannot take a
 lock changes nothing (`nova doctor --recover` reports the capsule as `held`, `nova pii erase` exits 1,
-`POST /api/compliance/pii/erase` answers `503`, an erasure request ends `FAILED`), and `nova hold create` and `release` that cannot take one
+`POST /api/compliance/pii/erase` answers `503`, an erasure request ends `FAILED`,
+`nova restore` keeps the key and fails the step), and `nova hold create` and `release` that cannot take one
 exit 1; each names the file and what to change. `nova hold create` exits 2 instead when
 `NOVAFABRIC_HOME` itself cannot be written, as other first writes do. `POST /api/holds` and the release route answer `503`
 and write the file and remedy to the server log.

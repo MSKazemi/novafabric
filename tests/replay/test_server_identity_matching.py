@@ -14,7 +14,7 @@ import yaml
 from _mocked_replay_agent import mcp_record
 from typer.testing import CliRunner
 
-from novafabric.capture.hooks._mcp import MCPHook, _note_identity
+from novafabric.capture.hooks._mcp import MCP_SESSION_EXT, MCPHook, _note_identity
 from novafabric.cli.main import app
 from novafabric.proxy import mcp_proxy
 from novafabric.replay._contract import (
@@ -348,3 +348,129 @@ def test_captured_parallel_calls_to_two_servers_of_one_name_are_not_faithful(
     ]
     assert check["equal"] is None
     assert "another MCP server" in check["note"]
+
+
+# ── sequential calls made in another order ───────────────────────────────────
+
+
+def _on(session: int | None, text: str, *, ident: str, at: float, server: str | None = "s") -> Any:
+    record = _record(server, text, ident=ident, start=at, end=at + 0.5)
+    if session is not None:
+        record["extensions"] = {MCP_SESSION_EXT: session}
+    return record
+
+
+@pytest.mark.parametrize(
+    ("records_name", "live_name"), [("s", "s"), (None, None), (None, "prod"), ("prod", None)]
+)
+def test_sequential_calls_made_in_another_order_are_marked_uncertain(
+    records_name: str | None, live_name: str | None
+) -> None:
+    matcher = ToolCallMatcher([
+        _on(1, "of one", ident="1", at=0, server=records_name),
+        _on(2, "of other", ident="2", at=2, server=records_name),
+    ])
+    for session in (2, 1):  # the second connection calls first
+        assert matcher.match(None, "status", {}, server=live_name, session=session).answer_uncertain
+
+
+@pytest.mark.parametrize(
+    ("records", "calls"),
+    [
+        # The recorded order.
+        ([(1, "one"), (2, "two")], [1, 2]),
+        # One connection, asked twice: nothing can be mistaken for another server.
+        ([(1, "one"), (1, "two")], [2, 2]),
+        # Another order, the same answer: either record says the same.
+        ([(1, "same"), (2, "same")], [2, 1]),
+        # A capsule that did not record the connection, as earlier releases wrote it.
+        ([(None, "one"), (None, "two")], [2, 1]),
+        # A live call whose session is not numbered.
+        ([(1, "one"), (2, "two")], [None, None]),
+    ],
+)
+def test_sequential_calls_that_nothing_contradicts_are_not_marked(
+    records: list[tuple[int | None, str]], calls: list[int | None]
+) -> None:
+    matcher = ToolCallMatcher([
+        _on(session, text, ident=str(i), at=2.0 * i) for i, (session, text) in enumerate(records)
+    ])
+    for session in calls:
+        assert not matcher.match(None, "status", {}, server="s", session=session).answer_uncertain
+
+
+def test_servers_with_their_own_names_are_not_marked_for_their_connection_numbers() -> None:
+    matcher = ToolCallMatcher([
+        _on(1, "of prod", ident="p", at=0, server="prod"),
+        _on(2, "of staging", ident="s", at=2, server="staging"),
+    ])
+    match = matcher.match(None, "status", {}, server="prod", session=2)
+    assert _text(match) == "of prod"
+    assert not match.answer_uncertain
+
+
+_SEQUENTIAL_AGENT = r'''
+import asyncio, os
+from mcp.server.fastmcp import FastMCP
+from mcp.shared.memory import create_connected_server_and_client_session as connect
+
+
+def server(says):
+    s = FastMCP("twin")
+
+    @s.tool()
+    async def status() -> str:
+        return says
+
+    return s
+
+
+async def main():
+    async with connect(server("status of one")) as one, connect(server("status of two")) as two:
+        order = [two, one] if os.path.exists("swap") else [one, two]
+        answers = [(await s.call_tool("status", {})).content[0].text for s in order]
+        print("".join(sorted(answers)))
+
+
+asyncio.run(main())
+'''
+
+
+@pytest.mark.parametrize("swapped", [False, True])
+def test_captured_sequential_calls_to_two_servers_of_one_name(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, swapped: bool
+) -> None:
+    """The recorded order replays as faithful; another order is said, not failed."""
+    pytest.importorskip("mcp")
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.delenv("NOVA_CAPTURE_LEVEL", raising=False)
+    agent = tmp_path / "agent.py"
+    agent.write_text(_SEQUENTIAL_AGENT)
+    runs, replays = tmp_path / "runs", tmp_path / "replays"
+    captured = _runner.invoke(
+        app, ["capture", "--output-dir", str(runs), sys.executable, str(agent)]
+    )
+    assert captured.exit_code == 0, captured.output
+    (capsule,) = [p for p in runs.iterdir() if (p / "capsule.yaml").exists()]
+    records = [
+        json.loads(line)
+        for line in (capsule / "tool-calls.jsonl").read_text().splitlines()
+    ]
+    assert [r["extensions"][MCP_SESSION_EXT] for r in records] == [1, 2]
+    if swapped:
+        (tmp_path / "swap").touch()
+
+    result = _runner.invoke(
+        app, ["replay", str(capsule), "-o", str(replays), "--require-faithful"]
+    )
+
+    (made,) = list(replays.iterdir())
+    report = yaml.safe_load((made / "replay_result.yaml").read_text())
+    assert report["status"] == "success", report
+    if swapped:
+        assert result.exit_code == 4, (result.output, report)
+        assert report["replay_contract"]["tool_calls_answer_uncertain"] == 2
+        assert report["fidelity"]["verdict"] == "not_compared", report["fidelity"]
+    else:
+        assert result.exit_code == 0, (result.output, report)
+        assert report["fidelity"]["verdict"] == "faithful", report["fidelity"]

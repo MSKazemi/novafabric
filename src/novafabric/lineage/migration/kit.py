@@ -337,11 +337,14 @@ def _parse_lineage_jsonl(
                     _note_uncarried(not_carried, uncarried_keys(record))
                     _note_empty(not_carried, edge)
                 if stated is not None:
+                    keys = [
+                        side for side in ("source", "target")
+                        if artifact_run(record.get(side, {}))
+                    ]
                     if stated_run_id:
-                        stated.setdefault("capsule_run_id", set()).add(edge.edge_id)
-                    for side in ("source", "target"):
-                        if artifact_run(record.get(side, {})):
-                            stated.setdefault(side, set()).add(edge.edge_id)
+                        keys.append("capsule_run_id")
+                    for key in keys:
+                        stated.setdefault(key, set()).add(edge.edge_id)
             except (
                 AttributeError, ValueError, KeyError, TypeError, RecursionError,
                 TooManyValuesError, TooDeepError, UnbalancedError,
@@ -356,7 +359,14 @@ def _parse_lineage_jsonl(
             usage.update(values=values, skipped=skipped)
     if values > MAX_LINEAGE_VALUES:
         raise ValueError(f"lineage.jsonl holds more than {MAX_LINEAGE_VALUES} JSON values")
-    return unique_consumed(edges), skipped
+
+    def carry_stated(kept: LineageEdge, dropped: LineageEdge) -> None:
+        # What a dropped repeat states holds for the line that stands for it.
+        for ids in (stated or {}).values():
+            if dropped.edge_id in ids:
+                ids.add(kept.edge_id)
+
+    return unique_consumed(edges, carry_stated), skipped
 
 
 def _edges_from_capsule_bytes(capsule_bytes: bytes, capsule_run_id: str) -> list[LineageEdge]:

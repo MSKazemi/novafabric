@@ -52,7 +52,7 @@ def shown_view_id(view_id: str, name: str) -> str:
     return _PREFIX + hmac.new(_KEY, view_id.encode(), hashlib.sha256).hexdigest()[:16]
 
 
-def stored_view_ref(ref: str, views_dir: Path, *, most: int, follow_links: bool = True) -> str:
+def stored_view_ref(ref: str, views_dir: Path, *, most: int) -> str:
     """The stored id that *ref* stands for, or *ref* itself when it stands for none.
 
     The first *most* view files are looked at, as many as a listing shows.
@@ -61,5 +61,5 @@ def stored_view_ref(ref: str, views_dir: Path, *, most: int, follow_links: bool 
         return ref
     from novafabric.views.store import list_views  # noqa: PLC0415
 
-    views, _ = list_views(views_dir, most=most, follow_links=follow_links)
+    views, _ = list_views(views_dir, most=most)
     return next((v.view_id for v in views if shown_view_id(v.view_id, v.name) == ref), ref)

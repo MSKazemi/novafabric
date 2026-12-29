@@ -67,6 +67,7 @@ from fastapi import APIRouter, Body, Depends, HTTPException, Request
 from pydantic import BaseModel, Field
 
 from novafabric._command_line import nova_command
+from novafabric.serve import off_loop
 from novafabric.serve import refusal_descriptions as about_refusal
 from novafabric.serve.mutation_audit import refusal_recorder
 from novafabric.serve.reader_text import clean_record, shows_all
@@ -345,7 +346,8 @@ def build_saved_views_router(
         )
         base = resolve_dir()
         try:
-            path = save_view(view, base, force=body.overwrite)
+            # In a thread: the hold check can read every capsule manifest.
+            path = await off_loop.in_thread(save_view, view, base, force=body.overwrite)
         except HeldOutputError as exc:  # may name a damaged hold or lock store by path
             detail = shown_record(str(exc), full=full_paths(request))
             raise HTTPException(status_code=409, detail=detail) from exc
@@ -396,7 +398,8 @@ def build_saved_views_router(
         full = full_paths(request)
         stored = await asyncio.to_thread(stored_view_ref, view_id, base, most=MAX_LISTED_ROWS)
         try:
-            path = delete_view(stored, base, by_id_only=True)
+            # In a thread: it waits for a save in progress.
+            path = await off_loop.in_thread(delete_view, stored, base, by_id_only=True)
         except ViewNotFoundError as exc:
             # The message lists the ids of other views.
             told_ids = shown_text(str(exc), base, full=False)  # never the views directory

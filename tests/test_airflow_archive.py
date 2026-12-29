@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import shutil
 import sys
 import threading
@@ -77,6 +78,59 @@ def test_storage_failure_at_capture_reads_unknown(
     monkeypatch.setattr(archive.os, "fsync", full_disk)
     assert archive.persist(str(capsule), str(tmp_path), durable_root=True) == (
         archive.UNKNOWN, None)
+
+
+def _watch_reads(monkeypatch: pytest.MonkeyPatch, seen: list[tuple[str, str]]) -> None:
+    """Record every request to drop cached pages, and every read-back, in order."""
+    digest = archive.capsule_digest
+
+    def drop(descriptor: int, offset: int, length: int, advice: int) -> None:
+        assert (offset, length, advice) == (0, 0, os.POSIX_FADV_DONTNEED)
+        seen.append(("drop", os.path.basename(os.readlink(f"/proc/self/fd/{descriptor}"))))
+
+    def read(capsule: Path) -> str:
+        seen.append(("read", capsule.name))
+        return digest(capsule)
+
+    monkeypatch.setattr(archive.os, "posix_fadvise", drop, raising=False)
+    monkeypatch.setattr(archive, "capsule_digest", read)
+
+
+@pytest.mark.skipif(not hasattr(os, "posix_fadvise"), reason="Linux page cache advice")
+def test_the_read_back_asks_storage_and_not_the_page_cache(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    capsule = _capsule(tmp_path)
+    seen: list[tuple[str, str]] = []
+    _watch_reads(monkeypatch, seen)
+    reference = _reference(capsule, tmp_path)
+    for action in (seen[:], _confirmed(reference, tmp_path, seen)):
+        read = action.index(("read", RUN_ID))
+        assert {("drop", "capsule.yaml"), ("drop", "out.txt")} <= set(action[:read])
+
+
+def _confirmed(
+    reference: dict[str, object], root: Path, seen: list[tuple[str, str]]
+) -> list[tuple[str, str]]:
+    seen.clear()
+    assert archive.confirm(reference, str(root)) == archive.ARCHIVED
+    return seen[:]
+
+
+@pytest.mark.parametrize("support", ["missing", "refused"])
+def test_a_system_that_cannot_drop_its_cache_still_flushes_and_reads_back(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, support: str
+) -> None:
+    def refused(*_: object) -> None:
+        raise OSError("not supported here")
+
+    if support == "missing":
+        monkeypatch.delattr(archive.os, "posix_fadvise", raising=False)
+    else:
+        monkeypatch.setattr(archive.os, "posix_fadvise", refused, raising=False)
+    reference = _reference(_capsule(tmp_path), tmp_path)
+    assert reference["archive"] == archive.ARCHIVED
+    assert archive.confirm(reference, str(tmp_path)) == archive.ARCHIVED
 
 
 def test_nothing_to_persist_reads_unknown(tmp_path: Path) -> None:

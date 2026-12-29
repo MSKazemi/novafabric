@@ -79,6 +79,41 @@ nova verify caps/a/<run-id>                                  # exit 0
 nova verify caps/a/<run-id>                                  # exit 1: Evidence binding FAIL
 ```
 
+## Reproduce with an Evidence Bundle
+
+*Experimental, like the example.* Run it from the repository root, with NovaFabric installed.
+It uses a temporary folder for the store and the keys, so yours are not touched. The export
+signs with a local Ed25519 key, and `--public-key` makes `nova verify` accept that signer only.
+The last command is expected to exit 1.
+
+```bash
+demo=$(mktemp -d)
+cp examples/hf-static-space/tools/synthetic_agent.py "$demo"
+cd "$demo"
+export NOVAFABRIC_HOME="$demo/home"
+nova init
+nova seal init
+DEMO_SOURCE=fresh nova capture -o caps/a -- python synthetic_agent.py
+nova export-evidence caps/a/* --key home/keys/signing_key.pem --output run-a.zip
+nova verify run-a.zip --public-key home/keys/signing_key.pub.pem      # exit 0
+
+# Change one stock count inside a copy of the bundle.
+python - <<'PY'
+import zipfile
+
+with zipfile.ZipFile("run-a.zip") as bundle, zipfile.ZipFile("tampered.zip", "w") as copy:
+    for item in bundle.infolist():
+        data = bundle.read(item)
+        if item.filename == "run-capsule/tool-calls.jsonl":
+            data = data.replace(b'"on_hand":0', b'"on_hand":9')
+        copy.writestr(item, data)
+PY
+nova verify tampered.zip --public-key home/keys/signing_key.pub.pem   # exit 1
+```
+
+An Evidence Bundle holds a copy of the **whole** capsule, including `env.lock` and
+`capsule.yaml`, which name this machine's paths. Keep it local; it is not part of the page.
+
 ## Publication checklist (every step needs separate approval)
 
 Upload set, exactly: `space/README.md` and `space/index.html`. No scripts, no `fixtures/`, no

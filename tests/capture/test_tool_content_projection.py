@@ -375,3 +375,15 @@ def test_an_endpoint_is_kept_only_as_a_url_with_a_scheme_and_a_host(
 
     assert projected.get("endpoint") == kept
     assert "ZQ-4471" not in json.dumps(projected)
+
+
+@pytest.mark.parametrize("level", ["minimal", "standard"])
+def test_the_number_of_the_mcp_connection_is_kept(key_dir: Path, level: str) -> None:
+    record = {
+        "tool_name": "t",
+        "arguments": {"q": "a question"},
+        "extensions": {"io.novafabric.mcp_session": 2},
+    }
+    projected, _ = apply_tool_content_policy(record, _policy(key_dir, level))
+    assert projected["extensions"]["io.novafabric.mcp_session"] == 2
+    assert "a question" not in str(projected)

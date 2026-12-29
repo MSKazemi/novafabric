@@ -60,7 +60,9 @@
 | Self-made signing key | **Limit:** passes unless `ca_bundle` is set | `test_airflow_provider.py::test_limit_a_self_made_key_passes_only_without_a_ca_bundle` |
 | Signed capsule of another run copied into this try's directory | **Limit:** passes | `test_airflow_provider.py::test_limit_a_signed_capsule_copied_into_this_trys_directory_passes` |
 | Reference to another run's or try's capsule | `INVALID` | `test_airflow_provider.py::test_reference_to_another_attempts_capsule_is_invalid` |
-| Capsule changed, partial or lost after capture | Archive state `UNKNOWN` | `test_airflow_archive.py::test_damage_after_capture_reads_unknown` |
+| Capsule changed, partial or lost after capture | Archive state `UNKNOWN` | `live:archive-states` `test_airflow_archive.py::test_damage_after_capture_reads_unknown` |
+| Root not declared durable, root in memory, or file system not on the DAG's list | The command succeeds, the evidence is `VALID`, the archive state is `UNKNOWN`, and `require_archived=True` fails | `live:archive-states` `test_airflow_archive.py::test_a_disk_nobody_declared_durable_is_never_archived` `test_airflow_archive.py::test_storage_lost_with_the_machine_is_never_archived` `test_airflow_archive.py::test_with_a_list_only_a_listed_file_system_is_archived` |
+| Read-back before `ARCHIVED` | The kernel is asked to drop the cached copy first (advice only) | `test_airflow_archive.py::test_the_read_back_asks_storage_and_not_the_page_cache` |
 | Receipt withheld, or capsule changed, before the gate | The gate fails; only the step behind it stops | `live:gate-withheld` `live:gate-changed` |
 | Forged or misfiled receipt | Rejected | `test_airflow_receipts.py::test_forged_or_misfiled_receipts_are_rejected` |
 | Corrupted Evidence Bundle of an attempt | `nova verify` exits 1 | `test_airflow_security.py::test_a_corrupted_evidence_bundle_of_an_attempt_does_not_verify` |
@@ -82,6 +84,9 @@
 | Reading evidence without Airflow, MLflow, OpenLineage or NovaFabric installed | The reader modules import with the standard library only | `test_airflow_security.py::test_the_readers_need_nothing_but_the_standard_library` |
 | NovaFabric's environment | No Airflow is installed or imported there | `live:core-without-airflow` |
 | Installation into Airflow 3.4.1 | `pip check` passes and Airflow lists the provider | `live:provider-install` |
+| Every DAG file of the check, parsed by the installed Airflow | No import error | `live:dag-parse` |
+| Python, Airflow, Task SDK, providers, NovaFabric and MLflow versions of a run | Written to `versions.json` and [listed](README.md#verified-versions) | `live:installed-versions` |
+| What the package touches of Airflow ([boundary](ASSESSMENT.md)) | Only `airflow.sdk`; no database module and no network module | `test_airflow_boundary.py::test_the_package_uses_only_the_public_task_sdk_and_opens_no_database` |
 | Older Airflow | Refused when the DAG is parsed | `test_airflow_versions.py::test_an_older_airflow_is_refused_and_named` |
 | Newer or unknown Airflow | A warning; the operators are used | `test_airflow_versions.py::test_a_newer_or_unknown_airflow_loads_with_a_warning` |
 
@@ -124,7 +129,7 @@
 | Restart or outage of the Airflow database, API server or scheduler during a task | Unknown | untested |
 | Full disk while `nova` writes the capsule | Unknown | untested |
 | Upgrade of the package under a running Airflow | Unknown | untested |
-| `durable_capsule_root` on a real Airflow | The recorded live run is older than the setting | untested |
+| `durable_capsule_root` on shared storage of several machines, or in Kubernetes | Unknown: the live run uses one local disk and memory | untested |
 | Receiving the events in an OpenLineage backend | Unknown | untested |
 | Command output large enough to matter for overhead | Unknown | untested |
 
@@ -133,6 +138,9 @@
 | Run | When | What ran | Result |
 |---|---|---|---|
 | `run:live` | 2026-12-24 | [`airflow-live` on GitHub](https://github.com/MSKazemi/novafabric/actions/runs/51647426834), commit `7d9f37b5`: Airflow 3.4.1, MLflow 3.19.0, Python 3.12, `LocalExecutor`, NovaFabric built from that commit | 28 checks, 0 failed |
+| `run:archive` | 2026-12-29 | [`live/check.py`](live/check.py) on one Linux machine: Airflow 3.4.1, Python 3.12, `LocalExecutor`, NovaFabric built from the checkout, capsules on a local disk and, for one case, in `/dev/shm` | 29 checks, 0 failed, `archive-states` among them |
+| `run:versions` | 2026-12-29 | [`live/check.py`](live/check.py) with an environment of its own for each of Python 3.12, 3.13 and 3.14; the [versions](README.md#verified-versions) | 31 checks, 0 failed, on each |
+| `run:pip-audit-live` | 2026-12-29 | `pip-audit` 2.10.1 on the 140 packages of the live check's Airflow environment, Python 3.12, Linux | No known vulnerability reported; `novafabric-airflow` is not on PyPI and was not audited |
 | `run:overhead` | 2026-12-24 | [`live/overhead.py`](live/overhead.py), 50 rounds; the machine is in the [README](README.md#check-it-on-a-real-airflow) | See the table there |
 | `run:bandit` | 2026-12-26 | `bandit` 1.9.4 on `integrations/airflow/src` and `examples/airflow-dag` | 10 findings of low severity, 0 medium, 0 high |
 | `run:pip-audit` | 2026-12-26 | `pip-audit` 2.10.1 on the 134 packages that `apache-airflow-task-sdk` 1.4.1 resolves to with the constraints of Airflow 3.4.1, Python 3.12, Linux | No known vulnerability reported |
@@ -144,5 +152,9 @@ The checks that passed in `run:live`: `core-without-airflow`, `provider-install`
 `lineage-tries`, `lineage-secret`, `lineage-no-double`, `lineage-parent`, `join-tries`,
 `join-backfill`, `join-other-dag`, `join-missing`, `join-two-candidates`.
 
-Since that commit, `ARCHIVED` also needs `durable_capsule_root=True`, and a `nova` that
-cannot be started no longer stops the command. Both changes have the tests above and no live run.
+The checks that passed in `run:versions` are those of `run:live` and `archive-states`,
+`dag-parse` and `installed-versions`.
+
+`run:archive` covers what changed after `run:live`: `ARCHIVED` needs `durable_capsule_root=True`,
+and the read-back asks storage. A `nova` that cannot be started no longer stops the command;
+that change has the tests above and no live case of its own.

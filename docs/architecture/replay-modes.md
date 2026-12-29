@@ -1011,9 +1011,18 @@ unmatched too. Two limits:
   `served_call_identity` check is `null` and the verdict is not `faithful`. The served
   results and the exit code are not changed. The same holds for parallel calls with the
   same arguments to one server, and for `nova mcp-proxy` records. A record without both
-  times counts as in flight with every record of the same tool and arguments. **Not
-  detected:** calls that did not overlap at capture and are made in another order at
-  replay, and results that differ only in values masking hides. A capsule recorded before this release behind a gateway that names another
+  times counts as in flight with every record of the same tool and arguments.
+- **Calls made one after the other, in another order** (experimental). The capture hook
+  records in `extensions["io.novafabric.mcp_session"]` which connection a call was made
+  on: `1` for the first `ClientSession` the process made. Replay numbers its sessions the
+  same way. When a served record's number is not that of the live session, and a record
+  the call may have been served, made on another connection, holds another result, the
+  call is counted the same way. The recorded order, one connection asked repeatedly, and a
+  new connection for each call made in the recorded order are not affected. A program that
+  connects in another order than at capture is reported too, also if each call got its own
+  result. **Not detected:** capsules recorded without the number (earlier releases, and
+  records only `nova mcp-proxy` wrote), servers that swap places while the program connects
+  in the same order, and results that differ only in values masking hides. A capsule recorded before this release behind a gateway that names another
   server in its call results holds that other name, so those calls are unmatched.
 
 **Arguments are compared after secret redaction** (ADR-0306 D12.3; `record.tool`

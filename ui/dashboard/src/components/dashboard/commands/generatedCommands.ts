@@ -842,12 +842,15 @@ const COMPACT: readonly CompactCommand[] = [
     ["--output", "Signed statement to write", {"required": true}],
     ["--otlp", "OTLP/JSON trace export; needed to link tool calls"],
     ["--collected-at", "When the log was exported"],
+    ["--since", "Copy events received at or after this ISO 8601 time (no zone = UTC)"],
+    ["--until", "Copy events received before this ISO 8601 time (no zone = UTC)"],
   ]],
   ["evidence k8s-audit verify", "audit", "Check a derived statement offline against its sources and a pinned key.", [
     ["statement", "", {"required": true}],
     ["--pubkey", "Public key you trust (PEM)"],
     ["--audit", "The audit log that was imported"],
     ["--otlp", "The OTLP/JSON trace export that was imported"],
+    ["--json", "Emit the result as JSON.", {"type": "toggle"}],
   ]],
   ["evidence runai import", "audit", "Sign a derived statement about one workload from saved Run:ai exports.", [
     ["--workloads", "Run:ai workload list export (JSON)", {"required": true}],

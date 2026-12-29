@@ -8,6 +8,7 @@ Unit tests run without Postgres. Integration + benchmark tests require:
 from __future__ import annotations
 
 import json
+import math
 import os
 import time
 from pathlib import Path
@@ -392,14 +393,12 @@ class TestPostgresMerkleLogBenchmark:
         timed as two values:
 
         - **newest root**: everything but the pass below, that is the sampled
-          entries, reading the leaves and recomputing the newest root. The 5 s
-          ceiling has always been for this work, and applies to it alone. In the
-          nightly job on a GitHub-hosted runner (2026-12-25) it took 2.5 to 2.9 s.
+          entries, reading the leaves and recomputing the newest root.
         - **every head**: reading the stored heads and comparing the one of
-          every earlier size, O(N log N). Measured on 2026-12-24 (32-CPU VM,
-          Postgres 16): at most 7.94 s for v1 and 4.60 s for v2. The same nightly
-          job took up to 13.5 s for v1 and 8.0 s for v2. Its own ceiling is about
-          2.5 times the VM figure, which is about 1.5 times the runner's.
+          every earlier size, O(N log N).
+
+        Each has its own ceiling, derived below from what the nightly job
+        measured on the runner that enforces it.
         """
         from novafabric.trust.novaseal.merkle import PostgresMerkleLog, _leaf_hash, _prefix_roots
 
@@ -432,14 +431,30 @@ class TestPostgresMerkleLogBenchmark:
 
         monkeypatch.setattr(PostgresMerkleLog, "_every_head_errors", timed)
 
-        # Worst of N runs, reported as exactly that. The ceiling is a regression
-        # bound on the newest-root work only (up to 2.9 s in the nightly job on a
-        # GitHub-hosted runner, 2026-12-25).
-        # It is NOT an acceptance target, and tightening it toward 200 ms is a
+        # Worst of N runs, reported as exactly that. The ceilings are regression
+        # bounds, NOT acceptance targets, and tightening them toward 200 ms is a
         # code change, not a number change.
+        #
+        # Where they come from: the slowest single call in nightly runs 149 to 153
+        # (2026-12-25 to 2026-12-29) of the postgres-scale job, on the GitHub-hosted
+        # ubuntu-24.04 runner with Postgres 16; 5 calls per root version per run,
+        # 25 per version. Ceiling = that figure times 1.5, rounded up to a second.
+        #
+        # Why the slowest call and 1.5: the runner is not one speed. Runs 151 and
+        # 153 were about 1.5 to 1.8 times as fast as runs 149, 150 and 152, so a
+        # ceiling taken from a typical run would fail on the slower machines. The
+        # margin covers a machine slower or busier than those five. The limit of
+        # this: on the slower runners it takes a slowdown of about 1.5 to 1.8
+        # times to fail, on the faster ones about 2.3 to 3 times.
         ROUNDS = 5
-        REGRESSION_CEILING_MS = 5_000
-        EVERY_HEAD_CEILING_MS = {1: 20_000, 2: 12_000}[root_version]
+        NEWEST_ROOT_SLOWEST_MS = 2_927
+        EVERY_HEAD_SLOWEST_MS = {1: 13_732, 2: 8_130}[root_version]
+
+        def ceiling_ms(slowest_ms):
+            return math.ceil(slowest_ms * 1.5 / 1000) * 1000
+
+        REGRESSION_CEILING_MS = ceiling_ms(NEWEST_ROOT_SLOWEST_MS)  # 5 s
+        EVERY_HEAD_CEILING_MS = ceiling_ms(EVERY_HEAD_SLOWEST_MS)  # v1 21 s, v2 13 s
 
         whole = []
         for _ in range(ROUNDS):

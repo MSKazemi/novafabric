@@ -105,6 +105,7 @@ if TYPE_CHECKING:
     from novafabric.eval.card import EvalCard
     from novafabric.eval.scores import Score
     from novafabric.federation.trust_path import PinnedAnchor
+    from novafabric.jobs.models import Job
     from novafabric.kg.isolated import IsolatedKG
     from novafabric.retention.holds import HoldLocations
 
@@ -1131,7 +1132,9 @@ def _session_list(stores: ReadStores, params: NoParams, most: int) -> Answer:
 
     # The scan, not the SQLite index that the command tries first: opening the index
     # creates its side files. The two list the same sessions.
-    found = iter_sessions(stores.sessions, follow_links=False)
+    found = iter_sessions(
+        stores.sessions, follow_links=False, max_bytes=_MAX_LOG_BYTES, quote_errors=False
+    )
     read = list(itertools.islice(found, most))
     kept, cut = _cut((m.to_json_dict() for m in read if m is not None), most)
     more = cut or next(found, _END) is not _END
@@ -1673,8 +1676,8 @@ def _pii_status(stores: ReadStores, params: RunParams, most: int) -> Answer:
 def _view_list(stores: ReadStores, params: NoParams, most: int) -> Answer:
     from novafabric.views import count_view_files, list_views, view_summary  # noqa: PLC0415
 
-    files = count_view_files(stores.views, follow_links=False)
-    views, _ = list_views(stores.views, most=most, follow_links=False)
+    files = count_view_files(stores.views)
+    views, _ = list_views(stores.views, most=most)
     kept, cut = _cut(map(view_summary, views), most)
     unreadable = max(0, min(files, most) - len(views))
     return Answer(kept, cut or files > most, _unreadable(unreadable, "view file"))
@@ -1689,6 +1692,14 @@ def _hold_log(path: Path) -> int:
     if size > _MAX_LOG_BYTES:
         raise ReadTooLargeError("a log of this run is over the read limit")
     return size
+
+
+def _log_over_the_limit(path: Path) -> bool:
+    """True when the log at *path* is over the size a console read takes of one."""
+    try:
+        return os.lstat(path).st_size > _MAX_LOG_BYTES
+    except (FileNotFoundError, NotADirectoryError):
+        return False
 
 
 def _hold_run_size(stores: ReadStores, directory: Path) -> None:
@@ -1763,6 +1774,7 @@ def _comment_list(stores: ReadStores, params: CommentListParams, most: int) -> A
         return Answer(records, more or cut)
 
     directory = _run_directory(stores, params.run_id or subject)
+    _hold_manifests(directory)  # before the seal check reads it
     if unusable_seal_problem(directory) is not None:  # the command exits here too
         raise ValueError("the seal of this run cannot be read")
     warnings = _seal_warnings(stores, directory)
@@ -1829,6 +1841,7 @@ def _eval_score_list(stores: ReadStores, params: ScoreListParams, most: int) -> 
     from novafabric.eval.scores import ScoreSource, score_records  # noqa: PLC0415
 
     directory = _run_directory(stores, params.run_id)
+    _hold_manifests(directory)  # before the seal check reads it
     warnings = _seal_warnings(stores, directory)
     source = ScoreSource(params.source) if params.source else None
     records, cut = _cut(score_records(_run_scores(stores, directory), source), most)
@@ -2002,15 +2015,16 @@ def _jobs_list(stores: ReadStores, params: JobListParams, most: int) -> Answer:
 def _jobs_status(stores: ReadStores, params: JobParams, most: int) -> Answer:
     from novafabric.jobs.readonly import job_record, read_job  # noqa: PLC0415
 
-    job = None
+    def query(conn: sqlite3.Connection) -> tuple[Job | None, bool]:
+        limit = _row_limit(1)
+        return read_job(stores.jobs, params.job_id, conn=conn, row_limit=limit), limit.cut
+
+    job, over = None, False
     if not database_is_absent(stores.jobs):
         with _jobs_errors():
-            job = read_registry(
-                stores.jobs,
-                (),
-                lambda conn: read_job(stores.jobs, params.job_id, conn=conn),
-                deadline=stores.deadline,
-            )
+            job, over = read_registry(stores.jobs, (), query, deadline=stores.deadline)
+    if over:
+        raise ReadTooLargeError("this job is stored in more than is sent")
     if job is None:
         raise ReadNotFoundError("no job has this id")
     return Answer(job_record(job))
@@ -2127,7 +2141,6 @@ def _trend_view_for_reader(stores: ReadStores, view_id: str) -> str:
         path = resolve_view_file(
             view_id,
             stores.views,
-            follow_links=False,
             most=MAX_LISTED_ROWS,
             on_file=lambda: _check_time(stores),
         )
@@ -2166,7 +2179,7 @@ def _view_list_for_reader(stores: ReadStores, record: Any) -> Any:
     from novafabric.views.model import view_definition  # noqa: PLC0415
 
     # A summary leaves the query out, so which hashes may be shown is read off the files.
-    views, _ = list_views(stores.views, most=MAX_LISTED_ROWS, follow_links=False)
+    views, _ = list_views(stores.views, most=MAX_LISTED_ROWS)
     whole = set()
     for view in views:
         definition = view_definition(view.to_document())
@@ -2411,6 +2424,7 @@ def _session_show(stores: ReadStores, params: SessionParams, most: int) -> Answe
     from novafabric.session.manifest import (  # noqa: PLC0415
         SessionIntegrityError,
         SessionNotFoundError,
+        SessionTooLargeError,
         load_session,
         parse_capsule_ref,
     )
@@ -2424,6 +2438,8 @@ def _session_show(stores: ReadStores, params: SessionParams, most: int) -> Answe
         directories = _member_dirs(stores, params.session_id, member.run_id, refused)
         if any(_over_manifest_limits(found, ("capsule.yaml",)) for found in directories):
             raise ReadLimitError("a member's capsule.yaml is over the read limit")
+        if any(_log_over_the_limit(found / "model-calls.jsonl") for found in directories):
+            raise ReadTooLargeError("a member's model-calls.jsonl is over the read limit")
         looked[member.run_id] = directories
         return directories
 
@@ -2437,7 +2453,9 @@ def _session_show(stores: ReadStores, params: SessionParams, most: int) -> Answe
         )
 
     try:
-        manifest = load_session(params.session_id, stores.sessions, follow_links=False)
+        manifest = load_session(
+            params.session_id, stores.sessions, follow_links=False, max_bytes=_MAX_LOG_BYTES
+        )
         # A capsule of the same id that does not match, when the recorded one was not looked
         # at, says nothing about the recorded one: that member is not read, not changed.
         resolved = [
@@ -2451,6 +2469,8 @@ def _session_show(stores: ReadStores, params: SessionParams, most: int) -> Answe
         )
     except SessionNotFoundError as exc:
         raise ReadNotFoundError("there is no session with this id") from exc
+    except SessionTooLargeError as exc:
+        raise ReadTooLargeError("session.json of this session is over the read limit") from exc
     except SessionIntegrityError as exc:
         raise ValueError("the session cannot be used") from exc
 
@@ -2492,12 +2512,11 @@ def _view_show(stores: ReadStores, params: ViewParams, most: int) -> Answer:
     from novafabric.views.model import view_record  # noqa: PLC0415
     from novafabric.views.store import read_view_file, resolve_view_file  # noqa: PLC0415
 
-    name = stored_view_ref(params.name, stores.views, most=most, follow_links=False)
+    name = stored_view_ref(params.name, stores.views, most=most)
     try:
         path = resolve_view_file(
             name,
             stores.views,
-            follow_links=False,
             most=most,
             on_file=lambda: _check_time(stores),
         )
@@ -2517,6 +2536,9 @@ def _trend(stores: ReadStores, params: TrendParams, most: int) -> Answer:
         SEALED_ENVELOPE,
         entry_exists,
     )
+    from novafabric.eval.score_store import stored_score_files  # noqa: PLC0415
+    from novafabric.eval.scores import SCORES_FILENAME  # noqa: PLC0415
+    from novafabric.query.indexer import MODEL_CALLS_FILENAME  # noqa: PLC0415
     from novafabric.trend import TrendError, build_trend_report  # noqa: PLC0415
     from novafabric.views.errors import ViewNotFoundError, ViewScanLimitError  # noqa: PLC0415
 
@@ -2527,17 +2549,22 @@ def _trend(stores: ReadStores, params: TrendParams, most: int) -> Answer:
         sealed = entry_exists(capsule, SEALED_ENVELOPE)
         if _over_manifest_limits(capsule, (SEALED_ENVELOPE,) if sealed else MANIFEST_NAMES):
             return "its manifest is over this server's read limit"
+        for name in (MODEL_CALLS_FILENAME, SCORES_FILENAME):
+            if _log_over_the_limit(capsule / name):
+                return f"its {name} is over this server's read limit"
+        home, stored = stored_score_files(capsule)
+        if any(_log_over_the_limit(home / name) for name in stored):
+            return "its stored scores are over this server's read limit"
         return None
 
     chosen = params.model_dump()
     if params.view is not None:
-        chosen["view"] = stored_view_ref(params.view, stores.views, most=most, follow_links=False)
+        chosen["view"] = stored_view_ref(params.view, stores.views, most=most)
     try:
         report = build_trend_report(
             stores.capsules,
             **chosen,
             views_dir=stores.views,
-            follow_view_links=False,
             name_errors=False,
             on_capsule=admit,
             view_files_most=most,
@@ -2802,14 +2829,24 @@ def _run_read(command: str, run: Callable[[ReadStores, Any, int], Answer], **mor
     )
 
 
+#: The stores of a run read that also checks the run's seal, against the NovaSeal log.
+_SEALED_RUN_STORES: Final = ("capsule_dir", "seal_log")
+
+
 _RUN_RECORD_OPERATIONS: Final = (
     _run_read("nova capture-ui show", _capture_ui_show),
     _run_read("nova capture-ui verify", _capture_ui_verify),
-    _run_read("nova media list", _media_list, for_reader=_media_for_reader),
-    _run_read("nova provenance show", _provenance_show),
-    _run_read("nova provenance verify", _provenance_verify),
-    _run_read("nova provenance watermark show", _provenance_watermark_show),
-    _run_read("nova memory trace", _memory_trace, params=MemoryTraceParams),
+    _run_read(
+        "nova media list", _media_list, for_reader=_media_for_reader, stores=_SEALED_RUN_STORES
+    ),
+    _run_read("nova provenance show", _provenance_show, stores=_SEALED_RUN_STORES),
+    _run_read("nova provenance verify", _provenance_verify, stores=_SEALED_RUN_STORES),
+    _run_read(
+        "nova provenance watermark show", _provenance_watermark_show, stores=_SEALED_RUN_STORES
+    ),
+    _run_read(
+        "nova memory trace", _memory_trace, params=MemoryTraceParams, stores=_SEALED_RUN_STORES
+    ),
     _run_read("nova aibom validate", _aibom_validate, alone=True),
 )
 
@@ -3200,6 +3237,7 @@ _VERDICT_OPERATIONS: Final = (
         _energy_verify,
         for_reader=_verdict_for_reader,
         shorten=shown_verdict,
+        stores=_SEALED_RUN_STORES,
     ),
     _run_read(
         "nova ledger verify",
@@ -3999,7 +4037,7 @@ OPERATIONS: Final[dict[str, ReadOperation]] = operation_index(
             command="nova comment list",
             params=CommentListParams,
             scope=Scope.read,
-            stores=("capsule_dir", "asset_registry"),
+            stores=("capsule_dir", "asset_registry", "seal_log"),
             for_reader=_for_record_reader,
             run=_comment_list,
         ),
@@ -4009,7 +4047,7 @@ OPERATIONS: Final[dict[str, ReadOperation]] = operation_index(
             command="nova eval score list",
             params=ScoreListParams,
             scope=Scope.read,
-            stores=("capsule_dir", "score_store"),
+            stores=("capsule_dir", "score_store", "seal_log"),
             for_reader=_for_record_reader,
             run=_eval_score_list,
         ),

@@ -119,6 +119,35 @@ def _get(path: str, token: str | None = None) -> Any:
         return json.load(answer)
 
 
+# What may be called archived. Each case captures, is checked for its archive state, and is
+# checked again by a task that requires ``ARCHIVED``.
+with DAG("nova_live_archive", schedule=None, catchup=False):
+
+    @task(retries=0)
+    def change() -> None:
+        """Alter the evidence of the ``changed`` case after its capture."""
+        run = get_current_context()["dag_run"]
+        (receipt,) = receipts.load(
+            STORES["receipt_root"], dag_id=run.dag_id, dag_run_id=run.run_id,
+            task_id="changed", map_index=-1,
+        ).receipts
+        (ROOT / "capsules" / receipt.capsule_path / "added-later.txt").write_text(
+            "x", encoding="utf-8")
+
+    for name, settings in (
+        ("undeclared", {"durable_capsule_root": False}),
+        ("memory", {"capsule_root": os.environ["NOVA_LIVE_VOLATILE"], "receipt_root": None}),
+        ("unlisted", {"archive_file_systems": ["nfs4"]}),
+        ("changed", {}),
+    ):
+        root = str(settings.get("capsule_root", STORES["capsule_root"]))
+        checking = {**VERIFY, "capsule_root": root, "capture_task_id": name}
+        captured = NovaCaptureOperator(task_id=name, command=AGENT, **{**CAPTURE, **settings})
+        between = captured >> change() if name == "changed" else captured
+        between >> NovaVerifyOperator(task_id=f"check_{name}", **checking)
+        between >> NovaVerifyOperator(
+            task_id=f"require_{name}", require_archived=True, **checking)
+
 with DAG("nova_live_gate", schedule=None, catchup=False):
 
     @task(retries=0)

@@ -68,15 +68,19 @@ def build_maintenance_router(
         # Off by default — deleting index rows is the caller's decision.
         prune = bool(body.get("prune"))
 
-        conn = get_connection(db_path)
-        try:
-            init_schema(conn)
-            ensure_runs_cache(conn)
-            result = index_runs(capsule_dir, conn, incremental=False)
-            pruned = prune_orphaned_runs(conn) if prune else 0
-            total = count_cached_runs(conn)
-        finally:
-            conn.close()
+        def rebuild() -> tuple[Any, int, int]:
+            conn = get_connection(db_path)
+            try:
+                init_schema(conn)
+                ensure_runs_cache(conn)
+                result = index_runs(capsule_dir, conn, incremental=False)
+                pruned = prune_orphaned_runs(conn) if prune else 0
+                return result, pruned, count_cached_runs(conn)
+            finally:
+                conn.close()
+
+        # In a thread: indexing parses every capsule manifest.
+        result, pruned, total = await off_loop.in_thread(rebuild)
         # conflicts: capsules skipped because another capsule holds their
         # run_id (named in the server log, never in this response).
         return {

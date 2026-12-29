@@ -40,8 +40,9 @@ stamp ``released_at``.
 gone, and :func:`place_hold` takes the same lock exclusively. So do a crypto-shred,
 ``nova pii dek-rows remove``,
 ``nova redact`` (CLI and ``nova serve``), ``nova migrate-schema``,
-``nova doctor --recover``, the writers of ``capsule.yaml`` and the revocation of a
-key encryption key, from their last read of the holds until their last change. A
+``nova doctor --recover``, the writers of ``capsule.yaml``, the revocation of a
+key encryption key and the key replay of ``nova restore`` (one key at a time), from their
+last read of the holds until their last change. A
 placement locks the registries of its own ``NOVAFABRIC_HOME``; a delete locks every
 location it reads holds from, because another process's home can be one of them. So a hold that was
 reported as placed there is seen by every delete that has not finished, and a placement

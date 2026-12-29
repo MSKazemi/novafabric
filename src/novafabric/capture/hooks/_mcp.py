@@ -23,6 +23,7 @@ exit (`capture/workload_health.py`, M14), so they reach `capture-health.json`.
 from __future__ import annotations
 
 import functools
+import itertools
 import json
 import logging
 import time
@@ -271,6 +272,34 @@ def mcp_tool_error(result: Any) -> dict[str, Any] | None:
     return None
 
 
+#: Which connection a call was made on: 1 for the first ``ClientSession`` the process
+#: made. Replay numbers its sessions the same way, so two servers of one name, or of
+#: none, are not taken for each other.
+MCP_SESSION_EXT = "io.novafabric.mcp_session"
+_SESSION_ATTR = "_nova_session_ordinal"
+
+
+def numbered_init(original: Any) -> Any:
+    """A ``ClientSession.__init__`` that numbers the sessions in the order they are made."""
+    ordinals = itertools.count(1)
+
+    @functools.wraps(original)
+    def numbered(inner_self: Any, *args: Any, **kwargs: Any) -> None:
+        original(inner_self, *args, **kwargs)
+        try:
+            setattr(inner_self, _SESSION_ATTR, next(ordinals))
+        except Exception:  # noqa: BLE001 -- the session works without a number
+            logger.debug("capture: the MCP session takes no attribute; not numbered")
+
+    return numbered
+
+
+def session_ordinal(session: Any) -> int | None:
+    """The number :func:`numbered_init` gave *session*, or ``None``."""
+    ordinal = getattr(session, _SESSION_ATTR, None)
+    return ordinal if type(ordinal) is int else None
+
+
 class MCPHook:
     def __init__(self, writer: "CapsuleWriter", parent_span_id: str) -> None:
         self._writer = writer
@@ -278,6 +307,7 @@ class MCPHook:
         self._original_call_tool: Any = None
         self._original_initialize: Any = None
         self._original_list_tools: Any = None
+        self._original_init: Any = None
         self._patched_class: Any = None
         #: Tool-call records this hook could not persist (fail-open loss count).
         self.dropped_records = 0
@@ -300,6 +330,12 @@ class MCPHook:
             original_initialize = self._original_initialize
             original_list_tools = getattr(target, "list_tools", None)
             self._original_list_tools = original_list_tools
+
+            # Only a class's own ``__init__``: putting back an inherited one would
+            # leave it defined on the class.
+            self._original_init = vars(target).get("__init__")
+            if self._original_init is not None:
+                target.__init__ = numbered_init(self._original_init)
 
             if original_initialize is not None:
                 @functools.wraps(original_initialize)
@@ -423,6 +459,7 @@ class MCPHook:
             self._original_call_tool = None
             self._original_initialize = None
             self._original_list_tools = None
+            self._original_init = None
             return
         try:
             if self._original_call_tool is not None:
@@ -431,11 +468,14 @@ class MCPHook:
                 self._patched_class.initialize = self._original_initialize
             if self._original_list_tools is not None:
                 self._patched_class.list_tools = self._original_list_tools
+            if self._original_init is not None:
+                self._patched_class.__init__ = self._original_init
         finally:
             self._patched_class = None
             self._original_call_tool = None
             self._original_initialize = None
             self._original_list_tools = None
+            self._original_init = None
 
     def _record_safely(
         self, tool_name: str, record: Callable[..., None], **fields: Any
@@ -584,7 +624,14 @@ class MCPHook:
             "result_schema_ref": None,
             "status": "success",
             "agent_call_id": None,
-            "extensions": {MCP_TOOL_DEFINITION_EXT: definition},
+            "extensions": {
+                MCP_TOOL_DEFINITION_EXT: definition,
+                **(
+                    {MCP_SESSION_EXT: ordinal}
+                    if (ordinal := session_ordinal(inner_self)) is not None
+                    else {}
+                ),
+            },
         }
 
     def _record_success(

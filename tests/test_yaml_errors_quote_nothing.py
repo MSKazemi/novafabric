@@ -129,6 +129,42 @@ def test_bytes_that_are_no_text_leave_no_document_in_the_error(
     assert "unacceptable character" in str(info.value) and "position " in str(info.value)
 
 
+#: Words written where PyYAML quotes a name that may hold them: a verbatim tag is
+#: percent-decoded, so it can hold spaces and ``<...>`` like the names PyYAML gives its
+#: own tokens.
+WORDS = "ignore this text"
+AUTHORED = f"a: !<%3C{WORDS.replace(' ', '%20')}%3E> v\n"
+
+
+@pytest.mark.parametrize("padding", [0, 70_000], ids=["small", "over-64KiB"])
+@pytest.mark.parametrize(
+    "load",
+    [_bounded_yaml.safe_load, _bounded_yaml.safe_load_capsule],
+    ids=["safe_load", "safe_load_capsule"],
+)
+def test_a_name_that_looks_like_a_token_name_is_not_quoted(
+    load: Callable[[Any], Any], padding: int
+) -> None:
+    text = AUTHORED + "b: c\n" * (padding // 5)
+
+    with pytest.raises(yaml.YAMLError) as info:
+        load(text)
+
+    assert WORDS not in _said(info.value)
+    assert "could not determine a constructor for the tag [not shown]" in str(info.value)
+
+
+@pytest.mark.parametrize(
+    ("text", "token"),
+    [("a: [b\n", "<stream end>"), ("a: 'x' y\n", "<scalar>")],
+)
+def test_the_token_names_of_pyyaml_are_still_shown(text: str, token: str) -> None:
+    with pytest.raises(yaml.YAMLError) as info:
+        _bounded_yaml.safe_load(text)
+
+    assert f"'{token}'" in str(info.value)
+
+
 def test_the_error_still_says_what_is_wrong() -> None:
     def said(text: str) -> str:
         with pytest.raises(yaml.YAMLError) as info:
@@ -188,3 +224,13 @@ def test_a_command_quotes_nothing(
     assert _pieces_in(result.output + caplog.text) == []
     if not isinstance(result.exception, SystemExit):
         assert _pieces_in(_said(result.exception)) == []
+
+
+def test_the_token_names_are_those_of_pyyaml() -> None:
+    names = {
+        token.id[1:-1]
+        for token in vars(yaml.tokens).values()
+        if isinstance(token, type) and getattr(token, "id", "").startswith("<")
+    }
+
+    assert names == set(_bounded_yaml._TOKEN_NAMES)

@@ -242,6 +242,10 @@ def build_fixtures() -> dict[str, Any]:
                 "DEMO_SOURCE=stale nova capture -o caps/b -- python synthetic_agent.py",
                 "nova verify caps/a/<run-id>",
                 "nova diff caps/a/<run-id> caps/b/<run-id>",
+                "nova init",
+                "nova export-evidence caps/a/<run-id> --key ~/.novafabric/keys/signing_key.pem "
+                "--output run-a.zip",
+                "nova verify run-a.zip",
             ],
         }
     blob = json.dumps(fixtures, indent=2, sort_keys=True)

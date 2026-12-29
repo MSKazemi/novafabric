@@ -682,5 +682,5 @@ _CHECK_WORDS: dict[str, str] = {"PASS": "consistent", "INVALID": "invalid", "UNK
 
 
 def verification_record(result: Verification) -> dict[str, object]:
-    """*result* as ``nova evidence runai verify --json`` prints it."""
+    """*result* as ``verify --json`` of ``nova evidence runai`` and ``k8s-audit`` prints it."""
     return {"check": _CHECK_WORDS[result.status], "reasons": list(result.reasons)}

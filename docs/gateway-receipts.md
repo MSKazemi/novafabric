@@ -2,7 +2,8 @@
 
 **Status: experimental.** Library API only; there is no CLI command. NovaFabric does not
 observe or talk to a gateway: a receipt exists only when your code reports one. No gateway
-product has been tested against it. The shape can change.
+product has been tested against it. The shape can change. The record stream is described in
+[RFC-0008](rfcs/RFC-0008-gateway-receipt-stream.md), which is proposed and not accepted.
 
 A gateway receipt records one model call made through an AI gateway: the route the client was
 configured to call, what was reported about the call, and where each number came from. The
