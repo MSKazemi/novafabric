@@ -1,0 +1,28 @@
+{
+  "schema_version": "0.1.0",
+  "mlflow_trace_id": "tr-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "capsule_run_id": "01HZY000000000000000000001",
+  "capsule_digest": "sha256:1111111111111111111111111111111111111111111111111111111111111111",
+  "seal_status": "absent",
+  "dataset": "unknown",
+  "dataset_revision": "unknown",
+  "dataset_split": "unknown",
+  "scores": [
+    {
+      "assessment_id": "a-0",
+      "name": "correct",
+      "span_id": null,
+      "source_type": "CODE",
+      "scorer": "exact-match",
+      "scorer_version": "v3",
+      "value": true,
+      "value_digest": null,
+      "error": false,
+      "valid": true,
+      "fingerprint": null,
+      "grade": "imported_unverified",
+      "create_time_ms": 1767261600000
+    }
+  ],
+  "created_at": "2026-01-01T12:00:00+00:00"
+}

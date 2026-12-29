@@ -31,6 +31,7 @@ The rows marked 0.124.0 need NovaFabric 0.124.0 or later. The published release 
 | Retry, queue and receipt for that export (`otlp_delivery`) | experimental | 0.124.0 | 3.19.0 |
 | [Import MLflow traces over OTLP](#importing-mlflow-traces-over-otlp) into a capsule | experimental | 0.60.0 | 3.19.0 |
 | [Record the prompt version a run loaded](#recording-the-prompt-version-a-run-loaded) (`record.external_prompt`) | experimental | not released yet | Not yet: stand-in objects only |
+| [Drift trigger over saved score receipts](#drift-trigger-over-saved-receipts) (`evaluate_trigger`) | experimental | not released yet | Not yet: stand-in clients only |
 | [Run lookup](#checking-that-a-run-id-exists): does a run ID exist (`lookup_run`) | experimental | 0.124.0 | 3.19.0 |
 | [Score provenance receipts](#score-provenance-receipts) (`score_receipt`) | experimental | 0.124.0 | 3.19.0 |
 | [Regression alarm over saved receipts](#regression-alarm-over-saved-receipts) (`score_window`, `window_alarm`) | experimental | 0.124.0 | Not needed |
@@ -665,6 +666,9 @@ print(check_score_receipt(receipt, tracking_uri="http://127.0.0.1:5000").state)
   capture level; rationales only count towards the change check. Expectations are not included.
 - The check returns `current`, `stale` (changed, missing or added scores) or `unverifiable` (for
   example, another installation's digest key). It never updates the receipt.
+- Each score also keeps the creation and last update time MLflow reports. These receipts have
+  `schema_version` `0.2.0` (not released yet): this version reads `0.1.0` receipts too, which have no
+  times, and an older NovaFabric refuses a `0.2.0` receipt.
 - The receipt is unsigned and returned to you, not written anywhere. It does not show that the trace
   and the capsule describe the same execution.
 - `scored_after=<time with a UTC offset>` makes no receipt (`MlflowLinkError`) if a valid feedback of the
@@ -742,6 +746,68 @@ Limits:
 - Not detected: runs chosen after their scores were seen, if you also leave out their receipts; a
   feedback loop, where the scored outputs come from examples or prompts that earlier scores selected;
   and stale context, where an answer passes although it was built on an outdated retrieved document.
+
+## Drift trigger over saved receipts
+
+**Status: experimental.** Python API only; there is no `nova` command. Not released yet, and not
+checked against a live MLflow.
+
+`evaluate_trigger` answers one question from files you already have: should you run the offline
+assurance checks now? It reads [score receipts](#score-provenance-receipts) you saved, the capsules
+of the runs that should have been scored, a [pinned baseline](../cli-reference.md#nova-assure-baseline-pin-experimental-adr-0147) and a policy you
+write. It runs once, when you call it: no loop, no schedule, no connection to MLflow, no process and
+no model call. It changes no capsule.
+
+```python
+from datetime import datetime, timezone
+
+from novafabric.assure.baseline import BaselinePin
+from novafabric.interop.mlflow_outcomes import WindowSelection
+from novafabric.interop.mlflow_trigger import (
+    TriggerPolicy, evaluate_trigger, write_trigger_report,
+)
+
+policy = TriggerPolicy(
+    score_name="correct", scorer_version="v3", source_type="CODE", scorer="exact-match",
+    max_score_age_seconds=7 * 86400, as_of=datetime.now(timezone.utc),
+    baseline_id="golden-1", baseline_outcomes=[1] * 20, min_evaluated=20,
+)
+pin = BaselinePin.model_validate_json(open("golden-1.json").read())
+report = evaluate_trigger(
+    capsules, receipts, policy,              # every run that should have a score, oldest first
+    baseline_pin=pin,
+    baseline_capsules={"<pinned-run-id>": "<its capsule folder>"},
+    selection=WindowSelection(rule="every run of the day", candidates=len(capsules)),
+)
+write_trigger_report(report, "trigger.json")  # a new file, never inside a capsule
+```
+
+| `state` | When |
+|---|---|
+| `triggered` | The regression alarm fired on the runs that have an outcome, whatever else is unknown. `plan` lists checks you may run; none is run |
+| `quiet` | No regression shown in the listed runs: every one evaluated, at least `min_evaluated`, the selection stated and no scored run left out |
+| `insufficient_evidence` | Anything else; `reasons` says what |
+
+**No state means passed or healthy.** A score counts only if it has the policy's `source_type` and
+`scorer`, the declared `scorer_version`, and a creation time that is not older than
+`max_score_age_seconds` at `as_of` and not later than `as_of` or the receipt. Otherwise the run is
+unknown (`source_mismatch`, `no_score_time`, `old_score`, `future_score`, or one of the window's
+own reasons). The age is counted from creation, so editing a score does not make it new. A receipt
+saved before score times existed (`schema_version` `0.1.0`) has an unknown age: save it again.
+
+The report states what was `checked` and what was `not_checked`, and per run how the trace is tied
+to it: `derived` (the id an export of the run has), `recorded` (the capsule's own call records name
+it) or `asserted` (only the receipt says so). Pass the previous report as `previous=` to get
+`insufficient_evidence` (`no_new_evidence`) when it already held every score; `trigger_id` is the
+same for the same policy and scores. A score that arrived late or changed counts as new.
+
+Limits: at most 10,000 runs, 10,000 receipts, 100,000 scores and 64 MiB of receipts. Receipts are
+unsigned (`authenticity: unauthenticated`), and every value, source and time in them is what
+whoever can write to the MLflow server said. A forged or altered receipt can start a check or hide
+one. The alarm reads newest first, so an older burst of failures can go unweighed: read
+`coverage.failed` beside any verdict. Evaluating overlapping windows again and again raises the
+chance of a false alarm above that of one evaluation. NovaFabric starts no judge and cannot limit
+[what MLflow's judges cost](#judge-cost).
 
 ## Importing MLflow traces over OTLP
 

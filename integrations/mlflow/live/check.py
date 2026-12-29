@@ -867,6 +867,45 @@ def _(live: Live) -> None:
            (1, len(names)), "a scored run that was left out")
 
 
+@check("trigger", "saved scores trigger, or do not; an edited score is new evidence and a "
+                  "deleted one leaves the run unknown")
+def _(live: Live) -> None:
+    env = {**live.env, "MLFLOW_TRACKING_URI": live.url}
+    names = list(live.capsules)
+    made = json.loads(_run([live.python, str(HERE / "evaluate.py"), live.experiment,
+                            str(len(names))], env=env, timeout=180, cwd=live.work).splitlines()[-1])
+    capsules = [str(live.capsules[name]) for name in names]
+
+    def receipts(answer: str) -> list[dict[str, Any]]:
+        return [live.nova("scores", capsule, trace, tracking_uri=live.relay.url,
+                          scorer_versions={"exact_match": "v1"})
+                for capsule, trace in zip(capsules, made[answer], strict=True)]
+
+    def trigger(saved: list[dict[str, Any]], previous: object = None) -> dict[str, Any]:
+        return live.nova("trigger", capsules, saved, capsules[0], previous=previous)
+
+    right = trigger(receipts("right"))
+    expect((right["state"], right["reasons"], right["coverage"]["evaluated"]),
+           ("quiet", [], len(names)), "all passed")
+    first = trigger(receipts("wrong"))
+    expect((first["state"], bool(first["plan"])), ("triggered", True), "failed scores")
+    expect(trigger(receipts("wrong"), first)["reasons"], ["no_new_evidence"], "nothing new")
+
+    trace = made["wrong"][0]
+    (feedback,) = [a for a in live.trace(trace)["trace_info"]["assessments"] if "feedback" in a]
+    path = f"3.0/mlflow/traces/{trace}/assessments/{feedback['assessment_id']}"
+    live.api("PATCH", path,
+             {"assessment": {"assessment_id": feedback["assessment_id"],
+                             "trace_id": trace, "feedback": {"value": True}},
+              "update_mask": "feedback"})
+    edited = trigger(receipts("wrong"), first)
+    expect(("no_new_evidence" in edited["reasons"], edited["coverage"]["passed"]),
+           (False, 1), "an edited score")
+    live.api("DELETE", path)
+    gone = trigger(receipts("wrong"))
+    expect(gone["coverage"]["unknown_by_reason"], {"no_score": 1}, "a deleted score")
+
+
 # -- checks: traces from MLflow --------------------------------------------------------
 
 

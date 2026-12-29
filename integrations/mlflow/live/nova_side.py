@@ -10,12 +10,15 @@ import dataclasses
 import json
 import sys
 from collections.abc import Callable
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+import yaml
 from pydantic import BaseModel
 
 from novafabric.adapters.mlflow import lookup_run
+from novafabric.assure.baseline import baseline_run_from_capsule, pin_baseline
 from novafabric.evidence.signing import LocalSigner, generate_keypair
 from novafabric.interop.mlflow_compare import compare_run
 from novafabric.interop.mlflow_feedback import import_feedback
@@ -33,6 +36,7 @@ from novafabric.interop.mlflow_registry_attest import (
 )
 from novafabric.interop.mlflow_scores import ScoreReceipt, check_score_receipt, score_receipt
 from novafabric.interop.mlflow_sync import publish_run
+from novafabric.interop.mlflow_trigger import TriggerPolicy, TriggerReport, evaluate_trigger
 from novafabric.interop.otlp_delivery import deliver_capsule
 from novafabric.interop.otlp_export import build_trace_request
 from novafabric.interop.proof_card import build_proof_card, render_markdown
@@ -87,6 +91,37 @@ def _alarm(
     }
 
 
+def _trigger(
+    capsules: list[str],
+    receipts: list[dict[str, Any]],
+    baseline: str,
+    previous: dict[str, Any] | None = None,
+) -> object:
+    """The guide's drift trigger, with *baseline* as the pinned capsule."""
+    manifest = yaml.safe_load((Path(baseline) / "capsule.yaml").read_text(encoding="utf-8"))
+    run_id = str(manifest["run_id"])
+    now = datetime.now(timezone.utc)
+    pin = pin_baseline(
+        "live", [baseline_run_from_capsule(run_id, Path(baseline))], "goal",
+        pinned_at=now.isoformat(),
+    )
+    saved = [ScoreReceipt.model_validate(receipt) for receipt in receipts]
+    # The source as MLflow reports it for the code scorer of the evaluation.
+    said = next(s for r in saved for s in r.scores if s.name == "exact_match")
+    policy = TriggerPolicy(
+        score_name="exact_match", scorer_version="v1",
+        source_type=said.source_type, scorer=said.scorer,
+        max_score_age_seconds=3600, as_of=now,
+        baseline_id="live", baseline_outcomes=[1] * 20, min_evaluated=len(capsules),
+        p0=0.9, p1=0.4,
+    )
+    return evaluate_trigger(
+        capsules, saved, policy, baseline_pin=pin, baseline_capsules={run_id: baseline},
+        selection=WindowSelection(rule="the runs of this check", candidates=len(capsules)),
+        previous=None if previous is None else TriggerReport.model_validate(previous),
+    )
+
+
 def _log_card(capsule: str, run_id: str, name: str, tracking_uri: str) -> object:
     """As in the guide: NovaFabric writes the text, the user's own client logs it."""
     from mlflow.tracking import MlflowClient  # noqa: PLC0415 -- as in the guide, optional
@@ -119,6 +154,7 @@ ACTIONS: dict[str, Callable[..., object]] = {
     "record_model": _record_model,
     "request": build_trace_request,
     "scores": score_receipt,
+    "trigger": _trigger,
 }
 
 

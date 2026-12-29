@@ -25,6 +25,8 @@ REST API. It prints `PASS` or `FAIL` per check and exits 0 only if every check p
 - the regression alarm fed from an MLflow evaluation: failures fire it, a run without a score stops a
   pass, and a scored run that was left out is counted
 - score receipts of an MLflow evaluation with a deterministic scorer, and a score changed later
+- the drift trigger over those receipts: quiet, triggered, nothing new, a score edited and a score
+  deleted (added 2026-12-29, not run yet)
 - trace import: MLflow's own OTLP exporter to `nova serve`, with and without the GenAI attributes,
   with a wrong token, and the same request twice; the id that the capsule keeps opens the trace in MLflow
 - MLflow issues made by hand, never by a detector: from an issue to its traces and on to the capsules.
