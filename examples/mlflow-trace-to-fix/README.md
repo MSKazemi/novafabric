@@ -61,7 +61,7 @@ capsule imported from a trace has no program to start, so `nova replay` refuses 
 ## Hand it to a reviewer
 
 `run.py` also writes `handoff.json` and `draft-pull-request.md` with [`handoff.py`](handoff.py): the
-MLflow trace and run, the verdict with its grade, the three capsules and their digests, the digests of
+MLflow trace and run, the verdict with its grade (a text verdict by its keyed digest), the three capsules and their digests, the digests of
 both source files, the expectation and both receipts, the eight checks and what they do not show.
 Each reference is taken from the file it names. It refuses a capsule that the receipts do not name.
 The status is `ready_for_human_review` only when every check holds; `no_failure_reproduced` says that

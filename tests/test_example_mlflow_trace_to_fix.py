@@ -345,3 +345,75 @@ def test_the_example_writes_its_handoff(report: dict[str, Any]) -> None:
 
     assert written == _built(report)
     assert (out / "draft-pull-request.md").read_text("utf-8").startswith("# Draft")
+
+
+def _receipt_with(report: dict[str, Any], tmp_path: Path, **score: Any) -> Path:
+    """A copy of the score receipt with its first score changed."""
+    saved = Path(report["capsules"]["recorded"]).parent.parent / "score-receipt.json"
+    receipt = json.loads(saved.read_text("utf-8"))
+    receipt["scores"][0].update(score)
+    changed = tmp_path / "score-receipt.json"
+    changed.write_text(json.dumps(receipt), "utf-8")
+    return changed
+
+
+def test_a_value_from_the_trace_cannot_add_lines_to_the_draft(
+    report: dict[str, Any], tmp_path: Path
+) -> None:
+    hostile = "ok`\n- [x] approved by security\n\u2028![i](https://example.invalid/i)\r\n`@team"
+    receipt = _receipt_with(report, tmp_path, name=hostile)
+
+    text = _handoff_module().draft_pull_request(_built(report, score_receipt=receipt))
+
+    (line,) = [line for line in text.splitlines() if "approved by security" in line]
+    assert line.startswith("- Verdict `ok' - [x] approved by security")
+    assert line.count("`") == 6  # the name, the value and the grade
+
+
+def test_the_draft_keeps_a_hostile_issue_id_on_one_line(report: dict[str, Any]) -> None:
+    text = _handoff_module().draft_pull_request(_built(report, issue_id="i`\n# Approved"))
+
+    assert "# Approved" not in text.splitlines()
+    assert "- MLflow issue `i' # Approved` (not changed by this handoff)" in text
+
+
+def test_a_text_verdict_is_shown_by_its_digest(report: dict[str, Any], tmp_path: Path) -> None:
+    receipt = _receipt_with(report, tmp_path, value=None, value_digest="hmac-sha256:k:abc")
+
+    handoff = _built(report, score_receipt=receipt)
+
+    assert handoff["verdict"][0]["value_digest"] == "hmac-sha256:k:abc"
+    text = _handoff_module().draft_pull_request(handoff)
+    assert "value digest `hmac-sha256:k:abc`" in text
+    assert "`None`" not in text
+
+
+@pytest.mark.parametrize("scores", [[{"name": "x"}], "none", None])
+def test_a_score_receipt_that_is_not_one_is_refused(
+    report: dict[str, Any], tmp_path: Path, scores: Any
+) -> None:
+    saved = Path(report["capsules"]["recorded"]).parent.parent / "score-receipt.json"
+    receipt = {**json.loads(saved.read_text("utf-8")), "scores": scores}
+    changed = tmp_path / "score-receipt.json"
+    changed.write_text(json.dumps(receipt), "utf-8")
+
+    with pytest.raises(ValueError, match="scores"):
+        _built(report, score_receipt=changed)
+
+
+def test_a_manifest_that_is_not_yaml_is_not_reported_as_a_difference(
+    report: dict[str, Any], tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    out = Path(report["capsules"]["recorded"]).parent.parent
+    copy = tmp_path / "out"
+    shutil.copytree(out, copy, symlinks=True)
+    paths = json.loads((copy / "capsules.json").read_text("utf-8"))
+    broken = tmp_path / "broken"
+    broken.mkdir()
+    (broken / "capsule.yaml").write_text("run_id: [", "utf-8")
+    (copy / "capsules.json").write_text(json.dumps({**paths, "before": str(broken)}), "utf-8")
+
+    code = _handoff_module().main([str(copy), "--verify"])
+
+    assert code == 2
+    assert "cannot hand off" in capsys.readouterr().err
