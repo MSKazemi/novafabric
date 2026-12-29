@@ -128,6 +128,10 @@ fail and leave an `ARCHIVED` capsule, or succeed and leave `UNKNOWN` evidence.
   layer) or a Kubernetes `emptyDir`.
 - **At the check**, it stays `ARCHIVED` only if the capsule the checking worker
   reads still has that digest.
+- **The read-back asks storage, not memory.** Before both reads the operator asks
+  Linux to drop its cached copy of the capsule's files (`posix_fadvise`). That is
+  advice: a file system may still answer from a cache, and nothing is dropped
+  on a system without the call.
 - **Everything else is `UNKNOWN`:** a root not declared durable (the default),
   no reference (for example a killed worker), no capsule, `nova` ended by a signal, a storage error, a partial or changed
   capsule.
@@ -158,8 +162,8 @@ an instance disk (for example `ext4`), so a list cannot tell them apart.
 With `require_archived=True`, `NovaVerifyOperator` also fails on `UNKNOWN`. The
 default is `False`, and then a `VALID` capsule passes whatever its archive state.
 
-`ARCHIVED` is not a replica, a backup or a retention guarantee, and a read may be
-answered from the page cache. The digest comes through XCom unsigned. Nothing
+`ARCHIVED` is not a replica, a backup or a retention guarantee, and a read may
+still be answered from a cache. The digest comes through XCom unsigned. Nothing
 uploads the capsule: it stays under `capsule_root`.
 
 ## Correlation receipts
@@ -453,7 +457,7 @@ iteration. Airflow stays the system of record for what ran.
 Airflow 3.4.1, MLflow 3.19.0 and NovaFabric into three virtual environments, starts `airflow
 standalone` and `mlflow server`, runs synthetic DAGs (no key, no model) and prints `PASS` or `FAIL`
 per check: installation, success and failure, retries, mapped tasks, timeout and
-kill, redaction, shell text and tokens in conf, params and a connection, deployment names, the completeness gate, the OpenLineage join and the
+kill, the archive states, redaction, shell text and tokens in conf, params and a connection, deployment names, the completeness gate, the OpenLineage join and the
 join to MLflow runs (retries, mapped tasks, a backfill, failures in another DAG, a missing
 side, and two MLflow runs for one capsule).
 

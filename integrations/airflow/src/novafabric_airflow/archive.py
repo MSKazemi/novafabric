@@ -6,12 +6,14 @@ No Airflow import and no NovaFabric import.
 is not on storage known to be lost with the machine, container or pod, it is on a
 listed file system if the DAG gives a list, every file and directory of the capsule
 was flushed without an error, and the bytes read back give the recorded digest.
+Before each read-back the kernel is asked to drop its cached copy, so that the
+bytes come from storage and not from memory. That is advice it may not follow.
 Anything else is ``UNKNOWN``: it is not known whether the evidence is kept.
 
 The declaration is needed because a disk that is deleted with its machine looks
 like any other disk from inside it. It is believed, not proven.
 
-It is not a replica or a backup, and a read may be answered from the page cache.
+It is not a replica or a backup, and a read may still be answered from a cache.
 A checking worker on another machine is the stronger read.
 
 Nothing here raises: the archive state never changes the workload's result.
@@ -23,7 +25,7 @@ import logging
 import os
 import re
 import stat
-from collections.abc import Collection, Mapping
+from collections.abc import Collection, Iterator, Mapping
 from pathlib import Path
 
 from novafabric_airflow.receipts import capsule_digest
@@ -94,6 +96,9 @@ def confirm(reference: Mapping[str, object] | None, capsule_root: str) -> str:
         return UNKNOWN
     try:
         _, capsule = _inside(capsule_dir, capsule_root)
+        for _, files in _walk(capsule):
+            for path in files:
+                _drop_cache(path)
         actual = capsule_digest(capsule)
     except (OSError, ValueError):
         return UNKNOWN
@@ -142,17 +147,24 @@ def _unescape(field: str) -> str:
     return re.sub(r"\\([0-7]{3})", lambda m: chr(int(m[1], 8)), field)
 
 
-def _flush(capsule: Path) -> None:
+def _walk(capsule: Path) -> Iterator[tuple[Path, list[Path]]]:
+    """Each directory of the capsule with its regular files. Unreadable: ``OSError``."""
+
     def fail(error: OSError) -> None:
         raise error
 
     for parent, _dirs, names in os.walk(capsule, onerror=fail):
-        for name in names:
-            path = Path(parent) / name
-            # Links and special files are never opened; the digest refuses links.
-            if stat.S_ISREG(path.lstat().st_mode):
-                _fsync(path)
-        _fsync(Path(parent))
+        paths = [Path(parent) / name for name in names]
+        # Links and special files are never opened; the digest refuses links.
+        yield Path(parent), [p for p in paths if stat.S_ISREG(p.lstat().st_mode)]
+
+
+def _flush(capsule: Path) -> None:
+    for directory, files in _walk(capsule):
+        for path in files:
+            _fsync(path)
+            _drop_cache(path)  # only clean pages can be dropped, so after the flush
+        _fsync(directory)
 
 
 def _fsync(path: Path) -> None:
@@ -161,3 +173,21 @@ def _fsync(path: Path) -> None:
         os.fsync(descriptor)
     finally:
         os.close(descriptor)
+
+
+def _drop_cache(path: Path) -> None:
+    """Ask the kernel to forget its cached copy of the file, so a read goes to storage.
+
+    Best effort: a system without the call, or one that refuses it, reads as before.
+    """
+    advise = getattr(os, "posix_fadvise", None)
+    if advise is None:  # not Linux
+        return
+    try:
+        descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        try:
+            advise(descriptor, 0, 0, os.POSIX_FADV_DONTNEED)
+        finally:
+            os.close(descriptor)
+    except OSError as exc:
+        log.debug("the cached copy of a capsule file was not dropped: %s", type(exc).__name__)
