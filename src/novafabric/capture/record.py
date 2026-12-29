@@ -639,12 +639,10 @@ def tool(
             signature=signature,
         )
         def gate(args: tuple[Any, ...], kwargs: dict[str, Any]) -> Gate | None:
+            # No check that the call binds: the signature follows ``__wrapped__``, so a
+            # call an inner decorator completes would fail it and run unasked.
             if policy is None:
                 return None
-            try:
-                signature.bind(*args, **kwargs)
-            except TypeError:
-                return None  # the function raises this itself; nothing to approve
             return Gate(policy, func, spec.name, spec.version, spec.mutation_class)
 
         wrapper: Callable[..., Any]

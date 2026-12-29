@@ -992,7 +992,7 @@ def opens_connections(path: str) -> bool:
             if os.pread(file.fileno(), 4, 0) != b"\x7fELF":
                 return False
             return _elf_opens_connections(file.fileno())
-    except (ValueError, LookupError, struct.error):
+    except (ValueError, LookupError, OverflowError, struct.error):
         return True
     except OSError:  # e.g. removed after it was loaded: its name is all there is
         return _LIBRARY_FILE.search(path) is not None

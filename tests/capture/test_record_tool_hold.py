@@ -9,6 +9,8 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import functools
+import inspect
 import json
 import threading
 from collections.abc import Iterator
@@ -253,11 +255,56 @@ def test_hold_applies_outside_capture() -> None:
     assert ran == []
 
 
-def test_a_call_that_does_not_bind_is_not_put_to_the_decider() -> None:
+def test_a_call_that_does_not_bind_is_still_put_to_the_decider() -> None:
     asked: list[Any] = []
     with pytest.raises(TypeError):
         _tool(lambda r: asked.append(r) or True, [])(1, 2)
-    assert asked == []
+    assert len(asked) == 1
+
+
+def _with_session(fn: Any) -> Any:
+    if inspect.iscoroutinefunction(fn):
+
+        @functools.wraps(fn)
+        async def inner_async(*args: Any, **kwargs: Any) -> Any:
+            return await fn("session", *args, **kwargs)
+
+        return inner_async
+
+    @functools.wraps(fn)
+    def inner(*args: Any, **kwargs: Any) -> Any:
+        return fn("session", *args, **kwargs)
+
+    return inner
+
+
+@pytest.mark.parametrize("is_async", [False, True])
+def test_a_decorator_that_completes_the_arguments_does_not_skip_the_hold(
+    is_async: bool,
+) -> None:
+    ran: list[str] = []
+
+    def drop(session: str, table: str) -> None:
+        ran.append(table)
+
+    async def drop_async(session: str, table: str) -> None:
+        ran.append(table)
+
+    held = record.tool(hold=lambda _r: False, hold_fail_closed=True)(
+        _with_session(drop_async if is_async else drop)
+    )
+    with pytest.raises(record.ToolDeniedError):
+        asyncio.run(held("users")) if is_async else held("users")
+    assert ran == []
+
+
+def test_a_decider_with_an_async_call_method_is_refused() -> None:
+    class Decider:
+        async def __call__(self, request: Any) -> bool:
+            return False
+
+    with pytest.raises(TypeError):
+        record.tool(hold=Decider())(lambda: None)
 
 
 def test_without_a_hold_the_record_carries_no_hold_evidence() -> None:

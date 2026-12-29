@@ -89,7 +89,10 @@ class HoldPolicy:
     fail_closed: bool = False
 
     def __post_init__(self) -> None:
-        if not callable(self.decider) or inspect.iscoroutinefunction(self.decider):
+        if not callable(self.decider) or any(
+            inspect.iscoroutinefunction(f)
+            for f in (self.decider, getattr(type(self.decider), "__call__", None))
+        ):
             raise TypeError("record.tool: hold must be a plain (not async) callable")
         if not (math.isfinite(self.timeout_s) and self.timeout_s > 0):
             raise ValueError("record.tool: hold_timeout_s must be a positive finite number")
@@ -135,6 +138,8 @@ class _Ask:
         def run() -> None:
             try:
                 self.answer = context.run(policy.decider, request)
+                if inspect.iscoroutine(self.answer):
+                    self.answer.close()  # never awaited, so it decided nothing
             except BaseException as exc:  # noqa: BLE001 -- reported as the outcome
                 self.error_type = type(exc).__name__
             finally:
