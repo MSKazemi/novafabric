@@ -1,0 +1,115 @@
+"""A view file that is a link is neither written nor read.
+
+The views directory is committed to a project, so a clone can bring a link with it: a save
+that followed one would write a file outside the directory.
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import pytest
+
+from novafabric.views import (
+    SavedView,
+    ViewError,
+    ViewNotFoundError,
+    delete_view,
+    list_views,
+    load_view,
+    save_view,
+)
+
+
+def _view(view_id: str = "linked") -> SavedView:
+    return SavedView.model_validate(
+        {
+            "view_id": view_id,
+            "name": view_id,
+            "query": {"select": ["count()"]},
+            "created_at": "2026-07-15T10:00:00Z",
+        }
+    )
+
+
+@pytest.fixture
+def outside(tmp_path: Path, views_dir: Path) -> Path:
+    """A view file outside the views directory, linked as ``linked.yaml`` in it."""
+    target = save_view(_view(), tmp_path / "elsewhere")
+    views_dir.mkdir(parents=True)
+    (views_dir / "linked.yaml").symlink_to(target)
+    return target
+
+
+@pytest.mark.parametrize("force", [False, True], ids=["plain", "force"])
+@pytest.mark.parametrize("as_json", [False, True], ids=["yaml", "json"])
+def test_save_refuses_a_linked_view_and_leaves_its_target(
+    views_dir: Path, outside: Path, force: bool, as_json: bool
+) -> None:
+    before = outside.read_bytes()
+
+    with pytest.raises(ViewError, match="is a link"):
+        save_view(_view(), views_dir, force=force, as_json=as_json)
+
+    assert outside.read_bytes() == before
+    assert (views_dir / "linked.yaml").is_symlink()
+    assert not (views_dir / "linked.json").exists()
+
+
+def test_save_does_not_create_the_target_of_a_dangling_link(
+    tmp_path: Path, views_dir: Path
+) -> None:
+    views_dir.mkdir(parents=True)
+    target = tmp_path / "not-there"
+    (views_dir / "linked.yaml").symlink_to(target)
+
+    with pytest.raises(ViewError, match="is a link"):
+        save_view(_view(), views_dir)
+
+    assert not target.exists()
+
+
+def test_save_over_a_hard_link_leaves_the_other_name(tmp_path: Path, views_dir: Path) -> None:
+    other = tmp_path / "other.txt"
+    other.write_text("kept\n")
+    views_dir.mkdir(parents=True)
+    (views_dir / "linked.yaml").hardlink_to(other)
+
+    save_view(_view(), views_dir, force=True)
+
+    assert other.read_text() == "kept\n"
+    assert load_view("linked", views_dir).view_id == "linked"
+
+
+def test_save_keeps_the_mode_of_the_file_it_replaces(views_dir: Path) -> None:
+    path = save_view(_view(), views_dir)
+    path.chmod(0o600)
+
+    save_view(_view(), views_dir, force=True)
+
+    assert path.stat().st_mode & 0o777 == 0o600
+
+
+def test_a_linked_view_is_not_listed_and_is_named_in_a_warning(
+    views_dir: Path, outside: Path
+) -> None:
+    save_view(_view("own"), views_dir)
+
+    views, warnings = list_views(views_dir)
+
+    assert [v.view_id for v in views] == ["own"]
+    assert len(warnings) == 1 and "linked.yaml is a link" in warnings[0]
+
+
+def test_a_linked_view_is_not_read(views_dir: Path, outside: Path) -> None:
+    with pytest.raises(ViewError, match="is a link"):
+        load_view("linked", views_dir)
+    with pytest.raises(ViewNotFoundError):
+        load_view("other", views_dir)
+
+
+def test_delete_removes_the_link_not_its_target(views_dir: Path, outside: Path) -> None:
+    delete_view("linked", views_dir)
+
+    assert not (views_dir / "linked.yaml").is_symlink()
+    assert outside.exists()

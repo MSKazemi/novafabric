@@ -19,5 +19,9 @@ class ViewParseError(ViewError):
     """A view file is corrupt, unparseable, or fails envelope validation."""
 
 
+class ViewLinkError(ViewError):
+    """A view file is a link, so nothing is saved there."""
+
+
 class ViewScanLimitError(ViewNotFoundError):
     """The view was not among the files that the lookup may read."""

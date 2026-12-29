@@ -5,6 +5,9 @@ intended to be committed to the project repo. The file is the source of truth;
 there is no database. Saving is **fail-closed**: the embedded query object must
 compile through the ADR-0129 parser before anything is written. A broken view
 file fails only its own command and never blocks any other operation.
+
+A view file that is a link is neither read nor written: the directory travels with
+a project, so a link in it can point anywhere. Deleting removes the link itself.
 """
 
 from __future__ import annotations
@@ -13,6 +16,7 @@ import json
 import logging
 import os
 import re
+import stat
 from collections.abc import Callable
 from datetime import datetime, timezone
 from pathlib import Path
@@ -21,9 +25,11 @@ import yaml
 
 from novafabric import _bounded_yaml
 from novafabric._decode_error import without_document
+from novafabric._safe_path import atomic_write_bytes
 from novafabric.query.parser import validate_query_object
 from novafabric.views.errors import (
     ViewExistsError,
+    ViewLinkError,
     ViewNotFoundError,
     ViewParseError,
     ViewScanLimitError,
@@ -121,38 +127,55 @@ def read_view_file(path: Path) -> SavedView:
 _KNOWN_SHOWN = 20
 
 
-def _view_files(views_dir: Path, *, follow_links: bool = True) -> list[Path]:
-    """All candidate view files, sorted for deterministic listings."""
+def _view_files(views_dir: Path) -> list[Path]:
+    """All candidate view files, sorted for deterministic listings. No link is one."""
     if not views_dir.is_dir():
         return []
     return sorted(
         p
         for p in views_dir.iterdir()
-        if p.is_file() and p.suffix in VIEW_SUFFIXES and (follow_links or not p.is_symlink())
+        if p.suffix in VIEW_SUFFIXES and not p.is_symlink() and p.is_file()
     )
 
 
-def count_view_files(views_dir: Path, *, follow_links: bool = True) -> int:
+def _view_links(views_dir: Path) -> list[Path]:
+    """The links that stand where a view file would, sorted."""
+    if not views_dir.is_dir():
+        return []
+    return sorted(p for p in views_dir.iterdir() if p.suffix in VIEW_SUFFIXES and p.is_symlink())
+
+
+def _link_error(path: Path) -> str:
+    return f"view file {path} is a link; a linked view file is not read or written"
+
+
+def count_view_files(views_dir: Path) -> int:
     """How many files :func:`list_views` would read."""
-    return len(_view_files(views_dir, follow_links=follow_links))
+    return len(_view_files(views_dir))
 
 
-def _files_for_id(views_dir: Path, view_id: str, *, follow_links: bool = True) -> list[Path]:
-    """Existing files whose stem is ``view_id`` (any recognized suffix).
+def _paths_for_id(views_dir: Path, view_id: str) -> list[Path]:
+    """The names a view file with stem ``view_id`` can have, present or not.
 
     A reference with a directory part (``../x``, ``/etc/x``) is not a file stem:
-    it matches nothing here, so no lookup or delete leaves *views_dir*. It can
-    still match a view's ``name`` in the scan of :func:`resolve_view_file`.
+    it has none, so no lookup or delete leaves *views_dir*. It can still match a
+    view's ``name`` in the scan of :func:`resolve_view_file`.
     """
     # A longer name is no file name: the system call would fail, not answer "no".
     if view_id != Path(view_id).name or len(view_id.encode()) > 250:
         return []
+    return [views_dir / f"{view_id}{suffix}" for suffix in VIEW_SUFFIXES]
+
+
+def _files_for_id(views_dir: Path, view_id: str) -> list[Path]:
+    """Existing files, no links, whose stem is ``view_id`` (any recognized suffix)."""
     return [
-        views_dir / f"{view_id}{suffix}"
-        for suffix in VIEW_SUFFIXES
-        if (views_dir / f"{view_id}{suffix}").is_file()
-        and (follow_links or not (views_dir / f"{view_id}{suffix}").is_symlink())
+        p for p in _paths_for_id(views_dir, view_id) if not p.is_symlink() and p.is_file()
     ]
+
+
+def _links_for_id(views_dir: Path, view_id: str) -> list[Path]:
+    return [p for p in _paths_for_id(views_dir, view_id) if p.is_symlink()]
 
 
 def resolve_view_file(
@@ -160,7 +183,6 @@ def resolve_view_file(
     views_dir: Path | None = None,
     *,
     by_id_only: bool = False,
-    follow_links: bool = True,
     most: int | None = None,
     on_file: Callable[[], None] | None = None,
 ) -> Path:
@@ -174,19 +196,23 @@ def resolve_view_file(
     ``view_id``); otherwise every parseable view file is scanned for a matching
     ``view_id`` or ``name`` inside (``view_id`` inside the file wins over the
     filename). Corrupt files are skipped during the scan — they fail only their
-    own direct commands, never an unrelated lookup. Without *follow_links* a file
-    that is a link is not there. At most *most* files are scanned, by name, and
-    *on_file* is called before each: it may raise to stop the lookup.
+    own direct commands, never an unrelated lookup. A file that is a link is not
+    scanned. At most *most* files are scanned, by name, and *on_file* is called
+    before each: it may raise to stop the lookup.
 
     Raises:
         ViewNotFoundError: no view has this id or name; :class:`ViewScanLimitError`
-            when there are more files than *most* and the rest were not read.
+            when there are more files than *most* and the rest were not read. A file
+            named *ref* that is a link is not a view.
     """
     base = views_dir if views_dir is not None else default_views_dir()
-    direct = _files_for_id(base, ref, follow_links=follow_links)
+    direct = _files_for_id(base, ref)
     if direct:
         return direct[0]
-    files = _view_files(base, follow_links=follow_links)
+    linked = _links_for_id(base, ref)
+    if linked:
+        raise ViewNotFoundError(_link_error(linked[0]))
+    files = _view_files(base)
     for path in files[:most]:
         if on_file is not None:
             on_file()
@@ -216,19 +242,19 @@ def load_view(ref: str, views_dir: Path | None = None) -> SavedView:
 
 
 def list_views(
-    views_dir: Path | None = None, *, most: int | None = None, follow_links: bool = True
+    views_dir: Path | None = None, *, most: int | None = None
 ) -> tuple[list[SavedView], list[str]]:
     """All parseable views plus warnings for files that failed to parse.
 
     A missing views directory is an empty listing, not an error; a corrupt
     file is reported as a warning and skipped (non-blocking, ADR-0130). At most *most*
-    files are read, by name; the last warning then says that there are more. Without
-    *follow_links* a file that is a link is left out.
+    files are read, by name; the last warning then says that there are more. A file
+    that is a link is left out, with a warning.
     """
     base = views_dir if views_dir is not None else default_views_dir()
     views: list[SavedView] = []
-    warnings: list[str] = []
-    files = _view_files(base, follow_links=follow_links)
+    warnings: list[str] = [_link_error(p) for p in _view_links(base)[:most]]
+    files = _view_files(base)
     for path in files[:most]:
         try:
             views.append(read_view_file(path))
@@ -259,7 +285,12 @@ def save_view(
 
     An existing ``view_id`` is refused unless ``force``; on ``force`` the
     original ``created_at`` is preserved, ``updated_at`` is set, and any
-    old file for the same ``view_id`` in another format is removed.
+    old file for the same ``view_id`` in another format is removed. The file is
+    replaced as a whole, keeping its permissions.
+
+    Raises:
+        ViewExistsError: the view exists and ``force`` is not set.
+        ViewLinkError: a file of this ``view_id`` is a link.
     """
     validate_query_object(view.query, source=f"saved view {view.view_id!r}")
 
@@ -268,6 +299,9 @@ def save_view(
     from novafabric.capsule._manifest_write import check_export_directory  # noqa: PLC0415
 
     check_export_directory(base)
+    linked = _links_for_id(base, view.view_id)
+    if linked:
+        raise ViewLinkError(_link_error(linked[0]))
     existing = _files_for_id(base, view.view_id)
     if existing and not force:
         raise ViewExistsError(
@@ -290,9 +324,12 @@ def save_view(
     base.mkdir(parents=True, exist_ok=True)
     document = view.to_document()
     if as_json:
-        path.write_text(json.dumps(document, indent=2) + "\n", encoding="utf-8")
+        text = json.dumps(document, indent=2) + "\n"
     else:
-        path.write_text(yaml.safe_dump(document, sort_keys=False), encoding="utf-8")
+        text = yaml.safe_dump(document, sort_keys=False)
+    mode = stat.S_IMODE(path.lstat().st_mode) if path in existing else None
+    # Replaced by a rename: a link or a second name at *path* is never written through.
+    atomic_write_bytes(path, text.encode("utf-8"), mode=mode)
     for old in existing:
         if old != path:
             old.unlink()
@@ -302,8 +339,14 @@ def save_view(
 def delete_view(ref: str, views_dir: Path | None = None, *, by_id_only: bool = False) -> Path:
     """Remove the file backing a saved view; returns the removed path.
 
-    With ``by_id_only`` only a view whose id (or file stem) is *ref* is removed.
+    With ``by_id_only`` only a view whose id (or file stem) is *ref* is removed. A link
+    named *ref*, with no view file of that name, is removed itself.
     """
-    path = resolve_view_file(ref, views_dir, by_id_only=by_id_only)
+    base = views_dir if views_dir is not None else default_views_dir()
+    linked = _links_for_id(base, ref)
+    if linked and not _files_for_id(base, ref):
+        path = linked[0]
+    else:
+        path = resolve_view_file(ref, base, by_id_only=by_id_only)
     path.unlink()
     return path

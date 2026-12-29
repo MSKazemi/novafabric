@@ -3087,6 +3087,13 @@ files are meant to be committed to the project repo: sharing a view is
 committing a file, reviewing a view is reading a diff. No server, no network.
 Wire contract: `schemas/saved-view.schema.json`; spec: `saved-views-v0`.
 
+A view file that is a symbolic link is neither read nor written, so a link that
+came with a project cannot make a save write outside the views directory:
+`nova view list` names it in a warning, `view show`/`view run` and
+`nova trend --view` answer that it is a link, `view save` refuses it (also with
+`--force`), and `view rm` removes the link itself, never its target. To share one
+view between projects, copy the file.
+
 ```bash
 # Save a query under a name (validated fail-closed at save time)
 nova view save failed-runs-7d \

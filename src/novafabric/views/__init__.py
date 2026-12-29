@@ -10,6 +10,7 @@ engine. Spec: ``the private design/spec/saved-views-v0.md``. Status: **experimen
 from novafabric.views.errors import (
     ViewError,
     ViewExistsError,
+    ViewLinkError,
     ViewNotFoundError,
     ViewParseError,
 )
@@ -39,6 +40,7 @@ __all__ = [
     "SortKey",
     "ViewError",
     "ViewExistsError",
+    "ViewLinkError",
     "ViewNotFoundError",
     "ViewParseError",
     "count_view_files",

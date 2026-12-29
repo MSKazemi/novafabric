@@ -1674,8 +1674,8 @@ def _pii_status(stores: ReadStores, params: RunParams, most: int) -> Answer:
 def _view_list(stores: ReadStores, params: NoParams, most: int) -> Answer:
     from novafabric.views import count_view_files, list_views, view_summary  # noqa: PLC0415
 
-    files = count_view_files(stores.views, follow_links=False)
-    views, _ = list_views(stores.views, most=most, follow_links=False)
+    files = count_view_files(stores.views)
+    views, _ = list_views(stores.views, most=most)
     kept, cut = _cut(map(view_summary, views), most)
     unreadable = max(0, min(files, most) - len(views))
     return Answer(kept, cut or files > most, _unreadable(unreadable, "view file"))
@@ -2131,7 +2131,6 @@ def _trend_view_for_reader(stores: ReadStores, view_id: str) -> str:
         path = resolve_view_file(
             view_id,
             stores.views,
-            follow_links=False,
             most=MAX_LISTED_ROWS,
             on_file=lambda: _check_time(stores),
         )
@@ -2170,7 +2169,7 @@ def _view_list_for_reader(stores: ReadStores, record: Any) -> Any:
     from novafabric.views.model import view_definition  # noqa: PLC0415
 
     # A summary leaves the query out, so which hashes may be shown is read off the files.
-    views, _ = list_views(stores.views, most=MAX_LISTED_ROWS, follow_links=False)
+    views, _ = list_views(stores.views, most=MAX_LISTED_ROWS)
     whole = set()
     for view in views:
         definition = view_definition(view.to_document())
@@ -2496,12 +2495,11 @@ def _view_show(stores: ReadStores, params: ViewParams, most: int) -> Answer:
     from novafabric.views.model import view_record  # noqa: PLC0415
     from novafabric.views.store import read_view_file, resolve_view_file  # noqa: PLC0415
 
-    name = stored_view_ref(params.name, stores.views, most=most, follow_links=False)
+    name = stored_view_ref(params.name, stores.views, most=most)
     try:
         path = resolve_view_file(
             name,
             stores.views,
-            follow_links=False,
             most=most,
             on_file=lambda: _check_time(stores),
         )
@@ -2535,13 +2533,12 @@ def _trend(stores: ReadStores, params: TrendParams, most: int) -> Answer:
 
     chosen = params.model_dump()
     if params.view is not None:
-        chosen["view"] = stored_view_ref(params.view, stores.views, most=most, follow_links=False)
+        chosen["view"] = stored_view_ref(params.view, stores.views, most=most)
     try:
         report = build_trend_report(
             stores.capsules,
             **chosen,
             views_dir=stores.views,
-            follow_view_links=False,
             name_errors=False,
             on_capsule=admit,
             view_files_most=most,
