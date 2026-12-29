@@ -137,3 +137,77 @@ def test_two_saves_at_once_do_not_both_create_the_view(
         outcomes = sorted(f.result() for f in [pool.submit(save), pool.submit(save)])
 
     assert outcomes == ["refused", "saved"]
+
+
+# ── a views directory that is a link ─────────────────────────────────────
+
+
+@pytest.fixture
+def project(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """A project directory that is not the home directory."""
+    home, project = tmp_path / "home", tmp_path / "project"
+    home.mkdir()
+    project.mkdir()
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.delenv("NOVAFABRIC_VIEWS_DIR", raising=False)
+    monkeypatch.chdir(project)
+    return project
+
+
+def _linked(project: Path, part: str, target: Path) -> Path:
+    """Make ``.novafabric`` or ``.novafabric/views`` of *project* a link to *target*, which
+    holds one view. Returns the directory the view file is in."""
+    link = project / part
+    held = target / "views" if part == ".novafabric" else target
+    save_view(_view("theirs"), held)
+    link.parent.mkdir(parents=True, exist_ok=True)
+    link.symlink_to(target, target_is_directory=True)
+    return held
+
+
+@pytest.mark.parametrize("part", [".novafabric", ".novafabric/views"])
+def test_nothing_is_saved_or_removed_through_a_linked_views_directory(
+    tmp_path: Path, project: Path, part: str
+) -> None:
+    held = _linked(project, part, tmp_path / "elsewhere")
+
+    with pytest.raises(ViewError, match="is a link"):
+        save_view(_view("mine"))
+    with pytest.raises(ViewError, match="is a link"):
+        save_view(_view("theirs"), force=True)
+    with pytest.raises(ViewError, match="is a link"):
+        delete_view("theirs")
+
+    assert [p.name for p in held.iterdir()] == ["theirs.yaml"]
+
+
+def test_a_home_store_the_user_linked_still_works(
+    tmp_path: Path, project: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    home = tmp_path / "home"
+    (tmp_path / "disk").mkdir()
+    (home / ".novafabric").symlink_to(tmp_path / "disk", target_is_directory=True)
+    monkeypatch.chdir(home)
+
+    save_view(_view("mine"))
+
+    assert (tmp_path / "disk" / "views" / "mine.yaml").is_file()
+    delete_view("mine")
+    assert not (tmp_path / "disk" / "views" / "mine.yaml").exists()
+
+
+def test_the_directory_a_link_leads_to_can_be_named(tmp_path: Path, project: Path) -> None:
+    held = _linked(project, ".novafabric/views", tmp_path / "elsewhere")
+
+    save_view(_view("mine"), held)
+
+    assert (held / "mine.yaml").is_file()
+
+
+def test_a_linked_directory_of_another_name_is_followed(tmp_path: Path, project: Path) -> None:
+    (tmp_path / "shared").mkdir()
+    (project / "our-views").symlink_to(tmp_path / "shared", target_is_directory=True)
+
+    save_view(_view("mine"), project / "our-views")
+
+    assert (tmp_path / "shared" / "mine.yaml").is_file()

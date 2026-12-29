@@ -389,7 +389,7 @@ def build_saved_views_router(
         view_id: str,
         actor_fp: str = Depends(verify_token),
     ) -> dict[str, Any]:
-        from novafabric.views import ViewNotFoundError, delete_view
+        from novafabric.views import ViewError, ViewNotFoundError, delete_view
         from novafabric.views.model import is_valid_view_id
 
         if not is_valid_view_id(view_id):
@@ -405,6 +405,9 @@ def build_saved_views_router(
             told_ids = shown_text(str(exc), base, full=False)  # never the views directory
             detail = told_ids if full else "no saved view has this id"
             raise HTTPException(status_code=404, detail=detail) from exc
+        except ViewError as exc:  # a linked views directory
+            detail = shown_text(str(exc), base, full=full)
+            raise HTTPException(status_code=422, detail=detail) from exc
         audit_append(
             action="view_delete",
             args={"view_id": stored},

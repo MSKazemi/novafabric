@@ -7,7 +7,9 @@ compile through the ADR-0129 parser before anything is written. A broken view
 file fails only its own command and never blocks any other operation.
 
 A view file that is a link is neither read nor written: the directory travels with
-a project, so a link in it can point anywhere. Deleting removes the link itself.
+a project, so a link in it can point anywhere. Deleting removes the link itself. Nothing
+is saved or removed through a project's ``.novafabric`` or ``.novafabric/views`` that is
+a link either.
 """
 
 from __future__ import annotations
@@ -152,6 +154,31 @@ def _view_links(views_dir: Path) -> list[Path]:
 
 def _link_error(path: Path) -> str:
     return f"view file {path} is a link; a linked view file is not read or written"
+
+
+def _check_views_dir(base: Path) -> None:
+    """Refuse to write or delete through a ``.novafabric/views`` that is a link.
+
+    A cloned project can carry such a link, and it can lead anywhere. ``.novafabric`` in
+    the home directory is the user's own, so a link there is theirs; a directory of any
+    other name is one the user named, and is followed.
+
+    Raises:
+        ViewLinkError: ``.novafabric`` or ``views`` in it is a link.
+    """
+    lexical = Path(os.path.abspath(base))
+    store = lexical.parent
+    if lexical.name != "views" or store.name != ".novafabric":
+        return
+    if os.path.realpath(store.parent) == os.path.realpath(os.path.expanduser("~")):
+        return
+    for part in (store, lexical):
+        if part.is_symlink():
+            raise ViewLinkError(
+                f"{part} is a link, so nothing is saved or removed there; to use the "
+                "directory it leads to, name that directory with --views-dir or "
+                "NOVAFABRIC_VIEWS_DIR"
+            )
 
 
 def count_view_files(views_dir: Path) -> int:
@@ -307,11 +334,13 @@ def _save_view(
 
     Raises:
         ViewExistsError: the view exists and ``force`` is not set.
-        ViewLinkError: a file of this ``view_id`` is a link.
+        ViewLinkError: a file of this ``view_id``, or a project's views directory, is
+            a link.
     """
     validate_query_object(view.query, source=f"saved view {view.view_id!r}")
 
     base = views_dir if views_dir is not None else default_views_dir()
+    _check_views_dir(base)
     from novafabric.capsule._held import check_held_output  # noqa: PLC0415
     from novafabric.capsule._manifest_write import check_export_directory  # noqa: PLC0415
 
@@ -361,6 +390,7 @@ def delete_view(ref: str, views_dir: Path | None = None, *, by_id_only: bool = F
     named *ref*, with no view file of that name, is removed itself.
     """
     base = views_dir if views_dir is not None else default_views_dir()
+    _check_views_dir(base)
     with _WRITE_LOCK:
         linked = _links_for_id(base, ref)
         if linked and not _files_for_id(base, ref):

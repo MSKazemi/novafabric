@@ -3092,9 +3092,13 @@ committing a file, reviewing a view is reading a diff. No server, no network.
 Wire contract: `schemas/saved-view.schema.json`; spec: `saved-views-v0`.
 
 A view file that is a symbolic link is neither read nor written, so a linked file that
-came with a project cannot make a save write through it. The views directory itself is
-still followed when it is a link, so check that in a project you did not write.
-`nova view list` names it in a warning, `view show`/`view run` and
+came with a project cannot make a save write through it. For the same reason nothing is
+saved or removed through a project's `.novafabric` or `.novafabric/views` that is a link
+*(experimental)*: `view save`, `view rm` and the dashboard answer that it is a link. To use
+the directory it leads to, name that directory with `--views-dir` or
+`NOVAFABRIC_VIEWS_DIR`. A link at `.novafabric` in your home directory is your own and is
+followed, and a linked directory is still read.
+`nova view list` names a linked view file in a warning, `view show`/`view run` and
 `nova trend --view` answer that it is a link, `view save` refuses it (also with
 `--force`), and `view rm` removes the link itself, never its target. To share one
 view between projects, copy the file.
