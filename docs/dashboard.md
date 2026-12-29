@@ -2237,7 +2237,7 @@ A short list, for completeness — the dashboard is not strictly a subset:
   that left bytes on the server's disk (`residue`) is shown the same way. Store names:
   [what is not erased](cli-reference.md#nova-capsule-delete-capsule-id).
 - **What could not be read is not shown as erased** *(experimental).* When an erasure leaves keys whose subject
-  cannot be read (`unreadable_keys`), both erasure panels say *Erasure may be partial*, how many keys stay,
+  cannot be read (`unreadable_keys`), both erasure panels say *Erasure may be incomplete*, how many keys stay,
   and that text encrypted with them may still be readable (only runs captured with `--pii-subject` encrypt text
   per subject). They say the same when the text of the destroyed key may still be in the files of the key store
   (`key_text_may_remain`), and what clears it; the list of requests says it beside the request.
