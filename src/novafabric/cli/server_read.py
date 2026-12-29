@@ -17,7 +17,7 @@ from __future__ import annotations
 import json
 import re
 from typing import Annotated, Any, Optional
-from urllib.parse import quote
+from urllib.parse import quote, urlsplit
 
 import typer
 
@@ -72,6 +72,24 @@ def _segment(value: str, name: str) -> str:
     return quote(value, safe="")
 
 
+def _warn_if_unencrypted(server_url: str) -> None:
+    """Say on stderr that a token leaves this machine over plain HTTP."""
+    if not server_url.startswith("http://"):
+        return
+    from novafabric.replay._child_observer import is_loopback_host
+
+    try:
+        host = urlsplit(server_url).hostname
+    except ValueError:
+        return  # not a URL: the request refuses it
+    if host and not is_loopback_host(host):
+        typer.echo(
+            f"Warning: the token is sent unencrypted over HTTP to {one_line(host, 200)}. "
+            "Use an https:// URL.",
+            err=True,
+        )
+
+
 def _get(
     path: str, *, server: str, token: str | None, params: dict[str, Any] | None = None
 ) -> dict[str, Any]:
@@ -94,6 +112,8 @@ def _get(
         except Exception:  # noqa: BLE001 — no stored credential is not an error
             bearer = None
     headers = {"Authorization": f"Bearer {bearer}"} if bearer else {}
+    if bearer:
+        _warn_if_unencrypted(server_url)
 
     try:
         resp = httpx.get(server_url + path, headers=headers, params=params or None, timeout=15)

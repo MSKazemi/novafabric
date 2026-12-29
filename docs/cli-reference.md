@@ -13369,6 +13369,9 @@ Options (all five):
 - `--json` — the server's answer, so `truncated`, `total`, `memberships_truncated`
   and `next_cursor` are kept
 
+A token sent over plain `http://` to a host that is not this machine is still sent,
+with a warning on stderr that it travels unencrypted.
+
 `webhook deliveries` also takes `--status STATE`, `--limit N` (1 to 500, default
 50) and `--cursor CURSOR`; the table names the next cursor and leaves the payload
 out. The delivery log is bounded and pruned by the server.

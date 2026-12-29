@@ -354,3 +354,29 @@ def test_a_name_from_the_server_is_not_read_as_markup(monkeypatch: pytest.Monkey
     assert "[red]" in result.output
     assert "\x1b[2J" not in result.output
     assert "not all" in result.output.lower()
+
+
+@pytest.mark.parametrize(
+    ("url", "token", "warned"),
+    [
+        ("http://nova.example.com", "t0k3n", True),
+        ("http://10.0.0.5:8000", "t0k3n", True),
+        ("https://nova.example.com", "t0k3n", False),
+        ("http://127.0.0.1:8000", "t0k3n", False),
+        ("http://localhost:8000", "t0k3n", False),
+        ("http://[::1]:8000", "t0k3n", False),
+        ("http://nova.example.com", None, False),
+    ],
+)
+def test_a_token_sent_unencrypted_to_another_machine_is_warned_about(
+    monkeypatch: pytest.MonkeyPatch, url: str, token: str | None, warned: bool
+) -> None:
+    _answer(monkeypatch, httpx.Response(200, json={"workspaces": [], "truncated": False}))
+    argv = ["server", "workspace", "list", "--json", "--server", url]
+
+    result = runner.invoke(app, [*argv, "--token", token] if token else argv)
+
+    assert result.exit_code == 0, result.output
+    assert ("unencrypted" in result.stderr) is warned
+    assert "t0k3n" not in result.output
+    assert json.loads(result.stdout) == {"workspaces": [], "truncated": False}
