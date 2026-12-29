@@ -16,14 +16,40 @@ when you need to go back. Labels follow the
 
 ---
 
-## Next release: v0.127.0 to v0.128.0
+## This release: before, during, after, going back
 
-**Status: planned.** v0.128.0 is not released yet. Until it is, the current release is v0.127.0 and
-[This release](#this-release-before-during-after-going-back) applies. This section describes what is in the
-source tree for v0.128.0 and can still change. From v0.127.0 this list is enough; from an older release, also
-work through the lists below.
+**Status: works today** for the upgrade itself; a feature marked experimental elsewhere stays experimental. This release
+is v0.128.0 and the one before it is v0.127.0. From v0.127.0 this list is enough. From v0.126.0, also work through
+[From v0.126.0 to v0.127.0](#from-v01260-to-v01270). From v0.125.0, also work through that list and
+[From v0.125.0 to v0.126.0](#from-v01250-to-v01260). From v0.124.0, also work through those two and
+[From v0.124.0 to v0.125.0](#from-v01240-to-v01250). From v0.122.0 or older, also work through those three,
+[From v0.122.0 to v0.124.0](#from-v01220-to-v01240) and
+[From v0.122.0](#from-v01220-before-during-after-going-back), which has the steps of that upgrade and its database
+migration.
 
-### Before (to v0.128.0)
+### Dashboard and server versions
+
+*Experimental.* The wheel ships the dashboard it serves, so a normal upgrade moves both together. Reload
+pages that were open during the upgrade. Check the release on the server host with `nova --version`,
+and both sides under **About this console** (press **?**). The dashboard API contract is not the release
+number:
+
+| Server release | Dashboard API contract |
+|---|---|
+| v0.119.0 | 1.6 |
+| v0.120.0 to v0.122.0 | 1.7 |
+| v0.124.0 | 1.9 |
+| v0.125.0 | 1.10 |
+| v0.126.0 | 1.10 |
+| v0.127.0 | 1.11 |
+| v0.128.0 | 1.12 |
+
+No `nova` command prints the contract; `GET /api/version` returns it as `api_contract`. The contract
+says what the dashboard can expect of this API. It does not promise that a dashboard of one release
+works with a server of another, and it does not change the Run Capsule or Evidence Bundle formats.
+See [Version diagnostics](../dashboard.md#version-diagnostics-and-about-this-console-experimental--issues-263-283-first-slice).
+
+### Before
 
 `<store>` is your capsule store, `$NOVAFABRIC_HOME/capsules` unless `NOVAFABRIC_CAPSULE_DIR` names another.
 
@@ -40,7 +66,7 @@ work through the lists below.
 | Erasure of a data subject (experimental): set `NOVA_PII_PEPPER`, the one the captures used, wherever erasures run, and note where captures wrote capsules outside the capsule store (`nova capture --output-dir`). [Older keys](#erasure-window-v01280) need both. | the pepper is set; the list of other folders |
 | CI gates on `nova diff --assert-no-regressions`: [give every job the key of the baseline](../cli-reference.md#nova-diff-capsule-a-capsule-b) ("Comparing request settings in CI"), and plan to capture the baseline again with the new release. | run the gate once on a known good pair |
 
-### During (to v0.128.0)
+### During
 
 Stop every server, capture, proxy and retention sweep, install the new release, start one server, check `/readyz`
 and reload open dashboard pages. An older process does not take the new delete lock, so do not run both releases
@@ -48,7 +74,7 @@ on one store. There is no database migration to run; `dek.db` gets one table, `d
 new release opens it, and the content-search index gains one column and one small table, which earlier releases
 ignore. The dashboard API contract is now 1.12.
 
-### After (to v0.128.0)
+### After
 
 | What is different | Check |
 |---|---|
@@ -139,7 +165,7 @@ that.
 Do not edit `evidence_digests` by hand to make a capsule pass: an approval would then cover files that
 nothing vouches for.
 
-### Going back (to v0.128.0)
+### Going back
 
 No database migration has to be undone. Install v0.127.0 again. A repaired protection keeps working. These
 differences remain:
@@ -156,51 +182,25 @@ differences remain:
 
 ---
 
-## This release: before, during, after, going back
+## From v0.126.0 to v0.127.0
 
-**Status: works today** for the upgrade itself; a feature marked experimental elsewhere stays experimental. This release
-is v0.127.0 and the one before it is v0.126.0. From v0.126.0 this list is enough. From v0.125.0, also work through
-[From v0.125.0 to v0.126.0](#from-v01250-to-v01260). From v0.124.0, also work through that list and
-[From v0.124.0 to v0.125.0](#from-v01240-to-v01250). From v0.122.0 or older, also work through both lists,
-[From v0.122.0 to v0.124.0](#from-v01220-to-v01240) and
-[From v0.122.0](#from-v01220-before-during-after-going-back), which has the steps of that upgrade and its database
-migration.
+**Status: works today.** The changes of v0.127.0, for an installation that is still on v0.126.0 or older. "This
+release" in it means v0.127.0 and every later one. From v0.125.0 or older, work through it together with the lists
+below.
 
-### Dashboard and server versions
-
-*Experimental.* The wheel ships the dashboard it serves, so a normal upgrade moves both together. Reload
-pages that were open during the upgrade. Check the release on the server host with `nova --version`,
-and both sides under **About this console** (press **?**). The dashboard API contract is not the release
-number:
-
-| Server release | Dashboard API contract |
-|---|---|
-| v0.119.0 | 1.6 |
-| v0.120.0 to v0.122.0 | 1.7 |
-| v0.124.0 | 1.9 |
-| v0.125.0 | 1.10 |
-| v0.126.0 | 1.10 |
-| v0.127.0 | 1.11 |
-| v0.128.0 (not released yet) | 1.12 |
-
-No `nova` command prints the contract; `GET /api/version` returns it as `api_contract`. The contract
-says what the dashboard can expect of this API. It does not promise that a dashboard of one release
-works with a server of another, and it does not change the Run Capsule or Evidence Bundle formats.
-See [Version diagnostics](../dashboard.md#version-diagnostics-and-about-this-console-experimental--issues-263-283-first-slice).
-
-### Before
+### Before (to v0.127.0)
 
 | Do this | Check |
 |---|---|
 | Take a backup with the **old** release. No database migration is new, but a backup is still the only fully supported way back. | `nova backup create -o pre-upgrade.tar.gz` (server mode: add `--profile pg`) exits 0 |
 | Clients of the capsule reads in the table below: let them retry a 503 that has `Retry-After`. | the retry settings of those clients |
 
-### During
+### During (to v0.127.0)
 
 Stop every server, capture and proxy, install the new release, start one server, check `/readyz` and reload open
 dashboard pages. There is no database migration. The dashboard API contract is now 1.11.
 
-### After
+### After (to v0.127.0)
 
 | What is different | Check |
 |---|---|
@@ -217,7 +217,7 @@ dashboard pages. There is no database migration. The dashboard API contract is n
 
 Then run the general checks in [§8](#8-post-upgrade-verification).
 
-### Going back
+### Going back (to v0.127.0)
 
 No database migration has to be undone. Install v0.126.0 again. These differences remain:
 

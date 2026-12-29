@@ -91,6 +91,18 @@ and the channel/LTS structure that takes effect at the v1.0 freeze — lives in
 
 ## Security fixes by release
 
+### 0.128.0
+
+- Every export that copies capsule files checks the redaction proof; the waiver over `nova serve` needs `operate`.
+- An intervention replay no longer runs a tool that `replay.yaml` denies.
+- Text removed by `nova redact` no longer stays in the content-search index, and server deletes remove more of a
+  deleted run.
+- Verification fails for changed or removed evidence files and for a sealed manifest with a repeated or merge key.
+- Masking covers more forms of quoted and UTF-16 text, and custom maskers reach every kept text file.
+- `nova serve` answers follow the caller's scope in more places, and URLs with credentials are not stored or shown
+  (partly experimental).
+- Details: the CHANGELOG `[0.128.0]` section and the [release note](docs/releases/v0.128.0.md).
+
 ### 0.127.0
 
 - `crypto-shred` keeps a subject's key while a capsule that stays holds text that the key opens, also one captured
