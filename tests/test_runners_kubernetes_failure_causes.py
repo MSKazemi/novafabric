@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import json
+import re
 import subprocess
 from pathlib import Path
 from types import SimpleNamespace
@@ -18,7 +19,21 @@ from novafabric.capture.orchestrator import CaptureOrchestrator
 from novafabric.runners import KubernetesRunner, RunnerJobResult, RunnerJobSpec
 
 FORBIDDEN = b'Error from server (Forbidden): pods is forbidden: User "x" cannot list'
-NO_POD = b"error: error executing jsonpath: array index out of bounds: index 0, length 0"
+# What kubectl 1.37.1 prints for the pod query on an empty list: the cause comes
+# first, and more than 300 characters of debugging text follow it.
+NO_POD = (
+    b'error: error executing jsonpath "{.items[0].metadata.name}{\\"\\\\t\\"}'
+    b'{.items[0].status.containerStatuses[0].imageID}{\\"\\\\t\\"}{.items[*].metadata.name}": '
+    b'Error executing template: array index out of bounds: index 0, length 0. '
+    b'Printing more information for debugging the template:\n\ttemplate was:\n\t\t'
+    b'{.items[0].metadata.name}{"\\t"}{.items[0].status.containerStatuses[0].imageID}'
+    b'{"\\t"}{.items[*].metadata.name}\n'
+    b'\tobject given to jsonpath engine was:\n\t\tmap[string]interface {}{"apiVersion":"v1", '
+    b'"items":[]interface {}{}, "kind":"List", '
+    b'"metadata":map[string]interface {}{"resourceVersion":""}}\n\n\n'
+)
+# Longer than the 300 characters of a pod message that are kept.
+TOKEN = "tok-" + "A" * 40
 
 
 class _Kubectl:
@@ -105,6 +120,35 @@ def test_a_command_the_image_cannot_start_is_not_a_workload_failure(
     assert result.exit_code == 127
     assert reason in (result.runner_error or "")
     assert "executable file not found" in (result.runner_error or "")
+
+
+def test_a_value_crossing_the_length_limit_of_a_start_error_is_not_stored_in_part(
+    tmp_path: Path,
+) -> None:
+    fake = _Kubectl(job={"failed": 1}, pods=_terminated(
+        exitCode=128, reason="StartError", message="x" * 280 + TOKEN + " rejected"
+    ))
+
+    result = _run(tmp_path, fake, extra_env={"API_TOKEN": TOKEN})
+
+    error = result.runner_error or ""
+    assert "StartError" in error
+    assert "x" * 280 in error
+    assert "tok-" not in error
+
+
+def test_a_value_quoted_in_a_waiting_message_is_masked(tmp_path: Path) -> None:
+    waiting = {"reason": "ImagePullBackOff", "message": "x" * 280 + TOKEN + " rejected"}
+    fake = _Kubectl(job={}, pods={"items": [{"status": {
+        "containerStatuses": [{"name": "workload", "state": {"waiting": waiting}}]
+    }}]})
+
+    result = _run(tmp_path, fake, extra_env={"API_TOKEN": TOKEN})
+
+    error = result.runner_error or ""
+    assert "ImagePullBackOff" in error
+    assert "x" * 280 in error
+    assert "tok-" not in error
 
 
 def test_a_job_status_that_was_never_read_is_not_called_an_unfinished_workload(
@@ -250,3 +294,42 @@ def test_the_capsule_of_a_command_that_could_not_start_says_it_never_ran(
     assert manifest["status"] == "failure"
     assert manifest["error"]["type"] == "WorkloadNotStarted"
     assert "StartError" in manifest["error"]["message"]
+
+
+def test_a_mistyped_option_is_refused_before_anything_is_submitted(tmp_path: Path) -> None:
+    fake = _Kubectl(job={"succeeded": 1})
+
+    result = _run(tmp_path, fake, security_profil="restricted")
+
+    assert result.runner_status == "failed_setup"
+    assert result.exit_code == 127
+    assert "security_profil" in (result.runner_error or "")
+    assert fake.manifest == {}
+
+
+def test_every_documented_option_is_accepted(tmp_path: Path) -> None:
+    guide = Path(__file__).parents[1] / "docs" / "operator-guide.md"
+    table = guide.read_text().split("**All `runner_options` for KubernetesRunner:**")[1]
+    documented = re.findall(r"^\| `([a-z_]+)`", table.split("\n\n")[1], re.MULTILINE)
+    values = {
+        "image": "img", "namespace": "ns", "service_account": "sa",
+        "node_selector": "disk=ssd", "resources": '{"limits": {"memory": "1Gi"}}',
+        "poll_interval_s": 1.0, "extra_env": "A=b", "security_profile": "restricted",
+        "secret_env": "KEY=secret:key",
+    }
+    assert sorted(documented) == sorted(values)
+
+    result = _run(tmp_path, _Kubectl(job={"succeeded": 1}), **values)
+
+    assert result.runner_status == "completed", result.runner_error
+
+
+@pytest.mark.parametrize(
+    ("options", "recorded"), [({}, "unset"), ({"security_profile": "restricted"}, "restricted")]
+)
+def test_the_security_profile_is_recorded(
+    tmp_path: Path, options: dict[str, str], recorded: str
+) -> None:
+    result = _run(tmp_path, _Kubectl(job={"succeeded": 1}), **options)
+
+    assert result.runner_metadata["security_profile"] == recorded

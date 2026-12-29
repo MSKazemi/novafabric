@@ -29,6 +29,7 @@ import logging
 import shutil
 import subprocess
 import time
+from collections.abc import Callable
 from typing import Any
 
 from novafabric.capture._output_tail import note_stream
@@ -92,6 +93,12 @@ _NEVER_STARTED_REASONS = frozenset({"StartError", "ContainerCannotRun"})
 #: ``security_profile`` values. ``restricted`` asks for what the Pod Security
 #: Standards' restricted level and OpenShift's restricted-v2 SCC require.
 _SECURITY_PROFILES = frozenset({"restricted"})
+#: Every option this runner reads. Another name is refused, not ignored: a
+#: misspelt ``security_profile`` would otherwise run the Job unhardened.
+_OPTIONS = frozenset({
+    "image", "namespace", "service_account", "node_selector", "resources",
+    "poll_interval_s", "extra_env", "secret_env", "security_profile",
+})
 
 
 class _NeverStartedError(Exception):
@@ -101,6 +108,14 @@ class _NeverStartedError(Exception):
         super().__init__(reason)
         self.reason = reason
         self.message = message
+
+
+def _masked_excerpt(message: str, scrub: Callable[[bytes], bytes]) -> str:
+    """The first 300 characters of a pod's message, masked before it is cut.
+
+    Cutting first would keep the start of a value that crosses the limit.
+    """
+    return scrub(message.encode(errors="replace")).decode(errors="replace")[:300]
 
 
 # Accepts the CLI's "k=v,k2=v2" string as well as a real mapping — see
@@ -227,6 +242,8 @@ class KubernetesRunner:
     - ``security_profile`` (``"restricted"``, experimental) — run as non-root
       with every capability dropped and the runtime's default seccomp profile.
       The image must not need root. Unset leaves the manifest as before.
+
+    Any other option name fails setup before anything is submitted.
     """
 
     name: str = "kubernetes"
@@ -400,10 +417,8 @@ class KubernetesRunner:
                         continue
                     reason = waiting.get("reason")
                     message = waiting.get("message")
-                    found = (
-                        str(reason),
-                        str(message)[:300] if isinstance(message, str) else "",
-                    )
+                    # Whole: the caller masks it before cutting it.
+                    found = (str(reason), message if isinstance(message, str) else "")
                     if reason in _STUCK_WAITING_REASONS:
                         return found
                     if reason in _PULL_WAITING_REASONS and pull is None:
@@ -412,6 +427,15 @@ class KubernetesRunner:
 
     def run(self, spec: RunnerJobSpec) -> RunnerJobResult:
         opts = spec.runner_options or {}
+        unknown = sorted(str(key) for key in opts if key not in _OPTIONS)
+        if unknown:
+            return RunnerJobResult(
+                exit_code=127, runner_status="failed_setup",
+                runner_error=(
+                    f"KubernetesRunner does not know runner option(s) {', '.join(unknown)}; "
+                    f"the options are {', '.join(sorted(_OPTIONS))}"
+                ),
+            )
         image = opts.get("image") if isinstance(opts.get("image"), str) else None
         namespace = opts.get("namespace") if isinstance(opts.get("namespace"), str) else None
 
@@ -479,6 +503,10 @@ class KubernetesRunner:
         # Job name is derived from run_id (kubernetes name rules: lowercase,
         # alphanumerics + hyphens, max 63 chars).
         job_name = f"nf-{spec.run_id.lower()[:50]}"
+        job_identity: dict[str, Any] = {
+            "image": image, "namespace": namespace, "job_name": job_name,
+            "security_profile": security_profile or "unset",
+        }
 
         service_account = opts.get("service_account")
         if not isinstance(service_account, str):
@@ -525,7 +553,7 @@ class KubernetesRunner:
                     f"; job {job_name} could not be deleted and may still be running"
                 ),
                 runner_metadata={
-                    "image": image, "namespace": namespace, "job_name": job_name, **deleted,
+                    **job_identity, **deleted,
                     **_incomplete("stdout", "stderr"),  # no output was read
                 },
             )
@@ -533,7 +561,7 @@ class KubernetesRunner:
             return RunnerJobResult(
                 exit_code=127, runner_status="failed_setup",
                 runner_error=str(exc),
-                runner_metadata={"image": image, "namespace": namespace, "job_name": job_name},
+                runner_metadata=dict(job_identity),
             )
         except (KeyboardInterrupt, SystemExit) as exc:
             # As for a timeout: only a delete that succeeded shows the Job is gone.
@@ -543,7 +571,7 @@ class KubernetesRunner:
                 raise exc from None
             if deleted["cancelled"]:
                 attach_interrupted_result(exc, interrupted_job_result(exc, runner_metadata={
-                    "image": image, "namespace": namespace, "job_name": job_name, **deleted,
+                    **job_identity, **deleted,
                     **_incomplete("stdout", "stderr"),  # no output was read
                 }))
             else:
@@ -558,7 +586,7 @@ class KubernetesRunner:
                 exit_code=125, runner_status="failed_setup",
                 stdout=scrub(apply.stdout), stderr=scrub(apply.stderr),
                 runner_error="kubectl apply failed; see stderr",
-                runner_metadata={"image": image, "namespace": namespace, "job_name": job_name},
+                runner_metadata=dict(job_identity),
             )
 
         # 2. Poll Job status until succeeded/failed or timeout.
@@ -604,6 +632,8 @@ class KubernetesRunner:
                     break
                 try:
                     waiting = self._pod_waiting(job_name, namespace)
+                    if waiting is not None:
+                        waiting = (waiting[0], _masked_excerpt(waiting[1], scrub))
                 except _PodLookupError as exc:
                     _log.warning(
                         "kubernetes runner: pod lookup for job %s failed, still "
@@ -629,8 +659,7 @@ class KubernetesRunner:
                                 + (f" ({waiting[1]})" if waiting[1] else "")
                             ),
                             runner_metadata={
-                                "image": image, "namespace": namespace,
-                                "job_name": job_name, **deleted,
+                                **job_identity, **deleted,
                             },
                         )
                     last_waiting = waiting
@@ -645,7 +674,7 @@ class KubernetesRunner:
                 raise exc from None
             if deleted["cancelled"]:
                 attach_interrupted_result(exc, interrupted_job_result(exc, runner_metadata={
-                    "image": image, "namespace": namespace, "job_name": job_name, **deleted,
+                    **job_identity, **deleted,
                     "capsule_sync": "failed",  # nothing was copied back
                     **_incomplete("stdout", "stderr"),  # no output was read
                 }))
@@ -677,9 +706,11 @@ class KubernetesRunner:
                     image_resolution = parse_kubernetes_image_id(image_id)
                     pods_seen = len(names.split())
             elif pods.returncode != 0:
-                tail = (pods.stderr or b"").decode(errors="replace").strip()[-300:]
-                if _NO_POD_JSONPATH_ERROR not in tail:
-                    lookup_error = tail or f"kubectl get pods exit {pods.returncode}"
+                # kubectl names the cause first and then prints debugging text, so
+                # search all of it; only what is shown is cut.
+                said = (pods.stderr or b"").decode(errors="replace").strip()
+                if _NO_POD_JSONPATH_ERROR not in said:
+                    lookup_error = said[-300:] or f"kubectl get pods exit {pods.returncode}"
         except (subprocess.TimeoutExpired, OSError) as exc:
             lookup_error = f"{type(exc).__name__}: {exc}"[:300]
         no_pod = "the workload pod was not found" if lookup_error is None else (
@@ -771,7 +802,7 @@ class KubernetesRunner:
         deleted = self._delete_job(job_name, namespace)
 
         runner_metadata: dict[str, Any] = {
-            "image": image, "namespace": namespace, "job_name": job_name,
+            **job_identity,
             IMAGE_PROVENANCE_KEY: image_block(image, image_resolution),
         }
         if poll_errors:
@@ -848,7 +879,7 @@ class KubernetesRunner:
             )
 
         if never_started is not None:
-            detail = scrub(never_started.message[:300].encode()).decode(errors="replace")
+            detail = _masked_excerpt(never_started.message, scrub)
             return RunnerJobResult(
                 exit_code=127, runner_status="failed_setup",
                 stdout=stdout_bytes, stderr=stderr_bytes,

@@ -642,6 +642,10 @@ nova capture \
 | `security_profile` | no | **Experimental.** `restricted`: run as non-root, drop every capability and use the runtime's default seccomp profile. See **Restricted clusters** below |
 | `secret_env` | no | **Experimental.** Variables filled from a Kubernetes `Secret`: `NAME=SECRET:KEY[,NAME2=SECRET2:KEY2]`, or a JSON object of strings. The Job carries `valueFrom.secretKeyRef`, never the value — see below |
 
+Any other key is refused before the Job is submitted (`WorkloadNotStarted`, exit code 127),
+so that a misspelt `security_profile` cannot run a Job without the hardening. Earlier
+versions ignored it.
+
 **Example resources block:**
 
 ```yaml
