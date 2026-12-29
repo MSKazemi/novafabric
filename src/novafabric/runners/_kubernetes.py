@@ -81,8 +81,26 @@ class _PodLookupError(Exception):
 # (ADR-0307). kubectl's jsonpath prints an empty string for a missing key.
 _POD_JSONPATH = (
     'jsonpath={.items[0].metadata.name}{"\\t"}'
-    "{.items[0].status.containerStatuses[0].imageID}"
+    '{.items[0].status.containerStatuses[0].imageID}{"\\t"}'
+    "{.items[*].metadata.name}"
 )
+#: How ``kubectl`` answers :data:`_POD_JSONPATH` when the label selects no pod.
+_NO_POD_JSONPATH_ERROR = "array index out of bounds"
+#: Terminated reasons of a container whose command was never started (the image lacks
+#: the program or an interpreter, or it may not be executed).
+_NEVER_STARTED_REASONS = frozenset({"StartError", "ContainerCannotRun"})
+#: ``security_profile`` values. ``restricted`` asks for what the Pod Security
+#: Standards' restricted level and OpenShift's restricted-v2 SCC require.
+_SECURITY_PROFILES = frozenset({"restricted"})
+
+
+class _NeverStartedError(Exception):
+    """The failed pod says its command was never started."""
+
+    def __init__(self, reason: str, message: str) -> None:
+        super().__init__(reason)
+        self.reason = reason
+        self.message = message
 
 
 # Accepts the CLI's "k=v,k2=v2" string as well as a real mapping — see
@@ -111,6 +129,7 @@ def _build_job_manifest(
     node_selector: dict[str, str] | None,
     resources: dict[str, Any] | None,
     secret_env: dict[str, SecretKeyRef] | None = None,
+    security_profile: str | None = None,
 ) -> dict[str, Any]:
     """Build a minimal Job manifest. The pod runs the workload, mounts
     an ``emptyDir`` for the capsule (so the in-pod capsule path is
@@ -148,6 +167,15 @@ def _build_job_manifest(
         "hostPID": False,
         "hostIPC": False,
     }
+    if security_profile == "restricted":
+        # No runAsUser: the image's user, or the one OpenShift assigns, applies.
+        container["securityContext"].update(
+            runAsNonRoot=True, capabilities={"drop": ["ALL"]}
+        )
+        pod_spec["securityContext"] = {
+            "runAsNonRoot": True,
+            "seccompProfile": {"type": "RuntimeDefault"},
+        }
     if service_account:
         pod_spec["serviceAccountName"] = service_account
     if node_selector:
@@ -196,6 +224,9 @@ class KubernetesRunner:
       object and the runner never reads the Secret. A malformed item, or a name
       also in ``extra_env``, fails setup before anything is submitted. See
       :mod:`novafabric.runners._secret_env`.
+    - ``security_profile`` (``"restricted"``, experimental) — run as non-root
+      with every capability dropped and the runtime's default seccomp profile.
+      The image must not need root. Unset leaves the manifest as before.
     """
 
     name: str = "kubernetes"
@@ -262,6 +293,9 @@ class KubernetesRunner:
 
         ``None`` when no pod can say (deleted, replaced, lookup failed): the run
         failed, but how the workload ended is not known.
+
+        Raises:
+            _NeverStartedError: the container's command was never started.
         """
         try:
             done = subprocess.run(
@@ -275,6 +309,9 @@ class KubernetesRunner:
                         continue
                     end = container["state"]["terminated"]
                     code = end["exitCode"]
+                    reason = end.get("reason")
+                    if reason in _NEVER_STARTED_REASONS:
+                        raise _NeverStartedError(reason, str(end.get("message") or ""))
                     # "ContainerStatusUnknown" carries a made-up 137 from the kubelet.
                     if type(code) is not int or code == 0 or (
                         end.get("reason") == "ContainerStatusUnknown"
@@ -285,6 +322,8 @@ class KubernetesRunner:
                     if pod["status"].get("reason") == "Evicted":
                         return code, "Evicted"
                     return code, f"signal {end['signal']}" if end.get("signal") else None
+        except _NeverStartedError:
+            raise
         except Exception:  # noqa: BLE001 — the exit code must not cost the result
             _log.warning("kubernetes runner: could not read the exit code of job %s", job_name)
         return None
@@ -303,6 +342,18 @@ class KubernetesRunner:
             tail = (done.stderr or b"").decode(errors="replace").strip()[-300:]
             return {"cancelled": False, "cancel_error": tail or f"exit {done.returncode}"}
         return {"cancelled": True}
+
+    def _has_no_pod(self, job_name: str, namespace: str) -> bool:
+        """True only when a lookup answered and listed no pod of the Job."""
+        try:
+            done = subprocess.run(
+                [self._kubectl, "get", "pods", "-n", namespace,
+                 "-l", f"job-name={job_name}", "-o", "name"],
+                capture_output=True, timeout=10,
+            )
+        except (subprocess.TimeoutExpired, OSError):
+            return False  # not known is not "no pod"
+        return done.returncode == 0 and not done.stdout.strip()
 
     def _pod_waiting(self, job_name: str, namespace: str) -> tuple[str, str] | None:
         """The Job pod's notable waiting ``(reason, message)``, or ``None``.
@@ -381,6 +432,15 @@ class KubernetesRunner:
                 ),
             )
 
+        security_profile = opts.get("security_profile")
+        if security_profile is not None and security_profile not in list(_SECURITY_PROFILES):
+            return RunnerJobResult(
+                exit_code=127, runner_status="failed_setup",
+                runner_error=(
+                    "runner_options['security_profile'] must be 'restricted' or unset"
+                ),
+            )
+
         in_pod_capsule = _DEFAULT_IN_POD_CAPSULE
         # Default-deny (ADR-0270). spec.env is the submitting shell's whole
         # environment; a Job object is readable by anyone with `get job` in the
@@ -435,6 +495,7 @@ class KubernetesRunner:
             node_selector=node_selector,
             resources=resources,
             secret_env=secret_env,
+            security_profile=security_profile,
         )
 
         timeout = spec.timeout_s if spec.timeout_s is not None else 600.0
@@ -510,6 +571,7 @@ class KubernetesRunner:
         # leaving the loop deleted a running Job and reported a timeout.
         poll_errors = 0
         last_poll_error = ""
+        job_read = False  # at least one poll answered with the Job
         # "NotFound" is an answer, not a failed poll: the submitted Job was deleted.
         gone_polls = 0
         # A37: the pod's waiting reason, so a container that can never start ends
@@ -530,6 +592,7 @@ class KubernetesRunner:
                     jittered_sleep(poll_interval)
                     continue
                 gone_polls = 0
+                job_read = True
                 jstatus = doc.get("status")
                 if not isinstance(jstatus, dict):
                     jstatus = {}
@@ -594,6 +657,9 @@ class KubernetesRunner:
         image_resolution: dict[str, Any] = {
             "unresolved_reason": "the workload pod was not found",
         }
+        pods_seen = 0
+        # Why the lookup itself failed; None when it answered, with or without a pod.
+        lookup_error: str | None = None
         try:
             pods = subprocess.run(
                 [self._kubectl, "get", "pods",
@@ -605,20 +671,30 @@ class KubernetesRunner:
             if pods.returncode == 0 and pods.stdout.strip():
                 # errors="replace": a garbled reply must not cost the capsule.
                 reply = pods.stdout.decode(errors="replace")
-                name, _, image_id = reply.strip().partition("\t")
+                name, image_id, names = (reply.strip().split("\t") + ["", ""])[:3]
                 pod_name = name.strip() or None
                 if pod_name:
                     image_resolution = parse_kubernetes_image_id(image_id)
-        except (subprocess.TimeoutExpired, OSError):
-            pass
+                    pods_seen = len(names.split())
+            elif pods.returncode != 0:
+                tail = (pods.stderr or b"").decode(errors="replace").strip()[-300:]
+                if _NO_POD_JSONPATH_ERROR not in tail:
+                    lookup_error = tail or f"kubectl get pods exit {pods.returncode}"
+        except (subprocess.TimeoutExpired, OSError) as exc:
+            lookup_error = f"{type(exc).__name__}: {exc}"[:300]
+        no_pod = "the workload pod was not found" if lookup_error is None else (
+            f"the workload pod could not be looked up: {lookup_error}"
+        )
+        if lookup_error is not None:
+            image_resolution = {"unresolved_reason": "the pod lookup failed"}
 
         # 4. Pull stdout/stderr via kubectl logs.
         stdout_bytes = b""
         stderr_bytes = b""
         # Why the in-pod capsule was not copied back; None once it was.
-        sync_error: str | None = "the workload pod was not found"
+        sync_error: str | None = no_pod
         # Why the workload's output was not read; None once it was.
-        logs_error: str | None = "the workload pod was not found"
+        logs_error: str | None = no_pod
         if pod_name:
             try:
                 logs = subprocess.run(
@@ -668,8 +744,28 @@ class KubernetesRunner:
                 f"{sync_error}\n"
             ).encode()
 
+        if pods_seen > 1:
+            stderr_bytes += (
+                f"[novafabric] WARNING: the job had {pods_seen} pods; the output and "
+                "capsule were read from one of them only\n"
+            ).encode()
+
+        # The jsonpath above also fails on a pod with no container status yet, so
+        # "no pod" is asked for separately, before the delete removes the pod.
+        no_pod_listed = bool(
+            job_read and not (succeeded or failed) and gone_polls < _JOB_GONE_POLLS
+            and pod_name is None and lookup_error is None
+            and self._has_no_pod(job_name, namespace)
+        )
+
         # The Job only says it failed; its pod says how, so ask before deleting it.
-        end = self._workload_end(job_name, namespace) if failed else None
+        never_started: _NeverStartedError | None = None
+        end = None
+        if failed:
+            try:
+                end = self._workload_end(job_name, namespace)
+            except _NeverStartedError as exc:
+                never_started = exc
 
         # 6. Best-effort cleanup of the Job (and its Pod).
         deleted = self._delete_job(job_name, namespace)
@@ -683,8 +779,10 @@ class KubernetesRunner:
             runner_metadata["last_poll_error"] = last_poll_error
         if pod_name:
             runner_metadata["pod_name"] = pod_name
-        if logs_error:
+        if logs_error or pods_seen > 1:
             runner_metadata["output_capture"] = "incomplete"
+        if pods_seen > 1:
+            runner_metadata["pods_seen"] = pods_seen
         if sync_error:
             runner_metadata["capsule_sync"] = "failed"
             runner_metadata["capsule_sync_error"] = sync_error
@@ -721,12 +819,22 @@ class KubernetesRunner:
         if not succeeded and not failed:
             # Here the delete is the cancel: a refused one leaves the Job running.
             runner_metadata.update(deleted)
+            # A Job that was never read says nothing about the workload.
+            waited = (
+                f"workload did not complete within {timeout}s" if job_read else
+                f"the job status was never read within {timeout}s, so whether the "
+                "workload completed is not known"
+            )
             return RunnerJobResult(
                 exit_code=124, runner_status="timeout",
                 stdout=stdout_bytes, stderr=stderr_bytes,
-                runner_error=f"workload did not complete within {timeout}s" + (
+                runner_error=waited + (
                     f" ({poll_errors} status poll(s) failed; last: {last_poll_error})"
                     if poll_errors else ""
+                ) + (
+                    "; the job had no pod when the wait ended (admission, quota or "
+                    "permissions may have refused it)"
+                    if no_pod_listed else ""
                 ) + (
                     f"; the pod was last waiting on {last_waiting[0]}"
                     + (f" ({last_waiting[1]})" if last_waiting[1] else "")
@@ -735,6 +843,18 @@ class KubernetesRunner:
                 ) + (
                     "" if deleted["cancelled"] else
                     f"; job {job_name} could not be deleted and may still be running"
+                ),
+                runner_metadata=runner_metadata,
+            )
+
+        if never_started is not None:
+            detail = scrub(never_started.message[:300].encode()).decode(errors="replace")
+            return RunnerJobResult(
+                exit_code=127, runner_status="failed_setup",
+                stdout=stdout_bytes, stderr=stderr_bytes,
+                runner_error=(
+                    f"the workload was not started: {never_started.reason}"
+                    + (f" ({detail})" if detail else "")
                 ),
                 runner_metadata=runner_metadata,
             )
