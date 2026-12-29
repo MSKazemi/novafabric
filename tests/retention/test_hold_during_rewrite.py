@@ -22,14 +22,19 @@ from typing import Any
 import pytest
 from typer.testing import CliRunner
 
+from novafabric.capsule import _recorded_manifest
+from novafabric.capsule._manifest_write import ManifestWriteError
+from novafabric.capture import recover
 from novafabric.cli import migrate_schema, redact
 from novafabric.cli.main import app
+from novafabric.pii.dek import DEKStore, ErasureHeldReceipt, ErasureReceipt, row_copies
 from novafabric.retention.holds import (
     WAITED_FOR_DELETE,
     active_hold_ids,
     canonical_holds_root,
     place_hold,
 )
+from novafabric.server import capsule_delete
 from novafabric.trust import tenant_keys
 from retention.test_hold_during_delete import _Placement
 
@@ -307,3 +312,173 @@ def test_the_key_stays_when_the_lock_cannot_be_taken(
 
     assert (keks / "acme.kek").is_file()
     assert not (keks / tenant_keys.REVOKED_TENANTS_FILE).exists()
+
+
+# -- crypto-shred -----------------------------------------------------------
+
+SUBJECT = "user-42"
+
+
+def _subject_key(home: Path) -> None:
+    store = DEKStore(home / "dek.db")
+    store.get_or_create_dek(SUBJECT)
+    store.close()
+
+
+def _key_is_there(home: Path) -> bool:
+    store = DEKStore(home / "dek.db")
+    try:
+        return store.get_dek(SUBJECT) is not None
+    finally:
+        store.close()
+
+
+def _erase(home: Path, **kwargs: Any) -> Any:
+    store = DEKStore(home / "dek.db")
+    try:
+        return store.erase_subject(SUBJECT, [RUN], retention_months=0, **kwargs)
+    finally:
+        store.close()
+
+
+def test_a_placement_waits_while_a_subject_key_is_destroyed(
+    home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    home.mkdir(parents=True)
+    _subject_key(home)
+    # Runs after the last read of the holds and before the commit that deletes the key.
+    placement = _place_during(monkeypatch, row_copies, "find_row_copies")
+
+    receipt = _erase(home)
+
+    _assert_waited(placement)
+    assert isinstance(receipt, ErasureReceipt)
+    assert not _key_is_there(home)
+    assert WAITED_FOR_DELETE in placement.warnings
+
+
+def test_a_hold_placed_before_the_last_read_keeps_the_subject_key(home: Path) -> None:
+    home.mkdir(parents=True)
+    _subject_key(home)
+
+    receipt = _erase(
+        home,
+        before_destroy=lambda _: place_hold("prod", "litigation", actor="legal") and None,
+    )
+
+    assert isinstance(receipt, ErasureHeldReceipt)
+    assert _key_is_there(home)
+
+
+def test_the_subject_key_stays_when_the_lock_cannot_be_taken(home: Path) -> None:
+    home.mkdir(parents=True)
+    _subject_key(home)
+    _break_the_lock()
+
+    with pytest.raises(OSError):
+        _erase(home)
+
+    assert _key_is_there(home)
+
+
+def test_pii_erase_keeps_the_key_and_says_why_when_the_lock_cannot_be_taken(home: Path) -> None:
+    home.mkdir(parents=True)
+    _subject_key(home)
+    _break_the_lock()
+
+    result = runner.invoke(
+        app, ["pii", "erase", SUBJECT, "--retention-months", "0"], env={"COLUMNS": "400"}
+    )
+
+    assert result.exit_code == 1, result.output
+    assert "Erasure failed" in result.output
+    assert ".delete.lock" in result.output
+    assert _key_is_there(home)
+
+
+# -- capsule.yaml writers and recovery --------------------------------------
+
+KILLED = "01KILLEDRUN00000000000000"
+
+
+def _killed_capture(home: Path) -> Path:
+    """What a killed capture leaves: raw streams and a free run lock."""
+    cap = home / "capsules" / KILLED
+    cap.mkdir(parents=True, mode=0o700)
+    (cap / "trace.jsonl").write_text(json.dumps({"k": SECRET}) + "\n")
+    (cap.parent / f".{KILLED}.capture.lock").touch(mode=0o600)
+    return cap
+
+
+def _rewrite_manifest(cap: Path) -> None:
+    _recorded_manifest.write_recorded_manifest(
+        cap, f"run_id: {RUN}\nnote: added\n", command="nova test", actor="tester"
+    )
+
+
+def test_a_placement_waits_while_a_capsule_manifest_is_replaced(
+    home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    cap = _capsule(home)
+    placement = _place_during(monkeypatch, _recorded_manifest, "write_capsule_manifest")
+
+    _rewrite_manifest(cap)
+
+    _assert_waited(placement)
+    assert "note: added" in (cap / "capsule.yaml").read_text()
+
+
+def test_a_hold_placed_after_the_first_check_keeps_the_manifest(
+    home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    cap = _capsule(home)
+    before = (cap / "capsule.yaml").read_bytes()
+    _place_after(monkeypatch, capsule_delete, "check_rewritable")
+
+    with pytest.raises(ManifestWriteError, match="legal hold"):
+        _rewrite_manifest(cap)
+
+    assert (cap / "capsule.yaml").read_bytes() == before
+
+
+def test_the_manifest_stays_when_the_lock_cannot_be_taken(home: Path) -> None:
+    cap = _capsule(home)
+    _break_the_lock()
+    before = _snapshot(cap)
+
+    with pytest.raises(ManifestWriteError, match="cannot be locked"):
+        _rewrite_manifest(cap)
+
+    assert _snapshot(cap) == before
+
+
+def test_a_placement_waits_while_a_killed_capture_is_recovered(
+    home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _killed_capture(home)
+    placement = _Placement()
+    real = recover.atomic_write_bytes
+
+    def write(*args: Any, **kwargs: Any) -> Any:
+        if not placement.done.is_set() and not placement.returned_early:
+            monkeypatch.setattr(recover, "atomic_write_bytes", real)  # once only
+            placement.start()
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(recover, "atomic_write_bytes", write)
+
+    [outcome] = recover.recover_capsules(home / "capsules")
+
+    _assert_waited(placement)
+    assert outcome.status == "recovered", outcome.detail
+
+
+def test_a_killed_capture_is_left_when_the_lock_cannot_be_taken(home: Path) -> None:
+    cap = _killed_capture(home)
+    _break_the_lock()
+    before = _snapshot(cap)
+
+    [outcome] = recover.recover_capsules(home / "capsules")
+
+    assert outcome.status == "held", outcome.detail
+    assert _snapshot(cap) == before

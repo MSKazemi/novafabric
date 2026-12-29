@@ -693,14 +693,17 @@ def check_rewritable(
 
 
 @contextmanager
-def rewrite_guard(capsule: Path, *, locations: HoldLocations | None = None) -> Iterator[None]:
+def rewrite_guard(
+    capsule: Path, *, locations: HoldLocations | None = None, unfinished: bool = False
+) -> Iterator[None]:
     """:func:`check_rewritable`, and let no hold be placed until the block ends.
 
     Enter it before the first write and leave it after the last one, so that the
     earlier checks of the caller need not count. It takes the lock that deletes take
     (:func:`~novafabric.retention.holds.deletion_guard`), with the directory *capsule*
     is in as its store. Order: inside the room for the audit entry, outside
-    :func:`~novafabric.capsule._relist.relist_lock`.
+    :func:`~novafabric.capsule._relist.relist_lock`. *unfinished* is passed to
+    :func:`check_rewritable`.
 
     Raises:
         DeleteBlockedError: a hold or WORM lock keeps the capsule, or the holds cannot
@@ -720,7 +723,7 @@ def rewrite_guard(capsule: Path, *, locations: HoldLocations | None = None) -> I
             held.enter_context(
                 deletion_guard(_hold_roots(capsule.parent, locations), store=capsule.parent)
             )
-            check_rewritable(capsule, locations=locations)
+            check_rewritable(capsule, locations=locations, unfinished=unfinished)
         except (OSError, ManifestWriteError) as exc:
             raise DeleteBlockedError(
                 f"Change blocked: the legal holds cannot be locked and read: {exc}.",

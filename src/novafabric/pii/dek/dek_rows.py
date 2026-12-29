@@ -33,7 +33,7 @@ import re
 import sqlite3
 import stat
 from collections.abc import Iterator
-from contextlib import closing, suppress
+from contextlib import ExitStack, closing, suppress
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
@@ -759,6 +759,12 @@ def remove_row(
     Raises:
         DekRowError: there is no such row, or the store or the audit log cannot be written.
     """
+    from novafabric.retention.holds import (  # noqa: PLC0415 - imports pii.dek
+        HoldLocations,
+        HoldLockError,
+        deletion_guard,
+    )
+
     db_path = home / "dek.db"
     stores_read: list[window.Looked] = []
 
@@ -807,11 +813,15 @@ def remove_row(
         return Outcome(row_id, row.damaged, refusals)
 
     try:
-        with closing(_open_to_change(db_path)) as conn:
+        # *kept_out* holds the hold-placement lock until the key is gone.
+        with closing(_open_to_change(db_path)) as conn, ExitStack() as kept_out:
             # Before the lock: VACUUM takes no transaction. What it cannot clear is kept.
             drop_old_key_copies(conn)
             if stores_read:  # what arrived since, before the lock that a capture waits for
                 stores_read[0] = window.look_again(stores_read[0])
+            # A hold placed from here on waits; taken before the write lock.
+            stores = _stores(home, capsule_dir)
+            kept_out.enter_context(deletion_guard(HoldLocations(*stores), store=capsule_dir))
             conn.execute("BEGIN IMMEDIATE")
             try:
                 # Read again under the lock: a hold placed meanwhile still wins.
@@ -848,6 +858,8 @@ def remove_row(
                 busy = 1
     except KeyCopiesRemainError as exc:
         raise DekRowError(str(exc)) from exc
+    except HoldLockError as exc:
+        raise DekRowError(f"{exc}; nothing was changed") from exc
     except sqlite3.Error as exc:
         raise DekRowError(f"{db_path} cannot be changed ({type(exc).__name__})") from exc
     return Outcome(

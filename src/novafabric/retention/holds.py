@@ -37,11 +37,13 @@ stamp ``released_at``.
 
 **Deletes and placements take turns.** Each delete or purge of a capsule holds
 :func:`deletion_guard` (shared) from its last read of the holds until the capsule is
-gone, and :func:`place_hold` takes the same lock exclusively. So do ``nova redact``
-(CLI and ``nova serve``), ``nova migrate-schema`` and tenant key revocation, from
-their last read of the holds until their last change. A placement locks the
-registries of its own ``NOVAFABRIC_HOME``; a delete locks every location it reads
-holds from, because another process's home can be one of them. So a hold that was
+gone, and :func:`place_hold` takes the same lock exclusively. So do a crypto-shred,
+``nova pii dek-rows remove``,
+``nova redact`` (CLI and ``nova serve``), ``nova migrate-schema``,
+``nova doctor --recover``, the writers of ``capsule.yaml`` and the revocation of a
+key encryption key, from their last read of the holds until their last change. A
+placement locks the registries of its own ``NOVAFABRIC_HOME``; a delete locks every
+location it reads holds from, because another process's home can be one of them. So a hold that was
 reported as placed there is seen by every delete that has not finished, and a placement
 made while one runs returns only after it. Not locked: a location that does not exist
 and that the delete may not make (:func:`deletion_guard`). A lock that cannot be taken
@@ -1257,8 +1259,8 @@ def _no_delete_running() -> Iterator[bool]:
 
 #: What a placement that had to wait says.
 WAITED_FOR_DELETE = (
-    "a delete, purge, redaction, schema migration or key revocation was running, so this "
-    "hold was placed after it finished: what it removed or replaced is not covered"
+    "a delete, purge, rewrite or key destruction was running, so this hold was placed "
+    "after it finished: what it removed or replaced is not covered"
 )
 
 

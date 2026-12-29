@@ -14346,21 +14346,26 @@ name must be a single path component (no `/`, `\` or `..`; exit 1 otherwise).
 
 <a id="hold-and-running-delete"></a>**A delete or rewrite that is running** (experimental). Every capsule delete and purge
 (`nova capsule delete`, `nova retention apply`, the delete routes of `nova server` and
-`nova serve`, the run-index delete), `nova redact`, the redact route of `nova serve`,
-`nova migrate-schema` and tenant key revocation (`revoke_tenant_kek`) read the holds once more right
+`nova serve`, the run-index delete), every crypto-shred (`nova pii erase`, the erasure routes,
+`nova retention apply`), `nova redact`, the redact route of `nova serve`, `nova migrate-schema`,
+`nova doctor --recover`, the [commands that rewrite `capsule.yaml`](#commands-that-rewrite-capsuleyaml),
+`nova pii dek-rows remove` and tenant key revocation (`revoke_tenant_kek`) read the holds once more right
 before they remove or replace, and keep hold placement out until they have finished. So a hold
 reported as placed is not followed by the removal or the rewrite of what it covers: one that had not
 reached that point is refused, and `nova hold create` and `POST /api/holds` wait for one that had.
 The command then warns that what was removed or replaced is not covered, and the `hold.create` audit
 entry carries `waited_for_delete` (also after a rewrite). A redaction scans before it takes the
-lock, so a placement does not wait for the scan. A delete, rewrite or revocation that cannot take a
-lock changes nothing, and `nova hold create` and `release` that cannot take one
+lock, so a placement does not wait for the scan; a recovery takes it before its scan. A delete,
+rewrite, revocation or crypto-shred that cannot take a
+lock changes nothing (`nova doctor --recover` reports the capsule as `held`, `nova pii erase` exits 1,
+`POST /api/compliance/pii/erase` answers `503`, an erasure request ends `FAILED`), and `nova hold create` and `release` that cannot take one
 exit 1; each names the file and what to change. `nova hold create` exits 2 instead when
 `NOVAFABRIC_HOME` itself cannot be written, as other first writes do. `POST /api/holds` and the release route answer `503`
 and write the file and remedy to the server log.
 
 A placement locks the registries of its own `NOVAFABRIC_HOME`. Below, "delete" also means a
-redaction, a migration or a key revocation. For the first two, the folder the capsule is in counts
+redaction, a migration, a recovery, a `capsule.yaml` rewrite, a crypto-shred or a key revocation.
+For a rewrite of a capsule, the folder the capsule is in counts
 as its capsule store, so for a capsule outside your store a `registries` folder with the lock files
 may appear one level above that folder. A delete locks every place it reads
 holds from: its own `$NOVAFABRIC_HOME/registries`, `./.novafabric/registries` and
@@ -14380,12 +14385,11 @@ Over NFS, Linux needs write access to a file for an exclusive lock: a delete tha
 another user's lock file takes it shared where that still keeps a placement out, and placing or
 releasing a hold needs write access (not yet tested on an NFS mount). Also,
 processes of an earlier release do not take the lock, so stop them when you upgrade. A hold placed
-by editing a retention policy (`legal_hold: true`) takes no lock. A crypto-shred
-(`nova pii erase`, the erasure routes, `nova retention apply`), `nova doctor --recover`, the
-[commands that rewrite `capsule.yaml`](#commands-that-rewrite-capsuleyaml) and
-[the other commands that replace a file of a capsule](#what-a-hold-keeps) read the holds before they
+by editing a retention policy (`legal_hold: true`) takes no lock.
+[The other commands that replace a file of a capsule](#what-a-hold-keeps) read the holds before they
 act but do not keep placement out: a hold placed while one of them runs can be reported as placed
-and still be followed by the change.
+and still be followed by the change. So does the redaction a capture does itself when it cannot
+finish its capsule.
 
 <a id="what-a-hold-keeps"></a>**What a hold keeps in a capsule** (experimental). A hold does not stop a
 command that only adds a file or appends a record, such as a comment or a score; what was recorded

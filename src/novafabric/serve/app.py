@@ -13589,6 +13589,7 @@ def create_app(
                 open_dek_store,
                 unreadable_keys_notice,
             )
+            from novafabric.retention.holds import HoldLockError  # noqa: PLC0415
         except ImportError as exc:
             raise HTTPException(
                 status_code=501,
@@ -13698,6 +13699,13 @@ def create_app(
             }
         except StoredRecordError:
             raise  # nothing was erased; the handler answers 422
+        except HoldLockError as exc:
+            logger.error("no key was destroyed: %s", exc)  # the path stays in the log
+            raise HTTPException(
+                status_code=503,
+                detail="the legal holds cannot be locked, so the key was kept and nothing was "
+                "erased; the server log names the file and the remedy",
+            ) from None
         except Exception as exc:  # noqa: BLE001
             kept = (
                 "dek.db is in use or cannot be written, so the key was kept and nothing was "
