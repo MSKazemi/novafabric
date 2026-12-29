@@ -1013,6 +1013,65 @@ def proxy_pairs(tool_calls: list[dict[str, Any]]) -> int:
 MatchHow = Literal["id", "signature", "redacted-signature"]
 
 
+def _answer_of(record: dict[str, Any]) -> str:
+    """What replay serves from an MCP *record*, as one comparable text. The JSON-RPC
+    envelope's id differs between any two calls and is no part of it."""
+    mcp = record.get("mcp")
+    envelope = mcp.get("response_envelope") if isinstance(mcp, dict) else None
+    payload = envelope.get("result") if isinstance(envelope, dict) else None
+    if not isinstance(payload, dict):
+        payload = record.get("result")
+    error = record.get("error")
+    if isinstance(error, dict):
+        error = [error.get("type"), error.get("message")]
+    return json.dumps([record.get("status"), payload, error], sort_keys=True, default=str)
+
+
+def _answers_in_flight(
+    records: list[dict[str, Any]], servers: list[str | None], keys: list[tuple[Any, str]],
+) -> dict[int, dict[str | None, set[str]]]:
+    """For each record, the answers of the records with its key that were in flight
+    together with it, by the server they name.
+
+    Records are written as calls finish and served as calls are made, so among calls
+    in flight together the file does not say which record belongs to which call. A
+    record without both times counts as in flight with every record of its key.
+    """
+    grouped: dict[tuple[Any, str], list[int]] = {}
+    for idx, key in enumerate(keys):
+        grouped.setdefault(key, []).append(idx)
+    answers: dict[int, dict[str | None, set[str]]] = {}
+
+    def close(run: list[int]) -> None:
+        by_server: dict[str | None, set[str]] = {}
+        for idx in run:
+            by_server.setdefault(servers[idx], set()).add(_answer_of(records[idx]))
+        for idx in run:
+            answers[idx] = by_server
+
+    for indices in grouped.values():
+        if len(indices) < 2:
+            continue
+        spans = {i: _span_text(records[i]) for i in indices}
+        timed = [(span, i) for i, span in spans.items() if span is not None]
+        if len(timed) < len(indices):
+            close(indices)
+            continue
+        timed.sort()
+        run: list[int] = []
+        first = last = ""
+        for (start, end), idx in timed:
+            if run and not (start < last or start == first):
+                close(run)
+                run = []
+            if not run:
+                first, last = start, end
+            run.append(idx)
+            last = max(last, end)
+        close(run)
+    return answers
+
+
 @dataclass
 class ToolMatch:
     """Outcome of matching one replayed tool call.
@@ -1028,6 +1087,9 @@ class ToolMatch:
     #: MCP only: the server of the call was not compared with the record's, because
     #: the live session or the record names none.
     server_unchecked: bool = False
+    #: MCP only: another record the call may have been served, in flight at the same
+    #: time as this one, holds a different answer (:func:`_answers_in_flight`).
+    answer_uncertain: bool = False
 
 
 class ToolCallMatcher:
@@ -1077,6 +1139,8 @@ class ToolCallMatcher:
         self._servers = [recorded_server(r, pack=self._pack) for r in self._records]
         self._server_index: dict[tuple[str | None, Any, str], deque[int]] = {}
         self._server_raw_index: dict[tuple[str | None, Any, str], deque[int]] = {}
+        #: :func:`_answers_in_flight` by raw and by redacted digest, built on first use.
+        self._in_flight: dict[bool, dict[int, dict[str | None, set[str]]]] = {}
         #: The servers that hold a record of (name, digest), consumed or not.
         self._holders: dict[tuple[Any, str], set[str | None]] = {}
         for idx, (rec, digest) in enumerate(zip(self._records, self._hashes)):
@@ -1128,11 +1192,30 @@ class ToolCallMatcher:
                 return found
         return None
 
-    def _served(self, idx: int, how: MatchHow, server: str | None) -> ToolMatch:
+    def _served(
+        self, idx: int, how: MatchHow, server: str | None, *, raw: bool = False
+    ) -> ToolMatch:
         match = self._take(idx, how)
         if tool_surface(self._records[idx]) == TOOL_SURFACE_MCP:
             match.server_unchecked = server is None or self._servers[idx] is None
+            match.answer_uncertain = self._answer_uncertain(idx, server, raw)
         return match
+
+    def _answer_uncertain(self, idx: int, server: str | None, raw: bool) -> bool:
+        """Could a call on *server* that was served record *idx* have been another
+        record's, with another answer? *raw*: it matched on the raw arguments."""
+        if raw not in self._in_flight:
+            digests = self._raw_hashes if raw else self._hashes
+            keys = [
+                (r.get("tool_name"), d or "") for r, d in zip(self._records, digests)
+            ]
+            self._in_flight[raw] = _answers_in_flight(self._records, self._servers, keys)
+        by_server = self._in_flight[raw].get(idx, {})
+        candidates = by_server if server is None else {server, None}
+        found: set[str] = set()
+        for holder in candidates:
+            found |= by_server.get(holder, set())
+        return len(found) > 1
 
     def match(
         self, tool_call_id: str | None, tool_name: str, arguments: Any,
@@ -1205,7 +1288,7 @@ class ToolCallMatcher:
             if raw_digest is not None:
                 found = self._find(True, tool_name, raw_digest, server)
                 if found is not None:
-                    return self._served(found, "signature", server)
+                    return self._served(found, "signature", server, raw=True)
             found = self._find(False, tool_name, digest, server)
             if found is not None:
                 # Redaction changed nothing in the live arguments, or the record
@@ -1397,6 +1480,9 @@ class ReplayContractReport:
     #: Served MCP calls whose server was not compared, because the live session or
     #: the record names none; zero -> omitted.
     tool_calls_server_unchecked: int = 0
+    #: Served MCP calls whose recorded result could be another call's
+    #: (``ToolMatch.answer_uncertain``); zero -> omitted.
+    tool_calls_answer_uncertain: int = 0
     #: Recorded tool calls replay does not serve by policy (LangChain tools
     #: that were not passed through ``wrap_tools``), by surface
     #: (``{"count", "tools"}``); they run live if made (``--permissive``).
@@ -1667,6 +1753,8 @@ class ReplayContractReport:
             out["tool_calls_mocked_by_source"] = dict(self.tool_calls_mocked_by_source)
         if self.tool_calls_server_unchecked:
             out["tool_calls_server_unchecked"] = self.tool_calls_server_unchecked
+        if self.tool_calls_answer_uncertain:
+            out["tool_calls_answer_uncertain"] = self.tool_calls_answer_uncertain
         if self.tool_overrides:
             out["tool_overrides"] = [dict(o) for o in self.tool_overrides]
         if self.adapter_runs_expected is not None:
@@ -1958,6 +2046,8 @@ def summarize(
             _surface_of(ev)["mocked"] += 1
             if ev.get("server_unchecked"):
                 report.tool_calls_server_unchecked += 1
+            if ev.get("answer_uncertain"):
+                report.tool_calls_answer_uncertain += 1
             source = ev.get("source")
             if isinstance(source, str) and source:
                 report.tool_calls_mocked_by_source[source] = (

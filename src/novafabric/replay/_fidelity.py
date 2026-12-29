@@ -167,7 +167,8 @@ REQUIRED_CHECKS: tuple[str, ...] = (
 #: ``stream_bytes``, when a streamed call was served from the capsule;
 #: ``network_coverage``, when the replay cannot say that it saw every connection attempt;
 #: ``recorded_calls_read``, when lines of a recorded call stream could not be read;
-#: ``served_call_identity``, when served replies appear swapped between calls.
+#: ``served_call_identity``, when served replies appear swapped between calls or a
+#: served MCP tool result may be another call's.
 REQUIRED_WHEN_PRESENT: tuple[str, ...] = (
     "stream_bytes", "network_coverage", "recorded_calls_read", "served_call_identity",
 )
@@ -1413,29 +1414,46 @@ def _records_read_check(unreadable: Mapping[str, int] | None) -> FidelityCheck |
 
 
 def _served_identity_check(events: list[dict[str, Any]]) -> FidelityCheck | None:
-    """``None`` unless a served reply appears to be another recorded call's.
+    """``None`` unless a served reply or tool result is, or may be, another recorded
+    call's.
 
-    Where changed requests are allowed this is no divergence, so the check is ``null``:
-    the verdict is not ``faithful``, and nothing is reported unequal.
+    Neither is a divergence here, so the check is ``null``: the verdict is not
+    ``faithful``, and nothing is reported unequal.
     """
     swapped = [
         ev for ev in events if ev.get("event") == "model_request" and ev.get("swapped")
     ]
-    if not swapped:
+    uncertain = [
+        ev for ev in events
+        if ev.get("event") == "tool_mocked" and ev.get("answer_uncertain")
+    ]
+    if not swapped and not uncertain:
         return None
-    listed = ", ".join(
-        f"{ev.get('surface')}:{ev.get('model_call_id')}" for ev in swapped[:5]
-    )
-    if len(swapped) > 5:
-        listed += f" (+{len(swapped) - 5} more)"
-    return FidelityCheck(
-        "served_call_identity", None,
-        note=(
+    notes = []
+    if swapped:
+        listed = ", ".join(
+            f"{ev.get('surface')}:{ev.get('model_call_id')}" for ev in swapped[:5]
+        )
+        if len(swapped) > 5:
+            listed += f" (+{len(swapped) - 5} more)"
+        notes.append(
             f"{len(swapped)} served call(s) sent exactly another recorded call's request, "
             "and the two calls finished in the other order than they were made, so their "
             f"replies appear swapped: {listed}"
-        ),
-    )
+        )
+    if uncertain:
+        listed = ", ".join(
+            f"{ev.get('tool_name')}:{ev.get('record_id')}" for ev in uncertain[:5]
+        )
+        if len(uncertain) > 5:
+            listed += f" (+{len(uncertain) - 5} more)"
+        notes.append(
+            f"{len(uncertain)} served MCP call(s) may have been given another call's result: "
+            "calls of one tool with the same arguments, on one server or on another MCP "
+            "server of the same or no name, ran at the same time and were answered "
+            f"differently: {listed}"
+        )
+    return FidelityCheck("served_call_identity", None, note="; ".join(notes))
 
 
 def served_recorded_call(events: list[dict[str, Any]]) -> bool:

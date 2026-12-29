@@ -2264,8 +2264,11 @@ fails the replay and makes the check `null` (under `--allow-request-changes`: th
 only, so `--require-faithful` still exits `4`). Calls that finish in the order they were
 made are not reported, however they overlap. **Not detected:** swaps where no sent request
 is exactly another call's (for example, all dates moved), calls that sent the same model
-and messages, and parallel MCP calls with the same arguments on servers that share a name
-or give none. See
+and messages. **MCP tool results** (experimental, same check): when calls of one tool with
+the same arguments, on one server or on servers that share a name or give none, ran at the
+same time and were answered differently, each served result may be another call's. The
+check is `null`, `replay_contract.tool_calls_answer_uncertain` counts the calls, and
+`--require-faithful` exits `4`. See
 [changed model requests](architecture/replay-modes.md#changed-model-requests-experimental).
 `--allow-request-changes` reports changes without failing. See
 [changed model requests](architecture/replay-modes.md#changed-model-requests-experimental)

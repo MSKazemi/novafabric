@@ -3373,6 +3373,7 @@ class MockToolDispatcher:
                 record_id=match.record.get("tool_call_id"),
                 how=match.how,
                 **({"server_unchecked": True} if match.server_unchecked else {}),
+                **({"answer_uncertain": True} if match.answer_uncertain else {}),
             )
             return _mcp_result_from_record(match.record)
         live = decide_intercepted(

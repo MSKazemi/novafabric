@@ -1005,8 +1005,15 @@ unmatched too. Two limits:
 - **Order among candidates.** Records are written as calls finish and served as calls are
   made. Among the records a call may be served (same arguments, and a server name that
   fits as above) the earliest written one is served, so calls made in parallel to servers
-  that share a name, or give none, can receive each other's results. **This is not
-  detected.** A capsule recorded before this release behind a gateway that names another
+  that share a name, or give none, can receive each other's results. Where such calls
+  ran at the same time and were answered differently, the replay says so (experimental):
+  each one is counted in `replay_contract.tool_calls_answer_uncertain`, the
+  `served_call_identity` check is `null` and the verdict is not `faithful`. The served
+  results and the exit code are not changed. The same holds for parallel calls with the
+  same arguments to one server, and for `nova mcp-proxy` records. A record without both
+  times counts as in flight with every record of the same tool and arguments. **Not
+  detected:** calls that did not overlap at capture and are made in another order at
+  replay, and results that differ only in values masking hides. A capsule recorded before this release behind a gateway that names another
   server in its call results holds that other name, so those calls are unmatched.
 
 **Arguments are compared after secret redaction** (ADR-0306 D12.3; `record.tool`
@@ -1279,7 +1286,7 @@ what the capsule recorded:
 | `outcome_evidence` (required) | — | `equal: true` when something beyond the exit code was compared: recorded stdout that is not empty, a recorded file with non-empty content that was written again, or a served model or tool call; otherwise `null` |
 | `network_coverage` (only when `network_observation_coverage` is not `complete`) | — | always `null`: a live call may have been made without being counted, so the verdict is not `faithful`; the note names the gap (**experimental**) |
 | `recorded_calls_read` (only when a line of `model-calls.jsonl` or `tool-calls.jsonl` could not be read) | — | always `null`: the replay ran without that line, which may have been a recorded call, so the verdict is not `faithful`; the note names the file and the number of lines (**experimental**) |
-| `served_call_identity` (only when served replies appear swapped between parallel model calls, experimental) | — | always `null`: see [changed model requests](#changed-model-requests-experimental), so the verdict is not `faithful`; `note` names the calls |
+| `served_call_identity` (only when served replies appear swapped between parallel model calls, or an MCP tool result may be another call's, experimental) | — | always `null`: see [changed model requests](#changed-model-requests-experimental) and the order rule for MCP records, so the verdict is not `faithful`; `note` names the calls |
 | `stream_bytes` (required when present, experimental) | the number of streamed calls served | the number whose content and tool-call argument strings matched the recorded ones, piece by piece; `equal: false` when one differs, `null` when the capsule did not keep the pieces (an earlier version, or more than 20000 fragments) |
 | `model_request_content` (required when a call was served, experimental; advisory under `--allow-request-changes`) | the number of served model requests compared with `gen_ai.request.model` / `gen_ai.request.messages` of the record answering them | the number that matched, including requests that differ in [time values only](#changed-model-requests-experimental); `equal: false` when one differs, `null` when one could not be compared and none differs; `note` names the differing calls and fields, never a message value |
 
@@ -1493,8 +1500,8 @@ what it launched, and that it compared something:
   report: `exact` is not eligible, with the file and the number of lines in
   `exact_reasons`; `forensic`, `semantic` and `intervention` still run and name them
   in `env_warnings` (a semantic score then covers only the responses that could be read).
-- **No served replies appear swapped between parallel model calls**
-  (`served_call_identity`, experimental). Otherwise the verdict is `not_compared`,
+- **No served replies appear swapped between parallel model calls, and no served MCP
+  tool result may be another call's** (`served_call_identity`, experimental). Otherwise the verdict is `not_compared`,
   or `diverged` when something differs. This is not a proof that each call got its own
   record: see [swapped replies](#changed-model-requests-experimental).
 - **The network observation coverage is `complete`** (`network_coverage`,

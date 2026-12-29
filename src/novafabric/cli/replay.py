@@ -381,6 +381,9 @@ def replay_cmd(
     unless parallel replies appear swapped: the request is exactly another recorded
     call's, the two finished in the other order than made, and their replies differ.
     Other swaps (for example, all dates moved) are not detected.
+    Parallel MCP calls of one tool with the same arguments, on one server or on
+    servers of the same or no name, that were answered differently give
+    not_compared: each may have been given the other's result.
     --allow-request-changes reports changes without failing or changing the
     verdict. The replay directory holds a replay capsule:
     `nova diff <capsule> <replay-dir>` compares the two runs.

@@ -248,3 +248,103 @@ def test_the_proxy_names_the_server_the_same_way() -> None:
     mcp_proxy._note_identity(state, _DOWNSTREAM)
     assert mcp_proxy._record_identity(state, _DOWNSTREAM).name == "gateway"
     assert mcp_proxy._record_identity(bare, _DOWNSTREAM).name == "downstream"
+
+
+# ── servers that identity cannot tell apart ──────────────────────────────────
+
+
+@pytest.mark.parametrize(
+    ("records_name", "live_name"),
+    [("status-server", "status-server"), (None, None), (None, "prod"), ("prod", None)],
+)
+def test_calls_in_flight_together_with_different_results_are_marked_uncertain(
+    records_name: str | None, live_name: str | None
+) -> None:
+    matcher = ToolCallMatcher([
+        _record(records_name, "of one", ident="1", start=0.1, end=0.2),
+        _record(records_name, "of other", ident="2", start=0.0, end=0.5),
+    ])
+    for _ in range(2):
+        assert matcher.match(None, "status", {}, server=live_name).answer_uncertain
+
+
+@pytest.mark.parametrize(
+    "records",
+    [
+        # One after the other: the order of the calls decides.
+        [("s", "one", 0.0, 1.0), ("s", "two", 2.0, 3.0)],
+        # Together, with the same answer: either record says the same.
+        [("s", "same", 0.0, 1.0), ("s", "same", 0.5, 1.5)],
+        # Together, on servers with different names: each call has one candidate.
+        [("s", "one", 0.0, 1.0), ("t", "two", 0.5, 1.5)],
+    ],
+)
+def test_a_call_with_one_possible_answer_is_not_marked(
+    records: list[tuple[str, str, float, float]],
+) -> None:
+    matcher = ToolCallMatcher([
+        _record(server, text, ident=str(i), start=start, end=end)
+        for i, (server, text, start, end) in enumerate(records)
+    ])
+    assert not matcher.match(None, "status", {}, server="s").answer_uncertain
+
+
+def test_a_record_without_times_counts_as_in_flight_with_the_others() -> None:
+    records = [
+        _record("s", "one", ident="1", start=0, end=1),
+        _record("s", "two", ident="2", start=2, end=3),
+    ]
+    del records[1]["started_at"]
+    assert ToolCallMatcher(records).match(None, "status", {}, server="s").answer_uncertain
+
+
+def test_calls_with_other_arguments_do_not_make_each_other_uncertain() -> None:
+    matcher = ToolCallMatcher([
+        _record("s", "one", ident="1", start=0, end=1, args={"q": 1}),
+        _record("s", "two", ident="2", start=0, end=1, args={"q": 2}),
+    ])
+    assert not matcher.match(None, "status", {"q": 1}, server="s").answer_uncertain
+
+
+_SAME_NAME_AGENT = _AGENT.replace(
+    "server(\"staging\", 0.0)", "server(\"prod\", 0.0, \"other\")"
+).replace(
+    "def server(name, delay):", "def server(name, delay, says=None):"
+).replace(
+    "return f\"status of {name}\"", "return f\"status of {says or name}\""
+).replace(
+    "        with open(\"per-server.txt\", \"w\") as out:\n"
+    "            out.write(f\"{a.content[0].text}|{b.content[0].text}\")\n",
+    "",
+)
+
+
+def test_captured_parallel_calls_to_two_servers_of_one_name_are_not_faithful(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    pytest.importorskip("mcp")
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.delenv("NOVA_CAPTURE_LEVEL", raising=False)
+    agent = tmp_path / "agent.py"
+    agent.write_text(_SAME_NAME_AGENT)
+    runs, replays = tmp_path / "runs", tmp_path / "replays"
+    captured = _runner.invoke(
+        app, ["capture", "--output-dir", str(runs), sys.executable, str(agent)]
+    )
+    assert captured.exit_code == 0, captured.output
+    (capsule,) = [p for p in runs.iterdir() if (p / "capsule.yaml").exists()]
+
+    result = _runner.invoke(
+        app, ["replay", str(capsule), "-o", str(replays), "--require-faithful"]
+    )
+
+    (made,) = list(replays.iterdir())
+    report = yaml.safe_load((made / "replay_result.yaml").read_text())
+    assert result.exit_code != 0, (result.output, report)
+    assert report["fidelity"]["verdict"] == "not_compared", report["fidelity"]
+    assert report["replay_contract"]["tool_calls_answer_uncertain"] == 2
+    (check,) = [
+        c for c in report["fidelity"]["checks"] if c["name"] == "served_call_identity"
+    ]
+    assert check["equal"] is None
+    assert "another MCP server" in check["note"]
