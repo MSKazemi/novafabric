@@ -1132,7 +1132,7 @@ def _session_list(stores: ReadStores, params: NoParams, most: int) -> Answer:
 
     # The scan, not the SQLite index that the command tries first: opening the index
     # creates its side files. The two list the same sessions.
-    found = iter_sessions(stores.sessions, follow_links=False)
+    found = iter_sessions(stores.sessions, follow_links=False, max_bytes=_MAX_LOG_BYTES)
     read = list(itertools.islice(found, most))
     kept, cut = _cut((m.to_json_dict() for m in read if m is not None), most)
     more = cut or next(found, _END) is not _END
@@ -1690,6 +1690,14 @@ def _hold_log(path: Path) -> int:
     if size > _MAX_LOG_BYTES:
         raise ReadTooLargeError("a log of this run is over the read limit")
     return size
+
+
+def _log_over_the_limit(path: Path) -> bool:
+    """True when the log at *path* is over the size a console read takes of one."""
+    try:
+        return os.lstat(path).st_size > _MAX_LOG_BYTES
+    except (FileNotFoundError, NotADirectoryError):
+        return False
 
 
 def _hold_run_size(stores: ReadStores, directory: Path) -> None:
@@ -2414,6 +2422,7 @@ def _session_show(stores: ReadStores, params: SessionParams, most: int) -> Answe
     from novafabric.session.manifest import (  # noqa: PLC0415
         SessionIntegrityError,
         SessionNotFoundError,
+        SessionTooLargeError,
         load_session,
         parse_capsule_ref,
     )
@@ -2427,6 +2436,8 @@ def _session_show(stores: ReadStores, params: SessionParams, most: int) -> Answe
         directories = _member_dirs(stores, params.session_id, member.run_id, refused)
         if any(_over_manifest_limits(found, ("capsule.yaml",)) for found in directories):
             raise ReadLimitError("a member's capsule.yaml is over the read limit")
+        if any(_log_over_the_limit(found / "model-calls.jsonl") for found in directories):
+            raise ReadTooLargeError("a member's model-calls.jsonl is over the read limit")
         looked[member.run_id] = directories
         return directories
 
@@ -2440,7 +2451,9 @@ def _session_show(stores: ReadStores, params: SessionParams, most: int) -> Answe
         )
 
     try:
-        manifest = load_session(params.session_id, stores.sessions, follow_links=False)
+        manifest = load_session(
+            params.session_id, stores.sessions, follow_links=False, max_bytes=_MAX_LOG_BYTES
+        )
         # A capsule of the same id that does not match, when the recorded one was not looked
         # at, says nothing about the recorded one: that member is not read, not changed.
         resolved = [
@@ -2454,6 +2467,8 @@ def _session_show(stores: ReadStores, params: SessionParams, most: int) -> Answe
         )
     except SessionNotFoundError as exc:
         raise ReadNotFoundError("there is no session with this id") from exc
+    except SessionTooLargeError as exc:
+        raise ReadTooLargeError("session.json of this session is over the read limit") from exc
     except SessionIntegrityError as exc:
         raise ValueError("the session cannot be used") from exc
 
@@ -2519,6 +2534,9 @@ def _trend(stores: ReadStores, params: TrendParams, most: int) -> Answer:
         SEALED_ENVELOPE,
         entry_exists,
     )
+    from novafabric.eval.score_store import stored_score_files  # noqa: PLC0415
+    from novafabric.eval.scores import SCORES_FILENAME  # noqa: PLC0415
+    from novafabric.query.indexer import MODEL_CALLS_FILENAME  # noqa: PLC0415
     from novafabric.trend import TrendError, build_trend_report  # noqa: PLC0415
     from novafabric.views.errors import ViewNotFoundError, ViewScanLimitError  # noqa: PLC0415
 
@@ -2529,6 +2547,12 @@ def _trend(stores: ReadStores, params: TrendParams, most: int) -> Answer:
         sealed = entry_exists(capsule, SEALED_ENVELOPE)
         if _over_manifest_limits(capsule, (SEALED_ENVELOPE,) if sealed else MANIFEST_NAMES):
             return "its manifest is over this server's read limit"
+        for name in (MODEL_CALLS_FILENAME, SCORES_FILENAME):
+            if _log_over_the_limit(capsule / name):
+                return f"its {name} is over this server's read limit"
+        home, stored = stored_score_files(capsule)
+        if any(_log_over_the_limit(home / name) for name in stored):
+            return "its stored scores are over this server's read limit"
         return None
 
     chosen = params.model_dump()

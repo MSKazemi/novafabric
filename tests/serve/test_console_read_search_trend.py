@@ -1081,3 +1081,85 @@ def test_cleaning_takes_any_key_and_withholds_what_is_no_json() -> None:
     assert shown["blob"] == "[REDACTED]" and shown["other"] == "[REDACTED]"
     assert shown["set"] == ["[MASKED:email]"]
     assert shown["pair"] == ["[MASKED:email]", 2]
+
+
+# ---------------------------------------------------------------------------
+# The size of the files of a run and of a session
+# ---------------------------------------------------------------------------
+
+
+def _limit(monkeypatch: pytest.MonkeyPatch, most: int) -> None:
+    monkeypatch.setattr(console_read, "_MAX_LOG_BYTES", most)
+
+
+@pytest.mark.parametrize("name", ["model-calls.jsonl", "scores.jsonl"])
+def test_a_trend_leaves_out_a_run_with_a_log_over_the_limit(
+    home: Path, monkeypatch: pytest.MonkeyPatch, name: str
+) -> None:
+    _capsule(home / "capsules" / RUN, RUN)
+    big = _capsule(home / "capsules" / "big", "01HZZZZZZZZZZZZZZZZZZZZZZB")
+    (big / name).write_text((big / "model-calls.jsonl").read_text() * 40, encoding="utf-8")
+    _limit(monkeypatch, (big / name).stat().st_size - 1)
+
+    response = _client(home, "read").post(TREND_ROUTE, json=TREND)
+
+    assert response.status_code == 200, response.text
+    result = response.json()["result"]
+    assert sum(bucket["value"] or 0 for bucket in result["series"]) == 2.0
+    assert f"skipped capsule 'big': its {name} is over this server's read limit" in (
+        result["warnings"]
+    )
+
+
+def test_a_session_member_with_a_log_over_the_limit_is_413(
+    home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    run = _capsule(home / "capsules" / RUN, RUN, text="x" * 2000)
+    _session(RUN, _digest(run))
+    size = (run / "model-calls.jsonl").stat().st_size
+    _limit(monkeypatch, size - 1)
+    client = _client(home, "read")
+
+    response = client.post(SESSION_SHOW, json={"session_id": SESSION})
+
+    assert response.status_code == 413, response.text
+    assert "model-calls.jsonl" in response.json()["detail"]
+    assert "`nova session show` prints it" in response.json()["detail"]
+    _limit(monkeypatch, size)
+    assert client.post(SESSION_SHOW, json={"session_id": SESSION}).status_code == 200
+
+
+def test_a_session_manifest_over_the_limit_is_413_and_left_out_of_the_list(
+    home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    directory = _session(RUN, "sha256:" + "a" * 64)
+    size = (directory / "session.json").stat().st_size
+    _limit(monkeypatch, size - 1)
+    client = _client(home, "read")
+
+    shown = client.post(SESSION_SHOW, json={"session_id": SESSION})
+    listed = client.post("/api/console/read/session-list", json={})
+
+    assert shown.status_code == 413, shown.text
+    assert listed.status_code == 200, listed.text
+    assert listed.json()["result"] == []
+    assert any("1 session" in warning for warning in listed.json()["warnings"])
+    _limit(monkeypatch, size)
+    assert client.post(SESSION_SHOW, json={"session_id": SESSION}).status_code == 200
+
+
+def test_the_command_reads_files_over_the_console_limit(
+    home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from typer.testing import CliRunner
+
+    from novafabric.cli.main import app
+
+    run = _capsule(home / "capsules" / RUN, RUN)
+    _session(RUN, f"../../../capsules/{RUN}@{_digest(run)}")
+    _limit(monkeypatch, 1)
+
+    result = CliRunner().invoke(app, ["session", "show", SESSION, "--json"])
+
+    assert result.exit_code == 0, result.output
+    assert json.loads(result.output)["members"][0]["cost_by_currency"] == {"USD": 2.0}

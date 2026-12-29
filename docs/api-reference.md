@@ -849,6 +849,10 @@ The body is a JSON object with the parameters, `{}` when there are none, of at m
   an unreadable capsule names the capsule and not the reason. A capsule whose manifest is over the server's read limit
   for your token is left out, with a warning; a session with such a member is **413**. A window that reaches the last
   day or week of the calendar is **422**.
+- **The files of a run and of a session have a size limit** of 16 MiB (experimental). A trend leaves out a run whose
+  `model-calls.jsonl`, `scores.jsonl` or stored scores are larger, with a warning. `session-show` answers **413** for a
+  member with a larger `model-calls.jsonl` and for a larger `session.json`, and `session-list` counts such a session as
+  one it cannot read. `nova trend` and `nova session` read files of any size.
 - **A view is looked for by name in at most 500 view files**, in file-name order. One that is further on is **404**,
   and the answer says to ask by its file name.
 - **Queues, comments, scores, experiments and jobs.** The server reads its own stores. `annotate next` claims an
