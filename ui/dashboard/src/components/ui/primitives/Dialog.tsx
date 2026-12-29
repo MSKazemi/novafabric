@@ -8,8 +8,11 @@
  */
 import * as Radix from '@radix-ui/react-dialog';
 import { clsx } from 'clsx';
-import { useEffect, useState, type ReactNode } from 'react';
+import { createContext, useContext, useEffect, useState, type ReactNode } from 'react';
 import { tabbableIn, useTrapStackPlace } from './Modal';
+
+/** Where a dialog is drawn: the end of the page. The component gallery names a box instead. */
+export const DialogContainer = createContext<HTMLElement | undefined>(undefined);
 
 export interface DialogProps {
   title: ReactNode;
@@ -36,6 +39,7 @@ export default function Dialog({
   const [opener] = useState(() =>
     typeof document === 'undefined' ? null : (document.activeElement as HTMLElement | null),
   );
+  const container = useContext(DialogContainer);
   const [panel, setPanel] = useState<HTMLDivElement | null>(null);
   const isOnTop = useTrapStackPlace(panel);
 
@@ -44,7 +48,7 @@ export default function Dialog({
   return (
     <>
     <Radix.Root open onOpenChange={(open) => { if (!open) onClose(); }}>
-      <Radix.Portal>
+      <Radix.Portal container={container}>
         {/* The overlay scrolls and the panel is centred by its margins: a panel taller than
             the window (200 % zoom) keeps its title and its buttons reachable. */}
         {/* A plain element, not Radix's overlay: that one brings a scroll lock and its weight. */}

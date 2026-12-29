@@ -2,7 +2,8 @@
  * Every shared component in every state, on one page of the dev server. How to open it and how to
  * add to it: docs/developer-guide.md, "Component gallery".
  */
-import { useEffect, useRef } from 'react';
+import { useEffect, useRef, useState } from 'react';
+import { DialogContainer } from '../../src/components/ui/primitives/Dialog';
 import { ASTRO } from './astroStates';
 import { installMocks } from './mocks';
 import { PRIMITIVES } from './primitives';
@@ -22,15 +23,18 @@ installMocks();
 
 export function State({ name, state }: { name: string; state: GalleryState }) {
   const box = useRef<HTMLDivElement>(null);
+  // A dialog of a stage is drawn in its box, which must be on the page first.
+  const [stage, setStage] = useState<HTMLDivElement>();
+  useEffect(() => { if (state.stage && box.current) setStage(box.current); }, [state.stage]);
   const { act, repeatMs } = state;
   useEffect(() => {
-    if (!act) return;
+    if (!act || (state.stage && !stage)) return; // a stage's content is not on the page yet
     const run = () => { if (box.current) act(box.current); };
     run();
     if (!repeatMs) return;
     const id = setInterval(run, repeatMs);
     return () => clearInterval(id);
-  }, [act, repeatMs]);
+  }, [act, repeatMs, state.stage, stage]);
 
   return (
     <figure className="gallery-state" data-wide={state.wide}>
@@ -42,7 +46,7 @@ export function State({ name, state }: { name: string; state: GalleryState }) {
         inert={Boolean(state.stage || state.act)}
         data-nothing={state.nothing}
       >
-        {state.show}
+        {state.stage ? stage && <DialogContainer.Provider value={stage}>{state.show}</DialogContainer.Provider> : state.show}
       </div>
     </figure>
   );

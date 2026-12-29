@@ -3,6 +3,8 @@ import { useState } from 'react';
 import ActionButton from '../../src/components/ui/ActionButton';
 import ActionGateNote, { ActionGateNotes } from '../../src/components/ui/ActionGateNote';
 import CapabilityGate, { CapabilityPending, TabCapabilityGate } from '../../src/components/ui/CapabilityGate';
+import CaptureGapNotice from '../../src/components/ui/CaptureGapNotice';
+import { SeriesPatterns, SeriesPoint, SeriesSwatch, seriesDash, seriesFill } from '../../src/components/ui/chartSeries';
 import ChartCard from '../../src/components/ui/ChartCard';
 import CommandPalette, { type Command } from '../../src/components/ui/CommandPalette';
 import ConfirmDialog from '../../src/components/ui/ConfirmDialog';
@@ -177,6 +179,43 @@ export const SHARED: Record<string, GalleryStates> = {
     'needs a flag of nova serve': { show: <CapabilityGate gate={{ capability: NOT_ENABLED, feature: 'Live topology' }}>The view.</CapabilityGate> },
     'first answer not in yet': { show: <CapabilityPending /> },
     'a tab without a gate': { show: <TabCapabilityGate gate={undefined}>The tab.</TabCapabilityGate> },
+  },
+  'CaptureGapNotice.tsx': {
+    'some could not record every call': { show: <CaptureGapNotice source={{ runs_with_capture_gaps: 2 }} /> },
+    'some not checked': { show: <CaptureGapNotice source={{ capture_gaps_unchecked_runs: 1 }} /> },
+    'nothing to say': { nothing: true, show: <CaptureGapNotice source={{}} /> },
+  },
+  'chartSeries.tsx': {
+    'line marks, as the legend and the points show them': {
+      show: (
+        <svg width={240} height={60} aria-label="Six series told apart by dash and point shape">
+          {[0, 1, 2, 3, 4, 5].map((i) => (
+            <g key={i}>
+              <line x1={8} x2={200} y1={6 + i * 9} y2={6 + i * 9} stroke="var(--color-accent)" strokeWidth={2} strokeDasharray={seriesDash(i)} />
+              <SeriesPoint index={i} cx={220} cy={6 + i * 9} r={3} color="var(--color-accent)" />
+            </g>
+          ))}
+        </svg>
+      ),
+    },
+    'bar hatches': {
+      show: (
+        <svg width={240} height={60} aria-label="Six series told apart by hatch">
+          <SeriesPatterns id="gallery-hatch" colors={Array.from({ length: 6 }, () => 'var(--color-accent)')} />
+          {[0, 1, 2, 3, 4, 5].map((i) => (
+            <rect key={i} x={i * 40} width={32} height={60} fill={seriesFill('gallery-hatch', i, 'var(--color-accent)')} />
+          ))}
+        </svg>
+      ),
+    },
+    'legend swatches': {
+      show: (
+        <div className="gallery-row">
+          {[0, 1, 2].map((i) => <SeriesSwatch key={i} kind="bar" index={i} color="var(--color-accent)" />)}
+          {[0, 1, 2].map((i) => <SeriesSwatch key={i} kind="line" index={i} color="var(--color-accent)" />)}
+        </div>
+      ),
+    },
   },
   'ChartCard.tsx': {
     plain: { show: <ChartCard title="Runs per day"><Sparkline values={TREND} width={240} height={60} /></ChartCard> },

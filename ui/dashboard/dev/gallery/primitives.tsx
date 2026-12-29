@@ -4,6 +4,7 @@ import {
   Badge, Button, Card, Drawer, Field, Icon, Input, Modal, SegmentedControl, Select, StatusPill, Textarea, Toolbar, Tooltip,
   type BadgeTone, type ButtonSize, type ButtonVariant, type IconName, type Segment,
 } from '../../src/components/ui/primitives';
+import Dialog from '../../src/components/ui/primitives/Dialog';
 import StatusMark, { type StatusTone } from '../../src/components/ui/primitives/StatusMark';
 import ToggleButton from '../../src/components/ui/primitives/ToggleButton';
 import { each, noop, type GalleryStates } from './state';
@@ -74,6 +75,20 @@ export const PRIMITIVES: Record<string, GalleryStates> = {
     'can be folded, open': { show: <Card title="Recent runs" collapsible>Three runs share this input.</Card> },
     'can be folded, folded': { show: <Card title="Recent runs" collapsible defaultCollapsed>Not shown.</Card> },
     'flush body': { show: <Card title="Recent runs" flush>The content reaches the edge.</Card> },
+  },
+  'primitives/Dialog.tsx': {
+    'title, description and buttons': {
+      stage: 260,
+      show: (
+        <Dialog title="Rebuild the index?" description="Reads stay available." onClose={noop} footer={<Button variant="primary">Rebuild index</Button>}>
+          The index is built from the capsules.
+        </Dialog>
+      ),
+    },
+    'locked: Escape and the backdrop do not close it': {
+      stage: 260,
+      show: <Dialog title="Rebuild the index?" locked onClose={noop} footer={<Button pending>Working…</Button>}>Writing.</Dialog>,
+    },
   },
   'primitives/Drawer.tsx': {
     open: {
