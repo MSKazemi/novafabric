@@ -695,6 +695,11 @@ example with the disk full) leaves a `capsule.yaml` that still carries
   older than that list). The
   recent-runs wording is used when the field is absent (an older server) or `null` (a large
   store not yet checked in full); an unknown count is never shown as 0.
+- **Counts under the Home status bar** *(experimental)*. A count of failed runs, incomplete
+  captures or pending evals that is above zero is a button: the first two open Runs, the last
+  opens the Registry. Runs opens unfiltered, because it filters by one status at a time and has
+  no filter for incomplete captures. **What these counts mean**, under the bar, says what each
+  one counts.
 - **Filters and failure triage go by recorded status.** The Runs status chips (a `success`
   filter included) and *Failed runs first* select by the manifest's `status`, so an incomplete
   capture that recorded `success` is listed under `success` and not among the failed runs; its
