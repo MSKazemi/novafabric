@@ -6391,7 +6391,9 @@ def create_app(
         # it. The policy subject is the authenticated credential, never the
         # caller-chosen `actor` label (which is only recorded as promoted_by).
         try:
-            result = promote_asset_direct(
+            # In a thread: the gates read and parse capsule manifests.
+            result = await off_loop.in_thread(
+                promote_asset_direct,
                 name=name,
                 version=version,
                 to_status=target,
@@ -6487,7 +6489,8 @@ def create_app(
             # ADR-0312 D1: only a version with production history is restored
             # without a policy decision; anything else is gated like a direct
             # promote, with the authenticated credential as the policy subject.
-            result = rollback_asset(
+            result = await off_loop.in_thread(
+                rollback_asset,
                 name=name,
                 target_version=body.to_version,
                 actor=body.actor,
@@ -7044,7 +7047,7 @@ def create_app(
 
         # Digests of the sealed bytes are still in capsule.yaml; only the CLI
         # finishes that, so nothing is redacted over them here.
-        if has_unfinished_unseal(cdir):
+        if await off_loop.in_thread(has_unfinished_unseal, cdir):
             audit.append(
                 action="redact",
                 args={"run_id": run_id},

@@ -319,7 +319,10 @@ async def promote_asset(
     # policy allow (403 otherwise); `force` does not bypass it. The policy sees
     # the authenticated principal.
     try:
-        result = promote_asset_direct(
+        # In a thread, as the gates parse capsule manifests; with the turn of a job
+        # that writes the registry: see off_loop.
+        result = await off_loop.one_at_a_time(
+            promote_asset_direct,
             name=name,
             version=version,
             to_status=target,
