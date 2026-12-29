@@ -14349,7 +14349,8 @@ name must be a single path component (no `/`, `\` or `..`; exit 1 otherwise).
 `nova serve`, the run-index delete), every crypto-shred (`nova pii erase`, the erasure routes,
 `nova retention apply`), `nova redact`, the redact route of `nova serve`, `nova migrate-schema`,
 `nova doctor --recover`, the [commands that rewrite `capsule.yaml`](#commands-that-rewrite-capsuleyaml),
-`nova pii dek-rows remove` and tenant key revocation (`revoke_tenant_kek`) read the holds once more right
+`nova pii dek-rows remove`, tenant key revocation (`revoke_tenant_kek`) and the key replay of
+`nova restore` read the holds once more right
 before they remove or replace, and keep hold placement out until they have finished. So a hold
 reported as placed is not followed by the removal or the rewrite of what it covers: one that had not
 reached that point is refused, and `nova hold create` and `POST /api/holds` wait for one that had.
@@ -14358,7 +14359,8 @@ entry carries `waited_for_delete` (also after a rewrite). A redaction scans befo
 lock, so a placement does not wait for the scan; a recovery takes it before its scan. A delete,
 rewrite, revocation or crypto-shred that cannot take a
 lock changes nothing (`nova doctor --recover` reports the capsule as `held`, `nova pii erase` exits 1,
-`POST /api/compliance/pii/erase` answers `503`, an erasure request ends `FAILED`), and `nova hold create` and `release` that cannot take one
+`POST /api/compliance/pii/erase` answers `503`, an erasure request ends `FAILED`,
+`nova restore` keeps the key and fails the step), and `nova hold create` and `release` that cannot take one
 exit 1; each names the file and what to change. `nova hold create` exits 2 instead when
 `NOVAFABRIC_HOME` itself cannot be written, as other first writes do. `POST /api/holds` and the release route answer `503`
 and write the file and remedy to the server log.
