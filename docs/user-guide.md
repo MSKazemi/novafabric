@@ -598,11 +598,13 @@ also gets `arguments` or `result` when the value is an object, or the JSON text 
 text, a list or a number is not wrapped into an object and stays only in the attribute. The
 element limit and the 15 MiB line limit above apply here too.
 
-**The record schemas.** An imported record often does not pass
-`model-call.schema.json` or `tool-call.schema.json` in full: a required field that the span
-does not report is left out, never filled with a guess. Tool records always lack
-`transport` and `mutates`, and lack `arguments` and `result` unless made as described above;
-model records lack
+**The record schemas.** A field the span does not report is left out, never filled with a
+guess. An imported tool record always lacks `transport` and `mutates`, and lacks `arguments`
+and `result` unless made as described above. `tool-call.schema.json` makes these optional,
+and also `started_at`, `finished_at` and `duration_ms` (experimental): absent means not
+reported, which is unknown, never false, empty or zero. Releases before this change reject
+such a record. An imported model record often does not pass `model-call.schema.json` in
+full, because a required field there stays required: model records lack
 `gen_ai.request.messages` and `gen_ai.response.choices` in the default content mode, and in
 `full` mode when the messages do not convert as described above. An
 operation name the schema does not list (`general`, say) is kept as sent. A token count

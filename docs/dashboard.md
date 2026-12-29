@@ -477,7 +477,8 @@ the run's actions: **Replay dry-run**, **Forensic replay**, **Export evidence** 
 the usual confirm dialog with its CLI equivalent) and **Copy link**. The view switcher is a
 keyboard tablist (←/→, Home/End):
 
-- **Inspect / Trace** — manifest, model and tool calls, waterfall. The Trace view's
+- **Inspect / Trace** — manifest, model and tool calls, waterfall. A tool call whose record does not say
+  whether it changes state is marked `mutation not recorded`. The Trace view's
   Waterfall shares the selected event with the Events view; see *Synchronized trace*
   below.
 - **Events** — every model call, HTTP attempt and tool call in one list, with where each

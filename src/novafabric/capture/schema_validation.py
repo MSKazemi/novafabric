@@ -394,13 +394,15 @@ def compute_verdict(
     errors: list[dict[str, Any]] = []
     arguments_valid: bool | None = None
     result_valid: bool | None = None
-    if args_ref is not None:
+    # A record that does not hold the value (an import) has nothing to judge: null.
+    if args_ref is not None and "arguments" in record:
         arguments_valid = _check_target(
             record.get("arguments"), args_ref, "arguments", schema_base_dir, errors,
             trusted=trusted, redact_instance=redact_instance, skip_regex=skip_regex,
             sandbox=sandbox, not_checked=not_checked,
         )
-    if result_ref is not None and record.get("status", "success") == "success":
+    if (result_ref is not None and "result" in record
+            and record.get("status", "success") == "success"):
         result_valid = _check_target(
             record.get("result"), result_ref, "result", schema_base_dir, errors,
             trusted=trusted, redact_instance=redact_instance, skip_regex=skip_regex,

@@ -218,7 +218,7 @@ class SuggestionEngine:
             if name not in info:
                 info[name] = {
                     "count": 0,
-                    "transport": r.get("transport", "local"),
+                    "transport": r.get("transport", "unknown"),
                     "provider": r.get("tool_provider", ""),
                 }
             info[name]["count"] += 1

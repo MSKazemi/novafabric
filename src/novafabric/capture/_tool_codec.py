@@ -112,6 +112,7 @@ RECORD_TRUNCATED_EXT = "io.novafabric.record_truncated"
 #: Absent on older records.
 MCP_TOOL_DEFINITION_EXT = "io.novafabric.mcp_tool_definition_digest"
 TRUNCATED_TOOL_REASON = "the recording omitted a message over its size or nesting limit"
+NOT_REPORTED_TOOL_REASON = "the record does not hold the call's arguments or result"
 
 
 #: ``error.type`` of an MCP ``tools/call`` answered with a ``resultType`` NovaFabric does
@@ -124,13 +125,16 @@ UNKNOWN_RESULT_TYPE_REASON = (
 
 
 def unservable_tool_record_reason(record: Any) -> str | None:
-    """Why *record* holds no answer a replay could serve: it was withheld, cut or
-    of a ``resultType`` that is not known."""
+    """Why *record* holds no answer a replay could serve: it was withheld, cut, does
+    not hold the call's arguments or result, or is of a ``resultType`` that is not
+    known."""
     if is_withheld_tool_record(record):
         return WITHHELD_TOOL_REASON
     extensions = record.get("extensions") if isinstance(record, dict) else None
     if isinstance(extensions, dict) and extensions.get(RECORD_TRUNCATED_EXT):
         return TRUNCATED_TOOL_REASON
+    if isinstance(record, dict) and _lacks_call_or_answer(record):
+        return NOT_REPORTED_TOOL_REASON
     error = record.get("error") if isinstance(record, dict) else None
     if (
         isinstance(error, dict) and error.get("type") == MCP_UNKNOWN_RESULT_TYPE
@@ -147,6 +151,18 @@ class NotJSONRepresentable(ValueError):
         super().__init__(f"{where} {why}")
         self.where = where
         self.why = why
+
+
+def _lacks_call_or_answer(record: dict[str, Any]) -> bool:
+    """Whether *record* leaves out what it was called with, or what a successful
+    call returned. Absent is unknown: never served as empty."""
+    if "tool_name" not in record:
+        return False  # not a tool call
+    extensions = record.get("extensions")
+    digest_only = isinstance(extensions, dict) and ARGUMENTS_DIGEST_EXT in extensions
+    if "arguments" not in record and not digest_only:
+        return True
+    return record.get("status") == "success" and "result" not in record
 
 
 def normalized_arg_hash(arguments: Any) -> str:

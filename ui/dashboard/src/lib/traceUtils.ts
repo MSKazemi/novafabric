@@ -125,7 +125,8 @@ export interface NormalizedToolCall {
   toolVersion?: string;
   transport?: string;       // mcp | http | grpc | shell | python | filesystem
 
-  mutates: boolean;
+  /** undefined: the record does not say, which is unknown, not "no". */
+  mutates: boolean | undefined;
   mutationClass?: string;
 
   arguments?: Record<string, unknown>;
@@ -258,7 +259,7 @@ export function normalizeToolCall(raw: Record<string, unknown>): NormalizedToolC
     toolName: (g('tool_name') as string) ?? 'tool',
     toolVersion: g('tool_version') as string | undefined,
     transport: g('transport') as string | undefined,
-    mutates: (g('mutates') as boolean) ?? false,
+    mutates: typeof g('mutates') === 'boolean' ? (g('mutates') as boolean) : undefined,
     mutationClass: g('mutation_class') as string | undefined,
     arguments: g('arguments') as Record<string, unknown> | undefined,
     resultText,
