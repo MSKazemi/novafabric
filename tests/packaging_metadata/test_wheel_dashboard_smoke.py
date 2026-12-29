@@ -13,6 +13,7 @@ Not covered here (needs a runner): building and installing the real wheel.
 
 from __future__ import annotations
 
+import hashlib
 import importlib.util
 import json
 import sys
@@ -114,7 +115,14 @@ def _install(tmp_path: Path, **changes: Any) -> dict[str, Any]:
     )
     nova.chmod(0o755)
     package = prefix / "lib" / "site-packages" / "novafabric"
-    package.mkdir(parents=True)
+    static = package / "serve" / "static"
+    static.mkdir(parents=True)
+    (static / "index.html").write_bytes(b"<html>")
+    (package / "serve" / "static-manifest.json").write_text(
+        json.dumps({"format_version": 1, "files": {"index.html": {
+            "size": 6, "sha256": hashlib.sha256(b"<html>").hexdigest()}}}),
+        encoding="utf-8",
+    )
     return {"prefix": prefix, "package_dir": package, "installed_version": VERSION}
 
 
@@ -154,6 +162,31 @@ def test_an_install_that_does_not_work_fails(
 ) -> None:
     with pytest.raises(smoke.SmokeError, match=says):
         smoke.run_smoke(**_install(tmp_path, **broken))
+
+
+@pytest.mark.parametrize(
+    ("damage", "says"),
+    [
+        (lambda s: (s / "static" / "index.html").unlink(), "missing: index.html"),
+        (lambda s: (s / "static" / "old.js").write_bytes(b"1"), "not in the manifest: old.js"),
+        (lambda s: (s / "static" / "index.html").write_bytes(b"<HTML>"), "changed: index.html"),
+        (lambda s: (s / "static-manifest.json").unlink(), "static-manifest.json"),
+        (lambda s: (s / "static-manifest.json").write_text("{}"), "static-manifest.json"),
+    ],
+    ids=["missing", "extra", "changed", "no-manifest", "unreadable-manifest"],
+)
+def test_static_files_that_are_not_the_built_ones_fail(
+    tmp_path: Path, damage: Any, says: str
+) -> None:
+    args = _install(tmp_path)
+    damage(args["package_dir"] / "serve")
+
+    with pytest.raises(smoke.SmokeError, match=says):
+        smoke.run_smoke(**args)
+
+
+def test_the_committed_files_match_the_committed_manifest() -> None:
+    smoke.check_static_manifest(REPO / "src" / "novafabric")
 
 
 def test_a_package_imported_from_outside_the_venv_fails(tmp_path: Path) -> None:

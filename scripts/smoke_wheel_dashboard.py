@@ -6,6 +6,7 @@ lacks. Run this with the interpreter of a clean venv that holds the wheel and it
 extra. It exits 1 unless:
 
 * the package was installed into that venv;
+* its dashboard files are exactly those of ``serve/static-manifest.json``, which the build wrote;
 * ``nova capture`` works and ``nova serve`` then answers with the installed version;
 * the dashboard and topology pages, and every script, style and font that they or their
   scripts name, are served;
@@ -19,6 +20,7 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import hashlib
 import importlib.metadata
 import importlib.util
 import json
@@ -75,6 +77,36 @@ def check_pages(fetch: Fetch) -> set[str]:
         waiting += sorted(found - reached)
         reached |= found
     return reached
+
+
+def check_static_manifest(package_dir: Path) -> None:
+    """Raise unless the dashboard files of *package_dir* are exactly the built ones."""
+    serve = package_dir / "serve"
+    try:
+        document = json.loads((serve / "static-manifest.json").read_text(encoding="utf-8"))
+        listed = dict(document["files"])
+    except (OSError, ValueError, KeyError, TypeError) as exc:
+        raise SmokeError(f"serve/static-manifest.json cannot be read: {exc!r}") from None
+    static = serve / "static"
+    found = {
+        p.relative_to(static).as_posix(): {
+            "size": p.stat().st_size,
+            "sha256": hashlib.sha256(p.read_bytes()).hexdigest(),
+        }
+        for p in static.rglob("*")
+        if p.is_file()
+    }
+    problems = [
+        f"{what}: {', '.join(sorted(names)[:10])}"
+        for what, names in (
+            ("missing", listed.keys() - found.keys()),
+            ("not in the manifest", found.keys() - listed.keys()),
+            ("changed", {n for n in listed.keys() & found.keys() if listed[n] != found[n]}),
+        )
+        if names
+    ]
+    if problems:
+        raise SmokeError("the dashboard files are not the built ones; " + "; ".join(problems))
 
 
 def _get(url: str, token: str | None = None) -> tuple[int, str, bytes]:
@@ -139,6 +171,7 @@ def run_smoke(*, prefix: Path, package_dir: Path, installed_version: str) -> int
     """Check the install in the venv at *prefix*; the number of files requested."""
     if not package_dir.is_relative_to(prefix):
         raise SmokeError(f"{package_dir} is not installed in {prefix}: a source tree was imported")
+    check_static_manifest(package_dir)
     nova = prefix / "bin" / "nova"
     with tempfile.TemporaryDirectory(prefix="nova-dashboard-smoke-") as tmp:
         work = Path(tmp)

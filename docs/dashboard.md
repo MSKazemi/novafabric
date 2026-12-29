@@ -2146,6 +2146,14 @@ example a locally rebuilt bundle or a cached copy. It is a digest of the inputs,
 files, so it cannot prove which bytes the browser loaded. It contains no credential. A build that
 could not compute it shows "frontend build digest not recorded".
 
+**The files a wheel ships** *(works today in CI)*. The build writes
+`novafabric/serve/static-manifest.json`, the path, size and sha256 of every dashboard and topology
+file. CI installs the built wheel and fails when its files are not exactly those. The server does not
+read the manifest and does not report it, so this says nothing about the files a browser loaded.
+The dashboard is released only inside the `novafabric` wheel; there is no separate frontend release.
+Renaming the private npm package `novafabric-showcase` was considered and is not done: it is never
+published, so its name reaches no user.
+
 ### Compatibility matrix *(experimental)*
 
 What the dashboard does for each pairing, and the test that pins the row. The tests exercise the

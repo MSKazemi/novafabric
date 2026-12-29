@@ -2053,6 +2053,10 @@ npm run build      # production build, written straight to src/novafabric/serve/
 production build needs no copy step; `make topology-build` is the same `npm run build` run
 from the repository root.
 
+`serve/static-manifest.json` lists every file of both bundles with its size and sha256. `npm run
+build:dashboard` and `make topology-build` write it. After a plain `npm run build` of the viewer, run
+`node ui/dashboard/scripts/static-manifest.mjs`; a test fails until the manifest matches the files.
+
 Both web bundles are build output kept in git. Each build writes a sha256 of its inputs (tracked
 sources, `package.json`, lock file, configuration) into its output: the dashboard into its "About this
 console" chunk, the viewer into `topology/build-inputs.sha256`.

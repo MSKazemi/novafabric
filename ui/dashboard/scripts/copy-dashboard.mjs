@@ -27,6 +27,7 @@ import {
 import { createRequire } from 'node:module';
 import { resolve } from 'node:path';
 import { assetClosure, missingShellRefs } from './dashboard-assets.mjs';
+import { writeStaticManifest } from './static-manifest.mjs';
 
 const ROOT = resolve(new URL('..', import.meta.url).pathname);
 const REPO_ROOT = resolve(ROOT, '..', '..');
@@ -93,6 +94,7 @@ if (existsSync(resolve(DIST, 'favicon.svg'))) {
 }
 cpSync(resolve(SHELL, 'index.html'), resolve(TARGET, 'index.html'));
 cpSync(resolve(SHELL, '404.html'), resolve(TARGET, '404.html'));
+writeStaticManifest();
 
 console.log(
   `[ok] dashboard copied → ${TARGET} ` +

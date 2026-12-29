@@ -318,6 +318,7 @@ serve-local: bundle
 
 topology-build:
 	cd packages/nova-dashboard && npm run build
+	node ui/dashboard/scripts/static-manifest.mjs
 
 topology-test:
 	cd packages/nova-dashboard && npm test
