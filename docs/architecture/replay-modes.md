@@ -1419,6 +1419,22 @@ parallel calls with differing requests and replies are replayed with the same
 requests, made in the same order, and their replies are swapped, at least one of
 them meets these conditions.
 
+**Exchanged requests.** The same divergence is reported, without regard to timing,
+when requests were exchanged among positions: each was sent exactly the recorded
+request of the next one, round to the first, and the records were not all answered
+alike. This covers calls that finished in the order they were made and are made in
+another order at replay, also when they differ only in dates. A loop whose dates
+move on by one run is not such a ring, because its newest date is in no record.
+Rings of more than 64 requests are not followed.
+
+**Dates that all moved.** When each sent request differs from every record in dates
+or times only, nothing says which call a reply belongs to. Where requests that are
+the same apart from dates and times were answered differently and finished in another
+order than they were made, the `served_call_identity` check is `null` and the verdict
+is not `faithful`. No divergence is reported and the note stays
+`request changed: time values only`. **Not detected:** calls that finished in the
+order they were made and are made in another order at replay with every date moved.
+
 Calls that overlap but finish in the order they were made (one after another, a
 stream left open until the next call, a prefetch loop) keep their replies and are
 not reported: a run that asks for "today, yesterday, the day before" and is replayed

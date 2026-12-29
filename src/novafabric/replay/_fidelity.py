@@ -123,6 +123,7 @@ from novafabric.replay._normalize import NORMALIZER_ID, normalize_volatile
 from novafabric.replay._reach import Reach
 from novafabric.replay._request_compare import (
     REQUEST_CHECK_REWRITTEN,
+    SWAPPED_REQUEST_EVENT,
     TIME_ONLY_NOTE,
     TIME_ONLY_OUTCOME,
 )
@@ -1413,6 +1414,19 @@ def _records_read_check(unreadable: Mapping[str, int] | None) -> FidelityCheck |
     )
 
 
+def _request_outcomes(events: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The ``model_request`` events, those later shown to be swapped marked so."""
+    swapped = {
+        (ev.get("surface"), ev.get("call_index"))
+        for ev in events if ev.get("event") == SWAPPED_REQUEST_EVENT
+    }
+    return [
+        {**ev, "outcome": "mismatched", "swapped": True}
+        if (ev.get("surface"), ev.get("call_index")) in swapped else ev
+        for ev in events if ev.get("event") == "model_request"
+    ]
+
+
 def _served_identity_check(events: list[dict[str, Any]]) -> FidelityCheck | None:
     """``None`` unless a served reply or tool result is, or may be, another recorded
     call's.
@@ -1420,14 +1434,14 @@ def _served_identity_check(events: list[dict[str, Any]]) -> FidelityCheck | None
     Neither is a divergence here, so the check is ``null``: the verdict is not
     ``faithful``, and nothing is reported unequal.
     """
-    swapped = [
-        ev for ev in events if ev.get("event") == "model_request" and ev.get("swapped")
-    ]
+    requests = _request_outcomes(events)
+    swapped = [ev for ev in requests if ev.get("swapped")]
+    unknown = [ev for ev in requests if ev.get("uncertain") and not ev.get("swapped")]
     uncertain = [
         ev for ev in events
         if ev.get("event") == "tool_mocked" and ev.get("answer_uncertain")
     ]
-    if not swapped and not uncertain:
+    if not swapped and not unknown and not uncertain:
         return None
     notes = []
     if swapped:
@@ -1438,8 +1452,15 @@ def _served_identity_check(events: list[dict[str, Any]]) -> FidelityCheck | None
             listed += f" (+{len(swapped) - 5} more)"
         notes.append(
             f"{len(swapped)} served call(s) sent exactly another recorded call's request, "
-            "and the two calls finished in the other order than they were made, so their "
-            f"replies appear swapped: {listed}"
+            "and the two calls finished in the other order than they were made, or each "
+            f"was sent the other's, so their replies appear swapped: {listed}"
+        )
+    if unknown:
+        notes.append(
+            f"{len(unknown)} served call(s) may have been given another call's reply: their "
+            "requests differ only in dates or times from more than one recorded request, "
+            "and those calls finished in another order than they were made and were "
+            f"answered differently: {_listed_requests(unknown)}"
         )
     if uncertain:
         listed = ", ".join(
@@ -1501,7 +1522,7 @@ def model_request_check(
     (a heuristic). *enforced*: the
     check decides the verdict once a served request exists (else advisory)."""
     name = "model_request_content"
-    outcomes = [ev for ev in events if ev.get("event") == "model_request"]
+    outcomes = _request_outcomes(events)
     differing = [ev for ev in outcomes if ev.get("outcome") == "mismatched"]
     time_only = [ev for ev in outcomes if ev.get("outcome") == TIME_ONLY_OUTCOME]
     matched = sum(1 for ev in outcomes if ev.get("outcome") == "matched")

@@ -2261,10 +2261,15 @@ reply is served by the position at which its call finished at capture. A sent re
 that differs from the recorded one there, is exactly that of another recorded call with a
 different reply, and where the two calls finished in the other order than they were made,
 fails the replay and makes the check `null` (under `--allow-request-changes`: the check
-only, so `--require-faithful` still exits `4`). Calls that finish in the order they were
-made are not reported, however they overlap. **Not detected:** swaps where no sent request
-is exactly another call's (for example, all dates moved), calls that sent the same model
-and messages. **MCP tool results** (experimental, same check): when calls of one tool with
+only, so `--require-faithful` still exits `4`). The same holds, whatever the timing, when
+requests were exchanged among calls (each sent exactly the recorded request of the next one,
+round to the first). When every date moved, so that no sent request equals a record, parallel
+calls that differ only in dates, finished in another order than they were made and were
+answered differently make the check `null` without a divergence (`--require-faithful` exits
+`4`). Calls that overlap and finish in the order they were made, and are sent in that order,
+are not reported. **Not detected:** calls that finished in the order they were made and are
+made in another order with every date moved, and calls that sent the same model and messages.
+**MCP tool results** (experimental, same check): when calls of one tool with
 the same arguments, on one server or on servers that share a name or give none, ran at the
 same time and were answered differently, each served result may be another call's. The
 check is `null`, `replay_contract.tool_calls_answer_uncertain` counts the calls, and

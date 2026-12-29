@@ -379,8 +379,9 @@ def replay_cmd(
     failed), and one that cannot be compared gives not_compared. Messages that
     differ only in dates or times of day are noted, not failed (a heuristic),
     unless parallel replies appear swapped: the request is exactly another recorded
-    call's, the two finished in the other order than made, and their replies differ.
-    Other swaps (for example, all dates moved) are not detected.
+    call's, the two finished in the other order than made or were sent each other's
+    requests, and their replies differ. With all dates moved, such calls that
+    finished in another order than made give not_compared.
     Parallel MCP calls of one tool with the same arguments, on one server or on
     servers of the same or no name, that were answered differently give
     not_compared: each may have been given the other's result.

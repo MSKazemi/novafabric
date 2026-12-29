@@ -203,6 +203,7 @@ from novafabric.replay._request_compare import (
     REQUEST_CHANGES_ENV,
     REQUEST_CHANGES_FAIL,
     REQUEST_CHECK_REWRITTEN,
+    SWAPPED_REQUEST_EVENT,
     TIME_ONLY_OUTCOME,
     RecordedRequests,
     compare_request,
@@ -1448,6 +1449,11 @@ class MockModelDispatcher:
         self._served_rewritten = False
         #: Per queue, built when a request first differs from its record.
         self._recorded_requests: dict[str, RecordedRequests] = {}
+        #: ``(queue, position)`` of each request that differed from its record, and
+        #: how: what is reported if a later request shows the two were exchanged.
+        self._changed_requests: dict[tuple[str, int], tuple[list[str], str, str]] = {}
+        #: ``(queue, position)`` already reported as swapped.
+        self._reported_swaps: set[tuple[str, int]] = set()
         #: No model request without a recorded answer is sent: a strict replay, and
         #: an intervention without ``--permissive`` (whose policy stays ``warn``).
         self._refuses_live = divergence_policy != "warn" or (
@@ -2312,7 +2318,9 @@ class MockModelDispatcher:
         except Exception:  # noqa: BLE001 -- a request check never breaks a replay
             fields = None
         outcome = "not_checked" if fields is None else "mismatched" if fields else "matched"
-        swapped = False
+        swapped = uncertain = False
+        ring: list[int] = []
+        recorded = None
         try:
             if fields:
                 recorded = self._recorded_requests.get(queue)
@@ -2320,12 +2328,15 @@ class MockModelDispatcher:
                     recorded = RecordedRequests(self._queues[queue], queue)
                     self._recorded_requests[queue] = recorded
                 swapped = recorded.swapped(idx, request)
+                ring = recorded.exchanged(idx, request)
+                swapped = swapped or bool(ring)
         except Exception:  # noqa: BLE001 -- no evidence of a swap
             pass
         try:
             # The exact request of another record outranks "only the clock moved".
             if fields and not swapped and differs_only_in_time(record, request, queue, fields):
                 outcome = TIME_ONLY_OUTCOME
+                uncertain = recorded is not None and recorded.may_be_swapped(idx)
         except Exception:  # noqa: BLE001 -- then it stays a mismatch
             pass
         self._events.emit(
@@ -2334,19 +2345,43 @@ class MockModelDispatcher:
             **({"fields": fields} if fields else {}),
             **({"reason": reason} if reason else {}),
             **({"swapped": True} if swapped else {}),
+            **({"uncertain": True} if uncertain and not swapped else {}),
         )
-        if fields and outcome == "mismatched" and self._request_changes_diverge:
-            self._report_request_change(queue, idx, record, request, fields, swapped)
-
-    def _report_request_change(
-        self, queue: str, idx: int, record: dict[str, Any], request: dict[str, Any],
-        fields: list[str], swapped: bool,
-    ) -> None:
-        surface = MODEL_SURFACES[queue]
+        if not fields:
+            return
         try:
             detail = describe_difference(record, request, queue, fields)
         except Exception:  # noqa: BLE001 -- the divergence is reported without detail
             detail = f"{', '.join(fields)} differ"
+        self._changed_requests[(queue, idx)] = (fields, detail, outcome)
+        if swapped:
+            self._reported_swaps.add((queue, idx))
+        for earlier in ring:
+            self._report_earlier_swap(queue, earlier)
+        if outcome == "mismatched" and self._request_changes_diverge:
+            self._report_request_change(queue, idx, record, detail, fields, swapped)
+
+    def _report_earlier_swap(self, queue: str, idx: int) -> None:
+        """A request already reported (as matching apart from times, or as a change)
+        turns out to have been exchanged with a later one."""
+        if (queue, idx) in self._reported_swaps or (queue, idx) not in self._changed_requests:
+            return
+        self._reported_swaps.add((queue, idx))
+        record = self._queues[queue][idx]
+        fields, detail, outcome = self._changed_requests[(queue, idx)]
+        self._events.emit(
+            SWAPPED_REQUEST_EVENT, surface=MODEL_SURFACES[queue], call_index=idx,
+            model_call_id=record.get("model_call_id"),
+        )
+        # A mismatch was already reported as one; a time-only difference was not.
+        if outcome != "mismatched" and self._request_changes_diverge:
+            self._report_request_change(queue, idx, record, detail, fields, True)
+
+    def _report_request_change(
+        self, queue: str, idx: int, record: dict[str, Any], detail: str,
+        fields: list[str], swapped: bool,
+    ) -> None:
+        surface = MODEL_SURFACES[queue]
         if swapped:
             detail += (
                 "; the request is exactly that of another recorded call, and the two "

@@ -83,6 +83,10 @@ ECHO_REWRITTEN = (
 TIME_ONLY_OUTCOME = "time_only"
 TIME_ONLY_NOTE = "request changed: time values only"
 
+#: Event: the ``model_request`` already logged for ``(surface, call_index)`` was
+#: exchanged with a later one, so it counts as mismatched and swapped.
+SWAPPED_REQUEST_EVENT = "model_request_swapped"
+
 _MONTH = (
     r"(?:January|February|March|April|May|June|July|August|September|October|November"
     r"|December|Jan|Feb|Mar|Apr|Jun|Jul|Aug|Sept|Sep|Oct|Nov|Dec)\.?"
@@ -358,6 +362,32 @@ def differs_only_in_time(
     return _digest(recorded) == _digest(sent)
 
 
+#: Most recorded requests walked to close one cycle of exchanged requests; a longer
+#: cycle is not reported.
+MAX_EXCHANGE_CYCLE = 64
+
+#: ``(starts with a system message, digest of the messages)``.
+_Key = tuple[bool, str]
+
+
+def _other_answer_on_the_wrong_side(
+    members: list[tuple[int, str, str]], *, later_start: bool
+) -> Iterator[int]:
+    """Of ``(position, started_at, answer)`` in scan order, the positions that an
+    earlier member in the scan, with another answer, started after (*later_start*)
+    or before. Two members of different answers are all that need keeping."""
+    kept: list[tuple[str, str]] = []
+    for position, started, answer in members:
+        if any(
+            a != answer and (s > started if later_start else s < started) for s, a in kept
+        ):
+            yield position
+        kept.append((started, answer))
+        kept.sort(reverse=later_start)
+        second = next((e for e in kept[1:] if e[1] != kept[0][1]), None)
+        kept = kept[:1] if second is None else [kept[0], second]
+
+
 class RecordedRequests:
     """One queue's recorded requests, to ask whether two replies were swapped.
 
@@ -371,25 +401,37 @@ class RecordedRequests:
         self._records = records
         self._queue = queue
         self._pack = next((p for r in records if (p := pack_of(r)) is not None), None)
-        #: ``(starts with a system message, digest of the messages)`` -> positions.
-        self._exact: dict[tuple[bool, str], list[int]] = {}
+        #: Request -> the positions that recorded it.
+        self._exact: dict[_Key, list[int]] = {}
+        self._key_of: dict[int, _Key] = {}
         self._answers: dict[int, str] = {}
+        #: Recorded request -> request sent in its place -> the position it was sent at.
+        self._exchanges: dict[_Key, dict[_Key, int]] = {}
+        #: Positions another call's reply may have been written to, built on first use.
+        self._uncertain: set[int] | None = None
         for index, record in enumerate(records):
             recorded = _recorded_messages(record, queue)
             if recorded is None or rewritten_at_capture(record)[0]:
                 continue
             key = (_holds_system(recorded), _digest(_view(queue, recorded, self._pack)))
             self._exact.setdefault(key, []).append(index)
+            self._key_of[index] = key
 
-    def _equal(self, request: Mapping[str, Any]) -> Iterator[int]:
-        """The positions whose recorded model and messages are those of *request*."""
-        model = request.get("model")
+    def _sent_keys(self, request: Mapping[str, Any]) -> Iterator[_Key]:
+        """The recorded requests that *request* is exactly, model aside."""
         for system in (False, True):
             live = _sent_beside(system, request, self._queue)
             if live is None:
                 continue
             key = (system, _digest(_view(self._queue, live, self._pack)))
-            for index in self._exact.get(key, []):
+            if key in self._exact:
+                yield key
+
+    def _equal(self, request: Mapping[str, Any]) -> Iterator[int]:
+        """The positions whose recorded model and messages are those of *request*."""
+        model = request.get("model")
+        for key in self._sent_keys(request):
+            for index in self._exact[key]:
                 recorded = self._records[index].get("gen_ai.request.model")
                 if model is None or str(model) == recorded:
                     yield index
@@ -414,6 +456,71 @@ class RecordedRequests:
                     and self._answer(other) != self._answer(index)):
                 return True
         return False
+
+    def exchanged(self, index: int, request: Mapping[str, Any]) -> list[int]:
+        """The positions whose requests *request*, sent at *index*, shows were
+        exchanged: each was sent exactly the recorded request of the next, round to
+        the first, and they were not all answered alike. ``[]``: no such evidence.
+
+        Times play no part, so it holds for calls that finished in the order they were
+        made. A loop whose dates moved on by one run reads like a chain, never a ring.
+        """
+        own = self._key_of.get(index)
+        if own is None:
+            return []
+        found: list[int] = []
+        for target in (k for i in self._equal(request) if (k := self._key_of[i]) != own):
+            if not found:
+                path = self._path(target, own)
+                if path is not None and len({self._answer(i) for i in (*path, index)}) > 1:
+                    found = [*path, index]
+            self._exchanges.setdefault(own, {}).setdefault(target, index)
+        return found
+
+    def _path(self, start: _Key, goal: _Key) -> list[int] | None:
+        """The positions of the exchanges leading from *start* to *goal*."""
+        queue: list[tuple[_Key, list[int]]] = [(start, [])]
+        seen = {start}
+        for key, path in queue:
+            for target, position in self._exchanges.get(key, {}).items():
+                if target == goal:
+                    return [*path, position]
+                if target not in seen and len(seen) < MAX_EXCHANGE_CYCLE:
+                    seen.add(target)
+                    queue.append((target, [*path, position]))
+        return None
+
+    def may_be_swapped(self, index: int) -> bool:
+        """Whether the reply at *index* may be that of another call whose request is
+        the same apart from dates and times: the two finished in the other order than
+        they were made and were answered differently. For a request that differs from
+        its record in those values only, nothing says which of the two it is."""
+        if self._uncertain is None:
+            groups: dict[tuple[Any, bool, str], list[tuple[int, str, str]]] = {}
+            for position, record in enumerate(self._records):
+                recorded = _recorded_messages(record, self._queue)
+                started = record.get("started_at")
+                if (recorded is None or not isinstance(started, str)
+                        or rewritten_at_capture(record)[0]):
+                    continue
+                viewed = _without_time_values(_view(self._queue, recorded, self._pack))
+                key = (
+                    str(record.get("gen_ai.request.model")), _holds_system(recorded),
+                    _digest(viewed),
+                )
+                groups.setdefault(key, []).append((position, started, ""))
+            self._uncertain = set()
+            for group in groups.values():
+                if len(group) < 2:
+                    continue
+                members = [(p, s, self._answer(p)) for p, s, _ in group]
+                self._uncertain.update(
+                    _other_answer_on_the_wrong_side(members, later_start=True)
+                )
+                self._uncertain.update(
+                    _other_answer_on_the_wrong_side(members[::-1], later_start=False)
+                )
+        return index in self._uncertain
 
 
 def _label(value: Any) -> str:
