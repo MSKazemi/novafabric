@@ -309,3 +309,46 @@ def test_a_named_value_on_a_segment_cut_of_a_large_file_is_masked(
         head += b"x" * (offset - len(head) - 1) + b" "
         after, _ = _scan(tmp_path, "outputs/stdout.txt", head + _LINE + line * 500)
         assert after == head + _MASKED + line * 500, offset
+
+
+@pytest.mark.parametrize("codec", ["utf-16-le", "utf-16-be"])
+@pytest.mark.parametrize("bom", [False, True], ids=["no_mark", "mark"])
+@pytest.mark.parametrize("cut", ["odd_byte", "lone_surrogate"])
+def test_utf16_text_that_does_not_decode_cleanly_is_masked_and_keeps_its_bytes(
+    tmp_path: Path, codec: str, bom: bool, cut: str
+) -> None:
+    mark = "\ufeff".encode(codec) if bom else b""
+    before, after_ = "a line of an ordinary log\n", "and one more line of it\n"
+    if cut == "odd_byte":
+        extra = b"x"  # a log cut in the middle of a character
+    else:
+        after_ += "\ud800 half a character\n"
+        extra = b""
+
+    def written(value_line: str) -> bytes:
+        text = before + value_line + after_
+        return mark + text.encode(codec, "surrogatepass") + extra
+
+    after, proof = _scan(tmp_path, "outputs/stdout.txt", written(_LINE.decode()))
+
+    assert after == written(_MASKED.decode())
+    assert [f["rule_id"] for f in proof["findings"]] == ["named-secret-value"]  # type: ignore[attr-defined]
+
+
+@pytest.mark.parametrize("codec", ["utf-16-le", "utf-16-be"])
+@pytest.mark.parametrize("secret_in_plain_part", [False, True], ids=["utf16", "both"])
+@pytest.mark.parametrize("lines", [1, 40], ids=["short_tail", "long_tail"])
+def test_utf16_appended_to_a_log_that_starts_as_plain_text_is_masked(
+    tmp_path: Path, codec: str, secret_in_plain_part: bool, lines: int
+) -> None:
+    plain = b"a plain line\n" * 3
+    masked_plain = plain
+    if secret_in_plain_part:
+        plain, masked_plain = plain + _LINE, plain + _MASKED
+    rest = "a line of the other program\n" * lines
+
+    after, _ = _scan(
+        tmp_path, "outputs/stdout.txt", plain + (rest + _LINE.decode()).encode(codec)
+    )
+
+    assert after == masked_plain + (rest + _MASKED.decode()).encode(codec)

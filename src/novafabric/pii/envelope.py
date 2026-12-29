@@ -378,13 +378,14 @@ def _render_obj(obj: Any, path: str, ref: str, keyring: EnvelopeKeyring | None,
 _UTF16_SAMPLE_BYTES = 4096
 
 
-def utf16_encoding(head: bytes) -> str | None:
+def utf16_encoding(head: bytes, errors: str = "strict") -> str | None:
     """``utf-16-le``/``utf-16-be`` when *head*, a file's start, reads as UTF-16 text.
 
     Decided by a byte order mark, else by NULs in the high byte of most characters.
     The sample must also decode to printable text, so that arrays of small integers
     stay binary. The byte order is named, so a mark stays in the text and a rewrite
-    keeps it.
+    keeps it. *errors* is for the sample's decoding; ``surrogatepass`` reads half a
+    surrogate pair as one unprintable character.
     """
     sample = head[: _UTF16_SAMPLE_BYTES]
     half = len(sample) // 2
@@ -404,7 +405,7 @@ def utf16_encoding(head: bytes) -> str | None:
             return None
     try:
         # Incremental: the sample may end inside a surrogate pair.
-        text = codecs.getincrementaldecoder(encoding)().decode(sample)
+        text = codecs.getincrementaldecoder(encoding)(errors).decode(sample)
     except UnicodeDecodeError:
         return None
     printable = sum(c.isprintable() or c in "\t\r\n\ufeff" for c in text)

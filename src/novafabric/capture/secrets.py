@@ -3233,27 +3233,38 @@ def _with_quotes_of(masked: str, original: str) -> str:
 _UTF16_BOMS = {codecs.BOM_UTF16_LE: "utf-16-le", codecs.BOM_UTF16_BE: "utf-16-be"}
 
 
-def _utf16_text(data: bytes, ref: str) -> tuple[bytes, str, str] | None:
-    """``(mark, codec, text)`` of a text file written as UTF-16, else None.
+def _utf16_text(data: bytes, ref: str) -> tuple[bytes, str, str, bytes] | None:
+    """``(head, codec, text, tail)`` of a text file written as UTF-16, else None.
 
     With a byte-order mark, as PowerShell's ``>`` writes, or without one where the
-    NUL bytes and printable characters show UTF-16 text (``mark`` is then empty).
-    Read as bytes, no rule sees a value in it.
+    NUL bytes and printable characters show UTF-16 text. Read as bytes, no rule sees
+    a value in it. ``head`` is what comes before the text: the mark, nothing, or the
+    lines of a log that starts as plain text and has UTF-16 appended. ``tail`` is
+    the odd byte of a text cut inside a character. Half a surrogate pair stays in
+    ``text``, so a rewrite with ``surrogatepass`` keeps every byte.
     """
     if not ref.lower().endswith(_TEXT_SUFFIXES) or data.startswith(codecs.BOM_UTF32_LE):
         return None
-    mark = data[:2]
-    codec = _UTF16_BOMS.get(mark)
+    head = data[:2]
+    codec = _UTF16_BOMS.get(head)
     if codec is None:
         from novafabric.pii.envelope import utf16_encoding  # noqa: PLC0415 - heavy
 
-        mark, codec = b"", utf16_encoding(data)
+        # Plain lines before the line of the first NUL byte are read as plain text,
+        # however much UTF-16 follows them.
+        head = data[: data.rfind(b"\n", 0, max(0, data.find(b"\0"))) + 1]
+        plain = head.strip() and len(head.translate(None, _CONTROL_BYTES)) == len(head)
+        codec = utf16_encoding(data[len(head) :], "surrogatepass") if plain else None
+        if codec is None:
+            head, codec = b"", utf16_encoding(data, "surrogatepass")
         if codec is None:
             return None
+    end = len(data) - (len(data) - len(head)) % 2
     try:
-        return mark, codec, data[len(mark):].decode(codec)
+        text = data[len(head) : end].decode(codec, "surrogatepass")
     except UnicodeDecodeError:
         return None
+    return head, codec, text, data[end:]
 
 
 def _between_stray_bytes(text: str) -> Iterator[tuple[int, int]]:
@@ -4114,15 +4125,21 @@ class SecretScannerV0:
         )
 
     def _mask_utf16(
-        self, ref: str, kind: str, original: bytes, wide: tuple[bytes, str, str],
+        self, ref: str, kind: str, original: bytes, wide: tuple[bytes, str, str, bytes],
         file_mode: int, hash_before: str,
     ) -> tuple[dict[str, Any], list[dict[str, Any]], int] | None:
         """Mask UTF-16 text as any text, written back as it was; None when nothing matches."""
-        mark, codec, text = wide
-        findings = self._span_findings(text, _RULES, kind, ref, 0)
+        head, codec, text, tail = wide
+        plain = head.decode("utf-8", errors="surrogateescape")
+        findings = self._span_findings(plain, _RULES, kind, ref, 0)
+        findings += self._span_findings(text, _RULES, kind, ref, 0)
         if not findings:
             return None
-        redacted = mark + self._redact_text(text).encode(codec, errors="replace")
+        redacted = (
+            self._redact_text(plain).encode("utf-8", errors="surrogateescape")
+            + self._redact_text(text).encode(codec, errors="surrogatepass")
+            + tail
+        )
         self._replace(ref, redacted, file_mode)
         return (
             self._target(
