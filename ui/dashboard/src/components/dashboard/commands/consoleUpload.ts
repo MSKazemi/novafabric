@@ -91,7 +91,8 @@ export function plainParams(
 ): Record<string, unknown> {
   const params: Record<string, unknown> = readParams(cmd, values, operation.params);
   for (const name of operation.lists ?? []) {
-    if (name in params) params[name] = [params[name]];
+    // A repeatable field gives a list already.
+    if (name in params && !Array.isArray(params[name])) params[name] = [params[name]];
   }
   return params;
 }

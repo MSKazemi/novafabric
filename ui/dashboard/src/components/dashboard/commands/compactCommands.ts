@@ -12,6 +12,8 @@ export interface CompactExtra {
   type?: Exclude<FieldType, 'text'>;
   required?: true;
   argv?: true;
+  /** A repeatable option: the form takes one value per line and writes the flag for each. */
+  multiple?: true;
   defaultValue?: string;
   options?: readonly string[];
   offFlag?: string;
@@ -27,6 +29,11 @@ export type CompactCommand = readonly [
   description: string,
   fields: readonly CompactField[],
 ];
+
+/** The values of a repeatable field: one per line, blank lines left out. */
+export function linesOf(value: string): string[] {
+  return value.split('\n').filter((line) => line.trim() !== '');
+}
 
 /** `clash`: an option has the name of this argument, and a form holds one value per key. */
 function expandField([name, hint, extra]: CompactField, clash: boolean): CommandField {

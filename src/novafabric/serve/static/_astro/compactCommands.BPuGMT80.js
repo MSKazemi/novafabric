@@ -1,0 +1,2 @@
+function e(e){return e.split(`
+`).filter(e=>e.trim()!==``)}function t([e,t,n],r){return{label:e,type:`text`,...e.startsWith(`--`)?{key:e.slice(2),hint:t||`Option ${e}.`,flag:e}:{key:r?`${e}-argument`:e,hint:t||`Positional argument <${e.replaceAll(`-`,`_`)}>.`,positional:!0},...n}}function n(e,n){return e.map(([e,r,i,a])=>{let o=`nova ${e}`,s=new Set(a.map(([e])=>e));return{id:o.replaceAll(` `,`-`),name:o,journey:r,description:i,fields:a.map(e=>t(e,s.has(`--${e[0]}`))),docsPath:n.docsPath,generated:!0}})}export{e as n,n as t};

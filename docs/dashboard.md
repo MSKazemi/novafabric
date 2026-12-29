@@ -163,6 +163,10 @@ of sixty-six read commands can also [run on the server](#parity-classification-a
 - **Options that are on by default** (`capture --daemon`, `aibom generate --include-datasets`,
   `kg build --validate`, `kg build-provenance --validate`) start ticked. Clearing one writes its off flag,
   for example `--no-daemon`.
+- **A repeatable option takes one value per line** *(experimental)*. The command repeats the option for
+  each line (`--score accuracy=1 --score tone=pass`); blank lines are left out. A required one that holds
+  no line blocks Copy. The `--runner-option` fields of `nova capture` are the four Docker fields, not a
+  free list.
 
 The form knows what the `nova` parser requires, and a few values the curated forms mark as required. It
 does not know rules between options, such as *a capsule directory or `--all`*: there the command itself
@@ -2160,6 +2164,11 @@ The supported deployment is the bundled one: the dashboard and the server come f
 | A flag-dependent capability left off (`topology` without `--topology`) | Configuration, not a version difference: names the flag | "a flag left off is configuration, not a version difference" |
 | Topology viewer | Ships in the same wheel and is served by the same server; since this change *(experimental)* it reads `GET /api/version` once and shows a notice when the contract MAJOR differs, or the server's `identity.topology_protocols` lacks the stream protocol or a data format the viewer decodes. It blocks nothing, and says nothing about an answer it cannot read. A viewer opened on another origin receives a read-only credential from the server (`POST /api/topology/credential`, since v0.121.0); a server without that route gives it nothing and the viewer says its token is missing | `server-compat.test.tsx`, `test_topology_viewer_version_pins.py`, `test_topology_viewer_credential.py`, `topology-launcher-url.test.ts` |
 | A browser holding an old page after an upgrade | The server answers every HTML page with `Cache-Control: no-cache` (since v0.121.0), so the browser asks again before using it; the hashed files under `/_astro/` and `/topology/assets/` are left to the browser, and a new build names them differently | `test_static_html_is_revalidated.py` |
+
+**NOT_RUN:** the topology viewer of one release against a running server of another. Its notice is
+checked with constructed `/api/version` answers only (`server-compat.test.tsx`), and the two-release
+browser check (`mixed-version.spec.ts`) does not open the viewer. A live topology stream from a server
+that speaks another protocol version has not been run.
 
 **Not supported and not tested:** the dashboard served from one release against a server of another
 (a standalone UI with a remote backend), and any N/N-1 promise between releases. When the contract

@@ -237,6 +237,19 @@ function CommandForm({
                     />
                   );
                 }
+                if (field.multiple) {
+                  return (
+                    <textarea
+                      id={`cmd-field-${field.key}`}
+                      rows={2}
+                      disabled={field.key in set || field.key in named}
+                      value={values[field.key] ?? ''}
+                      onChange={(e) => setField(field.key, e.target.value)}
+                      placeholder={field.required ? '(required, one value per line)' : '(optional, one value per line)'}
+                      className={`${FIELD_EDGE} w-full rounded bg-[var(--color-bg-raised)] px-3 py-1.5 text-sm font-mono text-[var(--color-text)] placeholder:text-[var(--color-text-faint)] focus:outline-none`}
+                    />
+                  );
+                }
                 const listId = field.type === 'text' && 'suggestions' in field && field.suggestions?.length
                   ? `datalist-${field.key}`
                   : undefined;
