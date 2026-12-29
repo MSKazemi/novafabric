@@ -6978,6 +6978,7 @@ def create_app(
                 RelistError,
                 explained_by_redaction,
                 matching_entries,
+                moved_by_redaction,
                 relist,
                 relist_lock,
                 shown_names,
@@ -7143,6 +7144,7 @@ def create_app(
                                 cdir, [*staged.refs, proof_path.name, "model-calls.jsonl"]
                             )
                             accepted = explained_by_redaction(cdir, prior)
+                            moved = moved_by_redaction(cdir, prior)
                         except Exception as e:
                             raise _NotWrittenError(type(e).__name__) from e
                         writing = True
@@ -7157,17 +7159,17 @@ def create_app(
                         except Exception as e:
                             raise _WritesUnfinishedError(type(e).__name__) from e
                         try:
-                            relist(cdir, listed | accepted, created=new_blobs)
+                            relist(cdir, listed | accepted, created=new_blobs + moved)
                         except RelistError as e:
-                            # Redacted all the same; `nova redact` accounts for the files
-                            # and lists them.
+                            # Redacted all the same; a `nova redact` run lists what the
+                            # proof accounts for and names any other file.
                             logger.warning(
                                 "redact: evidence_digests of %s not updated (%s)", cdir.name, e
                             )
                         else:
-                            if accepted:
+                            if accepted or moved:
                                 accepted_answer = {
-                                    "accepted_through_proof": shown_names(accepted),
+                                    "accepted_through_proof": shown_names([*accepted, *moved]),
                                     "unsafe_skips": shown_skips(prior),
                                 }
                                 logger.warning(

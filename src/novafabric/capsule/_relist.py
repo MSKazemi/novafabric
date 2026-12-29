@@ -18,6 +18,7 @@ import hashlib
 import json
 import logging
 import os
+import re
 import time
 from collections.abc import Iterable, Iterator, Mapping
 from contextlib import contextmanager
@@ -47,6 +48,8 @@ _PROOF = "redaction-proof.json"
 _EMPTY = "sha256:" + hashlib.sha256(b"").hexdigest()
 #: Longest wait for another of our writers of the same capsule; then the write goes on.
 _LOCK_WAIT_S = 10.0
+#: The name of a stored media blob: the digest of its bytes.
+_BLOB_REF = re.compile(r"outputs/([0-9a-f]{64})\.[a-z0-9]{1,16}")
 #: Most ``unsafe_skips`` of one proof put into output.
 MAX_SHOWN_SKIPS = 100
 
@@ -221,6 +224,32 @@ def explained_by_redaction(capsule_dir: Path, proof: Mapping[str, Any]) -> dict[
     ):
         explained[_PROOF] = listed[_PROOF]
     return explained
+
+
+def moved_by_redaction(capsule_dir: Path, proof: Mapping[str, Any]) -> tuple[str, ...]:
+    """Unlisted media blobs that *proof* records as made from a listed file now gone.
+
+    A redaction moves a rewritten blob to the name of its new bytes. When it could not
+    write the list, the new name is in no entry. It is taken only if the file holds
+    the bytes its name and *proof* say, and *proof* made them from the listed digest
+    of a file that is missing. The proof is not signed: a caller names these files.
+    """
+    listed = listed_digests(capsule_dir)
+    missing = _differences(capsule_dir, listed)[1]
+    gone = {listed[rel] for rel in missing}
+    recorded = proof.get("targets")
+    moved: set[str] = set()
+    for target in recorded if gone and isinstance(recorded, list) else []:
+        if not isinstance(target, dict) or target.get("skipped") is not False:
+            continue
+        ref, before = target.get("ref"), target.get("hash_before_redaction")
+        match = _BLOB_REF.fullmatch(ref) if isinstance(ref, str) else None
+        if match is None or ref in listed or not isinstance(before, str) or before not in gone:
+            continue
+        current = _sha256_of(capsule_dir, match[0])
+        if current == f"sha256:{match[1]}" == target.get("hash_after_redaction"):
+            moved.add(match[0])
+    return tuple(sorted(moved))
 
 
 def _only_skips_added(proof: Mapping[str, Any], listed: str) -> bool:

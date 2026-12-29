@@ -21,6 +21,7 @@ import yaml
 from typer.testing import CliRunner
 
 from novafabric.capsule._relist import (
+    RelistError,
     listed_digests,
     matching_entries,
     relist,
@@ -463,3 +464,73 @@ def test_nova_redact_lists_both_names_of_the_same_rewritten_bytes(
     assert done.exit_code == 0, (done.output, done.exception)
     assert len(list((capsule / "outputs").glob("*.*"))) == 2
     _assert_valid_and_listed(capsule)
+
+
+def _assert_proof_matches_the_disk(capsule: Path) -> None:
+    proof = json.loads((capsule / "redaction-proof.json").read_text())
+    for target in proof["targets"]:
+        ref = target["ref"]
+        if ref != "model-calls.jsonl" and not ref.startswith("outputs/"):
+            continue
+        path = capsule / ref
+        data = path.read_bytes() if path.is_file() else b""
+        assert target["hash_after_redaction"] == f"sha256:{hashlib.sha256(data).hexdigest()}", ref
+    refs = {t["ref"] for t in proof["targets"]}
+    assert {f"outputs/{p.name}" for p in (capsule / "outputs").glob("*.*")} <= refs
+
+
+@pytest.mark.parametrize("doc", [TEXT_DOC, BINARY_DOC], ids=["rewritten", "dropped"])
+def test_the_redaction_proof_matches_the_media_left_on_disk(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, doc: bytes
+) -> None:
+    capsule = _captured_by_older_rules(tmp_path, monkeypatch, doc)
+
+    done = runner.invoke(app, ["redact", str(capsule)])
+
+    assert done.exit_code == 0, done.output
+    _assert_proof_matches_the_disk(capsule)
+
+
+def test_a_rerun_repairs_the_digests_a_failed_listing_left(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    capsule = _captured_by_older_rules(tmp_path, monkeypatch, TEXT_DOC)
+
+    def refuse(*args: object, **kwargs: object) -> None:
+        raise RelistError("no space left")
+
+    with monkeypatch.context() as failing:
+        failing.setattr("novafabric.cli.redact.relist", refuse)
+        first = runner.invoke(app, ["redact", str(capsule)])
+    assert first.exit_code == 1, first.output
+    assert stale_entries(capsule) != ()
+
+    again = runner.invoke(app, ["redact", str(capsule)])
+
+    assert again.exit_code == 0, again.output
+    _assert_agrees(capsule, _media(capsule))
+    _assert_valid_and_listed(capsule)
+    _assert_proof_matches_the_disk(capsule)
+
+
+def test_a_rerun_does_not_list_a_file_no_redaction_made(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    capsule = _captured_by_older_rules(tmp_path, monkeypatch, TEXT_DOC)
+    (capsule / "outputs" / "planted.txt").write_text("added by hand\n")
+
+    for _ in range(2):
+        done = runner.invoke(app, ["redact", str(capsule)])
+        assert done.exit_code == 0, done.output
+
+    assert "outputs/planted.txt" not in listed_digests(capsule)
+
+
+@pytest.mark.usefixtures("sealing")
+@pytest.mark.parametrize("doc", [TEXT_DOC, BINARY_DOC], ids=["rewritten", "dropped"])
+def test_the_proof_of_a_capture_matches_the_media_left_on_disk(
+    tmp_path: Path, doc: bytes
+) -> None:
+    capsule = _capture_doc(tmp_path, doc)
+
+    _assert_proof_matches_the_disk(capsule)

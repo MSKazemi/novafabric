@@ -6,7 +6,7 @@ import hmac
 import json
 import os
 import sys
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
@@ -32,6 +32,7 @@ from novafabric.capsule._relist import (
     RelistError,
     explained_by_redaction,
     matching_entries,
+    moved_by_redaction,
     relist,
     relist_lock,
     shown,
@@ -574,7 +575,7 @@ def _earlier_proof(path: Path) -> dict[str, Any]:
 
 
 def _say_accepted(
-    accepted: dict[str, str],
+    accepted: Iterable[str],
     proof: dict[str, Any],
     entry: dict[str, Any],
     *,
@@ -626,7 +627,8 @@ def _relist_and_say(
     except RelistError as exc:
         console.print(
             f"[red]✗[/red] redacted, but capsule.yaml's evidence_digests was not updated: "
-            f"{escape(str(exc))}. Fix the cause and run `nova redact` again.",
+            f"{escape(str(exc))}. Fix the cause and run `nova redact` again: it lists what "
+            "the redaction proof accounts for and names any other file.",
             soft_wrap=True,
         )
         raise typer.Exit(code=1) from None
@@ -969,6 +971,7 @@ def redact_cmd(
                                 [*staged.refs, proof_path.name, "model-calls.jsonl"],
                             )
                             accepted = explained_by_redaction(capsule_dir, earlier_proof)
+                            moved = moved_by_redaction(capsule_dir, earlier_proof)
                             writing = True
                             staged.commit(operation="nova redact")
                             # A stored media blob is named by its bytes: a rewritten
@@ -984,10 +987,10 @@ def redact_cmd(
                             )
                             _write_proof(proof_path, proof)
                         _relist_and_say(
-                            capsule_dir, listed | accepted, entry, created=new_blobs
+                            capsule_dir, listed | accepted, entry, created=new_blobs + moved
                         )
                         _say_accepted(
-                            accepted, earlier_proof, entry,
+                            [*accepted, *moved], earlier_proof, entry,
                             skips_dropped=clear_unsafe_skips,
                         )
                 except BaseException:

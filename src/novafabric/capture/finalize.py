@@ -30,7 +30,7 @@ import os
 import shutil
 import stat
 import sys
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -116,12 +116,17 @@ def settle_masked_media(
     A rewritten blob is scanned once more first (masking one of two keys written
     together can uncover the other), so the name it takes is of its final bytes.
     Fail-open: a failure is logged and leaves a mismatch ``nova validate`` reports.
-    Returns the proof, with that second scan folded in.
+    Returns the proof, with that second scan and the blobs' new names folded in, so
+    its hashes are of the files as they are left.
     """
     from novafabric.capture.media import (  # noqa: PLC0415
+        iter_media_parts,
         masked_media_refs,
         reconcile_masked_media,
     )
+
+    def refs() -> list[Any]:
+        return [media.get("blob_ref") for _, media in iter_media_parts(capsule_dir)]
 
     try:
         for ref in masked_media_refs(capsule_dir, proof):
@@ -130,13 +135,51 @@ def settle_masked_media(
             )
             for target in targets:
                 proof = scanner.fold_rescan(proof, target, findings)
-        reconcile_masked_media(capsule_dir, proof)
+        before = refs()
+        if reconcile_masked_media(capsule_dir, proof):
+            # The same parts in the same order: only what each one names changed.
+            proof = _record_moved_blobs(capsule_dir, proof, zip(before, refs()))
     except Exception as exc:  # noqa: BLE001 -- never fails the capture
         logger.warning(
             "novafabric: media references not updated after masking (%s)",
             type(exc).__name__,
         )
     return proof
+
+
+def _record_moved_blobs(
+    capsule_dir: Path,
+    proof: dict[str, Any],
+    pairs: Iterable[tuple[Any, Any]],
+) -> dict[str, Any]:
+    """Record in *proof* what became of each blob a reference moved off.
+
+    *pairs* is ``(old, new)`` of every media reference, ``new`` None for a blob that
+    was dropped. The old name's target records a removed file and the new name gets
+    a target of its own, which keeps the digest of the bytes before redaction: a
+    later `nova redact` accounts for a file that could not be listed by it.
+    """
+    targets = [dict(target) for target in proof.get("targets", [])]
+    by_ref = {target["ref"]: target for target in targets}
+    for old, new in dict.fromkeys(pairs):
+        target = by_ref.get(old)
+        if target is None or old == new:
+            continue
+        if new is not None and new not in by_ref and (made := _digest_entry(capsule_dir, new)):
+            by_ref[new] = {
+                **target,
+                "ref": new,
+                "findings_count": 0,
+                "bytes_scanned": 0,
+                "hash_after_redaction": made["sha256"],
+            }
+            targets.append(by_ref[new])
+        if not os.path.lexists(capsule_dir / old):
+            target["hash_after_redaction"] = "sha256:" + hashlib.sha256(b"").hexdigest()
+    calls = by_ref.get("model-calls.jsonl")
+    if calls and (stream := _digest_entry(capsule_dir, "model-calls.jsonl")):
+        calls["hash_after_redaction"] = stream["sha256"]
+    return recompute_chain_hash({**proof, "targets": targets})
 
 
 def settle_redacted_media(
