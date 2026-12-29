@@ -850,6 +850,7 @@ const COMPACT: readonly CompactCommand[] = [
     ["--pubkey", "Public key you trust (PEM)"],
     ["--audit", "The audit log that was imported"],
     ["--otlp", "The OTLP/JSON trace export that was imported"],
+    ["--json", "Emit the result as JSON.", {"type": "toggle"}],
   ]],
   ["evidence runai import", "audit", "Sign a derived statement about one workload from saved Run:ai exports.", [
     ["--workloads", "Run:ai workload list export (JSON)", {"required": true}],

@@ -4,9 +4,11 @@ from __future__ import annotations
 
 import json
 import os
+import re
 from pathlib import Path
 from typing import Any
 
+import pytest
 from typer.testing import CliRunner
 
 from novafabric.capture._run_lock import lock_path
@@ -17,6 +19,7 @@ TRACE = "0af7651916cd43dd8448eb211c80319c"
 CALL_SPAN = "b7ad6b7169203331"
 API_SPAN = "53995c3f42cd8ad8"
 AUDIT_ID = "11111111-1111-4111-8111-111111111111"
+_ANSI = re.compile(r"\x1b\[[0-9;]*m")
 
 runner = CliRunner()
 
@@ -167,3 +170,60 @@ def test_bind_refuses_a_capture_that_was_never_redacted(tmp_path: Path) -> None:
     assert result.exit_code == 2
     assert "nova doctor --recover" in " ".join(result.output.split())
     assert "pods_get" not in result.output
+
+
+def test_verify_json_states_the_result_and_keeps_the_exit_code(tmp_path: Path) -> None:
+    p = _inputs(tmp_path)
+    assert _import(p).exit_code == 0
+
+    def verify(*extra: object) -> tuple[int, dict[str, Any]]:
+        result = _run("verify", p["statement"], *extra, "--json")
+        return result.exit_code, json.loads(result.stdout)
+
+    assert verify(*_sources(p)) == (0, {"check": "consistent", "reasons": []})
+    code, record = verify()
+    assert (code, record["check"]) == (3, "unknown")
+    assert record["reasons"]
+    p["audit"].write_text(p["audit"].read_text(encoding="utf-8") * 2, encoding="utf-8")
+    code, record = verify(*_sources(p))
+    assert (code, record["check"]) == (1, "invalid")
+    assert record["reasons"]
+
+
+def test_bind_does_not_allow_another_user_than_expected(tmp_path: Path) -> None:
+    p = _inputs(tmp_path)
+    assert _import(p).exit_code == 0
+    result = _bind(p, "--expected-user", "system:serviceaccount:agents:someone-else")
+    assert result.exit_code == 3
+    (call,) = json.loads(result.stdout)["calls"]
+    assert call["authorization"] == "unknown"
+    assert "unexpected_user" in call["reasons"]
+    expected = _bind(p, "--expected-user", "system:serviceaccount:agents:mcp-server")
+    assert expected.exit_code == 0
+
+
+def test_bind_of_a_capsule_without_tool_calls_is_not_a_pass(tmp_path: Path) -> None:
+    p = _inputs(tmp_path)
+    assert _import(p).exit_code == 0
+    (p["capsule"] / "tool-calls.jsonl").write_text("", encoding="utf-8")
+    result = _bind(p)
+    assert result.exit_code == 3
+    assert json.loads(result.stdout)["calls"] == []
+
+
+@pytest.mark.parametrize(
+    ("command", "options"),
+    [
+        ("import", ("--audit", "--namespace", "--key", "--since", "--until")),
+        ("verify", ("--pubkey", "--audit", "--otlp", "--json")),
+        ("bind", ("--statement", "--expected-user", "--output")),
+    ],
+)
+def test_help_names_the_options(command: str, options: tuple[str, ...]) -> None:
+    result = runner.invoke(
+        app, ["evidence", "k8s-audit", command, "--help"], env={"COLUMNS": "200"}
+    )
+    assert result.exit_code == 0
+    text = _ANSI.sub("", result.output)
+    for option in options:
+        assert option in text

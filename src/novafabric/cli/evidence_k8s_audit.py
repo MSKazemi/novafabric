@@ -15,6 +15,7 @@ from rich.console import Console
 from novafabric._capsule_fs import CapsuleEntryError
 from novafabric._capsule_incomplete import is_unfinished_capture, unredacted_capsule_message
 from novafabric.cli._markup import safe
+from novafabric.cli._output import emit_json
 from novafabric.cli.evidence_runai import _fail, _would_overwrite
 from novafabric.evidence.k8s_audit import (
     MAX_AUDIT_BYTES,
@@ -24,6 +25,7 @@ from novafabric.evidence.k8s_audit import (
     verify_k8s_audit_evidence,
 )
 from novafabric.evidence.k8s_tool_binding import BindingReport, bind_tool_calls_to_k8s_audit
+from novafabric.evidence.runai import verification_record
 from novafabric.evidence.signing import LocalSigner
 
 console = Console(emoji=False)
@@ -143,6 +145,7 @@ def k8s_audit_verify_cmd(
     pubkey: _PubkeyOpt = None,
     audit: _AuditOpt = None,
     otlp: _OtlpOpt = None,
+    json_out: Annotated[bool, typer.Option("--json", help="Emit the result as JSON.")] = False,
 ) -> None:
     """Check a derived statement offline against its sources and a pinned key.
 
@@ -152,6 +155,9 @@ def k8s_audit_verify_cmd(
     result = verify_k8s_audit_evidence(
         envelope, trusted_public_key_pem=public_pem, audit_log=audit, otlp_trace=otlp
     )
+    if json_out:
+        emit_json(json.dumps(verification_record(result)))
+        raise typer.Exit(code=_EXIT_CODES[result.status])
     _report(result.status, result.reasons)
 
 

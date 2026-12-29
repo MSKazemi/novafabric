@@ -18,6 +18,8 @@ Exit codes: 0 `PASS`, 1 `INVALID`, 2 unusable input or refused output, 3 `UNKNOW
 `import` writes the statement for 0, 1 and 3, so check the code. For `verify`, a `--pubkey` file
 that is not an Ed25519 public key gives `INVALID`, and an audit log or trace it cannot read gives
 `UNKNOWN`. `--collected-at` is copied as you wrote it and is not checked.
+`verify --json` prints `check` (`consistent`, `invalid` or `unknown`) and `reasons`, with the same
+exit codes. It prints nothing on stdout when the exit code is 2.
 
 The same from Python:
 

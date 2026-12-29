@@ -5808,7 +5808,7 @@ anchored here).
 ```text
 nova evidence k8s-audit import --audit FILE --namespace NS [--namespace NS ...] --key KEY.pem \
     -o STATEMENT [--otlp FILE] [--collected-at WHEN] [--since TIME] [--until TIME]
-nova evidence k8s-audit verify STATEMENT [--pubkey PUB.pem] [--audit FILE] [--otlp FILE]
+nova evidence k8s-audit verify STATEMENT [--pubkey PUB.pem] [--audit FILE] [--otlp FILE] [--json]
 nova evidence k8s-audit bind CAPSULE --statement STATEMENT [--pubkey PUB.pem] [--audit FILE] \
     [--otlp FILE] [--expected-user USER] [-o REPORT]
 ```

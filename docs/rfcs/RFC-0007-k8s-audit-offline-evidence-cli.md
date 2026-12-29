@@ -39,7 +39,7 @@ commands is recorded here.
 ```text
 nova evidence k8s-audit import --audit FILE --namespace NS [--namespace NS ...] --key PEM
     -o STATEMENT [--otlp FILE] [--collected-at TEXT] [--since TIME] [--until TIME]
-nova evidence k8s-audit verify STATEMENT [--pubkey PEM] [--audit FILE] [--otlp FILE]
+nova evidence k8s-audit verify STATEMENT [--pubkey PEM] [--audit FILE] [--otlp FILE] [--json]
 nova evidence k8s-audit bind CAPSULE --statement STATEMENT [--pubkey PEM] [--audit FILE]
     [--otlp FILE] [--expected-user USER] [-o REPORT]
 ```
@@ -142,3 +142,4 @@ between tenants.
 | 2026-12-24 | @MSKazemi | Checked against the code: every section filled, existing and proposed parts kept apart, exit codes and limits stated, open decisions listed. `bind` now refuses an unredacted capture and a hard link to a capsule file |
 | 2026-12-29 | @MSKazemi | Accepted as experimental, without a comment window |
 | 2026-12-29 | @MSKazemi | `--since` and `--until` added to `import` |
+| 2026-12-29 | @MSKazemi | `verify --json` added, with the shape that `runai verify --json` prints. |
