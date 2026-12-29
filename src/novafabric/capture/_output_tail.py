@@ -14,6 +14,9 @@ it is until they have all run:
 
 Operator maskers see one line at a time and cannot say what they would match, so with
 maskers or ``--pii-subject`` the noted end is the whole unfinished line.
+
+A batch scheduler writes its own report or note after the job's output, in the same
+file, so the job's unfinished end is the one before that text.
 """
 from __future__ import annotations
 
@@ -46,6 +49,15 @@ _SPACE = b" \t\r\n\f\v"
 _OPERATION = "the removal of an unfinished output end"
 _COPY_BYTES = 1 << 20
 _NOTE_MARK = b"[novafabric] "
+#: The first lines of the job report LSF appends to the ``-o`` file.
+_LSF_REPORT = b"-" * 60 + b"\nSender: LSF System"
+#: What begins a note Slurm or PBS appends to a job log, also when it follows an
+#: unfinished line of the job. Whole phrases: a job's own line that only starts like
+#: one (``srun: ...``) is still the job's.
+_SCHEDULER_NOTES = (
+    b"slurmstepd: error: ", b"srun: error: ", b"srun: forcing job termination",
+    b"srun: Job step ", b"srun: Terminating job step", b"=>> PBS: job killed",
+)
 #: Lines before the unfinished one tried as the unchanged text a cut is found by.
 _ANCHOR_LINES = 64
 _LINE_BREAK = re.compile(rb"\r\n|\r|\n")
@@ -144,17 +156,42 @@ def watch_output(
 
 
 def note_stream(
-    stream: str, data: bytes, ahead: bytes = b"", *, capped: bool = False, failed: bool = False
+    stream: str, data: bytes, ahead: bytes = b"", *, capped: bool = False, failed: bool = False,
+    job_log_end: bool = False,
 ) -> None:
     """A runner read *data*, which it will store, as *stream*; no-op outside a capture.
 
     *capped*: there was more than *data*, and *ahead* holds the start of it.
+    *job_log_end*: *data* and *ahead* reach the end of a batch job's log, where the
+    scheduler may have written after the job.
     """
     watch = _WATCH.get()
-    if watch is not None:
-        watch._ends[stream] = _StreamEnd(
-            len(data), watch.partial_length(data, ahead) if capped else None, failed
-        )
+    if watch is None:
+        return
+    length = len(data)
+    if job_log_end:
+        length = min(length, _scheduler_text_start(data + ahead))
+    cut = watch.partial_length(data, ahead) if capped and length == len(data) else None
+    watch._ends[stream] = _StreamEnd(length, cut, failed)
+
+
+def _scheduler_text_start(data: bytes) -> int:
+    """Where the text a batch scheduler wrote after the job's output begins;
+    ``len(data)`` when there is none."""
+    report = data.rfind(_LSF_REPORT)
+    if report >= 0:
+        # LSF leaves a blank line: that one line break is not the job's.
+        return report - (data[max(0, report - 1) : report] == b"\n")
+    start = len(data)
+    while start > max(0, len(data) - _WINDOW_BYTES):
+        line = _line_start(data, start)
+        found = [at for note in _SCHEDULER_NOTES if (at := data.find(note, line, start)) >= 0]
+        if not found:
+            break
+        start = min(found)
+        if start > line:  # the note follows the job's unfinished line
+            break
+    return start
 
 
 def _after_break(data: bytes | mmap.mmap, floor: int, stop: int) -> int:
@@ -225,15 +262,22 @@ def _own_lines_start(kept: mmap.mmap, own: bytes) -> int | None:
     None when the file no longer is that stream."""
     if kept[len(kept) - len(own) :] == own:
         return len(kept) - len(own)
-    marks = own.count(_NOTE_MARK)  # a masker rewrote one of those lines
-    if not marks:
+    # A stage rewrote one of those lines: find where the first of them begins.
+    marked = [m for m in (_LSF_REPORT, *_SCHEDULER_NOTES, _NOTE_MARK) if m in own]
+    if not marked:
         return None
+    mark = min(marked, key=own.find)
     at = len(kept)
-    for _ in range(marks):
-        at = kept.rfind(_NOTE_MARK, 0, at)
+    for _ in range(own.count(mark)):
+        at = kept.rfind(mark, 0, at)
         if at < 0:
             return None
-    return max(0, at - own.find(_NOTE_MARK))
+    return max(0, at - own.find(mark))
+
+
+def _is_scheduler_text(own: bytes) -> bool:
+    """Whether *own*, what follows the noted end, holds more than capture's lines."""
+    return bool(own) and not own.lstrip(b"\n").startswith(_NOTE_MARK)
 
 
 def _line_start(data: bytes | mmap.mmap, at: int) -> int:
@@ -399,12 +443,19 @@ def _remove_tail(
         # Mapped, not read: the file can be as large as the cap.
         with mmap.mmap(handle.fileno(), 0, access=mmap.ACCESS_READ) as kept:
             at = _own_lines_start(kept, stored[end:])
-            if at is None:
+            if at is not None:
+                cut, removed = _cut_point(kept, at, stored, end, length)
+                if cut == at:
+                    return None
+                own = _recounted(kept[at:], stream, removed)
+            elif _is_scheduler_text(stored[end:]):
+                # The scheduler's text cannot be told from the job's output any more:
+                # it goes with the unfinished end, so that no part of a value stays.
+                line = _after_break(stored, 0, end - length)
+                cut = line if _same_prefix(kept, stored, line) else 0
+                own = b""
+            else:
                 return None
-            cut, removed = _cut_point(kept, at, stored, end, length)
-            if cut == at:
-                return None
-            own = _recounted(kept[at:], stream, removed)
             digest = hashlib.sha256()
 
             def chunks() -> Iterator[bytes]:
