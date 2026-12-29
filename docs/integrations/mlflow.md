@@ -453,18 +453,23 @@ Commands that compare runs do average. `nova drift collect` takes the mean of al
 a run, and `nova trend --metric score:<name>` the mean over a time bucket.
 
 **Status: experimental.** Both now say what the mean hides. So do `nova query` and `nova view run` when
-they aggregate `score[<name>]`, and `nova diff --significance` and the `nova promote` significance gate,
-which count each score as one trial:
+they aggregate `score[<name>]`, the console's query panel and dashboard widgets, and
+`nova diff --significance` and the `nova promote` significance gate, which count each score as one
+trial:
 
 - scores of one name that **differ on the same subject**, with the number of cases;
 - the number of **imported human scores**, because nothing shows that a person gave them.
 
-The note goes to stderr; a trend report carries it in `warnings`, and the query JSON in
-`score_caveats`. It names the metric and counts, never
-a reviewer or a value. No number, exit code or JSON field of `drift collect` changes, so **the
-document you pass to a drift detector does not carry the note**. The console's query panel, dashboard
-widgets and other score views do not say either. `nova eval score list` shows each score. This was tried with a
-stand-in MLflow client and synthetic feedback only.
+The note goes to stderr. A trend report carries it in `warnings`; the query JSON, the console's query
+and widget answers, and the documents of `nova drift collect --json` carry it in `score_caveats`.
+`nova drift detect` and `nova drift silent-failure` print the note of a document they are given. It
+names the metric and counts, never a reviewer or a value, and no number or exit code changes.
+
+`nova experiment compare` (and `nova experiment run` with a baseline) says how many of the compared
+scores were imported human scores; an item has one score per metric, so nothing is averaged there. The
+console says the same in the warnings of its experiment comparison and of its score list. `nova eval
+score list` shows each score and marks an imported one. This was tried with a stand-in MLflow client
+and synthetic feedback only.
 
 ### Reviewer role
 

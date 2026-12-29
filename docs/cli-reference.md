@@ -2946,8 +2946,9 @@ of its two counts has no `total_tokens` (works today).
 When a query aggregates `score[<name>]`, it also says what the figure hides: scores of that name
 that differ on the same subject of one run, and human scores imported from another tool. The table
 notes it on stderr and the JSON adds `score_caveats` (a list of sentences with metric names and
-counts, never an evaluator or a value). Only the scores behind the answer are counted, and no
-figure or exit code changes (experimental).
+counts, never an evaluator or a value). The console's query panel and dashboard widgets show the
+same sentences. Only the scores behind the answer are counted, and no figure or exit code changes
+(experimental).
 - `--since 7d|24h|P30D|<RFC 3339>` / `--until <RFC 3339>` — time window over the
   capsule `created_at` (since inclusive, until exclusive; default: all history → now).
   A window whose `since` is not before its `until` is refused (exit 1, "empty time
@@ -3783,7 +3784,8 @@ no evidence rather than evidence of no drift.
 A note on stderr (experimental) says when scores of one name differ on the same subject, so that
 their mean hides a disagreement, and how many human scores were imported from another tool. It is
 given for every score name with `--emit runs`, for the sampled score with `--emit detect` and for
-`--quality-metric`. The document on stdout does not carry it.
+`--quality-metric`. The document on stdout carries it too, in the optional field `score_caveats`, and
+`nova drift detect` and `nova drift silent-failure` print it for the document they are given.
 
 `--emit root-cause` reads the lineage store rather than the capsule tree, so it
 needs no `--capsules`. A run **absent from the lineage graph is refused**: an empty

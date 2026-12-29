@@ -140,6 +140,8 @@ def _print_numeric_comparison(comparison: ExperimentComparison) -> None:
 
 
 def _print_comparison(comparison: ExperimentComparison, as_json: bool) -> None:
+    for note in comparison.score_caveats:  # stderr: --json output stays the record
+        typer.echo(f"note: {note}", err=True)
     if as_json:
         typer.echo(comparison.model_dump_json(indent=2))
         return

@@ -1838,13 +1838,26 @@ def _compared_scores(stores: ReadStores) -> Callable[[str], list[Score]]:
 
 
 def _eval_score_list(stores: ReadStores, params: ScoreListParams, most: int) -> Answer:
-    from novafabric.eval.scores import ScoreSource, score_records  # noqa: PLC0415
+    from novafabric.eval.scores import (  # noqa: PLC0415
+        ScoreSource,
+        effective_scores,
+        imported_human_note,
+        score_records,
+    )
 
     directory = _run_directory(stores, params.run_id)
     _hold_manifests(directory)  # before the seal check reads it
     warnings = _seal_warnings(stores, directory)
     source = ScoreSource(params.source) if params.source else None
-    records, cut = _cut(score_records(_run_scores(stores, directory), source), most)
+    scores = _run_scores(stores, directory)
+    imported = sum(
+        s.imported and s.source is ScoreSource.HUMAN
+        for s in effective_scores(scores)
+        if source is None or s.source is source
+    )
+    if imported:  # the records say `human`; the list must not read as reviews made here
+        warnings = (*warnings, imported_human_note(imported))
+    records, cut = _cut(score_records(scores, source), most)
     return Answer(records, cut, warnings)
 
 
@@ -1974,7 +1987,8 @@ def _experiment_compare(stores: ReadStores, params: CompareParams, most: int) ->
             scores_of=_compared_scores(stores),
             check=partial(_check_time, stores),
         )
-    return _cut_lists(comparison.model_dump(mode="json"), most, "per_item")
+    answer = _cut_lists(comparison.model_dump(mode="json"), most, "per_item")
+    return replace(answer, warnings=(*answer.warnings, *comparison.score_caveats))
 
 
 @contextmanager

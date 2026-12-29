@@ -419,6 +419,11 @@ function QueryPanelBody() {
               {reason}.
             </PartNotice>
           ))}
+          {result.score_caveats?.map((note) => (
+            <PartNotice key={note} role="note" testId="analytics-score-note" shown="About these scores:">
+              {note}.
+            </PartNotice>
+          ))}
           <UnusableCapsulesNotice block={result.unusable_capsules} />
           <DataTable
             columns={columns}

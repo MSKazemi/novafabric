@@ -405,6 +405,11 @@ export default function WidgetCard({
               <span>{data.index.capsule_count} capsules indexed</span>
             </div>
             {!cutAndEmpty && partNotices}
+            {data.score_caveats?.map((note) => (
+              <PartNotice key={note} role="note" testId="widget-score-note" shown="About these scores:">
+                {note}.
+              </PartNotice>
+            ))}
             <UnusableCapsulesNotice block={data.unusable_capsules} />
             <p className="font-mono overflow-x-auto whitespace-nowrap">$ {data.cli_equivalent}</p>
           </>

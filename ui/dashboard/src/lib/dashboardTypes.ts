@@ -150,6 +150,8 @@ export interface WidgetDataResponse {
   truncated: boolean;
   /** Why rows are missing, and what to do about it. Sent only when they are. */
   truncated_reasons?: string[];
+  /** What the score figures do not say. Sent only when there is something to say. */
+  score_caveats?: string[];
   index: { engine: string; built_at: string; capsule_count: number };
   tree_scope?: {
     scope: string;

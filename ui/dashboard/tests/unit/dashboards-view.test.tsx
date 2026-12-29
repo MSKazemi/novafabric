@@ -247,6 +247,15 @@ describe('DashboardsView', () => {
     expect(await screen.findByText(/1 unusable capsule was skipped/)).toHaveTextContent('bad-bare');
   });
 
+  it('says what the score figures of a widget do not say', async () => {
+    mocks.getWidgetData.mockResolvedValue(
+      widgetData({ score_caveats: ['1 human score(s) were imported from another tool'] }),
+    );
+    renderView();
+    const notes = await screen.findAllByTestId('widget-score-note');
+    expect(notes[0]).toHaveTextContent('About these scores: 1 human score(s) were imported from another tool.');
+  });
+
   it('draws a missing bar as a gap marker and says so', async () => {
     mocks.getWidgetData.mockResolvedValue(
       widgetData({ widget: { ...widgetData().widget, chart: 'bar', presentation: { chart: 'bar' } } }),
