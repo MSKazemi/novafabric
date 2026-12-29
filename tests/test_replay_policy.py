@@ -11,6 +11,8 @@ def _tc(tool_name: str = "send_email", mutation_class: str = "non-idempotent-wri
         "tool_call_id": "01ABC",
         "tool_name": tool_name,
         "mutation_class": mutation_class,
+        "arguments": {},
+        "result": {},
     }
 
 
@@ -246,3 +248,12 @@ def test_override_report_states_what_the_replay_will_do() -> None:
         policy, ReplayFlags(mode="mocked", allow_unknown_mutation=True)
     ).override_report(calls)
     assert {o["tool_name"]: o["honoured"] for o in flagged}["mcp_yes"] is True
+
+
+@pytest.mark.parametrize("missing", ["arguments", "result"])
+def test_a_record_without_its_call_or_answer_is_not_served_as_empty(missing: str) -> None:
+    ev = PolicyEvaluator({}, ReplayFlags(mode="mocked", allow_mutating=True))
+    call = {**_tc(), "transport": "mcp", "status": "success"}
+    assert ev.check_tool(call).decision == "mock"
+    del call[missing]
+    assert ev.check_tool(call).decision == "deny"

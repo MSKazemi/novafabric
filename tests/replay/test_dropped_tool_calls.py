@@ -26,7 +26,7 @@ MODELS, TOOLS, HEALTH = "model-calls.jsonl", "tool-calls.jsonl", "capture-health
 CODE = "tool_call_not_recorded"
 TOOL_CALL = json.dumps({
     "tool_call_id": "t-1", "tool_name": "search", "transport": "mcp", "status": "success",
-    "result": {"content": [{"type": "text", "text": "found"}]},
+    "arguments": {}, "result": {"content": [{"type": "text", "text": "found"}]},
 }) + "\n"
 
 

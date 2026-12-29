@@ -149,6 +149,7 @@ def test_distinct_not_served_reasons_are_listed_in_first_seen_order() -> None:
     records = [
         {
             "tool_name": "f", "transport": "python", "status": "success",
+            "arguments": {}, "result": "ok",
             "extensions": {
                 "io.novafabric.tool_surface": "langchain.tool",
                 "io.novafabric.langchain_tool_seam": "observed",
