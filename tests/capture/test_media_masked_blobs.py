@@ -12,6 +12,7 @@ import hashlib
 import json
 import sys
 import textwrap
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -19,7 +20,12 @@ import pytest
 import yaml
 from typer.testing import CliRunner
 
-from novafabric.capsule._relist import listed_digests, stale_entries
+from novafabric.capsule._relist import (
+    listed_digests,
+    matching_entries,
+    relist,
+    stale_entries,
+)
 from novafabric.capture.capsule import CapsuleWriter
 from novafabric.capture.finalize import finalize_in_process_capsule
 from novafabric.capture.media import (
@@ -383,3 +389,55 @@ def test_the_server_redaction_readdresses_a_blob_it_rewrites(
     assert done.status_code == 200, done.text
     _assert_agrees(capsule, _media(capsule))
     _assert_valid_and_listed(capsule)
+
+
+def _rewrite_media(capsule: Path, change: Callable[[int, dict[str, Any]], None]) -> None:
+    """Apply *change* to every media block, then list the stream as it now is."""
+    path = capsule / "model-calls.jsonl"
+    records = [json.loads(line) for line in path.read_text().splitlines()]
+    index = 0
+    for record in records:
+        for message in record["gen_ai.request.messages"]:
+            for part in message["content"]:
+                change(index, part["media"])
+                index += 1
+    before = matching_entries(capsule, ["model-calls.jsonl"])
+    path.write_text("".join(json.dumps(r) + "\n" for r in records))
+    relist(capsule, before)
+
+
+@pytest.mark.parametrize("size", [None, "many", [1], 1e999], ids=["null", "text", "list", "inf"])
+def test_nova_redact_finishes_when_a_media_block_has_no_usable_size(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, size: object
+) -> None:
+    capsule = _captured_by_older_rules(tmp_path, monkeypatch, TEXT_DOC)
+    _rewrite_media(capsule, lambda _i, media: media.update(byte_size=size))
+
+    done = runner.invoke(app, ["redact", str(capsule)])
+
+    assert done.exit_code == 0, (done.output, done.exception)
+    assert (capsule / "redaction-proof.json").is_file()
+    assert stale_entries(capsule) == ()
+    _assert_agrees(capsule, _media(capsule))
+
+
+def test_nova_redact_finishes_when_a_name_is_not_a_string(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    capsule = _captured_by_older_rules(tmp_path, monkeypatch, TEXT_DOC)
+    _rewrite_media(capsule, lambda i, media: i == 3 and media.update(blob_ref=["x"]))
+    manifest = yaml.safe_load((capsule / "capsule.yaml").read_text())
+    manifest["outputs"].append({"name": "odd", "path": ["x"]})
+    (capsule / "capsule.yaml").write_text(yaml.safe_dump(manifest))
+
+    done = runner.invoke(app, ["redact", str(capsule)])
+
+    assert done.exit_code == 0, (done.output, done.exception)
+    assert (capsule / "redaction-proof.json").is_file()
+    assert stale_entries(capsule) == ()
+    _assert_agrees_in(capsule, _media(capsule)[:3])
+
+
+def _assert_agrees_in(capsule: Path, parts: list[dict[str, Any]]) -> None:
+    (blob,) = (capsule / "outputs").glob("*.*")
+    assert {p["blob_ref"] for p in parts} == {f"outputs/{blob.name}"}

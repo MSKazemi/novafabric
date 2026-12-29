@@ -165,7 +165,9 @@ def settle_redacted_media(
     outputs = manifest.get("outputs") if isinstance(manifest, dict) else None
     if isinstance(outputs, list):
         kept = [
-            e for e in outputs if not (isinstance(e, dict) and e.get("path") in gone)
+            e
+            for e in outputs
+            if not (isinstance(e, dict) and isinstance(e.get("path"), str) and e["path"] in gone)
         ]
         manifest["outputs"] = kept + [after[ref] for ref in created]
         write_capsule_manifest(capsule_dir, _fast_yaml.dump(manifest))
