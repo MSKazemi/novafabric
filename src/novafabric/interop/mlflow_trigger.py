@@ -44,6 +44,7 @@ from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, field_validato
 
 from novafabric.assure.alarm import AlarmVerdict, RegressionAlarm
 from novafabric.assure.baseline import BaselineError, BaselinePin, verify_pin
+from novafabric.capsule._manifest_write import capsule_containing
 from novafabric.capture.secrets import redact_secrets_in_text
 from novafabric.interop.mlflow_outcomes import (
     Binding,
@@ -535,8 +536,7 @@ def write_trigger_report(report: TriggerReport, path: str | Path) -> Path:
     """
     target = Path(path)
     try:
-        folder = target.parent.resolve()
-        if any((above / "capsule.yaml").exists() for above in (folder, *folder.parents)):
+        if capsule_containing(target.parent) is not None:
             raise TriggerError("a report is not written inside a capsule")
         text = json.dumps(report.model_dump(mode="json"), indent=2) + "\n"
         # O_EXCL: never over a file, never through a link planted at the name.

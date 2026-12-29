@@ -474,6 +474,10 @@ def test_the_report_is_written_once_and_never_into_a_capsule(tmp_path: Path) -> 
     (tmp_path / "link").symlink_to(world.runs[0])
     with pytest.raises(TriggerError, match="capsule"):
         write_trigger_report(report, tmp_path / "link" / "trigger.json")
+    # A sealed capsule is one with or without its capsule.yaml.
+    (tmp_path / "sealed" / ".seal").mkdir(parents=True)
+    with pytest.raises(TriggerError, match="capsule"):
+        write_trigger_report(report, tmp_path / "sealed" / "trigger.json")
 
 
 _MODELS = {
