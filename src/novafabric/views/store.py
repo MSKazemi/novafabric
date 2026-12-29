@@ -318,6 +318,7 @@ def _save_view(
     check_export_directory(base)
     linked = _links_for_id(base, view.view_id)
     if linked:
+        check_held_output(*linked)  # under a hold, that is the reason given
         raise ViewLinkError(_link_error(linked[0]))
     existing = _files_for_id(base, view.view_id)
     if existing and not force:
