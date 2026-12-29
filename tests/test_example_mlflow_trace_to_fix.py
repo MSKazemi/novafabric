@@ -6,6 +6,8 @@ no MLflow package, server or network is used.
 
 from __future__ import annotations
 
+import functools
+import hashlib
 import importlib.util
 import json
 import shutil
@@ -220,3 +222,126 @@ def test_an_edited_output_breaks_the_seal(report: dict[str, Any], tmp_path: Path
     shutil.copytree(report["capsules"]["before"], forged)
     shutil.copy(after / "outputs" / "stdout.txt", forged / "outputs" / "stdout.txt")
     assert _failed(report, after=forged, seals=True) == {"seals_verify"}
+
+
+@functools.lru_cache(maxsize=1)
+def _handoff_module() -> ModuleType:
+    return _load("handoff")
+
+
+def _built(report: dict[str, Any], **changed: Any) -> dict[str, Any]:
+    recorded = Path(report["capsules"]["recorded"])
+    out = recorded.parent.parent
+    inputs: dict[str, Any] = {
+        "recorded": recorded,
+        "before": Path(report["capsules"]["before"]),
+        "after": Path(report["capsules"]["after"]),
+        "link_receipt": out / "link-receipt.json",
+        "score_receipt": out / "score-receipt.json",
+        "before_source": EXAMPLE / "agent.py",
+        "after_source": EXAMPLE / "agent_fixed.py",
+        "schema_file": EXAMPLE / "no-second-refund.schema.json",
+    }
+    built: dict[str, Any] = _handoff_module().build_handoff(**{**inputs, **changed})
+    return built
+
+
+def test_the_handoff_names_the_trace_the_capsules_the_code_and_the_result(
+    report: dict[str, Any],
+) -> None:
+    recorded = Path(report["capsules"]["recorded"])
+    link = json.loads((recorded.parent.parent / "link-receipt.json").read_text("utf-8"))
+
+    handoff = _built(report, issue_id="iss-1", base_commit="a" * 40, head_commit="b" * 40)
+
+    assert handoff["status"] == "ready_for_human_review"
+    assert handoff["mlflow"] == {
+        "issue_id": "iss-1",
+        "trace_id": "tr-wrong",
+        "run_id": link["mlflow_run_id"],
+    }
+    assert handoff["verdict"] == [
+        {"name": "refund_is_correct", "value": False, "grade": "imported_unverified"}
+    ]
+    assert handoff["capsules"]["recorded"]["run_id"] == recorded.name
+    assert handoff["capsules"]["recorded"]["linked_digest"] == link["capsule_digest"]
+    assert {c["run_id"] for c in handoff["capsules"].values()} == {
+        Path(p).name for p in report["capsules"].values()
+    }
+    for name, source in (("before", "agent.py"), ("after", "agent_fixed.py")):
+        digest = "sha256:" + hashlib.sha256((EXAMPLE / source).read_bytes()).hexdigest()
+        assert handoff["code"][name]["sha256"] == digest
+    assert handoff["code"]["base_commit"] == "a" * 40
+    assert handoff["code"]["head_commit"] == "b" * 40
+    assert handoff["check"]["fix_holds_on_the_recording"] is True
+    assert handoff["done_by_this_script"] == []
+    assert "reviewer" not in json.dumps(handoff["verdict"])
+
+
+def test_the_draft_pull_request_text_carries_the_same_references(
+    report: dict[str, Any], tmp_path: Path
+) -> None:
+    module = _handoff_module()
+    handoff = _built(report)
+
+    text = module.draft_pull_request(handoff)
+
+    for capsule in handoff["capsules"].values():
+        assert capsule["run_id"] in text and capsule["digest"] in text
+    assert handoff["mlflow"]["trace_id"] in text
+    assert "Draft" in text and "a person decides" in text
+    assert "iss-" not in text  # none was given, and none is made up
+    assert "production is fixed" in text
+
+
+def test_a_handoff_that_no_longer_matches_the_files_is_noticed(
+    report: dict[str, Any], tmp_path: Path
+) -> None:
+    module = _handoff_module()
+    handoff = _built(report)
+    other = tmp_path / "agent_fixed.py"
+    other.write_text((EXAMPLE / "agent_fixed.py").read_text("utf-8") + "# changed\n", "utf-8")
+
+    assert module.differences(handoff, _built(report)) == []
+    stale = module.differences(handoff, _built(report, after_source=other))
+
+    assert "code.after.sha256" in stale and "status" in stale
+
+
+@pytest.mark.parametrize(
+    ("changed", "status"),
+    [
+        ({"after_source": "agent.py", "after": "before"}, "fix_not_shown"),
+        ({"schema_file": "any"}, "no_failure_reproduced"),
+    ],
+    ids=["no-fix", "issue-marked-by-mistake"],
+)
+def test_the_handoff_never_calls_an_unshown_fix_ready(
+    report: dict[str, Any], tmp_path: Path, changed: dict[str, str], status: str
+) -> None:
+    given: dict[str, Any] = {}
+    if "after" in changed:
+        given["after"] = Path(report["capsules"]["before"])
+        given["after_source"] = EXAMPLE / changed["after_source"]
+    else:
+        given["schema_file"] = tmp_path / "any.schema.json"
+        given["schema_file"].write_text('{"type": "object"}', "utf-8")
+
+    assert _built(report, **given)["status"] == status
+
+
+def test_the_handoff_refuses_a_capsule_the_receipts_do_not_name(report: dict[str, Any]) -> None:
+    module = _handoff_module()
+    recorded = Path(report["capsules"]["recorded"])
+    (other,) = [p for p in recorded.parent.iterdir() if p.is_dir() and p != recorded]
+
+    with pytest.raises(module.HandoffError, match="link receipt"):
+        _built(report, recorded=other)
+
+
+def test_the_example_writes_its_handoff(report: dict[str, Any]) -> None:
+    out = Path(report["capsules"]["recorded"]).parent.parent
+    written = json.loads((out / "handoff.json").read_text("utf-8"))
+
+    assert written == _built(report)
+    assert (out / "draft-pull-request.md").read_text("utf-8").startswith("# Draft")

@@ -9,7 +9,8 @@ fixed code, and runs ``check.py``. After the link it writes nothing to
 MLflow, and it closes, merges and deploys nothing. Then it replays a second kind of bug,
 ``agent_error.py``, which ignores the error of a failed tool.
 
-Writes ``OUTPUT_DIR/report.json``. All data is invented.
+Writes ``OUTPUT_DIR/report.json``, and with ``handoff.py`` a draft pull request text.
+All data is invented.
 """
 
 from __future__ import annotations
@@ -170,6 +171,12 @@ def _flow(out: Path) -> dict[str, Any]:
     (out / "score-receipt.json").write_text(receipt.model_dump_json(indent=2), encoding="utf-8")
 
     capsules, fix = _replayed(recorded, program, ("agent.py", "agent_fixed.py"), SCHEMA, out)
+    paths = {name: str(path) for name, path in capsules.items()}
+    (out / "capsules.json").write_text(json.dumps(paths) + "\n", encoding="utf-8")
+    # The draft pull request text for a reviewer, from the same files. Nothing is sent.
+    from handoff import from_run, write
+
+    write(out, from_run(out))
 
     # A run known only from its trace has no program to start: replay refuses it.
     imported = write_ingest_capsule(ingest_otlp_json(OTLP_TRACE), out / "imported")

@@ -58,6 +58,25 @@ on the run's tag and the link receipt, neither of which is signed.
 Two traces lead nowhere, and the report says so. A trace without an MLflow run has no capsule. A
 capsule imported from a trace has no program to start, so `nova replay` refuses it.
 
+## Hand it to a reviewer
+
+`run.py` also writes `handoff.json` and `draft-pull-request.md` with [`handoff.py`](handoff.py): the
+MLflow trace and run, the verdict with its grade, the three capsules and their digests, the digests of
+both source files, the expectation and both receipts, the eight checks and what they do not show.
+Each reference is taken from the file it names. It refuses a capsule that the receipts do not name.
+The status is `ready_for_human_review` only when every check holds; `no_failure_reproduced` says that
+the recorded run already met the expectation, so the verdict that marked it may be wrong.
+
+```bash
+uv run python examples/mlflow-trace-to-fix/handoff.py /tmp/nova-trace-to-fix \
+  --issue <mlflow-issue-id> --base <commit> --head <commit>   # all three are yours, and optional
+uv run python examples/mlflow-trace-to-fix/handoff.py /tmp/nova-trace-to-fix --verify
+```
+
+`--verify` writes nothing and names every value of the saved `handoff.json` that no longer matches the
+files. The issue ID and the commits are recorded as you give them: nothing checks them. Nothing is
+sent: opening the pull request is yours.
+
 ## Use it with your own agent
 
 - Capture with `NOVA_CAPTURE_LEVEL=forensic`. Below it, `record.tool` results are not kept and the
@@ -90,6 +109,6 @@ uv run python examples/mlflow-trace-to-fix/check.py RECORDED BEFORE AFTER \
 - **That the trace and the capsule are one execution.** The link is what you stated, and MLflow tags
   can be changed by anyone with write access.
 
-It opens no pull request, closes no MLflow issue and deploys nothing. To hand the result on with an
+Nothing here opens a pull request, closes an MLflow issue or deploys. To hand the result on with an
 incident, see
 [`nova incident handover`](../../docs/cli-reference.md#nova-incident-handover-experimental).
