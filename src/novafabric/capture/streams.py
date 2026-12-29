@@ -31,5 +31,6 @@ CAPSULE_STREAMS: Final[frozenset[str]] = frozenset(
         "evaluator_events.jsonl",
         "reranker_events.jsonl",
         "vector_retrievals.jsonl",
+        "gateway_receipts.jsonl",
     }
 )

@@ -354,7 +354,12 @@ record.vector_retrieval(vector_store, *, phase="completed", operation="query",
                         collection=None, top_k=None, returned_count=None,
                         duration_ms=None, error=None, documents=None,
                         agent_id=None)
+record.gateway_receipt(configured, *, observations=(), usage=(), cost=(),
+                       latency=(), model_call_id=None)
 ```
+
+`gateway_receipt` (experimental) accepts only the closed fields of
+[AI gateway receipts](gateway-receipts.md), not free-text payloads.
 
 `network_event` and `human_approval` are deliberately **not** exposed: the
 wire-level hooks and `nova seal propose` own those streams, and a second

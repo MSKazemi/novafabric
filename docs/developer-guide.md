@@ -2002,6 +2002,7 @@ agent workflow:
 | `record_evaluator` | `evaluator_events.jsonl` | `EvaluatorScored` |
 | `record_reranker` | `reranker_events.jsonl` | `RerankerApplied` |
 | `record_vector_retrieval` | `vector_retrievals.jsonl` | `VectorRetrieval{Started,Completed,Failed}` (by `phase`) |
+| `record_gateway_receipt` (experimental) | `gateway_receipts.jsonl` | none: each line is a [gateway receipt](gateway-receipts.md) |
 
 ```python
 recorder = get_current_recorder()

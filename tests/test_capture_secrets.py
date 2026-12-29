@@ -131,6 +131,7 @@ def test_scan_targets_pinned_list() -> None:
         ("reranker_events.jsonl", "reranker-events"),
         ("vector_retrievals.jsonl", "vector-retrievals"),
         ("tool-permission-events.jsonl", "capsule-file"),
+        ("gateway_receipts.jsonl", "capsule-file"),
     ]
 
 

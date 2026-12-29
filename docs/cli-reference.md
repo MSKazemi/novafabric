@@ -4888,8 +4888,8 @@ Options:
 - the record streams `model-calls.jsonl`, `tool-calls.jsonl`, `trace.jsonl`,
   `tool-permission-events.jsonl`, `file_events.jsonl`, `network_events.jsonl`,
   `human_approvals.jsonl`, `state_transitions.jsonl`, `memory_operations.jsonl`,
-  `guardrail_events.jsonl`, `evaluator_events.jsonl`, `reranker_events.jsonl` and
-  `vector_retrievals.jsonl`;
+  `guardrail_events.jsonl`, `evaluator_events.jsonl`, `reranker_events.jsonl`,
+  `vector_retrievals.jsonl` and `gateway_receipts.jsonl` (experimental);
 - `capsule.yaml`, `env.lock`, `assets.jsonl`, `lineage.jsonl` and `file-effects.json`;
 - every file under `inputs/` and `outputs/`. Links are not followed.
 
@@ -9485,7 +9485,7 @@ A recorded event is a record in any of these streams: `model-calls.jsonl`, `tool
 `assets.jsonl`, `tool-permission-events.jsonl`, `file_events.jsonl`, `network_events.jsonl`,
 `human_approvals.jsonl`, `state_transitions.jsonl`, `memory_operations.jsonl`,
 `guardrail_events.jsonl`, `evaluator_events.jsonl`, `reranker_events.jsonl`,
-`vector_retrievals.jsonl`, `a2a-tasks.jsonl` and `bedrock-traces.jsonl`, or a span in
+`vector_retrievals.jsonl`, `gateway_receipts.jsonl`, `a2a-tasks.jsonl` and `bedrock-traces.jsonl`, or a span in
 `trace.jsonl`. Energy receipts and samples, `lineage.jsonl`, scores, comments and attestations
 are not events. Nor is a span NovaFabric writes about its own capture or import
 (`novafabric.capture`, `novafabric.otlp_ingest` and its grouping spans,

@@ -50,7 +50,7 @@ import logging
 import os
 import stat
 import time
-from collections.abc import Callable, Collection, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any, Protocol, TypeVar, overload
 
@@ -65,6 +65,7 @@ from novafabric.policies.capture_level import PAYLOAD_LEVELS
 __all__ = [
     "active",
     "file_event",
+    "gateway_receipt",
     "state_transition",
     "memory_operation",
     "guardrail",
@@ -301,6 +302,39 @@ def vector_retrieval(
             documents=documents,
             agent_id=agent_id,
         )
+
+
+def gateway_receipt(
+    configured: Mapping[str, Any],
+    *,
+    observations: Sequence[Mapping[str, Any]] = (),
+    usage: Sequence[Mapping[str, Any]] = (),
+    cost: Sequence[Mapping[str, Any]] = (),
+    latency: Sequence[Mapping[str, Any]] = (),
+    model_call_id: str | None = None,
+) -> None:
+    """Record one AI gateway route receipt into ``gateway_receipts.jsonl`` (experimental).
+
+    *configured* is what the client was set to call; the rest is what was reported,
+    each entry with its source (:mod:`novafabric.provenance.gateway_receipt`). Leave
+    out what nobody reported. A receipt holds identifiers and numbers only, so it is
+    the same at every capture level.
+    """
+    recorder = get_current_recorder()
+    if recorder is None:
+        return
+    receipt: dict[str, Any] = {"configured": configured}
+    for name, entries in (
+        ("observations", observations),
+        ("usage", usage),
+        ("cost", cost),
+        ("latency", latency),
+    ):
+        if entries:
+            receipt[name] = entries
+    if model_call_id is not None:
+        receipt["model_call_id"] = model_call_id
+    recorder.record_gateway_receipt(receipt)
 
 
 def _documents_from(result: Any) -> list[dict[str, Any]]:
