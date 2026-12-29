@@ -24,6 +24,7 @@ import { Skeleton } from '../../ui/Skeleton';
 import LoadError from '../../ui/LoadError';
 import ValueCell, { NoValue } from './ValueCell';
 import WidgetChart, { type DrawableChart } from './WidgetChart';
+import { SeriesSwatch } from '../../ui/chartSeries';
 import {
   KNOWN_CHARTS,
   buildChartModel,
@@ -181,13 +182,13 @@ function StatView({ data, measure, unit }: { data: WidgetDataResponse; measure: 
   );
 }
 
-function Legend({ names }: { names: string[] }) {
+function Legend({ names, kind }: { names: string[]; kind: 'line' | 'bar' }) {
   if (names.length < 2) return null;
   return (
     <ul className="flex flex-wrap gap-x-3 gap-y-1 text-2xs font-mono text-[var(--color-text-muted)]" aria-label="Series">
       {names.map((n, i) => (
         <li key={n} className="flex items-center gap-1">
-          <span aria-hidden="true" className="inline-block w-2 h-2 rounded-sm" style={{ background: SERIES_COLORS[i % SERIES_COLORS.length] }} />
+          <SeriesSwatch kind={kind} index={i} color={SERIES_COLORS[i % SERIES_COLORS.length]} />
           {n}
         </li>
       ))}
@@ -297,7 +298,7 @@ function WidgetBody({ data }: { data: WidgetDataResponse }) {
             unit={unit}
             label={`${data.widget.title}: ${chart} chart of ${measure} over ${model.categories.length} categories`}
           />
-          <Legend names={model.series.map((s) => s.name)} />
+          <Legend names={model.series.map((s) => s.name)} kind={chart === 'bar' ? 'bar' : 'line'} />
         </>
       )}
       {model.absent > 0 && (

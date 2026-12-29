@@ -3037,6 +3037,9 @@ keep working either way.
   in the eval trend and reads *fail* in the eval history; an eval run's metrics read *passed* or
   *failed*, and a significant change in an eval comparison reads *significant*; an old entry under
   **Resume Last Session** reads *may be stale*.
+- **Chart series differ by more than colour.** On the Analytics, Reports and Dashboards charts the
+  first series is solid; each further line has its own dash and point shape, each further bar its
+  own hatch, and the legend shows the same mark. Exported SVG and PNG images keep them.
 - **A selected control has a bar and says that it is selected.** The chosen filter, view, time range,
   file, report, asset, version or run carries a bar on its bottom edge, the same one in every view
   and in the sidebar, and a screen reader hears it as pressed, selected or current (WCAG 1.4.1, 4.1.2). The bar is
@@ -3362,9 +3365,7 @@ in a real high-contrast session.
   (`forced-colors`) mode in a real session. Real-screen-reader results are NOT_RUN.
 - **Colour-only state was checked by reading the code, not by a person.** Every use of a status
   colour in the dashboard's components was read, and the places found were fixed (see *Status
-  marks have a shape and a name* above). Not covered: the live topology viewer, a separate package;
-  and the series of the dashboard charts, which are matched to their legend by colour (the name
-  also shows on hover).
+  marks have a shape and a name* above). Not covered: the live topology viewer, a separate package.
 - **The other accessibility checks cover only part of the 30 views** (shell, sidebar, dialogs,
   palette, toasts, Evidence list, data table, form labels everywhere; then the run **Events**
   view and failed-runs strip, the per-check verification list, the replay workspace, the

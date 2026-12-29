@@ -1,5 +1,6 @@
-import { useMemo, type ReactElement } from 'react';
+import { useId, useMemo, type ReactElement } from 'react';
 import ChartCard from '../ui/ChartCard';
+import { SeriesPatterns, SeriesSwatch, seriesDash, seriesFill } from '../ui/chartSeries';
 import { formatSI } from '../../lib/chartFormat';
 import { labelChars, useChartWidth } from '../../lib/useChartWidth';
 
@@ -18,6 +19,9 @@ const ML = 44;
 const MR = 8;
 const MT = 8;
 const MB = 30;
+
+const seriesColor = (spec: ReportChartSpec, index: number) =>
+  spec.colors[index % spec.colors.length] ?? '#3987e5';
 
 function num(v: unknown): number | null {
   if (v === null || v === undefined) return null;
@@ -41,6 +45,7 @@ export default function ReportChart({
   filters: Record<string, string>;
 }) {
   const { ref, W } = useChartWidth();
+  const patternId = useId().replace(/:/g, '');
   const chart = useMemo(() => {
     if (spec.requires_filters.some(f => !filters[f])) return null;
     if (rows.length === 0) return null;
@@ -69,7 +74,7 @@ export default function ReportChart({
     const slot = plotW / n;
     const xOf = (i: number) => ML + (i + 0.5) * slot;
     const yOf = (v: number) => MT + plotH * (1 - (v - lo) / span);
-    const color = (ki: number) => spec.colors[ki % spec.colors.length] ?? '#3987e5';
+    const color = (ki: number) => seriesColor(spec, ki);
 
     // React elements, never a string of markup: labels come from capsules (a
     // recorded command[0], say) and colours from the server catalog, so string-built
@@ -92,7 +97,7 @@ export default function ReportChart({
               y={yTop.toFixed(1)}
               width={barW.toFixed(1)}
               height={Math.max(h, 1).toFixed(1)}
-              fill={color(ki)}
+              fill={seriesFill(patternId, ki, color(ki))}
             >
               <title>{`${labels[ri]} · ${k}: ${v}`}</title>
             </rect>,
@@ -114,6 +119,7 @@ export default function ReportChart({
               fill="none"
               stroke={color(ki)}
               strokeWidth={2}
+              strokeDasharray={seriesDash(ki)}
             >
               <title>{k}</title>
             </polyline>,
@@ -161,7 +167,7 @@ export default function ReportChart({
     ));
 
     return { elements: [...yTicks, ...xLabels, ...marks] };
-  }, [spec, rows, filters, W]);
+  }, [spec, rows, filters, W, patternId]);
 
   if (!chart) return null;
 
@@ -174,10 +180,10 @@ export default function ReportChart({
             <span className="flex items-center gap-2 text-[10px] font-mono text-[var(--color-text-faint)]">
               {spec.y.map((k, ki) => (
                 <span key={k} className="flex items-center gap-1">
-                  <span
-                    className="inline-block h-2 w-2 rounded-sm"
-                    style={{ background: spec.colors[ki % spec.colors.length] }}
-                    aria-hidden="true"
+                  <SeriesSwatch
+                    kind={spec.kind === 'bar' || spec.kind === 'stacked-bar' ? 'bar' : 'line'}
+                    index={ki}
+                    color={seriesColor(spec, ki)}
                   />
                   {k}
                 </span>
@@ -193,6 +199,9 @@ export default function ReportChart({
             role="img"
             aria-label={spec.title}
           >
+            {(spec.kind === 'bar' || spec.kind === 'stacked-bar') && (
+              <SeriesPatterns id={patternId} colors={spec.y.map((_, ki) => seriesColor(spec, ki))} />
+            )}
             {chart.elements}
           </svg>
         </div>
