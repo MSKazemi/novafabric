@@ -3095,12 +3095,14 @@ def create_app(
         FTS5-unavailable environments degrade to a 501 error envelope for
         content scopes only — metadata search is unaffected.
         """
+        from novafabric.query import content_index  # noqa: PLC0415
         from novafabric.query.content_index import (  # noqa: PLC0415
             SNIPPET_MARKERS,
             ContentIndexUnavailableError,
             ContentSearchError,
             partly_indexed_runs,
             search_content,
+            time_limit,
         )
         from novafabric.registry.store import get_connection, init_schema  # noqa: PLC0415
 
@@ -3110,19 +3112,22 @@ def create_app(
                 detail=f"scope={scope} requires a non-empty q parameter",
             )
         conn = get_connection(db_path)
+        seconds = content_index.SEARCH_TIME_LIMIT_SECONDS
         try:
             init_schema(conn)
+            deadline = time.monotonic() + seconds
             try:
-                # One run past the limit shows whether the list was cut.
-                hits = search_content(
-                    conn, q, limit=limit + 1,
-                    since=since, until=until, status=status,
-                )
-                truncated = len(hits) > limit
-                hits = hits[:limit]
-                partial = partly_indexed_runs(
-                    conn, since=since, until=until, status=status
-                )
+                with time_limit(conn, deadline):
+                    # One run past the limit shows whether the list was cut.
+                    hits = search_content(
+                        conn, q, limit=limit + 1,
+                        since=since, until=until, status=status,
+                    )
+                    truncated = len(hits) > limit
+                    hits = hits[:limit]
+                    partial = partly_indexed_runs(
+                        conn, since=since, until=until, status=status
+                    )
             except ContentIndexUnavailableError as exc:
                 return JSONResponse(
                     status_code=501,
@@ -3158,15 +3163,22 @@ def create_app(
                 # Metadata hits follow content hits, deduplicated by run_id,
                 # in the existing newest-first order (no `matches` array).
                 seen = {item["run_id"] for item in items}
-                meta_page, meta_total = _query_runs_cache(
-                    conn, limit=limit, offset=0,
-                    since=since, until=until, status=status, q=q,
-                )
+                with time_limit(conn, deadline):
+                    meta_page, meta_total = _query_runs_cache(
+                        conn, limit=limit, offset=0,
+                        since=since, until=until, status=status, q=q,
+                    )
                 truncated = truncated or meta_total > len(meta_page)
                 items.extend(
                     r for r in meta_page if r.get("run_id") not in seen
                 )
             _flag_search_hits(conn, items)
+        except TimeoutError as exc:
+            raise HTTPException(
+                status_code=504,
+                detail=f"content search did not finish within {seconds:g} seconds; "
+                "narrow the search",
+            ) from exc
         finally:
             conn.close()
         return {

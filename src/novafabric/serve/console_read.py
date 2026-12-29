@@ -2303,6 +2303,7 @@ def _search(stores: ReadStores, params: SearchParams, most: int) -> Answer:
         partly_indexed_runs,
         search_content,
         search_record,
+        time_limit,
     )
     from novafabric.registry.runs_cache import ensure_runs_cache  # noqa: PLC0415
 
@@ -2312,19 +2313,21 @@ def _search(stores: ReadStores, params: SearchParams, most: int) -> Answer:
     def query(conn: sqlite3.Connection) -> dict[str, Any]:
         if not has_content_index(conn):
             return search_record([], False, PartialRuns(0, []))
-        hits = search_content(
-            conn,
-            params.text,
-            limit=params.limit + 1,  # one past the limit shows whether the list was cut
-            since=params.since,
-            until=params.until,
-            status=params.status,
-            stream=params.stream,
-            create=False,
-        )
-        partial = partly_indexed_runs(
-            conn, since=params.since, until=params.until, status=params.status, create=False
-        )
+        # Stopped in the database too, not only unanswered, at the deadline of the read.
+        with time_limit(conn, stores.deadline):
+            hits = search_content(
+                conn,
+                params.text,
+                limit=params.limit + 1,  # one past the limit shows whether the list was cut
+                since=params.since,
+                until=params.until,
+                status=params.status,
+                stream=params.stream,
+                create=False,
+            )
+            partial = partly_indexed_runs(
+                conn, since=params.since, until=params.until, status=params.status, create=False
+            )
         return search_record(hits[: params.limit], len(hits) > params.limit, partial)
 
     record = read_registry(stores.registry, (ensure_runs_cache,), query, deadline=stores.deadline)

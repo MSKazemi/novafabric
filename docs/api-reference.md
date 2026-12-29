@@ -1722,6 +1722,11 @@ any filter.
 Both content scopes return `truncated`: `true` when more runs matched than
 `limit`. They have no cursor, so raise `limit` (max 200) or narrow the search.
 
+A content search has 10 seconds in the database *(experimental)*. Over that it is stopped
+and answered `504` with `detail` `content search did not finish within 10 seconds; narrow
+the search`, never with the matches found so far. The console read `search` stops its query
+the same way, at its own 10-second limit. `nova search` has no time limit.
+
 In every scope `q` is a literal, case-insensitive substring of the run id or of
 the command (`%` and `_` match themselves). `total` and `total_approx` count
 everything the filters match, on every page.

@@ -10,7 +10,9 @@ from __future__ import annotations
 import base64
 import json
 import os
+import time
 from collections.abc import Iterator
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -193,6 +195,22 @@ def test_a_registry_without_a_content_index_reads_as_empty_and_gets_none(
     assert response.status_code == 200, response.text
     assert response.json()["result"]["items"] == []
     assert _tree(tmp_path) == before
+
+
+def test_search_stops_its_query_at_the_deadline_of_the_read(
+    home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from novafabric.query import content_index
+
+    _capsule(home / "capsules" / RUN, RUN, "count the zebra herd")
+    _index(home)
+    monkeypatch.setattr(content_index, "_CHECK_EVERY", 1)
+    stores = replace(
+        console_read.ReadStores.of_this_server(), deadline=time.monotonic() - 1
+    )
+
+    with pytest.raises(TimeoutError):
+        console_read._search(stores, console_read.SearchParams(text="zebra"), 100)
 
 
 def test_search_keeps_to_one_stream(home: Path) -> None:

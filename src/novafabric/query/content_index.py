@@ -47,6 +47,8 @@ import logging
 import os
 import sqlite3
 import time
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
@@ -82,6 +84,10 @@ _YAML_VALUE_MARKS = (b"\n", b"\r", b"\xc2\x85", b"\xe2\x80\xa8", b",", b"[", b"{
 # `,` in its bytes (those inside strings count too).
 DEFAULT_MAX_LINE_VALUES = 1_000_000
 _MAX_LISTED_PARTIAL_RUNS = 20
+#: How long ``nova serve`` lets one content search run. The command has no limit.
+SEARCH_TIME_LIMIT_SECONDS = 10.0
+#: SQLite instructions between two looks at the clock.
+_CHECK_EVERY = 1000
 SNIPPET_TOKENS = 12
 SNIPPET_MARKERS = ("«", "»")
 SNIPPET_ELLIPSIS = "…"
@@ -1415,6 +1421,29 @@ def partly_indexed_runs(
         params,
     ).fetchall()
     return PartialRuns(total, [r[0] for r in rows])
+
+
+@contextmanager
+def time_limit(
+    conn: sqlite3.Connection, deadline: float | None, *, every: int | None = None
+) -> Iterator[None]:
+    """Stop the statements of *conn* at *deadline*, a ``time.monotonic()``.
+
+    Raises TimeoutError where SQLite would say "interrupted", so that a stopped search is
+    never read as a short answer. The clock is looked at every *every* instructions.
+    """
+    if deadline is None:
+        yield
+        return
+    conn.set_progress_handler(lambda: time.monotonic() > deadline, every or _CHECK_EVERY)
+    try:
+        yield
+    except (sqlite3.OperationalError, ContentSearchError) as exc:
+        if time.monotonic() > deadline:
+            raise TimeoutError("the content search is over its time limit") from exc
+        raise
+    finally:
+        conn.set_progress_handler(None, 0)
 
 
 def search_content(
