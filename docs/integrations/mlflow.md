@@ -52,6 +52,10 @@ Limits of the run comparison and of the store address:
   makes a count `inconclusive`: a trace MLflow sampled out, dropped or deleted is not looked for.
 - Traces in an experiment you may not see are not counted, and nothing says so.
 - A missing SQLite file is refused, but a missing file store (`./mlruns`) is not: MLflow creates the folder.
+- Each report names, per side, the capture mode, the count that side states and the limits on it, and
+  marks call counts that may be short in `lower_bound` (experimental, not in a release yet and not
+  checked against a live MLflow; [fields](../cli-reference.md#nova-evidence-experimental-v0500-adr-0087)).
+  How many executions MLflow should hold is not knowable from it, so that number is always `null`.
 
 ## Native, imported, offline and signed evidence
 

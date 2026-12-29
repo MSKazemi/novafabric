@@ -5725,6 +5725,24 @@ An import of an agent trace often skips spans that are not calls, such as chain 
 expect `inconclusive` for many imported capsules. Only the signs above are looked at: `same` or
 `different` does not show that no call was lost.
 
+**Sources and lower bounds** (experimental; not in a release yet; `schema_version` `0.3.0`). The
+`mlflow` object also describes each side in `sources`:
+
+| Field | `capsule` | `mlflow` |
+|---|---|---|
+| `capture_mode`, `capture_level` | as `capsule.yaml` states them, else `unknown` | `mlflow-stored-traces`, `unknown` |
+| `denominator` | `model_calls` and `tool_calls` from the manifest's own counts (`basis` `manifest_count`); for an OTLP import, `spans` the importer says it received (`import_spans_seen`) | `spans`, the sum of the span counts MLflow recorded for the traces read (`mlflow_trace_size_stats`); `executions` is always `null` |
+| `limits` | fixed codes: the reasons above, `import_scope` (an OTLP or journal import), `records_lost`, `unusable_file` | always `sampling_not_visible`, `export_drops_not_visible`, `deleted_traces_not_visible`, `hidden_experiments_not_searched`; `untyped_spans` when there are any |
+
+A number is there only if that source stated it, otherwise `null`: it is never taken from the count
+that was observed, and never set to zero for "nothing said". `model_calls` and `tool_calls` carry
+`lower_bound`, the sides whose count may be short of what happened: always `mlflow`, and `capsule`
+for an import or when the capsule has one of the signs in its `limits` for that stream. The state is
+not changed by it, so `same` reads "equal counts of what each side holds". `independent_outcome` is
+always `unsupported`: NovaFabric has no observer of what a call did apart from the records. None of
+these fields shows that either side is complete, how many executions there were, or that two equal
+counts are the same calls. Calls are not matched one by one, by name or by trace id.
+
 `mlflow_run` says whether the run was `found`, `deleted`, `not_found` or why it was not read. Spans
 without a type are counted in `mlflow_untyped_spans` only. The exit code is 0 whatever the
 states are, and 2 when nothing could be compared: a missing option, a bad run id, no `mlflow`

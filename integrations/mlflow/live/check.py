@@ -672,6 +672,12 @@ def _(live: Live) -> None:
         return found["state"], found["reason"], found["capsule"], found["mlflow"]
 
     expect(item("outcome")[0], "same", "the outcome")
+    said = live.nova("compare", capsule, run_id, tracking_uri=live.relay.url)
+    theirs = {s["source"]: s for s in said["sources"]}["mlflow"]["denominator"]
+    expect((theirs["basis"], theirs["executions"]), ("mlflow_trace_size_stats", None),
+           "what MLflow states of the traces it stored")
+    bounds = {i["item"]: i["lower_bound"] for i in said["items"]}
+    expect(bounds["model_calls"][-1], "mlflow", "MLflow's count is a lower bound")
     expect(item("tool_calls"), ("same", None, 1, 1), "one tool call on both sides")
     # One model call was traced in the run's own experiment and one in another.
     expect(item("model_calls"), ("different", None, 1, 2), "the model calls")

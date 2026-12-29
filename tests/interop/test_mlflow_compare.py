@@ -344,10 +344,13 @@ def test_every_reason_is_named_and_a_side_not_read_comes_first(capsule: Path) ->
     )
 
 
-def test_the_new_state_is_a_new_schema_version_and_old_reports_still_load(capsule: Path) -> None:
+def test_a_new_field_is_a_new_schema_version_and_old_reports_still_load(capsule: Path) -> None:
     report = compare_run(capsule, RUN, client=Mlflow(capsule))
-    assert report.schema_version == "0.2.0"
+    assert report.schema_version == "0.3.0"
     old = report.model_dump(mode="json") | {"schema_version": "0.1.0"}
+    del old["sources"], old["independent_outcome"]
+    for item in old["items"]:
+        del item["lower_bound"]
     assert RunComparison.model_validate(old).schema_version == "0.1.0"
 
 
