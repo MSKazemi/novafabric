@@ -2,8 +2,8 @@
  * Layer-B confirmation dialog: the ui/ConfirmDialog with the dashboard's
  * mutation contract baked in — description, equivalent CLI command
  * (ADR-0027: every action surfaces its CLI form), optional details block,
- * and the audit-log notice. Thin adapter; the modal itself lives in
- * ui/primitives/Modal via ui/ConfirmDialog.
+ * and the audit-log notice. Thin adapter; the dialog itself is
+ * ui/primitives/Dialog via ui/ConfirmDialog.
  */
 import BaseConfirmDialog from '../ui/ConfirmDialog';
 
@@ -49,9 +49,9 @@ export default function ConfirmDialog({
       confirmDisabled={confirmDisabled}
       onConfirm={onConfirm}
       onCancel={onCancel}
+      description={description}
       body={
         <>
-          <p className="leading-relaxed">{description}</p>
           {details && <div className="text-xs">{details}</div>}
           <div className="rounded border border-[var(--color-border)] bg-[var(--color-bg-sunken)] p-3">
             <p className="text-2xs uppercase tracking-wider text-[var(--color-text-faint)] mb-1">

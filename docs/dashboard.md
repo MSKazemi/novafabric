@@ -3006,7 +3006,8 @@ keep working either way.
   region. Results that arrive late do not move the highlight to another entry. Focus stays inside the
   palette and returns to where you were when it closes.
 - **Dialogs** (confirmations, keyboard reference) are named by their title, take focus when they
-  open, keep `Tab` inside, and give focus back on close.
+  open, keep `Tab` inside, and give focus back on close. Confirmations are built on Radix Dialog;
+  where one says in a sentence what the action does, a screen reader hears it after the title.
 - **Toasts** are a polite live region. Each is spoken with its tone in words ("Error: …",
   "Success: …"). Hovering or focusing a toast stops the auto-dismiss.
 - **Verification verdicts are spoken, not only coloured.** In the Evidence list the manifest

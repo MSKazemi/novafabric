@@ -42,7 +42,7 @@ describe('dialog focus return', () => {
     const dialog = screen.getByRole('dialog', { name: 'Delete run?' });
     expect(dialog.contains(document.activeElement)).toBe(true);
 
-    fireEvent.keyDown(window, { key: 'Escape' });
+    fireEvent.keyDown(document.activeElement!, { key: 'Escape' });
     expect(screen.queryByRole('dialog')).toBeNull();
     expect(document.activeElement).toBe(opener);
   });
@@ -80,13 +80,13 @@ describe('focus trap switched on twice', () => {
 
     first.focus();
     fireEvent.click(first);
-    fireEvent.keyDown(window, { key: 'Escape' });
+    fireEvent.keyDown(document.activeElement!, { key: 'Escape' });
     expect(document.activeElement).toBe(first);
 
     second.focus();
     fireEvent.click(second);
     expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Inside' }));
-    fireEvent.keyDown(window, { key: 'Escape' });
+    fireEvent.keyDown(document.activeElement!, { key: 'Escape' });
     expect(document.activeElement).toBe(second);
   });
 });

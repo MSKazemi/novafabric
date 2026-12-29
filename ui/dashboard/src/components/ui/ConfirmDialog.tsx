@@ -6,10 +6,12 @@
  * per the "safe mutations only" decision — these are never one-click.
  */
 import Button from './primitives/Button';
-import Modal from './primitives/Modal';
+import Dialog from './primitives/Dialog';
 
 interface ConfirmDialogProps {
   title: string;
+  /** What the action does, in a sentence or two: read out after the title. */
+  description?: React.ReactNode;
   body?: React.ReactNode;
   confirmLabel?: string;
   cancelLabel?: string;
@@ -23,6 +25,7 @@ interface ConfirmDialogProps {
 
 export default function ConfirmDialog({
   title,
+  description,
   body,
   confirmLabel = 'Confirm',
   cancelLabel = 'Cancel',
@@ -33,8 +36,9 @@ export default function ConfirmDialog({
   onCancel,
 }: ConfirmDialogProps) {
   return (
-    <Modal
+    <Dialog
       title={title}
+      description={description}
       onClose={onCancel}
       locked={pending}
       footer={
@@ -47,16 +51,13 @@ export default function ConfirmDialog({
             onClick={onConfirm}
             pending={pending}
             disabled={confirmDisabled}
-            autoFocus
           >
             {pending ? 'Working…' : confirmLabel}
           </Button>
         </>
       }
     >
-      {body ? (
-        <div className="text-sm text-[var(--color-text-muted)] space-y-2">{body}</div>
-      ) : null}
-    </Modal>
+      {body}
+    </Dialog>
   );
 }

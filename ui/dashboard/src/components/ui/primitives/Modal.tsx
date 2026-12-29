@@ -1,6 +1,6 @@
 /**
  * Modal primitive: scrim, focus trap, Esc-to-close, aria-modal.
- * ConfirmDialog and Drawer build on the same trap logic.
+ * Drawer and the palette build on the same trap logic; ConfirmDialog is on `Dialog`.
  */
 import { useEffect, useId, useRef, type ReactNode } from 'react';
 import { clsx } from 'clsx';
@@ -34,6 +34,27 @@ function registerTrap(entry: TrapEntry): boolean {
   if (i === -1) { trapStack.push(entry); return true; }
   trapStack.splice(i, 0, entry);
   return false; // a nested dialog is already on top and owns focus
+}
+
+/**
+ * A place in the stack above for a dialog that traps focus itself (`Dialog`, on
+ * Radix): the traps below then leave Escape and Tab to it. Returns a function that
+ * says whether it is the innermost dialog now.
+ */
+export function useTrapStackPlace(el: HTMLElement | null): () => boolean {
+  const entryRef = useRef<TrapEntry | null>(null);
+  useEffect(() => {
+    if (!el) return;
+    const entry: TrapEntry = { el };
+    entryRef.current = entry;
+    registerTrap(entry);
+    return () => {
+      const i = trapStack.indexOf(entry);
+      if (i !== -1) trapStack.splice(i, 1);
+      entryRef.current = null;
+    };
+  }, [el]);
+  return () => entryRef.current === null || trapStack[trapStack.length - 1] === entryRef.current;
 }
 
 export function useFocusTrap(active: boolean, onClose?: () => void) {
