@@ -221,15 +221,6 @@ test('Back to Home still returns the focus to the button that opened the run', a
   await expect(open).toBeFocused();
 });
 
-test('the classic layout leaves the focus where it was', async ({ page }) => {
-  await mockApi(page);
-  await gotoDashboard(page);
-  await page.keyboard.press('g');
-  await page.keyboard.press('s');
-  await expect(heading(page)).toHaveText('Seal');
-  await expect(heading(page)).not.toBeFocused();
-});
-
 test('using the five areas writes no classic preference', async ({ page }) => {
   const classic = {
     'novafabric.sidebar-groups': '["Compliance","Platform"]',
@@ -351,3 +342,22 @@ for (const width of WIDTHS) {
     });
   }
 }
+
+test('the classic layout puts the focus on the view heading too', async ({ page }) => {
+  await mockApi(page);
+  await gotoDashboard(page);
+  await expect(heading(page)).not.toBeFocused();
+
+  await page.keyboard.press('g');
+  await page.keyboard.press('s');
+  await expect(heading(page)).toHaveText('Seal');
+  await expect(heading(page)).toBeFocused();
+
+  await blur(page);
+  await page.keyboard.press('Control+k');
+  const palette = page.getByRole('dialog', { name: 'Command palette' });
+  await palette.getByRole('combobox').fill('Storage');
+  await page.keyboard.press('Enter');
+  await expect(heading(page)).toHaveText('Storage');
+  await expect(heading(page)).toBeFocused();
+});

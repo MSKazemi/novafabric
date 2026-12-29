@@ -129,7 +129,6 @@ export const VIEW_HEADING_ID = 'view-heading';
  */
 export function useViewHeadingFocus(
   view: string,
-  enabled: boolean,
   heading: RefObject<HTMLElement | null>,
   content: RefObject<HTMLElement | null>,
 ): void {
@@ -137,7 +136,7 @@ export function useViewHeadingFocus(
   useEffect(() => {
     if (shown.current === view) return;
     shown.current = view;
-    if (!enabled || content.current?.contains(document.activeElement)) return;
+    if (content.current?.contains(document.activeElement)) return;
     heading.current?.focus({ preventScroll: true });
-  }, [view, enabled, heading, content]);
+  }, [view, heading, content]);
 }

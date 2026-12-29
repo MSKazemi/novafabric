@@ -179,6 +179,10 @@ says what is missing when you run it.
 The dashboard ships **30 tabs** in **7 balanced workflow groups** (Overview, Runs & Debug, Govern & Promote, Provenance & Trust, Compliance, Platform, Reports & Export). Every tab has a stable two-key navigation shortcut — press `g` then the tab's key (shown on hover or keyboard focus at the end of the sidebar row, after any badge or count and never over it, and in the `?` overlay). **Since v0.98.3 the sidebar groups start collapsed** (each showing its tab count); arriving at a tab opens its group, and that group can still be collapsed afterwards (a marker on the collapsed header shows where the active tab is); manual expand/collapse persists per browser in `novafabric.sidebar-groups`. Below **1024px** the sidebar auto-collapses to the icon rail (v0.97.0); expanding it explicitly wins for the rest of the session. (Source of truth:
 `ui/dashboard/src/lib/tabRegistry.ts`, one line per tab.)
 
+After you move to another tab (sidebar, `g` shortcut, command palette, Back or Forward), the
+keyboard focus is on the tab's heading, in both sidebar layouts, unless the tab itself has taken it
+(for example a form it opened). Nothing moves on the first load.
+
 **Deep links.** Every tab is addressable as `?tab=<id>`, and the Compliance tab is a hub
 whose five panel groups are addressable as `?tab=compliance&sub=<group>`
 (`frameworks` · `audits` · `privacy` · `exports` · `assurance`, v0.97.0) — the same groups
@@ -295,8 +299,6 @@ users, so where a tab sits may change. Tab ids, `?tab=` links and `g` shortcuts 
 - Of the short tags at the end of a row (`Gov`, `SoD`, `hub`, …) only `exp` is shown here; counts are.
 - The top bar names the area (and the part of Evidence & Trust) before the tab, and the command
   palette groups the tabs by area.
-- After you move to another tab, the keyboard focus is on its heading, unless the tab itself has
-  taken it (for example a form it opened). The classic layout does not move focus this way.
 - On a narrow window the sidebar is the icon rail: five area icons, with the tabs of the open
   areas below their area.
 - The layout is stored in this browser (`novafabric.layout`), and so is its sidebar width

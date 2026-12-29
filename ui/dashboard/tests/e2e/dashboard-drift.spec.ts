@@ -103,7 +103,7 @@ test('keyboard only: palette to the copied line that measures two runs', async (
   await t.type('Diff › Drift');
   await expect(page.getByRole('option', { selected: true })).toContainText('Diff › Drift');
   await t.press('Enter');
-  await expect(page.locator('#main-content')).toBeFocused();
+  await expect(page.getByRole('heading', { level: 1 })).toBeFocused();
   await expect(page.getByRole('list', { name: 'Recorded drift alerts' })).toContainText('Drift recorded');
 
   for (const [name, value] of [
