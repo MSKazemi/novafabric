@@ -30,6 +30,7 @@ The rows marked 0.124.0 need NovaFabric 0.124.0 or later. The published release 
 | Send it to MLflow tracing (`export_to_mlflow`) | experimental | 0.124.0 | 3.19.0 |
 | Retry, queue and receipt for that export (`otlp_delivery`) | experimental | 0.124.0 | 3.19.0 |
 | [Import MLflow traces over OTLP](#importing-mlflow-traces-over-otlp) into a capsule | experimental | 0.60.0 | 3.19.0 |
+| [Record the prompt version a run loaded](#recording-the-prompt-version-a-run-loaded) (`record.external_prompt`) | experimental | not released yet | Not yet: stand-in objects only |
 | [Run lookup](#checking-that-a-run-id-exists): does a run ID exist (`lookup_run`) | experimental | 0.124.0 | 3.19.0 |
 | [Score provenance receipts](#score-provenance-receipts) (`score_receipt`) | experimental | 0.124.0 | 3.19.0 |
 | [Regression alarm over saved receipts](#regression-alarm-over-saved-receipts) (`score_window`, `window_alarm`) | experimental | 0.124.0 | Not needed |
@@ -612,6 +613,25 @@ MLflow's [automatic evaluation](https://mlflow.org/docs/latest/genai/eval-monito
 runs LLM judges inside the MLflow server, and those model calls cost money. Nothing is judged this way
 until you turn it on in MLflow, where you also set the sample rate and the filter, and you pay for the
 model calls. NovaFabric cannot limit that cost.
+
+## Recording the prompt version a run loaded
+
+**Status: experimental.** Python API only; not checked against a live MLflow.
+
+A run that loads a prompt from the MLflow Prompt Registry leaves nothing in the capsule by itself.
+Add one call where the prompt is loaded:
+
+```python
+from novafabric.capture import record
+
+prompt = mlflow.genai.load_prompt("prompts:/triage@production")
+record.external_prompt(prompt, requested_ref="prompts:/triage@production")
+```
+
+The capsule keeps the name, the version of that object, the alias you asked for and a SHA-256 of the
+template, never the template. It is what your application reported; NovaFabric opens no connection to
+MLflow. The fields, limits and refusals are in the
+[Python API](../python-api.md#recordexternal_promptprompt--requested_ref-registrymlflow).
 
 ## Score provenance receipts
 

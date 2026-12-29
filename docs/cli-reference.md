@@ -2378,7 +2378,8 @@ nova diff my-agent@v1.0 my-agent@v1.1 --output-format json
 
 **Recorded asset versions** *(experimental)*. When the two capsules' `assets.jsonl` differ, the
 report lists each asset (for example a prompt recorded with
-[`record.asset`](python-api.md#recordassetref)) that was added, removed, or recorded at another
+[`record.asset`](python-api.md#recordassetref), or an MLflow prompt recorded with
+[`record.external_prompt`](python-api.md#recordexternal_promptprompt--requested_ref-registrymlflow)) that was added, removed, or recorded at another
 version or content hash, and counts it as a change, so `--assert-no-regressions` exits 1. The
 `json` report adds `sections.assets`. The label is not compared: a label moved between two runs
 that used the same version is not a change. An asset whose version is `unknown` on either side is
