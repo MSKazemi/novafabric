@@ -855,7 +855,8 @@ The body is a JSON object with the parameters, `{}` when there are none, of at m
   item, so it has no operation. A comment or score log over 16 MiB, or an experiment record over 16 MiB, is **413**;
   so is a comparison of experiments with more than 500 items, or one whose runs have more than 64 MiB of score logs
   together. A comparison reads the scores of each run once. To name a run's comments by its run id, or to check the
-  seal of a sealed run, every file is read, so a run over 256 MiB is **413**. `eval-score-list` and `comment-list`
+  seal of a sealed run, every file is read, so a run over 256 MiB is **413**. A job whose stored record
+  is over 4 MiB is **413** on `jobs-status`, and is not loaded. `eval-score-list` and `comment-list`
   answer with a warning when the seal of the run does not verify. An experiment names its runs by location:
   `experiment-compare` reads a run only when that location is the run of the same name in the server's capsule
   directory, and is **422** otherwise. A linked experiment file is not followed.

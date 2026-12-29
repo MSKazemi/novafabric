@@ -105,6 +105,7 @@ if TYPE_CHECKING:
     from novafabric.eval.card import EvalCard
     from novafabric.eval.scores import Score
     from novafabric.federation.trust_path import PinnedAnchor
+    from novafabric.jobs.models import Job
     from novafabric.kg.isolated import IsolatedKG
     from novafabric.retention.holds import HoldLocations
 
@@ -1763,6 +1764,7 @@ def _comment_list(stores: ReadStores, params: CommentListParams, most: int) -> A
         return Answer(records, more or cut)
 
     directory = _run_directory(stores, params.run_id or subject)
+    _hold_manifests(directory)  # before the seal check reads it
     if unusable_seal_problem(directory) is not None:  # the command exits here too
         raise ValueError("the seal of this run cannot be read")
     warnings = _seal_warnings(stores, directory)
@@ -1829,6 +1831,7 @@ def _eval_score_list(stores: ReadStores, params: ScoreListParams, most: int) -> 
     from novafabric.eval.scores import ScoreSource, score_records  # noqa: PLC0415
 
     directory = _run_directory(stores, params.run_id)
+    _hold_manifests(directory)  # before the seal check reads it
     warnings = _seal_warnings(stores, directory)
     source = ScoreSource(params.source) if params.source else None
     records, cut = _cut(score_records(_run_scores(stores, directory), source), most)
@@ -2002,15 +2005,16 @@ def _jobs_list(stores: ReadStores, params: JobListParams, most: int) -> Answer:
 def _jobs_status(stores: ReadStores, params: JobParams, most: int) -> Answer:
     from novafabric.jobs.readonly import job_record, read_job  # noqa: PLC0415
 
-    job = None
+    def query(conn: sqlite3.Connection) -> tuple[Job | None, bool]:
+        limit = _row_limit(1)
+        return read_job(stores.jobs, params.job_id, conn=conn, row_limit=limit), limit.cut
+
+    job, over = None, False
     if not database_is_absent(stores.jobs):
         with _jobs_errors():
-            job = read_registry(
-                stores.jobs,
-                (),
-                lambda conn: read_job(stores.jobs, params.job_id, conn=conn),
-                deadline=stores.deadline,
-            )
+            job, over = read_registry(stores.jobs, (), query, deadline=stores.deadline)
+    if over:
+        raise ReadTooLargeError("this job is stored in more than is sent")
     if job is None:
         raise ReadNotFoundError("no job has this id")
     return Answer(job_record(job))
@@ -2802,14 +2806,24 @@ def _run_read(command: str, run: Callable[[ReadStores, Any, int], Answer], **mor
     )
 
 
+#: The stores of a run read that also checks the run's seal, against the NovaSeal log.
+_SEALED_RUN_STORES: Final = ("capsule_dir", "seal_log")
+
+
 _RUN_RECORD_OPERATIONS: Final = (
     _run_read("nova capture-ui show", _capture_ui_show),
     _run_read("nova capture-ui verify", _capture_ui_verify),
-    _run_read("nova media list", _media_list, for_reader=_media_for_reader),
-    _run_read("nova provenance show", _provenance_show),
-    _run_read("nova provenance verify", _provenance_verify),
-    _run_read("nova provenance watermark show", _provenance_watermark_show),
-    _run_read("nova memory trace", _memory_trace, params=MemoryTraceParams),
+    _run_read(
+        "nova media list", _media_list, for_reader=_media_for_reader, stores=_SEALED_RUN_STORES
+    ),
+    _run_read("nova provenance show", _provenance_show, stores=_SEALED_RUN_STORES),
+    _run_read("nova provenance verify", _provenance_verify, stores=_SEALED_RUN_STORES),
+    _run_read(
+        "nova provenance watermark show", _provenance_watermark_show, stores=_SEALED_RUN_STORES
+    ),
+    _run_read(
+        "nova memory trace", _memory_trace, params=MemoryTraceParams, stores=_SEALED_RUN_STORES
+    ),
     _run_read("nova aibom validate", _aibom_validate, alone=True),
 )
 
@@ -3200,6 +3214,7 @@ _VERDICT_OPERATIONS: Final = (
         _energy_verify,
         for_reader=_verdict_for_reader,
         shorten=shown_verdict,
+        stores=_SEALED_RUN_STORES,
     ),
     _run_read(
         "nova ledger verify",
@@ -3999,7 +4014,7 @@ OPERATIONS: Final[dict[str, ReadOperation]] = operation_index(
             command="nova comment list",
             params=CommentListParams,
             scope=Scope.read,
-            stores=("capsule_dir", "asset_registry"),
+            stores=("capsule_dir", "asset_registry", "seal_log"),
             for_reader=_for_record_reader,
             run=_comment_list,
         ),
@@ -4009,7 +4024,7 @@ OPERATIONS: Final[dict[str, ReadOperation]] = operation_index(
             command="nova eval score list",
             params=ScoreListParams,
             scope=Scope.read,
-            stores=("capsule_dir", "score_store"),
+            stores=("capsule_dir", "score_store", "seal_log"),
             for_reader=_for_record_reader,
             run=_eval_score_list,
         ),

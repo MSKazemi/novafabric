@@ -136,12 +136,19 @@ def read_jobs(
 
 
 def read_job(
-    db_path: Path, job_id: str, *, conn: sqlite3.Connection | None = None
+    db_path: Path,
+    job_id: str,
+    *,
+    conn: sqlite3.Connection | None = None,
+    row_limit: RowLimit | None = None,
 ) -> Job | None:
     """One job by id, or ``None`` when the store has no such job.
+
+    With *row_limit*, a row over its size is not loaded: the answer is ``None`` and
+    ``row_limit.cut`` is set.
 
     Raises:
         JobsDbUnreadable: as for :func:`read_jobs`.
     """
-    found = _rows(db_path, "WHERE job_id = ?", (job_id,), conn)
+    found = _rows(db_path, "WHERE job_id = ?", (job_id,), conn, row_limit)
     return found[0] if found else None

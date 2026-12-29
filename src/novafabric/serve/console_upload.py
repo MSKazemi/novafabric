@@ -885,7 +885,7 @@ UPLOAD_OPERATIONS: Final[dict[str, UploadOperation]] = upload_index(
             SuiteChainParams,
             {"document": _LARGE},
             _suite_chain_verify,
-            stores=("capsule_dir", "score_store"),
+            stores=("capsule_dir", "score_store", "seal_log"),
         ),
         _upload(
             "safety-case verify",

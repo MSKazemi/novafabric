@@ -56,6 +56,7 @@ from novafabric.serve.console_read import (
     ReadUnusableError,
     RedactionLimitError,
     StreamsLimitError,
+    _StoredErrorKind,
 )
 from novafabric.serve.diff_slots import DiffSlots
 from novafabric.serve.documented_refusals import documented_refusals
@@ -205,7 +206,7 @@ def _answer(op: ReadOperation, stores: ReadStores, params: BaseModel, full: bool
         raise HTTPException(status_code=422, detail=text) from exc
     except _unusable_record() as exc:
         text = client_error_text(
-            exc,
+            _without_stored_text(exc),
             where=where,
             message=f"{op.id}: a stored record cannot be used; `{op.command}` says which",
         )
@@ -236,6 +237,19 @@ def _unusable_record() -> tuple[type[Exception], ...]:
 
     # ValueError: bad JSON, a record that is not valid, NaN. RecursionError: nesting.
     return (ValueError, RecursionError, PromptIntegrityError)
+
+
+def _without_stored_text(exc: BaseException) -> Exception:
+    """*exc* for the server log: its class and where it was raised, not what it says.
+
+    The text of a record that does not validate, and of its causes, quotes the record.
+    """
+    safe = _StoredErrorKind(type(exc).__name__)
+    cause = exc.__cause__
+    if isinstance(cause, _StoredErrorKind):  # already reduced to what may be said
+        cause.__cause__, cause.__suppress_context__ = None, True  # nothing behind it
+        safe.__cause__ = cause
+    return safe.with_traceback(exc.__traceback__)
 
 
 def _busy(detail: str) -> HTTPException:
