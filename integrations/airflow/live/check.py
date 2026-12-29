@@ -53,6 +53,15 @@ CONF_TOKEN = "glpat-" + "aB3dE5gH7jK9mN1pQ2rS"
 CONNECTION_PASSWORD = "Pw" + "9xK2mQ7vL4"
 SECRET_RUN_ID = "rerun-" + "ghp" + "_" + "a1B2" * 9
 ENVIRONMENTS = ("nova-venv", "airflow-venv", "mlflow-venv")
+#: What the version matrix names, and the environment each is read from.
+VERSIONS = {
+    "airflow-venv": (
+        "apache-airflow", "apache-airflow-task-sdk", "apache-airflow-providers-standard",
+        "apache-airflow-providers-openlineage", "novafabric-airflow",
+    ),
+    "nova-venv": ("novafabric",),
+    "mlflow-venv": ("mlflow",),
+}
 DAGS = ("nova_live_operators", "nova_live_interrupt", "nova_live_gate", "nova_live_archive",
         "nova_live_daily", "nova_live_security", "novafabric_synthetic_agent")
 #: A capsule root in memory, for the case that may never be called archived.
@@ -376,6 +385,22 @@ class Live:
         ).returncode == 0
 
 
+def installed_versions(python: str, names: tuple[str, ...]) -> dict[str, str | None]:
+    """The version of each distribution in the environment of *python*; None if absent."""
+    code = (
+        "import importlib.metadata as m, json, sys\n"
+        "found = {}\n"
+        "for name in sys.argv[1:]:\n"
+        "    try:\n"
+        "        found[name] = m.version(name)\n"
+        "    except m.PackageNotFoundError:\n"
+        "        found[name] = None\n"
+        "print(json.dumps(found))"
+    )
+    found: dict[str, str | None] = json.loads(_run([python, "-I", "-c", code, *names]))
+    return found
+
+
 def _free_ports() -> tuple[int, int]:
     with socket.socket() as first, socket.socket() as second:
         first.bind(("127.0.0.1", 0))
@@ -411,6 +436,21 @@ def _is_running(pid_file: Path) -> bool:
 # -- checks: installation ------------------------------------------------------
 
 
+@check("installed-versions", "each component of the version matrix is listed in versions.json")
+def _(live: Live) -> None:
+    record = {
+        "python": "{}.{}.{}".format(*sys.version_info[:3]),
+        "environments": {
+            name: installed_versions(str(live.work / name / "bin" / "python"), wanted)
+            for name, wanted in VERSIONS.items()
+        },
+    }
+    (live.work / "versions.json").write_text(json.dumps(record, indent=1), encoding="utf-8")
+    print(f"      {json.dumps(record)}", flush=True)
+    absent = [n for found in record["environments"].values() for n, v in found.items() if not v]
+    expect(absent, [], "components without a version")
+
+
 @check("core-without-airflow", "the NovaFabric wheel neither installs nor imports Airflow")
 def _(live: Live) -> None:
     out = _run([live.nova_python, "-c",
@@ -428,6 +468,12 @@ def _(live: Live) -> None:
     listed = _run([live.airflow, "providers", "list", "--output", "json"], env=live.env)
     if "novafabric-airflow" not in listed:
         raise AssertionError("`airflow providers list` does not name novafabric-airflow")
+
+
+@check("dag-parse", "the installed Airflow parses every DAG file without an import error")
+def _(live: Live) -> None:
+    errors = live.call("GET", "/api/v2/importErrors")
+    expect((errors["total_entries"], errors["import_errors"]), (0, []), "import errors")
 
 
 # -- checks: the example DAG ---------------------------------------------------
@@ -771,7 +817,7 @@ def drive(live: Live) -> None:
         live.trigger(f"gate-{name}", "nova_live_gate", name, {"damage": damage})
     live.trigger("archive", "nova_live_archive", "archive", {})
     live.trigger("daily", "nova_live_daily", "by-hand", {})
-    live.call("POST", "/api/v2/backfills", {
+    post_while_busy(live, "/api/v2/backfills", {
         "dag_id": "nova_live_daily", "from_date": "2026-01-02T00:00:00Z",
         "to_date": "2026-01-03T00:00:00Z"})
     _until((live.root / "killed.pid").exists, RUN_TIMEOUT_S, "the agent to kill")
@@ -792,6 +838,21 @@ def drive(live: Live) -> None:
                    for path in live.runs.values())
 
     _until(ended, RUN_TIMEOUT_S, "the end of every DAG run")
+
+
+def post_while_busy(live: Live, path: str, body: object) -> None:
+    """POST, and again while Airflow answers 503: its SQLite database was locked."""
+
+    def done() -> bool:
+        try:
+            live.call("POST", path, body)
+        except urllib.error.HTTPError as error:
+            if error.code != 503:
+                raise
+            return False
+        return True
+
+    _until(done, RUN_TIMEOUT_S, f"POST {path}")
 
 
 def publish(live: Live) -> None:

@@ -84,6 +84,9 @@
 | Reading evidence without Airflow, MLflow, OpenLineage or NovaFabric installed | The reader modules import with the standard library only | `test_airflow_security.py::test_the_readers_need_nothing_but_the_standard_library` |
 | NovaFabric's environment | No Airflow is installed or imported there | `live:core-without-airflow` |
 | Installation into Airflow 3.4.1 | `pip check` passes and Airflow lists the provider | `live:provider-install` |
+| Every DAG file of the check, parsed by the installed Airflow | No import error | `live:dag-parse` |
+| Python, Airflow, Task SDK, providers, NovaFabric and MLflow versions of a run | Written to `versions.json` and [listed](README.md#verified-versions) | `live:installed-versions` |
+| What the package touches of Airflow ([boundary](ASSESSMENT.md)) | Only `airflow.sdk`; no database module and no network module | `test_airflow_boundary.py::test_the_package_uses_only_the_public_task_sdk_and_opens_no_database` |
 | Older Airflow | Refused when the DAG is parsed | `test_airflow_versions.py::test_an_older_airflow_is_refused_and_named` |
 | Newer or unknown Airflow | A warning; the operators are used | `test_airflow_versions.py::test_a_newer_or_unknown_airflow_loads_with_a_warning` |
 
@@ -136,6 +139,8 @@
 |---|---|---|---|
 | `run:live` | 2026-12-24 | [`airflow-live` on GitHub](https://github.com/MSKazemi/novafabric/actions/runs/51647426834), commit `7d9f37b5`: Airflow 3.4.1, MLflow 3.19.0, Python 3.12, `LocalExecutor`, NovaFabric built from that commit | 28 checks, 0 failed |
 | `run:archive` | 2026-12-29 | [`live/check.py`](live/check.py) on one Linux machine: Airflow 3.4.1, Python 3.12, `LocalExecutor`, NovaFabric built from the checkout, capsules on a local disk and, for one case, in `/dev/shm` | 29 checks, 0 failed, `archive-states` among them |
+| `run:versions` | 2026-12-29 | [`live/check.py`](live/check.py) with an environment of its own for each of Python 3.12, 3.13 and 3.14; the [versions](README.md#verified-versions) | 31 checks, 0 failed, on each |
+| `run:pip-audit-live` | 2026-12-29 | `pip-audit` 2.10.1 on the 140 packages of the live check's Airflow environment, Python 3.12, Linux | No known vulnerability reported; `novafabric-airflow` is not on PyPI and was not audited |
 | `run:overhead` | 2026-12-24 | [`live/overhead.py`](live/overhead.py), 50 rounds; the machine is in the [README](README.md#check-it-on-a-real-airflow) | See the table there |
 | `run:bandit` | 2026-12-26 | `bandit` 1.9.4 on `integrations/airflow/src` and `examples/airflow-dag` | 10 findings of low severity, 0 medium, 0 high |
 | `run:pip-audit` | 2026-12-26 | `pip-audit` 2.10.1 on the 134 packages that `apache-airflow-task-sdk` 1.4.1 resolves to with the constraints of Airflow 3.4.1, Python 3.12, Linux | No known vulnerability reported |
@@ -146,6 +151,9 @@ The checks that passed in `run:live`: `core-without-airflow`, `provider-install`
 `killed`, `gate-pass`, `gate-withheld`, `gate-changed`, `bad-signature`, `deployment`,
 `lineage-tries`, `lineage-secret`, `lineage-no-double`, `lineage-parent`, `join-tries`,
 `join-backfill`, `join-other-dag`, `join-missing`, `join-two-candidates`.
+
+The checks that passed in `run:versions` are those of `run:live` and `archive-states`,
+`dag-parse` and `installed-versions`.
 
 `run:archive` covers what changed after `run:live`: `ARCHIVED` needs `durable_capsule_root=True`,
 and the read-back asks storage. A `nova` that cannot be started no longer stops the command;

@@ -19,9 +19,28 @@ executor or multi-machine set-up has been tried. What is tested, and by what, is
   upgrade the operators only warn, so that an untested version does not stop your work.
 - If the Task SDK's version cannot be read, or its metadata names none, the operators warn
   as for a newer one.
-- Python 3.12 or later, in a version that Airflow supports too.
+- Python 3.12 or later, in a version that Airflow supports too. The
+  [verified versions](#verified-versions) are listed below.
 - Only the operators need Airflow. The receipts, the completeness gate, the
   OpenLineage correlation and the MLflow join run without it.
+
+### Verified versions
+
+*Status: experimental.* Each row is one full run of [`live/check.py`](live/check.py): the
+NovaFabric wheel built from the checkout and installed into its own environment, made that day
+for that Python, and the DAGs parsed and run by `airflow standalone` with `LocalExecutor`, on
+one Linux x86-64 machine. NovaFabric 0.127.0 here is that build, not the published package.
+The check writes the versions it installed to `versions.json`.
+
+| Python | Airflow | Task SDK | Standard provider | OpenLineage provider | NovaFabric | MLflow | Live check | Date |
+|---|---|---|---|---|---|---|---|---|
+| 3.12.15 | 3.4.1 | 1.4.1 | 1.22.1 | 2.21.2 | 0.127.0 | 3.19.0 | 31 of 31 passed | 2026-12-29 |
+| 3.13.15 | 3.4.1 | 1.4.1 | 1.22.1 | 2.21.2 | 0.127.0 | 3.19.0 | 31 of 31 passed | 2026-12-29 |
+| 3.14.7 | 3.4.1 | 1.4.1 | 1.22.1 | 2.21.2 | 0.127.0 | 3.19.0 | 31 of 31 passed | 2026-12-29 |
+
+The `novafabric-airflow` package was 0.1.0 in every run. A combination that is not listed
+was not tried. What the package may touch, and the security and licence assessment, are in
+[ASSESSMENT.md](ASSESSMENT.md).
 
 ## Install
 
@@ -456,7 +475,7 @@ iteration. Airflow stays the system of record for what ran.
 *Status: experimental.* `live/check.py` installs
 Airflow 3.4.1, MLflow 3.19.0 and NovaFabric into three virtual environments, starts `airflow
 standalone` and `mlflow server`, runs synthetic DAGs (no key, no model) and prints `PASS` or `FAIL`
-per check: installation, success and failure, retries, mapped tasks, timeout and
+per check: installation, the installed versions, DAG parsing, success and failure, retries, mapped tasks, timeout and
 kill, the archive states, redaction, shell text and tokens in conf, params and a connection, deployment names, the completeness gate, the OpenLineage join and the
 join to MLflow runs (retries, mapped tasks, a backfill, failures in another DAG, a missing
 side, and two MLflow runs for one capsule).
@@ -523,7 +542,8 @@ less; only NovaFabric could tell that a record was changed later.
   Airflow 3.4.1's constraints (Linux, Python 3.12), read on 2026-12-24: 130 are
   permissive. `certifi` and `pathspec` are MPL-2.0. `text-unidecode` offers the Artistic
   License or the GPL. All three come with Airflow. This is a reading of metadata, not
-  legal advice.
+  legal advice. A later reading, of everything the live check installs, is in the
+  [assessment](ASSESSMENT.md#licence-assessment).
 
 ## Limits
 
