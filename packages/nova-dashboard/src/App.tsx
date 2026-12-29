@@ -27,6 +27,7 @@ import { LoadProblem } from "./components/topology/LoadProblem.js";
 import { createLoadSequencer } from "./components/topology/snapshotLoad.js";
 import { LazyTV5Panel } from "./components/topology/LazyTV5Panel.js";
 import { TreemapView } from "./components/topology/TreemapView.js";
+import { readMembers, type Members } from "./components/topology/ClusterMembers.js";
 import { TableView } from "./components/topology/TableView.js";
 import type { TdpDeltaEvent, MetricSummaryEvent } from "./tdp/types.js";
 import {
@@ -130,6 +131,11 @@ export default function App(): React.ReactElement {
   // Counts the times the server's clusters may have changed: the list views read again.
   const [listVersion, setListVersion] = useState(0);
   const loadGraphRef = useRef<(() => void) | null>(null);
+  // The cluster whose agents and links the table lists.
+  const [members, setMembers] = useState<Members | null>(null);
+  // Clusters the graph is to open when their frames arrive. A list asks for the same
+  // frames and must leave the graph as it is.
+  const openInGraph = useRef(new Set<number>());
   // Asked once: without a WebGL context the graph renderer cannot start.
   const [graphOff, setGraphOff] = useState(() => !webglAvailable());
   const [mode, setMode] = useState<ViewMode>(() => (graphOff ? "table" : "cluster"));
@@ -188,6 +194,7 @@ export default function App(): React.ReactElement {
       rendererRef.current = renderer;
       renderer.setNodeClickHandler((clusterId) => {
         if (clusterId !== null) {
+          openInGraph.current.add(clusterId);
           client.sendExpandRequest(clusterId);
         }
       });
@@ -255,6 +262,7 @@ export default function App(): React.ReactElement {
     const reloadAll = (): void => {
       void loadGraph();
       setListVersion((v) => v + 1);
+      setMembers((m) => (m?.status === "ready" ? { ...m, outdated: true } : m));
     };
 
     client.onTopologyDelta((ev: TdpDeltaEvent) => {
@@ -266,7 +274,12 @@ export default function App(): React.ReactElement {
     });
 
     client.onSubgraphExpand((clusterId, nodesBatch, edgesBatch) => {
-      model.expandCluster(clusterId, nodesBatch, edgesBatch);
+      if (openInGraph.current.delete(clusterId)) model.expandCluster(clusterId, nodesBatch, edgesBatch);
+      setMembers((m) =>
+        m?.clusterId === clusterId && m.status === "waiting"
+          ? readMembers(clusterId, nodesBatch, edgesBatch)
+          : m,
+      );
     });
 
     client.onMetricFrame((ev: MetricSummaryEvent) => setMetrics(ev));
@@ -274,6 +287,11 @@ export default function App(): React.ReactElement {
     client.onStreamStatus((stream, up) => {
       setDown((d) => ({ ...d, [stream]: !up }));
       if (stream !== "topology") return;
+      if (!up) {
+        // What the old connection still owed never arrives.
+        openInGraph.current.clear();
+        setMembers((m) => (m?.status === "waiting" ? { clusterId: m.clusterId, status: "lost" } : m));
+      }
       // The server replays about a minute of changes, and nothing after a restart: what was
       // missed is not known, so read the clusters again.
       if (up && topologyWasDown) reloadAll();
@@ -319,9 +337,15 @@ export default function App(): React.ReactElement {
   const handleSelectCluster = graphOff
     ? undefined
     : (clusterId: number): void => {
+        openInGraph.current.add(clusterId);
         clientRef.current?.sendExpandRequest(clusterId);
         setMode("cluster");
       };
+
+  const listMembers = (clusterId: number): void => {
+    const sent = clientRef.current?.sendExpandRequest(clusterId) ?? false;
+    setMembers({ clusterId, status: sent ? "waiting" : "unsent" });
+  };
 
   if (notEnabled) {
     return (
@@ -514,7 +538,14 @@ export default function App(): React.ReactElement {
           <TreemapView token={token} onSelectCluster={handleSelectCluster} version={listVersion} />
         )}
         {mode === "table" && (
-          <TableView token={token} onSelectCluster={handleSelectCluster} version={listVersion} />
+          <TableView
+            token={token}
+            onSelectCluster={handleSelectCluster}
+            version={listVersion}
+            members={members}
+            onListMembers={listMembers}
+            onCloseMembers={() => setMembers(null)}
+          />
         )}
         {mode === "tv5" && !graphOff && (
           <div style={{ position: "absolute", inset: 0, background: "#111827", color: LIGHT_GREY }}>

@@ -1713,14 +1713,26 @@ A browser that gives the page no WebGL context does not draw them. This happens 
 WebGL is turned off, the machine has no usable GPU driver, or the driver is
 blocklisted. The page then opens on the **Table** view with a plain notice saying the
 graph views need WebGL. The Table and Treemap views list the clusters as usual; a cluster
-cannot be opened from them, because there is no graph to open it in. The three WebGL
+cannot be opened from them, because there is no graph to open it in, but the Table view
+still lists its agents and links (below). The three WebGL
 views are disabled, and each says why in its title. The page checks this once when
 it opens. If the graph renderer fails to start even though a context was available,
 the page falls back the same way rather than going blank. With WebGL, nothing changes.
 
-**When a load fails or the data may be old** *(works today in the viewer's source; the
-viewer bundle that `nova serve --topology` serves has not been rebuilt, so the served page
-does not do this yet)*. The viewer keeps the last good data on screen and says what is wrong:
+**Agents and links as tables** *(works today)*. In the **Table** view, **list agents and
+links** on a cluster's row shows what the graph only draws, as tables: the cluster's agents
+with their type and state, the links between them, and the number of links to and from each
+other cluster. It needs no WebGL, moves focus to the list's heading, and leaves the graph
+views as they were. **Close the list** returns focus to the row's button.
+
+A list is what was there when it was read. It does not change under the reader, so a screen
+reader hears one sentence per list and nothing for the live changes after it; **List again**
+reads it anew. When the request could not be sent or the connection drops before the answer,
+the list says so, and after the clusters were grouped again it is marked as read before. A
+table draws at most 500 rows and says how many there are. Links between single agents of
+different clusters are not listed, only their number per pair of clusters.
+
+**When a load fails or the data may be old** *(works today)*. The viewer keeps the last good data on screen and says what is wrong:
 
 - **Nothing loaded yet:** the message gives the reason, for example `HTTP 500`, and a
   **Retry** button. The other views stay usable.
@@ -3375,17 +3387,17 @@ in a real high-contrast session.
 
 ### Known gaps
 
-- **Live Topology's table stops at the clusters** *(a table of nodes and edges is future design)*. Its
-  **Table** view lists each cluster with its number of agents and links; the nodes inside a
-  cluster and the edges between them are only drawn, with no structured table for screen readers or
-  keyboard-only use. The Lineage view does have one: its **Table** view *(experimental)*, see the
-  Lineage explorer section.
+- **Live Topology's tables do not list links between single agents of different clusters.** Its
+  **Table** view lists a cluster's agents and the links between them, and only counts the links
+  to other clusters (see *Agents and links as tables* above).
 - **No manual screen-reader or zoom verification** *(not done)*: NVDA/VoiceOver output, a
   manual 200 % zoom review (the automated reflow check above is not one), Windows high-contrast
   (`forced-colors`) mode in a real session. Real-screen-reader results are NOT_RUN.
 - **Colour-only state was checked by reading the code, not by a person.** Every use of a status
   colour in the dashboard's components was read, and the places found were fixed (see *Status
-  marks have a shape and a name* above). Not covered: the live topology viewer, a separate package.
+  marks have a shape and a name* above). In the live topology viewer, a separate package, the 3D view's live badge now reads **LIVE** or
+  **GO LIVE** and its connection mark has a name. Its two canvases still use colour alone for a node's
+  kind (graph) and latency (3D view); the **Table** view states the kind in words, not the latency.
 - **The other accessibility checks cover only part of the 30 views** (shell, sidebar, dialogs,
   palette, toasts, Evidence list, data table, form labels everywhere; then the run **Events**
   view and failed-runs strip, the per-check verification list, the replay workspace, the

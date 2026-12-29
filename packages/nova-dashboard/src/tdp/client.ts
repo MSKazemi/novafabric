@@ -116,13 +116,14 @@ export class TDPClient {
     this.statusHandlers.push(handler);
   }
 
-  sendExpandRequest(clusterId: number): void {
+  /** True when the cluster's frames are on their way: asked now, or still owed from before. */
+  sendExpandRequest(clusterId: number): boolean {
     // Pending state exists only for a request that was actually sent: a dropped request
     // would otherwise make the next unrelated binary frame read as a nodes batch.
-    if (this._pendingExpands.some((p) => p.clusterId === clusterId)) return;
-    if (this._sendMessage({ type: "subgraph_expand", cluster_id: clusterId })) {
-      this._pendingExpands.push({ clusterId, nodes: null });
-    }
+    if (this._pendingExpands.some((p) => p.clusterId === clusterId)) return true;
+    const sent = this._sendMessage({ type: "subgraph_expand", cluster_id: clusterId });
+    if (sent) this._pendingExpands.push({ clusterId, nodes: null });
+    return sent;
   }
 
   sendCollapseRequest(clusterId: number): void {
