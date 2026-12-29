@@ -221,6 +221,20 @@ describe('EventInspector', () => {
       .toEqual([true, true]);
   });
 
+  it('keeps the selected failed event while the list is filtered and unfiltered', async () => {
+    const user = userEvent.setup();
+    render(<EventInspector capsule={makeCapsule()} />);
+    // Not the one opened by default, so a reset would show.
+    await user.click(screen.getAllByRole('option').find(o => optionText(o).includes('api.example'))!);
+    const only = screen.getByRole('checkbox', { name: 'Failed events only' });
+    await user.click(only);
+    expect(optionText(selectedOption())).toContain('api.example');
+    expect(screen.getByRole('region', { name: 'Event detail' })).toHaveTextContent('Transport attempt');
+    await user.click(only);
+    expect(screen.getAllByRole('option')).toHaveLength(4);
+    expect(optionText(selectedOption())).toContain('api.example');
+  });
+
   it('says a linked event is not in the capsule instead of showing another', () => {
     render(<EventInspector capsule={makeCapsule()} selectedKey="tool:NOPE" onSelectKey={() => {}} />);
     expect(screen.getByTestId('event-missing')).toHaveTextContent('tool:NOPE');
