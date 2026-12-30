@@ -44,6 +44,26 @@ anything else, or an exception in the function, gives `unknown` and the request 
 client can choose the header, so ids can repeat or be forged: use the id to find matching Ray Serve
 log lines, not to prove who called. `run_id` is the unique one.
 
+## Declaring the model revision and image
+
+A deployment can say what it is configured to run. Both arguments are optional, and neither is in
+0.128.0 or earlier.
+
+```python
+    @capture_request(
+        "chat",
+        model_revision="org/model@9f3c1e2",
+        image_digest="sha256:<the 64 hex digits of the deployed image>",
+    )
+    async def __call__(self, request):
+        ...
+```
+
+They are recorded **as declared**, as `configured_model_revision` and `declared_image_digest`.
+NovaFabric reads no model files and does not ask the registry, so neither shows which weights
+answered, and no verified model hash is recorded. A value of another shape is recorded as
+`unknown`, with a warning in the replica's log.
+
 ## What a receipt says
 
 `extensions["io.novafabric.ray_serve"]` in `capsule.yaml`. A value that could not be read is
@@ -54,6 +74,7 @@ log lines, not to prove who called. `run_id` is the unique one.
 | `app_name`, `deployment`, `replica_id` | From `serve.get_replica_context()` (a Ray *developer* API). |
 | `multiplexed_model_id` | From `serve.get_multiplexed_model_id()` (beta). The caller chooses it, so it is a claim, not proof of which model answered. |
 | `request_id` | What your `request_id=` function returned, otherwise `unknown`. The client can choose it. |
+| `configured_model_revision`, `declared_image_digest` | [What the deployment declared](#declaring-the-model-revision-and-image), otherwise `unknown`. Not checked. Not in 0.128.0 or earlier. |
 | `receipts_lost` | How many requests of this replica process had lost their receipt when this one was written: a full queue, or a receipt that could not be written. A number, from 0. Not in 0.124.0. |
 | `outcome_scope` | What the status speaks about. `handler_return`: how the method ended. `stream_end`: how the stream of a generator method, or of a returned response with an async `body_iterator` such as Starlette's `StreamingResponse`, ended. |
 
@@ -142,6 +163,12 @@ replica handled that call nor which model answered.
   response headers, and `nova capture` records HTTP calls only to URLs in its URL registry
   ([the example](../../examples/ray-serve-capture/README.md) sets one with
   `NOVAFABRIC_URL_REGISTRY`). A call that is not in the capsule is not in the report.
+- **Several decorated deployments** that are given the same id (an ingress deployment and the
+  model deployment behind it) each have a receipt, so the id reads as `ambiguous`. `deployment`
+  in each receipt says which is which. Ray Serve's HTTP proxy itself writes no receipt.
+- **Model identity.** A call's `requested_model` and `answered_model`, and a receipt's
+  `multiplexed_model_id`, `configured_model_revision` and `declared_image_digest`, are what each
+  side claimed. The report says `weights: not_verified`: no model files were read.
 - **The join knows no tenant.** Give it the capsules of one client and only the receipts that
   client may see.
 - **Seals.** A capsule with a broken or removed seal is not used. `seal` and `signer` in each

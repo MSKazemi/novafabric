@@ -86,6 +86,9 @@ class ServeReceipt(BaseModel):
     replica_id: str | None = None
     #: The caller chose it: not proof of which model answered.
     multiplexed_model_id: str | None = None
+    #: Both as the deployment declared them; neither was checked against what was loaded.
+    configured_model_revision: str | None = None
+    declared_image_digest: str | None = None
     status: str
     outcome_scope: str | None = None
 
@@ -110,6 +113,8 @@ class ServeJoinReport(BaseModel):
     basis: Literal["request_id"] = "request_id"
     #: Receipts can be dropped or never written.
     receipts_are: Literal["samples"] = "samples"
+    #: No model files are read, so no model name or revision here is a verified artifact.
+    weights: Literal["not_verified"] = "not_verified"
 
 
 class _Client(BaseModel):
@@ -207,7 +212,8 @@ def _read_receipt(
         **{
             key: _text(facet.get(key))
             for key in (
-                "app_name", "deployment", "replica_id", "multiplexed_model_id", "outcome_scope"
+                "app_name", "deployment", "replica_id", "multiplexed_model_id",
+                "configured_model_revision", "declared_image_digest", "outcome_scope",
             )
         },
     )

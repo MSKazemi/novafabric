@@ -324,3 +324,44 @@ def test_an_altered_or_repeated_delivery_is_not_counted(
     assert (_outcomes(twice), twice.duplicate_deliveries) == ({"x": "correlated"}, 1)
     assert changed.joins == []
     assert [r.reason for r in changed.rejected] == ["damaged_copy"]
+
+
+def test_receipts_keep_declared_model_identity_apart_and_claim_no_verified_weights(
+    client: Callable[..., Path], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    capsule = client(("sdk", "d-1"))
+    monkeypatch.setenv("NOVAFABRIC_HOME", str(tmp_path / "replica-home"))
+    digest = "sha256:" + "0a" * 32
+    # An ingress deployment and the model deployment behind it, both told the same id.
+    for deployment, revision in (("Router", None), ("Model", "org/model@9f3c1e2")):
+        context = SimpleNamespace(app_name="demo", deployment=deployment, replica_tag="r1")
+        monkeypatch.setitem(sys.modules, "ray.serve", SimpleNamespace(
+            get_replica_context=lambda context=context: context,
+            get_multiplexed_model_id=lambda: "picked-by-caller",
+        ))
+
+        @capture_request(
+            "chat", data_dir=tmp_path / "receipts", request_id=lambda: "d-1",
+            model_revision=revision, image_digest=digest if revision else None,
+        )
+        def answer() -> None:
+            return None
+
+        answer()
+        assert flush(60)
+
+    report = _join(tmp_path, capsule)
+
+    (join,) = report.joins
+    # Two receipts carry the id: both are listed, by deployment, and neither is picked.
+    assert join.outcome == "ambiguous"
+    by_name = {r.deployment: r for r in join.receipts}
+    assert by_name["Router"].configured_model_revision is None
+    model = by_name["Model"]
+    assert (model.configured_model_revision, model.declared_image_digest) == (
+        "org/model@9f3c1e2", digest
+    )
+    assert model.multiplexed_model_id == "picked-by-caller"
+    (call,) = join.client_calls
+    assert (call.requested_model, call.answered_model) == ("m", "served")
+    assert report.weights == "not_verified"
