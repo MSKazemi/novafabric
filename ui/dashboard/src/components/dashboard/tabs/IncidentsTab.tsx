@@ -28,6 +28,7 @@ import LoadError from '../../ui/LoadError';
 import { FEATURE_CAPABILITY } from '../../../lib/featureGate';
 import { FIELD_EDGE } from '../../../lib/fieldClass';
 import PartNotice from '../../ui/PartNotice';
+import { useOutage } from '../../../lib/useOutage';
 
 const NEXT_STATUS: Record<string, IncidentTarget | null> = { open: 'reported', reported: 'closed', closed: null };
 
@@ -37,7 +38,10 @@ function sevColor(sev: string): string {
 }
 
 /** `onCountChange(undefined)` withdraws the open count: the last read did not establish one. */
-export default function IncidentsTab({ onCountChange }: { onCountChange?: (n: number | undefined) => void }) {
+export default function IncidentsTab({ onCountChange, serverReachable = true }: {
+  onCountChange?: (n: number | undefined) => void;
+  serverReachable?: boolean;
+}) {
   const [incidents, setIncidents] = useState<IncidentView[]>([]);
   const [loading, setLoading] = useState(true);
   // Why the last read failed; cleared only by a read that succeeds, so kept rows stay marked stale.
@@ -104,6 +108,8 @@ export default function IncidentsTab({ onCountChange }: { onCountChange?: (n: nu
   // Only the newest read may update state: an older answer must not clear the stale mark of a
   // newer failure, or bring back rows a newer refusal removed.
   const attempt = useRef(0);
+  // What was read before an outage is not current; it is read again when the server is back.
+  const { outdated, answered } = useOutage(serverReachable, () => load());
   const load = useCallback(() => {
     const mine = ++attempt.current;
     setLoading(true);
@@ -118,6 +124,7 @@ export default function IncidentsTab({ onCountChange }: { onCountChange?: (n: nu
           return;
         }
         const list = r.incidents ?? [];
+        answered();
         setFailure(null);
         setIncidents(list);
         // Older incidents past the server's cap are not returned: say so.
@@ -148,7 +155,7 @@ export default function IncidentsTab({ onCountChange }: { onCountChange?: (n: nu
         setLoading(false);
         setListRead(true);
       });
-  }, [onCountChange]);
+  }, [onCountChange, answered]);
   useEffect(() => {
     load();
     // An answer that arrives after the tab is gone is dropped too.
@@ -159,6 +166,7 @@ export default function IncidentsTab({ onCountChange }: { onCountChange?: (n: nu
   // never an empty list.
   const stale = failure !== null && incidents.length > 0;
   const error = incidents.length === 0 && !loading ? failure : null;
+  const notCurrent = stale || outdated;
 
   // Live clock: re-render the countdowns every 30s.
   useEffect(() => {
@@ -211,7 +219,7 @@ export default function IncidentsTab({ onCountChange }: { onCountChange?: (n: nu
     { key: 'status', header: 'Status', className: 'w-40', sortValue: (r) => r.status,
       render: (r) => (
         <span className="inline-flex items-center gap-1.5">
-          <StateBadge state={stale ? 'stale' : incidentState(r.status)} />
+          <StateBadge state={notCurrent ? 'stale' : incidentState(r.status)} />
           <span className="text-[10px] uppercase font-mono text-[var(--color-text-muted)]">{r.status}</span>
         </span>
       ) },
@@ -239,14 +247,14 @@ export default function IncidentsTab({ onCountChange }: { onCountChange?: (n: nu
           </span>
         );
       } },
-  ], [now, stale]);
+  ], [now, notCurrent]);
 
   return (
     <TabShell
       title="Incidents"
       subtitle="EU AI Act Art. 73 serious-incident records with a live reporting-deadline clock."
       cli={['nova incident open', 'nova incident list', 'nova incident status', 'nova incident export']}
-      help="The clock anchors to awareness (or occurrence). Deadlines: 15 days standard (Art.73(2)), 10 days for death (73(4)), 2 days for widespread/critical-infra (73(3)). Operational aid, not legal advice. Each row reads active (open or reported), closed, or unknown; closed does not say the problem was resolved. Rows kept after a failed refresh read stale, and a list the server did not return in full is marked partial. A status change (→ reported, → closed) is previewed and confirmed first, and cannot be undone. Triage (per row, experimental) opens a read-only panel: linked runs, a timeline, and copyable next commands; it runs nothing."
+      help="The clock anchors to awareness (or occurrence). Deadlines: 15 days standard (Art.73(2)), 10 days for death (73(4)), 2 days for widespread/critical-infra (73(3)). Operational aid, not legal advice. Each row reads active (open or reported), closed, or unknown; closed does not say the problem was resolved. Rows kept after a failed refresh, or read before the server became unreachable, read stale, and a list the server did not return in full is marked partial. A status change (→ reported, → closed) is previewed and confirmed first, and cannot be undone. Triage (per row, experimental) opens a read-only panel: linked runs, a timeline, and copyable next commands; it runs nothing."
       actions={
         <>
           <ActionButton onClick={load} variant="ghost" size="sm">Refresh</ActionButton>
@@ -281,10 +289,16 @@ export default function IncidentsTab({ onCountChange }: { onCountChange?: (n: nu
           data-testid="incident-data-state"
           className="flex flex-wrap items-center gap-2 text-[11px] font-mono text-[var(--color-text-muted)]"
         >
-          {stale && <DataStateBadge state="stale" />}
+          {notCurrent && <DataStateBadge state="stale" />}
           {incomplete && <DataStateBadge state="partial" />}
           <span>Active means open or reported. Closed does not say the problem was resolved.</span>
         </div>
+      )}
+
+      {!serverReachable && covers !== null && (
+        <p role="status" aria-label="Server unreachable" className="text-xs text-[var(--color-status-failure)]">
+          The server is unreachable. What is shown below was read before and is not current.
+        </p>
       )}
 
       {stale && (
@@ -349,7 +363,12 @@ export default function IncidentsTab({ onCountChange }: { onCountChange?: (n: nu
         loading={loading && incidents.length === 0}
         error={error}
         onRetry={load}
-        empty={<EmptyState message="No incidents recorded." cliCommand="nova incident open --title …" />}
+        empty={
+          <EmptyState
+            message={notCurrent ? 'No incidents in the last read.' : 'No incidents recorded.'}
+            cliCommand="nova incident open --title …"
+          />
+        }
         minWidth={960}
         rowActionsClassName="w-60"
         rowActions={(r) => {

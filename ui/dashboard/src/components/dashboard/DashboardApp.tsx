@@ -718,7 +718,7 @@ function DashboardInner() {
           {tab === 'eval' && <EvalTab onOpenForm={handleOpenCommandForm} />}
           {tab === 'risk' && <RiskTab onNavigate={handleTabChange} />}
           {tab === 'storage' && <StorageTab />}
-          {tab === 'incidents' && <IncidentsTab onCountChange={handleCountChange('incidents')} />}
+          {tab === 'incidents' && <IncidentsTab serverReachable={serverReachable} onCountChange={handleCountChange('incidents')} />}
           {tab === 'spine' && <SpineTab onNavigate={handleTabChange} />}
           {tab === 'ops' && <OpsTab serverReachable={serverReachable} />}
           {tab === 'alerts' && <AlertsTab onInvestigate={handleOpenFromAlert} />}
