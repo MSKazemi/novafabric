@@ -200,6 +200,38 @@ print(report.completeness, report.missing_ranks, report.not_successful)
   [Ray Core](ray-core.md#what-can-be-claimed-falsely): a broken or removed seal is rejected as
   `invalid_seal`, `absent` means not sealed.
 
+## Put MLflow beside the run
+
+`reconcile_train_mlflow` reads the same capsule directories and the receipts you saved from the
+[MLflow interop](mlflow.md): `link_run`, `publish_run` and `score_receipt`. It needs neither Ray
+nor `mlflow`, asks no server and writes nothing.
+
+```python
+from pathlib import Path
+
+from novafabric.evidence.ray_train_mlflow import reconcile_train_mlflow
+from novafabric.interop.mlflow_link import read_receipt
+
+capsules = [d for d in Path("capsules").iterdir() if d.is_dir()]
+links = [read_receipt(p) for p in Path("receipts").glob("link-*.json")]
+report = reconcile_train_mlflow(capsules, links=links)  # publishes=, scores= too
+print(report.experiment_ids, report.without_mlflow, report.model_version_conflicts)
+```
+
+| Field | Meaning |
+|---|---|
+| `workers[].links` | The MLflow runs whose receipts name this capsule. `basis` is `tagged` (the receipt says the capsule's tags are on that run) or `declared` (nothing was written or read). `experiment_id` is known from a publish receipt only. |
+| `workers[].score_names`, `trace_ids` | From the score receipts. Errored and overridden scores are left out. |
+| `workers[].model_versions` | `name/version` from the capsule's [registered models](mlflow-registry.md) and from `record_model(ref="models:/<name>/<version>")`. |
+| `model_version_conflicts` | Model names for which the capsules name more than one version. |
+| `stale` | A receipt names the run, but with another digest: the capsule changed since, for example by `record_registered_model`. Record models first, then link or publish. |
+| `without_mlflow` | No usable receipt and no model version was given. It does not say that MLflow was not used. |
+| `unmatched_receipts` | Receipts that name none of the capsules given. |
+
+A receipt is a file, not a signature, and it is not checked against a server here. Signed
+[model version statements](mlflow-registry.md#signing-a-statement) are not read by this report. It
+is not in a release yet (it follows 0.128.0).
+
 ## A signed bundle of the run
 
 When [sealing is configured](../novaseal-configuration.md) (`nova seal init`), each worker capsule
@@ -229,6 +261,7 @@ show that `runs.txt` is every execution, and it does not contain the completenes
 - Each rank and each restart writes its own capsule on the node that ran it. Attempts are linked
   only by a restored checkpoint that you record; a capsule does not say which attempt it is.
 - A Ray Tune trial is recorded only when you pass its ID in ([above](#ray-tune-trials)). The
-  trial process itself writes no capsule. MLflow runs are not recorded by the workers.
+  trial process itself writes no capsule. MLflow runs are not recorded by the workers; they are
+  [put beside them afterwards](#put-mlflow-beside-the-run) from saved receipts.
 - Checkpoint contents, datasets, model weights and the loop's arguments are not copied into the
   capsule. These capsules cannot re-run the training.
