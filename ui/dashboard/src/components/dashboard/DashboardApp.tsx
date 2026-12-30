@@ -310,9 +310,15 @@ function DashboardInner() {
     else forgetCapabilities();
   }, [connected]);
 
-  // Populate sidebar counts on connect. A list this server does not serve is not asked for: no badge.
+  // A count read before an outage is not known to hold any more: it is not shown.
   useEffect(() => {
-    if (!connected) return;
+    if (!serverReachable) setCounts({});
+  }, [serverReachable]);
+
+  // Populate sidebar counts on connect, and again when the server is back after an outage.
+  // A list this server does not serve is not asked for: no badge.
+  useEffect(() => {
+    if (!connected || !serverReachable) return;
     let live = true;
     Promise.all([
       api.getStats().catch(() => null),
@@ -332,7 +338,7 @@ function DashboardInner() {
       }));
     });
     return () => { live = false; };
-  }, [connected]);
+  }, [connected, serverReachable]);
 
   // Keyboard shortcuts. Navigation uses stable mnemonic `g`-sequences
   // (g h → Home, g r → Runs, …) declared per view in lib/tabRegistry.ts — reordering
