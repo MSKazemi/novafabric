@@ -424,6 +424,8 @@ def test_an_unsafe_base_url_is_refused_and_nothing_is_sent(base_url: str) -> Non
         "fe80::1",
         "::ffff:10.0.0.5",
         "64:ff9b::a9fe:a9fe",
+        "fec0::1",
+        "feff::1",
     ],
 )
 def test_a_name_that_resolves_to_a_non_public_address_is_refused(
@@ -461,6 +463,7 @@ def test_a_private_address_can_be_allowed_for_a_self_hosted_server(
         "0.0.0.0",
         "224.0.0.1",
         "127.0.0.1",
+        "fec0::1",
     ],
 )
 def test_allowing_private_hosts_never_allows_metadata_or_loopback_names(

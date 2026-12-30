@@ -85,6 +85,9 @@ def _address_allowed(address: str, *, loopback: bool, allow_private: bool) -> bo
         return ip.is_loopback
     if ip in _METADATA_ADDRESSES:
         return False
+    # fec0::/10, the withdrawn site-local range: ``is_global`` is true for it.
+    if isinstance(ip, ipaddress.IPv6Address) and ip.is_site_local:
+        return False
     if ip.is_global and not (ip.is_multicast or ip.is_reserved):
         return True
     return allow_private and any(ip in network for network in _PRIVATE_NETWORKS)
