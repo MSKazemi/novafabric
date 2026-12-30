@@ -11,14 +11,22 @@ from __future__ import annotations
 import base64
 import json
 import socket
+import ssl
+import threading
+import time
 from collections.abc import Callable
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
 import httpx
 import pytest
+from cryptography import x509
+from cryptography.hazmat.primitives import hashes, serialization
+from cryptography.hazmat.primitives.asymmetric import ec
 
+from novafabric import _checked_hosts
 from novafabric._capsule_manifest import read_capsule_manifest
 from novafabric.interop import langfuse_import as lf
 from novafabric.interop.langfuse_import import (
@@ -231,6 +239,165 @@ def test_the_time_limit_stops_the_read_as_incomplete(monkeypatch: pytest.MonkeyP
 
     assert result.incomplete == ("langfuse_time_limit",)
     assert len(server.requests) == 1
+
+
+def _slow_server(answer: Callable[[socket.socket], None]) -> int:
+    """A real socket on this machine that hands one accepted connection to *answer*."""
+    listener = socket.create_server(("127.0.0.1", 0))
+
+    def serve() -> None:
+        with listener, listener.accept()[0] as connection:
+            connection.recv(65536)
+            try:
+                answer(connection)
+            except OSError:
+                pass  # the reader closed the connection
+
+    threading.Thread(target=serve, daemon=True).start()
+    return int(listener.getsockname()[1])
+
+
+def _drip(connection: socket.socket, data: bytes) -> None:
+    for index in range(len(data)):
+        connection.sendall(data[index : index + 1])
+        time.sleep(0.2)
+
+
+def _drips_headers(connection: socket.socket) -> None:
+    connection.sendall(b"HTTP/1.1 200 OK\r\n")
+    _drip(connection, b"X-Slow: " + b"a" * 40)
+
+
+def _repeats_103(connection: socket.socket) -> None:
+    for _ in range(400):
+        connection.sendall(b"HTTP/1.1 103 Early Hints\r\n\r\n" * 50)
+        time.sleep(0.02)
+
+
+def _drips_body(connection: socket.socket) -> None:
+    connection.sendall(b"HTTP/1.1 200 OK\r\nContent-Length: 400\r\n\r\n")
+    _drip(connection, b" " * 40)
+
+
+def _drips_body_until_closed(connection: socket.socket) -> None:
+    # No length: a cut reply must not pass for a whole one.
+    connection.sendall(b"HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n")
+    connection.sendall(json.dumps(page(observation("a"))).encode())
+    _drip(connection, b" " * 40)
+
+
+@pytest.mark.parametrize(
+    "answer", [_drips_headers, _repeats_103, _drips_body, _drips_body_until_closed]
+)
+def test_the_time_limit_bounds_a_reply_that_never_finishes(
+    answer: Callable[[socket.socket], None], resolver: dict[str, list[str]]
+) -> None:
+    resolver["127.0.0.1"] = ["127.0.0.1"]
+    port = _slow_server(answer)
+    started = time.monotonic()
+
+    result = read_observations(
+        f"http://127.0.0.1:{port}",
+        public_key=PUBLIC_KEY,
+        secret_key=SECRET_KEY,
+        trace_id=TRACE,
+        allowed_hosts=["127.0.0.1"],
+        limits=ReadLimits(max_seconds=1.0),
+    )
+
+    assert time.monotonic() - started < 4.0  # each drip alone lasts 8 s
+    assert result.incomplete == ("langfuse_time_limit",)
+    assert result.observations == ()
+
+
+def _tls_server(tmp_path: Path, reply: bytes, drip: bytes = b"") -> tuple[int, Path]:
+    """As :func:`_slow_server`, over TLS with a certificate of its own for ``localhost``."""
+    key = ec.generate_private_key(ec.SECP256R1())
+    name = x509.Name([x509.NameAttribute(x509.NameOID.COMMON_NAME, "localhost")])
+    now = datetime.now(timezone.utc)
+    certificate = (
+        x509.CertificateBuilder()
+        .subject_name(name).issuer_name(name).public_key(key.public_key()).serial_number(1)
+        .not_valid_before(now - timedelta(days=1)).not_valid_after(now + timedelta(days=1))
+        .add_extension(x509.SubjectAlternativeName([x509.DNSName("localhost")]), critical=False)
+        .add_extension(x509.BasicConstraints(ca=True, path_length=None), critical=True)
+        .sign(key, hashes.SHA256())
+    )
+    ca, private = tmp_path / "ca.pem", tmp_path / "key.pem"
+    ca.write_bytes(certificate.public_bytes(serialization.Encoding.PEM))
+    private.write_bytes(key.private_bytes(
+        serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8,
+        serialization.NoEncryption(),
+    ))
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    context.load_cert_chain(ca, private)
+    listener = socket.create_server(("127.0.0.1", 0))
+
+    def serve() -> None:
+        try:
+            with listener, listener.accept()[0] as raw, context.wrap_socket(
+                raw, server_side=True
+            ) as connection:
+                connection.recv(65536)
+                connection.sendall(reply)
+                _drip(connection, drip)
+        except OSError:
+            pass  # the reader refused the certificate or closed the connection
+
+    threading.Thread(target=serve, daemon=True).start()
+    return int(listener.getsockname()[1]), ca
+
+
+def _read_over_tls(port: int) -> lf.ObservationRead:
+    return read_observations(
+        f"https://localhost:{port}",
+        public_key=PUBLIC_KEY,
+        secret_key=SECRET_KEY,
+        trace_id=TRACE,
+        allowed_hosts=["localhost"],
+        limits=ReadLimits(max_seconds=1.0),
+    )
+
+
+def _trust(monkeypatch: pytest.MonkeyPatch, ca: Path) -> None:
+    real = _checked_hosts.transport_with_deadline
+
+    def with_test_ca(deadline: float) -> httpx.HTTPTransport:
+        transport = real(deadline)
+        transport._pool._ssl_context.load_verify_locations(ca)  # type: ignore[union-attr]
+        return transport
+
+    monkeypatch.setattr(lf, "transport_with_deadline", with_test_ca)
+
+
+def test_a_read_over_tls_verifies_the_certificate(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, resolver: dict[str, list[str]]
+) -> None:
+    resolver["127.0.0.1"] = ["127.0.0.1"]
+    body = json.dumps(page(observation("a"))).encode()
+    reply = b"HTTP/1.1 200 OK\r\nContent-Length: %d\r\n\r\n%s" % (len(body), body)
+    port, ca = _tls_server(tmp_path, reply)
+    assert error_code(lambda: _read_over_tls(port)) == "transport_error"
+
+    port, ca = _tls_server(tmp_path, reply)
+    _trust(monkeypatch, ca)
+    result = _read_over_tls(port)
+
+    assert result.complete and len(result.observations) == 1
+
+
+def test_the_time_limit_holds_over_tls(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, resolver: dict[str, list[str]]
+) -> None:
+    resolver["127.0.0.1"] = ["127.0.0.1"]
+    port, ca = _tls_server(tmp_path, b"HTTP/1.1 200 OK\r\n", b"X-Slow: " + b"a" * 40)
+    _trust(monkeypatch, ca)
+    started = time.monotonic()
+
+    result = _read_over_tls(port)
+
+    assert time.monotonic() - started < 4.0
+    assert result.incomplete == ("langfuse_time_limit",)
 
 
 @pytest.mark.parametrize(

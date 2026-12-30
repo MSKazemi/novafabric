@@ -47,6 +47,7 @@ from novafabric._checked_hosts import (
     get_from_checked_address,
     is_listed,
     is_loopback_name,
+    transport_with_deadline,
 )
 from novafabric.otel.content_gate import bound_name
 from novafabric.otel.genai_ingest import GenAIIngestResult, ingest_otlp_json
@@ -97,7 +98,7 @@ class ReadLimits:
     max_observations: int = 10_000
     #: Reply bytes, all pages together.
     max_bytes: int = 16 * 1024 * 1024
-    #: Checked before each request and as reply bytes arrive.
+    #: For the whole read, from after the host name is looked up.
     max_seconds: float = 60.0
     #: For each network step of a request.
     request_timeout_s: float = 10.0
@@ -374,7 +375,11 @@ def read_observations(
     stopped: str | None = None
     deadline = time.monotonic() + limits.max_seconds
 
-    with httpx.Client(transport=transport, trust_env=False, follow_redirects=False) as client:
+    with httpx.Client(
+        transport=transport or transport_with_deadline(deadline),
+        trust_env=False,
+        follow_redirects=False,
+    ) as client:
         while stopped is None:
             params = {"traceId": trace_id, "fields": _FIELDS, "limit": str(limits.page_size)}
             if cursor is not None:

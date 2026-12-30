@@ -63,8 +63,11 @@ Langfuse can still be receiving a trace: **a read that reached the end is not pr
 is whole.**
 
 `ReadLimits` bounds one read. The defaults are 100 pages of 100, 10,000 observations, 16 MiB of
-replies, 60 seconds, and 10 seconds for each network step. The time limit is checked before each
-request and as reply bytes arrive, so one network step can overrun it.
+replies, 60 seconds, and 10 seconds for each network step. The 60 seconds cover the whole read
+from after the host name is looked up: a reply that arrives a little at a time, in its headers or
+its body, or that keeps sending informational (`103`) replies, is cut off at the limit. The name
+lookup itself is not bounded. With your own `transport=`, the limit is checked only before each
+request and as reply bytes arrive.
 
 Reaching a limit returns what was read, with `complete` false. The codes are also written to
 `metadata.otlp.status_reasons`, and the run is `partial`:

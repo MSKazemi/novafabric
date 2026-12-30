@@ -26,9 +26,12 @@ from __future__ import annotations
 
 import ipaddress
 import socket
-from collections.abc import Collection, Mapping
-from typing import Final
+import ssl
+import time
+from collections.abc import Collection, Iterable, Mapping
+from typing import Any, Final
 
+import httpcore
 import httpx
 
 #: Addresses a self-hosted server may have when the caller allows private ones.
@@ -119,6 +122,82 @@ def checked_addresses(url: httpx.URL, *, allow_private: bool) -> tuple[str, ...]
     ):
         raise RefusedHost("the host resolves to a refused address")
     return tuple(addresses)
+
+
+class _DeadlineStream(httpcore.NetworkStream):
+    """A connection whose every step ends by *deadline* (``time.monotonic``).
+
+    A request's timeout bounds one step only, so a server that sends a byte, or an
+    informational reply, now and then would never run into it.
+    """
+
+    def __init__(self, inner: httpcore.NetworkStream, deadline: float) -> None:
+        self._inner = inner
+        self._deadline = deadline
+
+    def read(self, max_bytes: int, timeout: float | None = None) -> bytes:
+        return self._inner.read(max_bytes, _left(self._deadline, timeout, httpcore.ReadTimeout))
+
+    def write(self, buffer: bytes, timeout: float | None = None) -> None:
+        self._inner.write(buffer, _left(self._deadline, timeout, httpcore.WriteTimeout))
+
+    def close(self) -> None:
+        self._inner.close()
+
+    def start_tls(
+        self,
+        ssl_context: ssl.SSLContext,
+        server_hostname: str | None = None,
+        timeout: float | None = None,
+    ) -> httpcore.NetworkStream:
+        # Python bounds a whole handshake by the socket's timeout.
+        left = _left(self._deadline, timeout, httpcore.ConnectTimeout)
+        return _DeadlineStream(
+            self._inner.start_tls(ssl_context, server_hostname, left), self._deadline
+        )
+
+    def get_extra_info(self, info: str) -> Any:
+        return self._inner.get_extra_info(info)
+
+
+class _DeadlineBackend(httpcore.NetworkBackend):
+    def __init__(self, inner: httpcore.NetworkBackend, deadline: float) -> None:
+        self._inner = inner
+        self._deadline = deadline
+
+    def connect_tcp(
+        self,
+        host: str,
+        port: int,
+        timeout: float | None = None,
+        local_address: str | None = None,
+        socket_options: Iterable[Any] | None = None,
+    ) -> httpcore.NetworkStream:
+        left = _left(self._deadline, timeout, httpcore.ConnectTimeout)
+        stream = self._inner.connect_tcp(host, port, left, local_address, socket_options)
+        return _DeadlineStream(stream, self._deadline)
+
+    def sleep(self, seconds: float) -> None:
+        self._inner.sleep(seconds)
+
+
+def _left(deadline: float, timeout: float | None, expired: type[Exception]) -> float:
+    left = deadline - time.monotonic()
+    if left <= 0:
+        raise expired("the time limit was reached")
+    return left if timeout is None else min(timeout, left)
+
+
+def transport_with_deadline(deadline: float) -> httpx.HTTPTransport:
+    """httpx's own transport, except that nothing it does on the network outlasts *deadline*.
+
+    A step that would raises the ``httpx.TimeoutException`` of that step.
+    """
+    transport = httpx.HTTPTransport(trust_env=False)
+    # httpx takes no network backend, so it goes into the pool before any connection exists.
+    pool = transport._pool
+    pool._network_backend = _DeadlineBackend(pool._network_backend, deadline)
+    return transport
 
 
 def get_from_checked_address(
