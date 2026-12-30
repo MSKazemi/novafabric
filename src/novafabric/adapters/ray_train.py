@@ -14,7 +14,8 @@ come from ``ray.train.get_context()`` inside the worker; environment variables a
 
 The loop may also name what it used: :func:`record_dataset`, :func:`record_model`, and
 :func:`record_restored_checkpoint` for the checkpoint a restarted worker resumed from, which
-links the two executions.
+links the two executions. :func:`record_tune_trial` names the Ray Tune trial the run belongs to:
+a training worker cannot read it, so the trial passes it in.
 
 A digest is ``verified`` only when this process read the bytes itself, within the size and
 count limits and without following a link. A digest the caller passes and we did not compute
@@ -242,6 +243,35 @@ def record_model(
 ) -> dict[str, Any] | None:
     """Link a model, such as the one training started from. As :func:`record_dataset`."""
     return _record("models", "model", path, ref, digest, revision, max_bytes, max_entries)
+
+
+def record_tune_trial(trial_id: str) -> dict[str, Any] | None:
+    """Name the Ray Tune trial this worker's run belongs to. Never raises.
+
+    A Train worker cannot ask Ray Tune for it (``get_trial_id()`` gives ``None`` there in Ray
+    2.61). Read it in the Tune trial with ``ray.tune.get_context().get_trial_id()`` and pass it
+    to the loop, for example in ``train_loop_config``. It is recorded as ``self_reported``.
+    Returns what was recorded, or ``None`` outside a captured worker.
+    """
+    try:
+        facet = _CURRENT.get()
+        if facet is None:
+            return None
+        entry: dict[str, Any] = {}
+        if not isinstance(trial_id, str):
+            entry["trial_id_rejected"] = "not text"
+        elif not trial_id:
+            entry["trial_id_rejected"] = "empty"
+        else:
+            try:
+                entry = {"trial_id": _clean(clean_ref(trial_id)), "source": "self_reported"}
+            except ValueError:
+                entry["trial_id_rejected"] = "not a parsable URL"
+        facet["tune_trial"] = entry
+        return dict(entry)
+    except Exception as exc:  # noqa: BLE001 -- capture never fails training
+        logger.warning("novafabric: Tune trial not recorded: %s", type(exc).__name__)
+        return None
 
 
 def _record(

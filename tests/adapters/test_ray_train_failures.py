@@ -24,6 +24,7 @@ from novafabric.adapters.ray_train import (
     capture_train_worker,
     record_checkpoint,
     record_restored_checkpoint,
+    record_tune_trial,
 )
 from novafabric.evidence import ray_train_workers
 from novafabric.evidence.ray_train_workers import RayTrainRunReport, aggregate_train_workers
@@ -319,6 +320,61 @@ def fit() -> Iterator[Callable[..., Any]]:
         yield run
     finally:
         ray.shutdown()
+
+
+def test_live_each_tune_trial_is_a_run_of_its_own(tmp_path: Path) -> None:
+    """A Tune trial that starts a Train run names itself to the workers in the loop config.
+
+    It starts its own Ray, so it stays above the first test that uses ``fit``.
+    """
+    ray = pytest.importorskip("ray")
+    pytest.importorskip("ray.tune", exc_type=ImportError)
+    pytest.importorskip("ray.train", exc_type=ImportError)
+    from ray.train.v2.api.data_parallel_trainer import DataParallelTrainer
+
+    store, runs = tmp_path / "store", str(tmp_path / "ray")
+
+    @capture_train_worker("train", data_dir=store)
+    def loop(config: dict[str, str]) -> None:
+        record_tune_trial(config["trial_id"])
+
+    def trainable(config: dict[str, int]) -> None:
+        import ray.train
+        import ray.tune
+
+        trial_id = ray.tune.get_context().get_trial_id()
+        DataParallelTrainer(
+            loop,
+            train_loop_config={"trial_id": trial_id},
+            scaling_config=ray.train.ScalingConfig(num_workers=2),
+            run_config=ray.train.RunConfig(name=f"train-{trial_id}", storage_path=runs),
+        ).fit()
+        ray.tune.report({"done": 1})
+
+    ray.init(num_cpus=4, include_dashboard=False)
+    try:
+        sweep = ray.tune.Tuner(
+            trainable,
+            param_space={"x": ray.tune.grid_search([1, 2])},
+            run_config=ray.tune.RunConfig(name="sweep", storage_path=runs),
+        ).fit()
+        assert not sweep.errors, sweep.errors
+    finally:
+        ray.shutdown()
+
+    by_trial: dict[str, list[Path]] = {}
+    for capsule in _capsules(store):
+        facet = yaml.safe_load((capsule / "capsule.yaml").read_text())["extensions"][EXTENSION_KEY]
+        by_trial.setdefault(facet["tune_trial"]["trial_id"], []).append(capsule)
+    assert len(by_trial) == 2
+    for trial_id, capsules in by_trial.items():
+        report = aggregate_train_workers(capsules, expected_workers=2)
+        assert report.completeness == "complete", report
+        assert report.tune_trial_ids == [trial_id]
+        assert report.experiment_names == [f"train-{trial_id}"]
+    everything = aggregate_train_workers(_capsules(store), expected_workers=2)
+    assert everything.completeness == "partial"
+    assert everything.tune_trial_ids == sorted(by_trial)
 
 
 def test_live_two_workers_make_a_complete_run(fit: Callable[..., Any], tmp_path: Path) -> None:

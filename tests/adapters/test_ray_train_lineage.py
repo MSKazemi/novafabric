@@ -26,6 +26,7 @@ from novafabric.adapters.ray_train import (
     record_dataset,
     record_model,
     record_restored_checkpoint,
+    record_tune_trial,
 )
 from novafabric.cli.main import app
 from novafabric.evidence.ray_train_workers import RayTrainRunReport, aggregate_train_workers
@@ -432,3 +433,67 @@ def test_without_a_signing_profile_a_sealed_bundle_is_refused(
 
     assert done.exit_code == 2, done.output
     assert not out.exists()
+
+
+# ── Ray Tune trials ──────────────────────────────────────────────────────
+
+
+def test_the_trial_the_caller_names_is_recorded_as_self_reported(
+    worker: Callable[..., Path], tmp_path: Path
+) -> None:
+    def body() -> None:
+        record_tune_trial("a1b2_00000")
+
+    first, _ = worker(0, body), worker(1, body)
+
+    assert _facet(first)["tune_trial"] == {"trial_id": "a1b2_00000", "source": "self_reported"}
+    report = _report(tmp_path)
+    assert report.tune_trial_ids == ["a1b2_00000"]
+    assert report.completeness == "complete", report
+
+
+def test_workers_of_two_trials_are_not_one_run(
+    worker: Callable[..., Path], tmp_path: Path
+) -> None:
+    worker(0, lambda: record_tune_trial("a1b2_00000"))
+    worker(1, lambda: record_tune_trial("a1b2_00001"))
+
+    report = _report(tmp_path)
+
+    assert report.tune_trial_ids == ["a1b2_00000", "a1b2_00001"]
+    assert report.completeness == "partial"
+
+
+def test_a_worker_that_named_no_trial_disagrees_with_nothing(
+    worker: Callable[..., Path], tmp_path: Path
+) -> None:
+    worker(0, lambda: record_tune_trial("a1b2_00000"))
+    worker(1)
+
+    report = _report(tmp_path)
+
+    assert report.tune_trial_ids == ["a1b2_00000"]
+    assert report.completeness == "complete", report
+
+
+@pytest.mark.parametrize(
+    ("given", "recorded"),
+    [
+        (7, {"trial_id_rejected": "not text"}),
+        (None, {"trial_id_rejected": "not text"}),
+        ("", {"trial_id_rejected": "empty"}),
+        ("t?token=s3cr3t", {"trial_id": "t", "source": "self_reported"}),
+    ],
+)
+def test_a_trial_id_that_is_not_usable_is_not_kept(
+    worker: Callable[..., Path], tmp_path: Path, given: Any, recorded: dict[str, str]
+) -> None:
+    capsule = worker(0, lambda: record_tune_trial(given))
+
+    assert _facet(capsule)["tune_trial"] == recorded
+    assert b"s3cr3t" not in (capsule / "capsule.yaml").read_bytes()
+    assert _report(tmp_path).tune_trial_ids == ([recorded["trial_id"]] if "source" in recorded else [])
+
+
+def test_outside_a_captured_worker_no_trial_is_recorded() -> None:
+    assert record_tune_trial("a1b2_00000") is None

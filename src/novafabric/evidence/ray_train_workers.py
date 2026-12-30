@@ -8,7 +8,7 @@ others, so whether a run is complete is asked here, over all of them:
 
 * ``partial`` -- something is known to be wrong: a capsule was rejected (a worker that was killed
   leaves an unfinished one) or in conflict, a worker did not succeed, a rank has no usable capsule
-  or more than one, or the capsules disagree about the run's name or size;
+  or more than one, or the capsules disagree about the run's name, size or Tune trial;
 * ``unknown`` -- none of that, but the caller did not say how many workers the run had;
 * ``complete`` -- none of that, and each of the expected ranks has one capsule, which succeeded.
 
@@ -28,8 +28,8 @@ execution to the capsule that saved the checkpoint it resumed from: both recorde
 digest. A restore with no such capsule among those given is in ``unlinked_restores``: the
 lineage is partial. Neither changes ``completeness``, which is about this run's ranks.
 
-Rank, size and name are claims recorded by the worker, not proof of execution. ``seal`` says how
-each capsule is sealed, as in :mod:`novafabric.evidence.ray_attempts`.
+Rank, size, name and Tune trial are claims recorded by the worker, not proof of execution.
+``seal`` says how each capsule is sealed, as in :mod:`novafabric.evidence.ray_attempts`.
 """
 from __future__ import annotations
 
@@ -125,6 +125,8 @@ class RayTrainWorker(BaseModel):
     world_rank: int | None = None
     world_size: int | None = None
     experiment_name: str | None = None
+    #: The Ray Tune trial the caller named, ``None`` when it named none.
+    tune_trial_id: str | None = None
     #: As :class:`~novafabric.evidence.ray_attempts.RayAttempt`.
     seal: str | None = None
     signer: str | None = None
@@ -148,6 +150,8 @@ class RayTrainRunReport(BaseModel):
     not_successful: list[str]
     #: More than one: these are not the capsules of one run.
     experiment_names: list[str]
+    #: The Tune trials the workers named. More than one: these are not one run either.
+    tune_trial_ids: list[str] = Field(default_factory=list)
     conflicts: list[RayConflict]
     rejected: list[RayRejected]
     duplicate_deliveries: int
@@ -188,6 +192,7 @@ def aggregate_train_workers(
     repeated = sorted(rank for rank, n in Counter(ranks).items() if n > 1)
     not_successful = [w.run_id for w in workers if w.status != "success"]
     names = {w.experiment_name for w in workers}
+    trials = sorted({w.tune_trial_id for w in workers if w.tune_trial_id is not None})
 
     completeness: Completeness = "unknown" if expected_workers is None else "complete"
     if (
@@ -195,6 +200,7 @@ def aggregate_train_workers(
         or None in {w.world_rank for w in workers}
         or any(rank >= size for rank in ranks)
         or len(names) > 1
+        or len(trials) > 1
         or len(sizes) > 1
         or (expected_workers is not None and sizes != {expected_workers})
     ):
@@ -206,6 +212,7 @@ def aggregate_train_workers(
         repeated_ranks=repeated,
         not_successful=not_successful,
         experiment_names=sorted(name for name in names if name is not None),
+        tune_trial_ids=trials,
         conflicts=conflicts,
         rejected=sorted(rejected, key=lambda item: (item.name, item.reason)),
         duplicate_deliveries=duplicates,
@@ -361,6 +368,8 @@ def _read_worker(
     rank, size, name = (
         facts.get(key) for key in ("world_rank", "world_size", "experiment_name")
     )
+    trial = facet.get("tune_trial") if isinstance(facet, dict) else None
+    trial_id = trial.get("trial_id") if isinstance(trial, dict) else None
     return RayTrainWorker(
         run_id=run_id,
         digest=digest,
@@ -368,6 +377,7 @@ def _read_worker(
         world_rank=rank if _in_range(rank, 0) else None,
         world_size=size if _in_range(size, 1) else None,
         experiment_name=name if isinstance(name, str) else None,
+        tune_trial_id=trial_id if isinstance(trial_id, str) else None,
         seal=seal.reason,
         signer=seal.signer,
         dropped=_dropped(facet or {}, run_id),
