@@ -11,6 +11,7 @@ import { authFetch } from "../../auth/serveToken.js";
 import { mintStreamTicket, TOPOLOGY_PROBLEM_HEADER, tv5WsUrl } from "../../api/endpoints.js";
 import { LABEL_FONT_URL } from "./labelFont.js";
 import { createLoadSequencer, fetchTv5Snapshot, snapshotFailureText } from "./snapshotLoad.js";
+import { nodeShape, shapeLegend, type NodeShape } from "./nodeShapes.js";
 
 /** Health color encoding: p99 latency → hue */
 export function latencyToColor(p99Ms: number): string {
@@ -56,7 +57,24 @@ function nodeColor(node: NodeData): string {
   return NODE_COLORS[node.type] ?? "#60a5fa";
 }
 
-/** Single node sphere; label only shown when hovered or selected (declutter). */
+function NodeGeometry({ shape }: { shape: NodeShape }) {
+  switch (shape) {
+    case "box":
+      return <boxGeometry args={[8, 8, 8]} />;
+    case "octahedron":
+      return <octahedronGeometry args={[7]} />;
+    case "cone":
+      return <coneGeometry args={[5, 11, 16]} />;
+    case "torus":
+      return <torusGeometry args={[4, 1.6, 8, 24]} />;
+    case "tetrahedron":
+      return <tetrahedronGeometry args={[7]} />;
+    default:
+      return <sphereGeometry args={[5, 16, 16]} />;
+  }
+}
+
+/** One node; its label is shown only when hovered or selected (declutter). */
 function NodeMesh({
   node,
   showLabel,
@@ -69,7 +87,7 @@ function NodeMesh({
   onHover: (id: string | null) => void;
 }) {
   const color = nodeColor(node);
-  const shortLabel = (node.label ?? node.id).split("/").pop() ?? node.id;
+  const shortLabel = `${(node.label ?? node.id).split("/").pop() ?? node.id} (${node.type})`;
   return (
     <group position={node.position}>
       <mesh
@@ -83,7 +101,7 @@ function NodeMesh({
         }}
         onPointerOut={() => onHover(null)}
       >
-        <sphereGeometry args={[5, 16, 16]} />
+        <NodeGeometry shape={nodeShape(node.type)} />
         <meshBasicMaterial color={color} />
       </mesh>
       {showLabel && (
@@ -357,6 +375,8 @@ export function TV5Panel({ token }: { token: string }) {
   };
 
   const drawnNodes = useMemo(() => nodes.slice(0, MAX_DRAWN_NODES), [nodes]);
+  const legend = useMemo(() => shapeLegend(drawnNodes.map((n) => n.type)), [drawnNodes]);
+  const selectedKind = nodes.find((n) => n.id === selectedNodeId)?.type;
   const shownError =
     [error, snapshotError, contextLost && "WebGL context lost — reload the page"]
       .filter(Boolean)
@@ -402,6 +422,7 @@ export function TV5Panel({ token }: { token: string }) {
           <span role="img" aria-label={wsConnected ? "live feed connected" : "live feed not connected"}>
             {wsConnected ? "●" : "○"}
           </span>
+          {legend && ` · ${legend}`}
         </span>
         {shownWindowId && (
           <span style={{ color: "#94a3b8", fontSize: "12px" }}>
@@ -415,7 +436,7 @@ export function TV5Panel({ token }: { token: string }) {
         )}
         {selectedNodeId && (
           <span style={{ color: "#60a5fa", fontSize: "12px" }}>
-            Selected: {selectedNodeId}
+            Selected: {selectedNodeId}{selectedKind && ` (${selectedKind})`}
           </span>
         )}
         {layoutFailed && (
