@@ -106,6 +106,22 @@ def test_unusable_input_is_reported_and_is_never_complete(tmp_path: Path) -> Non
     assert report.completeness == "partial"
 
 
+def test_a_manifest_over_the_size_limit_is_refused_and_never_complete(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    logical_id, capsules = _two_attempts(tmp_path)
+    size = max((c / "capsule.yaml").stat().st_size for c in capsules)
+    monkeypatch.setattr(ray_attempts, "_MAX_MANIFEST_BYTES", size + 1000)
+    big = capsules[1] / "capsule.yaml"
+    with big.open("a", encoding="utf-8") as stream:
+        stream.write("# " + "x" * 2000 + "\n")
+
+    report = aggregate_ray_attempts(capsules, expected_logical_ids=[logical_id])
+
+    assert {r.name: r.reason for r in report.rejected} == {capsules[1].name: "unreadable"}
+    assert report.completeness == "partial"
+
+
 def _parent_and_child(store: Path) -> tuple[list[str], Path, Path]:
     """One call inside another: the logical ids, the parent capsule and the child capsule."""
     sent = [new_invocation()]

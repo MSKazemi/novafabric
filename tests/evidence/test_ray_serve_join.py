@@ -26,6 +26,7 @@ from novafabric.capture.hooks._url_registry import (
     UrlRegistryEntry,
     load_url_registry,
 )
+from novafabric.evidence import ray_serve_join
 from novafabric.evidence.ray_serve_join import (
     ServeClientCall,
     ServeJoinReport,
@@ -416,3 +417,20 @@ def test_a_digest_of_model_files_is_listed_and_still_says_nothing_of_the_weights
     (receipt,) = report.joins[0].receipts
     assert receipt.model_files_digest == f"sha256:{hashlib.sha256(b'w').hexdigest()}"
     assert report.weights == "not_verified"
+
+
+def test_model_calls_over_the_size_limit_reject_the_client_capsule(
+    client: Callable[..., Path],
+    replica: Callable[..., None],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    capsule = client(("sdk", "x"))
+    replica("x")
+    size = (capsule / "model-calls.jsonl").stat().st_size
+    monkeypatch.setattr(ray_serve_join, "_MAX_CALLS_BYTES", size - 1)
+
+    report = _join(tmp_path, capsule)
+
+    assert report.joins == []
+    assert [r.reason for r in report.rejected] == ["unreadable"]
