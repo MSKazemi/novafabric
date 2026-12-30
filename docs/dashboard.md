@@ -1434,6 +1434,8 @@ API: `GET /api/alerts/recent` rows carry four additive, nullable fields: `capsul
 | Storage, WORM setup check | the bucket's default Object Lock retention at the moment the button is pressed | no object is read back; no history |
 | Storage and Infra, object store | chunk count and total size of chunk files in the local store folder (NovaFabric does not write them, so a dash is usual; never a count of an S3 bucket's contents) | no per-chunk list. The WORM score, chain head and put p99 are not collected, so neither view has a tile for them (`GET /api/storage/stats` still returns the three keys as `null`). The manifest chain below lists only the newest record of the newest chains |
 | Storage and Infra, collector | the summary an external writer put in the health file | the events behind spool lag, signing p99 and events/sec |
+| Home, System Health marks | a key folder exists, an `opa` program is on the server's `PATH`, a signing profile loads | nothing is signed or evaluated, so a green mark is not a working part |
+| Analytics tiles | sums over the runs index for the chosen days; *failed* is every recorded status other than success; *worst daily p95* is the highest per-day value | the tiles open nothing; the charts and table below show each day. A run with no recorded duration is left out of the percentiles |
 
 The Infra **Backups** card lists the backup sets its count covers, and says when that list is partial. Covered by `tests/unit/metric-limits.test.tsx`.
 
