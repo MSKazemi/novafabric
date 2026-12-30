@@ -282,6 +282,29 @@ def test_a_link_made_of_a_claimed_digest_says_so(
     assert link.digest_source == "self_reported"
 
 
+def test_entries_over_the_limit_are_reported_as_dropped(
+    worker: Callable[..., Path], tmp_path: Path
+) -> None:
+    def body() -> None:
+        for number in range(101):
+            record_restored_checkpoint(digest=f"sha256:{number:064x}")
+        for number in range(102):
+            record_dataset(ref=f"s3://b/shard-{number}")
+        for number in range(103):
+            record_checkpoint(ref=f"s3://b/step-{number}")
+
+    first = worker(0, body)
+    worker(1, lambda: record_model(ref="models:/base/3"))
+
+    report = _report(tmp_path)
+
+    assert [(d.run_id, d.kind, d.count) for d in report.dropped_entries] == [
+        (first.name, "checkpoint", 3),
+        (first.name, "dataset", 2),
+        (first.name, "restored_checkpoint", 1),
+    ]
+
+
 # ── a signed bundle of the run ───────────────────────────────────────────
 
 

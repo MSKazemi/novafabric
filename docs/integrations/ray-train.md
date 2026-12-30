@@ -35,6 +35,9 @@ Ray Core. A replay divergence is raised too.
 | `checkpoints` | One entry per `record_checkpoint` call, at most 100 (`checkpoints_dropped` counts the rest). |
 | `restored_checkpoints`, `datasets`, `models` | The same for `record_restored_checkpoint`, `record_dataset` and `record_model`; present only when called. |
 
+The report's `dropped_entries` names each capsule that dropped entries, the kind and the number.
+References, links and conflicts can be missing for such a worker.
+
 Every entry carries `digest` with `digest_source`:
 
 - `verified`: this process read the bytes and computed the digest. It says what was on disk at

@@ -19,6 +19,9 @@ lost with its node or disk -- the restarted workers alone read ``complete``, and
 attempts can fill each other's ranks. The workers listed are the least there were, which every
 report says in ``attempts_observed``.
 
+A capsule holds at most 100 entries of each kind. ``dropped_entries`` says which workers
+recorded more, and how many: references, links and conflicts can be missing for them.
+
 ``references`` lists the datasets and models the workers named, and ``reference_conflicts`` those
 that two of them saw with another digest or revision under one name. ``restored_from`` links an
 execution to the capsule that saved the checkpoint it resumed from: both recorded the same
@@ -96,6 +99,22 @@ class RayTrainRestore(BaseModel):
     digest_source: str
 
 
+_EntryKind = Literal["checkpoint", "dataset", "model", "restored_checkpoint"]
+#: Facet list → the kind of its entries.
+_ENTRY_KINDS: tuple[tuple[str, _EntryKind], ...] = (
+    ("checkpoints", "checkpoint"), ("datasets", "dataset"), ("models", "model"),
+    ("restored_checkpoints", "restored_checkpoint"),
+)
+
+
+class RayTrainDropped(BaseModel):
+    """Entries *run_id* recorded beyond what its capsule keeps."""
+
+    run_id: str
+    kind: _EntryKind
+    count: int
+
+
 class RayTrainWorker(BaseModel):
     """One observed execution of the loop: one capsule."""
 
@@ -113,6 +132,7 @@ class RayTrainWorker(BaseModel):
     models: list[_Entry] = Field(default_factory=list, exclude=True)
     checkpoints: list[_Entry] = Field(default_factory=list, exclude=True)
     restored_checkpoints: list[_Entry] = Field(default_factory=list, exclude=True)
+    dropped: list[RayTrainDropped] = Field(default_factory=list, exclude=True)
 
 
 class RayTrainRunReport(BaseModel):
@@ -138,6 +158,8 @@ class RayTrainRunReport(BaseModel):
     restored_from: list[RayTrainRestore] = Field(default_factory=list)
     #: ``run_id`` of each worker with a restored checkpoint no given capsule recorded.
     unlinked_restores: list[str] = Field(default_factory=list)
+    #: By ``run_id`` and kind.
+    dropped_entries: list[RayTrainDropped] = Field(default_factory=list)
     #: There may have been executions that left no capsule here; no capsule can show that.
     attempts_observed: Literal["lower_bound"] = "lower_bound"
 
@@ -191,6 +213,10 @@ def aggregate_train_workers(
         reference_conflicts=_conflicting(references),
         restored_from=_restores(workers),
         unlinked_restores=_unlinked(workers),
+        dropped_entries=sorted(
+            (item for worker in workers for item in worker.dropped),
+            key=lambda item: (item.run_id, item.kind),
+        ),
     )
 
 
@@ -307,6 +333,14 @@ def _entries(facet: dict[str, Any], key: str) -> list[_Entry]:
     return entries
 
 
+def _dropped(facet: dict[str, Any], run_id: str) -> list[RayTrainDropped]:
+    return [
+        RayTrainDropped(run_id=run_id, kind=kind, count=facet[f"{key}_dropped"])
+        for key, kind in _ENTRY_KINDS
+        if type(facet.get(f"{key}_dropped")) is int and facet[f"{key}_dropped"] > 0
+    ]
+
+
 def _in_range(value: Any, low: int) -> bool:
     return type(value) is int and low <= value <= _MAX_WORKERS
 
@@ -336,6 +370,7 @@ def _read_worker(
         experiment_name=name if isinstance(name, str) else None,
         seal=seal.reason,
         signer=seal.signer,
+        dropped=_dropped(facet or {}, run_id),
         **{
             key: _entries(facet or {}, key)
             for key in ("datasets", "models", "checkpoints", "restored_checkpoints")
