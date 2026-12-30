@@ -681,6 +681,23 @@ def _(live: Live) -> None:
     expect(item("tool_calls"), ("same", None, 1, 1), "one tool call on both sides")
     # One model call was traced in the run's own experiment and one in another.
     expect(item("model_calls"), ("different", None, 1, 2), "the model calls")
+
+    # A program that runs no capture hook: its empty counts give no verdict.
+    root = live.work / "capsules" / "silent"
+    done = subprocess.run(
+        [live.nova_command, "capture", "--output-dir", str(root), "--", "true"],
+        env=live.env, cwd=live.work, capture_output=True, text=True, check=False, timeout=180)
+    if done.returncode:
+        raise RuntimeError(f"nova capture of silent failed: {done.stderr[-2000:]}")
+    (manifest,) = root.glob("*/capsule.yaml")
+    said = live.nova("compare", manifest.parent, run_id, tracking_uri=live.relay.url)
+    calls = {i["item"]: i for i in said["items"]}["model_calls"]
+    expect((calls["state"], calls["reason"], calls["capsule"], calls["mlflow"]),
+           ("inconclusive", "no_capture_hook", None, 2), "calls no hook could have seen")
+    expect(calls["lower_bound"], ["capsule", "mlflow"], "both counts are lower bounds")
+    ours = {s["source"]: s for s in said["sources"]}["capsule"]
+    expect(ours["limits"], ["no_capture_hook"], "the limit the capsule names")
+
     with sqlite3.connect(live.work / "mlflow" / "mlflow.db", timeout=30) as store:
         store.execute("DELETE FROM spans WHERE experiment_id = ?", (other["experiment_id"],))
     expect(item("model_calls"), ("not_readable", "trace_spans_unavailable", 1, None),
