@@ -21,6 +21,8 @@ let alive: boolean;
 let restarted: boolean;
 let asked: string[];
 let open: ReturnType<typeof incident>[];
+/** The server holds more incidents than it lists. */
+let capped: boolean;
 
 beforeEach(() => {
   vi.useFakeTimers();
@@ -33,6 +35,7 @@ beforeEach(() => {
   resetCapabilityStore();
   alive = true;
   restarted = false;
+  capped = false;
   asked = [];
   open = [incident('inc-1'), incident('inc-2')];
   vi.stubGlobal('fetch', vi.fn(async (url: string) => {
@@ -40,7 +43,7 @@ beforeEach(() => {
     const path = new URL(url).pathname;
     asked.push(path);
     if (restarted && path !== '/api/health') return json({ detail: 'missing or invalid token' }, 401);
-    if (path === '/api/incidents') return json({ ok: true, incidents: open, total: open.length, truncated: false });
+    if (path === '/api/incidents') return json({ ok: true, incidents: open, total: capped ? 900 : open.length, truncated: capped });
     return json({ ok: true, version: '0.0.0' });
   }));
 });
@@ -91,5 +94,15 @@ describe('sidebar counts during an outage', () => {
     expect(asked).not.toContain('/api/incidents');
     expect(asked).not.toContain('/api/holds');
     expect(navRow().textContent).not.toMatch(/\d/);
+  });
+});
+
+describe('the open-incident number of a capped list', () => {
+  it('reads as at least that many, not as the number of open incidents', async () => {
+    capped = true;
+    render(<DashboardApp />);
+    await advance(100);
+    fireEvent.click(screen.getByRole('button', { name: 'Operations' }));
+    expect(navRow()).toHaveTextContent('2+');
   });
 });

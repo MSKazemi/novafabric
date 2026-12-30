@@ -36,6 +36,7 @@ import { dropStoredInputs } from '../../lib/signOutMemory';
 import { ToastProvider, useToast } from '../../lib/ToastContext';
 import { ignoreSingleKeyShortcut, isTypingTarget, keyboardHelpOpen, modalDialogOpen, singleKeyShortcutsEnabled } from '../../lib/shortcuts';
 import { holdBadgeCount } from '../../lib/holdSummary';
+import { openIncidentBadge } from './incidents/openBadge';
 
 // Tabs are code-split: each becomes its own chunk, loaded on first navigation
 // instead of shipping all ~20 in the initial bundle.
@@ -208,7 +209,8 @@ function DashboardInner() {
   const [refreshTick, setRefreshTick] = useState(0);
 
   // Sidebar counts
-  const [counts, setCounts] = useState<Partial<Record<Tab, number>>>({});
+  // A string is a lower bound ("3+"): the list it was counted from was capped.
+  const [counts, setCounts] = useState<Partial<Record<Tab, number | string>>>({});
   // Store-wide run count from /api/stats — not the Runs tab's (possibly filtered)
   // count. `null` = refused or unknown, which must not read as "no runs".
   const [storeRunCount, setStoreRunCount] = useState<number | null>(null);
@@ -337,7 +339,8 @@ function DashboardInner() {
         registry: stats?.asset_count,
         holds: holds ? holdBadgeCount(holds) : undefined,
         // `ok: false` carries an empty list: no badge, not a count of zero.
-        incidents: incidents?.ok === false ? undefined : incidents?.incidents?.filter(i => i.status !== 'closed').length,
+        incidents: incidents?.ok === false || !incidents?.incidents ? undefined
+          : openIncidentBadge(incidents.incidents, (incidents as { truncated?: unknown }).truncated),
       }));
     });
     // After an outage the server may be a new process that knows no sign-in from before. Ask
@@ -531,11 +534,11 @@ function DashboardInner() {
 
   // Stable per-section callbacks — created once, never recreated, so tabs don't
   // loop when onCountChange is in their useCallback deps.
-  const stableCountHandlers = useMemo<Record<Tab, (n: number | undefined) => void>>(() => {
+  const stableCountHandlers = useMemo<Record<Tab, (n: number | string | undefined) => void>>(() => {
     return Object.fromEntries(
       // `undefined` removes the badge: a count that is not known is not shown.
-      ALL_TABS.map(t => [t, (n: number | undefined) => setCounts(prev => ({ ...prev, [t]: n }))])
-    ) as Record<Tab, (n: number | undefined) => void>;
+      ALL_TABS.map(t => [t, (n: number | string | undefined) => setCounts(prev => ({ ...prev, [t]: n }))])
+    ) as Record<Tab, (n: number | string | undefined) => void>;
   // setCounts is stable (from useState), ALL_TABS is a module-level constant
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);

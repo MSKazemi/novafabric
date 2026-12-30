@@ -4,7 +4,7 @@
  * 0 open incidents to the sidebar. It now shows the failure and reports no count; a
  * capped list says how many incidents exist.
  */
-import { render, screen, waitFor } from '@testing-library/react';
+import { render, screen, waitFor, cleanup } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { IncidentView } from '@/lib/api';
@@ -75,6 +75,20 @@ describe('IncidentsTab failed list', () => {
     incidentList.mockResolvedValue({ ok: true, incidents: [open], count: 1, total: 7, truncated: true });
     render(<IncidentsTab />);
     expect(await screen.findByTestId('incidents-part')).toHaveTextContent('Showing the newest 1 of 7 incidents; the open count covers only these.');
+  });
+
+  it('a capped list reports at least its open count, and no number when none of it is open', async () => {
+    incidentList.mockResolvedValue({ ok: true, incidents: [open], count: 1, total: 900, truncated: true });
+    const onCountChange = vi.fn();
+    render(<IncidentsTab onCountChange={onCountChange} />);
+    await waitFor(() => expect(onCountChange).toHaveBeenLastCalledWith('1+'));
+    cleanup();
+
+    incidentList.mockResolvedValue({ ok: true, incidents: [{ ...open, status: 'closed' }], count: 1, total: 900, truncated: true });
+    onCountChange.mockClear();
+    render(<IncidentsTab onCountChange={onCountChange} />);
+    await screen.findByTestId('incidents-part');
+    expect(onCountChange.mock.calls).toEqual([[undefined]]);
   });
 
   it('a complete good list has no failure and no cap note, and reports the open count', async () => {
