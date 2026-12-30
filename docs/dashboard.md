@@ -3409,7 +3409,7 @@ in a real high-contrast session.
   colour in the dashboard's components was read, and the places found were fixed (see *Status
   marks have a shape and a name* above). In the live topology viewer, a separate package, the 3D view's live badge now reads **LIVE** or
   **GO LIVE** and its connection mark has a name. Its two canvases still use colour alone for a node's
-  kind (graph) and latency (3D view); the **Table** view states the kind in words, not the latency.
+  kind, in the graph and in the 3D view; the **Table** view states the kind in words.
 - **The other accessibility checks cover only part of the 30 views** (shell, sidebar, dialogs,
   palette, toasts, Evidence list, data table, form labels everywhere; then the run **Events**
   view and failed-runs strip, the per-check verification list, the replay workspace, the

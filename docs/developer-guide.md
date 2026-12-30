@@ -2108,7 +2108,7 @@ The optional `msgpack` package enables binary snapshot transport. Without it, JS
 
 TV-5 adds one new component to the nova-dashboard SPA:
 
-- `src/components/topology/TV5Panel.tsx` — Three.js `InstancedMesh` per node type, `LineSegments` edges, `OrbitControls`, time-slider, WS live feed, p99 health color encoding
+- `src/components/topology/TV5Panel.tsx` — one Three.js mesh per node (at most 2,000 drawn), coloured by node kind, `LineSegments` edges, `OrbitControls`, time-slider, WS live feed. A snapshot carries no latency, so the p99 colouring in the component is not used
 
 The existing `src/App.tsx` has a tab switcher: **2D View** (Sigma.js, existing) / **3D View (TV-5)** (Three.js, new).
 
