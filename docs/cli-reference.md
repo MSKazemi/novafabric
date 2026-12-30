@@ -11646,7 +11646,7 @@ offline, no new dependency.
 **Resolution freeze.** A `<asset_type>:<asset_name>@<label>` reference (e.g.
 `prompt:triage@production`) resolves at capture time to the concrete version + content hash,
 recorded as a `resolved-asset-ref` record (`schemas/resolved-asset-ref.schema.json`), so a
-capsule stays deterministically replayable even after the label later moves. The library API is
+capsule still says which version was used after the label later moves. The library API is
 `novafabric.registry.labels.resolve_asset_ref()`. A captured program records the version it
 resolved with [`record.asset(ref)`](python-api.md#recordassetref); a `nova capture` flag that
 does so is planned (ADR-0113 P2).
