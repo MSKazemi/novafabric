@@ -65,7 +65,7 @@ export default function AibomGeneratePanel({ runIds }: { runIds: string[] }) {
         >
           {loading ? 'Generating…' : 'Generate'}
         </button>
-        <OperationStatus busy={loading} name="AI-SBOM generation" done={result != null} />
+        <OperationStatus busy={loading} name="AI-SBOM generation" done={result ? result.ok || 'AI-SBOM generation: finished with errors.' : null} />
       </div>
       <ActionGateNote availability={gate} />
 

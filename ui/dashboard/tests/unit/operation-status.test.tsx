@@ -3,24 +3,27 @@
  * result appeared below without a word to a screen reader. Each one now says that it
  * started and that it ended; a failure stays with the error box, which is an alert.
  */
-import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { readdirSync, readFileSync } from 'node:fs';
 import { join, relative } from 'node:path';
 import type { ComponentType } from 'react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const answers = vi.hoisted(() => new Map<string, () => Promise<unknown>>());
+/** What every call without an answer of its own does; unset, it never ends. */
+const otherwise = vi.hoisted(() => ({ call: null as null | (() => Promise<unknown>) }));
 
 vi.mock('@/lib/api', async (orig) => {
   const never = () => new Promise(() => {});
   const any = (name: string): unknown => new Proxy(never, {
     get: (_t, key) => (typeof key === 'string' && key !== 'then' ? any(key) : undefined),
-    apply: (_t, _this, args) => (answers.get(name) ?? never)(...(args as [])),
+    apply: (_t, _this, args) => (answers.get(name) ?? otherwise.call ?? never)(...(args as [])),
   });
   return { ...(await orig<typeof import('@/lib/api')>()), api: any('api') };
 });
 
 import OperationStatus, { BusyDots } from '@/components/ui/OperationStatus';
+import { ServeApiError } from '@/lib/api';
 import RoCrate from '@/components/dashboard/tabs/compliance/RoCrateExportPanel';
 import C2pa from '@/components/dashboard/tabs/compliance/C2paExportPanel';
 import Nist from '@/components/dashboard/tabs/compliance/NISTRMFExportPanel';
@@ -40,10 +43,11 @@ import EuAiAct from '@/components/dashboard/tabs/governance/EuAiActExportPanel';
 import StoreProfile from '@/components/dashboard/tabs/infra/LineageStoreProfilePanel';
 import McpRisk from '@/components/dashboard/tabs/infra/MCPRiskReportPanel';
 import McpScan from '@/components/dashboard/tabs/infra/MCPScanPanel';
+import DatabaseOps from '@/components/dashboard/tabs/admin/DatabaseOpsPanel';
 import TopologyLayer from '@/components/dashboard/tabs/kg/TopologyLayerPanel';
 import { CapsuleTreePanel, RunSpoolLineagePanel, ScanSecretsPanel } from '@/components/dashboard/tabs/runs/ParityPanels';
 
-beforeEach(() => answers.clear());
+beforeEach(() => { answers.clear(); otherwise.call = null; });
 
 describe('OperationStatus', () => {
   const view = (busy: boolean, done?: boolean | string | null) => <OperationStatus busy={busy} name="Export" done={done} />;
@@ -111,6 +115,55 @@ describe.each(CASES)('%s panel', (_label, Panel, button, name) => {
     }
     await act(async () => { fireEvent.click(screen.getByRole('button', { name: button })); });
     await waitFor(() => expect(screen.getAllByRole('status').map((s) => s.textContent)).toContain(`${name}: in progress.`));
+  });
+});
+
+const said = () => screen.getAllByRole('status').map((s) => s.textContent);
+
+// An HTTP 200 answer can still refuse or fail in its body (`ok: false`).
+describe('an answer with ok: false is not announced as finished', () => {
+  it.each([
+    ['MCP risk report', McpRisk, 'Generate Report', 'mcpRiskReport', 'MCP risk report failed.'],
+    ['AI-SBOM generation', AibomGenerate, 'Generate', 'aibomGenerate', 'AI-SBOM generation: finished with errors.'],
+  ] as [string, ComponentType<{ runIds: string[] }>, string, string, string][])('%s', async (name, Panel, button, call, verdict) => {
+    answers.set(call, () => Promise.resolve({ ok: false, note: 'refused', generated: 1, failed: 1, errors: ['run_b: no'] }));
+    const { container } = render(<Panel runIds={runIds} />);
+    for (const field of container.querySelectorAll<HTMLInputElement>('input:not([type="checkbox"]):not([type="radio"]), textarea')) {
+      fireEvent.change(field, { target: { value: field.tagName === 'TEXTAREA' ? '{}' : 'x' } });
+    }
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: button })); });
+    await waitFor(() => expect(said()).toContain(verdict));
+    expect(said()).not.toContain(`${name}: finished.`);
+  });
+
+  it('capsule migration', async () => {
+    answers.set('capsuleMigrate', () => Promise.resolve({ ok: false, note: 'the source is not a v0.1.x capsule' }));
+    render(<DatabaseOps />);
+    fireEvent.change(screen.getByRole('textbox', { name: 'Source path (v0.1.x capsule directory)' }), { target: { value: '/a' } });
+    fireEvent.change(screen.getByRole('textbox', { name: 'Output path (must not already exist)' }), { target: { value: '/b' } });
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Migrate capsule' })); });
+    const dialog = screen.getByRole('dialog');
+    await act(async () => { fireEvent.click(within(dialog).getByRole('button', { name: 'Migrate capsule' })); });
+    await waitFor(() => expect(said()).toContain('The capsule was not migrated.'));
+    expect(said()).not.toContain('Capsule migration: finished.');
+  });
+});
+
+describe.each(CASES)('%s panel refused with 403', (_label, Panel, button, name) => {
+  it('announces no finish', async () => {
+    // Set before the render: a panel that reads when it opens keeps its button busy until
+    // that read ends.
+    const refused = vi.fn(() => Promise.reject(new ServeApiError(403, 'this token may not do that')));
+    otherwise.call = refused;
+    const { container } = await act(async () => render(<Panel runIds={runIds} />));
+    for (const field of container.querySelectorAll<HTMLInputElement>('input:not([type="checkbox"]):not([type="radio"]), textarea')) {
+      fireEvent.change(field, { target: { value: field.tagName === 'TEXTAREA' ? '{}' : 'x' } });
+    }
+    refused.mockClear();
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: button })); });
+    await waitFor(() => expect(refused).toHaveBeenCalled());
+    await waitFor(() => expect(said()).not.toContain(`${name}: in progress.`));
+    expect(said()).not.toContain(`${name}: finished.`);
   });
 });
 

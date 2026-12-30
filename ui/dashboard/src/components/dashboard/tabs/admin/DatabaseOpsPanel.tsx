@@ -108,7 +108,7 @@ function CapsuleMigrateSection() {
         >
           {loading ? 'Migrating…' : 'Migrate capsule'}
         </button>
-        <OperationStatus busy={loading} name="Capsule migration" done={result != null && !err} />
+        <OperationStatus busy={loading} name="Capsule migration" done={result && !err ? result.ok || 'The capsule was not migrated.' : null} />
       </form>
       {confirming && (
         <WriteConfirmDialog
