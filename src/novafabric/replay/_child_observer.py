@@ -979,6 +979,8 @@ _QUIET_UNEXAMINED = _QUIET_PACKAGES | {
     "_brotli", "_cffi_backend", "aiohttp", "frozenlist", "jiter", "multidict", "propcache",
     "pydantic_core", "rpds", "watchfiles", "yaml", "yarl", "zstandard",
 }
+#: Quiet modules inside a namespace package: ``backports`` itself names no one library.
+_QUIET_UNEXAMINED_MODULES = frozenset({"backports.zstd._zstd"})
 #: Where Linux lists what a process has mapped; ``None`` where there is no such list.
 _MAPS = "/proc/self/maps" if sys.platform == "linux" else None
 
@@ -1248,7 +1250,7 @@ class NativeLibraryObserver:
         if "/lib-dynload/" in path:  # the standard library's own modules
             return
         if _installed(path):
-            if library_name(path) in _QUIET_UNEXAMINED:
+            if library_name(path) in _QUIET_UNEXAMINED or name in _QUIET_UNEXAMINED_MODULES:
                 return
         elif name.partition(".")[0] in sys.stdlib_module_names and _under_any(
             file,
