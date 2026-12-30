@@ -1195,6 +1195,8 @@ is selected.
   not carry it.
 - **From Runs to Lineage.** Below the run's header, **Lineage graph** opens the Lineage tab scoped
   to that run's node (`?tab=lineage&run=<id>&lineage_focus=run:<id>`), keeping the event.
+  Lineage records runs, assets and files, not single events, so the graph is of the whole run;
+  when an event is selected the bar says so.
 - **From Lineage back.** When the Lineage tab's URL names a run, a bar at the top shows it and
   links back to its **Run** (Inspect), **Events** (only when an event is selected) and
   **Evidence (verification)** views. It also says how many of the *loaded* edges touch that run.

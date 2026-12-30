@@ -253,6 +253,20 @@ describe('LineageInvestigationBar', () => {
     expect(onInvestigate).toHaveBeenCalledWith('events', { runId: 'R1', eventKey: 'trace:#1' });
   });
 
+  it('says that the graph is of the whole run, not of the selected event', () => {
+    window.history.replaceState({}, '', '/dashboard/?tab=lineage&run=R1&event=trace%3A%231&lineage_focus=run%3AR1');
+    const view = render(<LineageInvestigationBar edges={edges} truncated={false} />);
+    expect(screen.getByTestId('lineage-investigation-event')).toHaveTextContent(
+      'Lineage records runs, assets and files, not single events: these edges are of the whole run, '
+      + 'and show nothing about what the selected event used or caused.',
+    );
+    view.unmount();
+
+    window.history.replaceState({}, '', '/dashboard/?tab=lineage&run=R1');
+    render(<LineageInvestigationBar edges={edges} truncated={false} />);
+    expect(screen.queryByTestId('lineage-investigation-event')).toBeNull();
+  });
+
   it('says an unknown run has no loaded edges, and that older edges were not loaded', () => {
     window.history.replaceState({}, '', '/dashboard/?tab=lineage&run=NOPE');
     render(<LineageInvestigationBar edges={edges} truncated />);
