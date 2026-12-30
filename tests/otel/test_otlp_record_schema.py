@@ -361,3 +361,18 @@ def test_a_message_field_sent_as_text_is_withheld_at_the_default_level(
     assert key not in record and key in record["otlp.content_withheld"]
     assert "planted words" not in (capsule / "model-calls.jsonl").read_text()
     assert _errors(record, "model") == []
+
+
+@pytest.mark.parametrize("content", ["digest", "full"])
+def test_an_empty_operation_name_is_not_the_field_and_the_record_is_valid(
+    content: str, tmp_path: Path
+) -> None:
+    span = _model_span(**{"gen_ai.operation.name": ""})
+    result = ingest_otlp_json(_export(span), content=content)
+    (record,) = _written(write_ingest_capsule(result, tmp_path), "model-calls.jsonl")
+    assert record["gen_ai.operation.name"] == "chat"
+    # As every mistyped value: stored as sent, or withheld with its digest by default.
+    held = "otlp.unmapped" if content == "full" else "otlp.content_withheld"
+    assert "gen_ai.operation.name" in record[held]
+    assert "model_call.gen_ai.operation.name" in result.filled_fields
+    assert _errors(record, "model") == []

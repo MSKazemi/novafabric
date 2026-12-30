@@ -303,7 +303,7 @@ def _is_text_list(value: Any) -> bool:
 #: attribute of another type is not written under the field's name.
 _FIELD_TYPES: dict[str, Callable[[Any], bool]] = {
     "gen_ai.system": _is_name,
-    "gen_ai.operation.name": _is_text,
+    "gen_ai.operation.name": _is_name,
     "gen_ai.request.model": _is_name,
     "gen_ai.response.model": _is_text,
     "gen_ai.response.id": _is_text,
