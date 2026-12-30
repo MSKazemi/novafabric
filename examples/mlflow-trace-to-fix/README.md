@@ -4,7 +4,8 @@
 with the old and the fixed code, and let someone else check the result offline.
 
 **Status: experimental.** MLflow is **simulated** (in memory, from [`mlflow-demo`](../mlflow-demo/));
-this example has not been run against an MLflow server. All data is invented; there is no model, API
+`run.py` does not contact an MLflow server. The [MLflow live check](../../integrations/mlflow/README.md)
+runs these agents, checks and the handoff against a real one. All data is invented; there is no model, API
 key or network call.
 
 ```bash

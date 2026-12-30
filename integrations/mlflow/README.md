@@ -35,7 +35,10 @@ REST API. It prints `PASS` or `FAIL` per check and exits 0 only if every check p
   Two bugs, a wrong answer and a tool error that the agent ignored, are replayed with the old and the
   fixed code of the [trace-to-fix example](../../examples/mlflow-trace-to-fix/README.md); a trace known
   only from its import is refused; a trace without a captured run is named as such; the issues stay
-  unchanged; with the server down the search is an error, not "no traces"
+  unchanged; with the server down the search is an error, not "no traces". The example's draft
+  handoff for the first bug names the issue, trace and run of that server, and the digest the run
+  is tagged with
+- a run compared with the capsule of a program that runs no capture hook: no verdict on its counts
 - a proof card logged on a run: read back, then its command run with the server stopped, on a copy of
   the capsule and without the signing key; an edited copy is refused
 - a wrong password and a user without permission, on a second server with MLflow's basic login

@@ -1142,6 +1142,28 @@ def _(live: Live) -> None:
         expect((len(checks), [name for name, held in checks.items() if not held]), (8, []),
                f"the checks of {case.name} that do not hold")
 
+    # The draft handoff of the first fix takes its references from what the server holds.
+    case, run_id, issue = cases[0], runs[0], made[0]
+    live.assess(wrong, "refund_is_correct", False, "HUMAN", "a-reviewer")
+    scored = live.nova("scores", case.capsule, wrong, tracking_uri=live.relay.url)
+    (case.folder / "link-receipt.json").write_text(json.dumps(links[run_id]), encoding="utf-8")
+    (case.folder / "score-receipt.json").write_text(json.dumps(scored), encoding="utf-8")
+    replays = {name: str(next((case.folder / name).glob("*/capsule.yaml")).parent)
+               for name in ("before", "after")}
+    (case.folder / "capsules.json").write_text(
+        json.dumps({"recorded": str(case.capsule), **replays}), encoding="utf-8")
+    handoff = [live.python, str(TO_FIX / "handoff.py"), str(case.folder)]
+    _run([*handoff, "--issue", issue], env=case.env, cwd=live.work, timeout=300)
+    said = json.loads((case.folder / "handoff.json").read_text(encoding="utf-8"))
+    expect(said["status"], "ready_for_human_review", "the handoff")
+    expect(said["mlflow"], {"issue_id": issue, "trace_id": wrong, "run_id": run_id},
+           "what the handoff names in MLflow")
+    expect([(v["name"], v["value"], v["grade"]) for v in said["verdict"]],
+           [("refund_is_correct", False, "imported_unverified")], "the verdict it carries")
+    expect(said["capsules"]["recorded"]["linked_digest"],
+           live.nova_tags(run_id)["novafabric.capsule.digest"], "the digest tagged on the run")
+    _run([*handoff, "--verify"], env=case.env, cwd=live.work, timeout=300)
+
     refused = subprocess.run(
         [live.nova_command, "replay", str(imported), "--mode", "mocked", "--output-dir",
          str(live.work / "refund" / "imported")],
