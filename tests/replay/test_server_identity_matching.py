@@ -427,6 +427,21 @@ def test_records_without_a_number_are_uncertain_while_two_connections_share_a_na
     assert match.answer_uncertain is uncertain
 
 
+@pytest.mark.parametrize(
+    ("unnumbered", "twin", "uncertain"),
+    [("two", True, True), ("one", True, False), ("two", False, False)],
+)
+def test_an_unnumbered_record_counts_beside_a_numbered_one_while_a_name_is_shared(
+    unnumbered: str, twin: bool, uncertain: bool
+) -> None:
+    matcher = ToolCallMatcher([
+        _on(1, "one", ident="a", at=0.0), _on(None, unnumbered, ident="b", at=2.0),
+    ])
+    match = matcher.match(None, "status", {}, server="s", session=2, twin=twin)
+    assert _text(match) == "one"
+    assert match.answer_uncertain is uncertain
+
+
 @pytest.mark.parametrize("together", [True, False])
 def test_the_dispatcher_sees_two_open_connections_of_one_name(
     tmp_path: Path, together: bool

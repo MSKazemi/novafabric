@@ -1092,6 +1092,10 @@ class _SessionAnswers:
             for record in records
             if (session := recorded_session(record)) is not None
         }
+        #: An MCP record without a connection number: the pairs leave it out.
+        self.unnumbered = any(
+            recorded_session(r) is None and tool_surface(r) == TOOL_SURFACE_MCP for r in records
+        )
         self._by_session = Counter(session for session, _ in self._pairs)
         self._by_answer = Counter(answer for _, answer in self._pairs)
 
@@ -1255,7 +1259,8 @@ class ToolCallMatcher:
 
         A record with no number (an earlier release, ``nova mcp-proxy``) has nothing
         to compare. While *twin* -- another open connection goes to a server of the
-        same name -- any other answer the call may have been served makes it uncertain.
+        same name -- any other answer the call may have been served makes it uncertain,
+        when record *idx* or one of those records has no number.
         """
         record = self._records[idx]
         recorded = recorded_session(record)
@@ -1275,16 +1280,17 @@ class ToolCallMatcher:
                 if server is None or self._servers[i] in (server, None)
             ]
 
-        if recorded is None:
-            if cached not in self._answers_differ:
-                self._answers_differ[cached] = len({
-                    _answer_of(r) for r in candidates() if tool_surface(r) == TOOL_SURFACE_MCP
-                }) > 1
-            return self._answers_differ[cached]
-        answers = self._session_answers.get(cached)
-        if answers is None:
-            answers = self._session_answers[cached] = _SessionAnswers(candidates())
-        return answers.another_differs(recorded, _answer_of(record))
+        if recorded is not None:
+            answers = self._session_answers.get(cached)
+            if answers is None:
+                answers = self._session_answers[cached] = _SessionAnswers(candidates())
+            if not (twin and answers.unnumbered):
+                return answers.another_differs(recorded, _answer_of(record))
+        if cached not in self._answers_differ:
+            self._answers_differ[cached] = len({
+                _answer_of(r) for r in candidates() if tool_surface(r) == TOOL_SURFACE_MCP
+            }) > 1
+        return self._answers_differ[cached]
 
     def _answer_uncertain(self, idx: int, server: str | None, raw: bool) -> bool:
         """Could a call on *server* that was served record *idx* have been another
