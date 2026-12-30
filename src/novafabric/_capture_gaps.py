@@ -42,6 +42,12 @@ _MAYBE_GAP: Final[re.Pattern[bytes]] = re.compile(
     rb"""wire_capture["']?[ \t]*:(?![ \t]*(?:installed|installed-contended|scoped-concurrent)\s)"""
     rb"""|in_pod_capsule_sync["']?[ \t]*:|workload_output["']?[ \t]*:"""
 )
+#: ``tool_call_count`` as a manifest writes it. A complete manifest has it, and
+#: ``yaml.dump`` puts it after ``metadata``, ``status`` and ``tags``: a file without it
+#: may have been cut before what would name a gap.
+_FINAL_FIELD: Final[re.Pattern[bytes]] = re.compile(
+    rb"""(?m)^tool_call_count[ \t]*:|(?:^|[{,])[ \t]*"tool_call_count"[ \t]*:"""
+)
 
 
 def capture_gaps(manifest: Any) -> dict[str, str]:
@@ -69,8 +75,10 @@ def capsule_capture_gaps(capsule_dir: Path) -> dict[str, str] | None:
     """:func:`capture_gaps` of ``capsule.yaml`` in *capsule_dir*. Never raises.
 
     The file is read without following a link, up to the size a manifest may have.
-    ``None`` means the manifest was not checked (missing, unreadable, too large or
-    malformed), which is not the same as a manifest that records no gap.
+    ``None`` means the manifest was not checked, which is not the same as a manifest
+    that records no gap: it is missing, unreadable or too large, or it names no gap
+    and lacks ``tool_call_count`` (empty or cut short), or it holds a gap key and
+    cannot be parsed. A manifest without a gap key is not parsed.
     """
     from novafabric._capsule_fs import (  # noqa: PLC0415
         MAX_CAPSULE_MANIFEST_BYTES,
@@ -82,12 +90,15 @@ def capsule_capture_gaps(capsule_dir: Path) -> dict[str, str] | None:
             capsule_dir, "capsule.yaml", operation="capture-gap check",
             max_bytes=MAX_CAPSULE_MANIFEST_BYTES,
         )
-        if not _MAYBE_GAP.search(raw):
-            return {}
-        from novafabric import _bounded_yaml  # noqa: PLC0415
+        gaps: dict[str, str] = {}
+        if _MAYBE_GAP.search(raw):
+            from novafabric import _bounded_yaml  # noqa: PLC0415
 
-        manifest = _bounded_yaml.safe_load(raw.decode("utf-8", "replace"))
-        return capture_gaps(manifest) if isinstance(manifest, dict) else None
+            manifest = _bounded_yaml.safe_load(raw.decode("utf-8", "replace"))
+            if not isinstance(manifest, dict):
+                return None
+            gaps = capture_gaps(manifest)
+        return gaps if gaps or _FINAL_FIELD.search(raw) else None
     except Exception:  # noqa: BLE001 -- whatever the cause, the answer is "not checked"
         return None
 

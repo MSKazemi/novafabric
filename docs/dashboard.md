@@ -724,12 +724,18 @@ then 0, which is not "no call was made".
 - The **Run History** report gains a `capture_gaps` column, and **Executive Summary** and
   **Cost Burn** gain `runs_with_capture_gaps`, only when a listed run has such a gap (the
   streamed run-history CSV always has the column).
-- A run whose manifest could not be checked (missing, unreadable, too large or malformed)
-  reads **calls not checked** or *not checked*, and its history cell is `manifest=not-checked`.
+- A run whose manifest could not be checked reads **calls not checked** or *not checked*, and
+  its history cell is `manifest=not-checked`: the manifest is missing, unreadable or too large,
+  or it names no gap and lacks `tool_call_count` (empty or cut short), or it names a gap and
+  cannot be parsed. A manifest that names no gap is not parsed here, so other damage that
+  leaves `tool_call_count` in place is not found; `nova validate` checks the whole file.
 - **Analytics**, the **Cost** view and the **Home** cost card say how many runs could not record
   every call, or were not checked. Analytics and Home then mark call totals `≥`; Home and Cost
   mark the spend as a lower bound. The spend chart and the per-day rows of Analytics are not
   marked one by one.
+- With ClickHouse (`NOVA_CLICKHOUSE_URL`) or the local DuckDB accumulator, the cost total comes
+  from that store, but the count of runs with gaps always comes from the capsules this server
+  reads (those whose manifest was written in the period). The two may not describe the same runs.
 
 ### Broken seals in the run lists *(experimental)*
 

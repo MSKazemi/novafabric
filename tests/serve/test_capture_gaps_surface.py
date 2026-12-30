@@ -288,3 +288,37 @@ def test_totals_of_whole_runs_are_unchanged(tmp_path: Path, path: str) -> None:
 
     assert "runs_with_capture_gaps" not in body
     assert "capture_gaps_unchecked_runs" not in body
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "",
+        "run_id: r\nstatus: success\n",
+        "assets_ref: assets.jsonl\nmetadata:\n  wire_capture: installed\n",
+        "command: [unterminated",
+        "not a manifest\n",
+    ],
+    ids=["empty", "cut-before-the-counts", "cut-after-a-whole-state", "malformed", "not-a-mapping"],
+)
+def test_a_cut_manifest_without_a_gap_is_not_answered_as_without_gaps(
+    tmp_path: Path, text: str
+) -> None:
+    (tmp_path / "capsule.yaml").write_text(text, encoding="utf-8")
+
+    assert capsule_capture_gaps(tmp_path) is None
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "run_id: r\nstatus: success\ntool_call_count: 0\n",
+        '{"run_id": "r", "tool_call_count": 0}',
+        '{\n  "run_id": "r",\n  "tool_call_count": 0\n}',
+    ],
+    ids=["yaml", "json", "indented-json"],
+)
+def test_a_complete_manifest_without_a_gap_has_none(tmp_path: Path, text: str) -> None:
+    (tmp_path / "capsule.yaml").write_text(text, encoding="utf-8")
+
+    assert capsule_capture_gaps(tmp_path) == {}
