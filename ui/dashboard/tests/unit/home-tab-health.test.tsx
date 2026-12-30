@@ -64,7 +64,9 @@ describe('HomeTab system health', () => {
   });
 
   it('shows no count or reachability as current while the server is unreachable', async () => {
-    vi.stubGlobal('fetch', answer(detail));
+    const fetch = answer(detail);
+    const costReads = () => fetch.mock.calls.filter(([u]) => u.includes('/api/cost/report')).length;
+    vi.stubGlobal('fetch', fetch);
     stats.get = () => Promise.resolve({
       run_count: 3, failed_run_count: 0, passed_run_count: 3, asset_count: 0,
       pending_eval_count: 0, production_asset_count: 0,
@@ -76,9 +78,12 @@ describe('HomeTab system health', () => {
     expect(screen.queryByText('Registry reachable')).toBeNull();
     expect(screen.getByText('Registry unreachable')).toBeTruthy();
     expect(screen.getByText('No failed runs (last known)')).toBeTruthy();
+    expect(screen.getByText('7d spend (last known)')).toBeTruthy();
 
     view.rerender(home(true));
     await screen.findByText('No failed runs');
+    await waitFor(() => expect(costReads()).toBe(2));
+    expect(screen.getByText('7d spend')).toBeTruthy();
   });
 
   it('asks the connected server with its credential', async () => {

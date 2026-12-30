@@ -364,6 +364,8 @@ export default function HomeTab({ onNavigate, onOpenRun, serverReachable = true 
     void signInRefused().then((refused) => {
       if (refused) return;
       setHealthTry((n) => n + 1);
+      setEvidenceTry((n) => n + 1);
+      setCostTry((n) => n + 1);
       void load();
     });
   });
@@ -637,13 +639,13 @@ export default function HomeTab({ onNavigate, onOpenRun, serverReachable = true 
             title="Cost & Usage"
             description="LLM token spend, model call counts, and per-run cost breakdown — last 7 days."
             stats={[
-              { value: costSummary.calls == null ? '—' : costSummary.callsAtLeast ? `≥ ${costSummary.calls}` : costSummary.calls, label: 'model calls' },
+              { value: costSummary.calls == null ? '—' : costSummary.callsAtLeast ? `≥ ${costSummary.calls}` : costSummary.calls, label: lastKnown('model calls', stale) },
               {
                 value: costSummary.cost_usd == null ? '—' : `${costSummary.costAtLeast ? '≥ ' : ''}$${costSummary.cost_usd.toFixed(4)}`,
-                label: costSummary.refusal ? `7d spend — ${costSummary.refusal}`
+                label: lastKnown(costSummary.refusal ? `7d spend — ${costSummary.refusal}`
                   : costSummary.costAtLeast ? '7d spend — lower bound'
                   : costSummary.unchecked ? '7d spend — may be partial'
-                  : '7d spend',
+                  : '7d spend', stale),
               },
             ]}
             cta="Go to Cost"
