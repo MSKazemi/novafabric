@@ -331,23 +331,49 @@ def test_a_call_that_a_decorator_completes_is_recorded(is_async: bool, approved:
     assert "could not be matched" in rec["extensions"][codec.NOT_SERVABLE_REASON_EXT]
 
 
-@pytest.mark.parametrize("is_async", [False, True])
-def test_a_refused_unmatched_call_says_it_is_unknown_whether_the_body_ran(
-    is_async: bool,
-) -> None:
+@pytest.mark.parametrize("kind", ["function", "async", "method", "partial"])
+def test_a_call_that_the_function_itself_refuses_is_not_recorded(kind: str) -> None:
+    """Nothing wraps the function, so Python refuses the call before any of its code runs."""
     ran: list[int] = []
-
-    async def send_async(amount: int) -> None:
-        ran.append(amount)
 
     def send_sync(amount: int) -> None:
         ran.append(amount)
 
-    send = record.tool(hold=lambda _r: True)(send_async if is_async else send_sync)
+    async def send_async(amount: int) -> None:
+        ran.append(amount)
+
+    class Sender:
+        def send(self, amount: int) -> None:
+            ran.append(amount)
+
+    body: Any = {
+        "function": send_sync, "async": send_async, "method": Sender().send,
+        "partial": functools.partial(send_sync),
+    }[kind]
+    send = record.tool(name="send", hold=lambda _r: True)(body)
     with _capturing() as records, pytest.raises(TypeError):
-        asyncio.run(send(1, 2)) if is_async else send(1, 2)
+        asyncio.run(send(1, 2)) if kind == "async" else send(1, 2)
 
     assert ran == []
+    assert records == []
+
+
+def test_a_denied_call_that_does_not_fit_an_unwrapped_function_leaves_no_record() -> None:
+    send = _tool(lambda _r: False, [])
+    with _capturing() as records, pytest.raises(record.ToolDeniedError):
+        send(1, 2)
+
+    assert records == []
+
+
+def test_a_refused_call_through_a_decorator_is_recorded_as_unknown() -> None:
+    @record.tool
+    @_with_session
+    def pay(session: str, amount: int) -> None: ...
+
+    with _capturing() as records, pytest.raises(TypeError):
+        pay()  # type: ignore[call-arg]
+
     [rec] = records
     assert rec["status"] == "error"
     assert "unknown whether the function body ran" in _not_servable_reason(rec)

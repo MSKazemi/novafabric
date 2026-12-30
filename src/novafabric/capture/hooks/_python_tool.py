@@ -44,8 +44,8 @@ if TYPE_CHECKING:
     from novafabric.capture.capsule import CapsuleWriter
     from novafabric.capture.record import ToolSpec
 
-#: The arguments did not fit the signature: a decorator under ``record.tool`` completed
-#: them, or the function refused them. The record cannot say what ran.
+#: The arguments did not fit the signature of a function that a decorator under
+#: ``record.tool`` wraps: it may have completed them. The record cannot say what ran.
 UNBOUND_REASON = "the arguments could not be matched to the tool's signature"
 
 #: Such a call that ended in ``TypeError``: a refusal of the arguments and an error of
@@ -231,11 +231,13 @@ class PythonToolHook:
     def _start(
         spec: ToolSpec, args: tuple[Any, ...], kwargs: dict[str, Any]
     ) -> _Pending | None:
-        """``None`` when no record can be made; the call still runs."""
+        """``None`` when no record is to be made; the call still runs."""
         bound = True
         try:
             call = codec.canonical_call(spec.signature, spec.ignore, args, kwargs)
         except TypeError:
+            if not spec.may_be_completed:
+                return None  # Python refuses such a call before the function's code runs
             bound = False
             call = codec.CanonicalCall(arguments=None, not_canonical=UNBOUND_REASON)
         except Exception:  # noqa: BLE001 -- capture must never block the workload

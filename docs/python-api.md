@@ -631,10 +631,14 @@ the caller does not), the arguments cannot be matched to the function's signatur
 held and recorded all the same, but its record has no arguments, and a mocked replay raises
 `TypeError` at that call: it neither serves a result nor runs the function.
 
-A call that does not fit the signature and ends in `TypeError` is recorded too, also a plain wrong
-call, because an error of the body looks the same. Its record says that it is unknown whether the
-function body ran. Replay cannot serve that record and normally reports it as unconsumed, also
-when your program catches the error.
+When such a call through a decorator ends in `TypeError`, the record says that it is unknown
+whether the function body ran, because an error of the body looks like a refusal of the
+arguments. Replay cannot serve that record and normally reports it as unconsumed, also when your
+program catches the error.
+
+A wrong call of a function that nothing wraps (also a method or a `functools.partial` of one) is
+not recorded, also when `hold=` denied it: Python refuses such a call before any of the function's
+code runs.
 
 A plain function can return something still to be awaited, for example an `async` function under
 a wrapper that is not `async`. A coroutine or an `asyncio` future is then recorded when it has been
