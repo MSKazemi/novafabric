@@ -215,6 +215,56 @@ def test_a_worker_that_reloads_what_it_saved_itself_links_to_nothing(
     assert (report.restored_from, report.unlinked_restores) == ([], [])
 
 
+@pytest.mark.parametrize("other_restores", [False, True])
+def test_saving_a_restored_checkpoint_again_does_not_hide_a_lost_origin(
+    worker: Callable[..., Path], tmp_path: Path, other_restores: bool
+) -> None:
+    lost = _files(tmp_path / "ckpt", b"from-an-attempt-with-no-capsule")
+
+    def restores_and_saves_again() -> None:
+        record_restored_checkpoint(lost)
+        record_checkpoint(lost)
+
+    first = worker(0, restores_and_saves_again)
+    # A worker of the same attempt resumed from that attempt too, not from the one that re-saved.
+    second = worker(1, (lambda: record_restored_checkpoint(lost)) if other_restores
+                    else lambda: None)
+
+    report = _report(tmp_path)
+
+    assert report.restored_from == []
+    assert report.unlinked_restores == sorted(
+        [first.name, second.name] if other_restores else [first.name]
+    )
+
+
+def test_a_checkpoint_saved_again_after_a_restore_keeps_its_first_origin(
+    worker: Callable[..., Path], tmp_path: Path
+) -> None:
+    saved = _files(tmp_path / "ckpt", b"step-1")
+
+    def saves_and_dies() -> None:
+        record_checkpoint(saved)
+        _dies()
+
+    def resumes_saves_and_dies() -> None:
+        record_restored_checkpoint(saved)
+        record_checkpoint(saved)
+        _dies()
+
+    origin = worker(0, saves_and_dies)
+    middle = worker(0, resumes_saves_and_dies)
+    last = worker(0, lambda: record_restored_checkpoint(saved))
+    worker(1)
+
+    report = _report(tmp_path)
+
+    assert sorted((r.run_id, r.from_run_id) for r in report.restored_from) == sorted(
+        [(middle.name, origin.name), (last.name, origin.name)]
+    )
+    assert report.unlinked_restores == []
+
+
 def test_a_link_made_of_a_claimed_digest_says_so(
     worker: Callable[..., Path], tmp_path: Path
 ) -> None:

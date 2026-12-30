@@ -78,6 +78,11 @@ if saved is not None:
 Record what you save with `record_checkpoint` **before** `ray.train.report`. A restarted worker
 that records the restored directory has the same digest, and the report links the two capsules.
 
+A worker that records a restore of what it had itself saved earlier has only reloaded it
+(`saved_here` in the entry). A restore recorded before the save came from another execution: if no
+given capsule saved that digest first, the worker is in `unlinked_restores`, even when this or
+another worker saves the same files again. So record the restore before you save.
+
 ## What a failed worker leaves
 
 | What happened | What is in the store |

@@ -265,6 +265,12 @@ def _record(
         entry = _checkpoint_entry(path, ref, digest, max_bytes, max_entries)
         if revision is not None:
             entry["revision"] = _clean(revision)
+        # Order is kept nowhere else: a restore of what this execution had already saved is
+        # a reload, one before it came from another execution.
+        if key == "restored_checkpoints" and entry.get("digest") in {
+            saved.get("digest") for saved in facet.get("checkpoints", []) if saved.get("digest")
+        }:
+            entry["saved_here"] = True
         entries.append(entry)
         facet[key] = entries
         return dict(entry)

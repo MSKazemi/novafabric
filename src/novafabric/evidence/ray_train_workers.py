@@ -69,6 +69,8 @@ class _Entry(BaseModel):
     digest: str | None = None
     #: ``verified`` or ``self_reported``; ``None`` without a digest.
     digest_source: str | None = None
+    #: A restore of what the same execution had saved before it.
+    saved_here: bool = False
 
 
 class RayTrainReference(BaseModel):
@@ -235,12 +237,27 @@ def _conflicting(references: list[RayTrainReference]) -> list[str]:
     )
 
 
+def _resumed(worker: RayTrainWorker) -> list[_Entry]:
+    """The restores of *worker* that resumed from another execution: all but a reload of what
+    it had saved itself."""
+    own = {entry.digest for entry in worker.checkpoints if entry.digest}
+    return [
+        entry for entry in worker.restored_checkpoints
+        if not (entry.saved_here and entry.digest in own)
+    ]
+
+
 def _saved(workers: list[RayTrainWorker]) -> dict[str, list[tuple[str, str | None]]]:
-    """Checkpoint digest → ``(run_id, digest source)`` of every capsule that recorded it."""
+    """Checkpoint digest → ``(run_id, digest source)`` of every capsule it may come from.
+
+    A worker that resumed from a digest and saved it again is not where it came from: its
+    copy would otherwise hide that the first capsule is not among those given.
+    """
     saved: dict[str, list[tuple[str, str | None]]] = {}
     for worker in workers:
+        resumed = {entry.digest for entry in _resumed(worker)}
         for entry in worker.checkpoints:
-            if entry.digest:
+            if entry.digest and entry.digest not in resumed:
                 saved.setdefault(entry.digest, []).append((worker.run_id, entry.digest_source))
     return saved
 
@@ -249,14 +266,10 @@ def _restores(workers: list[RayTrainWorker]) -> list[RayTrainRestore]:
     saved = _saved(workers)
     links: dict[tuple[str, str, str], str] = {}
     for worker in workers:
-        for entry in worker.restored_checkpoints:
+        for entry in _resumed(worker):
             if not entry.digest:
                 continue
-            found = saved.get(entry.digest, [])
-            # A worker that reloads what it saved itself resumed from nobody else.
-            if any(run_id == worker.run_id for run_id, _ in found):
-                continue
-            for run_id, source in found:
+            for run_id, source in saved.get(entry.digest, []):
                 links[(worker.run_id, run_id, entry.digest)] = _weakest(
                     {source, entry.digest_source}
                 )
@@ -271,7 +284,7 @@ def _unlinked(workers: list[RayTrainWorker]) -> list[str]:
     return sorted(
         worker.run_id
         for worker in workers
-        if any(e.digest is None or e.digest not in saved for e in worker.restored_checkpoints)
+        if any(e.digest is None or e.digest not in saved for e in _resumed(worker))
     )
 
 
@@ -289,6 +302,7 @@ def _entries(facet: dict[str, Any], key: str) -> list[_Entry]:
             revision=item["revision"] if isinstance(item.get("revision"), str) else None,
             digest=digest if ok else None,
             digest_source=source if ok else None,
+            saved_here=item.get("saved_here") is True,
         ))
     return entries
 
