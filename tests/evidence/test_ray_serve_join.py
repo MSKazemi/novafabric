@@ -7,6 +7,7 @@ the OpenAI SDK and with httpx. The replica side is the Serve adapter with a stan
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import os
 import shutil
@@ -25,7 +26,12 @@ from novafabric.capture.hooks._url_registry import (
     UrlRegistryEntry,
     load_url_registry,
 )
-from novafabric.evidence.ray_serve_join import ServeJoinReport, join_serve_evidence
+from novafabric.evidence.ray_serve_join import (
+    ServeClientCall,
+    ServeJoinReport,
+    ServeReceipt,
+    join_serve_evidence,
+)
 
 PROMPT, ANSWER = "PROMPT-CANARY-8c1", "ANSWER-CANARY-5f2"
 
@@ -364,4 +370,49 @@ def test_receipts_keep_declared_model_identity_apart_and_claim_no_verified_weigh
     assert model.multiplexed_model_id == "picked-by-caller"
     (call,) = join.client_calls
     assert (call.requested_model, call.answered_model) == ("m", "served")
+    assert report.weights == "not_verified"
+
+
+def test_every_recorded_fact_has_a_source_class(
+    client: Callable[..., Path], replica: Callable[..., None], tmp_path: Path
+) -> None:
+    capsule = client(("sdk", "s-1"))
+    replica("s-1")
+
+    report = _join(tmp_path, capsule)
+
+    fields = {f"client_call.{name}" for name in ServeClientCall.model_fields}
+    fields |= {f"receipt.{name}" for name in ServeReceipt.model_fields}
+    # A seal and a signer are what this report's reader found, not what either side recorded.
+    fields -= {f"{side}.{name}" for side in ("client_call", "receipt") for name in ("seal", "signer")}
+    assert set(report.source_trust) == fields
+    assert report.source_trust["receipt.deployment"] == "ray_reported"
+    assert report.source_trust["receipt.request_id"] == "client_asserted"
+    assert report.source_trust["receipt.declared_image_digest"] == "user_code_asserted"
+    assert report.source_trust["receipt.model_files_digest"] == "observed"
+    assert report.source_trust["client_call.answered_model"] == "server_asserted"
+
+
+def test_a_digest_of_model_files_is_listed_and_still_says_nothing_of_the_weights(
+    client: Callable[..., Path], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    capsule = client(("sdk", "m-1"))
+    monkeypatch.setenv("NOVAFABRIC_HOME", str(tmp_path / "replica-home"))
+    _serve(monkeypatch)
+    weights = tmp_path / "weights.bin"
+    weights.write_bytes(b"w")
+
+    @capture_request(
+        "chat", data_dir=tmp_path / "receipts", request_id=lambda: "m-1", model_files=weights
+    )
+    def answer() -> None:
+        return None
+
+    answer()
+    assert flush(60)
+
+    report = _join(tmp_path, capsule)
+
+    (receipt,) = report.joins[0].receipts
+    assert receipt.model_files_digest == f"sha256:{hashlib.sha256(b'w').hexdigest()}"
     assert report.weights == "not_verified"

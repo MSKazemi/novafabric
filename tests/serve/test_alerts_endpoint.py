@@ -10,6 +10,7 @@ files, and a log that exists but cannot be read is a 503, never "no alerts".
 from __future__ import annotations
 
 import json
+import logging
 from pathlib import Path
 from typing import Any
 
@@ -152,7 +153,8 @@ def test_empty_returns_empty_shape(client: TestClient) -> None:
     assert r.status_code == 200
     data = r.json()
     assert data == {
-        "alerts": [], "total": 0, "alerting_configured": False, "truncated": False
+        "alerts": [], "total": 0, "alerting_configured": False, "truncated": False,
+        "unreadable_lines": 0,
     }
 
 
@@ -227,7 +229,8 @@ def test_non_ops_events_in_log_are_ignored(
     monkeypatch.setenv("NOVA_EVENTS_LOG", str(events_path))
     r = client.get("/api/alerts/recent", headers=AUTH_HEADERS)
     assert r.json() == {
-        "alerts": [], "total": 0, "alerting_configured": False, "truncated": False
+        "alerts": [], "total": 0, "alerting_configured": False, "truncated": False,
+        "unreadable_lines": 0,
     }
 
 
@@ -308,6 +311,58 @@ def test_malformed_lines_skipped_not_fatal(
     assert {a["id"] for a in data["alerts"]} == {"E-OK"} | {
         a["id"] for a in data["alerts"] if a["outcome"] == "delivered"
     }
+
+
+def test_skipped_lines_of_both_logs_are_counted(
+    client: TestClient, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A skipped line may have been an alert, so the answer says how many it skipped."""
+    audit_path = tmp_path / "audit.jsonl"
+    _seed_delivery(audit_path, event_id="GOOD")
+    with audit_path.open("a", encoding="utf-8") as fh:
+        fh.write("{corrupt audit line\n")
+    events_path = tmp_path / "events.jsonl"
+    _write_events(
+        events_path,
+        [_ops_event(event_id="E-OK", occurred_at="2026-07-17T11:00:00.000000Z")],
+    )
+    with events_path.open("a", encoding="utf-8") as fh:
+        fh.write("not json either\n[1, 2]\n")
+    monkeypatch.setenv("NOVA_EVENTS_LOG", str(events_path))
+
+    data = client.get("/api/alerts/recent", headers=AUTH_HEADERS).json()
+
+    assert data["total"] == 2
+    assert data["unreadable_lines"] == 3
+    # `truncated` keeps its meaning: the byte window did not run out.
+    assert data["truncated"] is False
+
+
+def test_many_unreadable_lines_are_one_warning_for_each_log(
+    client: TestClient,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """A damaged log can hold any number of bad lines: one read says so once."""
+    audit_path = tmp_path / "audit.jsonl"
+    audit_path.write_bytes(b"{bad\n" * 500)
+    events_path = tmp_path / "events.jsonl"
+    events_path.write_bytes(b"[1]\n" * 300)
+    monkeypatch.setenv("NOVA_EVENTS_LOG", str(events_path))
+
+    with caplog.at_level(logging.WARNING, logger="novafabric.serve.routers.alerts"):
+        data = client.get("/api/alerts/recent", headers=AUTH_HEADERS).json()
+
+    assert data["unreadable_lines"] == 800
+    warnings = [
+        r.getMessage() for r in caplog.records if r.name == "novafabric.serve.routers.alerts"
+    ]
+    # The logs are read from the end, so the first line met is the last one.
+    assert warnings == [
+        "alerts: unreadable line at byte 2495 of the audit log; 500 such line(s) in this read",
+        "alerts: unreadable line at byte 1196 of the events log; 300 such line(s) in this read",
+    ]
 
 
 def test_large_events_log_stays_bounded_and_returns_newest(

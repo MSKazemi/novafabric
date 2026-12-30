@@ -626,6 +626,27 @@ told apart from one that ran because nobody answered: `io.novafabric.hold`
 `io.novafabric.hold_error_type` (the exception class name; its message is not
 kept). A call that was not run has `status: "denied"`.
 
+If a decorator under `record.tool` completes the arguments (it passes a session or a client that
+the caller does not), the arguments cannot be matched to the function's signature. The call is
+held and recorded all the same, but its record has no arguments, and a mocked replay raises
+`TypeError` at that call: it neither serves a result nor runs the function.
+
+When such a call through a decorator ends in `TypeError`, the record says that it is unknown
+whether the function body ran, because an error of the body looks like a refusal of the
+arguments. Replay cannot serve that record and normally reports it as unconsumed, also when your
+program catches the error.
+
+A wrong call of a function that nothing wraps (also a method or a `functools.partial` of one) is
+not recorded, also when `hold=` denied it: Python refuses such a call before any of the function's
+code runs.
+
+A plain function can return something still to be awaited, for example an `async` function under
+a wrapper that is not `async`. A coroutine or an `asyncio` future is then recorded when it has been
+awaited or has finished, and replay does not serve that record. A future that is cancelled is
+recorded as an error with that reason. A coroutine that is never awaited leaves no record. Under capture, reading a failed future's outcome also stops `asyncio` from
+logging that its exception was never retrieved. Any other awaitable is handed back as it is, and
+its record says that how the call ended is unknown.
+
 Limits:
 
 - This is a check inside your process, not a security boundary: code that calls

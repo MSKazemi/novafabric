@@ -68,6 +68,31 @@ afterEach(() => {
 describe('Alerts tab states', () => {
   beforeEach(() => { vi.useFakeTimers(); });
 
+  it('closes the triage panel when the feed it was opened from is refused', async () => {
+    alertsRecent.mockResolvedValueOnce(FEED)
+      .mockRejectedValue(new ServeApiError(403, 'scope read required'));
+    render(<AlertsTab />);
+    await flush();
+    fireEvent.click(screen.getByRole('button', { name: 'Triage alert ops.backup.failed about backup:nightly' }));
+    expect(screen.getByRole('dialog')).toHaveTextContent('backup:nightly');
+
+    await act(async () => { await vi.advanceTimersByTimeAsync(ALERTS_POLL_MS); });
+    expect(alertsRecent).toHaveBeenCalledTimes(2);
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(document.body).not.toHaveTextContent('backup:nightly');
+  });
+
+  it('keeps the triage panel through a refresh that merely fails', async () => {
+    alertsRecent.mockResolvedValueOnce(FEED).mockRejectedValue(new Error('boom'));
+    render(<AlertsTab />);
+    await flush();
+    fireEvent.click(screen.getByRole('button', { name: 'Triage alert ops.backup.failed about backup:nightly' }));
+
+    await act(async () => { await vi.advanceTimersByTimeAsync(ALERTS_POLL_MS); });
+    expect(alertsRecent).toHaveBeenCalledTimes(2);
+    expect(screen.getByRole('dialog')).toHaveTextContent('backup:nightly');
+  });
+
   it('says an alert condition is unknown, never active or resolved, however it was delivered', async () => {
     alertsRecent.mockResolvedValue(FEED);
     render(<AlertsTab />);

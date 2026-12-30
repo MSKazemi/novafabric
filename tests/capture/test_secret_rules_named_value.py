@@ -74,6 +74,34 @@ def test_what_is_no_secret_stays_readable(text: str) -> None:
     assert "named-secret-value" not in scan_text_rule_ids(text)
 
 
+@pytest.mark.parametrize(
+    "before",
+    [
+        "password:" + " " * 8, "password" + " " * 8 + "= ", "password =" + " " * 8,
+        "password:" + " \t" * 4, "password:\\t", "password:" + " " * 64,
+        "password" + " " * 8 + "=> '", "password:" + " " * 8 + '"',
+        '"password":' + " " * 8 + '"', '"api_key":' + " " * 8 + '"',
+        '"client_secret":' + " " * 8 + '"',
+    ],
+)
+def test_a_value_aligned_with_spaces_or_tabs_is_masked(before: str) -> None:
+    after = before[-1] if before[-1] in "'\"" else ""
+    if before.startswith('"'):
+        after += "}"
+    masked = redact_secrets_in_text(before + PASSWORD + after)
+    assert PASSWORD not in masked
+    assert masked.startswith(before + "[REDACTED:") and masked.endswith(after)
+
+
+@pytest.mark.parametrize(
+    "text",
+    ["password:" + " " * 65 + PASSWORD, "password:\n  " + PASSWORD],
+)
+def test_the_spacing_after_a_name_is_bounded_to_its_line(text: str) -> None:
+    """Documented limits: more than 64 spaces or tabs, or a value on the next line."""
+    assert redact_secrets_in_text(text) == text
+
+
 ARROWS = ["=>", "->", "==>", ":=", "==", "===", r"=\u003e", r"=\\u003E", "-&gt;", "=&gt;"]
 
 
@@ -250,6 +278,7 @@ def test_a_binary_with_a_named_value_is_kept(tmp_path: Path) -> None:
         "token=", "password:", "token=a1b2c3d4(", "a", "secret=a.", "token = a_b.", "api key ",
         "password==", "token => ", "token->", ":token:=a1", "password => a1b2c3d4", "[token]=>\\n  ",
         "token==a1b2c3d4token==", "token => a_b.", "token => string(12) ",
+        "token:" + " " * 70, "token" + "\\t" * 40, "secret" + " " * 60 + "=",
     ],
 )
 def test_a_5_mb_line_takes_linear_time(unit: str) -> None:

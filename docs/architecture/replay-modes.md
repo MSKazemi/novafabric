@@ -1020,9 +1020,14 @@ unmatched too. Two limits:
   call is counted the same way. The recorded order, one connection asked repeatedly, and a
   new connection for each call made in the recorded order are not affected. A program that
   connects in another order than at capture is reported too, also if each call got its own
-  result. **Not detected:** capsules recorded without the number (earlier releases, and
-  records only `nova mcp-proxy` wrote), servers that swap places while the program connects
-  in the same order, and results that differ only in values masking hides. A capsule recorded before this release behind a gateway that names another
+  result. A record without the number (an earlier release, or one only `nova mcp-proxy`
+  wrote) is counted so when, at the time of the call, another open session goes to a server of
+  the same name (or both have none) and a record the call may have been served holds another
+  result. The same holds when the served record has a number that is not the live session's and
+  one of those records has none. This can also count a call that got its own result, also in a
+  pool of sessions to one server. **Not detected:** records without the number when the sessions are open one after
+  the other and are opened in another order than at capture, servers that swap places while the
+  program connects in the same order, and results that differ only in values masking hides. A capsule recorded before this release behind a gateway that names another
   server in its call results holds that other name, so those calls are unmatched.
 
 **Arguments are compared after secret redaction** (ADR-0306 D12.3; `record.tool`

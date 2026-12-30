@@ -167,6 +167,18 @@ describe('the recorded drift alerts', () => {
     expect(notice.textContent).toBe('Older alerts were not read. There may be more.');
   });
 
+  it('says that log lines were skipped, with or without a drift alert', async () => {
+    alertsRecent.mockResolvedValue(feed([], { unreadable_lines: 3 }));
+    render(<DriftView />);
+    expect((await screen.findByTestId('drift-skipped')).textContent).toBe(
+      'Partial: 3 lines of the alert logs could not be read, so a drift alert may be missing.',
+    );
+    const box = screen.getByTestId('drift-recorded');
+    expect(box.textContent).toContain('No drift alert among the alerts that were read.');
+    expect(box.textContent).not.toContain('No drift alert is recorded.');
+    expect(screen.queryByTestId('drift-part')).toBeNull();
+  });
+
   it('shows no part notice when every alert was read', async () => {
     alertsRecent.mockResolvedValue(feed([row()]));
     render(<DriftView />);

@@ -186,7 +186,8 @@ def test_a_scan_of_a_capsule_masks_both(tmp_path: Path) -> None:
 
 def test_a_pack_that_read_more_of_a_cut_off_key_cannot_be_repeated() -> None:
     assert not pack_can_be_repeated("0.15.8")
-    assert pack_can_be_repeated("0.15.9")
+    assert not pack_can_be_repeated("0.15.9")
+    assert pack_can_be_repeated("0.15.10")
 
 
 @pytest.mark.parametrize(

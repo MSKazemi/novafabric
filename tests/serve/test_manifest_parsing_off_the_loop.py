@@ -264,6 +264,18 @@ def test_a_parsed_run_detail_is_not_kept_while_a_client_reads_it(
         return body
 
     monkeypatch.setattr(serve_app, "load_full_capsule", load)
+    # A worker thread drops a job's function, arguments and result only when it next
+    # runs, which may be after the response has started. Hold them to the end, so that
+    # the detail may be in none of them.
+    lingering: list[tuple[Any, ...]] = []
+    real_in_thread = off_loop.in_thread
+
+    async def in_thread(fn: Callable[..., Any], /, *args: Any, **kwargs: Any) -> Any:
+        result = await real_in_thread(fn, *args, **kwargs)
+        lingering.append((fn, args, kwargs, result))
+        return result
+
+    monkeypatch.setattr(off_loop, "in_thread", in_thread)
     status: list[int] = []
     kept: list[bool] = []
     sent = bytearray()

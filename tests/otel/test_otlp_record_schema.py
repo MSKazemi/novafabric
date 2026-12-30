@@ -307,3 +307,72 @@ def test_a_mistyped_choice_count_or_tool_attribute_is_not_written_as_the_field()
     assert tool_call["otlp.unmapped"]["gen_ai.tool.type"] == 4
     assert tool_call["otlp.unmapped"]["gen_ai.tool.call.id"] == ["a"]
     assert "gen_ai.tool.type" not in tool_call and "gen_ai.tool.call.id" not in tool_call
+
+
+_SENT_FIELDS = ["gen_ai.request.messages", "gen_ai.response.choices"]
+
+
+@pytest.mark.parametrize(
+    "sent", ["not json", "[1]", '[{"wrong": 1}]', 4, {"role": "user"}, ["a prompt"]],
+    ids=["text", "json-of-numbers", "json-of-another-shape", "number", "object", "list-of-text"],
+)
+@pytest.mark.parametrize("key", _SENT_FIELDS)
+def test_a_message_field_of_another_shape_is_kept_as_sent(
+    key: str, sent: Any, tmp_path: Path
+) -> None:
+    result = ingest_otlp_json(_export(_model_span(**{key: sent})), content="full")
+    (record,) = _written(write_ingest_capsule(result, tmp_path), "model-calls.jsonl")
+    assert key not in record
+    assert record["otlp.unmapped"][key] == sent
+    assert _errors(record, "model") == []
+
+
+@pytest.mark.parametrize(
+    ("key", "value"),
+    [
+        ("gen_ai.request.messages", []),
+        ("gen_ai.request.messages", [{"role": "user", "content": "q"}]),
+        ("gen_ai.response.choices", []),
+        (
+            "gen_ai.response.choices",
+            [{"index": 0, "message": {"role": "assistant", "content": "a"},
+              "finish_reason": "stop"}],
+        ),
+    ],
+)
+def test_a_message_field_sent_as_json_text_is_the_field_and_is_kept_as_sent(
+    key: str, value: list[Any], tmp_path: Path
+) -> None:
+    sent = json.dumps(value)
+    result = ingest_otlp_json(_export(_model_span(**{key: sent})), content="full")
+    (record,) = _written(write_ingest_capsule(result, tmp_path), "model-calls.jsonl")
+    assert record[key] == value
+    assert record["otlp.unmapped"][key] == sent
+    assert _errors(record, "model") == []
+
+
+@pytest.mark.parametrize("key", _SENT_FIELDS)
+def test_a_message_field_sent_as_text_is_withheld_at_the_default_level(
+    key: str, tmp_path: Path
+) -> None:
+    result = ingest_otlp_json(_export(_model_span(**{key: '["planted words"]'})))
+    capsule = write_ingest_capsule(result, tmp_path)
+    (record,) = _written(capsule, "model-calls.jsonl")
+    assert key not in record and key in record["otlp.content_withheld"]
+    assert "planted words" not in (capsule / "model-calls.jsonl").read_text()
+    assert _errors(record, "model") == []
+
+
+@pytest.mark.parametrize("content", ["digest", "full"])
+def test_an_empty_operation_name_is_not_the_field_and_the_record_is_valid(
+    content: str, tmp_path: Path
+) -> None:
+    span = _model_span(**{"gen_ai.operation.name": ""})
+    result = ingest_otlp_json(_export(span), content=content)
+    (record,) = _written(write_ingest_capsule(result, tmp_path), "model-calls.jsonl")
+    assert record["gen_ai.operation.name"] == "chat"
+    # As every mistyped value: stored as sent, or withheld with its digest by default.
+    held = "otlp.unmapped" if content == "full" else "otlp.content_withheld"
+    assert "gen_ai.operation.name" in record[held]
+    assert "model_call.gen_ai.operation.name" in result.filled_fields
+    assert _errors(record, "model") == []

@@ -1193,7 +1193,8 @@ def report_alert_digest(
     Malformed lines inside a readable log are still skipped one by one.
 
     At most *limit* rows of each log are read, from its last ``MAX_ALERT_SCAN_BYTES``.
-    When older alerts of the period may be missing for that reason, *cuts* gets a note.
+    When older alerts of the period may be missing for that reason, *cuts* gets a note,
+    and another when a line that was read could not be parsed.
     """
     try:
         from novafabric.audit import resolve_audit_log_path
@@ -1230,15 +1231,24 @@ def report_alert_digest(
         )
 
     deliveries_cut = events_cut = False
+    unreadable: list[int] = []
     try:
-        merged, covered = delivery_rows(audit_path, limit + 1, budget=of_deliveries)
+        merged, covered = delivery_rows(
+            audit_path, limit + 1, budget=of_deliveries, unreadable=unreadable
+        )
         deliveries_cut = cut_in_period(merged, of_deliveries)
         merged = merged[:limit]
     except Exception as exc:  # noqa: BLE001 — any read failure is reported
         raise ReportSourceUnreadableError("alert audit log", exc) from exc
     if events_cfg.log_path is not None:
         try:
-            emitted = emitted_rows(events_cfg.log_path, covered, limit + 1, budget=of_events)
+            emitted = emitted_rows(
+                events_cfg.log_path,
+                covered,
+                limit + 1,
+                budget=of_events,
+                unreadable=unreadable,
+            )
             events_cut = cut_in_period(emitted, of_events)
             merged.extend(emitted[:limit])
         except Exception as exc:  # noqa: BLE001 — any read failure is reported
@@ -1277,6 +1287,12 @@ def report_alert_digest(
     if cuts is not None and deliveries_cut:
         cuts.append(
             "An alert listed as emitted may have a delivery that is older than the ones read."
+        )
+    if cuts is not None and unreadable:
+        lines = "line" if len(unreadable) == 1 else "lines"
+        cuts.append(
+            f"{len(unreadable):,} {lines} of the alert audit log or the events log could not "
+            "be read, so alerts of this period may be missing."
         )
     return ALERT_DIGEST_COLS, out[:limit]
 

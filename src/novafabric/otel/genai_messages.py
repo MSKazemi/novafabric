@@ -20,23 +20,47 @@ are made here for a record that stores content, and only when every message
 converts without a guess or a loss: one that does not leaves the field absent, as
 before. The attributes as sent stay on the record.
 
+A source may send the two required names itself, often as JSON text. A record field holds only
+what the model-call schema accepts: another value is left under ``otlp.unmapped`` as sent, and a
+JSON text of an accepted list is also written as the field.
+
 A tool record's ``arguments`` and ``result`` are made the same way from
 ``gen_ai.tool.call.arguments`` / ``.result``, when the value is an object.
 """
 
 from __future__ import annotations
 
+import functools
 import json
 import math
+from importlib import resources
 from typing import Any
 
 from novafabric._json_depth import check_nesting
+from novafabric._jsonschema_offline import offline_validator
 from novafabric._utf8 import encodable
 from novafabric.capture.hooks._finish_reason import known_finish_reason
 
 __all__ = ["MessageFields"]
 
 _ROLES = ("system", "user", "assistant", "tool", "developer")
+#: The record fields a source can also send under their own names.
+SENT_FIELDS = ("gen_ai.request.messages", "gen_ai.response.choices")
+
+
+@functools.cache
+def _validator(name: str) -> Any:
+    """What the model-call schema accepts for the field *name*."""
+    path = resources.files("novafabric.schemas").joinpath("model-call.schema.json")
+    schema = json.loads(path.read_text(encoding="utf-8"))
+    return offline_validator({"$defs": schema["$defs"], **schema["properties"][name]})
+
+
+def _fits(name: str, value: Any) -> bool:
+    try:
+        return bool(_validator(name).is_valid(value))
+    except RecursionError:
+        return False
 
 
 def _refuse(literal: str) -> float:
@@ -90,6 +114,17 @@ class MessageFields:
                 made["gen_ai.response.choices"] = choices
         clean: dict[str, Any] = encodable(made)  # a parsed string can hold a lone surrogate
         return clean
+
+    def not_fields(self, event: dict[str, Any]) -> list[str]:
+        """The names in *event* whose sent value the schema does not accept as the field."""
+        return [name for name in SENT_FIELDS if name in event and not _fits(name, event[name])]
+
+    def from_text(self, name: str, sent: Any) -> Any:
+        """The field *name* from *sent*, a JSON text of a value it accepts; ``None`` otherwise."""
+        if not isinstance(sent, str):
+            return None
+        parsed = self._parsed(sent)
+        return encodable(parsed) if parsed is not None and _fits(name, parsed) else None
 
     def of_tool(self, sent: dict[str, Any]) -> dict[str, Any]:
         """A tool record's ``arguments`` and ``result`` from the attributes *sent*.

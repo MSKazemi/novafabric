@@ -117,6 +117,27 @@ def test_builder_raises_when_the_alert_config_cannot_be_loaded(
     assert "/etc/secret" not in str(caught.value.detail)
 
 
+def test_skipped_lines_are_named_in_the_digest_notes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    audit = tmp_path / "alerts-audit.jsonl"
+    _seed_delivery(audit)
+    with audit.open("a", encoding="utf-8") as fh:
+        fh.write("{corrupt audit line\n")
+    events = tmp_path / "events.jsonl"
+    events.write_text("not json either\n", encoding="utf-8")
+    monkeypatch.setenv("NOVA_EVENTS_LOG", str(events))
+
+    cuts: list[str] = []
+    _, rows = _reports.report_alert_digest(cuts=cuts)
+
+    assert len(rows) == 1
+    assert cuts == [
+        "2 lines of the alert audit log or the events log could not be read, "
+        "so alerts of this period may be missing."
+    ]
+
+
 def test_missing_logs_are_still_an_empty_digest(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("NOVA_ALERTS_AUDIT_LOG", str(tmp_path / "nope" / "audit.jsonl"))
     monkeypatch.setenv("NOVA_EVENTS_LOG", str(tmp_path / "nope" / "events.jsonl"))

@@ -226,17 +226,22 @@ def test_cli_imports_and_help_exits_zero_without_moved_dependencies(
     finder = _BlockingFinder()
     monkeypatch.setattr(sys, "meta_path", [finder, *sys.meta_path])
     # Force a genuine re-import of the CLI tree under the blocker.
-    for name in [
-        m for m in sys.modules if m == "novafabric" or m.startswith("novafabric.")
-    ]:
+    before = {m for m in sys.modules if m == "novafabric" or m.startswith("novafabric.")}
+    for name in before:
         monkeypatch.delitem(sys.modules, name, raising=False)
 
-    main = importlib.import_module("novafabric.cli.main")
+    try:
+        main = importlib.import_module("novafabric.cli.main")
 
-    from typer.testing import CliRunner
+        from typer.testing import CliRunner
 
-    result = CliRunner().invoke(main.app, ["--help"])
-    assert result.exit_code == 0, result.output
+        result = CliRunner().invoke(main.app, ["--help"])
+        assert result.exit_code == 0, result.output
+    finally:
+        # A module first imported here hangs on the new packages. Left in the cache,
+        # it is missing from the old package that the teardown puts back.
+        for name in [m for m in sys.modules if m.startswith("novafabric.") and m not in before]:
+            del sys.modules[name]
 
 
 def test_networkx_analytics_run_without_numpy(

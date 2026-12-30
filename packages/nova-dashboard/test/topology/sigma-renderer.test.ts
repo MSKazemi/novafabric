@@ -193,4 +193,16 @@ describe("SigmaRenderer on the sigma 4 API", () => {
     renderer.destroy();
     expect(sigma.killed).toBe(true);
   });
+
+  it("names a node's kind in its label, so colour is not the only sign of it", () => {
+    const { sigma } = build();
+    const graph = sigma.graph as Graph;
+    graph.addNode("m1", { x: 0.1, y: 0.9, size: 6, type: "model" });
+    const reduce = sigma.options.nodeReducer as (n: string, d: Record<string, unknown>) => Record<string, unknown>;
+
+    expect(reduce("a1", { label: "planner" }).label).toBe("planner (agent)");
+    expect(reduce("m1", { label: "llm" }).label).toBe("llm (model)");
+    // A cluster's label already says what it is.
+    expect(reduce("c1", { label: "cluster 7 (3)" }).label).toBe("cluster 7 (3)");
+  });
 });

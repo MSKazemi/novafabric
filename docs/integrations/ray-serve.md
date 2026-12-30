@@ -23,8 +23,9 @@ class Chat:
 ```
 
 Put `capture_request` on the method, not on the class. Sync, `async def` and generator methods
-work. To record what a *client* saw, including request and response
-text, see [`examples/ray-serve-capture`](../../examples/ray-serve-capture/README.md).
+work. To record what a *client* saw, see
+[`examples/ray-serve-capture`](../../examples/ray-serve-capture/README.md). `nova capture` stores
+request and response text by default; that example passes a masker, so its capsule does not.
 
 ## Recording the request id
 
@@ -64,6 +65,30 @@ NovaFabric reads no model files and does not ask the registry, so neither shows 
 answered, and no verified model hash is recorded. A value of another shape is recorded as
 `unknown`, with a warning in the replica's log.
 
+## A digest of the model files
+
+```python
+@capture_request("chat", model_files="/models/llama-3-8b", model_files_max_bytes=20 << 30)
+async def __call__(self, request): ...
+```
+
+`model_files` is a file or a directory **as the replica sees it**; use an absolute path. Each
+replica process reads it, once when the read succeeds, in the thread that writes receipts and never on the request path,
+and every receipt it writes afterwards has `model_files_digest` with
+`model_files_digest_source: verified`. The digest is computed as
+[for a Ray Train checkpoint](ray-train.md#what-a-capsule-says). The path and file names are not
+recorded.
+
+- It says what was on disk when it was read. It does not show that these files were loaded, or
+  that they answered the request. A change made later is not seen until the replica restarts.
+- By default at most 1 GiB and 1000 directory entries are read; a larger tree, a link, a special
+  file or an unreadable path gives `unknown` and `model_files_not_verified_reason`.
+- A path that could not be read (`unreadable`) or changed while it was read
+  (`changed_while_reading`) is read again for a later receipt, three reads in all. The other
+  reasons are kept for the life of the process.
+- Reading takes CPU time in the replica. Receipts wait meanwhile, and a full queue drops them
+  (`receipts_lost`).
+
 ## What a receipt says
 
 `extensions["io.novafabric.ray_serve"]` in `capsule.yaml`. A value that could not be read is
@@ -75,6 +100,7 @@ answered, and no verified model hash is recorded. A value of another shape is re
 | `multiplexed_model_id` | From `serve.get_multiplexed_model_id()` (beta). The caller chooses it, so it is a claim, not proof of which model answered. |
 | `request_id` | What your `request_id=` function returned, otherwise `unknown`. The client can choose it. |
 | `configured_model_revision`, `declared_image_digest` | [What the deployment declared](#declaring-the-model-revision-and-image), otherwise `unknown`. Not checked. Not in 0.128.0 or earlier. |
+| `model_files_digest`, `model_files_digest_source`, `model_files_not_verified_reason` | Only with [`model_files=`](#a-digest-of-the-model-files): the digest of what the replica process read there (`verified`), or `unknown` and why. Not in 0.128.0 or earlier. |
 | `receipts_lost` | How many requests of this replica process had lost their receipt when this one was written: a full queue, or a receipt that could not be written. A number, from 0. Not in 0.124.0. |
 | `outcome_scope` | What the status speaks about. `handler_return`: how the method ended. `stream_end`: how the stream of a generator method, or of a returned response with an async `body_iterator` such as Starlette's `StreamingResponse`, ended. |
 
@@ -168,7 +194,12 @@ replica handled that call nor which model answered.
   in each receipt says which is which. Ray Serve's HTTP proxy itself writes no receipt.
 - **Model identity.** A call's `requested_model` and `answered_model`, and a receipt's
   `multiplexed_model_id`, `configured_model_revision` and `declared_image_digest`, are what each
-  side claimed. The report says `weights: not_verified`: no model files were read.
+  side claimed. A receipt's [`model_files_digest`](#a-digest-of-the-model-files) is of files the
+  replica process read. None shows which weights answered, so the report says
+  `weights: not_verified`.
+- **Source trust.** `source_trust` names, for each recorded field, where its recorder got the
+  value: `observed`, `ray_reported`, `client_asserted`, `server_asserted` or
+  `user_code_asserted`. It says nothing about how true a value is, and a seal does not change it.
 - **The join knows no tenant.** Give it the capsules of one client and only the receipts that
   client may see.
 - **Seals.** A capsule with a broken or removed seal is not used. `seal` and `signer` in each

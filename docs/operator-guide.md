@@ -609,6 +609,10 @@ manifest via `kubectl apply`, polls for Job completion, retrieves logs via
 **Capsule artifact sync** below: this fails once the pod has completed), and then
 deletes the Job.
 
+The output, the capsule and the image digest are those of the container named `workload`. When your
+cluster adds another container to the pod (a service mesh, a secrets agent), that one is not read, and
+its failure to start does not end the run early: the timeout message names it.
+
 **Requirements:**
 
 - `kubectl` on `PATH` configured with a reachable cluster (`kubectl cluster-info`

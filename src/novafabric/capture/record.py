@@ -510,6 +510,22 @@ class ToolSpec:
     version: str
     ignore: frozenset[str]
     signature: inspect.Signature
+    #: A decorator under ``record.tool`` may complete the arguments, so *signature* need
+    #: not be what Python binds a call to.
+    may_be_completed: bool = False
+
+
+def _may_be_completed(func: Callable[..., Any]) -> bool:
+    """False for a function whose signature is its own: Python refuses a call that does
+    not fit it before any of the function's code runs."""
+    while True:
+        func = getattr(func, "__func__", func)  # a bound method
+        # ``inspect.signature`` follows these on a partial too, so every layer is asked.
+        if hasattr(func, "__wrapped__") or hasattr(func, "__signature__"):
+            return True
+        if not isinstance(func, functools.partial):
+            return not inspect.isfunction(func)
+        func = func.func
 
 
 class ToolHandler(Protocol):
@@ -649,6 +665,7 @@ def tool(
             version=version or "unknown",
             ignore=frozenset(ignore),
             signature=signature,
+            may_be_completed=_may_be_completed(func),
         )
         def gate(args: tuple[Any, ...], kwargs: dict[str, Any]) -> Gate | None:
             # No check that the call binds: the signature follows ``__wrapped__``, so a

@@ -142,7 +142,9 @@ PACK_NAME = "gitleaks-core-v0"
 # 0.15.9: no new rule; `private-key` reads a further line of a key only where no value can
 #        follow on it, or where it starts with 40 base64 characters or more. A name, a JWT or
 #        a prefixed token after a key that was cut off is left to its own rule.
-PACK_VERSION = "0.15.9"
+# 0.15.10: no new rule; a named value and a quoted key's value are read after up to 64 spaces
+# or tabs on each side of the separator, not only 4.
+PACK_VERSION = "0.15.10"
 #                        0.4.0: + novafabric-webhook-secret (nvwh_, ADR-0205)
 
 # A rule that must not start inside a longer token is bounded on the left. In a
@@ -648,14 +650,18 @@ _NO_SECRET = (
     r"|(?:env|file|vault|arn|ref|op):"  # where the secret is, not the secret
     r"|your[_-]|x{4}))"  # a placeholder
 )
+#: The spaces and tabs between a name, its separator and its value, on one line: a config that
+#: aligns its columns writes many. A tab is `\t` in a stored JSON line.
+_SPACING = r"(?:[ \t]|\\++t){0,64}+"
+_SOME_SPACING = r"(?:[ \t]|\\++t){1,64}+"
 _NAMED_HEAD = (
     # Not a part of a path or an ARN (`...:secret:aws/x`).
     rf"(?<![:/]){_SECRET_NAME}"
     # A quote in JSON text that is itself a JSON string has 1, 3, 7, ... backslashes. All are
     # read: a stored line has one level more than the string whose digest is taken.
-    r"(?:[ \t]{0,4}[:=][ \t]{0,4}\\*+[\"']"
-    r"|=|:[ \t]{0,4}"
-    rf"|[ \t]{{1,4}}=[ \t]{{0,4}}{_NOT_CODE}"
+    rf"(?:{_SPACING}[:=]{_SPACING}" r"\\*+[\"']"
+    rf"|=|:{_SPACING}"
+    rf"|{_SOME_SPACING}={_SPACING}{_NOT_CODE}"
     rf"|_(?={_JOINED_VALUE}))"
     + _NO_SECRET
 )
@@ -684,7 +690,7 @@ _NAMED_SECRET = _NAMED_VALUE + rf"({_NAMED_CHAR}++)"
 
 # The same after an arrow, `:=` or `==`. No JSON key has one of these behind it, so the name
 # may be quoted, or stand in brackets. A tab is escaped in a stored line, `>` in some JSON.
-_GAP = r"(?:[ \t]|\\++t){0,4}+"
+_GAP = _SPACING
 _GT = r"(?:>|\\++u003[eE]|&gt;)"
 _ARROW = rf"={{1,2}}{_GT}|:=|={{2,3}}+(?!{_GT})"
 _ARROW_NAMED_HEAD = (
@@ -711,7 +717,7 @@ _ARROW_NAMED_VALUE = (
 
 #: The name of another secret and its separator: where the rest of a value, and a further
 #: part of a token, stops, so that the value after that name keeps a name.
-_NEXT_NAME = _SECRET_NAME + r"""(?:\\*+["'])?[ \t]{0,4}[:=]"""
+_NEXT_NAME = _SECRET_NAME + r"""(?:\\*+["'])?""" + _SPACING + r"[:=]"
 #: A secret's name with what may follow it in any of the forms above. A value that goes on
 #: past ASCII stops before one, so that the value after that name keeps its name.
 # Not one right after a `/`: no rule reads a name there, so the value goes on over it.
@@ -767,7 +773,7 @@ _PASSWORD_VALUE_RE = re.compile(_FIELD_VALUE)
 # The closing quote is written as the opening one is, and the object or list goes on.
 _PASSWORD_FIELD = (
     r"(?=[pP])" + _PASSWORD_WORD
-    + r"""\\*+["'][ \t]{0,4}+:[ \t]{0,4}+(\\*+)(["'])"""
+    + r"""\\*+["']""" + _SPACING + ":" + _SPACING + r"""(\\*+)(["'])"""
     + rf"({_FIELD_VALUE})"
     + r"(?=\1\2(?:\s|\\++[rnt]){0,64}+[,}\]])"
 )
@@ -787,7 +793,7 @@ _BRACED_NAME = r"\$\{[A-Za-z_][A-Za-z0-9_]{0,64}+\}"
 _BRACED_NAME_RE = re.compile(_BRACED_NAME)
 _CREDENTIAL_FIELD = (
     r"(?=[aArRsSbBcCiI])" + _CREDENTIAL_WORD
-    + r"""\\*+["'][ \t]{0,4}+:[ \t]{0,4}+(\\*+)(["'])"""
+    + r"""\\*+["']""" + _SPACING + ":" + _SPACING + r"""(\\*+)(["'])"""
     + rf"(?!{_BRACED_NAME}\\*+[\"'])({_FIELD_VALUE})"
     + r"(?=\1\2(?:\s|\\++[rnt]){0,64}+[,}\]])"
 )
@@ -807,7 +813,7 @@ _API_KEY_VALUE_RE = re.compile(_API_KEY_VALUE)
 # A line that holds only the pair, as a fragment of a config prints it, is read too.
 _API_KEY_FIELD = (
     r"(?=[aA])" + _API_KEY_WORD
-    + r"""\\*+["'][ \t]{0,4}+:[ \t]{0,4}+(\\*+)(["'])"""
+    + r"""\\*+["']""" + _SPACING + ":" + _SPACING + r"""(\\*+)(["'])"""
     + rf"({_API_KEY_VALUE})"
     + r"(?=\1\2(?:(?:\s|\\++[rnt]){0,64}+(?:[,}\]]|\Z)"
     + r"""|[ \t]{0,4}+(?:\r?\n|\\++[rn]|\\*+["'])))"""
@@ -1074,7 +1080,7 @@ _RULE_SINCE: dict[str, tuple[int, ...]] = {
 }
 #: The last pack that changed what an existing rule reads. Leaving out newer rules gives
 #: exactly the rules of this pack and of later ones, and not those of an earlier one.
-_LAST_CHANGED_RULE = (0, 15, 9)
+_LAST_CHANGED_RULE = (0, 15, 10)
 
 
 def _pack_number(version: object) -> tuple[int, ...] | None:

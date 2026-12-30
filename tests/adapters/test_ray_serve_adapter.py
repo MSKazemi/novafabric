@@ -20,6 +20,7 @@ import pytest
 import yaml
 
 from novafabric.adapters import ray_serve
+from novafabric.adapters._tree_digest import NotVerifiable
 from novafabric.adapters.ray_serve import EXTENSION_KEY, capture_request, flush
 
 _SCHEMA = (
@@ -735,3 +736,123 @@ def test_a_declared_value_of_the_wrong_shape_is_unknown(
     facet = _facet(manifest)
     assert facet["configured_model_revision"] == "unknown"
     assert facet["declared_image_digest"] == "unknown"
+
+
+# ── a digest of the model files ──────────────────────────────────────────
+
+
+def _model(tmp_path: Path) -> Path:
+    folder = tmp_path / "models" / "secret-model-name"
+    folder.mkdir(parents=True)
+    (folder / "weights.bin").write_bytes(b"weights-canary")
+    return folder
+
+
+def test_the_named_model_files_are_hashed_once_off_the_request_path(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _fake_serve(monkeypatch)
+    folder = _model(tmp_path)
+    real, threads = ray_serve.hash_tree, []
+
+    def counted(*args: Any) -> Any:
+        threads.append(threading.current_thread().name)
+        return real(*args)
+
+    monkeypatch.setattr(ray_serve, "hash_tree", counted)
+
+    @capture_request("chat", data_dir=tmp_path / "store", model_files=folder)
+    def answer() -> None:
+        return None
+
+    answer()
+    answer()
+
+    first, second = (_facet(m) for m in _manifests(tmp_path / "store"))
+    expected, _, _ = real(folder, 1 << 30, 1000)
+    assert first["model_files_digest"] == second["model_files_digest"] == expected
+    assert first["model_files_digest_source"] == "verified"
+    assert threads == ["novafabric-ray-serve"]
+    held = b"".join(p.read_bytes() for p in (tmp_path / "store").rglob("*") if p.is_file())
+    assert b"weights-canary" not in held and b"secret-model-name" not in held
+
+
+@pytest.mark.parametrize(
+    ("kind", "reason"),
+    [("missing", "unreadable"), ("link", "link"), ("large", "too_large"), ("number", "not_a_path")],
+)
+def test_model_files_that_cannot_be_read_are_not_verified(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, kind: str, reason: str
+) -> None:
+    _fake_serve(monkeypatch)
+    folder = _model(tmp_path)
+    if kind == "link":
+        (folder / "other").symlink_to(folder / "weights.bin")
+    target: Any = {"missing": tmp_path / "none", "number": 7}.get(kind, folder)
+
+    @capture_request(
+        "chat", data_dir=tmp_path / "store", model_files=target,
+        model_files_max_bytes=3 if kind == "large" else 1 << 30,
+    )
+    def answer() -> str:
+        return "ok"
+
+    assert answer() == "ok"
+
+    (facet,) = (_facet(m) for m in _manifests(tmp_path / "store"))
+    assert facet["model_files_digest"] == "unknown"
+    assert facet["model_files_not_verified_reason"] == reason
+    assert "model_files_digest_source" not in facet
+
+
+@pytest.mark.parametrize(
+    ("failure", "failures", "reads", "verified"),
+    [
+        (OSError("busy"), 1, 2, 4),
+        (NotVerifiable("changed_while_reading"), 2, 3, 3),
+        (OSError("gone"), 99, 3, 0),  # given up: a large tree is not read for every request
+        (NotVerifiable("too_large"), 99, 1, 0),
+    ],
+    ids=["unreadable-once", "changed-twice", "unreadable-always", "too-large"],
+)
+def test_a_model_read_that_may_succeed_later_is_tried_again_a_few_times(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+    failure: Exception, failures: int, reads: int, verified: int,
+) -> None:
+    _fake_serve(monkeypatch)
+    folder = _model(tmp_path)
+    real, calls = ray_serve.hash_tree, []
+
+    def flaky(*args: Any) -> Any:
+        calls.append(1)
+        if len(calls) <= failures:
+            raise failure
+        return real(*args)
+
+    monkeypatch.setattr(ray_serve, "hash_tree", flaky)
+
+    @capture_request("chat", data_dir=tmp_path / "store", model_files=folder)
+    def answer() -> None:
+        return None
+
+    for _ in range(5):
+        answer()
+
+    facets = [_facet(m) for m in _manifests(tmp_path / "store")]
+    assert len(calls) == reads
+    assert [f.get("model_files_digest_source") for f in facets].count("verified") == verified
+
+
+def test_without_model_files_a_receipt_has_no_such_field(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _fake_serve(monkeypatch)
+
+    @capture_request("chat", data_dir=tmp_path)
+    def answer() -> None:
+        return None
+
+    answer()
+
+    (facet,) = (_facet(m) for m in _manifests(tmp_path))
+    assert not [key for key in facet if key.startswith("model_files")]

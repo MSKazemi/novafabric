@@ -13,7 +13,7 @@ import LoadError from '../../ui/LoadError';
 import TriagePanel from '../triage/TriagePanel';
 import StateBadge, { DataStateBadge } from '../triage/StateBadge';
 import { alertTriage } from '../triage/triageModel';
-import { ALERTING_OFF_REASON, alertCounts, alertWindow, type CountValue } from '../triage/alertCounts';
+import { ALERTING_OFF_REASON, alertCounts, alertWindow, skippedLines, type CountValue } from '../triage/alertCounts';
 import type { InvestigationLinkContext, InvestigationTarget } from '../../../lib/investigationContext';
 import EmptyState from '../../ui/EmptyState';
 import PartNotice from '../../ui/PartNotice';
@@ -157,10 +157,16 @@ export default function AlertsTab({ onInvestigate }: AlertsTabProps = {}) {
   const query = useLivePoll(() => api.alertsRecent(ALERTS_LIMIT), ALERTS_POLL_MS, auto);
   const data = query.data;
 
+  // A refused feed may no longer be read, so a panel opened from one of its rows goes with it.
+  useEffect(() => {
+    if (query.refusal !== null) setTriage(null);
+  }, [query.refusal]);
+
   // Issue #276: the feed is a bounded read — a count is exact only when the
   // server's answer proves nothing was left unread, otherwise "at least N".
   const counts = useMemo(() => (data ? alertCounts(data, ALERTS_LIMIT) : null), [data]);
   const windowInfo = useMemo(() => (data ? alertWindow(data, ALERTS_LIMIT) : null), [data]);
+  const skipped = data ? skippedLines(data) : 0;
   // Rows kept from an earlier read are stale: a refresh failed, or none has succeeded for longer
   // than the interval allows (paused, background tab). The tick ages them while nothing is polled.
   const [, setTick] = useState(0);
@@ -185,7 +191,7 @@ export default function AlertsTab({ onInvestigate }: AlertsTabProps = {}) {
       icon="alerts"
       subtitle="Operational alerts (quota, rate-limit, policy, drift, seal, backup) and their delivery outcomes"
       cli={['nova audit-log export', 'nova events emit']}
-      help="Read-only feed from the hash-chained audit log + ops.* events. The feed reports no active or resolved state, so a row reads “unknown”; it reads “stale” when it is kept from an earlier refresh, and “partial” marks a feed the server did not prove it read in full. Configure outbound delivery server-side with NOVA_ALERTS_* (Slack/PagerDuty/email/webhook). Alerting is OFF by default (ADR-0192), and while it is off the built-in sources record no alert, so an empty feed is not an all-clear. The feed is a bounded read of the newest log entries: a count is exact only when the server reports it read everything, otherwise it reads “at least N” and says why. Triage (per row, experimental) opens a read-only panel: the run the alert source recorded — or “no run linked” — links to the run, its Events and Integrity views when the alert carries a run id (each missing id is named), a timeline, and copyable next commands; it runs nothing. Its one action, Open incident from this alert, opens the incident form with the claimed run prefilled and marked not verified (needs the operate scope; audited). Acknowledge, silence and assign are not offered here — they belong to your alert receiver. The words next to the pause button say how current the table is (live, paused, update failed, offline); a failed refresh keeps the last good rows and retries with growing delays, but a refusal (HTTP 403) clears them and says access was refused."
+      help="Read-only feed from the hash-chained audit log + ops.* events. The feed reports no active or resolved state, so a row reads “unknown”; it reads “stale” when it is kept from an earlier refresh, and “partial” marks a feed the server did not prove it read in full. Configure outbound delivery server-side with NOVA_ALERTS_* (Slack/PagerDuty/email/webhook). Alerting is OFF by default (ADR-0192), and while it is off the built-in sources record no alert, so an empty feed is not an all-clear. The feed is a bounded read of the newest log entries: a count is exact only when the server reports it read everything, otherwise it reads “at least N” and says why. Triage (per row, experimental) opens a read-only panel: the run the alert source recorded — or “no run linked” — links to the run, its Events and Integrity views when the alert carries a run id (each missing id is named), a timeline, and copyable next commands; it runs nothing. Its one action, Open incident from this alert, opens the incident form with the claimed run prefilled and marked not verified (needs the operate scope; audited). Acknowledge, silence and assign are not offered here — they belong to your alert receiver. The words next to the pause button say how current the table is (live, paused, update failed, offline); a failed refresh keeps the last good rows and retries with growing delays, but a refusal (HTTP 403) clears them, closes an open triage panel and says access was refused."
       actions={
         <>
           <PollFreshnessIndicator tracker={query.tracker} intervalMs={ALERTS_POLL_MS} subject="Alerts" />
@@ -307,6 +313,11 @@ export default function AlertsTab({ onInvestigate }: AlertsTabProps = {}) {
             data?.truncated === true ? (
               <PartNotice role="note" testId="alerts-part" shown="Partial:">
                 the server read only the newest part of its alert logs and found no alert there.
+              </PartNotice>
+            ) : skipped > 0 ? (
+              <PartNotice role="note" testId="alerts-part" shown="Partial:">
+                {skipped === 1 ? '1 line' : `${skipped} lines`} of the alert logs could not be read, and no alert was
+                found in the rest.
               </PartNotice>
             ) : (
               <EmptyState

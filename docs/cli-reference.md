@@ -6334,11 +6334,12 @@ A telephone number is recognised only by how it is written:
 | An Italian mobile: `32x` to `39x`, a space or hyphen, 7 digits | `333 1234567` |
 | `00` and a country code, then at least 8 digits, separated by spaces or hyphens | `0039 333 123 4567` |
 | A leading `0`, 9 to 11 digits separated by spaces or hyphens | `020 7946 0958`, `0333-1234567` |
+| A bare run of 7 to 15 digits after `phone`, `telephone`, `tel`, `mobile`, `fax` or `WhatsApp` (then `number`, `no.` or `nr` if written, and one to four of space, tab, `:`, `=`, `#`, `(` or a quote), unless it reads as a date such as `20261230` | `tel:5550104477`, `"phone": "5550104477"` |
 
 Non-breaking and thin spaces count as spaces, and a dash of any kind between two digits counts as
 a hyphen; elsewhere a long dash is punctuation. An index before a date (`run 01 2026-12-26`,
 `evidence_01-20261226.zip`) passes. A bare run of digits without `+` (`5550104477`,
-`02079460958`) **passes**, because it cannot be told from a time or an id; so do `555 010 4477`
+`02079460958`) with no such word before it **passes**, because it cannot be told from a time or an id; so do `555 010 4477`
 with spaces alone (the shape of `HTTP 200 404 5000`), a number written with `/` or other
 separators, and one joined to a letter. A value that is no telephone number but is written like
 one is refused, for example `+1 000 000 rows` or `nodes 01 02 03 04 05`; write it another way.
@@ -11645,7 +11646,7 @@ offline, no new dependency.
 **Resolution freeze.** A `<asset_type>:<asset_name>@<label>` reference (e.g.
 `prompt:triage@production`) resolves at capture time to the concrete version + content hash,
 recorded as a `resolved-asset-ref` record (`schemas/resolved-asset-ref.schema.json`), so a
-capsule stays deterministically replayable even after the label later moves. The library API is
+capsule still says which version was used after the label later moves. The library API is
 `novafabric.registry.labels.resolve_asset_ref()`. A captured program records the version it
 resolved with [`record.asset(ref)`](python-api.md#recordassetref); a `nova capture` flag that
 does so is planned (ADR-0113 P2).

@@ -235,12 +235,20 @@ export class SigmaRenderer {
   }
 
   private _reduceNode(node: string, data: NodeDisplayData): Partial<NodeDisplayData> {
+    const shown = this._withKind(node, data);
     const isFocus = node === this._hoveredNode || node === this._selectedNode;
     if (isFocus) {
       // sigma 4 renamed `forceLabel` to `labelVisibility: "visible"`.
-      return { ...data, highlighted: true, labelVisibility: "visible", zIndex: 1 };
+      return { ...shown, highlighted: true, labelVisibility: "visible", zIndex: 1 };
     }
-    return data;
+    return shown;
+  }
+
+  /** An agent and a model differ by colour on the canvas: say which in the label too. */
+  private _withKind(node: string, data: NodeDisplayData): NodeDisplayData {
+    const kind = this._model.graph.getNodeAttribute(node, "type") as string | undefined;
+    if ((kind !== "agent" && kind !== "model") || !data.label) return data;
+    return { ...data, label: `${data.label} (${kind})` };
   }
 
   private _refresh(newNodeIds?: string[]): void {

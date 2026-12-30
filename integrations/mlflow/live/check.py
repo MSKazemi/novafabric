@@ -681,6 +681,23 @@ def _(live: Live) -> None:
     expect(item("tool_calls"), ("same", None, 1, 1), "one tool call on both sides")
     # One model call was traced in the run's own experiment and one in another.
     expect(item("model_calls"), ("different", None, 1, 2), "the model calls")
+
+    # A program that runs no capture hook: its empty counts give no verdict.
+    root = live.work / "capsules" / "silent"
+    done = subprocess.run(
+        [live.nova_command, "capture", "--output-dir", str(root), "--", "true"],
+        env=live.env, cwd=live.work, capture_output=True, text=True, check=False, timeout=180)
+    if done.returncode:
+        raise RuntimeError(f"nova capture of silent failed: {done.stderr[-2000:]}")
+    (manifest,) = root.glob("*/capsule.yaml")
+    said = live.nova("compare", manifest.parent, run_id, tracking_uri=live.relay.url)
+    calls = {i["item"]: i for i in said["items"]}["model_calls"]
+    expect((calls["state"], calls["reason"], calls["capsule"], calls["mlflow"]),
+           ("inconclusive", "no_capture_hook", None, 2), "calls no hook could have seen")
+    expect(calls["lower_bound"], ["capsule", "mlflow"], "both counts are lower bounds")
+    ours = {s["source"]: s for s in said["sources"]}["capsule"]
+    expect(ours["limits"], ["no_capture_hook"], "the limit the capsule names")
+
     with sqlite3.connect(live.work / "mlflow" / "mlflow.db", timeout=30) as store:
         store.execute("DELETE FROM spans WHERE experiment_id = ?", (other["experiment_id"],))
     expect(item("model_calls"), ("not_readable", "trace_spans_unavailable", 1, None),
@@ -1124,6 +1141,28 @@ def _(live: Live) -> None:
         checks = case.verdict(capsule)
         expect((len(checks), [name for name, held in checks.items() if not held]), (8, []),
                f"the checks of {case.name} that do not hold")
+
+    # The draft handoff of the first fix takes its references from what the server holds.
+    case, run_id, issue = cases[0], runs[0], made[0]
+    live.assess(wrong, "refund_is_correct", False, "HUMAN", "a-reviewer")
+    scored = live.nova("scores", case.capsule, wrong, tracking_uri=live.relay.url)
+    (case.folder / "link-receipt.json").write_text(json.dumps(links[run_id]), encoding="utf-8")
+    (case.folder / "score-receipt.json").write_text(json.dumps(scored), encoding="utf-8")
+    replays = {name: str(next((case.folder / name).glob("*/capsule.yaml")).parent)
+               for name in ("before", "after")}
+    (case.folder / "capsules.json").write_text(
+        json.dumps({"recorded": str(case.capsule), **replays}), encoding="utf-8")
+    handoff = [live.python, str(TO_FIX / "handoff.py"), str(case.folder)]
+    _run([*handoff, "--issue", issue], env=case.env, cwd=live.work, timeout=300)
+    said = json.loads((case.folder / "handoff.json").read_text(encoding="utf-8"))
+    expect(said["status"], "ready_for_human_review", "the handoff")
+    expect(said["mlflow"], {"issue_id": issue, "trace_id": wrong, "run_id": run_id},
+           "what the handoff names in MLflow")
+    expect([(v["name"], v["value"], v["grade"]) for v in said["verdict"]],
+           [("refund_is_correct", False, "imported_unverified")], "the verdict it carries")
+    expect(said["capsules"]["recorded"]["linked_digest"],
+           live.nova_tags(run_id)["novafabric.capsule.digest"], "the digest tagged on the run")
+    _run([*handoff, "--verify"], env=case.env, cwd=live.work, timeout=300)
 
     refused = subprocess.run(
         [live.nova_command, "replay", str(imported), "--mode", "mocked", "--output-dir",

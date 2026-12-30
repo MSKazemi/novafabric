@@ -3475,12 +3475,16 @@ def create_app(
         # are sent in chunks: a long run's records are tens of megabytes (#270).
         if bounds is None and not paged:
             async with off_loop.manifest_turn(request, cdir) as large:
-                detail = await off_loop.in_thread(lambda: shown(load_full_capsule(cdir)))
-                if large:
-                    return chunked_json_response(
-                        await off_loop.in_thread(json_chunks, detail)
-                    )
-            return await streamed_json_response(detail)
+                # One job for both: a worker thread holds what a job takes and returns
+                # until it next runs, which may be after the response has started.
+                def whole_read() -> dict[str, Any] | list[bytes]:
+                    body = shown(load_full_capsule(cdir))
+                    return json_chunks(body) if large else body
+
+                whole = await off_loop.in_thread(whole_read)
+            if isinstance(whole, list):
+                return chunked_json_response(whole)
+            return await streamed_json_response(whole)
 
         from novafabric.diff._engine import (  # noqa: PLC0415
             ComparisonTooLargeError,

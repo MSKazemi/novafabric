@@ -10,6 +10,7 @@
  */
 import { useId, useState, type ReactNode } from 'react';
 import { api, type AlertsRecentResult } from '../../../../lib/api';
+import { skippedLines } from '../../triage/alertCounts';
 import {
   DIMENSIONS, driftAlerts, lowScoreSteps, pairSteps, periodSteps, type DriftStep,
 } from '../../../../lib/driftView';
@@ -47,7 +48,9 @@ const fromAddress = (key: string) => new URLSearchParams(window.location.search)
 
 function RecordedList({ answer }: { answer: AlertsRecentResult & { truncated?: boolean } }) {
   const found = driftAlerts(answer.alerts);
-  const partial = answer.truncated === true || answer.total >= ALERTS_LIMIT;
+  const older = answer.truncated === true || answer.total >= ALERTS_LIMIT;
+  const skipped = skippedLines(answer);
+  const partial = older || skipped > 0;
   return (
     <>
       {found.length > 0 ? (
@@ -70,12 +73,20 @@ function RecordedList({ answer }: { answer: AlertsRecentResult & { truncated?: b
           variant="inline"
           className="!p-0 !text-left"
           message={answer.alerting_configured
-            ? (partial ? 'No drift alert among the newest alerts.' : 'No drift alert is recorded.')
+            ? (older
+              ? 'No drift alert among the newest alerts.'
+              : partial ? 'No drift alert among the alerts that were read.' : 'No drift alert is recorded.')
             : 'This server has no alert endpoint, so no drift alert may have been recorded.'}
         />
       )}
-      {partial && (
+      {older && (
         <PartNotice testId="drift-part" shown="Older alerts were not read.">There may be more.</PartNotice>
+      )}
+      {skipped > 0 && (
+        <PartNotice testId="drift-skipped" shown="Partial:">
+          {skipped === 1 ? '1 line' : `${skipped} lines`} of the alert logs could not be read, so a drift alert may be
+          missing.
+        </PartNotice>
       )}
     </>
   );

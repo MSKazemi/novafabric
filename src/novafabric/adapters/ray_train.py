@@ -14,7 +14,8 @@ come from ``ray.train.get_context()`` inside the worker; environment variables a
 
 The loop may also name what it used: :func:`record_dataset`, :func:`record_model`, and
 :func:`record_restored_checkpoint` for the checkpoint a restarted worker resumed from, which
-links the two executions.
+links the two executions. :func:`record_tune_trial` names the Ray Tune trial the run belongs to:
+a training worker cannot read it, so the trial passes it in.
 
 A digest is ``verified`` only when this process read the bytes itself, within the size and
 count limits and without following a link. A digest the caller passes and we did not compute
@@ -27,14 +28,11 @@ from __future__ import annotations
 
 import contextvars
 import functools
-import hashlib
 import importlib
 import inspect
-import json
 import logging
 import os
 import re
-import stat
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
@@ -48,6 +46,7 @@ from novafabric.adapters._capsule import (
 )
 from novafabric.adapters._refs import clean_ref
 from novafabric.adapters._streaming import record_outcome
+from novafabric.adapters._tree_digest import NotVerifiable, hash_tree
 from novafabric.capture.hooks import ConcurrentCaptureRefused
 from novafabric.replay._errors import ReplayDivergenceError
 
@@ -57,11 +56,9 @@ EXTENSION_KEY = "io.novafabric.ray_train"
 #: Defaults for what one :func:`record_checkpoint` call will read before it gives up.
 MAX_CHECKPOINT_BYTES = 1 << 30
 MAX_CHECKPOINT_ENTRIES = 1000
-_MAX_DEPTH = 32
 #: Most entries of each kind (checkpoints, restored checkpoints, datasets, models).
 _MAX_CHECKPOINTS = 100
 _MAX_TEXT = 512
-_CHUNK = 1 << 20
 _DIGEST = re.compile(r"sha256:[0-9a-f]{64}")
 _F = TypeVar("_F", bound=Callable[..., Any])
 
@@ -69,10 +66,6 @@ _F = TypeVar("_F", bound=Callable[..., Any])
 _CURRENT: contextvars.ContextVar[dict[str, Any] | None] = contextvars.ContextVar(
     "novafabric_ray_train_facet", default=None
 )
-
-
-class _NotVerifiable(Exception):
-    """Why a checkpoint could not be hashed; the message is a fixed reason code."""
 
 
 @dataclass(frozen=True)
@@ -244,6 +237,35 @@ def record_model(
     return _record("models", "model", path, ref, digest, revision, max_bytes, max_entries)
 
 
+def record_tune_trial(trial_id: str) -> dict[str, Any] | None:
+    """Name the Ray Tune trial this worker's run belongs to. Never raises.
+
+    A Train worker cannot ask Ray Tune for it (``get_trial_id()`` gives ``None`` there in Ray
+    2.61). Read it in the Tune trial with ``ray.tune.get_context().get_trial_id()`` and pass it
+    to the loop, for example in ``train_loop_config``. It is recorded as ``self_reported``.
+    Returns what was recorded, or ``None`` outside a captured worker.
+    """
+    try:
+        facet = _CURRENT.get()
+        if facet is None:
+            return None
+        entry: dict[str, Any] = {}
+        if not isinstance(trial_id, str):
+            entry["trial_id_rejected"] = "not text"
+        elif not trial_id:
+            entry["trial_id_rejected"] = "empty"
+        else:
+            try:
+                entry = {"trial_id": _clean(clean_ref(trial_id)), "source": "self_reported"}
+            except ValueError:
+                entry["trial_id_rejected"] = "not a parsable URL"
+        facet["tune_trial"] = entry
+        return dict(entry)
+    except Exception as exc:  # noqa: BLE001 -- capture never fails training
+        logger.warning("novafabric: Tune trial not recorded: %s", type(exc).__name__)
+        return None
+
+
 def _record(
     key: str,
     what: str,
@@ -306,8 +328,8 @@ def _checkpoint_entry(
         try:
             target = Path(path)
             entry["name"] = _clean(target.name)
-            computed, files, size = _hash_checkpoint(target, max_bytes, max_entries)
-        except _NotVerifiable as exc:
+            computed, files, size = hash_tree(target, max_bytes, max_entries)
+        except NotVerifiable as exc:
             entry["not_verified_reason"] = str(exc)
         except OSError:
             entry["not_verified_reason"] = "unreadable"
@@ -321,88 +343,6 @@ def _checkpoint_entry(
     if claimed is not None:
         entry.update(digest=claimed, digest_source="self_reported")
     return entry
-
-
-def _hash_checkpoint(path: Path, max_bytes: int, max_entries: int) -> tuple[str, int, int]:
-    """``(digest, file count, byte count)`` of a file or directory tree.
-
-    A file's digest is the SHA-256 of its bytes. A directory's is the SHA-256 of
-    ``novafabric-tree-v1`` followed by one ``[relative path, size, sha256]`` JSON line per
-    file, sorted by path. Anything that is a link or not a regular file or directory
-    refuses the whole tree: a digest over part of a checkpoint would mislead.
-    """
-    nofollow = getattr(os, "O_NOFOLLOW", None)
-    if nofollow is None or os.scandir not in os.supports_fd:
-        raise _NotVerifiable("unsupported_platform")
-    # O_NONBLOCK: opening a FIFO must not stall training.
-    flags = os.O_RDONLY | nofollow | os.O_NONBLOCK | os.O_CLOEXEC
-    files: list[tuple[str, int, str]] = []
-    seen = total = 0
-
-    def hash_file(fd: int, before: os.stat_result) -> tuple[int, str]:
-        nonlocal total
-        sha = hashlib.sha256()
-        size = 0
-        while chunk := os.read(fd, _CHUNK):
-            size += len(chunk)
-            total += len(chunk)
-            if total > max_bytes:
-                raise _NotVerifiable("too_large")
-            sha.update(chunk)
-        after = os.fstat(fd)
-        if (size, before.st_mtime_ns, before.st_ctime_ns) != (
-            after.st_size, after.st_mtime_ns, after.st_ctime_ns
-        ):
-            raise _NotVerifiable("changed_while_reading")
-        return size, sha.hexdigest()
-
-    def walk(fd: int, prefix: str, depth: int) -> None:
-        nonlocal seen
-        if depth > _MAX_DEPTH:
-            raise _NotVerifiable("too_deep")
-        names: list[str] = []
-        with os.scandir(fd) as listing:
-            for item in listing:
-                seen += 1
-                if seen > max_entries:
-                    raise _NotVerifiable("too_many_entries")
-                names.append(item.name)
-        for child_name in sorted(names):
-            if stat.S_ISLNK(os.stat(child_name, dir_fd=fd, follow_symlinks=False).st_mode):
-                raise _NotVerifiable("link")
-            child = os.open(child_name, flags, dir_fd=fd)
-            try:
-                info = os.fstat(child)
-                relative = prefix + child_name
-                if stat.S_ISDIR(info.st_mode):
-                    walk(child, relative + "/", depth + 1)
-                elif stat.S_ISREG(info.st_mode):
-                    size, hexdigest = hash_file(child, info)
-                    files.append((relative, size, hexdigest))
-                else:
-                    raise _NotVerifiable("special_file")
-            finally:
-                os.close(child)
-
-    if stat.S_ISLNK(os.lstat(path).st_mode):
-        raise _NotVerifiable("link")
-    root = os.open(path, flags)
-    try:
-        info = os.fstat(root)
-        if stat.S_ISREG(info.st_mode):
-            size, hexdigest = hash_file(root, info)
-            return f"sha256:{hexdigest}", 1, size
-        if not stat.S_ISDIR(info.st_mode):
-            raise _NotVerifiable("special_file")
-        walk(root, "", 0)
-    finally:
-        os.close(root)
-    if not files:
-        raise _NotVerifiable("empty")
-    tree = hashlib.sha256(b"novafabric-tree-v1\n")
-    for row in sorted(files):
-        tree.update(json.dumps(row).encode("ascii") + b"\n")
-    return f"sha256:{tree.hexdigest()}", len(files), total
 
 
 def _clean(text: str) -> str:

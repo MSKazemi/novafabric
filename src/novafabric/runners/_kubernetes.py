@@ -79,11 +79,16 @@ _JOB_GONE_POLLS = 2
 class _PodLookupError(Exception):
     """``kubectl get pods`` inside the wait loop did not give a usable answer."""
 
+
+#: The container of the Job manifest that runs the command. A cluster may add others to
+#: the pod (a service mesh, a secrets agent), so it is always asked for by name.
+_WORKLOAD = "workload"
 # The pod name and, tab-separated, the workload container's resolved image
 # (ADR-0307). kubectl's jsonpath prints an empty string for a missing key.
+# Statuses are not in manifest order, so the image is picked by name.
 _POD_JSONPATH = (
     'jsonpath={.items[0].metadata.name}{"\\t"}'
-    '{.items[0].status.containerStatuses[0].imageID}{"\\t"}'
+    '{.items[0].status.containerStatuses[?(@.name=="workload")].imageID}{"\\t"}'
     "{.items[*].metadata.name}"
 )
 #: How ``kubectl`` answers :data:`_POD_JSONPATH` when the label selects no pod.
@@ -161,7 +166,7 @@ def _build_job_manifest(
     writable), and exits when the workload exits. ``kubectl cp`` later
     syncs the emptyDir contents back to the local FS."""
     container: dict[str, Any] = {
-        "name": "workload",
+        "name": _WORKLOAD,
         "image": image,
         "command": [_literal(a) for a in command],
         "env": [{"name": k, "value": _literal(v)} for k, v in env.items()],
@@ -334,7 +339,7 @@ class KubernetesRunner:
             )
             for pod in json.loads(done.stdout.decode(errors="replace"))["items"]:
                 for container in pod["status"]["containerStatuses"]:
-                    if container["name"] != "workload":
+                    if container["name"] != _WORKLOAD:
                         continue
                     end = container["state"]["terminated"]
                     code = end["exitCode"]
@@ -388,11 +393,14 @@ class KubernetesRunner:
 
     def _pod_waiting(
         self, job_name: str, namespace: str, scrub: Callable[[bytes], bytes]
-    ) -> tuple[str, str] | None:
-        """The Job pod's notable waiting ``(reason, message)``, or ``None``.
+    ) -> tuple[str, str, str] | None:
+        """The Job pod's notable waiting ``(reason, message, other)``, or ``None``.
 
-        A stuck reason (:data:`_STUCK_WAITING_REASONS`) wins over a pull reason
-        (:data:`_PULL_WAITING_REASONS`); any other state, or no pod yet, is ``None``.
+        ``other`` names a container the cluster added beside the workload; it is
+        ``""`` for the workload and for an init container, which both keep the
+        command from running. These win over an added container; among them a
+        stuck reason (:data:`_STUCK_WAITING_REASONS`) wins over a pull reason
+        (:data:`_PULL_WAITING_REASONS`). Any other state, or no pod yet, is ``None``.
         Uses the same label selector as the post-loop pod lookup.
 
         Raises:
@@ -418,7 +426,8 @@ class KubernetesRunner:
         if not isinstance(doc, dict):
             raise _PodLookupError("kubectl get pods returned JSON that is not an object")
 
-        pull: tuple[str, str] | None = None
+        pull: tuple[str, str, str] | None = None
+        added: tuple[str, str, str] | None = None
         items = doc.get("items")
         for pod in items if isinstance(items, list) else []:
             status = pod.get("status") if isinstance(pod, dict) else None
@@ -433,13 +442,21 @@ class KubernetesRunner:
                         continue
                     reason = waiting.get("reason")
                     message = waiting.get("message")
+                    if reason not in _STUCK_WAITING_REASONS | _PULL_WAITING_REASONS:
+                        continue
+                    name = cs.get("name")
+                    other = str(name) if (
+                        field == "containerStatuses" and name not in (None, _WORKLOAD)
+                    ) else ""
                     # Whole: the caller masks it before cutting it.
-                    found = (str(reason), message if isinstance(message, str) else "")
-                    if reason in _STUCK_WAITING_REASONS:
+                    found = (str(reason), message if isinstance(message, str) else "", other)
+                    if other:
+                        added = added or found
+                    elif reason in _STUCK_WAITING_REASONS:
                         return found
-                    if reason in _PULL_WAITING_REASONS and pull is None:
+                    elif pull is None:
                         pull = found
-        return pull
+        return pull or added
 
     def run(self, spec: RunnerJobSpec) -> RunnerJobResult:
         opts = spec.runner_options or {}
@@ -622,7 +639,7 @@ class KubernetesRunner:
         # the run as failed_setup instead of a timeout. `stuck_since` is when the
         # current stuck reason was first seen; any other observation, or a failed
         # lookup (state unknown), resets it, so it must hold without a gap.
-        last_waiting: tuple[str, str] | None = None
+        last_waiting: tuple[str, str, str] | None = None
         stuck_since: float | None = None
         try:
             while time.monotonic() < deadline:
@@ -649,7 +666,7 @@ class KubernetesRunner:
                 try:
                     waiting = self._pod_waiting(job_name, namespace, scrub)
                     if waiting is not None:
-                        waiting = (waiting[0], _masked_excerpt(waiting[1], scrub))
+                        waiting = (waiting[0], _masked_excerpt(waiting[1], scrub), waiting[2])
                 except _PodLookupError as exc:
                     _log.warning(
                         "kubernetes runner: pod lookup for job %s failed, still "
@@ -657,7 +674,8 @@ class KubernetesRunner:
                     )
                     stuck_since = None
                 else:
-                    if waiting is None or waiting[0] not in _STUCK_WAITING_REASONS:
+                    # An added container does not stop the command: no early end for it.
+                    if waiting is None or waiting[0] not in _STUCK_WAITING_REASONS or waiting[2]:
                         stuck_since = None
                     elif (
                         stuck_since is None
@@ -748,7 +766,7 @@ class KubernetesRunner:
         if pod_name:
             try:
                 logs = subprocess.run(
-                    [self._kubectl, "logs", pod_name, "-n", namespace],
+                    [self._kubectl, "logs", pod_name, "-n", namespace, "-c", _WORKLOAD],
                     capture_output=True, timeout=30,
                 )
                 stdout_bytes = logs.stdout
@@ -769,7 +787,7 @@ class KubernetesRunner:
                 copied = subprocess.run(
                     [self._kubectl, "cp",
                      f"{namespace}/{pod_name}:{in_pod_capsule}/.",
-                     str(spec.capsule_dir)],
+                     str(spec.capsule_dir), "-c", _WORKLOAD],
                     capture_output=True, timeout=120,
                 )
             except (subprocess.TimeoutExpired, OSError) as exc:
@@ -910,8 +928,10 @@ class KubernetesRunner:
                     if no_pod_listed else ""
                 ) + (
                     f"; the pod was last waiting on {last_waiting[0]}"
+                    + (f" in container {last_waiting[2]}" if last_waiting[2] else "")
                     + (f" ({last_waiting[1]})" if last_waiting[1] else "")
-                    if last_waiting and last_waiting[0] in _PULL_WAITING_REASONS
+                    if last_waiting
+                    and (last_waiting[0] in _PULL_WAITING_REASONS or last_waiting[2])
                     else ""
                 ) + (
                     "" if deleted["cancelled"] else

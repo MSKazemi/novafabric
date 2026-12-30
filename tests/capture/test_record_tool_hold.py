@@ -20,7 +20,7 @@ from typing import Any
 import jsonschema
 import pytest
 
-from novafabric.capture import _hold, record
+from novafabric.capture import _hold, _tool_scope, record
 from novafabric.capture import _tool_codec as codec
 from novafabric.capture._tool_content_projection import STRUCTURAL_EXTENSIONS
 from novafabric.capture.hooks._python_tool import PythonToolHook
@@ -60,6 +60,11 @@ def _tool(decider: Any, ran: list[int], **options: Any) -> Any:
         return {"sent": amount}
 
     return send
+
+
+def _not_servable_reason(rec: dict[str, Any]) -> str:
+    assert rec["extensions"][codec.RESULT_CODEC_EXT] == codec.CODEC_NOT_SERVABLE
+    return str(rec["extensions"][codec.NOT_SERVABLE_REASON_EXT])
 
 
 def _raises(_request: _hold.HoldRequest) -> bool:
@@ -296,6 +301,231 @@ def test_a_decorator_that_completes_the_arguments_does_not_skip_the_hold(
     with pytest.raises(record.ToolDeniedError):
         asyncio.run(held("users")) if is_async else held("users")
     assert ran == []
+
+
+@pytest.mark.parametrize("approved", [False, True])
+@pytest.mark.parametrize("is_async", [False, True])
+def test_a_call_that_a_decorator_completes_is_recorded(is_async: bool, approved: bool) -> None:
+    """Only the decorator's own arguments bind the signature; the body still runs or is denied."""
+    ran: list[str] = []
+
+    def drop(session: str, table: str) -> str:
+        ran.append(table)
+        return table
+
+    async def drop_async(session: str, table: str) -> str:
+        return drop(session, table)
+
+    held = record.tool(hold=lambda _r: approved, hold_fail_closed=True)(
+        _with_session(drop_async if is_async else drop)
+    )
+    with _capturing() as records, contextlib.suppress(record.ToolDeniedError):
+        asyncio.run(held("users")) if is_async else held("users")
+
+    assert ran == (["users"] if approved else [])
+    [rec] = records
+    assert _evidence(rec)[:2] == (("approved", True) if approved else ("denied", False))
+    assert rec["status"] == ("success" if approved else "denied")
+    # What the tool was really given is not known, so replay must not serve this record.
+    assert rec["extensions"][codec.RESULT_CODEC_EXT] == codec.CODEC_NOT_SERVABLE
+    assert "could not be matched" in rec["extensions"][codec.NOT_SERVABLE_REASON_EXT]
+
+
+@pytest.mark.parametrize("kind", ["function", "async", "method", "partial"])
+def test_a_call_that_the_function_itself_refuses_is_not_recorded(kind: str) -> None:
+    """Nothing wraps the function, so Python refuses the call before any of its code runs."""
+    ran: list[int] = []
+
+    def send_sync(amount: int) -> None:
+        ran.append(amount)
+
+    async def send_async(amount: int) -> None:
+        ran.append(amount)
+
+    class Sender:
+        def send(self, amount: int) -> None:
+            ran.append(amount)
+
+    body: Any = {
+        "function": send_sync, "async": send_async, "method": Sender().send,
+        "partial": functools.partial(send_sync),
+    }[kind]
+    send = record.tool(name="send", hold=lambda _r: True)(body)
+    with _capturing() as records, pytest.raises(TypeError):
+        asyncio.run(send(1, 2)) if kind == "async" else send(1, 2)
+
+    assert ran == []
+    assert records == []
+
+
+def test_a_denied_call_that_does_not_fit_an_unwrapped_function_leaves_no_record() -> None:
+    send = _tool(lambda _r: False, [])
+    with _capturing() as records, pytest.raises(record.ToolDeniedError):
+        send(1, 2)
+
+    assert records == []
+
+
+def test_a_refused_call_through_a_decorator_is_recorded_as_unknown() -> None:
+    @record.tool
+    @_with_session
+    def pay(session: str, amount: int) -> None: ...
+
+    with _capturing() as records, pytest.raises(TypeError):
+        pay()  # type: ignore[call-arg]
+
+    [rec] = records
+    assert rec["status"] == "error"
+    assert "unknown whether the function body ran" in _not_servable_reason(rec)
+
+
+def test_a_completed_call_whose_body_raises_type_error_is_recorded() -> None:
+    ran: list[str] = []
+
+    @record.tool
+    @_with_session
+    def pay(session: str, amount: str) -> int:
+        ran.append(amount)
+        return amount + 1  # type: ignore[operator, no-any-return]
+
+    with _capturing() as records, pytest.raises(TypeError):
+        pay("5")  # type: ignore[call-arg]
+
+    assert ran == ["5"]
+    [rec] = records
+    assert rec["status"] == "error" and rec["error"]["type"] == "TypeError"
+    assert "unknown whether the function body ran" in _not_servable_reason(rec)
+
+
+def _plain(fn: Any) -> Any:
+    """A wrapper that is not ``async``: the tool looks like a plain function."""
+
+    @functools.wraps(fn)
+    def wrapper(*args: Any, **kwargs: Any) -> Any:
+        return fn(*args, **kwargs)
+
+    return wrapper
+
+
+@pytest.mark.parametrize("fails", [False, True])
+def test_a_returned_coroutine_is_recorded_when_it_has_been_awaited(fails: bool) -> None:
+    inner: dict[str, Any] = {}
+
+    @record.tool
+    @_plain
+    async def send(amount: int) -> int:
+        await asyncio.sleep(0)
+        _tool_scope.mark_nested(inner)
+        if fails:
+            raise ValueError("no")
+        return amount
+
+    with _capturing() as records:
+        coroutine = send(5)
+        assert records == []  # nothing has run yet
+        if fails:
+            with pytest.raises(ValueError):
+                asyncio.run(coroutine)
+        else:
+            assert asyncio.run(coroutine) == 5
+
+    [rec] = records
+    jsonschema.validate(rec, _SCHEMA)
+    assert rec["status"] == ("error" if fails else "success")
+    assert "awaiting what the function returned" in _not_servable_reason(rec)
+    assert inner["extensions"][_tool_scope.WITHIN_TOOL_CALL_EXT] == rec["tool_call_id"]
+
+
+@pytest.mark.parametrize("fails", [False, True])
+def test_a_returned_task_is_recorded_when_it_has_finished(fails: bool) -> None:
+    async def body() -> int:
+        if fails:
+            raise ValueError("no")
+        return 7
+
+    @record.tool
+    def send() -> Any:
+        return asyncio.ensure_future(body())
+
+    async def scenario() -> None:
+        task = send()
+        assert isinstance(task, asyncio.Task)  # the workload keeps what it was given
+        with contextlib.suppress(ValueError):
+            await task
+        await asyncio.sleep(0)
+
+    with _capturing() as records:
+        asyncio.run(scenario())
+
+    [rec] = records
+    assert rec["status"] == ("error" if fails else "success")
+    assert "awaiting what the function returned" in _not_servable_reason(rec)
+
+
+def test_a_returned_task_that_is_cancelled_still_leaves_a_record() -> None:
+    ran: list[bool] = []
+
+    @record.tool
+    def start() -> Any:
+        ran.append(True)
+        return asyncio.ensure_future(asyncio.sleep(60))
+
+    async def scenario() -> None:
+        task = start()
+        task.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await task
+        await asyncio.sleep(0)
+
+    with _capturing() as records:
+        asyncio.run(scenario())
+
+    assert ran == [True]
+    [rec] = records
+    jsonschema.validate(rec, _SCHEMA)
+    assert rec["status"] == "error"
+    assert "was cancelled" in _not_servable_reason(rec)
+
+
+@pytest.mark.parametrize("approved", [True, False])
+def test_a_partial_that_carries_a_wrapped_signature_keeps_its_record(approved: bool) -> None:
+    ran: list[int] = []
+
+    def pay(account: str, amount: int) -> int:
+        ran.append(amount)
+        return amount
+
+    # Its own signature says it takes two arguments; the partial supplies the first.
+    filled = functools.update_wrapper(functools.partial(pay, "s"), pay)
+    tool = record.tool(hold=lambda _request: approved)(filled)
+
+    with _capturing() as records:
+        if approved:
+            assert tool(5) == 5
+        else:
+            with pytest.raises(record.ToolDeniedError):
+                tool(5)
+
+    assert ran == ([5] if approved else [])
+    assert len(records) == 1
+
+
+def test_another_awaitable_is_handed_back_untouched_and_not_called_known() -> None:
+    class Deferred:
+        def __await__(self) -> Any:
+            yield
+
+    made = Deferred()
+
+    @record.tool
+    def send() -> Any:
+        return made
+
+    with _capturing() as records:
+        assert send() is made
+
+    [rec] = records
+    assert "how the call ended is unknown" in _not_servable_reason(rec)
 
 
 def test_a_decider_with_an_async_call_method_is_refused() -> None:

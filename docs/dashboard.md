@@ -36,7 +36,7 @@ This guidance works locally and needs no additional server endpoint, cloud accou
 | Surface | When it asks the server | What it holds | What it can do |
 |---|---|---|---|
 | Connect form (`ConnectPanel.tsx`) | on **Connect**, and at page load with a saved session: `GET /api/health`, then `GET /api/runs` to test the token | the error message and its kind (401, 403, timeout or other) | shows the handoff panel, and offers the sample mode and the capture commands without a connection. It runs no health check |
-| Admin tab, **System Diagnostics** (`DoctorPanel.tsx`) | `GET /api/doctor`, only when you press `nova doctor` | that answer, until the next press or until you leave the panel | shows the checks and, on a failure or a missing extra, the handoff panel |
+| Admin tab, **System Diagnostics** (`DoctorPanel.tsx`) | `GET /api/doctor`, only when you press `nova doctor` | that answer, until the next press or until you leave the panel; marked stale, with no green row, from when the server is unreachable until a new press answers | shows the checks and, on a failure or a missing extra, the handoff panel |
 | Ops tab (`OpsTab.tsx`) | `GET /api/doctor` and `GET /api/ops/daemon-status` when the tab opens and on **Refresh** | those two answers, while the tab is open; marked stale while the server is unreachable and read again when it is back | the same, and the `nova server flush-jwks-cache` command to copy |
 | "Not available here" notices (`lib/capabilities.ts`) | `GET /api/doctor`, shared by every panel that needs it | only the `extras` list, in memory, re-read after 30 seconds when the window regains focus | names the extra to install. It reads no check result |
 | Command registry | never for these two commands | nothing | `nova doctor` is listed with the Ops tab as its panel; `nova support-bundle` is **CLI-only** |
@@ -367,7 +367,7 @@ machine that holds the capsules.
   Only `nova drift detect` records one, when its result is over the threshold **and** an alert endpoint
   (`NOVA_ALERTS_*`) is set where the command runs, in an audit or events log this server reads. **An empty
   list does not mean that nothing drifted**, and the view says so. A server without an endpoint, older
-  alerts that were not read, a failed read and a refused one are each said.
+  alerts that were not read, log lines that could not be read, a failed read and a refused one are each said.
 - **Two runs:** `nova drift collect --emit fingerprint` and `nova drift fingerprint` measure the change;
   `nova drift collect --emit root-cause` and `nova drift root-cause` list what changed between the inputs of
   the two runs, as a correlation and not a cause. Run A and run B of the comparison fill the two fields.
@@ -1419,7 +1419,7 @@ API: `GET /api/alerts/recent` rows carry four additive, nullable fields: `capsul
 `claimed_run_id` (not verified, as above), `first_divergence`
 (`{path, reason, stream, divergent_files}`) and `failed_run` (`{state, run_id}`); see
 [Monitoring](ops/monitoring.md) (§ “Dashboard read endpoint”).
-**Exact or lower-bound counts** *(experimental)*. The **recent alerts**, **critical** and **delivery failures** tiles show a plain number only when the bounded read is provably complete (`truncated: false` and a `total` below the 100 requested); otherwise they read *at least N* (critical and failures say *of the N shown*) and a note names why — never a truncated count as the total.
+**Exact or lower-bound counts** *(experimental)*. The **recent alerts**, **critical** and **delivery failures** tiles show a plain number only when the bounded read is provably complete (`truncated: false`, no `unreadable_lines`, and a `total` below the 100 requested); otherwise they read *at least N* (critical and failures say *of the N shown*) and a note names why — never a truncated count as the total.
 
 **Source and time range of the tiles** *(experimental)*. A line under the tiles names the request behind them (`GET /api/alerts/recent?limit=100`) and the range the rows cover, computed from the rows themselves in UTC: *Shows all N alerts the server holds, from … to …* when the read is provably complete (same proof as the counts), otherwise *Shows the N alerts returned … Alerts outside this range may exist and are not listed.* An empty feed reads *the server read all of its alert logs and found none* only with that proof; without it the line says *not a confirmed zero*. A row whose timestamp cannot be read is left out of the range and counted in the line. This is a read-only description of the current page; a range filter is **planned**, not built. Covered by `tests/unit/triage-alert-window.test.tsx`.
 
@@ -1427,7 +1427,8 @@ API: `GET /api/alerts/recent` rows carry four additive, nullable fields: `capsul
 
 | View | What a figure is | What cannot be opened |
 |---|---|---|
-| Ops | `GET /api/doctor` rows; whether the daemon socket accepts a connection now | nothing behind a row's detail text; no daemon history |
+| Ops and Admin diagnostics | `GET /api/doctor` rows; on Ops, also whether the daemon socket accepts a connection now | nothing behind a row's detail text; no daemon history |
+| Storage, WORM setup check | the bucket's default Object Lock retention at the moment the button is pressed | no object is read back; no history |
 | Storage and Infra, object store | chunk count and total size of chunk files in the local store folder (NovaFabric does not write them, so a dash is usual; never a count of an S3 bucket's contents) | no per-chunk list. The WORM score, chain head and put p99 are not collected, so neither view has a tile for them (`GET /api/storage/stats` still returns the three keys as `null`). The manifest chain below lists only the newest record of the newest chains |
 | Storage and Infra, collector | the summary an external writer put in the health file | the events behind spool lag, signing p99 and events/sec |
 
@@ -1585,7 +1586,7 @@ bars to filter (ADR-0234 D1 navigation) is **planned**.
 | Infra | Platform | v0.12.6 | Phase 0–6 component status cards (NovaSeal, Collector, OCS, MetaDB, Lineage, …); **v0.64.0:** **Backups** card (`/api/infra/backups`, P7 — read-only manifest listing) + **Maintenance** card of idempotent confirm-gated safe mutations (reindex-runs / topology re-seed / KG rebuild, P8-P10). **Storage Operations** names the bucket and endpoint an Object Lock result is for, and the run an inspection is for; each result shows only while its fields still hold those values |
 | Storage | Platform | v0.55.0 | WORM object-store stats/validate/inspect, manifest chain, collector status, **experimental:** [retention preview](#retention-preview-experimental) (`retention status`, `plan`, `explain`; removes nothing), the `nova db upgrade` command to copy (the dashboard API does not run schema migrations), gated rebuild-metadata-db (**limited**: the button sends no source, target or prefix; it uses the backend in the server's `NOVA_OCS_BACKEND`, and is offered only when the server can open that store ([details](#when-the-metadata-rebuild-is-offered)); it writes `$NOVAFABRIC_HOME/exports/nova-metadata-rebuild.db`, shows that path, leaves the live database as it is, and every confirmed attempt is audit-logged as `rebuild_metadata_db`), system-card export (confirmed first: it signs with `$NOVAFABRIC_HOME/keys/ed25519.pem`, created if missing, and the server keeps no card file; after signing, the tab offers the signed card and the public key for download and shows the `nova verify-envelope` command that checks them; every attempt is audit-logged as `export_system_card`). A passing check of the two downloads does not show who holds the key: compare against the id from [`nova export-system-card --show-key-id`](./cli-reference.md#nova-export-system-card-capsule_dir) with `nova verify-envelope --expected-key-id` |
 | Ops | Platform | v0.55.0 | Installation diagnostics (`doctor`), warm-daemon liveness (read-only). No JWKS flush: `nova serve` checks no OIDC tokens, so the tab gives the `nova server flush-jwks-cache` command |
-| Admin | Platform | v0.7 | Token management, role management (API v0.14.3; UI partial), new-run-id, capsule migration. Schema upgrade and JWKS flush are commands to copy, not buttons. Migrating a capsule, indexing runs, and assigning or revoking a role ask first ([details](#admin-writes-that-ask-first)). A failed reload keeps the tab (and an open issue-token dialog) under a *Stale: could not refresh tokens and roles* notice; only a failed first load replaces the tab |
+| Admin | Platform | v0.7 | Token management, role management (API v0.14.3; UI partial), new-run-id, capsule migration. Schema upgrade and JWKS flush are commands to copy, not buttons. Migrating a capsule, indexing runs, and assigning or revoking a role ask first ([details](#admin-writes-that-ask-first)). A failed reload keeps the tab (and an open issue-token dialog) under a *Stale: could not refresh tokens and roles* notice; only a failed first load replaces the tab. In the experimental five-area layout the panels are grouped under **Access** (session, tokens, API keys, roles, JWKS cache), **Diagnostics** (new run ID, `nova doctor`) and **Maintenance** (indexing capsules, database operations), with a link to each at the top |
 | Commands | Platform | v0.8 | 13 hand-curated command builders at launch; **v0.60.0:** now mirrors the **complete** CLI (every `nova` command, 398 today — the `// Commands:` header of `generatedCommands.ts`) via an auto-generated registry — see the CLI-parity row below |
 | Reports | Reports & Export | v0.17.0+ | 9 report templates (see below) |
 | Export | Reports & Export | v0.64.0 | Export Center hub (E1) — the server-catalog-driven registry export panel (`/api/compliance/export/kinds`) plus a jump-link directory to the evidence / lineage / reports / compliance export surfaces |
@@ -3407,8 +3408,9 @@ in a real high-contrast session.
 - **Colour-only state was checked by reading the code, not by a person.** Every use of a status
   colour in the dashboard's components was read, and the places found were fixed (see *Status
   marks have a shape and a name* above). In the live topology viewer, a separate package, the 3D view's live badge now reads **LIVE** or
-  **GO LIVE** and its connection mark has a name. Its two canvases still use colour alone for a node's
-  kind (graph) and latency (3D view); the **Table** view states the kind in words, not the latency.
+  **GO LIVE** and its connection mark has a name. In its 3D view each node kind has its own shape, which
+  the header names, and the hover label and the selection line name the kind. Its graph canvas adds
+  the kind to an agent's or a model's label. The **Table** view states the kind of every node in words.
 - **The other accessibility checks cover only part of the 30 views** (shell, sidebar, dialogs,
   palette, toasts, Evidence list, data table, form labels everywhere; then the run **Events**
   view and failed-runs strip, the per-check verification list, the replay workspace, the

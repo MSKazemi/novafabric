@@ -1,5 +1,5 @@
 import { Fragment, useRef, useEffect, useState, useCallback, useMemo, lazy, Suspense } from 'react';
-import { api, getConnection, clearConnection, disconnect, followOtherTabs, ping, validateToken, onAuthChange, setConnection, ServeApiError } from '../../lib/api';
+import { api, getConnection, clearConnection, disconnect, followOtherTabs, ping, validateToken, onAuthChange, setConnection, ServeApiError, signInRefused } from '../../lib/api';
 import { isCookieSession } from '../../lib/bearer';
 import {
   endBrowserSession, linkRefusal, NEW_LINK_COMMAND, signInFromUrl, signInWithToken, type LinkSignIn,
@@ -310,11 +310,20 @@ function DashboardInner() {
     else forgetCapabilities();
   }, [connected]);
 
-  // Populate sidebar counts on connect. A list this server does not serve is not asked for: no badge.
+  // A count read before an outage is not known to hold any more: it is not shown.
+  const hadOutage = useRef(false);
   useEffect(() => {
-    if (!connected) return;
+    if (serverReachable) return;
+    hadOutage.current = true;
+    setCounts({});
+  }, [serverReachable]);
+
+  // Populate sidebar counts on connect, and again when the server is back after an outage.
+  // A list this server does not serve is not asked for: no badge.
+  useEffect(() => {
+    if (!connected || !serverReachable) return;
     let live = true;
-    Promise.all([
+    const read = () => Promise.all([
       api.getStats().catch(() => null),
       mayRead('holds').then(ok => (ok ? api.listHolds() : null)).catch(() => null),
       mayRead('incidents').then(ok => (ok ? api.incidentList() : null)).catch(() => null),
@@ -331,8 +340,16 @@ function DashboardInner() {
         incidents: incidents?.ok === false ? undefined : incidents?.incidents?.filter(i => i.status !== 'closed').length,
       }));
     });
+    // After an outage the server may be a new process that knows no sign-in from before. Ask
+    // that first: a badge read it refused would end the sign-in ahead of the view's own reads.
+    if (!hadOutage.current) void read();
+    else void signInRefused().then(refused => {
+      if (refused || !live) return;
+      hadOutage.current = false;
+      return read();
+    });
     return () => { live = false; };
-  }, [connected]);
+  }, [connected, serverReachable]);
 
   // Keyboard shortcuts. Navigation uses stable mnemonic `g`-sequences
   // (g h → Home, g r → Runs, …) declared per view in lib/tabRegistry.ts — reordering
@@ -712,13 +729,13 @@ function DashboardInner() {
           {tab === 'compliance' && <ComplianceTab />}
           {tab === 'infra' && <InfraTab serverReachable={serverReachable} />}
           {tab === 'commands' && <CommandsTab />}
-          {tab === 'admin' && <AdminTab />}
+          {tab === 'admin' && <AdminTab serverReachable={serverReachable} />}
           {tab === 'reports' && <ReportsTab />}
           {tab === 'export' && <ExportCenter onNavigate={handleTabChange} />}
           {tab === 'eval' && <EvalTab onOpenForm={handleOpenCommandForm} />}
           {tab === 'risk' && <RiskTab onNavigate={handleTabChange} />}
-          {tab === 'storage' && <StorageTab />}
-          {tab === 'incidents' && <IncidentsTab onCountChange={handleCountChange('incidents')} />}
+          {tab === 'storage' && <StorageTab serverReachable={serverReachable} />}
+          {tab === 'incidents' && <IncidentsTab serverReachable={serverReachable} onCountChange={handleCountChange('incidents')} />}
           {tab === 'spine' && <SpineTab onNavigate={handleTabChange} />}
           {tab === 'ops' && <OpsTab serverReachable={serverReachable} />}
           {tab === 'alerts' && <AlertsTab onInvestigate={handleOpenFromAlert} />}

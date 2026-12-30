@@ -592,6 +592,12 @@ by brackets and commas); messages past that stay only in the attributes. The def
 makes neither field. Neither field is added when the record line
 would then pass 15 MiB, because some readers skip lines over 16 MiB; the attributes stay.
 
+A source may also send `gen_ai.request.messages` or `gen_ai.response.choices` itself. At
+`forensic`/`air_gapped` the record holds it under that name only when `model-call.schema.json`
+accepts it. Otherwise the value stays as sent under `otlp.unmapped`, and a JSON text of a list
+the schema accepts is also written as the field. So plain text, or a list in another shape, no
+longer fills the field (experimental).
+
 **Tool arguments and result in the record's own fields** (experimental). At
 `forensic`/`air_gapped`, a tool call that reports `gen_ai.tool.call.arguments` or `.result`
 also gets `arguments` or `result` when the value is an object, or the JSON text of one. Plain

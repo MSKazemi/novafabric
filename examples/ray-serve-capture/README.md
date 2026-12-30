@@ -9,8 +9,11 @@ language model. Ray is not a NovaFabric dependency.
 
 ## Run it in one command
 
+From the root of a checkout of this repository (`demo.py` needs code that the published package
+0.128.0 does not have yet):
+
 ```bash
-pip install novafabric -r examples/ray-serve-capture/requirements.txt
+pip install . -r examples/ray-serve-capture/requirements.txt
 python examples/ray-serve-capture/demo.py --out ./ray-demo
 ```
 
@@ -18,9 +21,8 @@ python examples/ray-serve-capture/demo.py --out ./ray-demo
 capsule and replays it in forensic mode, and matches the client's calls to the server's receipts.
 Then it sends concurrent requests, crashes a replica and retries, compares latency, and stops the
 server. It prints each check and writes `result.json`; the exit code is 1 when a check failed. It
-uses loopback only. It needs a build from this checkout or a NovaFabric later than 0.128.0: the
-[join report](../../docs/integrations/ray-serve.md#joining-a-clients-calls-to-receipts) is newer
-than that release.
+uses loopback only. A published NovaFabric later than 0.128.0 will do as well: what 0.128.0 lacks is
+the [join report](../../docs/integrations/ray-serve.md#joining-a-clients-calls-to-receipts).
 [`requirements.txt`](requirements.txt) pins Ray (Apache-2.0) for this example only.
 
 [`clean-install.sh`](clean-install.sh) does the same from a wheel built from this checkout, in a
@@ -88,7 +90,7 @@ or exporting the capsule.
 ## Run it step by step
 
 ```bash
-pip install novafabric "ray[serve]>=2.61"
+pip install . "ray[serve]>=2.61"    # from the root of the checkout
 
 # terminal 1: the endpoint, NOT under capture
 python examples/ray-serve-capture/server.py

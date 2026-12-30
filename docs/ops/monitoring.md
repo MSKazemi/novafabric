@@ -355,8 +355,8 @@ but cannot be read (a directory, no read permission, an I/O error) answers 503
 with `detail` `reading the alert audit log failed (details in the server log,
 error ref …)` or `reading the events log failed (…)`, and no rows: an empty
 list would say "no alerts" about a log nobody read. The dashboard's Alerts tab
-shows that as a failed refresh. A malformed line inside a readable log is still
-skipped on its own:
+shows that as a failed refresh. A malformed line inside a readable log is skipped
+on its own and counted in `unreadable_lines`:
 
 ```json
 {
@@ -372,7 +372,8 @@ skipped on its own:
   ],
   "total": 1,
   "alerting_configured": true,
-  "truncated": false
+  "truncated": false,
+  "unreadable_lines": 0
 }
 ```
 
@@ -384,6 +385,10 @@ Each request reads at most the last 8 MiB of each log (`MAX_ALERT_SCAN_BYTES`), 
 most `2 × limit` rows, so a poll never reads a whole large audit log. `truncated` is `true`
 when a log's 8 MiB window ran out before that row cap was met: older alerts may exist that
 this response did not read. For full history, export the audit log (`nova audit-log export`).
+
+`unreadable_lines` counts the lines of both logs that were read and could not be parsed. Each
+may have been an alert, so with a value above `0` the dashboard reads its counts as *at least N*
+and marks the feed partial. The server log names the byte offset of each such line.
 
 Three additive, nullable row fields feed the dashboard's triage panel (**experimental**, issue
 #276); none is ever derived from `subject`. Today only `ops.seal.verify_failed` records them:

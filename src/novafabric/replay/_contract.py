@@ -1092,6 +1092,10 @@ class _SessionAnswers:
             for record in records
             if (session := recorded_session(record)) is not None
         }
+        #: An MCP record without a connection number: the pairs leave it out.
+        self.unnumbered = any(
+            recorded_session(r) is None and tool_surface(r) == TOOL_SURFACE_MCP for r in records
+        )
         self._by_session = Counter(session for session, _ in self._pairs)
         self._by_answer = Counter(answer for _, answer in self._pairs)
 
@@ -1175,6 +1179,8 @@ class ToolCallMatcher:
         #: Record indices by (raw digest?, name, digest), and what was asked of them.
         self._by_key: dict[tuple[bool, Any, str], list[int]] = {}
         self._session_answers: dict[tuple[bool, Any, str, str | None], _SessionAnswers] = {}
+        #: Whether the MCP records of a key and server hold more than one answer.
+        self._answers_differ: dict[tuple[bool, Any, str, str | None], bool] = {}
         #: The servers that hold a record of (name, digest), consumed or not.
         self._holders: dict[tuple[Any, str], set[str | None]] = {}
         for idx, (rec, digest) in enumerate(zip(self._records, self._hashes)):
@@ -1230,18 +1236,18 @@ class ToolCallMatcher:
 
     def _served(
         self, idx: int, how: MatchHow, server: str | None, *, raw: bool = False,
-        session: int | None = None,
+        session: int | None = None, twin: bool = False,
     ) -> ToolMatch:
         match = self._take(idx, how)
         if tool_surface(self._records[idx]) == TOOL_SURFACE_MCP:
             match.server_unchecked = server is None or self._servers[idx] is None
             match.answer_uncertain = self._answer_uncertain(
                 idx, server, raw
-            ) or self._another_connections(idx, server, raw, session)
+            ) or self._another_connections(idx, server, raw, session, twin)
         return match
 
     def _another_connections(
-        self, idx: int, server: str | None, raw: bool, session: int | None
+        self, idx: int, server: str | None, raw: bool, session: int | None, twin: bool
     ) -> bool:
         """Was record *idx* made on another connection than *session*, and is there a
         record the call may have been served, of another connection than *idx*'s, with
@@ -1250,22 +1256,41 @@ class ToolCallMatcher:
         Servers of one name, or of none, can only be told apart by the order in which
         the program connects to them. When the two numbers agree, or one is unknown,
         nothing contradicts the record. *raw*: it matched on the raw arguments.
+
+        A record with no number (an earlier release, ``nova mcp-proxy``) has nothing
+        to compare. While *twin* -- another open connection goes to a server of the
+        same name -- any other answer the call may have been served makes it uncertain,
+        when record *idx* or one of those records has no number.
         """
         record = self._records[idx]
         recorded = recorded_session(record)
-        if session is None or recorded is None or session == recorded:
+        if recorded is None:
+            if not twin:
+                return False
+        elif session is None or session == recorded:
             return False
         digest = (self._raw_hashes if raw else self._hashes)[idx] or ""
         key = (raw, record.get("tool_name"), digest)
-        answers = self._session_answers.get((*key, server))
-        if answers is None:
-            candidates = [
+        cached = (*key, server)
+
+        def candidates() -> list[dict[str, Any]]:
+            return [
                 self._records[i]
                 for i in self._by_key.get(key, [])
                 if server is None or self._servers[i] in (server, None)
             ]
-            answers = self._session_answers[(*key, server)] = _SessionAnswers(candidates)
-        return answers.another_differs(recorded, _answer_of(record))
+
+        if recorded is not None:
+            answers = self._session_answers.get(cached)
+            if answers is None:
+                answers = self._session_answers[cached] = _SessionAnswers(candidates())
+            if not (twin and answers.unnumbered):
+                return answers.another_differs(recorded, _answer_of(record))
+        if cached not in self._answers_differ:
+            self._answers_differ[cached] = len({
+                _answer_of(r) for r in candidates() if tool_surface(r) == TOOL_SURFACE_MCP
+            }) > 1
+        return self._answers_differ[cached]
 
     def _answer_uncertain(self, idx: int, server: str | None, raw: bool) -> bool:
         """Could a call on *server* that was served record *idx* have been another
@@ -1285,16 +1310,17 @@ class ToolCallMatcher:
 
     def match(
         self, tool_call_id: str | None, tool_name: str, arguments: Any,
-        *, server: str | None = None, session: int | None = None,
+        *, server: str | None = None, session: int | None = None, twin: bool = False,
     ) -> ToolMatch:
         """Match and consume one record. *server*: the MCP server the live call goes to,
         ``None`` when the session gives no name (or the surface has no servers).
-        *session*: the number of the live MCP session, ``None`` when it has none."""
+        *session*: the number of the live MCP session, ``None`` when it has none.
+        *twin*: another open session goes to a server of the same name."""
         return self.match_digest(
             tool_call_id, tool_name, self.digest(arguments),
             raw_digest=normalized_arg_hash(arguments),
             server=comparable_server(server, pack=self._pack),
-            session=session,
+            session=session, twin=twin,
         )
 
     def digest(self, arguments: Any) -> str:
@@ -1331,7 +1357,7 @@ class ToolCallMatcher:
     def match_digest(
         self, tool_call_id: str | None, tool_name: str, digest: str,
         *, raw_digest: str | None = None, holds_secret: bool | None = None,
-        server: str | None = None, session: int | None = None,
+        server: str | None = None, session: int | None = None, twin: bool = False,
     ) -> ToolMatch:
         """As :meth:`match`, for a caller that already hashed its arguments.
 
@@ -1356,7 +1382,9 @@ class ToolCallMatcher:
             if raw_digest is not None:
                 found = self._find(True, tool_name, raw_digest, server)
                 if found is not None:
-                    return self._served(found, "signature", server, raw=True, session=session)
+                    return self._served(
+                        found, "signature", server, raw=True, session=session, twin=twin
+                    )
             found = self._find(False, tool_name, digest, server)
             if found is not None:
                 # Redaction changed nothing in the live arguments, or the record
@@ -1364,7 +1392,7 @@ class ToolCallMatcher:
                 exact = raw_digest is None or raw_digest in (digest, self._raw_hashes[found])
                 return self._served(
                     found, "signature" if exact else "redacted-signature", server,
-                    session=session,
+                    session=session, twin=twin,
                 )
             signatures = self._signatures_by_name.get(tool_name)
             if signatures and digest in signatures:

@@ -178,6 +178,8 @@ export interface AlertsRecentResult {
   alerting_configured: boolean;
   /** True when the server's read ran out before the start of an alert log. */
   truncated?: boolean;
+  /** Lines of the alert logs the server read and skipped because it could not parse them. */
+  unreadable_lines?: number;
 }
 
 // ADR-0193 API keys (read-only view for the admin console; never secrets/hashes).
@@ -613,6 +615,15 @@ async function credentialRefused(token: string, base: string): Promise<boolean> 
   } catch {
     return false;
   }
+}
+
+/**
+ * Whether the server refuses the stored credential now, asked without ending anything:
+ * for a background read that must not be what ends the sign-in.
+ */
+export async function signInRefused(): Promise<boolean> {
+  const { token, base } = getCfg();
+  return token ? credentialRefused(token, base) : true;
 }
 
 /**

@@ -47,6 +47,7 @@ import logging
 import os
 import sys
 import types
+import weakref
 from collections import deque
 from collections.abc import Callable, Iterator, Sequence
 from pathlib import Path
@@ -3052,6 +3053,8 @@ class MockToolDispatcher:
         self._matcher = ToolCallMatcher(
             [r for r in intercepted if tool_surface(r) == TOOL_SURFACE_MCP]
         )
+        #: MCP sessions that are entered and not left.
+        self._open_sessions: weakref.WeakSet[Any] = weakref.WeakSet()
         self._policy = divergence_policy
         self._events = events or ReplayEventLog(None)
         self._permitted = permitted_mutation_classes
@@ -3166,6 +3169,12 @@ class MockToolDispatcher:
             self.installed_surfaces.append(TOOL_SURFACE_MCP)
             # Numbered as capture numbers them: the order the program connects in.
             self._patcher.patch("mcp.client.session", "ClientSession", "__init__", numbered_init)
+            self._patcher.patch(
+                "mcp.client.session", "ClientSession", "__aenter__", self._make_enter
+            )
+            self._patcher.patch(
+                "mcp.client.session", "ClientSession", "__aexit__", self._make_exit
+            )
             # Where a session learns which server it talks to (``initialize``, or a
             # listing in the protocol without a handshake).
             for method in ("initialize", "list_tools"):
@@ -3260,6 +3269,30 @@ class MockToolDispatcher:
             return comparable_server(MCPHook._server_attr(session, "server_name", ""))
         except Exception:  # noqa: BLE001 -- unnamed: reported as not checked
             return None
+
+    def _make_enter(self, original: Any) -> Any:
+        @functools.wraps(original)
+        async def entered(inner_self: Any, *args: Any, **kwargs: Any) -> Any:
+            result = await original(inner_self, *args, **kwargs)
+            self._open_sessions.add(inner_self)
+            return result
+
+        return entered
+
+    def _make_exit(self, original: Any) -> Any:
+        @functools.wraps(original)
+        async def left(inner_self: Any, *args: Any, **kwargs: Any) -> Any:
+            self._open_sessions.discard(inner_self)
+            return await original(inner_self, *args, **kwargs)
+
+        return left
+
+    def _has_twin(self, session: Any, server: str | None) -> bool:
+        """Is another open session connected to a server of the same name, or of none?"""
+        return any(
+            other is not session and self._server_of(other) == server
+            for other in list(self._open_sessions)
+        )
 
     def _make_call_tool(self, original: Any) -> Any:
         dispatcher = self
@@ -3382,7 +3415,8 @@ class MockToolDispatcher:
             )
             return await self._run_live(original, inner_self, name, arguments, *args, **kwargs)
         match = self._matcher.match(
-            None, name, arguments, server=server, session=session_ordinal(inner_self)
+            None, name, arguments, server=server, session=session_ordinal(inner_self),
+            twin=self._has_twin(inner_self, server),
         )
         unservable = (
             _tool_codec.unservable_tool_record_reason(match.record)

@@ -3,7 +3,7 @@
  * filtered list does not hold that run, the detail says so: as a fact when the whole
  * filtered list is loaded, and as a possibility when more runs could still be listed.
  */
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const run = (id: string) => ({
@@ -67,7 +67,35 @@ beforeEach(() => {
 });
 afterEach(() => { cleanup(); vi.restoreAllMocks(); });
 
+const events = () => screen.getByRole('listbox', { name: 'Run events in recorded order' });
+const param = (key: string) => new URLSearchParams(window.location.search).get(key);
+async function travel(step: 'back' | 'forward') {
+  await act(async () => {
+    const arrived = new Promise(done => window.addEventListener('popstate', done, { once: true }));
+    window.history[step]();
+    await arrived;
+  });
+}
+
 describe('the open run and a filter change', () => {
+  it('keeps an event chosen with j through a filter change, Back and Forward', async () => {
+    await open();
+    fireEvent.keyDown(events(), { key: 'j' });
+    await waitFor(() => expect(selectedEvent()).toContain('A_T3'));
+
+    fireEvent.click(chip('success'));
+    expect(await screen.findByText(HIDDEN)).toBeTruthy();
+    expect([selectedEvent()?.includes('A_T3'), param('event')]).toEqual([true, 'tool:T3']);
+
+    await travel('back');
+    await waitFor(() => expect(notice()).toBeNull());
+    expect([selectedEvent()?.includes('A_T3'), param('status'), param('event')]).toEqual([true, null, 'tool:T3']);
+
+    await travel('forward');
+    expect(await screen.findByText(HIDDEN)).toBeTruthy();
+    expect([selectedEvent()?.includes('A_T3'), param('status'), param('event')]).toEqual([true, 'success', 'tool:T3']);
+  });
+
   it('keeps the first failed event selected and says nothing while the run is listed', async () => {
     await open();
     fireEvent.click(chip('error'));

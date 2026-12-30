@@ -137,7 +137,8 @@ _DATE = (
 )
 #: Only numbers written the way people write them. A bare run of digits is as likely an
 #: epoch time or an id, and digits with spaces are how counts and shapes are written, so
-#: both pass where nothing else marks a number; so does anything inside a longer word.
+#: both pass where nothing else marks a number (see ``_MARKED_PHONE``); so does anything
+#: inside a longer word.
 _PHONE = re.compile(
     # With "+" and a country code, grouped or not.
     r"(?<![A-Za-z0-9])\+[1-9](?:[ .()-]{0,2}\d){6,14}(?![A-Za-z0-9])"
@@ -158,6 +159,17 @@ _PHONE = re.compile(
     r"|(?!0\d[ -]\d\d[ -](?:19|20)\d\d)(?=\(?0[1-9]\d{0,3}\)?[ -]\d\d)\(?0(?:\)?[ -]?\d){8,10}"
     r"))(?![A-Za-z0-9])(?![.:-]\d)"
 )
+#: A bare run of digits after a word that says it is a telephone number, with up to four
+#: characters between them. "tel" inside "hotel" and "phone" inside "headphone" are not that
+#: word, and a date written ``20261230`` is not the number.
+_MARKED_PHONE = re.compile(
+    r"(?<![A-Za-z])(?:telephone|phone|tel\.?|mobile|whatsapp|fax)"
+    r"(?:[ _]?(?:number|no\.?|nr\.?))?"
+    r"""[ \t:=#("']{1,4}"""
+    r"(?!(?:19|20)\d\d(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\d|3[01])(?![A-Za-z0-9]))"
+    r"\d{7,15}(?![A-Za-z0-9])(?![.:-]\d)",
+    re.IGNORECASE,
+)
 #: Non-breaking, thin and other typographic spaces.
 _SPACES = re.compile(r"[\u00a0\u2000-\u200a\u202f\u205f\u3000]")
 #: A word processor's hyphen, between two digits. Elsewhere such a dash is punctuation.
@@ -165,7 +177,8 @@ _DASHES = re.compile(r"(?<=\d)[\u2010-\u2015\u2212](?=\d)")
 
 
 def _holds_phone(value: str) -> bool:
-    return _PHONE.search(_DASHES.sub("-", _SPACES.sub(" ", value))) is not None
+    text = _DASHES.sub("-", _SPACES.sub(" ", value))
+    return _PHONE.search(text) is not None or _MARKED_PHONE.search(text) is not None
 
 
 def _refuse_secrets(values: Iterable[tuple[str, str]]) -> None:
