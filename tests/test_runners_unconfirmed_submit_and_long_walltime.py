@@ -242,6 +242,7 @@ def test_bsub_and_qsub_timeout_cancel_the_job_found_by_name(
     assert cancel in fake.calls
     assert result.runner_status == "timeout" and result.exit_code == 124
     assert result.runner_metadata["cancelled"] is True
+    assert result.runner_metadata["incomplete_streams"] == ["stdout", "stderr"]
 
 
 @pytest.mark.parametrize("runner", [LSFRunner, PBSRunner])
@@ -253,6 +254,7 @@ def test_bsub_and_qsub_timeout_with_no_job_seen_do_not_claim_a_cancel(
         result = runner().run(_spec(tmp_path))
     assert result.runner_status == "timeout"
     assert result.runner_metadata["cancelled"] is False
+    assert result.runner_metadata["output_capture"] == "incomplete"
     assert "may still be running" in str(result.runner_error)
 
 
@@ -297,6 +299,7 @@ def test_interrupt_during_submit_cancels_and_only_then_attaches_a_result(
     if confirmed:
         assert result is not None and result.runner_status == "interrupted"
         assert result.runner_metadata["cancelled"] is True
+        assert result.runner_metadata["incomplete_streams"] == ["stdout", "stderr"]
     else:
         assert result is None
         assert "may still be running" in caplog.text
