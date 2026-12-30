@@ -19178,8 +19178,10 @@ UNKNOWN). The dashboard's **Spine** tab renders this tree with each claim's back
 ## Summary and next steps
 
 The `nova` CLI is a complete, self-hosted toolkit: capture a run, replay it,
-diff two runs, trace lineage, and export signed evidence — all locally, offline,
-with no accounts. A typical first pass through the five primitives looks like:
+diff two runs, trace lineage, and export signed evidence — on your own machine,
+with no accounts. `capture` and `mocked` replay run your workload, which may need
+the network; the capsule checks, diff and lineage do not. A typical first pass
+through the five primitives looks like:
 
 ```bash
 # 1. Capture — turn any command into a Run Capsule

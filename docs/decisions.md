@@ -132,7 +132,7 @@ process](governance/rfc-process.md), not an ADR. RFCs are public and live in
 | `ADR-0097` | Verifiable, witness-cosigned transparency log for capsules, evidence and policy decisions | accepted | 2026-07-01 |
 | `ADR-0098` | OTel GenAI as canonical span vocabulary — agent-span emitter, content-capture bridge, OTLP/OpenInference ingestion | accepted | 2026-07-01 |
 | `ADR-0099` | Evidence-grade evaluation — signed, replayable scores bound to content-addressed spans | accepted | 2026-07-01 |
-| `ADR-0100` | Determinism replay attestation — batch-invariant, bitwise-provable exact replay | accepted | 2026-07-01 |
+| `ADR-0100` | Determinism attestation — a planned proof for exact replay (design intent) | accepted | 2026-07-01 |
 | `ADR-0101` | Intervention-verified counterfactual attribution — replay-confirmed, not log-only, root cause | accepted | 2026-07-01 |
 | `ADR-0102` | Cluster-scale collector v2 — OTAP-native, two-tier, JetStream-durable ingestion plane | proposed | 2026-07-01 |
 | `ADR-0103` | Object capsule store — Iceberg-v3-style object-store-as-source-of-truth with DuckLake/DuckDB index and Lance payload tier | proposed | 2026-07-01 |
@@ -147,7 +147,7 @@ process](governance/rfc-process.md), not an ADR. RFCs are public and live in
 | `ADR-0112` | Prompt as a first-class versioned, content-addressed registry asset | accepted | 2026-07-12 |
 | `ADR-0113` | Asset deployment labels — movable named pointers to immutable asset versions, resolution-frozen into the capsule | accepted | 2026-07-12 |
 | `ADR-0114` | Protected labels — critical deployment-label moves require maker-checker approval | accepted | 2026-07-12 |
-| `ADR-0115` | Prompt composability with resolved-at-capture snapshot — content-addressed composition manifests for deterministic replay | accepted | 2026-07-12 |
+| `ADR-0115` | Prompt composability with resolved-at-capture snapshot — content-addressed composition manifests | accepted | 2026-07-12 |
 | `ADR-0116` | Variant attribution — record which A/B experiment variant was active for a run (record-only, never allocate) | accepted | 2026-07-12 |
 | `ADR-0117` | Score configuration catalog — named, reusable, content-addressed score definitions that constrain and make evidence-grade scores comparable across capsules | accepted | 2026-07-12 |
 | `ADR-0118` | Human annotation queues — a maker-checker workflow layer that routes subjects to reviewers and emits each completed annotation as a signed HUMAN-source Score | accepted | 2026-07-12 |
@@ -155,7 +155,7 @@ process](governance/rfc-process.md), not an ADR. RFCs are public and live in
 | `ADR-0120` | Dataset-experiment harness — per-item dataset runs, immutable comparison records, and A/B experiment diffs feeding the existing regression gate | accepted | 2026-07-12 |
 | `ADR-0121` | Append-only comments/notes on capsules & assets — portable evidence annotations, not live chat | accepted | 2026-07-12 |
 | `ADR-0122` | Session capsule — a content-addressed manifest grouping N independent runs into one multi-turn conversation or workflow session | accepted | 2026-07-12 |
-| `ADR-0123` | Session replay — deterministic end-to-end re-execution of a multi-turn session over its member capsules | accepted | 2026-07-12 |
+| `ADR-0123` | Session replay — re-running the turns of a multi-turn session over its member capsules | accepted | 2026-07-12 |
 | `ADR-0124` | Agent execution-graph reconstruction — a deterministic within-run DAG projection over one capsule's spans, model calls, and tool calls | accepted | 2026-07-12 |
 | `ADR-0125` | Multi-modal capture — content-addressed image/audio/video/document content on model calls | accepted | 2026-07-12 |
 | `ADR-0126` | Deployment-environment field on run capsules — a first-class, queryable production/staging/dev tag distinct from the environment lock | accepted | 2026-07-12 |
