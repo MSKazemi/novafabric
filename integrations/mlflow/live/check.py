@@ -906,6 +906,29 @@ def _(live: Live) -> None:
     expect(gone["coverage"]["unknown_by_reason"], {"no_score": 1}, "a deleted score")
 
 
+@check("prompt", "the prompt version a run loaded is recorded from MLflow's own object: a moved "
+                 "alias gives the new version, and no template is stored")
+def _(live: Live) -> None:
+    root = live.work / "prompted"
+    env = {**live.env, "MLFLOW_TRACKING_URI": live.url}
+    _run([live.nova_command, "capture", "--output-dir", str(root), "--",
+          live.python, str(HERE / "prompt_app.py")], env=env, timeout=180, cwd=live.work)
+    (manifest,) = root.glob("*/capsule.yaml")
+    lines = _lines(manifest.parent / "assets.jsonl")
+    bound = [(line["asset_ref"], line["resolution"]["resolved_via"]) for line in lines[:3]]
+    expect(bound, [("live-triage@1", "label"), ("live-triage@2", "label"),
+                   ("live-chat@1", "explicit-version")], "the versions the run loaded")
+    first = "sha256:" + hashlib.sha256(b"TEMPLATE-ONE {{ text }}").hexdigest()
+    expect(lines[0]["resolution"]["resolved_content_hash"], first, "the first template's digest")
+    expect([line["resolved_version"] for line in lines[3:]], ["unknown"], "a wrong reference")
+    edges = _lines(manifest.parent / "lineage.jsonl")
+    consumed = {e["target"].get("asset_ref") for e in edges if e["edge_type"] == "consumed"}
+    expect({ref for ref, _via in bound} <= consumed, True, "the lineage edges")
+    kept = [p.name for p in manifest.parent.rglob("*")
+            if p.is_file() and b"TEMPLATE-" in p.read_bytes()]
+    expect(kept, [], "files that hold a template")
+
+
 # -- checks: traces from MLflow --------------------------------------------------------
 
 

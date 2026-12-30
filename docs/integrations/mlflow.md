@@ -2,7 +2,7 @@
 
 What NovaFabric does with MLflow today, and what it does not do.
 
-**Checked against one real MLflow server.** On 2026-12-24 the functions marked "3.19.0" below ran
+**Checked against one real MLflow server.** On 2026-12-30 the functions marked "3.19.0" below ran
 against an MLflow 3.19.0 tracking server (SQLite store, one Linux machine, NovaFabric from a
 built wheel) with synthetic runs, and the results were read back through MLflow's REST API. The
 [live check](../../integrations/mlflow/README.md) repeats that run. No other MLflow version has
@@ -30,8 +30,8 @@ The rows marked 0.124.0 need NovaFabric 0.124.0 or later. The published release 
 | Send it to MLflow tracing (`export_to_mlflow`) | experimental | 0.124.0 | 3.19.0 |
 | Retry, queue and receipt for that export (`otlp_delivery`) | experimental | 0.124.0 | 3.19.0 |
 | [Import MLflow traces over OTLP](#importing-mlflow-traces-over-otlp) into a capsule | experimental | 0.60.0 | 3.19.0 |
-| [Record the prompt version a run loaded](#recording-the-prompt-version-a-run-loaded) (`record.external_prompt`) | experimental | not released yet | Not yet: stand-in objects only |
-| [Drift trigger over saved score receipts](#drift-trigger-over-saved-receipts) (`evaluate_trigger`) | experimental | not released yet | Not yet: stand-in clients only |
+| [Record the prompt version a run loaded](#recording-the-prompt-version-a-run-loaded) (`record.external_prompt`) | experimental | not released yet | 3.19.0 |
+| [Drift trigger over saved score receipts](#drift-trigger-over-saved-receipts) (`evaluate_trigger`) | experimental | not released yet | 3.19.0 |
 | [Run lookup](#checking-that-a-run-id-exists): does a run ID exist (`lookup_run`) | experimental | 0.124.0 | 3.19.0 |
 | [Score provenance receipts](#score-provenance-receipts) (`score_receipt`) | experimental | 0.124.0 | 3.19.0 |
 | [Regression alarm over saved receipts](#regression-alarm-over-saved-receipts) (`score_window`, `window_alarm`) | experimental | 0.124.0 | Not needed |
@@ -54,8 +54,7 @@ Limits of the run comparison and of the store address:
 - Traces in an experiment you may not see are not counted, and nothing says so.
 - A missing SQLite file is refused, but a missing file store (`./mlruns`) is not: MLflow creates the folder.
 - Each report names, per side, the capture mode, the count that side states and the limits on it, and
-  marks call counts that may be short in `lower_bound` (experimental, not in a release yet and not
-  checked against a live MLflow; [fields](../cli-reference.md#nova-evidence-experimental-v0500-adr-0087)).
+  marks call counts that may be short in `lower_bound` (experimental, not in a release yet; [fields](../cli-reference.md#nova-evidence-experimental-v0500-adr-0087)).
   How many executions MLflow should hold is not knowable from it, so that number is always `null`.
 
 ## Native, imported, offline and signed evidence
