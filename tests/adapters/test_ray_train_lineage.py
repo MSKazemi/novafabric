@@ -180,6 +180,41 @@ def test_one_argument_of_the_wrong_type_keeps_the_rest_of_the_entry(
             assert entry[name] == given[name]
 
 
+@pytest.mark.parametrize(
+    ("given", "kept"),
+    [
+        ("acct:models?sig=s3cr3t", "acct:models"),
+        ("models:/base/3?token=s3cr3t", "models:/base/3"),
+        ("bucket/key?X-Amz-Signature=s3cr3t", "bucket/key"),
+        ("https://host/x#access_token=s3cr3t", "https://host/x"),
+        ("https://user:s3cr3t@host/repo?token=s3cr3t", "https://host/repo"),
+        ("user:s3cr3t@host/repo", "user:host/repo"),
+        ("hf:user:s3cr3t@host/repo", "hf:host/repo"),
+        # A password that was not percent-encoded: nothing of it can be told from a path.
+        ("https://user:s3cr3t/more@host/repo", None),
+        ("https://user:s3cr3t?more@host/repo", None),
+        # Names that only look like it are kept as they are.
+        ("2026-12-01", "2026-12-01"),
+        ("sales#2", "sales#2"),
+        ("org/model@9f3c1e2", "org/model@9f3c1e2"),
+        ("models:/base@champion", "models:/base@champion"),
+        ("repo:latest@sha256:" + "0" * 64, "repo:latest@sha256:" + "0" * 64),
+        ("docker://image:latest", "docker://image:latest"),
+        ("C:\\data\\sales", "C:\\data\\sales"),
+    ],
+)
+def test_a_credential_in_a_ref_or_revision_is_not_recorded(
+    worker: Callable[..., Path], given: str, kept: str | None
+) -> None:
+    capsule = worker(0, lambda: record_dataset(ref=given, revision=given))
+
+    (entry,) = _facet(capsule)["datasets"]
+
+    assert (entry.get("ref"), entry.get("revision")) == (kept, kept)
+    assert ("ref_rejected" in entry, "revision_rejected" in entry) == (kept is None,) * 2
+    assert b"s3cr3t" not in b"".join(p.read_bytes() for p in capsule.rglob("*") if p.is_file())
+
+
 # ── attempts linked by the checkpoint they restored ──────────────────────
 
 

@@ -39,7 +39,6 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, TypeVar
-from urllib.parse import urlsplit, urlunsplit
 
 from novafabric.adapters._capsule import (
     AdapterCapture,
@@ -47,6 +46,7 @@ from novafabric.adapters._capsule import (
     begin_capture,
     leave,
 )
+from novafabric.adapters._refs import clean_ref
 from novafabric.adapters._streaming import record_outcome
 from novafabric.capture.hooks import ConcurrentCaptureRefused
 from novafabric.replay._errors import ReplayDivergenceError
@@ -264,7 +264,10 @@ def _record(
             return None
         entry = _checkpoint_entry(path, ref, digest, max_bytes, max_entries)
         if isinstance(revision, str):
-            entry["revision"] = _clean(revision)
+            try:
+                entry["revision"] = _clean(clean_ref(revision))
+            except ValueError:
+                entry["revision_rejected"] = "not a parsable URL"
         elif revision is not None:
             entry["revision_rejected"] = "not text"
         # Order is kept nowhere else: a restore of what this execution had already saved is
@@ -293,7 +296,7 @@ def _checkpoint_entry(
         entry["ref_rejected"] = "not text"
     elif ref is not None:
         try:
-            entry["ref"] = _clean_ref(ref)
+            entry["ref"] = _clean(clean_ref(ref))
         except ValueError:  # e.g. an unclosed IPv6 bracket; the digest is still recorded
             entry["ref_rejected"] = "not a parsable URL"
     claimed = digest if isinstance(digest, str) and _DIGEST.fullmatch(digest) else None
@@ -405,12 +408,3 @@ def _hash_checkpoint(path: Path, max_bytes: int, max_entries: int) -> tuple[str,
 def _clean(text: str) -> str:
     """Bounded and encodable: a file name need not be valid UTF-8."""
     return text[:_MAX_TEXT].encode("utf-8", "replace").decode("utf-8")
-
-
-def _clean_ref(ref: str) -> str:
-    parts = urlsplit(ref)
-    # Also ``file:///x?token=`` (no host) and ``//user@host/x`` (no scheme).
-    if parts.netloc or (parts.scheme and parts.path.startswith("/")):
-        host = parts.netloc.rpartition("@")[2]
-        ref = urlunsplit((parts.scheme, host, parts.path, "", ""))
-    return _clean(ref)

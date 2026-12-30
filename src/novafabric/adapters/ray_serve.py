@@ -48,6 +48,7 @@ from pathlib import Path
 from typing import Any, TypeVar
 
 from novafabric.adapters._capsule import AdapterCapture, _now, resolve_data_dir
+from novafabric.adapters._refs import clean_ref
 from novafabric.adapters._streaming import ABANDONED, CANCELLED
 from novafabric.capture._locks import CaptureLock, defer, drain_deferred
 from novafabric.capture._ulid import new_span_id, new_ulid
@@ -270,12 +271,19 @@ def _read_request_id(
 
 
 def _declared(option: str, value: str | None, shape: re.Pattern[str]) -> str:
-    if isinstance(value, str) and shape.fullmatch(value):
+    if isinstance(value, str) and shape.fullmatch(value) and _holds_no_credential(value):
         return value
     if value is not None:
         # A wrong value must not stop the deployment from starting; it is not repeated here.
         logger.warning("novafabric: %s has the wrong shape and is recorded as unknown", option)
     return UNKNOWN
+
+
+def _holds_no_credential(value: str) -> bool:
+    try:
+        return clean_ref(value) == value
+    except ValueError:
+        return False
 
 
 def _record(receipt: _Receipt | None, exc: BaseException) -> None:

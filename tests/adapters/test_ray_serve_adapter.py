@@ -719,10 +719,12 @@ def test_the_model_identity_a_deployment_declares_is_recorded_as_declared(
         ("x" * 257, "sha256:" + "0a" * 31),
         ("line\nbreak", "registry.example/model:v1"),
         ("", _DIGEST.upper()),
+        ("https://user:s3cr3t@host/repo", None),
+        ("user:s3cr3t@host/repo", "latest"),
     ],
 )
 def test_a_declared_value_of_the_wrong_shape_is_unknown(
-    tmp_path: Path, revision: str, digest: str
+    tmp_path: Path, revision: str, digest: str | None
 ) -> None:
     @capture_request("chat", data_dir=tmp_path, model_revision=revision, image_digest=digest)
     def handle() -> int:

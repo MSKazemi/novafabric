@@ -7,3 +7,5 @@ section: Added
   never the content. `aggregate_train_workers` reports `references`, `reference_conflicts`,
   `restored_from`, `unlinked_restores` and `dropped_entries`
   ([guide](docs/integrations/ray-train.md)).
+  Userinfo, query and fragment are removed from a `revision` as from a `ref`, also in names
+  without `//`.
