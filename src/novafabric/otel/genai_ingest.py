@@ -2095,7 +2095,18 @@ def _map_spans(
                 _carry(key, event.pop(key), unmapped, gate, result)
         _keep_finish_reasons(event, unmapped, gate, result)
         if not gate.withhold:
-            made = messages.of(event) if kind == "model" else messages.of_tool(unmapped)
+            if kind == "model":
+                parsed: dict[str, Any] = {}
+                for name in messages.not_fields(event):
+                    sent_value = event.pop(name)
+                    _carry(name, sent_value, unmapped, gate, result)
+                    if (value := messages.from_text(name, sent_value)) is not None:
+                        parsed[name] = value
+                # What the source sent under the field's own name goes before what is
+                # made from the other message attributes.
+                made = {**messages.of(event), **parsed}
+            else:
+                made = messages.of_tool(unmapped)
             event.update(_fields_that_fit(made, event, unmapped))
         if airflow:
             fields = _AIRFLOW_NAMES | {k: name for k, (name, _) in _AIRFLOW_NUMBERS.items()}
