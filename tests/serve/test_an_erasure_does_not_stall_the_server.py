@@ -212,6 +212,23 @@ def test_a_store_in_use_is_answered_with_the_key_was_kept(
     assert not _key_is_there(home)
 
 
+def test_holds_that_cannot_be_locked_are_answered_with_the_file(home: Path) -> None:
+    (home / "registries" / ".delete.lock").mkdir(parents=True, exist_ok=True)
+
+    async def scenario() -> httpx.Response:
+        async with _client(home) as client:
+            return await _erase(client, "pii/erase")
+
+    answer = asyncio.run(asyncio.wait_for(scenario(), 60))
+
+    assert answer.status_code == 503, answer.text
+    detail = answer.json()["detail"]
+    assert "the key was kept and nothing was erased" in detail
+    assert "registries/.delete.lock: the legal holds cannot be locked" in detail
+    assert "subj" not in detail and str(home) not in detail
+    assert _key_is_there(home)
+
+
 @pytest.mark.parametrize("after_the_erasure", [True, False])
 def test_another_failure_does_not_say_that_the_key_was_kept(
     home: Path, monkeypatch: pytest.MonkeyPatch, after_the_erasure: bool
