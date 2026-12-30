@@ -21,4 +21,4 @@ postgres:16-alpine
 python:3.12-slim
 python:3.14-alpine
 registry:2@sha256:a3d8aaa63ed8681a604f1dea0aa03f100d5895b6a58ace528858a7b332415373
-testcontainers/ryuk:0.8.1
+testcontainers/ryuk:0.14.0
