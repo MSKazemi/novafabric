@@ -626,6 +626,10 @@ told apart from one that ran because nobody answered: `io.novafabric.hold`
 `io.novafabric.hold_error_type` (the exception class name; its message is not
 kept). A call that was not run has `status: "denied"`.
 
+If a decorator under `record.tool` completes the arguments (it passes a session or a client that
+the caller does not), the arguments cannot be matched to the function's signature. The call is
+held and recorded all the same, but its record has no arguments and replay does not serve it.
+
 Limits:
 
 - This is a check inside your process, not a security boundary: code that calls

@@ -298,6 +298,52 @@ def test_a_decorator_that_completes_the_arguments_does_not_skip_the_hold(
     assert ran == []
 
 
+@pytest.mark.parametrize("approved", [False, True])
+@pytest.mark.parametrize("is_async", [False, True])
+def test_a_call_that_a_decorator_completes_is_recorded(is_async: bool, approved: bool) -> None:
+    """Only the decorator's own arguments bind the signature; the body still runs or is denied."""
+    ran: list[str] = []
+
+    def drop(session: str, table: str) -> str:
+        ran.append(table)
+        return table
+
+    async def drop_async(session: str, table: str) -> str:
+        return drop(session, table)
+
+    held = record.tool(hold=lambda _r: approved, hold_fail_closed=True)(
+        _with_session(drop_async if is_async else drop)
+    )
+    with _capturing() as records, contextlib.suppress(record.ToolDeniedError):
+        asyncio.run(held("users")) if is_async else held("users")
+
+    assert ran == (["users"] if approved else [])
+    [rec] = records
+    assert _evidence(rec)[:2] == (("approved", True) if approved else ("denied", False))
+    assert rec["status"] == ("success" if approved else "denied")
+    # What the tool was really given is not known, so replay must not serve this record.
+    assert rec["extensions"][codec.RESULT_CODEC_EXT] == codec.CODEC_NOT_SERVABLE
+    assert "could not be matched" in rec["extensions"][codec.NOT_SERVABLE_REASON_EXT]
+
+
+@pytest.mark.parametrize("is_async", [False, True])
+def test_a_call_that_the_function_itself_refuses_is_not_recorded(is_async: bool) -> None:
+    ran: list[int] = []
+
+    async def send_async(amount: int) -> None:
+        ran.append(amount)
+
+    def send_sync(amount: int) -> None:
+        ran.append(amount)
+
+    send = record.tool(hold=lambda _r: True)(send_async if is_async else send_sync)
+    with _capturing() as records, pytest.raises(TypeError):
+        asyncio.run(send(1, 2)) if is_async else send(1, 2)
+
+    assert ran == []
+    assert records == []
+
+
 def test_a_decider_with_an_async_call_method_is_refused() -> None:
     class Decider:
         async def __call__(self, request: Any) -> bool:

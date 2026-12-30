@@ -42,6 +42,10 @@ if TYPE_CHECKING:
     from novafabric.capture.record import ToolSpec
 
 #: Why a record is not servable when payload capture was off.
+#: The arguments did not fit the signature but the call did not end in ``TypeError``:
+#: a decorator under ``record.tool`` completed them, so the record cannot say what ran.
+UNBOUND_REASON = "the arguments could not be matched to the tool's signature"
+
 PAYLOADS_OFF_REASON = (
     "arguments and result were not recorded: payload capture was off at capture "
     "time (capture level below forensic) -- re-capture with payload capture enabled "
@@ -56,9 +60,10 @@ def _now() -> str:
 class _Pending:
     """One decorated call between its start and its record."""
 
-    __slots__ = ("spec", "call", "tool_call_id", "started", "t0", "boundary", "token")
+    __slots__ = ("spec", "call", "tool_call_id", "started", "t0", "boundary", "token", "bound")
 
-    def __init__(self, spec: ToolSpec, call: codec.CanonicalCall) -> None:
+    def __init__(self, spec: ToolSpec, call: codec.CanonicalCall, *, bound: bool) -> None:
+        self.bound = bound
         self.spec = spec
         self.call = call
         self.tool_call_id = new_ulid()
@@ -115,7 +120,11 @@ class PythonToolHook:
         try:
             value = fn(*args, **kwargs)
         except Exception as exc:
-            self._finish(pending, pending.close(), error=exc, verdict=_verdict(fn))
+            nested = pending.close()
+            # An unmatched call that ends in TypeError is the function refusing its
+            # arguments before the body ran: nothing to record.
+            if pending.bound or not isinstance(exc, TypeError):
+                self._finish(pending, nested, error=exc, verdict=_verdict(fn))
             raise
         except BaseException:
             pending.close()
@@ -134,7 +143,11 @@ class PythonToolHook:
         try:
             value = await fn(*args, **kwargs)
         except Exception as exc:
-            self._finish(pending, pending.close(), error=exc, verdict=_verdict(fn))
+            nested = pending.close()
+            # An unmatched call that ends in TypeError is the function refusing its
+            # arguments before the body ran: nothing to record.
+            if pending.bound or not isinstance(exc, TypeError):
+                self._finish(pending, nested, error=exc, verdict=_verdict(fn))
             raise
         except BaseException:
             pending.close()
@@ -148,16 +161,17 @@ class PythonToolHook:
     def _start(
         spec: ToolSpec, args: tuple[Any, ...], kwargs: dict[str, Any]
     ) -> _Pending | None:
-        """``None`` when the call does not bind: the function raises the same
-        ``TypeError`` before its body runs, and nothing is recorded."""
+        """``None`` when no record can be made; the call still runs."""
+        bound = True
         try:
             call = codec.canonical_call(spec.signature, spec.ignore, args, kwargs)
         except TypeError:
-            return None
+            bound = False
+            call = codec.CanonicalCall(arguments=None, not_canonical=UNBOUND_REASON)
         except Exception:  # noqa: BLE001 -- capture must never block the workload
             call = codec.CanonicalCall(arguments=None, not_canonical="arguments could not be bound")
         try:
-            return _Pending(spec, call)
+            return _Pending(spec, call, bound=bound)
         except Exception as exc:  # noqa: BLE001 -- counted, never raised into the workload
             note_capture_failure("record.tool", TOOL_CALLS_STREAM, exc)
             return None
