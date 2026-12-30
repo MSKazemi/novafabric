@@ -132,7 +132,10 @@ def test_percentile_is_nearest_rank() -> None:
         bench.percentile([], 50)
 
 
-def test_capture_records_one_call_per_scenario(tmp_path: Path, base_url: str) -> None:
+@pytest.mark.parametrize("masked", [False, True], ids=["stored", "content masked"])
+def test_capture_records_one_call_per_scenario(
+    tmp_path: Path, base_url: str, masked: bool
+) -> None:
     port = int(base_url.rsplit(":", 1)[1].split("/")[0])
     registry_file = tmp_path / "registry.yaml"
     _load("registry").write_registry(registry_file, port)
@@ -142,11 +145,13 @@ def test_capture_records_one_call_per_scenario(tmp_path: Path, base_url: str) ->
     env["NOVAFABRIC_HOME"] = str(tmp_path / "home")
     env["NOVAFABRIC_AUDIT_LOG_PATH"] = str(tmp_path / "audit.log")
     env["NOVAFABRIC_URL_REGISTRY"] = str(registry_file)
+    env["PYTHONPATH"] = os.pathsep.join(filter(None, [str(EXAMPLE), env.get("PYTHONPATH")]))
+    masker = ["--masker", _load("demo").MASKER] if masked else []
     runs = tmp_path / "runs"
     result = subprocess.run(
         [
             sys.executable, "-m", "novafabric.cli.main", "capture",
-            "--output-dir", str(runs), "--",
+            "--output-dir", str(runs), *masker, "--",
             sys.executable, str(EXAMPLE / "client.py"), "--base-url", base_url,
         ],
         capture_output=True, text=True, env=env, cwd=tmp_path, timeout=120,
@@ -162,6 +167,13 @@ def test_capture_records_one_call_per_scenario(tmp_path: Path, base_url: str) ->
     assert sorted(c["status"] for c in calls) == ["error", "error", "success", "success", "success"]
     # What demo.py joins to the receipts: the id each answer carried, none for the timeout.
     assert sorted(_load("demo").response_ids(capsule)) == ["id-1", "id-2", "id-4", "id-5"]
+    # The demo asks capture to keep none of what was asked or answered.
+    sent_or_answered = (b"synthetic demo question", b"synthetic answer", b"requested failure")
+    holding = {
+        text for path in capsule.rglob("*") if path.is_file()
+        for text in sent_or_answered if text in path.read_bytes()
+    }
+    assert holding == (set() if masked else set(sent_or_answered))
 
 
 def test_the_demo_reads_only_finished_receipts(tmp_path: Path) -> None:
