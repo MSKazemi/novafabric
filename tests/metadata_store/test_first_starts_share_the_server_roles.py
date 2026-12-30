@@ -21,7 +21,7 @@ pytestmark = pytest.mark.xdist_group("metadata-store-postgres")
 def postgres_url() -> Iterator[str]:
     """A server of its own: the roles must not exist yet."""
     try:
-        from testcontainers.postgres import PostgresContainer
+        from testcontainers.community.postgres import PostgresContainer
     except ImportError:
         pytest.skip("testcontainers not installed")
 

@@ -114,7 +114,7 @@ def test_v002_runs_the_guard_before_any_ddl(monkeypatch: pytest.MonkeyPatch, ste
 def postgres_url():  # type: ignore[no-untyped-def]
     """A fresh, isolated Postgres per test (this module creates roles and RLS)."""
     try:
-        from testcontainers.postgres import PostgresContainer
+        from testcontainers.community.postgres import PostgresContainer
     except ImportError:
         pytest.skip("testcontainers not installed")
     with started_container(

@@ -4094,7 +4094,7 @@ dev = [
     { name = "ruff", specifier = ">=0.9" },
     { name = "signxml", specifier = ">=5.1.0" },
     { name = "sqlfluff", specifier = ">=3.0" },
-    { name = "testcontainers", specifier = ">=4.0" },
+    { name = "testcontainers", specifier = ">=4.16" },
     { name = "trove-classifiers", specifier = ">=2024.1.31" },
     { name = "types-pyyaml", specifier = ">=6.0" },
     { name = "watchdog", specifier = ">=4.0.0" },

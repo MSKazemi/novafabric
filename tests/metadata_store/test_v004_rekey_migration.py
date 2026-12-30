@@ -29,7 +29,7 @@ pytestmark = pytest.mark.xdist_group("metadata-store-postgres")
 def postgres_url():
     """A fresh, isolated Postgres per test — this module rewrites `runs`."""
     try:
-        from testcontainers.postgres import PostgresContainer
+        from testcontainers.community.postgres import PostgresContainer
     except ImportError:
         pytest.skip("testcontainers not installed")
 
