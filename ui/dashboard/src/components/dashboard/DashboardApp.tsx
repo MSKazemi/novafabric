@@ -717,7 +717,7 @@ function DashboardInner() {
           {tab === 'export' && <ExportCenter onNavigate={handleTabChange} />}
           {tab === 'eval' && <EvalTab onOpenForm={handleOpenCommandForm} />}
           {tab === 'risk' && <RiskTab onNavigate={handleTabChange} />}
-          {tab === 'storage' && <StorageTab />}
+          {tab === 'storage' && <StorageTab serverReachable={serverReachable} />}
           {tab === 'incidents' && <IncidentsTab serverReachable={serverReachable} onCountChange={handleCountChange('incidents')} />}
           {tab === 'spine' && <SpineTab onNavigate={handleTabChange} />}
           {tab === 'ops' && <OpsTab serverReachable={serverReachable} />}

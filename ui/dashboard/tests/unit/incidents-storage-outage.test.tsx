@@ -2,17 +2,25 @@
  * What the Incidents and Storage views read before a server outage is not current: it is marked
  * stale and never shown green, and it is read again when the server is back.
  */
-import { act, cleanup, render, screen } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const incidentList = vi.fn();
+const storageStats = vi.fn();
 
 vi.mock('@/lib/api', async (orig) => ({
   ...(await orig<typeof import('@/lib/api')>()),
-  api: { incidentList: () => incidentList() },
+  api: {
+    incidentList: () => incidentList(),
+    storageStats: () => storageStats(),
+    collectorStatus: async () => ({ detected: true, stale: false, age_seconds: 1, spool_lag: 3 }),
+    storageManifestChain: async () => ({ configured: true, available: true, entries: [] }),
+    storageValidate: async () => ({ ok: true }),
+  },
 }));
 
 import IncidentsTab from '@/components/dashboard/tabs/IncidentsTab';
+import StorageTab from '@/components/dashboard/tabs/StorageTab';
 import { ToastProvider } from '@/lib/ToastContext';
 
 const INCIDENT = {
@@ -29,6 +37,7 @@ const rowState = () => screen.getByTestId('record-state').textContent;
 
 beforeEach(() => {
   incidentList.mockReset();
+  storageStats.mockReset();
   // The table is virtualised: without sizes jsdom renders no row.
   vi.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockReturnValue(600);
   vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockReturnValue(1024);
@@ -75,5 +84,38 @@ describe('Incidents tab during an outage', () => {
     expect(screen.queryByText('No incidents recorded.')).toBeNull();
     expect(screen.getByText('No incidents in the last read.')).toBeInTheDocument();
     expect(stale()).toBeInTheDocument();
+  });
+});
+
+describe('Storage tab during an outage', () => {
+  const STATS = { configured: true, backend_type: 'local-wal', total_chunks: 7 };
+  const view = (serverReachable: boolean) => (
+    <ToastProvider><StorageTab serverReachable={serverReachable} /></ToastProvider>
+  );
+
+  it('marks its figures stale, drops the green check, and reads again when the server is back', async () => {
+    storageStats.mockResolvedValue(STATS);
+    const tab = render(view(true));
+    await screen.findByText('Spool lag');
+    fireEvent.click(screen.getByRole('button', { name: 'Validate WORM setup' }));
+    await screen.findByText('✓ valid');
+    expect(stale()).toBeNull();
+
+    tab.rerender(view(false));
+    expect(stale()).toBeInTheDocument();
+    expect(screen.getByRole('status', { name: 'Server unreachable' })).toHaveTextContent('read before');
+    expect(screen.queryByText('✓ valid')).toBeNull();
+
+    let answer!: (v: unknown) => void;
+    storageStats.mockReturnValue(new Promise((r) => { answer = r; }));
+    tab.rerender(view(true));
+    await flush();
+    expect(storageStats).toHaveBeenCalledTimes(2);
+    expect(stale()).toBeInTheDocument();
+
+    answer(STATS);
+    await flush();
+    expect(stale()).toBeNull();
+    expect(screen.queryByText('✓ valid')).toBeNull();
   });
 });

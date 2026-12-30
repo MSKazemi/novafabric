@@ -5,7 +5,7 @@
  *   nova rebuild-metadata-db         → disaster-recovery rebuild (gated)
  *   nova export-system-card          → sealed system/audit card
  */
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { api, type RebuildSource } from '../../../lib/api';
 import { useMutation } from '../../../lib/useMutation';
 import { useUrlState } from '../../../lib/useUrlState';
@@ -28,6 +28,8 @@ import { CHAIN_WRITER, chainWarnings, emptyChainText, type ChainEntry, type Mani
 import { novaCommand, orPlaceholder } from '../../../lib/shell';
 import { Loading } from '../helpers';
 import EmptyState from '../../ui/EmptyState';
+import { DataStateBadge } from '../triage/StateBadge';
+import { useOutage } from '../../../lib/useOutage';
 
 function Stat({ label, value }: { label: string; value: React.ReactNode }) {
   return (
@@ -119,7 +121,7 @@ function namedStoreText({ configured, backend }: RebuildSource): string {
   return `${none}: NOVA_OCS_BACKEND names ${backend}, but not the settings to open it.`;
 }
 
-export default function StorageTab() {
+export default function StorageTab({ serverReachable = true }: { serverReachable?: boolean } = {}) {
   const [stats, setStats] = useState<Awaited<ReturnType<typeof api.storageStats>> | null>(null);
   const [collector, setCollector] = useState<Awaited<ReturnType<typeof api.collectorStatus>> | null>(null);
   const [chain, setChain] = useState<ManifestChain | null>(null);
@@ -129,19 +131,33 @@ export default function StorageTab() {
   const [statsError, setStatsError] = useState<unknown>(null);
   const [collectorError, setCollectorError] = useState<unknown>(null);
 
+  // A new load starts a new round: an older round's late answer is dropped.
+  const round = useRef(0);
   const load = () => {
+    const mine = ++round.current;
+    const current = () => mine === round.current;
     setStatsError(null);
     setCollectorError(null);
-    api.storageStats().then(setStats).catch((e) => { setStats(null); setStatsError(e); });
-    api.collectorStatus().then(setCollector).catch((e) => { setCollector(null); setCollectorError(e); });
     setChainLoading(true);
     setChainError(null);
-    api.storageManifestChain(50)
-      .then(setChain)
-      .catch((e) => { setChain(null); setChainError(e instanceof Error ? e.message : String(e)); })
-      .finally(() => setChainLoading(false));
+    void Promise.all([
+      api.storageStats()
+        .then((s) => { if (current()) setStats(s); })
+        .catch((e) => { if (current()) { setStats(null); setStatsError(e); } }),
+      api.collectorStatus()
+        .then((c) => { if (current()) setCollector(c); })
+        .catch((e) => { if (current()) { setCollector(null); setCollectorError(e); } }),
+      api.storageManifestChain(50)
+        .then((c) => { if (current()) setChain(c); })
+        .catch((e) => {
+          if (current()) { setChain(null); setChainError(e instanceof Error ? e.message : String(e)); }
+        })
+        .finally(() => { if (current()) setChainLoading(false); }),
+    ]).then(() => { if (current()) outage.answered(); });
   };
   useEffect(load, []);
+  // What was read before an outage is not current; it is read again when the server is back.
+  const outage = useOutage(serverReachable, load);
 
   const validate = useMutation(() => api.storageValidate(), { silentSuccess: true });
   const inspect = useMutation((rid: string) => api.storageInspect(rid), { silentSuccess: true });
@@ -149,6 +165,9 @@ export default function StorageTab() {
   const rebuild = useMutation(() => api.rebuildMetadataDb(), {
     successMessage: (r) => `Rebuilt — ${r.capsules_found ?? 0} capsules`,
   });
+  // A check that passed before an outage says nothing about the setup now.
+  const resetValidation = validate.reset;
+  useEffect(() => { if (!serverReachable) resetValidation(); }, [serverReachable, resetValidation]);
   const rebuildGate = useActionAvailability(FEATURE_CAPABILITY.dbRebuild);
   const cardGate = useActionAvailability(FEATURE_CAPABILITY.systemCard);
 
@@ -180,6 +199,18 @@ export default function StorageTab() {
       help="WORM stats and the manifest chain are read-only. The metadata DB rebuild is confirmation-gated per the safe-mutations policy; schema upgrades run from the command line only."
       actions={<ActionButton onClick={load} variant="ghost" size="sm">Refresh</ActionButton>}
     >
+      {outage.outdated && (
+        <p
+          role="status"
+          aria-label={serverReachable ? 'Read before an outage' : 'Server unreachable'}
+          className="flex flex-wrap items-center gap-2 text-xs text-[var(--color-status-failure)]"
+        >
+          <DataStateBadge state="stale" />
+          {serverReachable ? 'The server is back and is being read again.' : 'The server is unreachable.'}
+          {' '}What is shown below was read before and is not current.
+        </p>
+      )}
+
       {/* Storage stats */}
       <section className="space-y-2">
         <h3 className="text-xs font-semibold text-[var(--color-text-muted)] uppercase tracking-wider">Object store (WORM)</h3>
