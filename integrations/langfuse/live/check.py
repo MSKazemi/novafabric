@@ -580,7 +580,9 @@ def compare_coexistence(
                 (row.get("usageDetails") or {}).get("output", 0))
                for row in of_type("GENERATION")),
         sorted((call["gen_ai.response.model"], call["status"] == "error",
-                call["gen_ai.usage.input_tokens"], call["gen_ai.usage.output_tokens"])
+                # The capsule states no count for a call whose provider reported none.
+                call.get("gen_ai.usage.input_tokens", 0),
+                call.get("gen_ai.usage.output_tokens", 0))
                for call in models),
         "model calls in Langfuse, against the capsule")
     expect(
