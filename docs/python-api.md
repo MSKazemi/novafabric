@@ -641,9 +641,9 @@ not recorded, also when `hold=` denied it: Python refuses such a call before any
 code runs.
 
 A plain function can return something still to be awaited, for example an `async` function under
-a wrapper that is not `async`. A coroutine or an `asyncio` future is then recorded when it has been
-awaited or has finished, and replay does not serve that record. A future that is cancelled is
-recorded as an error with that reason. A coroutine that is never awaited leaves no record. Under capture, reading a failed future's outcome also stops `asyncio` from
+a wrapper that is not `async`. A coroutine, an `asyncio` future or a `concurrent.futures.Future`
+(what `executor.submit` returns) is then recorded when it has been awaited or has finished, and replay
+does not serve that record. A future that is cancelled is recorded as an error with that reason. A coroutine that is never awaited leaves no record. Under capture, reading a failed future's outcome also stops `asyncio` from
 logging that its exception was never retrieved. Any other awaitable is handed back as it is, and
 its record says that how the call ended is unknown.
 

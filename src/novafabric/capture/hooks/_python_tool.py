@@ -19,6 +19,7 @@ unchanged.
 from __future__ import annotations
 
 import asyncio
+import concurrent.futures
 import functools
 import inspect
 import time
@@ -55,6 +56,11 @@ UNKNOWN_BODY_REASON = "it is unknown whether the function body ran"
 #: A plain call returned something to await. Replay could only hand back a value.
 AWAITED_REASON = (
     "the result came from awaiting what the function returned, which replay cannot hand back"
+)
+
+#: A plain call returned a thread or process pool future.
+FUTURE_REASON = (
+    "the result came from a future the function returned, which replay cannot hand back"
 )
 
 #: An awaitable that is neither a coroutine nor a future is handed back untouched.
@@ -184,8 +190,9 @@ class PythonToolHook:
         if inspect.iscoroutine(value):
             pending.later = AWAITED_REASON
             return self._when_awaited(pending, value, verdict)
-        if asyncio.isfuture(value):
-            pending.later = AWAITED_REASON
+        threaded = isinstance(value, concurrent.futures.Future)
+        if threaded or asyncio.isfuture(value):
+            pending.later = FUTURE_REASON if threaded else AWAITED_REASON
             with fail_open("record.tool", TOOL_CALLS_STREAM):
                 done = begin_call(TOOL_CALLS_STREAM)
                 value.add_done_callback(
@@ -216,7 +223,7 @@ class PythonToolHook:
 
     def _finish_future(
         self, pending: _Pending, verdict: Verdict | None, done: Callable[[], bool],
-        future: asyncio.Future[Any],
+        future: asyncio.Future[Any] | concurrent.futures.Future[Any],
     ) -> None:
         try:
             if future.cancelled():

@@ -8,6 +8,7 @@ which of those happened.
 from __future__ import annotations
 
 import asyncio
+import concurrent.futures
 import contextlib
 import functools
 import inspect
@@ -485,6 +486,40 @@ def test_a_returned_task_that_is_cancelled_still_leaves_a_record() -> None:
     jsonschema.validate(rec, _SCHEMA)
     assert rec["status"] == "error"
     assert "was cancelled" in _not_servable_reason(rec)
+
+
+@pytest.mark.parametrize("outcome", ["success", "error", "cancelled"])
+def test_a_returned_thread_future_is_recorded_when_it_has_finished(outcome: str) -> None:
+    release, recorded = threading.Event(), threading.Event()
+
+    def body() -> int:
+        release.wait(10)
+        if outcome == "error":
+            raise ValueError("no")
+        return 7
+
+    with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool, _capturing() as records:
+        if outcome == "cancelled":
+            pool.submit(release.wait, 10)  # the one worker is busy: the next job can be cancelled
+
+        @record.tool
+        def send() -> Any:
+            return pool.submit(body)
+
+        future = send()
+        assert isinstance(future, concurrent.futures.Future)
+        assert records == []  # it has not ended
+        future.add_done_callback(lambda _future: recorded.set())  # runs after the record's
+        if outcome == "cancelled":
+            assert future.cancel()
+        release.set()
+        assert recorded.wait(10)
+
+    [rec] = records
+    jsonschema.validate(rec, _SCHEMA)
+    assert rec["status"] == ("success" if outcome == "success" else "error")
+    reason = _not_servable_reason(rec)
+    assert ("was cancelled" if outcome == "cancelled" else "a future the function returned") in reason
 
 
 @pytest.mark.parametrize("approved", [True, False])
