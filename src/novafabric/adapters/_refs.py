@@ -6,6 +6,9 @@ from urllib.parse import SplitResult, urlsplit, urlunsplit
 
 #: A query or fragment of ``name=value`` pairs, in a reference that is not a URL.
 _PARAMETERS = re.compile(r"[?#][^?#]*=")
+#: A ``:secret@`` still there after cleaning, whatever stands before it. A pinned
+#: ``name:tag@sha256:...`` is the one form of it that is not a password.
+_LEFT_PASSWORD = re.compile(r":[^/@]*@(?!sha(?:256|512):)")
 
 
 def clean_ref(ref: str) -> str:
@@ -15,8 +18,16 @@ def clean_ref(ref: str) -> str:
     ``name=value`` pair.
 
     Raises:
-        ValueError: *ref* cannot be parsed, so it cannot be told what of it is a credential.
+        ValueError: *ref* cannot be parsed, or what may be a password would be left in
+            it (an odd user name, a URL inside a URL), so it cannot be kept.
     """
+    cleaned = _cleaned(ref)
+    if _LEFT_PASSWORD.search(cleaned):
+        raise ValueError("what may be a password is left in the reference")
+    return cleaned
+
+
+def _cleaned(ref: str) -> str:
     parts = urlsplit(ref)
     if not (parts.scheme or parts.netloc):
         found = _PARAMETERS.search(ref)
@@ -40,7 +51,9 @@ def _split_password(parts: SplitResult) -> bool:
     if "@" in parts.netloc or "@" not in parts.path + parts.query + parts.fragment:
         return False
     try:
-        parts.port  # noqa: B018 -- raises when what follows the ":" is not a number
+        port = parts.port  # raises when what follows the ":" is not a number
     except ValueError:
         return True
-    return False
+    # A password that starts with digits reads as a port: "user:12/rest@host".
+    host = parts.hostname or ""
+    return port is not None and "." not in host and ":" not in host and host != "localhost"

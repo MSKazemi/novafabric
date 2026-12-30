@@ -48,8 +48,9 @@ Every entry carries `digest` with `digest_source`:
 `ref` is always your own statement. Userinfo, query and fragment are removed from a URL; a URL that
 cannot be parsed is left out (`ref_rejected`) and the digest is kept. Both behaviours first ship in
 0.124.0. A `revision` is cleaned in the same way (`revision_rejected`), and so are a name such as
-`user:password@host/path` and a `?name=value` part of a name that is not a URL. A credential that is
-part of a path is kept: do not put one there.
+`user:password@host/path` and a `?name=value` part of a name that is not a URL. A value in which a
+password could still be left (an unusual user name, a URL inside a URL) is left out like one that
+cannot be parsed. A credential that is part of a path is kept: do not put one there.
 
 A file's digest is its SHA-256. A directory's is the SHA-256 of the line `novafabric-tree-v1`
 followed by one `[relative path, size, sha256]` JSON line per file, sorted by path; empty
