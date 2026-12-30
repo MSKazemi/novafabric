@@ -58,6 +58,10 @@ _FIELDS: Final = "core,basic,model,usage"
 MAX_PAGE_SIZE: Final = 1000
 _MAX_CURSOR_CHARS: Final = 4096
 _MAX_ID_CHARS: Final = 512
+#: The instrumentation scope of the spans built here. It has no version, because a
+#: reply does not say which Langfuse version sent it, so ``producer_support`` is
+#: ``unidentified``.
+_SCOPE: Final = "novafabric-langfuse-import"
 
 #: Observation type → ``gen_ai.operation.name``. Other types say nothing the
 #: importer records, so their spans are only counted.
@@ -503,7 +507,7 @@ def to_otlp_json(read: ObservationRead) -> dict[str, Any]:
     ids: this is input for the importer, not something to send to a collector.
     """
     spans = [_span(observation, read.trace_id) for observation in read.observations]
-    return {"resourceSpans": [{"scopeSpans": [{"spans": spans}]}]}
+    return {"resourceSpans": [{"scopeSpans": [{"scope": {"name": _SCOPE}, "spans": spans}]}]}
 
 
 def map_observations(

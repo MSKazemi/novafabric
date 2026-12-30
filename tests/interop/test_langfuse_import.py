@@ -585,6 +585,9 @@ def test_observation_types_become_importer_records() -> None:
     assert result.spans_seen == 4
     assert result.skipped_spans == 1
     assert result.status_reasons == []
+    # The reader is the named source; the reply states no server version.
+    assert result.producers == ["novafabric-langfuse-import"]
+    assert result.producer_support == "unidentified"
 
 
 def test_nothing_is_invented_for_fields_the_source_did_not_send() -> None:
