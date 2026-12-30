@@ -5,7 +5,10 @@ Train worker. Ray is not a NovaFabric dependency; install it yourself. This adap
 NovaFabric 0.124.0. Most tests use a stand-in for
 `ray.train`. Four ran on 2026-12-24 on a real Ray 2.61.0, with two workers on one Linux machine: a
 complete run, a worker that raises, a worker that is killed, and a restart from a checkpoint. No
-multi-node cluster was tried.
+multi-node cluster was tried. A fifth, on 2026-12-30, linked a restart to the attempt it resumed.
+
+Dataset and model references, restored checkpoints and the report fields about them are not in a
+release yet (they follow 0.128.0).
 
 ```python
 from novafabric.adapters.ray_train import capture_train_worker, record_checkpoint
@@ -30,8 +33,9 @@ Ray Core. A replay divergence is raised too.
 |---|---|
 | `worker` | `world_rank`, `world_size`, `local_rank`, `node_rank`, `experiment_name` as `ray.train.get_context()` reports them; a missing one was not readable. Environment variables are not used. |
 | `checkpoints` | One entry per `record_checkpoint` call, at most 100 (`checkpoints_dropped` counts the rest). |
+| `restored_checkpoints`, `datasets`, `models` | The same for `record_restored_checkpoint`, `record_dataset` and `record_model`; present only when called. |
 
-Checkpoint entries carry `digest` with `digest_source`:
+Every entry carries `digest` with `digest_source`:
 
 - `verified`: this process read the bytes and computed the digest. It says what was on disk at
   that moment, not that training produced it or that the copy at `ref` is the same.
@@ -45,6 +49,34 @@ cannot be parsed is left out (`ref_rejected`) and the digest is kept. Both behav
 A file's digest is its SHA-256. A directory's is the SHA-256 of the line `novafabric-tree-v1`
 followed by one `[relative path, size, sha256]` JSON line per file, sorted by path; empty
 directories do not count.
+
+## Link datasets and models
+
+```python
+from novafabric.adapters.ray_train import record_dataset, record_model
+
+# inside the captured loop
+record_dataset(shard_dir, ref="s3://bucket/sales", revision="2026-12-01")
+record_model(ref="models:/base/3", digest="sha256:<hex from your registry>")
+```
+
+Only the reference, your `revision` and a digest are kept, never the data or the weights. The
+digest is computed as for a checkpoint, so the same files give the same value later, and you can
+check the link by recording them again. A path larger than the limits below is recorded without a
+verified digest (`not_verified_reason`). A name is your statement: use the same `ref` on every
+worker that reads the same files, and another one for each shard.
+
+## Link a restart to the attempt it resumed
+
+```python
+saved = ray.train.get_checkpoint()
+if saved is not None:
+    with saved.as_directory() as folder:
+        record_restored_checkpoint(folder)
+```
+
+Record what you save with `record_checkpoint` **before** `ray.train.report`. A restarted worker
+that records the restored directory has the same digest, and the report links the two capsules.
 
 ## What a failed worker leaves
 
@@ -96,10 +128,39 @@ print(report.completeness, report.missing_ranks, report.not_successful)
 - With an elastic number of workers there is no single expected number, and a run whose size
   changed reads `partial`.
 - A directory you did not collect cannot be noticed if its rank has another, successful capsule.
+- `restored_from` lists `run_id`, `from_run_id`, `digest` and `digest_source` for each restored
+  checkpoint that another capsule in the set recorded. A link says that both recorded the same
+  bytes; with `self_reported`, at least one side did not compute the digest.
+- `unlinked_restores` names the capsules that restored a checkpoint no capsule in the set
+  recorded, or one with no digest. **The lineage is then partial**: a killed worker took its
+  records with it, the capsule was not collected, or the checkpoint came from another run.
+  It does not change `completeness`, which is about the ranks of this run.
+- `references` lists each dataset and model with the capsules that recorded it.
+  `reference_conflicts` names those recorded under one name with two digests or two revisions.
+  It does not change `completeness` either.
 - Rank, size and name are what the workers recorded, not proof that they ran.
 - Each worker has a `seal` and a `signer`, with the meaning and the limits they have for
   [Ray Core](ray-core.md#what-can-be-claimed-falsely): a broken or removed seal is rejected as
   `invalid_seal`, `absent` means not sealed.
+
+## A signed bundle of the run
+
+When [sealing is configured](../novaseal-configuration.md) (`nova seal init`), each worker capsule
+is sealed. One signed Evidence Bundle can then hold all of them
+([`nova evidence export-selection`](../cli-reference.md#nova-evidence-export-selection-experimental), experimental):
+
+```bash
+openssl genpkey -algorithm ed25519 -out bundle.pem
+openssl pkey -in bundle.pem -pubout -out bundle.pub.pem
+ls capsules > runs.txt   # every execution, the unfinished ones too
+nova evidence export-selection $(dirname capsules/*/capsule.yaml) \
+    --population runs.txt --key bundle.pem --require-seal --output run.zip
+nova verify run.zip --public-key bundle.pub.pem
+```
+
+`--require-seal` refuses a capsule that has no seal. A killed worker left no capsule to include:
+the bundle names it as left out and `nova verify` reports a PARTIAL hand-over. The bundle does not
+show that `runs.txt` is every execution, and it does not contain the completeness report.
 
 ## Limits
 
@@ -108,11 +169,11 @@ print(report.completeness, report.missing_ranks, report.not_successful)
 - A link or special file anywhere in the checkpoint means no verified digest. Links in the
   directories *above* the path you pass are followed.
 - Only calls from the thread running the loop are recorded.
-- Each rank and each restart writes its own capsule on the node that ran it. Attempts are not
-  linked to each other.
+- Each rank and each restart writes its own capsule on the node that ran it. Attempts are linked
+  only by a restored checkpoint that you record; a capsule does not say which attempt it is.
 - Ray Tune trials are not recorded. In Ray 2.61 a training worker cannot ask which trial it
   belongs to: `get_trial_id()` and the other trial calls of `ray.train.get_context()` raise an
   error. If you start one training run per trial, give each its own `RunConfig(name=...)`; it is
   recorded as `experiment_name`. MLflow runs are not recorded either.
-- Checkpoint contents, datasets and the loop's arguments are not copied into the capsule. These
-  capsules cannot re-run the training.
+- Checkpoint contents, datasets, model weights and the loop's arguments are not copied into the
+  capsule. These capsules cannot re-run the training.

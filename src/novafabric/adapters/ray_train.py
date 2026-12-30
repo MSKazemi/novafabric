@@ -12,9 +12,13 @@ One Run Capsule per **observed execution** of a training loop on one worker::
 Ray is never imported at module import and is not a NovaFabric dependency. Rank and world size
 come from ``ray.train.get_context()`` inside the worker; environment variables are not read.
 
-A checkpoint digest is ``verified`` only when this process read the bytes itself, within the
-size and count limits and without following a link. A digest the caller passes and we did not
-compute is ``self_reported``. No checkpoint content is copied into the capsule.
+The loop may also name what it used: :func:`record_dataset`, :func:`record_model`, and
+:func:`record_restored_checkpoint` for the checkpoint a restarted worker resumed from, which
+links the two executions.
+
+A digest is ``verified`` only when this process read the bytes itself, within the size and
+count limits and without following a link. A digest the caller passes and we did not compute
+is ``self_reported``. No checkpoint, dataset or model content is copied into the capsule.
 
 A capture failure never fails training: the loop runs uncaptured and the failure is logged. The
 refusal of ``NOVAFABRIC_CAPTURE_STRICT`` and a replay divergence are no failures and are raised.
@@ -54,6 +58,7 @@ EXTENSION_KEY = "io.novafabric.ray_train"
 MAX_CHECKPOINT_BYTES = 1 << 30
 MAX_CHECKPOINT_ENTRIES = 1000
 _MAX_DEPTH = 32
+#: Most entries of each kind (checkpoints, restored checkpoints, datasets, models).
 _MAX_CHECKPOINTS = 100
 _MAX_TEXT = 512
 _CHUNK = 1 << 20
@@ -184,19 +189,87 @@ def record_checkpoint(
     ``sha256:<hex>`` from elsewhere. Returns the recorded entry, or ``None`` outside a
     captured worker.
     """
+    return _record(
+        "checkpoints", "checkpoint", path, ref, digest, None, max_bytes, max_entries
+    )
+
+
+def record_restored_checkpoint(
+    path: str | os.PathLike[str] | None = None,
+    *,
+    ref: str | None = None,
+    digest: str | None = None,
+    max_bytes: int = MAX_CHECKPOINT_BYTES,
+    max_entries: int = MAX_CHECKPOINT_ENTRIES,
+) -> dict[str, Any] | None:
+    """Record the checkpoint this worker resumed from. Never raises.
+
+    Call it with the directory of ``ray.train.get_checkpoint()``. The aggregator links this
+    execution to the capsule that recorded the same digest with :func:`record_checkpoint`.
+    Arguments and result are those of :func:`record_checkpoint`.
+    """
+    return _record(
+        "restored_checkpoints", "restored checkpoint", path, ref, digest, None,
+        max_bytes, max_entries,
+    )
+
+
+def record_dataset(
+    path: str | os.PathLike[str] | None = None,
+    *,
+    ref: str | None = None,
+    revision: str | None = None,
+    digest: str | None = None,
+    max_bytes: int = MAX_CHECKPOINT_BYTES,
+    max_entries: int = MAX_CHECKPOINT_ENTRIES,
+) -> dict[str, Any] | None:
+    """Link a dataset to the current worker's capsule, without copying it. Never raises.
+
+    *revision* is the version you name it by. The other arguments and the result are those of
+    :func:`record_checkpoint`.
+    """
+    return _record("datasets", "dataset", path, ref, digest, revision, max_bytes, max_entries)
+
+
+def record_model(
+    path: str | os.PathLike[str] | None = None,
+    *,
+    ref: str | None = None,
+    revision: str | None = None,
+    digest: str | None = None,
+    max_bytes: int = MAX_CHECKPOINT_BYTES,
+    max_entries: int = MAX_CHECKPOINT_ENTRIES,
+) -> dict[str, Any] | None:
+    """Link a model, such as the one training started from. As :func:`record_dataset`."""
+    return _record("models", "model", path, ref, digest, revision, max_bytes, max_entries)
+
+
+def _record(
+    key: str,
+    what: str,
+    path: str | os.PathLike[str] | None,
+    ref: str | None,
+    digest: str | None,
+    revision: str | None,
+    max_bytes: int,
+    max_entries: int,
+) -> dict[str, Any] | None:
     try:
         facet = _CURRENT.get()
         if facet is None:
             return None
-        entries: list[dict[str, Any]] = facet["checkpoints"]
+        entries: list[dict[str, Any]] = facet.get(key, [])
         if len(entries) >= _MAX_CHECKPOINTS:
-            facet["checkpoints_dropped"] = facet.get("checkpoints_dropped", 0) + 1
+            facet[f"{key}_dropped"] = facet.get(f"{key}_dropped", 0) + 1
             return None
         entry = _checkpoint_entry(path, ref, digest, max_bytes, max_entries)
+        if revision is not None:
+            entry["revision"] = _clean(revision)
         entries.append(entry)
+        facet[key] = entries
         return dict(entry)
     except Exception as exc:  # noqa: BLE001 -- capture never fails training
-        logger.warning("novafabric: checkpoint not recorded: %s", type(exc).__name__)
+        logger.warning("novafabric: %s not recorded: %s", what, type(exc).__name__)
         return None
 
 
