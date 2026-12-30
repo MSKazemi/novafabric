@@ -32,6 +32,7 @@ import time
 from collections.abc import Callable
 from typing import Any
 
+from novafabric._capsule_incomplete import unreadable_record_reason
 from novafabric.capture._output_tail import note_stream
 from novafabric.runners._env import forwardable_env, scrub_client_output
 from novafabric.runners._image import (
@@ -793,6 +794,16 @@ class KubernetesRunner:
                 f"{sync_error}\n"
             ).encode()
 
+        # A copy that reports success can still bring records no reader can use.
+        damage = None if sync_error else unreadable_record_reason(spec.capsule_dir)
+        if damage:
+            if stderr_bytes and not stderr_bytes.endswith(b"\n"):
+                stderr_bytes += b"\n"
+            stderr_bytes += (
+                "[novafabric] WARNING: the capsule copied back from the pod is damaged: "
+                f"{damage}\n"
+            ).encode()
+
         if pods_seen > 1:
             stderr_bytes += (
                 f"[novafabric] WARNING: the job had {pods_seen} pods; the output and "
@@ -835,6 +846,9 @@ class KubernetesRunner:
         if sync_error:
             runner_metadata["capsule_sync"] = "failed"
             runner_metadata["capsule_sync_error"] = sync_error
+        elif damage:
+            runner_metadata["capsule_sync"] = "damaged"
+            runner_metadata["capsule_sync_error"] = damage
 
         # B3 / ADR-0272 option E, until the loader can actually reach the pod.
         # This runner injects neither `sitecustomize.py` nor `PYTHONPATH`, so the

@@ -699,6 +699,14 @@ def record_incomplete_reason(capsule_dir: Path) -> str | None:
     """
     if incomplete_capsule_kind(capsule_dir) is not None:
         return CAPTURE_INCOMPLETE_REASON
+    return unreadable_record_reason(capsule_dir)
+
+
+def unreadable_record_reason(capsule_dir: Path) -> str | None:
+    """The stream half of :func:`record_incomplete_reason`: the manifest is not asked.
+
+    For a caller that looks while the capture is still running. Never raises.
+    """
     names, left_out = streams_to_check(capsule_dir)
     scans = [scan_lines(capsule_dir, name, torn_too=True) for name in names]
     found = []
