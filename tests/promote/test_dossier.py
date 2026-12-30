@@ -760,6 +760,23 @@ def test_a_bypass_is_an_override_that_names_no_approver(tmp_path: Path) -> None:
     assert "approval: nobody approved; a bypass skipped the maker-checker checks" in dossier.gaps
 
 
+def test_an_approval_over_a_failed_evaluation_shows_both(tmp_path: Path) -> None:
+    _, base = _experiment(tmp_path, "base")
+    candidate, worse = _experiment(tmp_path, "worse", passes=False)
+    policy, bundles = _approve(tmp_path, candidate)
+
+    dossier = build_dossier(
+        candidate, policy_store=policy, bundle_store=bundles, trust=TRUST,
+        evaluation=_evaluation(base, worse),
+    )
+
+    assert (dossier.approval.status, dossier.approval.approver) == ("approved", "approver")
+    assert dossier.evaluation.status == "FAIL"
+    assert any(gap.startswith("evaluation: FAIL") for gap in dossier.gaps)
+    # The approver's reason stays in the signed record; the dossier is unsigned.
+    assert "Ready after the full review cycle." not in json.dumps(dossier.as_dict())
+
+
 def test_a_dossier_that_finds_everything_in_order_moves_no_stage(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
