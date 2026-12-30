@@ -462,6 +462,54 @@ def test_a_returned_task_is_recorded_when_it_has_finished(fails: bool) -> None:
     assert "awaiting what the function returned" in _not_servable_reason(rec)
 
 
+def test_a_returned_task_that_is_cancelled_still_leaves_a_record() -> None:
+    ran: list[bool] = []
+
+    @record.tool
+    def start() -> Any:
+        ran.append(True)
+        return asyncio.ensure_future(asyncio.sleep(60))
+
+    async def scenario() -> None:
+        task = start()
+        task.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await task
+        await asyncio.sleep(0)
+
+    with _capturing() as records:
+        asyncio.run(scenario())
+
+    assert ran == [True]
+    [rec] = records
+    jsonschema.validate(rec, _SCHEMA)
+    assert rec["status"] == "error"
+    assert "was cancelled" in _not_servable_reason(rec)
+
+
+@pytest.mark.parametrize("approved", [True, False])
+def test_a_partial_that_carries_a_wrapped_signature_keeps_its_record(approved: bool) -> None:
+    ran: list[int] = []
+
+    def pay(account: str, amount: int) -> int:
+        ran.append(amount)
+        return amount
+
+    # Its own signature says it takes two arguments; the partial supplies the first.
+    filled = functools.update_wrapper(functools.partial(pay, "s"), pay)
+    tool = record.tool(hold=lambda _request: approved)(filled)
+
+    with _capturing() as records:
+        if approved:
+            assert tool(5) == 5
+        else:
+            with pytest.raises(record.ToolDeniedError):
+                tool(5)
+
+    assert ran == ([5] if approved else [])
+    assert len(records) == 1
+
+
 def test_another_awaitable_is_handed_back_untouched_and_not_called_known() -> None:
     class Deferred:
         def __await__(self) -> Any:

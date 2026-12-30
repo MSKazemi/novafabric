@@ -518,14 +518,14 @@ class ToolSpec:
 def _may_be_completed(func: Callable[..., Any]) -> bool:
     """False for a function whose signature is its own: Python refuses a call that does
     not fit it before any of the function's code runs."""
-    while isinstance(func, functools.partial):
+    while True:
+        func = getattr(func, "__func__", func)  # a bound method
+        # ``inspect.signature`` follows these on a partial too, so every layer is asked.
+        if hasattr(func, "__wrapped__") or hasattr(func, "__signature__"):
+            return True
+        if not isinstance(func, functools.partial):
+            return not inspect.isfunction(func)
         func = func.func
-    func = getattr(func, "__func__", func)  # a bound method
-    return (
-        not inspect.isfunction(func)
-        or hasattr(func, "__wrapped__")
-        or hasattr(func, "__signature__")
-    )
 
 
 class ToolHandler(Protocol):

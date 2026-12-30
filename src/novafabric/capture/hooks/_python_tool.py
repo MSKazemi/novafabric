@@ -60,6 +60,11 @@ AWAITED_REASON = (
 #: An awaitable that is neither a coroutine nor a future is handed back untouched.
 UNWATCHED_REASON = "the function returned an awaitable object, so how the call ended is unknown"
 
+#: A returned task or future was cancelled. The function had already run.
+CANCELLED_REASON = (
+    "what the function returned was cancelled, so how the call ended is unknown"
+)
+
 #: Why a record is not servable when payload capture was off.
 PAYLOADS_OFF_REASON = (
     "arguments and result were not recorded: payload capture was off at capture "
@@ -215,7 +220,13 @@ class PythonToolHook:
     ) -> None:
         try:
             if future.cancelled():
-                return  # like a cancelled ``await``: no outcome to record
+                # The function ran before it returned this: the call is not lost.
+                pending.later = CANCELLED_REASON
+                self._finish(
+                    pending, pending.boundary.nested,
+                    error=asyncio.CancelledError(), verdict=verdict,
+                )
+                return
             error = future.exception()
             self._finish(
                 pending, pending.boundary.nested,
