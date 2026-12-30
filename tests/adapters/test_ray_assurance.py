@@ -116,3 +116,43 @@ def test_an_attempt_whose_capture_failed_is_never_complete(
     assert report.completeness == "partial"
     assert ray_attempts.FINALIZATION_ERROR_KEY == finalize.FINALIZATION_ERROR_KEY
     assert report.missing_logical_ids == [context.logical_id]
+
+
+def test_a_secret_across_the_cut_of_a_long_model_id_is_not_stored_in_part(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The model id comes from the caller, and a long one is cut to 256 characters.
+    model_id = "m " * 118 + _KEY
+    context = SimpleNamespace(app_name="a", deployment="d", replica_tag="r")
+    serve = SimpleNamespace(
+        get_replica_context=lambda: context, get_multiplexed_model_id=lambda: model_id
+    )
+    monkeypatch.setitem(sys.modules, "ray.serve", serve)
+
+    @capture_request("chat", data_dir=tmp_path)
+    def handle() -> int:
+        return 1
+
+    handle()
+    assert flush(60)
+    (path,) = tmp_path.glob("*/capsule.yaml")
+    stored = yaml.safe_load(path.read_text())["extensions"]["io.novafabric.ray_serve"]
+    assert len(stored["multiplexed_model_id"]) <= 256
+    assert _KEY[:12].encode() not in _stored(tmp_path)
+
+
+def test_a_secret_across_the_cut_of_a_long_train_reference_is_not_stored_in_part(
+    tmp_path: Path,
+) -> None:
+    # A reference is cut to 512 characters.
+    @capture_train_worker("train", data_dir=tmp_path)
+    def loop() -> None:
+        record_checkpoint(ref="ck " * 165 + _KEY)
+
+    loop()
+    (path,) = tmp_path.glob("*/capsule.yaml")
+    (entry,) = yaml.safe_load(path.read_text())["extensions"]["io.novafabric.ray_train"][
+        "checkpoints"
+    ]
+    assert len(entry["ref"]) <= 512
+    assert _KEY[:12].encode() not in _stored(tmp_path)

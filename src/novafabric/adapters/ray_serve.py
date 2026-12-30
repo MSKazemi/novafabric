@@ -56,6 +56,7 @@ from novafabric.capture._locks import CaptureLock, defer, drain_deferred
 from novafabric.capture._ulid import new_span_id, new_ulid
 from novafabric.capture.hooks._fail_open import note_capture_failure
 from novafabric.capture.hooks._lifecycle import guarded
+from novafabric.capture.secrets import cut_after_redaction
 from novafabric.capture.teardown import open_capsule_writer
 
 logger = logging.getLogger(__name__)
@@ -584,5 +585,5 @@ def _serve_facts() -> dict[str, str]:
             logger.debug("novafabric: Ray Serve %s unavailable: %s", key, type(exc).__name__)
             continue
         if isinstance(value, str) and value:
-            facts[key] = value[:_MAX_VALUE]
+            facts[key] = cut_after_redaction(value, _MAX_VALUE)
     return facts

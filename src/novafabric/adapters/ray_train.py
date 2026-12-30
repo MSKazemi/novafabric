@@ -48,6 +48,7 @@ from novafabric.adapters._refs import clean_ref
 from novafabric.adapters._streaming import record_outcome
 from novafabric.adapters._tree_digest import NotVerifiable, hash_tree
 from novafabric.capture.hooks import ConcurrentCaptureRefused
+from novafabric.capture.secrets import cut_after_redaction
 from novafabric.replay._errors import ReplayDivergenceError
 
 logger = logging.getLogger(__name__)
@@ -347,4 +348,4 @@ def _checkpoint_entry(
 
 def _clean(text: str) -> str:
     """Bounded and encodable: a file name need not be valid UTF-8."""
-    return text[:_MAX_TEXT].encode("utf-8", "replace").decode("utf-8")
+    return cut_after_redaction(text, _MAX_TEXT).encode("utf-8", "replace").decode("utf-8")
