@@ -78,10 +78,12 @@ class _Kubectl:
         return done(0)
 
 
-def _spec(tmp_path: Path, *, env: dict[str, str] | None = None, **options: Any) -> RunnerJobSpec:
+def _spec(
+    tmp_path: Path, *, env: dict[str, str] | None = None, timeout_s: float = 30.0, **options: Any
+) -> RunnerJobSpec:
     return RunnerJobSpec(
         run_id="01RUN", command=["agent"], capsule_dir=tmp_path, env=env or {},
-        timeout_s=30.0,
+        timeout_s=timeout_s,
         runner_options={"image": "img", "namespace": "ns", "poll_interval_s": 1.0, **options},
     )
 
@@ -386,3 +388,56 @@ def test_a_value_quoted_in_a_kubectl_error_is_masked_before_the_cut(
     ])
     assert "y" * 200 in said  # the error did reach what is kept
     assert "AAAAAAAA" not in said
+
+
+def _calls(tmp_path: Path, fake: _Kubectl) -> list[list[str]]:
+    seen: list[list[str]] = []
+
+    def recording(argv: list[str], **kwargs: Any) -> Any:
+        seen.append(argv)
+        return fake(argv, **kwargs)
+
+    _run(tmp_path, recording)  # type: ignore[arg-type]
+    return seen
+
+
+def test_output_and_capsule_are_read_from_the_workload_container(tmp_path: Path) -> None:
+    """A cluster may add containers to the pod (a service mesh, a secrets agent)."""
+    calls = _calls(tmp_path, _Kubectl(job={"succeeded": 1}))
+
+    for verb in ("logs", "cp"):
+        (argv,) = [c for c in calls if c[1] == verb]
+        assert argv[argv.index("-c") + 1] == "workload", argv
+    (lookup,) = [c for c in calls if c[-1].startswith("jsonpath")]
+    assert 'containerStatuses[?(@.name=="workload")].imageID' in lookup[-1]
+    assert "containerStatuses[0]" not in lookup[-1]
+
+
+def _sidecar_stuck(reason: str = "CreateContainerConfigError") -> dict[str, Any]:
+    return {"items": [{"status": {"containerStatuses": [
+        {"name": "added-proxy", "state": {"waiting": {"reason": reason, "message": "no key"}}},
+        {"name": "workload", "state": {"running": {}}},
+    ]}}]}
+
+
+def test_another_container_that_cannot_start_is_not_blamed_on_the_workload(
+    tmp_path: Path,
+) -> None:
+    result = _run(tmp_path, _Kubectl(job={}, pods=_sidecar_stuck()), timeout_s=120.0)
+
+    # The workload is running: the wait goes on to its own end, past the 30 s of a stuck pod.
+    assert result.runner_status == "timeout"
+    error = result.runner_error or ""
+    assert "the workload container cannot start" not in error
+    assert "last waiting on CreateContainerConfigError in container added-proxy (no key)" in error
+
+
+def test_an_init_container_that_cannot_start_still_ends_the_run(tmp_path: Path) -> None:
+    pods = {"items": [{"status": {"initContainerStatuses": [
+        {"name": "setup", "state": {"waiting": {"reason": "CreateContainerConfigError"}}},
+    ]}}]}
+
+    result = _run(tmp_path, _Kubectl(job={}, pods=pods), timeout_s=120.0)
+
+    assert result.runner_status == "failed_setup"
+    assert "CreateContainerConfigError" in (result.runner_error or "")
