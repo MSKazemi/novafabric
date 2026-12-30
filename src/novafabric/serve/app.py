@@ -10442,7 +10442,8 @@ def create_app(
         except OSError:
             return {}  # the report itself says that the capsules cannot be read
         if run_id:
-            dirs = [d for d in dirs if d.name == run_id]
+            # One named run is read, so it is held, as by every route that reads one run.
+            dirs = [hold_capsule(d) for d in dirs if d.name == run_id]
         since = time.time() - days * 86400
         return _cost_gaps.fields(capsule_dirs_written_since(dirs, since))
 
