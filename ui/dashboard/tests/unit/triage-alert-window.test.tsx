@@ -94,6 +94,30 @@ describe('AlertsTab source line', () => {
     expect(src).not.toHaveTextContent('the server holds');
   });
 
+  it('does not call a feed with unreadable log lines complete', async () => {
+    alertsRecent.mockResolvedValue({
+      alerts: [OLD], total: 1, truncated: false, unreadable_lines: 2, alerting_configured: true,
+    });
+    render(<AlertsTab />);
+    const src = await screen.findByTestId('alert-source');
+    expect(src).not.toHaveTextContent('the server holds');
+    expect(screen.getByRole('note', { name: 'Why the counts are lower bounds' })).toHaveTextContent(
+      'the server could not read 2 lines of its alert logs, so an alert may be missing',
+    );
+    expect(screen.getByTestId('alert-counts')).toHaveTextContent('at least 1');
+  });
+
+  it('an empty feed with an unreadable line never says none was recorded', async () => {
+    alertsRecent.mockResolvedValue({
+      alerts: [], total: 0, truncated: false, unreadable_lines: 1, alerting_configured: true,
+    });
+    render(<AlertsTab />);
+    expect(await screen.findByTestId('alerts-part')).toHaveTextContent(
+      '1 line of the alert logs could not be read, and no alert was found in the rest.',
+    );
+    expect(screen.queryByText('No operational alerts recorded.')).toBeNull();
+  });
+
   it('an empty, unproven feed reads as unknown, not zero', async () => {
     alertsRecent.mockResolvedValue({ alerts: [], total: 0, alerting_configured: true });
     render(<AlertsTab />);

@@ -2031,7 +2031,7 @@ Mounted only when `nova serve` is started with `--topology`.
 
 | Method | Path | Summary |
 |---|---|---|
-| `GET` | `/api/alerts/recent` | recent alerts. A missing audit or events log is empty; one that exists but cannot be read is a 503 (`reading the alert audit log failed …` / `reading the events log failed …`, with an error ref), never an empty list. Reads at most the last 8 MiB of each log; `truncated: true` when that window ran out before the row cap, so older alerts may be unread. |
+| `GET` | `/api/alerts/recent` | recent alerts. A missing audit or events log is empty; one that exists but cannot be read is a 503 (`reading the alert audit log failed …` / `reading the events log failed …`, with an error ref), never an empty list. Reads at most the last 8 MiB of each log; `truncated: true` when that window ran out before the row cap, so older alerts may be unread. `unreadable_lines` counts the lines read and skipped because they could not be parsed; above `0`, an alert may be missing. The alert digest says the same in its `notes`. |
 
 ## analytics  (1)
 

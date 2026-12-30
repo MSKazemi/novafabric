@@ -13,7 +13,7 @@ import LoadError from '../../ui/LoadError';
 import TriagePanel from '../triage/TriagePanel';
 import StateBadge, { DataStateBadge } from '../triage/StateBadge';
 import { alertTriage } from '../triage/triageModel';
-import { ALERTING_OFF_REASON, alertCounts, alertWindow, type CountValue } from '../triage/alertCounts';
+import { ALERTING_OFF_REASON, alertCounts, alertWindow, skippedLines, type CountValue } from '../triage/alertCounts';
 import type { InvestigationLinkContext, InvestigationTarget } from '../../../lib/investigationContext';
 import EmptyState from '../../ui/EmptyState';
 import PartNotice from '../../ui/PartNotice';
@@ -166,6 +166,7 @@ export default function AlertsTab({ onInvestigate }: AlertsTabProps = {}) {
   // server's answer proves nothing was left unread, otherwise "at least N".
   const counts = useMemo(() => (data ? alertCounts(data, ALERTS_LIMIT) : null), [data]);
   const windowInfo = useMemo(() => (data ? alertWindow(data, ALERTS_LIMIT) : null), [data]);
+  const skipped = data ? skippedLines(data) : 0;
   // Rows kept from an earlier read are stale: a refresh failed, or none has succeeded for longer
   // than the interval allows (paused, background tab). The tick ages them while nothing is polled.
   const [, setTick] = useState(0);
@@ -312,6 +313,11 @@ export default function AlertsTab({ onInvestigate }: AlertsTabProps = {}) {
             data?.truncated === true ? (
               <PartNotice role="note" testId="alerts-part" shown="Partial:">
                 the server read only the newest part of its alert logs and found no alert there.
+              </PartNotice>
+            ) : skipped > 0 ? (
+              <PartNotice role="note" testId="alerts-part" shown="Partial:">
+                {skipped === 1 ? '1 line' : `${skipped} lines`} of the alert logs could not be read, and no alert was
+                found in the rest.
               </PartNotice>
             ) : (
               <EmptyState

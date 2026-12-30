@@ -9,7 +9,8 @@ file is an empty source: nothing was recorded there, so an empty result is the
 truth. A source that exists but cannot be read (a directory, no permission, an
 I/O error) is a 503 whose detail names the operation and a log reference, never
 the path: an empty list there would tell the operator "no alerts" about a log
-nobody read. Malformed lines inside a readable log are still skipped one by one.
+nobody read. Malformed lines inside a readable log are skipped one by one and
+counted in ``unreadable_lines``: each may have been an alert.
 
 Built by a factory so the caller injects its own auth dependency
 (ADR-0183 §3): ``serve`` passes its shared-token ``verify_token`` closure;
@@ -171,6 +172,7 @@ def delivery_rows(
     *,
     budget: TailBudget | None = None,
     store_root: Path | None = None,
+    unreadable: list[int] | None = None,
 ) -> tuple[list[dict[str, Any]], set[str]]:
     """Up to *limit* newest `alert.delivery` audit rows + covered event ids.
 
@@ -178,7 +180,8 @@ def delivery_rows(
     64 KiB blocks and stops once *limit* delivery rows are collected. The row
     cap alone bounds IO only when delivery entries are dense; *budget* (a
     :class:`~novafabric.serve.audit.TailBudget`) also caps the bytes read and
-    records in ``budget.cut`` that the window ran out first.
+    records in ``budget.cut`` that the window ran out first. *unreadable* gets
+    the byte offset of each line read that is not an audit entry.
     """
     from pydantic import ValidationError  # noqa: PLC0415
 
@@ -187,10 +190,13 @@ def delivery_rows(
 
     rows: list[dict[str, Any]] = []
     covered: set[str] = set()
-    for _off, raw in tail_lines(audit_path, budget=budget):
+    for off, raw in tail_lines(audit_path, budget=budget):
         try:
             entry = AuditEntry.model_validate_json(raw)
         except ValidationError:
+            logger.warning("alerts: unreadable line at byte %d of the audit log", off)
+            if unreadable is not None:
+                unreadable.append(off)
             continue
         if entry.event_type != AuditEventType.ALERT_DELIVERY:
             continue
@@ -221,6 +227,7 @@ def emitted_rows(
     *,
     budget: TailBudget | None = None,
     store_root: Path | None = None,
+    unreadable: list[int] | None = None,
 ) -> list[dict[str, Any]]:
     """Up to *limit* newest `emitted` rows for `ops.*` events lacking delivery.
 
@@ -237,6 +244,8 @@ def emitted_rows(
             rec = None
         if not isinstance(rec, dict):
             logger.warning("alerts: unreadable line at byte %d of the events log", off)
+            if unreadable is not None:
+                unreadable.append(off)
             continue
         event_type = str(rec.get("type", ""))
         if not event_type.startswith("ops."):
@@ -299,9 +308,14 @@ def build_alerts_router(
         events_budget = TailBudget(MAX_ALERT_SCAN_BYTES)
         rows: list[dict[str, Any]] = []
         covered: set[str] = set()
+        unreadable: list[int] = []
         try:
             rows, covered = delivery_rows(
-                audit_path, scan_cap, budget=audit_budget, store_root=capsule_dir
+                audit_path,
+                scan_cap,
+                budget=audit_budget,
+                store_root=capsule_dir,
+                unreadable=unreadable,
             )
         except Exception as exc:  # noqa: BLE001 — any read failure is reported
             raise HTTPException(
@@ -317,6 +331,7 @@ def build_alerts_router(
                         scan_cap,
                         budget=events_budget,
                         store_root=capsule_dir,
+                        unreadable=unreadable,
                     )
                 )
             except Exception as exc:  # noqa: BLE001 — any read failure is reported
@@ -333,6 +348,8 @@ def build_alerts_router(
             # True when a log's byte window ran out before the row cap was met:
             # older alerts may exist that this response did not read.
             "truncated": audit_budget.cut or events_budget.cut,
+            # Lines of the two logs that were read and skipped as unreadable.
+            "unreadable_lines": len(unreadable),
         }
         return conditional_json(request, payload, max_age=15)
 

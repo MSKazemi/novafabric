@@ -367,7 +367,7 @@ machine that holds the capsules.
   Only `nova drift detect` records one, when its result is over the threshold **and** an alert endpoint
   (`NOVA_ALERTS_*`) is set where the command runs, in an audit or events log this server reads. **An empty
   list does not mean that nothing drifted**, and the view says so. A server without an endpoint, older
-  alerts that were not read, a failed read and a refused one are each said.
+  alerts that were not read, log lines that could not be read, a failed read and a refused one are each said.
 - **Two runs:** `nova drift collect --emit fingerprint` and `nova drift fingerprint` measure the change;
   `nova drift collect --emit root-cause` and `nova drift root-cause` list what changed between the inputs of
   the two runs, as a correlation and not a cause. Run A and run B of the comparison fill the two fields.
@@ -1419,7 +1419,7 @@ API: `GET /api/alerts/recent` rows carry four additive, nullable fields: `capsul
 `claimed_run_id` (not verified, as above), `first_divergence`
 (`{path, reason, stream, divergent_files}`) and `failed_run` (`{state, run_id}`); see
 [Monitoring](ops/monitoring.md) (§ “Dashboard read endpoint”).
-**Exact or lower-bound counts** *(experimental)*. The **recent alerts**, **critical** and **delivery failures** tiles show a plain number only when the bounded read is provably complete (`truncated: false` and a `total` below the 100 requested); otherwise they read *at least N* (critical and failures say *of the N shown*) and a note names why — never a truncated count as the total.
+**Exact or lower-bound counts** *(experimental)*. The **recent alerts**, **critical** and **delivery failures** tiles show a plain number only when the bounded read is provably complete (`truncated: false`, no `unreadable_lines`, and a `total` below the 100 requested); otherwise they read *at least N* (critical and failures say *of the N shown*) and a note names why — never a truncated count as the total.
 
 **Source and time range of the tiles** *(experimental)*. A line under the tiles names the request behind them (`GET /api/alerts/recent?limit=100`) and the range the rows cover, computed from the rows themselves in UTC: *Shows all N alerts the server holds, from … to …* when the read is provably complete (same proof as the counts), otherwise *Shows the N alerts returned … Alerts outside this range may exist and are not listed.* An empty feed reads *the server read all of its alert logs and found none* only with that proof; without it the line says *not a confirmed zero*. A row whose timestamp cannot be read is left out of the range and counted in the line. This is a read-only description of the current page; a range filter is **planned**, not built. Covered by `tests/unit/triage-alert-window.test.tsx`.
 

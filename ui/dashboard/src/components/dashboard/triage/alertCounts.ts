@@ -12,6 +12,9 @@
  *    `limit` rows per log to fill a page, so a total under it means no log
  *    reached its row cap. At or above it, more alerts may exist.
  *
+ * A line of a log the server could not parse (`unreadable_lines`) may have been
+ * an alert, so no count is exact then either.
+ *
  * Critical and delivery-failure counts are taken over the rows shown; when the
  * feed holds more than it shows (or the total is a lower bound) they are lower
  * bounds too. A truncated count is never presented as the total.
@@ -41,11 +44,12 @@ export interface AlertCounts {
   alertingOff: boolean;
 }
 
-/** The fields of an `/api/alerts/recent` answer this module reads (`truncated` is additive). */
+/** The fields of an `/api/alerts/recent` answer this module reads (the last two are additive). */
 export interface AlertsFeed {
   alerts: AlertRow[];
   total?: unknown;
   truncated?: unknown;
+  unreadable_lines?: unknown;
   alerting_configured?: unknown;
 }
 
@@ -55,6 +59,12 @@ export const ALERTING_OFF_REASON =
 function count(n: number, exact: boolean, alertingOff: boolean): CountValue {
   if (exact) return { n, exact, text: String(n) };
   return { n, exact, text: alertingOff && n === 0 ? 'unknown' : `at least ${n}` };
+}
+
+/** Log lines the server skipped because it could not parse them; 0 when it reports none. */
+export function skippedLines(data: { unreadable_lines?: unknown }): number {
+  const n = data.unreadable_lines;
+  return typeof n === 'number' && Number.isInteger(n) && n > 0 ? n : 0;
 }
 
 export function isFailedDelivery(row: AlertRow): boolean {
@@ -74,6 +84,12 @@ export function alertCounts(data: AlertsFeed, limit: number): AlertCounts {
     reasons.push('the server read only the newest part of its alert logs, so older alerts were not counted');
   } else if (data.truncated !== false) {
     reasons.push('this server does not report whether it read its whole alert logs');
+  }
+  const skipped = skippedLines(data);
+  if (skipped > 0) {
+    reasons.push(
+      `the server could not read ${skipped === 1 ? '1 line' : `${skipped} lines`} of its alert logs, so an alert may be missing`,
+    );
   }
   if (n >= limit) {
     reasons.push(
