@@ -506,6 +506,28 @@ def test_a_file_named_by_index_and_date_is_not_a_telephone_number(
     assert statement["subject"][0]["name"] == name
 
 
+# A bare run of digits is a telephone number where the word before it says so.
+@pytest.mark.parametrize(
+    "value",
+    [
+        "phone 3331234567",
+        "Phone: 5550104477",
+        "tel:5550104477",
+        "Tel. 02079460958",
+        "telephone number 5550104477",
+        "mobile no. 07700900123",
+        "customer_phone=5550104477",
+        "WhatsApp 3331234567",
+        "fax #02079460958",
+    ],
+)
+def test_a_bare_number_after_a_telephone_word_is_refused(tmp_path: Path, value: str) -> None:
+    with pytest.raises(handover.HandoverError) as refused:
+        _build(tmp_path, "", cause=handover.StatedCause(f"{value}."))
+
+    assert str(refused.value) == "the cause holds a telephone number; nothing was signed"
+
+
 _PHONE = "+15550104477"
 
 
@@ -575,6 +597,11 @@ def test_a_telephone_number_is_refused_by_field_and_never_printed(
         "evidence_01-20261226.zip",
         "evidence_001-20261226.zip",
         "evidence_01-20261226-101500.zip",
+        "headphone 1234567",
+        "hotel 5550104477",
+        "smartphone: 1766750000",
+        "phone 123456",
+        "mobile build 1766750000",
     ],
 )
 def test_ids_times_versions_digests_and_addresses_are_not_telephone_numbers(
