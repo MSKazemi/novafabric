@@ -99,10 +99,10 @@ describe('Storage tab during an outage', () => {
     await screen.findByText('Spool lag');
     fireEvent.click(screen.getByRole('button', { name: 'Validate WORM setup' }));
     await screen.findByText('✓ valid');
-    expect(stale()).toBeNull();
+    expect(screen.queryAllByTestId('data-state-stale')).toHaveLength(0);
 
     tab.rerender(view(false));
-    expect(stale()).toBeInTheDocument();
+    expect(screen.queryAllByTestId('data-state-stale').length).toBeGreaterThan(0);
     expect(screen.getByRole('status', { name: 'Server unreachable' })).toHaveTextContent('read before');
     expect(screen.queryByText('✓ valid')).toBeNull();
 
@@ -111,11 +111,11 @@ describe('Storage tab during an outage', () => {
     tab.rerender(view(true));
     await flush();
     expect(storageStats).toHaveBeenCalledTimes(2);
-    expect(stale()).toBeInTheDocument();
+    expect(screen.queryAllByTestId('data-state-stale').length).toBeGreaterThan(0);
 
     answer(STATS);
     await flush();
-    expect(stale()).toBeNull();
+    expect(screen.queryAllByTestId('data-state-stale')).toHaveLength(0);
     expect(screen.queryByText('✓ valid')).toBeNull();
   });
 });

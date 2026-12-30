@@ -36,7 +36,7 @@ This guidance works locally and needs no additional server endpoint, cloud accou
 | Surface | When it asks the server | What it holds | What it can do |
 |---|---|---|---|
 | Connect form (`ConnectPanel.tsx`) | on **Connect**, and at page load with a saved session: `GET /api/health`, then `GET /api/runs` to test the token | the error message and its kind (401, 403, timeout or other) | shows the handoff panel, and offers the sample mode and the capture commands without a connection. It runs no health check |
-| Admin tab, **System Diagnostics** (`DoctorPanel.tsx`) | `GET /api/doctor`, only when you press `nova doctor` | that answer, until the next press or until you leave the panel | shows the checks and, on a failure or a missing extra, the handoff panel |
+| Admin tab, **System Diagnostics** (`DoctorPanel.tsx`) | `GET /api/doctor`, only when you press `nova doctor` | that answer, until the next press or until you leave the panel; marked stale, with no green row, from when the server is unreachable until a new press answers | shows the checks and, on a failure or a missing extra, the handoff panel |
 | Ops tab (`OpsTab.tsx`) | `GET /api/doctor` and `GET /api/ops/daemon-status` when the tab opens and on **Refresh** | those two answers, while the tab is open; marked stale while the server is unreachable and read again when it is back | the same, and the `nova server flush-jwks-cache` command to copy |
 | "Not available here" notices (`lib/capabilities.ts`) | `GET /api/doctor`, shared by every panel that needs it | only the `extras` list, in memory, re-read after 30 seconds when the window regains focus | names the extra to install. It reads no check result |
 | Command registry | never for these two commands | nothing | `nova doctor` is listed with the Ops tab as its panel; `nova support-bundle` is **CLI-only** |
@@ -1427,7 +1427,8 @@ API: `GET /api/alerts/recent` rows carry four additive, nullable fields: `capsul
 
 | View | What a figure is | What cannot be opened |
 |---|---|---|
-| Ops | `GET /api/doctor` rows; whether the daemon socket accepts a connection now | nothing behind a row's detail text; no daemon history |
+| Ops and Admin diagnostics | `GET /api/doctor` rows; on Ops, also whether the daemon socket accepts a connection now | nothing behind a row's detail text; no daemon history |
+| Storage, WORM setup check | the bucket's default Object Lock retention at the moment the button is pressed | no object is read back; no history |
 | Storage and Infra, object store | chunk count and total size of chunk files in the local store folder (NovaFabric does not write them, so a dash is usual; never a count of an S3 bucket's contents) | no per-chunk list. The WORM score, chain head and put p99 are not collected, so neither view has a tile for them (`GET /api/storage/stats` still returns the three keys as `null`). The manifest chain below lists only the newest record of the newest chains |
 | Storage and Infra, collector | the summary an external writer put in the health file | the events behind spool lag, signing p99 and events/sec |
 

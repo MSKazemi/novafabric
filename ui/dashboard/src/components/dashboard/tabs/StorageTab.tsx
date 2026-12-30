@@ -23,7 +23,7 @@ import { FIELD_EDGE } from '../../../lib/fieldClass';
 import { DB_UPGRADE_REASON } from '../../../lib/commandOnly';
 import { CliRefRow } from './admin/helpers';
 import { collectorFreshnessText } from '../../../lib/collectorFreshness';
-import { COLLECTOR_LIMIT, OBJECT_STORE_LIMIT } from '../../../lib/metricLimits';
+import { COLLECTOR_LIMIT, OBJECT_STORE_LIMIT, wormCheckLimit } from '../../../lib/metricLimits';
 import { CHAIN_WRITER, chainWarnings, emptyChainText, type ChainEntry, type ManifestChain } from '../../../lib/manifestChain';
 import { novaCommand, orPlaceholder } from '../../../lib/shell';
 import { Loading } from '../helpers';
@@ -31,11 +31,12 @@ import EmptyState from '../../ui/EmptyState';
 import { DataStateBadge } from '../triage/StateBadge';
 import { useOutage } from '../../../lib/useOutage';
 
-function Stat({ label, value }: { label: string; value: React.ReactNode }) {
+function Stat({ label, value, mark }: { label: string; value: React.ReactNode; mark?: React.ReactNode }) {
   return (
     <div className="rounded border border-[var(--color-border)] bg-[var(--color-bg-sunken)] px-3 py-2">
       <div className="text-[9px] uppercase tracking-wider text-[var(--color-text-faint)]">{label}</div>
       <div className="text-sm font-mono text-[var(--color-text)] mt-0.5">{value}</div>
+      {mark}
     </div>
   );
 }
@@ -190,6 +191,10 @@ export default function StorageTab({ serverReachable = true }: { serverReachable
   const freshness = collector?.detected
     ? collectorFreshnessText(collector.stale, collector.age_seconds)
     : null;
+  // Said on each figure too: a backlog read from an old report must not pass for the current one.
+  const figureMark = outage.outdated || collector?.stale === true
+    ? <DataStateBadge state="stale" />
+    : freshness && <span className="text-[10px] text-[var(--color-status-pending)]">age unknown</span>;
 
   return (
     <TabShell
@@ -241,6 +246,11 @@ export default function StorageTab({ serverReachable = true }: { serverReachable
             </span>
           )}
         </div>
+        {validate.result && (
+          <p data-testid="worm-check-limit" className="text-[11px] text-[var(--color-text-faint)]">
+            {wormCheckLimit(validate.result.bucket ?? 'nova-capsules')}
+          </p>
+        )}
       </section>
 
       {/* Collector */}
@@ -255,9 +265,9 @@ export default function StorageTab({ serverReachable = true }: { serverReachable
             {freshness && (
               <p className="col-span-full text-xs text-[var(--color-status-pending)]">{freshness}</p>
             )}
-            <Stat label="Spool lag" value={collector.spool_lag ?? '—'} />
-            <Stat label="Sign p99" value={collector.signing_p99_ms != null ? `${collector.signing_p99_ms} ms` : '—'} />
-            <Stat label="Events/s" value={collector.events_per_sec ?? '—'} />
+            <Stat label="Spool lag" value={collector.spool_lag ?? '—'} mark={collector.spool_lag != null && figureMark} />
+            <Stat label="Sign p99" value={collector.signing_p99_ms != null ? `${collector.signing_p99_ms} ms` : '—'} mark={collector.signing_p99_ms != null && figureMark} />
+            <Stat label="Events/s" value={collector.events_per_sec ?? '—'} mark={collector.events_per_sec != null && figureMark} />
             <Stat label="Version" value={collector.collector_version ?? '—'} />
             <p className="col-span-full text-[11px] text-[var(--color-text-faint)]">{COLLECTOR_LIMIT}</p>
           </div>

@@ -27,7 +27,7 @@ import { readFailureText } from '../../../lib/capabilityState';
 import { isRefusal } from '../../../lib/freshness';
 import EmptyState from '../../ui/EmptyState';
 
-export default function AdminTab() {
+export default function AdminTab({ serverReachable = true }: { serverReachable?: boolean } = {}) {
   const [tokensData, setTokensData] = useState<TokensListResult | null>(null);
   const [rolesData, setRolesData] = useState<RolesListResult | null>(null);
   const [loading, setLoading] = useState(true);
@@ -174,7 +174,7 @@ export default function AdminTab() {
       <NewRunIdPanel />
 
       {/* System diagnostics */}
-      <DoctorPanel />
+      <DoctorPanel serverReachable={serverReachable} />
 
       {/* Reindex capsules */}
       <IngestCapsulePanel />

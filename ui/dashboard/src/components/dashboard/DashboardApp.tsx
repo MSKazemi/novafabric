@@ -718,7 +718,7 @@ function DashboardInner() {
           {tab === 'compliance' && <ComplianceTab />}
           {tab === 'infra' && <InfraTab serverReachable={serverReachable} />}
           {tab === 'commands' && <CommandsTab />}
-          {tab === 'admin' && <AdminTab />}
+          {tab === 'admin' && <AdminTab serverReachable={serverReachable} />}
           {tab === 'reports' && <ReportsTab />}
           {tab === 'export' && <ExportCenter onNavigate={handleTabChange} />}
           {tab === 'eval' && <EvalTab onOpenForm={handleOpenCommandForm} />}
