@@ -288,7 +288,7 @@ def carried_forward(
     removed = {
         t["hash_before_redaction"]: t for t in old if t.get("hash_after_redaction") == _EMPTY
     }
-    targets = [dict(t) for t in proof["targets"]]
+    targets = [dict(t) for t in proof.get("targets", [])]
     by_ref = {t["ref"]: t for t in targets}
     #: Digest a blob had when this redaction read it -> the one before the earlier.
     first: dict[str, str] = {}

@@ -10,8 +10,11 @@ import pytest
 import yaml
 
 pytest.importorskip("fastapi")
+# Imported here so it binds the real scanner: a module first imported while a test has
+# patched SecretScannerV0 keeps the stand-in for the rest of the process.
 from fastapi.testclient import TestClient
 
+import novafabric.cli.redact  # noqa: F401
 from novafabric.serve import audit
 from novafabric.serve.app import create_app
 

@@ -6,9 +6,10 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from tests.mcp_evidence_server.conftest import write_capsule
 
 from novafabric.mcp.evidence_tools import EvidenceScope
+
+from .conftest import write_capsule
 
 FREE_TEXT = "the Kubernetes runner does not inject the capture hooks, see /home/someone"
 

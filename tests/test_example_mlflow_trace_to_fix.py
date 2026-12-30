@@ -26,6 +26,9 @@ EXAMPLE = Path(__file__).resolve().parent.parent / "examples" / "mlflow-trace-to
 
 
 def _load(name: str) -> ModuleType:
+    # The example imports its own ``check.py`` by that name, and other folders have one
+    # too: a test that ran earlier in this process may have left theirs loaded.
+    sys.modules.pop("check", None)
     spec = importlib.util.spec_from_file_location(f"trace_to_fix_{name}", EXAMPLE / f"{name}.py")
     assert spec is not None and spec.loader is not None
     module = importlib.util.module_from_spec(spec)
