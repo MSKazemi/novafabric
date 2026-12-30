@@ -263,8 +263,10 @@ def _record(
             facet[f"{key}_dropped"] = facet.get(f"{key}_dropped", 0) + 1
             return None
         entry = _checkpoint_entry(path, ref, digest, max_bytes, max_entries)
-        if revision is not None:
+        if isinstance(revision, str):
             entry["revision"] = _clean(revision)
+        elif revision is not None:
+            entry["revision_rejected"] = "not text"
         # Order is kept nowhere else: a restore of what this execution had already saved is
         # a reload, one before it came from another execution.
         if key == "restored_checkpoints" and entry.get("digest") in {
@@ -287,7 +289,9 @@ def _checkpoint_entry(
     max_entries: int,
 ) -> dict[str, Any]:
     entry: dict[str, Any] = {}
-    if ref is not None:
+    if ref is not None and not isinstance(ref, str):
+        entry["ref_rejected"] = "not text"
+    elif ref is not None:
         try:
             entry["ref"] = _clean_ref(ref)
         except ValueError:  # e.g. an unclosed IPv6 bracket; the digest is still recorded
@@ -304,6 +308,8 @@ def _checkpoint_entry(
             entry["not_verified_reason"] = str(exc)
         except OSError:
             entry["not_verified_reason"] = "unreadable"
+        except (TypeError, ValueError):
+            entry["not_verified_reason"] = "not_a_path"
         else:
             entry.update(digest=computed, digest_source="verified", files=files, bytes=size)
             if claimed is not None and claimed != computed:

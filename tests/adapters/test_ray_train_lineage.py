@@ -155,6 +155,31 @@ def test_the_facet_of_a_worker_that_records_no_reference_is_unchanged(
     assert sorted(_facet(worker(0))) == ["checkpoints", "worker"]
 
 
+@pytest.mark.parametrize(
+    ("arguments", "marker"),
+    [
+        ({"revision": 3}, "revision_rejected"),
+        ({"ref": 3}, "ref_rejected"),
+        ({"path": 3}, "not_verified_reason"),
+        ({"path": "a\0b"}, "not_verified_reason"),
+    ],
+)
+def test_one_argument_of_the_wrong_type_keeps_the_rest_of_the_entry(
+    worker: Callable[..., Path], arguments: dict[str, Any], marker: str
+) -> None:
+    claimed = "sha256:" + "a" * 64
+    given = {"ref": "s3://b/sales", "revision": "r1", "digest": claimed, **arguments}
+    path = given.pop("path", None)
+
+    (entry,) = _facet(worker(0, lambda: record_dataset(path, **given)))["datasets"]
+
+    assert (entry["digest"], entry["digest_source"]) == (claimed, "self_reported")
+    assert marker in entry
+    for name in ("ref", "revision"):
+        if name not in arguments:
+            assert entry[name] == given[name]
+
+
 # ── attempts linked by the checkpoint they restored ──────────────────────
 
 
