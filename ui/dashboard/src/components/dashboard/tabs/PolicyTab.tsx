@@ -14,6 +14,8 @@ import EmptyState from '../../ui/EmptyState';
 import PartNotice from '../../ui/PartNotice';
 import { readFailureText } from '../../../lib/capabilityState';
 import OperationStatus, { BusyDots } from '@/components/ui/OperationStatus';
+import CliEquivalent from '@/components/ui/CliEquivalent';
+import { novaCommand } from '../../../lib/shell';
 
 // DB-CAP-1 — Capture-level policy panel (v0.18.0, cap-004)
 function CaptureLevelPanel() {
@@ -125,6 +127,7 @@ function CaptureLevelPanel() {
           >
             {submitting ? 'validating…' : 'Set'}
           </button>
+          <CliEquivalent command={novaCommand('nova policy capture-level set', { options: [['--level', selected]] })} />
           <ActionGateNote availability={gate} />
 
           {result && result.level === selected && (

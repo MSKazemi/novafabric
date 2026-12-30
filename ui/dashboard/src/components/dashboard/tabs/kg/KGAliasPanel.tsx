@@ -10,6 +10,8 @@ import LoadError from '../../../ui/LoadError';
 import { FEATURE_CAPABILITY } from '../../../../lib/featureGate';
 import { readFailureText } from '../../../../lib/capabilityState';
 import OperationStatus, { BusyDots } from '@/components/ui/OperationStatus';
+import CliEquivalent from '@/components/ui/CliEquivalent';
+import { novaCommand, orPlaceholder } from '../../../../lib/shell';
 
 export default function KGAliasPanel() {
   const [canonical, setCanonical] = useState('');
@@ -146,6 +148,10 @@ export default function KGAliasPanel() {
         >
           {regLoading ? 'registering…' : 'Register'}
         </button>
+        <CliEquivalent command={novaCommand('nova kg alias register', {
+          args: [orPlaceholder(regAlias.trim(), 'alias'), orPlaceholder(regCanonical.trim(), 'canonical')],
+          options: [['--type', orPlaceholder(regEntityType.trim(), 'entity_type')]],
+        })} />
         <ActionGateNote availability={gate} />
         {regResult && (
           <p className={clsx(

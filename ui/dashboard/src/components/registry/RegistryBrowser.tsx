@@ -3,6 +3,7 @@ import EmptyState from '../ui/EmptyState';
 import LoadError from '../ui/LoadError';
 import { clsx } from 'clsx';
 import { registry as fixtureRegistry, type AssetRecord, type EvalResult } from '../../lib/fixtures';
+import { novaCommand, placeholder } from '../../lib/shell';
 
 interface RegistryBrowserProps {
   /** Asset records to render. Falls back to the showcase fixture. */
@@ -168,7 +169,7 @@ export default function RegistryBrowser({
               <button
                 type="button"
                 disabled
-                title="Promotion runs on the CLI: nova promote '<asset>' --suite <suite>"
+                title={`CLI equivalent: ${novaCommand('nova promote direct', { args: [`${selected.name}@${selected.version}`], options: [['--to', placeholder('status')]] })}`}
                 className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded text-xs font-medium border border-[var(--color-border)] text-[var(--color-text-faint)] cursor-not-allowed"
               >
                 Promote

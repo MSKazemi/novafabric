@@ -23,6 +23,8 @@ import { FEATURE_CAPABILITY } from '../../../../lib/featureGate';
 import { useActionAvailability } from '../../../ui/ActionGateNote';
 import SavedViewDetails, { idWithheld } from './SavedViewDetails';
 import PartNotice from '../../../ui/PartNotice';
+import CliEquivalent from '@/components/ui/CliEquivalent';
+import { novaCommand, orPlaceholder, placeholder } from '../../../../lib/shell';
 
 /** The shape the pre-D4 local views stored (E2). */
 export interface LocalRunsView {
@@ -185,7 +187,7 @@ export default function RunsSavedViewsBar({
             <button
               type="button"
               onClick={() => removeServer(v)}
-              title={idWithheld(v) ? `Delete view "${v.name}"` : `Delete nova view "${v.view_id}" (nova view rm)`}
+              title={idWithheld(v) ? `Delete view "${v.name}"` : `Delete view "${v.name}". CLI equivalent: ${novaCommand('nova view rm', { args: [v.view_id] })}`}
               aria-label={`Delete view ${v.name}`}
               className={`${pillControl} text-[var(--color-text-faint)] hover:text-[var(--color-status-failure)]`}
             >×</button>
@@ -234,6 +236,21 @@ export default function RunsSavedViewsBar({
           )}
         >Save</button>
       </div>
+      {server.kind === 'ok' && name.trim() && (
+        <CliEquivalent
+          command={novaCommand('nova view save', {
+            args: [orPlaceholder(name.trim(), 'name')],
+            options: [
+              ['--select', 'count()'],
+              state.f || state.status !== 'all' ? ['--where', placeholder('predicates')] : null,
+              state.since ? ['--since', state.since] : null,
+              state.until ? ['--until', state.until] : null,
+              server.views.some(v => v.name === name.trim()) && '--force',
+            ],
+          })}
+          note={state.scope === 'node' ? undefined : `the ${state.scope} scope needs --query-file`}
+        />
+      )}
       {shown && <SavedViewDetails view={shown} id={detailsId} />}
       {server.kind === 'ok' && server.more && (
         <PartNotice role="note" testId="saved-views-part" shown="Partial:">{server.more}.</PartNotice>

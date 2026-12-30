@@ -11,6 +11,7 @@ import CopyButton from '../../../ui/CopyButton';
 import { fmt, truncate } from './helpers';
 import { FIELD_EDGE } from '../../../../lib/fieldClass';
 import { novaCommand, placeholder } from '../../../../lib/shell';
+import CliEquivalent from '@/components/ui/CliEquivalent';
 
 interface ProposalCardProps {
   proposal: SealProposalSummary;
@@ -311,6 +312,7 @@ export default function ProposalsPanel({ runIds }: { runIds: string[] }) {
               <span className="text-[var(--color-text)]">{loadedFor}</span>
             </p>
           )}
+          {loadedFor && <CliEquivalent command={novaCommand('nova seal verify', { args: [loadedFor] })} />}
           {proposals.map((proposal) => (
             <ProposalCard
               key={proposal.uuid}

@@ -14,6 +14,8 @@ import ActionButton from '../../ui/ActionButton';
 import Badge from '../../ui/primitives/Badge';
 import { isSafeRunId } from '../triage/triageModel';
 import { FIELD_EDGE } from '../../../lib/fieldClass';
+import CliEquivalent from '@/components/ui/CliEquivalent';
+import { novaCommand, orPlaceholder } from '../../../lib/shell';
 
 export const SEVERITIES = ['critical', 'high', 'medium', 'low'] as const;
 
@@ -144,6 +146,15 @@ export default function IncidentOpenForm({
       >
         Open incident
       </ActionButton>
+      <CliEquivalent command={novaCommand('nova incident open', {
+        options: [
+          ['--title', orPlaceholder(title.trim(), 'title')],
+          ['--classification', orPlaceholder(classification.trim(), 'classification')],
+          ['--severity', severity],
+          ['--occurred-at', orPlaceholder(occurredAt, 'occurred_at')],
+          run && !runInvalid ? ['--run-id', run] : null,
+        ],
+      })} />
     </form>
   );
 }

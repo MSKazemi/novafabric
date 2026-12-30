@@ -28,6 +28,7 @@ import { SEALED_REDACT_REASON, UNSEALED_REDACT_NOTE } from './SealedRedact';
 import SealInvalidBadge from './SealInvalidBadge';
 import UnsealedBadge from './UnsealedBadge';
 import { shortId } from '../../../../lib/shortId';
+import { novaCommand, pathWord } from '../../../../lib/shell';
 
 export interface RunListProps {
   visibleRuns: RunSummary[];
@@ -443,7 +444,7 @@ export default function RunList({
                       <button
                         onClick={() => onValidate(r.run_id)}
                         disabled={vs?.loading === true}
-                        title="Validate capsule schema and required files"
+                        title={`Validate capsule schema and required files. CLI equivalent: ${novaCommand('nova validate', { args: [pathWord(r.capsule_path)] })}`}
                         className="px-1.5 py-0.5 text-2xs rounded border border-[var(--color-border)] text-[var(--color-text-muted)] hover:text-[var(--color-text)] hover:border-[var(--color-border-strong)] uppercase tracking-wider font-medium disabled:opacity-50 disabled:cursor-not-allowed"
                       >
                         {vs?.loading ? 'validating…' : 'validate'}

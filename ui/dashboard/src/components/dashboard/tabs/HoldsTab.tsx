@@ -15,6 +15,7 @@ import { FEATURE_CAPABILITY, mayRead } from '../../../lib/featureGate';
 import { useSuggestions } from '../../../lib/useSuggestions';
 import { readFailureText } from '../../../lib/capabilityState';
 import { isRefusal } from '../../../lib/freshness';
+import { novaCommand } from '../../../lib/shell';
 
 function HoldRow({
   hold,
@@ -82,10 +83,15 @@ function HoldRow({
           tone="danger"
           confirmLabel="Release hold"
           body={
-            <p>
-              Releasing <code className="font-mono">{hold.hold_id}</code> ({hold.reason}) lets retention and
-              erasure act on the evidence it protects again.
-            </p>
+            <>
+              <p>
+                Releasing <code className="font-mono">{hold.hold_id}</code> ({hold.reason}) lets retention and
+                erasure act on the evidence it protects again.
+              </p>
+              <p>
+                CLI equivalent: <code className="font-mono">{novaCommand('nova hold release', { args: [hold.hold_id] })}</code>
+              </p>
+            </>
           }
           onConfirm={() => void handleRelease()}
           onCancel={() => setConfirming(false)}

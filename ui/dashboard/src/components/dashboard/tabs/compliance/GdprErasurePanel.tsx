@@ -10,6 +10,8 @@ import { FIELD_EDGE } from '../../../../lib/fieldClass';
 import ActionGateNote, { useActionAvailability } from '../../../ui/ActionGateNote';
 import { FEATURE_CAPABILITY } from '../../../../lib/featureGate';
 import { ErrorBox } from '../../helpers';
+import CliEquivalent from '@/components/ui/CliEquivalent';
+import { novaCommand, orPlaceholder } from '../../../../lib/shell';
 
 // ---------- DB-ERA-1: GDPR erasure panel (v0.18.0, cap-003) ----------
 
@@ -142,6 +144,10 @@ export default function GdprErasurePanel({ runIds }: { runIds: string[] }) {
       >
         {submitting ? 'erasing…' : 'Erase now…'}
       </button>
+      <CliEquivalent
+        command={novaCommand('nova pii erase', { args: [orPlaceholder(subjectId.trim(), 'subject_id')] })}
+        note="writes no request to the queue below"
+      />
       <ActionGateNote availability={gate} />
 
       {confirming && (

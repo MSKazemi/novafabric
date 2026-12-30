@@ -31,6 +31,8 @@ import Textarea from '../../ui/primitives/Textarea';
 import { KNOWN_CHARTS } from './model';
 import { EMPTY_WIDGET_FIELDS, composeWidgetText, lineDiff, type DiffLine, type WidgetFields } from './editorModel';
 import { ErrorBox } from '../helpers';
+import CliEquivalent from '../../ui/CliEquivalent';
+import { novaCommand, placeholder } from '../../../lib/shell';
 
 type Mode = 'json' | 'guided';
 
@@ -222,6 +224,7 @@ export default function DashboardEditor({ initialText = '', onSaved, onClose }: 
           writes nothing. Save is offered only for a document the server has just accepted, and stores exactly the
           bytes shown in the preview. Requires operate scope.
         </p>
+        <CliEquivalent command={novaCommand('nova dashboard apply', { args: [placeholder('file.dashboard.json')] })} note="save the document to a file first" />
         <SegmentedControl
           aria-label="How to provide the document"
           segments={MODES}
