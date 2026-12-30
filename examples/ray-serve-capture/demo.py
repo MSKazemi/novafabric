@@ -32,6 +32,7 @@ import httpx
 import yaml
 
 from novafabric import _bounded_yaml
+from novafabric.evidence.ray_serve_join import join_serve_evidence
 
 HERE = Path(__file__).resolve().parent
 FACET = "io.novafabric.ray_serve"
@@ -217,6 +218,11 @@ class Demo:
         known = {r["request_id"] for r in found}
         self.check("client calls with a receipt of the same X-Request-ID",
                    len(ids) >= 3 and set(ids) <= known, f"{len(set(ids) & known)} of {len(ids)}")
+        report = join_serve_evidence([capsule], [p for p in self.receipts.iterdir() if p.is_dir()])
+        correlated = [j.request_id for j in report.joins if j.outcome == "correlated"]
+        self.check("the join report correlates each of them with one receipt",
+                   sorted(correlated) == sorted(ids) and not report.rejected,
+                   f"{len(correlated)} of {len(ids)}")
 
     def routing(self) -> None:
         with ThreadPoolExecutor(20) as pool:

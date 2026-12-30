@@ -18,7 +18,9 @@ python examples/ray-serve-capture/demo.py --out ./ray-demo
 capsule and replays it in forensic mode, and matches the client's calls to the server's receipts.
 Then it sends concurrent requests, crashes a replica and retries, compares latency, and stops the
 server. It prints each check and writes `result.json`; the exit code is 1 when a check failed. It
-uses loopback only. It needs NovaFabric 0.124.0 or later.
+uses loopback only. It needs a build from this checkout or a NovaFabric later than 0.128.0: the
+[join report](../../docs/integrations/ray-serve.md#joining-a-clients-calls-to-receipts) is newer
+than that release.
 [`requirements.txt`](requirements.txt) pins Ray (Apache-2.0) for this example only.
 
 [`clean-install.sh`](clean-install.sh) does the same from a wheel built from this checkout, in a
@@ -51,6 +53,7 @@ ok   one receipt per request: 5
 ok   the full stream ended
 ok   the closed stream and the timeout are partial
 ok   client calls with a receipt of the same X-Request-ID: 4 of 4
+ok   the join report correlates each of them with one receipt: 4 of 4
 ok   40 requests, 20 at a time: {200: 40}
 ok   each has its own receipt: 40
 ok   receipts name the replica that answered: {'86s55hg7': 20, 'vvfwnkws': 20}

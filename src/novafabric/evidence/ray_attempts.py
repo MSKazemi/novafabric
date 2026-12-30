@@ -101,6 +101,8 @@ RejectionReason = Literal[
     "damaged_copy",
     "not_a_ray_attempt",
     "not_a_train_worker",
+    "not_a_serve_receipt",
+    "not_a_client_capsule",
 ]
 
 

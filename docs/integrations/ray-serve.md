@@ -103,10 +103,49 @@ class Chat:
 
 What Ray Serve does here was read in the source of Ray 2.61.0.
 
-To find the receipt of a call that a client captured with `nova capture`, compare the
-`x-request-id` response header in the client's `model-calls.jsonl` with `request_id`. That is a
-correlation, not proof: the client can choose the id.
-[`demo.py`](../../examples/ray-serve-capture/demo.py) does it.
+## Joining a client's calls to receipts
+
+`join_serve_evidence` matches the model calls in the capsules `nova capture` wrote on the client
+with receipts, by `X-Request-ID`. It is a Python function; there is no CLI command. It reads the
+capsules, writes nothing and does not need Ray. It is not in 0.128.0 or earlier.
+
+```python
+from pathlib import Path
+
+from novafabric.evidence.ray_serve_join import join_serve_evidence
+
+report = join_serve_evidence(
+    client_capsules=[Path("client-runs/01J...")],
+    replica_capsules=[p for p in Path("receipts").iterdir() if p.is_dir()],
+)
+for join in report.joins:
+    print(join.request_id, join.outcome, [r.status for r in join.receipts])
+```
+
+**A join is a correlation, not proof.** The client can choose the id, so it shows neither that the
+replica handled that call nor which model answered.
+
+| In the report | Meaning |
+|---|---|
+| `joins`, `outcome: correlated` | One client call and one receipt carry the id. Each keeps its own status: a call can be `error` while the replica recorded `success`. |
+| `joins`, `outcome: ambiguous` | The id is on more than one call or more than one receipt: a retry, two clients, a copied or forged id, or a repeated `run_id` under two ids. Nothing is picked. |
+| `client_calls_without_receipt` | No receipt has the id, or the client's capsule holds no id. A dropped receipt looks the same, so this does not show that the request did not run. |
+| `receipts_without_client_call` | No given client capsule has the id. |
+| `conflicts`, `rejected`, `duplicate_deliveries` | Capsules that were not used, with the reason, and copies counted once. |
+
+- **The two sets stay apart.** A receipt is never read as the client's evidence: one given as a
+  client capsule is rejected as `not_a_client_capsule`. Nothing is added up across the two sides.
+- **One model call is counted once.** When the capsule holds both the SDK's record of a call and
+  the records of its HTTP requests, the report lists the call, not its requests.
+- **Which calls have an id.** Calls through the `openai` SDK record the reply's `x-request-id` as
+  `provider_request_id`. A plain HTTP call, or an older capsule, has it only in the recorded
+  response headers, and `nova capture` records HTTP calls only to URLs in its URL registry
+  ([the example](../../examples/ray-serve-capture/README.md) sets one with
+  `NOVAFABRIC_URL_REGISTRY`). A call that is not in the capsule is not in the report.
+- **The join knows no tenant.** Give it the capsules of one client and only the receipts that
+  client may see.
+- **Seals.** A capsule with a broken or removed seal is not used. `seal` and `signer` in each
+  entry say how a used capsule is sealed; an unsealed one is used too.
 
 ## Cost and limits
 
@@ -122,7 +161,8 @@ correlation, not proof: the client can choose the id.
 - A receipt is about 15 KB in several small files, 45 KB of disk space on ext4 with 4 KB blocks.
 - A replica that is killed can also leave a directory without `capsule.yaml`.
 - Model calls made inside the request are not recorded (`metadata.wire_capture` is
-  `skipped-concurrent`), and a receipt holds no link to a client's capsule.
+  `skipped-concurrent`), and a receipt holds no link to a client's capsule
+  ([join them by request id](#joining-a-clients-calls-to-receipts)).
 - Capsules are written on the replica's node, in `data_dir` if you pass one, else the usual
   adapter store. Nothing is sent anywhere, and these capsules cannot be re-run by replay.
 

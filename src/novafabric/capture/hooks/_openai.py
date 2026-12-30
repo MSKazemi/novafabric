@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import functools
 import importlib
+import re
 import time
 from datetime import datetime, timezone
 from typing import TYPE_CHECKING, Any
@@ -133,6 +134,20 @@ def _closing(original: Any, is_async: bool) -> Any:
         return original(inner_self, *args, **kwargs)
 
     return close
+
+
+#: An identifier only: a header can hold any text.
+_REQUEST_ID = re.compile(r"[A-Za-z0-9._:\-]{1,128}")
+
+
+def _request_id(reply: Any) -> str | None:
+    """The reply's ``x-request-id``: openai-python keeps it on a parsed reply
+    (``_request_id``), and a stream has the HTTP response; ``None`` otherwise."""
+    value = getattr(reply, "_request_id", None)
+    if value is None:
+        headers = getattr(getattr(reply, "response", None), "headers", None)
+        value = headers.get("x-request-id") if headers is not None else None
+    return value if isinstance(value, str) and _REQUEST_ID.fullmatch(value) else None
 
 
 def _get(obj: Any, key: str) -> Any:
@@ -313,7 +328,10 @@ class OpenAIHook:
                 acc = self._accumulator(surface)
                 return RecordingStream(
                     response, acc,
-                    self._on_stream_done(surface, started, t0, kwargs, endpoint, call_id, acc),
+                    self._on_stream_done(
+                        surface, started, t0, kwargs, endpoint, call_id, acc,
+                        _request_id(response),
+                    ),
                     CaptureBinding.capture(self.is_live),
                 )
             return response  # the recording wrapper failed: hand back the raw stream
@@ -342,7 +360,10 @@ class OpenAIHook:
                 acc = self._accumulator(surface)
                 return AsyncRecordingStream(
                     response, acc,
-                    self._on_stream_done(surface, started, t0, kwargs, endpoint, call_id, acc),
+                    self._on_stream_done(
+                        surface, started, t0, kwargs, endpoint, call_id, acc,
+                        _request_id(response),
+                    ),
                     CaptureBinding.capture(self.is_live),
                 )
             return response
@@ -359,7 +380,7 @@ class OpenAIHook:
 
     def _on_stream_done(
         self, surface: str, started: str, t0: float, kwargs: dict[str, Any], endpoint: str,
-        call_id: str | None = None, accumulator: Any = None,
+        call_id: str | None = None, accumulator: Any = None, request_id: str | None = None,
     ) -> Any:
         def done(
             response: Any, count: int, first_ms: int | None, complete: bool,
@@ -372,6 +393,7 @@ class OpenAIHook:
                     call_id=call_id, stream_error=error,
                     error_event=getattr(accumulator, "error_event", None),
                     accumulator=accumulator,
+                    request_id=request_id,
                 )
 
         return done
@@ -384,6 +406,7 @@ class OpenAIHook:
         stream_error: BaseException | None = None,
         error_event: Any = None,
         accumulator: Any = None,
+        request_id: str | None = None,
     ) -> None:
         if is_raw_response_call(kwargs):
             # An HTTP response wrapper, not a parsed response: nothing to fold,
@@ -393,11 +416,12 @@ class OpenAIHook:
             self._record_responses(started, finished, duration_ms, kwargs, response,
                                    endpoint, stream_info=stream_info, call_id=call_id,
                                    stream_error=stream_error, error_event=error_event,
-                                   accumulator=accumulator)
+                                   accumulator=accumulator, request_id=request_id)
         else:
             self._record(started, finished, duration_ms, kwargs, response, "success",
                          endpoint, stream_info=stream_info, call_id=call_id,
-                         stream_error=stream_error, accumulator=accumulator)
+                         stream_error=stream_error, accumulator=accumulator,
+                         request_id=request_id)
 
     def _record_responses(
         self,
@@ -413,6 +437,7 @@ class OpenAIHook:
         stream_error: BaseException | None = None,
         error_event: Any = None,
         accumulator: Any = None,
+        request_id: str | None = None,
     ) -> None:
         choice, dropped = responses_choice(response)
         returned_failed = _get(response, "status") == "failed"
@@ -473,6 +498,8 @@ class OpenAIHook:
         response_id = _get(response, "id")
         if response_id:
             record["gen_ai.response.id"] = str(response_id)
+        if found := request_id or _request_id(response):
+            record["provider_request_id"] = found
         stamp_logical_record(record)
         get_current_writer(self._writer).append_model_call(record)
 
@@ -490,6 +517,7 @@ class OpenAIHook:
         call_id: str | None = None,
         stream_error: BaseException | None = None,
         accumulator: Any = None,
+        request_id: str | None = None,
     ) -> None:
         choices: list[dict[str, Any]] = []
         finish_reasons: list[str | None] = []
@@ -565,6 +593,8 @@ class OpenAIHook:
         response_id = getattr(response, "id", None)
         if response_id:
             record["gen_ai.response.id"] = str(response_id)
+        if found := request_id or _request_id(response):
+            record["provider_request_id"] = found
         stamp_logical_record(record)
         get_current_writer(self._writer).append_model_call(record)
 
