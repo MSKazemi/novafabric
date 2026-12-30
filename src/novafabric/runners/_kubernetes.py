@@ -794,16 +794,6 @@ class KubernetesRunner:
                 f"{sync_error}\n"
             ).encode()
 
-        # A copy that reports success can still bring records no reader can use.
-        damage = None if sync_error else unreadable_record_reason(spec.capsule_dir)
-        if damage:
-            if stderr_bytes and not stderr_bytes.endswith(b"\n"):
-                stderr_bytes += b"\n"
-            stderr_bytes += (
-                "[novafabric] WARNING: the capsule copied back from the pod is damaged: "
-                f"{damage}\n"
-            ).encode()
-
         if pods_seen > 1:
             stderr_bytes += (
                 f"[novafabric] WARNING: the job had {pods_seen} pods; the output and "
@@ -829,6 +819,26 @@ class KubernetesRunner:
 
         # 6. Best-effort cleanup of the Job (and its Pod).
         deleted = self._delete_job(job_name, namespace, scrub)
+
+        # A copy that reports success can still bring records no reader can use.
+        # Looked at after the delete: the pod chose these bytes, and a check that
+        # fails on them must leave no Job behind and must not end the capture.
+        damage = None
+        if not sync_error:
+            try:
+                damage = unreadable_record_reason(spec.capsule_dir, count_unlooked=False)
+            except Exception as exc:  # MemoryError on a line with no end
+                damage = (
+                    "unreadable_lines: the stream files could not be checked "
+                    f"({type(exc).__name__}), so the record of this run is not complete"
+                )
+        if damage:
+            if stderr_bytes and not stderr_bytes.endswith(b"\n"):
+                stderr_bytes += b"\n"
+            stderr_bytes += (
+                "[novafabric] WARNING: the capsule copied back from the pod is damaged: "
+                f"{damage}\n"
+            ).encode()
 
         runner_metadata: dict[str, Any] = {
             **job_identity,

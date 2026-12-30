@@ -73,6 +73,7 @@ _MAX_MANIFEST_BYTES = 4 * 1024 * 1024
 
 #: Most capsule-root ``*.jsonl`` streams :func:`torn_jsonl_streams` inspects.
 _MAX_STREAMS_CHECKED = 64
+_NOT_LOOKED_AT = "were not looked at"
 
 #: Longest final line :func:`partial_final_line` reads back to parse. A longer
 #: unterminated final line is not judged (the check never reads a whole stream):
@@ -597,7 +598,7 @@ def streams_to_check(capsule_dir: Path) -> tuple[list[str], str | None]:
         left_out.append(f"{special} stream(s) are not regular files and were not read")
     if len(names) > _MAX_STREAMS_CHECKED:
         left_out.append(
-            f"{len(names) - _MAX_STREAMS_CHECKED} stream file(s) were not looked at "
+            f"{len(names) - _MAX_STREAMS_CHECKED} stream file(s) {_NOT_LOOKED_AT} "
             f"(at most {_MAX_STREAMS_CHECKED} are)"
         )
     return sorted(names)[:_MAX_STREAMS_CHECKED], "; ".join(left_out) or None
@@ -702,10 +703,12 @@ def record_incomplete_reason(capsule_dir: Path) -> str | None:
     return unreadable_record_reason(capsule_dir)
 
 
-def unreadable_record_reason(capsule_dir: Path) -> str | None:
+def unreadable_record_reason(capsule_dir: Path, *, count_unlooked: bool = True) -> str | None:
     """The stream half of :func:`record_incomplete_reason`: the manifest is not asked.
 
-    For a caller that looks while the capture is still running. Never raises.
+    For a caller that looks while the capture is still running. With *count_unlooked*
+    False, streams past the :data:`_MAX_STREAMS_CHECKED` limit are no reason by
+    themselves: nothing is known to be wrong with them.
     """
     names, left_out = streams_to_check(capsule_dir)
     scans = [scan_lines(capsule_dir, name, torn_too=True) for name in names]
@@ -716,7 +719,10 @@ def unreadable_record_reason(capsule_dir: Path) -> str | None:
     if unread := sum(1 for _, _, unreadable in scans if unreadable is not None):
         found.append(f"{unread} stream file(s) could not be read")
     if left_out is not None:
-        found.append(left_out)
+        reasons = left_out.split("; ")
+        if not count_unlooked:
+            reasons = [r for r in reasons if _NOT_LOOKED_AT not in r]
+        found.extend(reasons)
     if not found:
         return None
     return f"unreadable_lines: {'; '.join(found)}, so the record of this run is not complete"

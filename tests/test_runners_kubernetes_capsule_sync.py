@@ -134,3 +134,36 @@ def test_readable_copied_capsule_is_not_called_damaged(tmp_path: Path) -> None:
     manifest = yaml.safe_load((capsule / "capsule.yaml").read_text())
     assert "in_pod_capsule_sync" not in manifest["metadata"]
     assert "damaged" not in (capsule / "outputs" / "stderr.txt").read_text()
+
+
+def test_streams_past_the_check_limit_are_not_damage(tmp_path: Path) -> None:
+    capsule = _capture_with_copied(tmp_path, {f"x{n:03d}.jsonl": b"{}\n" for n in range(70)})
+
+    manifest = yaml.safe_load((capsule / "capsule.yaml").read_text())
+    assert "in_pod_capsule_sync" not in manifest["metadata"]
+    assert "damaged" not in (capsule / "outputs" / "stderr.txt").read_text()
+
+
+def test_a_check_that_fails_is_recorded_and_the_job_is_still_deleted(tmp_path: Path) -> None:
+    order: list[str] = []
+    real_delete = KubernetesRunner._delete_job
+
+    def delete(self: KubernetesRunner, *args: Any) -> Any:
+        order.append("delete")
+        return real_delete(self, *args)
+
+    def check(*args: Any, **kwargs: Any) -> str | None:
+        order.append("check")
+        raise MemoryError
+
+    with (
+        patch.object(KubernetesRunner, "_delete_job", delete),
+        patch("novafabric.runners._kubernetes.unreadable_record_reason", side_effect=check),
+    ):
+        capsule = _capture_with_copied(tmp_path, {"model-calls.jsonl": b"{}\n"})
+
+    assert order[:2] == ["delete", "check"]
+    manifest = yaml.safe_load((capsule / "capsule.yaml").read_text())
+    assert manifest["metadata"]["in_pod_capsule_sync"] == "damaged"
+    stderr = (capsule / "outputs" / "stderr.txt").read_text()
+    assert "could not be checked (MemoryError)" in stderr
