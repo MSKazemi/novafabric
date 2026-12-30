@@ -29,7 +29,7 @@ process](governance/rfc-process.md), not an ADR. RFCs are public and live in
 | **rejected** | Considered and declined; kept as provenance. |
 
 
-**404 decisions recorded** — **336** accepted · **65** proposed · **3** superseded.
+**405 decisions recorded** — **349** accepted · **53** proposed · **3** superseded.
 
 | ADR | Title | Status | Date |
 |---|---|---|---|
@@ -363,7 +363,7 @@ process](governance/rfc-process.md), not an ADR. RFCs are public and live in
 | `ADR-0348` | Files written after a capsule is sealed | accepted | 2026-12-19 |
 | `ADR-0349` | Server capsule-storage abstraction | proposed | 2026-12-19 |
 | `ADR-0350` | Ansible role installs wheel under systemd | accepted | 2026-12-19 |
-| `ADR-0352` | Epilog spool drain at job end | proposed | — |
+| `ADR-0352` | Epilog spool drain at job end | proposed | 2026-12-29 |
 | `ADR-0354` | One state root for seal state, with a reporting fallback and an explicit migration | accepted | 2026-12-23 |
 | `ADR-0355` | Ledger attachment after seal | accepted | 2026-12-23 |
 | `ADR-0356` | Removed seal reads as tampering | accepted | 2026-12-23 |
@@ -388,13 +388,13 @@ process](governance/rfc-process.md), not an ADR. RFCs are public and live in
 | `ADR-0375` | Delegation-token import from RFC 8693 `act` JWTs | proposed | 2026-12-23 |
 | `ADR-0376` | MLflow link, run lookup and trace export: nothing leaves unless a server is named | proposed | 2026-12-23 |
 | `ADR-0377` | Signed incident handover | proposed | 2026-12-23 |
-| `ADR-0378` | Read-only MCP tool `verify_bundle` | proposed | 2026-12-23 |
+| `ADR-0378` | Read-only MCP tool `verify_bundle` | accepted | 2026-12-23 |
 | `ADR-0379` | Coverage report and experiment item counts: no claim of completeness | proposed | 2026-12-23 |
 | `ADR-0380` | Pinning a signer by key id | proposed | 2026-12-23 |
 | `ADR-0381` | A ledger write follows no link | proposed | 2026-12-23 |
 | `ADR-0382` | How a broken, unread or unreported response is recorded | proposed | 2026-12-23 |
 | `ADR-0383` | Import a Temporal event history into a Run Capsule | proposed | 2026-12-23 |
-| `ADR-0384` | Report-only CI evidence gate | proposed | 2026-12-23 |
+| `ADR-0384` | Report-only CI evidence gate | accepted | 2026-12-23 |
 | `ADR-0385` | Keep source trace ids and a keyed request digest, and report repeats | proposed | 2026-12-23 |
 | `ADR-0386` | Signed audit sample index over Evidence Bundles | proposed | 2026-12-23 |
 | `ADR-0387` | Airflow detached correlation receipts | proposed | 2026-12-23 |
@@ -410,14 +410,14 @@ process](governance/rfc-process.md), not an ADR. RFCs are public and live in
 | `ADR-0397` | The MLflow reference demo is isolated, simulated and says what it did not run | proposed | 2026-12-24 |
 | `ADR-0398` | The `git` object of a capsule is opt-in | proposed | 2026-12-24 |
 | `ADR-0399` | An unfinished capture names its call | proposed | 2026-12-24 |
-| `ADR-0400` | Experiment tracking for batch jobs is a separate, explicit publish after the job | proposed | 2026-12-24 |
+| `ADR-0400` | Experiment tracking for batch jobs is a separate, explicit publish after the job | accepted | 2026-12-24 |
 | `ADR-0401` | An experimental A2A Agent Card extension that points at an Evidence Bundle | proposed | 2026-12-24 |
 | `ADR-0402` | Keep a delegation token's record with its run, in one bundle | proposed | 2026-12-24 |
 | `ADR-0403` | How the Annex IV document names its elements | accepted | 2026-12-24 |
-| `ADR-0404` | MLflow versions: claim only what was run | proposed | 2026-12-24 |
-| `ADR-0405` | An MLflow issue is a pointer to evidence, never evidence | proposed | 2026-12-24 |
-| `ADR-0406` | The promotion dossier joins existing records and gives no verdict | proposed | 2026-12-24 |
-| `ADR-0407` | Imported MLflow feedback is a mutable claim, recorded and never edited | proposed | 2026-12-24 |
+| `ADR-0404` | MLflow versions: claim only what was run | accepted | 2026-12-24 |
+| `ADR-0405` | An MLflow issue is a pointer to evidence, never evidence | accepted | 2026-12-24 |
+| `ADR-0406` | The promotion dossier joins existing records and gives no verdict | accepted | 2026-12-24 |
+| `ADR-0407` | Imported MLflow feedback is a mutable claim, recorded and never edited | accepted | 2026-12-24 |
 | `ADR-0408` | Tool calls are bound to Kubernetes API requests through audit IDs only | proposed | 2026-12-24 |
 | `ADR-0409` | A reviewer can state that captured text may enter a regression case | proposed | 2026-12-24 |
 | `ADR-0411` | Langfuse import and export: optional, and what comes from Langfuse stays a claim | proposed | 2026-12-24 |
@@ -428,12 +428,13 @@ process](governance/rfc-process.md), not an ADR. RFCs are public and live in
 | `ADR-0416` | A crypto-shred and capsules captured under another pepper | proposed | 2026-12-25 |
 | `ADR-0417` | Repair or remove a key row that cannot be read | proposed | 2026-12-26 |
 | `ADR-0418` | Ray integration: scope, identity and trust | proposed | 2026-12-26 |
-| `ADR-0419` | OTLP import: a record of what was exported, with its provenance stated | proposed | 2026-12-26 |
-| `ADR-0420` | Comparing a capsule with another system: what a count may say | proposed | 2026-12-26 |
-| `ADR-0421` | Versions from outside the registry are bound at use, and say who reported them | proposed | 2026-12-26 |
+| `ADR-0419` | OTLP import: a record of what was exported, with its provenance stated | accepted | 2026-12-26 |
+| `ADR-0420` | Comparing a capsule with another system: what a count may say | accepted | 2026-12-26 |
+| `ADR-0421` | Versions from outside the registry are bound at use, and say who reported them | accepted | 2026-12-26 |
 | `ADR-0422` | A detached receipt of imported Langfuse scores has a public, experimental schema | proposed | 2026-12-26 |
-| `ADR-0425` | Online evaluation results reach offline assurance only as saved receipts, on explicit call | proposed | 2026-12-26 |
-| `ADR-0426` | A registry version is recorded as a claim about a run, not as proof of the model | proposed | 2026-12-26 |
+| `ADR-0425` | Online evaluation results reach offline assurance only as saved receipts, on explicit call | accepted | 2026-12-26 |
+| `ADR-0426` | A registry version is recorded as a claim about a run, not as proof of the model | accepted | 2026-12-26 |
 | `ADR-0427` | A link to another system is a detached, content-addressed record that never changes the capsule | proposed | 2026-12-27 |
 | `ADR-0428` | Record schemas: unreported token counts and MCP exchange records | accepted | 2026-12-28 |
 | `ADR-0429` | Model-call records may carry Bedrock Converse content blocks | accepted | 2026-12-28 |
+| `ADR-0430` | MLflow Skill Registry: no adapter while its API is experimental | accepted | 2026-12-29 |
