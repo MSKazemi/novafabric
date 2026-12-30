@@ -188,19 +188,6 @@ def _sum_optional(values: Sequence[float | None]) -> tuple[float | None, int]:
     return (sum(present), len(present)) if present else (None, 0)
 
 
-def _is_placeholder(call: CallRow) -> bool:
-    """Is this the indexer's synthetic zero-call row rather than a recorded model call?"""
-    return (
-        call.model is None
-        and call.model_id is None
-        and call.cost is None
-        and call.prompt_tokens is None
-        and call.completion_tokens is None
-        and call.total_tokens is None
-        and call.latency is None
-    )
-
-
 def _record_for(run_id: str, calls: Sequence[CallRow], scores: Sequence[ScoreRow]) -> RunRecord:
     currencies = {c.cost_currency for c in calls if c.cost is not None and c.cost_currency}
     if len(currencies) > 1:
@@ -216,11 +203,8 @@ def _record_for(run_id: str, calls: Sequence[CallRow], scores: Sequence[ScoreRow
     latency, _ = _sum_optional([c.latency for c in calls])
 
     # The indexer emits one synthetic placeholder row for a capsule with no model calls, so a
-    # run is not missing from the collection merely because it never called a model. The
-    # placeholder is the row that carries *nothing*; a model call recording literally no model,
-    # no cost, no tokens and no latency is indistinguishable from it, and carries no information
-    # to distinguish anyway.
-    real_calls = [c for c in calls if not _is_placeholder(c)]
+    # run is not missing from the collection merely because it never called a model.
+    real_calls = [c for c in calls if not c.placeholder]
 
     # A run can carry several scores of one name (one per span, or per evaluator). Keeping
     # the last would let a later pass hide an earlier fail; `nova trend` averages them too.

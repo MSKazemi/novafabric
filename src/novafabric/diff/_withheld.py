@@ -29,6 +29,8 @@ NOT_RECORDED = "not recorded at this capture level"
 TOOL_CALLS_NOT_RECORDED = "tool calls not recorded"
 #: A call that did not fail and whose reply the record does not hold.
 REPLY_NOT_RECORDED = "reply not recorded"
+#: An imported record leaves a compared field out: its source did not report it.
+NOT_REPORTED = "not reported by the source"
 
 ERROR_MESSAGE = "the run's error message"
 

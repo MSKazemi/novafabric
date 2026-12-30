@@ -116,6 +116,7 @@ REASON_NO_TIMESTAMP = (
     "{n} {stage} event(s) carry no recorded timestamp; ordered by source position after the "
     "timestamped events"
 )
+REASON_NO_MODEL_NAME = "{n} model call(s) name no model"
 REASON_TRAIL_STAGE_MISSING = "required lifecycle stage(s) not recorded: {stages}"
 REASON_TRAIL_STAGE_PARTIAL = "lifecycle stage row(s) partial: {stages}"
 REASON_TRAIL_EMPTY = "the capsule recorded no lifecycle event"
@@ -273,6 +274,13 @@ def _stage_row(stage: Stage, facts: TrailFacts, events: list[EventFacts]) -> Sta
     untimed = sum(1 for e in mine if e.timestamp_utc is None)
     if untimed:
         reasons.append(REASON_NO_TIMESTAMP.format(n=untimed, stage=stage))
+    # An imported record may name none (ADR-0428); a suppressed name is reported above.
+    unnamed = sum(
+        1 for e in mine
+        if e.event_type == "model_call" and e.actor_ref is None and not e.suppressed_fields
+    )
+    if unnamed:
+        reasons.append(REASON_NO_MODEL_NAME.format(n=unnamed))
     status: RowStatus = "partial" if reasons else "complete"
     return StageRow(
         key=stage,

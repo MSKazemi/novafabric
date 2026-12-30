@@ -124,7 +124,10 @@ CACHE_SCHEMA_VERSION = 1
 #:
 #: ``9``: a lone surrogate in a text value is indexed as U+FFFD. A version-8
 #: cache may hold the surrogate, which the in-memory index cannot take.
-INDEXER_SCHEMA_VERSION = 9
+#:
+#: ``10``: a call row says whether it is the row of a capsule with no model call. A
+#: version-9 cache would rehydrate that row as a call.
+INDEXER_SCHEMA_VERSION = 10
 
 #: Files whose content the indexer reads. Any change to one of these changes the
 #: rows a capsule contributes, so each is part of the signature.

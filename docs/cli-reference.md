@@ -2717,6 +2717,12 @@ and `--assert-no-regressions` exits **`2`** when nothing else differs.
   which one side asked for or dropped a call that only the other side recorded, has
   `content_not_comparable: "tool calls not recorded"`. With nothing else different,
   `--assert-no-regressions` exits **`2`**.
+- An imported record (a non-empty `novafabric.mapping_version`) may leave out what its source did
+  not report. A pair in which either side leaves out `gen_ai.system`, `gen_ai.request.model`, the
+  messages or the choices is not compared on that field, neither as equal nor as changed, and has
+  `content_not_comparable: "not reported by the source"` (experimental). With nothing else
+  different, `--assert-no-regressions` exits **`2`**. Withheld content is still compared by its
+  keyed digests. A failed call and an embeddings call have no choices to report.
 - A boolean is never equal to a number (`false` is not `0`) in arguments, results, messages,
   parameters and asset spec fields. `1` and `1.0` stay equal.
 - When a capture did not finish (`metadata.capture_incomplete`, or record streams with no
@@ -7743,7 +7749,8 @@ resolved in `$NOVAFABRIC_CAPSULE_DIR`, or by path) and renders the evidence a
 creditor's compliance team uses to author an ECOA / Reg B adverse-action notice:
 the recorded model call(s) — model ref plus SHA-256 digests of the recorded
 request messages and response choices (the prompt and response text are never
-copied out); the capsule's `inputs/` files, each checked against the capsule's
+copied out; the model-call row is `partial` when a record lacks the model, the request or the reply, as
+an imported one can); the capsule's `inputs/` files, each checked against the capsule's
 sealed `evidence_digests`; the recorded `facets.feature_attribution` principal
 reasons **in the order and with the rank recorded — never re-ranked, re-scored or
 computed**; and the capsule's NovaSeal seal, verified against the `novaseal.yaml`
@@ -7804,7 +7811,8 @@ mapping is explicit and nothing else is read:
 
 Events are ordered by UTC-normalised recorded timestamp, ties broken by stage, stream
 and line; an event without a timestamp is kept (never given a guessed time), placed
-last, and its stage marked `partial`. A **missing required stage makes the trail
+last, and its stage marked `partial`, as is the `decision` stage when a model call names no model (an
+imported record can). A **missing required stage makes the trail
 `partial`**; `authorization` is reported but optional (a run whose policy needed no
 decision records none). No event is ever synthesised; prompt/response text, tool
 arguments/results and approval rationales never reach the trail. Every rendered

@@ -837,3 +837,15 @@ def test_root_cause_sees_an_asset_change_in_captured_lineage(
     )
 
     assert find_root_cause(doc["baseline"], doc["drifted"]).confidence == expected
+
+
+def test_a_call_that_reported_nothing_is_still_a_call(tmp_path: Path) -> None:
+    """An imported record may hold no model, count or timing (ADR-0428)."""
+    bare = {"model_call_id": "m1", "status": "success", "novafabric.mapping_version": "1"}
+    _capsule(tmp_path, "run-bare", created_at="2026-07-11T12:00:00Z", calls=[bare, bare])
+
+    for use_cache in (True, True, False):  # built, read back from the cache, rebuilt
+        (run,) = collect_runs(tmp_path, now=NOW, use_cache=use_cache)
+
+        assert run.model_calls == 2
+        assert (run.model, run.total_tokens, run.latency) == (None, None, None)

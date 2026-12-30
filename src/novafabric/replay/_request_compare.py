@@ -325,17 +325,21 @@ def compare_request(
     record: Mapping[str, Any], request: Mapping[str, Any], queue: str = "openai"
 ) -> list[str] | None:
     """The fields of *request* that differ from *record* (``[]``: none), or
-    ``None`` when the messages cannot be compared."""
+    ``None`` when the messages, or a model the record does not name, cannot be compared."""
     sides = _sides(record, request, queue)
     if sides is None:
         return None
     differs = []
     model = request.get("model")
-    if model is not None and str(model) != record.get("gen_ai.request.model"):
+    # An imported record may name no model (ADR-0428): nothing to differ from.
+    unnamed = "gen_ai.request.model" not in record and bool(
+        record.get("novafabric.mapping_version")
+    )
+    if model is not None and not unnamed and str(model) != record.get("gen_ai.request.model"):
         differs.append("model")
     if _digest(sides[1]) != _digest(sides[0]):
         differs.append("messages")
-    return differs
+    return None if unnamed and not differs else differs
 
 
 def _without_time_values(value: Any) -> Any:
