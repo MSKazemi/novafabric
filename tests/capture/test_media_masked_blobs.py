@@ -437,6 +437,7 @@ def test_nova_redact_finishes_when_a_name_is_not_a_string(
     assert (capsule / "redaction-proof.json").is_file()
     assert stale_entries(capsule) == ()
     _assert_agrees_in(capsule, _media(capsule)[:3])
+    _assert_proof_matches_the_disk(capsule)
 
 
 def _assert_agrees_in(capsule: Path, parts: list[dict[str, Any]]) -> None:

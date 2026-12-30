@@ -161,7 +161,8 @@ def _record_moved_blobs(
     """
     targets = [dict(target) for target in proof.get("targets", [])]
     by_ref = {target["ref"]: target for target in targets}
-    for old, new in dict.fromkeys(pairs):
+    # A name that is no string names no file, and cannot be a key.
+    for old, new in dict.fromkeys(pair for pair in pairs if isinstance(pair[0], str)):
         target = by_ref.get(old)
         if target is None or old == new:
             continue
