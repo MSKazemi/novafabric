@@ -308,3 +308,18 @@ for (const width of [390, 1440]) {
     await expect(detail(page).locator('header h2')).toHaveCount(0); // no run is chosen
   });
 }
+
+test('at 1440px the run list, the event list and the event detail are side by side', async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await gotoDashboard(page, 'tab=runs&run=run-001&view=events');
+  const eventDetail = page.getByRole('region', { name: 'Event detail' });
+  await expect(eventDetail).toBeVisible();
+  const [runs, list, one] = await Promise.all([row(page, 1), events(page), eventDetail]
+    .map(async (pane) => (await pane.boundingBox())!));
+  // Each pane starts where the one before it has ended, and all three share a height band.
+  expect(list.x).toBeGreaterThanOrEqual(runs.x + runs.width);
+  expect(one.x).toBeGreaterThanOrEqual(list.x + list.width);
+  expect(Math.max(runs.y, list.y, one.y)).toBeLessThan(900);
+  expect(one.y).toBeLessThan(list.y + list.height);
+  expect(list.y).toBeLessThan(one.y + one.height);
+});
