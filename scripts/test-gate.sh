@@ -55,11 +55,14 @@ cd "$(dirname "$0")/.."
 # enumerate the PRIVATE index (17.9k files incl. design/, papers/, .claude/) and
 # compute a different digest than the public push for one identical tree. That
 # would quietly break the "one tree, one digest, one stamp" invariant above.
+# Both file lists are sorted in the C locale: `sort` follows the caller's locale, and
+# one unchanged tree then had a different digest per shell. A stamp or ledger entry
+# written under a language locale before this is missed once; C and C.UTF-8 ones hold.
 _tree_files() {
   env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE sh -c '
     git ls-files -z
     git ls-files -z --others --exclude-standard
-  ' 2>/dev/null | sort -zu
+  ' 2>/dev/null | LC_ALL=C sort -zu
 }
 
 # `--print-files` exists so the guard in tests/docs can assert what the digest
@@ -132,7 +135,7 @@ _public_files() {
       git --git-dir="$pub" --work-tree=. ls-files -z --others --exclude-standard
     env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE git --git-dir="$pub" ls-files -z \
       | while IFS= read -r -d '' f; do [ -e "$f" ] && printf '%s\0' "$f"; done
-  } 2>/dev/null | sort -zu
+  } 2>/dev/null | LC_ALL=C sort -zu
 }
 # Full passes, keyed by digest, in the PUBLIC gitdir (local; on no remote).
 _ledger_path() {
