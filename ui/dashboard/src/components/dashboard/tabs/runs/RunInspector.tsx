@@ -342,7 +342,7 @@ export default function RunInspector({
                 part={totals ? {
                   totals,
                   // After a change the notice above asks to read the run again.
-                  more: rest && !rest.changed ? { load: rest.onLoad, loading: rest.loading, error: rest.error } : undefined,
+                  more: rest && !rest.changed && rest.step > 0 ? { load: rest.onLoad, loading: rest.loading, error: rest.error } : undefined,
                 } : undefined}
                 sync={onSelectEvent ? {
                   rows: sel.rows,

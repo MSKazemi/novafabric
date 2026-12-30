@@ -568,8 +568,9 @@ or written.
   attempts.
 - **Long runs are read in parts** *(experimental)*. The first 1,000 records of each kind are shown
   at once, and the view reads on up to 10,000 by itself. A longer run says how many of its records
-  are loaded and has a button for the next 10,000. The Trace view stops after the first 1,000 (see
-  [Long traces](#long-traces)). A link to an event that is not loaded yet reads on, up to 50,000
+  are loaded and has a button for the next 10,000. The view holds no more than 50,000 records of
+  each kind; past that it says so and names the run's files. The Trace view stops after the first
+  1,000 (see [Long traces](#long-traces)). A link to an event that is not loaded yet reads on, up to 50,000
   records of each kind, until the event is there. Until all are loaded, a view that finds no
   failed call says that one may be missing, and a linked event that is not there may be in the
   part not loaded. If the run changes meanwhile, the view asks you to read it again instead of

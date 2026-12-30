@@ -1,12 +1,12 @@
 /**
  * Says which records of a long run have not been read yet, above every view of
- * it, and reads the next part on request (`useRunDetail`). Nothing when the run
- * is whole.
+ * it, and reads the next part on request (`useRunDetail`), up to the most the
+ * view holds. Nothing when the run is whole.
  */
 import type { FullCapsule } from '../../../../lib/api';
 import LoadError from '../../../ui/LoadError';
 import Button from '../../../ui/primitives/Button';
-import { readUpTo, unloadedLists } from './runPages';
+import { MAX_RECORDS, readUpTo, unloadedLists } from './runPages';
 import type { RunRest } from './useRunDetail';
 
 const fmt = (n: number) => n.toLocaleString('en-US');
@@ -35,9 +35,16 @@ export default function UnloadedRecords({ capsule, rest }: { capsule: FullCapsul
         <p role="alert">The run changed while it was read, so its parts do not fit together. Read it again from the start.</p>
       )}
       {/* aria-disabled, not disabled: the button keeps focus while it loads. */}
-      <Button size="sm" variant="secondary" aria-disabled={rest.loading} onClick={rest.onLoad}>
-        {rest.loading ? 'Loading more records…' : rest.changed ? 'Read the run again' : `Load ${fmt(Math.min(left, rest.step))} more records of each`}
-      </Button>
+      {rest.step === 0 && !rest.changed ? (
+        <p role="status">
+          This view holds no more than {fmt(MAX_RECORDS)} records of each list. The rest is in the run’s files:{' '}
+          <code className="font-mono break-all">{capsule.capsule_path}</code>
+        </p>
+      ) : (
+        <Button size="sm" variant="secondary" aria-disabled={rest.loading} onClick={rest.onLoad}>
+          {rest.loading ? 'Loading more records…' : rest.changed ? 'Read the run again' : `Load ${fmt(Math.min(left, rest.step))} more records of each`}
+        </Button>
+      )}
     </section>
   );
 }

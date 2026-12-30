@@ -4,7 +4,8 @@
  * each list is. The Runs view shows the first part at once, reads on by itself
  * up to {@link AUTO_RECORDS} records per list, and past that asks the user. The
  * Trace view stops after the first part, and a linked event is looked for in the
- * parts that follow, up to {@link SEEK_RECORDS}.
+ * parts that follow, up to {@link SEEK_RECORDS}. No list is held past
+ * {@link MAX_RECORDS}, however often more is asked for.
  *
  * A held run is one `FullCapsule` whose `page.limit` is how far every list has
  * been read. Without `page` the run was read whole (a server that does not page
@@ -20,6 +21,8 @@ export const AUTO_RECORDS = 10_000;
 export const TRACE_RECORDS = 2_000;
 /** How far the parts are read, without asking, to find a linked event. */
 export const SEEK_RECORDS = 50_000;
+/** The most records of each list the view holds: every part read stays in memory. */
+export const MAX_RECORDS = 50_000;
 
 export type PagedList = 'trace' | 'model_calls' | 'transport_model_calls' | 'tool_calls' | 'lineage' | 'assets';
 
