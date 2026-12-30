@@ -160,12 +160,15 @@ _PHONE = re.compile(
     r"))(?![A-Za-z0-9])(?![.:-]\d)"
 )
 #: A bare run of digits after a word that says it is a telephone number, with up to four
-#: characters between them. "tel" inside "hotel" and "phone" inside "headphone" are not that
-#: word, and a date written ``20261230`` is not the number.
+#: characters between them, or written as the value of that name in JSON and the like
+#: (``"phone" : ["..."]``, also with its quotes escaped). "tel" inside "hotel" and "phone"
+#: inside "headphone" are not that word, and a date written ``20261230`` is not the number.
 _MARKED_PHONE = re.compile(
     r"(?<![A-Za-z])(?:telephone|phone|tel\.?|mobile|whatsapp|fax)"
     r"(?:[ _]?(?:number|no\.?|nr\.?))?"
-    r"""[ \t:=#("']{1,4}"""
+    r"""(?:[ \t:=#("']{1,4}"""
+    # A quote that closes the name, ":" or "=", a list's bracket, a quote that opens.
+    r"""|(?:\\?["'])?[ \t]{0,2}[:=][ \t]{0,2}\[?[ \t]{0,2}(?:\\?["'])?)"""
     r"(?!(?:19|20)\d\d(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\d|3[01])(?![A-Za-z0-9]))"
     r"\d{7,15}(?![A-Za-z0-9])(?![.:-]\d)",
     re.IGNORECASE,

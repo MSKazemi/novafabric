@@ -529,6 +529,11 @@ def test_a_tab_after_a_telephone_word_is_a_separator_too() -> None:
         '"phone": "5551234567"',
         "'mobile': '5551234567'",
         "phone 2026123456",
+        '"phone" : "5550104477"',
+        '"phone": ["5550104477"]',
+        "'mobile' : ['3331234567', '3339876543']",
+        '\\"phone\\": \\"5550104477\\"',
+        '\\"phone\\" : [\\"5550104477\\"]',
     ],
 )
 def test_a_bare_number_after_a_telephone_word_is_refused(tmp_path: Path, value: str) -> None:
