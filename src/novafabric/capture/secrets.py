@@ -4131,14 +4131,30 @@ class SecretScannerV0:
         """Mask UTF-16 text as any text, written back as it was; None when nothing matches."""
         head, codec, text, tail = wide
         plain = head.decode("utf-8", errors="surrogateescape")
+        # Plain text appended afterwards has no NUL byte: it starts after the last one
+        # (after the low byte that follows it, big-endian). Read as UTF-16 it is other
+        # characters, so a value in it is looked for in the bytes.
+        end = original.rfind(b"\0") + (2 if codec == "utf-16-be" else 1)
+        appended = original[end:].decode("utf-8", errors="surrogateescape")
+        in_appended = (
+            self._span_findings(appended, _RULES, kind, ref, 0)
+            if end > len(head) and (end - len(head)) % 2 == 0
+            else []
+        )
+        if in_appended:
+            text, tail = original[len(head) : end].decode(codec, "surrogatepass"), b""
+        else:
+            appended = ""
         findings = self._span_findings(plain, _RULES, kind, ref, 0)
         findings += self._span_findings(text, _RULES, kind, ref, 0)
         if not findings:
-            return None
+            return None  # the caller reads the bytes, appended text included
+        findings += in_appended
         redacted = (
             self._redact_text(plain).encode("utf-8", errors="surrogateescape")
             + self._redact_text(text).encode(codec, errors="surrogatepass")
             + tail
+            + self._redact_text(appended).encode("utf-8", errors="surrogateescape")
         )
         self._replace(ref, redacted, file_mode)
         return (

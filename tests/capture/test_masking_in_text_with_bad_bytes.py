@@ -352,3 +352,21 @@ def test_utf16_appended_to_a_log_that_starts_as_plain_text_is_masked(
     )
 
     assert after == masked_plain + (rest + _MASKED.decode()).encode(codec)
+
+
+@pytest.mark.parametrize("codec", ["utf-16-le", "utf-16-be"])
+@pytest.mark.parametrize("bom", [False, True], ids=["no_mark", "mark"])
+@pytest.mark.parametrize("cut", [b"", b"and it goes on"], ids=["lines", "cut_line"])
+def test_plain_text_appended_after_utf16_text_that_holds_a_value_is_read_too(
+    tmp_path: Path, codec: str, bom: bool, cut: bytes
+) -> None:
+    mark = "\ufeff".encode(codec) if bom else b""
+    text = "a line of the other program\n" * 40
+
+    def written(line: bytes) -> bytes:
+        return mark + (text + line.decode()).encode(codec) + line + cut
+
+    after, proof = _scan(tmp_path, "outputs/stdout.txt", written(_LINE))
+
+    assert after == written(_MASKED)
+    assert len(proof["findings"]) == 2  # type: ignore[arg-type]
