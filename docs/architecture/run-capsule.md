@@ -454,7 +454,7 @@ that carries a key-shaped match is dropped
 ([which files count as binary](#text-with-bytes-that-are-not-utf-8)). A final residual pass rescans every
 file in the finished capsule before `evidence_digests` is computed, and the final
 manifest is checked again before it is sealed. The rule pack is `gitleaks-core-v0`
-0.15.9, which matches known key formats, URL passwords and values after a name such as `password=`. Its proof file records:
+0.15.10, which matches known key formats, URL passwords and values after a name such as `password=`. Its proof file records:
 
 - the SHA-256 of each scanned file before redaction and as finally written. Where a
   value a person chose was found (such as a URL password), the value recorded for
@@ -485,7 +485,7 @@ a capsule contains no secret: detection is by pattern, so a secret in a format o
 rule knows passes through unchanged and the proof shows zero findings for it. The known
 limits are listed below.
 
-**Detected** by `gitleaks-core-v0` 0.15.9 (40 rules, `capture/secrets.py:_RULES`):
+**Detected** by `gitleaks-core-v0` 0.15.10 (40 rules, `capture/secrets.py:_RULES`):
 API keys with a known prefix for OpenAI, Anthropic, Hugging Face, Replicate,
 LangFuse, LangSmith, Weaviate, Qdrant and Pinecone (`pckey_`/`pcsk_`); from pack 0.11.0
 Groq (`gsk_`) and Perplexity (`pplx-`) keys with 40 or more letters or digits; from pack 0.13.0
@@ -569,6 +569,11 @@ name writes it, when it starts with 16 or more hex digits and goes on after `-` 
 in a row (`password_<hex>-<secret>`); without that rest the hex run is treated as before. And the AWS secret access
 key of a pair that names it: `{"name": "AWS_SECRET_ACCESS_KEY", "value": "…"}`, also as YAML `name:` / `value:`, with
 the name first and nothing but punctuation and spaces between the two fields.
+
+From pack 0.15.10 (works today) a value after a name, and the value under a quoted password, credential or API key
+name, is read after up to 64 spaces or tabs on each side of the separator, as a config that aligns its columns writes
+it (`password:        …`, `password        = …`; a tab also as `\t` in a stored JSON line). Earlier packs stopped
+after 4. A value on the line after its name is not read.
 
 **A password field** (from pack 0.15.4, works today, rule `password-field`). The value under a quoted key that ends in
 `password`, `passwd` or `passphrase` is masked, in JSON text, in JSON inside a string and in a Python dictionary:
@@ -669,6 +674,8 @@ as the name of a Kubernetes object in `secret.secretName` or a time in `token.ex
 - a PEM private key whose lines carry any other prefix, such as a log level, a host or
   process name, a month name, a context line of `grep -C` (`key.pem-3-…`) or a file name
   with spaces;
+- a value after a name and more than 64 spaces or tabs, or on the next line (`password:` then the value), and one
+  after an `=` without quotes that has a space behind it and none before it (`password= …`);
 - a value written right after its name with no `=`, `:` or space (`passwordX`, `password_<id>-X`);
 - a value after a name (`password=…`) that is shorter than 8 characters, has only letters or only digits, or
   starts with any other character than a letter, a digit or one of `_ + / ~ ! @ # % ^ * -`; one after
