@@ -1,5 +1,5 @@
 import { Fragment, useRef, useEffect, useState, useCallback, useMemo, lazy, Suspense } from 'react';
-import { api, getConnection, clearConnection, disconnect, followOtherTabs, ping, validateToken, onAuthChange, setConnection, ServeApiError } from '../../lib/api';
+import { api, getConnection, clearConnection, disconnect, followOtherTabs, ping, validateToken, onAuthChange, setConnection, ServeApiError, signInRefused } from '../../lib/api';
 import { isCookieSession } from '../../lib/bearer';
 import {
   endBrowserSession, linkRefusal, NEW_LINK_COMMAND, signInFromUrl, signInWithToken, type LinkSignIn,
@@ -311,8 +311,11 @@ function DashboardInner() {
   }, [connected]);
 
   // A count read before an outage is not known to hold any more: it is not shown.
+  const hadOutage = useRef(false);
   useEffect(() => {
-    if (!serverReachable) setCounts({});
+    if (serverReachable) return;
+    hadOutage.current = true;
+    setCounts({});
   }, [serverReachable]);
 
   // Populate sidebar counts on connect, and again when the server is back after an outage.
@@ -320,7 +323,7 @@ function DashboardInner() {
   useEffect(() => {
     if (!connected || !serverReachable) return;
     let live = true;
-    Promise.all([
+    const read = () => Promise.all([
       api.getStats().catch(() => null),
       mayRead('holds').then(ok => (ok ? api.listHolds() : null)).catch(() => null),
       mayRead('incidents').then(ok => (ok ? api.incidentList() : null)).catch(() => null),
@@ -336,6 +339,14 @@ function DashboardInner() {
         // `ok: false` carries an empty list: no badge, not a count of zero.
         incidents: incidents?.ok === false ? undefined : incidents?.incidents?.filter(i => i.status !== 'closed').length,
       }));
+    });
+    // After an outage the server may be a new process that knows no sign-in from before. Ask
+    // that first: a badge read it refused would end the sign-in ahead of the view's own reads.
+    if (!hadOutage.current) void read();
+    else void signInRefused().then(refused => {
+      if (refused || !live) return;
+      hadOutage.current = false;
+      return read();
     });
     return () => { live = false; };
   }, [connected, serverReachable]);

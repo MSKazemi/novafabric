@@ -618,6 +618,15 @@ async function credentialRefused(token: string, base: string): Promise<boolean> 
 }
 
 /**
+ * Whether the server refuses the stored credential now, asked without ending anything:
+ * for a background read that must not be what ends the sign-in.
+ */
+export async function signInRefused(): Promise<boolean> {
+  const { token, base } = getCfg();
+  return token ? credentialRefused(token, base) : true;
+}
+
+/**
  * A request answered 401. One route's 401 does not end the session: the stored
  * connection is cleared, and the app told, only when the probe is refused as well.
  * Outside this file, call `authedFetch()` (lib/authedFetch.ts) instead.

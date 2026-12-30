@@ -1,6 +1,7 @@
 /**
  * A sidebar count read before a server outage is not shown while the server is unreachable:
- * a count that is not known is not shown. The counts are read again when the server is back.
+ * a count that is not known is not shown. The counts are read again when the server is back,
+ * unless it no longer knows this sign-in: then a badge read must not be what ends it.
  */
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -16,6 +17,9 @@ const incident = (id: string) => ({
 });
 
 let alive: boolean;
+/** A restarted server: up again, and every credential from before is refused. */
+let restarted: boolean;
+let asked: string[];
 let open: ReturnType<typeof incident>[];
 
 beforeEach(() => {
@@ -28,10 +32,14 @@ beforeEach(() => {
   resetServerVersionCache();
   resetCapabilityStore();
   alive = true;
+  restarted = false;
+  asked = [];
   open = [incident('inc-1'), incident('inc-2')];
   vi.stubGlobal('fetch', vi.fn(async (url: string) => {
     if (!alive) throw new TypeError('Failed to fetch');
     const path = new URL(url).pathname;
+    asked.push(path);
+    if (restarted && path !== '/api/health') return json({ detail: 'missing or invalid token' }, 401);
     if (path === '/api/incidents') return json({ ok: true, incidents: open, total: open.length, truncated: false });
     return json({ ok: true, version: '0.0.0' });
   }));
@@ -64,5 +72,24 @@ describe('sidebar counts during an outage', () => {
     await advance(120_000);
     expect(screen.getByText('connected')).toBeInTheDocument();
     expect(navRow()).toHaveTextContent('1');
+  });
+
+  it('leaves a sign-in the restarted server no longer knows to the next read of the view', async () => {
+    render(<DashboardApp />);
+    await advance(100);
+    fireEvent.click(screen.getByRole('button', { name: 'Operations' }));
+
+    alive = false;
+    await advance(15_000);
+    alive = true;
+    restarted = true;
+    asked = [];
+    await advance(120_000);
+
+    // The session probe is all that is asked for the sidebar; Home's own reads are not at issue.
+    expect(asked).toContain('/api/version');
+    expect(asked).not.toContain('/api/incidents');
+    expect(asked).not.toContain('/api/holds');
+    expect(navRow().textContent).not.toMatch(/\d/);
   });
 });
