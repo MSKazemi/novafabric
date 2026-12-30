@@ -83,6 +83,12 @@ Ten more accepted-ADR slices, all **experimental**, none changing `schemas/run-c
 | 0306 slice 1 | Python functions declared with `record.tool` are captured as `transport: python` tool records and served by mocked replay before the body runs, one-to-one, fail-closed (`tool_result_not_servable`), `--permissive` gated by the safety ladder; per-surface tool counters; indexed tool matcher | `novafabric.capture.record.tool`, `replay_contract.tool_calls_by_surface` / `tool_calls_refused`, `docs/architecture/replay-modes.md#support-matrix` | **experimental** (v0.105.0). Payloads kept only at `forensic`/`air_gapped`; non-JSON results not servable; nested boundaries not servable in v0.105.0 (served since slice 4, v0.106.0); ~~slice 2~~ shipped (row below), slice 3 (framework seams) planned, ~~slice 4~~ landed in v0.106.0 (row below) |
 | 0306 slice 2 | `replay.yaml` `tool_overrides` enforced inside the mocked replay on MCP and `record.tool` (one decision shared with `--dry-run`, pinned dry-run == replay over every override × surface × flag); a capsule's restriction holds even under `--permissive`, its permission needs the operator's ladder flag; a strict replay refuses to start when an `allow: false` cannot be enforced (`ToolOverrideUnenforceable`, exit 3); `--permissive` runs an unmatched MCP call live only with `--allow-unknown-mutation` (behaviour change) | `nova replay` (`--permissive`, `--allow-*`, `--dry-run`), `replay_contract.tool_overrides`, divergence `override_unenforceable` | **experimental** (v0.105.0). Overrides are not enforced in `--mode intervention` (no tool dispatcher); a capsule-supplied class is never used to permit; slice 3 (framework seams) planned; ~~nested coverage, echo check, redact-then-hash for MCP~~ landed in v0.106.0 as slice 4 (row below) |
 
+### Landed — not yet released (next release: v0.129.0)
+
+Read-only server commands: `nova server workspace list|show`, `nova server service-account list` and
+`nova server webhook list|deliveries` (**experimental**). Commands that change these (create, disable,
+retry, ping) are **not planned** without their own decision.
+
 ### Landed — v0.128.0 (2026-12-30)
 
 A correctness and security release with several behaviour changes: every export that copies capsule files checks the
@@ -96,10 +102,6 @@ New in it, all **experimental**: tool-call approval holds, AI gateway receipts i
 Offline evidence from an exported Kubernetes API audit log: `nova evidence k8s-audit import`, `verify` and `bind`
 (**experimental**; synthetic data and one test cluster, not OpenShift;
 [RFC-0007](docs/rfcs/RFC-0007-k8s-audit-offline-evidence-cli.md)).
-
-Read-only server commands: `nova server workspace list|show`, `nova server service-account list` and
-`nova server webhook list|deliveries` (**experimental**). Commands that change these (create, disable,
-retry, ping) are **not planned** without their own decision.
 
 ### Landed — v0.127.0 (2026-12-27)
 
