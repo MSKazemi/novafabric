@@ -10,6 +10,7 @@ import pytest
 import yaml
 from jsonschema import Draft202012Validator, FormatChecker
 
+from novafabric.viewer.html import render_capsule_view_html
 from novafabric.viewer.view import (
     CAPSULE_VIEW_SCHEMA_VERSION,
     _int_or_none,
@@ -282,3 +283,39 @@ def test_non_mapping_manifest_falls_back(tmp_path: Path) -> None:
     view = build_capsule_view(d).view
     assert view["capsule"]["run_id"] == "capsule"  # dir name fallback
     assert view["capsule"]["capture_mode"] == "unknown"
+
+
+def _imported_human(value: float, **extra: object) -> dict[str, object]:
+    return {
+        "name": "helpfulness",
+        "value": value,
+        "source": "human",
+        "external_ref": "mlflow:tr-1/a-1",
+        **extra,
+    }
+
+
+def test_imported_scores_say_their_origin(golden_capsule_dir: Path) -> None:
+    _write_records(
+        golden_capsule_dir / "scores.jsonl",
+        [
+            _imported_human(1),
+            {"name": "match", "value": 1, "source": "judge", "evaluator_id": "inspect-ai:m"},
+            {"name": "native", "value": 1, "source": "human", "evaluator_id": "me"},
+        ],
+    )
+    view = build_capsule_view(golden_capsule_dir).view
+    _validate(view)
+    assert view["scores"] == [
+        {"suite": "helpfulness", "value": 1.0, "imported": True, "source": "human"},
+        {"suite": "match", "value": 1.0, "imported": True, "source": "judge"},
+        {"suite": "native", "value": 1.0},
+    ]
+    page = render_capsule_view_html(view)
+    assert page.count("imported (human)") == 1
+    assert "1 human score(s) were imported from another tool" in page
+
+
+def test_native_scores_carry_no_import_note(golden_capsule_dir: Path) -> None:
+    page = render_capsule_view_html(build_capsule_view(golden_capsule_dir).view)
+    assert "imported from another tool" not in page

@@ -167,6 +167,14 @@
               "number",
               "null"
             ]
+          },
+          "imported": {
+            "const": true,
+            "description": "The score came from another tool. Absent when the record does not say so."
+          },
+          "source": {
+            "enum": ["human", "heuristic", "code", "judge"],
+            "description": "The source the other tool stated; only on an imported score. 'human' does not show that a person gave it."
           }
         }
       }

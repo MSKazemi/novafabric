@@ -125,6 +125,13 @@ class SignificanceBlock(BaseModel):
 INSPECT_EVALUATOR_PREFIX = "inspect-ai:"
 
 
+def is_imported(external_ref: object, evaluator_id: object) -> bool:
+    """:attr:`Score.imported` for the fields of a record read without the model."""
+    return external_ref is not None or (
+        isinstance(evaluator_id, str) and evaluator_id.startswith(INSPECT_EVALUATOR_PREFIX)
+    )
+
+
 class Score(BaseModel):
     """A single evidence-grade evaluation score (``scores.jsonl`` line).
 
@@ -169,9 +176,7 @@ class Score(BaseModel):
         Its ``source`` is then that tool's word: ``human`` does not show that a person
         gave the score. An Inspect AI import sets no ``external_ref``; its evaluator says it.
         """
-        return self.external_ref is not None or self.evaluator_id.startswith(
-            INSPECT_EVALUATOR_PREFIX
-        )
+        return is_imported(self.external_ref, self.evaluator_id)
 
     @model_validator(mode="after")
     def _check(self) -> Score:

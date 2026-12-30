@@ -469,7 +469,8 @@ names the metric and counts, never a reviewer or a value, and no number or exit 
 `nova experiment compare` (and `nova experiment run` with a baseline) says how many of the compared
 scores were imported human scores; an item has one score per metric, so nothing is averaged there. The
 console says the same in the warnings of its experiment comparison and of its score list. `nova eval
-score list` shows each score and marks an imported one. This was tried with a stand-in MLflow client
+score list` shows each score and marks an imported one, and so does the page of `nova export html`,
+which also says how many imported human scores it shows. This was tried with a stand-in MLflow client
 and synthetic feedback only.
 
 ### Reviewer role

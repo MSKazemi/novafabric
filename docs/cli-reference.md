@@ -5592,6 +5592,8 @@ identity and capsule hash when the capsule carries them), model calls (model,
 tokens, latency, status), tool calls (tool, `mutation_class`, status,
 duration), eval scores from `scores.jsonl`, and lineage references from
 `lineage.jsonl`. A score that a later correction `supersedes` is not shown. A
+score that was imported from another tool is marked, with the source that tool
+stated, and the page says how many imported human scores it shows (experimental). A
 lineage endpoint is shown as its node reference only (a run id,
 `registry:asset_ref` or `artifact:<run_id>:<path>`), or `<kind>:unknown` when it
 has none. The underlying `CapsuleView` summary JSON
