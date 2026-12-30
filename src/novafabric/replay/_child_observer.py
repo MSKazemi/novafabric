@@ -983,6 +983,23 @@ _QUIET_UNEXAMINED = _QUIET_PACKAGES | {
 _MAPS = "/proc/self/maps" if sys.platform == "linux" else None
 
 
+#: Where an operating system keeps its own libraries: one opened from there is not reported
+#: off Linux. ``/usr/local`` and ``/Library`` hold what somebody installed, and are not listed.
+_SYSTEM_LIBRARY_DIRS = ("/usr/lib/", "/usr/lib64/", "/lib/", "/lib64/", "/System/") + (
+    (os.environ.get("SystemRoot", "C:/Windows") + "/",) if os.name == "nt" else ()
+)
+
+
+def _installed(path: str) -> bool:
+    """Whether *path* is in a folder that packages are installed into."""
+    return "/site-packages/" in path or "/dist-packages/" in path
+
+
+def _under_any(path: str, roots: tuple[str, ...]) -> bool:
+    real = os.path.normcase(os.path.realpath(path))
+    return real.startswith(tuple(os.path.normcase(root) for root in roots))
+
+
 def library_name(path: str) -> str:
     """The package that owns the library at *path*, else its file name with no suffix.
     Never the path, which can name a person or a project."""
@@ -1060,10 +1077,12 @@ class NativeLibraryObserver:
 
     Reading the list needs ``/proc/self/maps`` (Linux); one that cannot be read there
     leaves the coverage partial. Elsewhere (*maps* ``None``) the compiled Python modules
-    are looked at instead: one that is neither the standard library's nor quiet, or a
-    library ``ctypes`` opens from an installed package, is compiled code that cannot be
-    examined, which also leaves the coverage partial. A library a module loads itself,
-    and one ``ctypes`` opens by name from the system, are not seen there.
+    are looked at instead, when each is loaded (in ``sys.modules`` or not), and so are the
+    paths ``ctypes`` and ``cffi`` open: compiled code that is neither the standard
+    library's, the system's nor a quiet package's cannot be examined, which also leaves
+    the coverage partial. Not seen there: a library a module loads itself, one ``ctypes``
+    or ``cffi`` opens by a name with no directory in it, and one opened from a system
+    library directory.
     Not seen: code that makes its system calls without the C library (other than Go's),
     ``connect`` taken from the C library through ``cffi``, and a library that another
     library loaded in a process that is killed or leaves through ``posix._exit``.
@@ -1079,6 +1098,8 @@ class NativeLibraryObserver:
         self._atexit = False
         self._loader: tuple[Any, Any, Any] | None = None
         self._exit: tuple[Any, Any] | None = None
+        #: ``_cffi_backend`` and what it had, while it is watched.
+        self._cffi: tuple[Any, Any, Any] | None = None
         self._unexamined_said = False
         self._read: set[str] = set()
         self._reported: set[str] = set()
@@ -1152,6 +1173,10 @@ class NativeLibraryObserver:
             if owner.exec_module is ours:
                 owner.exec_module = original
             self._loader = None
+        if self._cffi is not None:
+            backend, load, ffi = self._cffi
+            backend.load_library, backend.FFI = load, ffi
+            self._cffi = None
         if self._atexit:
             atexit.unregister(self.sweep)
             self._atexit = False
@@ -1159,10 +1184,19 @@ class NativeLibraryObserver:
     def _hook(self, event: str, args: tuple[Any, ...]) -> None:
         if not self._active:
             return
-        if event == "ctypes.dlopen":
+        if self._maps is None and event in ("import", "ctypes.dlopen"):
+            try:
+                if event == "ctypes.dlopen" and args:
+                    self._opened(args[0])
+                # "import" names a file only for a compiled module, as it is loaded
+                elif len(args) > 1 and isinstance(args[1], str):
+                    self._loading(str(args[0]), args[1])
+            except Exception as exc:  # noqa: BLE001 -- never break the workload
+                if _raised_by_a_signal_handler(exc):
+                    raise
+                self._say_unexamined()
+        elif event == "ctypes.dlopen":
             self._pending = True  # raised before the library is mapped
-            if self._maps is None and args:
-                self._opened(args[0])
         elif event == "ctypes.dlsym":
             name = args[1] if len(args) > 1 else None
             if isinstance(name, str):
@@ -1191,36 +1225,93 @@ class NativeLibraryObserver:
             self._say_unexamined()
 
     def _opened(self, name: Any) -> None:
-        """Off Linux: a library ``ctypes`` opens from an installed package is compiled code."""
+        """Off Linux: a library opened by a path, from an installed package or from outside
+        the system's directories, is compiled code."""
         try:
-            path = os.fsdecode(name).replace(os.sep, "/")
+            raw = os.fsdecode(name)
         except TypeError:  # None: the program itself
             return
-        if ("/site-packages/" in path or "/dist-packages/" in path) and (
-            library_name(path) not in _QUIET_UNEXAMINED
+        if os.path.basename(raw) == raw:  # a name alone: the system's loader finds it
+            return
+        path = os.path.abspath(raw).replace(os.sep, "/")
+        if _installed(path):
+            if library_name(path) in _QUIET_UNEXAMINED:
+                return
+        elif _under_any(raw, _SYSTEM_LIBRARY_DIRS):
+            return
+        self._say_unexamined()
+
+    def _loading(self, name: str, file: str) -> None:
+        """Off Linux: say so unless the compiled module *name* in *file* is the standard
+        library's or quiet. A name says nothing about a file that no package installed."""
+        path = os.path.abspath(file).replace(os.sep, "/")
+        if "/lib-dynload/" in path:  # the standard library's own modules
+            return
+        if _installed(path):
+            if library_name(path) in _QUIET_UNEXAMINED:
+                return
+        elif name.partition(".")[0] in sys.stdlib_module_names and _under_any(
+            file,
+            tuple(os.path.realpath(p) + os.sep for p in (sys.base_prefix, sys.base_exec_prefix)),
         ):
-            self._say_unexamined()
+            return
+        self._say_unexamined()
 
     def _look_at_modules(self) -> None:
-        """Off Linux: say so if a compiled module that is not quiet is loaded."""
+        """Off Linux: the compiled modules that are loaded, and ``cffi`` once it is."""
         if self._unexamined_said:
             return
+        self._watch_cffi()
         suffixes = tuple(EXTENSION_SUFFIXES)
         for name, module in list(sys.modules.items()):
             try:  # no attribute access: that would load a lazy module
                 file = object.__getattribute__(module, "__dict__").get("__file__")
             except AttributeError:
                 continue
-            if not isinstance(file, str) or not file.endswith(suffixes):
-                continue
-            path = file.replace(os.sep, "/")
-            if (
-                name.partition(".")[0] not in sys.stdlib_module_names
-                and "/lib-dynload/" not in path
-                and library_name(path) not in _QUIET_UNEXAMINED
-            ):
-                self._say_unexamined()
+            if isinstance(file, str) and file.endswith(suffixes):
+                self._loading(name, file)
+
+    def _watch_cffi(self) -> None:
+        """Off Linux: ``cffi`` opens a library with no audit event, through a function for
+        the declarations it parses itself and through a class for a prebuilt module."""
+        backend: Any = sys.modules.get("_cffi_backend")
+        if backend is None or self._cffi is not None:
+            return
+        load, ffi = backend.load_library, backend.FFI
+        observer = self
+
+        def opened(args: tuple[Any, ...]) -> None:
+            if not (observer._active and args):
                 return
+            try:
+                observer._opened(args[0])
+            except Exception as exc:  # noqa: BLE001 -- never break the workload
+                if _raised_by_a_signal_handler(exc):
+                    raise
+                observer._say_unexamined()
+
+        def load_library(*args: Any) -> Any:
+            library = load(*args)
+            opened(args)
+            return library
+
+        class Kind(type):
+            def __instancecheck__(cls, instance: Any) -> bool:
+                # a compiled module builds its own FFI object from the class in C
+                return isinstance(instance, ffi) if cls is watched else super(
+                ).__instancecheck__(instance)
+
+        class Watched(ffi, metaclass=Kind):  # type: ignore[misc,valid-type]
+            def dlopen(self, *args: Any) -> Any:
+                library = super().dlopen(*args)
+                opened(args)
+                return library
+
+        watched = Watched
+        Watched.__name__ = Watched.__qualname__ = "FFI"
+        Watched.__module__ = backend.__name__
+        backend.load_library, backend.FFI = load_library, Watched
+        self._cffi = (backend, load, ffi)
 
     def _look(self) -> None:
         if self._maps is None:

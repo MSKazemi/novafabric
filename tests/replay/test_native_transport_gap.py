@@ -1085,6 +1085,97 @@ def test_off_linux_a_compiled_module_is_seen_when_it_is_imported(tmp_path: Path)
     assert _off_linux(tmp_path, "import ormsgpack; os._exit(0)") == [NATIVE_LIBRARIES_UNEXAMINED_EVENT]
 
 
+# A compiled module loaded by file is in no ``sys.modules``; ``ctypes`` and ``cffi`` open a
+# library by path without any module at all.
+
+_BY_FILE = r"""
+import glob, shutil
+folder = importlib.util.find_spec("ormsgpack").submodule_search_locations[0]
+[found] = glob.glob(folder + "/ormsgpack*" + SUFFIX)
+spec = importlib.util.spec_from_file_location("ormsgpack", shutil.copy(found, os.path.dirname(sys.argv[1])))
+module = importlib.util.module_from_spec(spec)
+"""
+
+
+@pytest.mark.parametrize(
+    "body",
+    ["", "spec.loader.exec_module(module)\nassert 'ormsgpack' not in sys.modules"],
+    ids=["created", "executed"],
+)
+def test_off_linux_a_compiled_module_loaded_by_its_file_is_seen(
+    tmp_path: Path, body: str
+) -> None:
+    pytest.importorskip("ormsgpack")
+    events = _off_linux(tmp_path, "import importlib.util\n" + _BY_FILE + body)
+    assert events == [NATIVE_LIBRARIES_UNEXAMINED_EVENT]
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        # a known name says nothing about a file that no package installed
+        "compiled('yaml', '/app/yaml'); observer.sweep()",
+        "compiled('select', '/app/select'); observer.sweep()",
+        "import ctypes\ntry: ctypes.CDLL('/app/libclient.so')\nexcept OSError: pass",
+        "import ctypes\ntry: ctypes.CDLL('./client.so')\nexcept OSError: pass",
+        "import ctypes\ntry: ctypes.CDLL('/usr/lib/../../app/libclient.so')\nexcept OSError: pass",
+    ],
+    ids=["quiet-name", "stdlib-name", "ctypes-path", "ctypes-relative", "ctypes-dots"],
+)
+def test_off_linux_a_library_outside_the_system_and_the_packages_counts(
+    tmp_path: Path, body: str
+) -> None:
+    assert _off_linux(tmp_path, body) == [NATIVE_LIBRARIES_UNEXAMINED_EVENT]
+
+
+@pytest.mark.parametrize(
+    "name", ["/usr/lib/libnovafabric-none.so", "/System/Library/none.dylib", "libz.so.1"],
+    ids=["system-path", "macos-system-path", "bare-name"],
+)
+def test_off_linux_a_system_library_is_not_counted(tmp_path: Path, name: str) -> None:
+    body = f"import ctypes\ntry: ctypes.CDLL({name!r})\nexcept OSError: pass"
+    assert _off_linux(tmp_path, body) == []
+
+
+# A real library to open: a copy of one that is installed, under a name of our own.
+_COPY = r"""
+import importlib.util, shutil
+origin = importlib.util.find_spec("_cffi_backend").origin
+path = shutil.copy(origin, os.path.join(os.path.dirname(sys.argv[1]), "client.so"))
+"""
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "import cffi\ncffi.FFI().dlopen(path)",
+        "import cffi\nos.chdir(os.path.dirname(path))\ncffi.FFI().dlopen('./client.so')",
+        # the class that prebuilt cffi modules use
+        "import _cffi_backend\n_cffi_backend.FFI().dlopen(path)",
+    ],
+    ids=["ffi", "ffi-relative", "prebuilt-ffi"],
+)
+def test_off_linux_a_library_opened_through_cffi_counts(tmp_path: Path, body: str) -> None:
+    pytest.importorskip("_cffi_backend")
+    assert _off_linux(tmp_path, _COPY + body) == [NATIVE_LIBRARIES_UNEXAMINED_EVENT]
+
+
+def test_off_linux_watching_cffi_changes_nothing_a_workload_sees(tmp_path: Path) -> None:
+    pytest.importorskip("_cffi_backend")
+    body = """
+import _cffi_backend, ctypes
+watched = _cffi_backend.FFI
+base = watched.__bases__[0]
+assert isinstance(base(), watched) and isinstance(watched(), watched)
+watched().dlopen(None)
+import cffi
+cffi.FFI().dlopen(None)
+observer.uninstall()
+assert _cffi_backend.FFI is base and _cffi_backend.load_library.__module__ != observer.__module__
+"""
+    assert _off_linux(tmp_path, body) == []
+
+
 def test_off_linux_the_dispatcher_of_a_replay_loads_nothing_that_counts(tmp_path: Path) -> None:
     """The replay's hooks import the libraries they serve, compiled helpers included. With
     whatever this environment has installed, none of them may make every replay partial."""

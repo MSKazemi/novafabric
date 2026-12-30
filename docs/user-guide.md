@@ -1584,7 +1584,8 @@ On Linux, loading another compiled library that can open connections (`pyarrow`,
 database driver) makes the coverage `partial` and keeps the verdict from `faithful`, used or
 not ([details](architecture/replay-modes.md#unlisted-compiled-libraries); experimental).
 On macOS and other systems what a library imports cannot be read, so there any compiled module
-outside the standard library and a short list of known ones does the same (`numpy`, `pyarrow`);
+outside the standard library and a short list of known ones does the same (`numpy`, `pyarrow`), as does
+a library that `ctypes` or `cffi` opens by a path outside the system's directories;
 a replay of a pure Python workload can still read `faithful`.
 In a strict replay (the default) a listed connection past loopback fails the replay with the
 divergence `unserved_network`, since nothing served opens a socket

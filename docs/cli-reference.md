@@ -2081,8 +2081,8 @@ using it is not a gap) and makes the coverage `partial` too (`--hermetic` still 
 [compiled library that can open connections](architecture/replay-modes.md#unlisted-compiled-libraries)
 (`pyarrow`, `duckdb`, a database driver, a library opened with `ctypes`) makes the coverage `partial` too, used or not, and the
 reason names it (experimental); on other systems what a library imports cannot be read, so there a
-compiled module outside the standard library and a short list of known ones makes the coverage
-`partial`, and `--require-faithful` then exits 4. `complete` coverage is still no proof that every connection was seen. File activity is not observed. Neither is a connection that
+compiled module outside the standard library and a short list of known ones, or a library opened by a
+path outside the system's directories, makes the coverage `partial`, and `--require-faithful` then exits 4. `complete` coverage is still no proof that every connection was seen. File activity is not observed. Neither is a connection that
 native code opens itself, without Python's `socket` module (`grpcio`, `uvloop`'s own TCP
 connect, other native extensions), nor are Unix sockets (named in `network_observation_gaps`; the coverage reads `partial`) and DNS lookups (those made through Python's `socket` module are reported in
 `network_name_lookups`, without the name, and do not change the verdict): none is counted as a connection or fails a strict replay; a datagram sent with `sendto` / `sendmsg` and a direct `_socket` connect are counted (experimental); `--hermetic` (experimental, Linux) runs the replay without network

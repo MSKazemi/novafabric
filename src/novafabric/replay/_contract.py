@@ -1601,7 +1601,7 @@ class ReplayContractReport:
     #: ``network_coverage`` check instead; the coverage is partial either way.
     unlisted_native_libraries: set[str] = field(default_factory=set)
     #: An observed process has compiled code it could not examine (no ``/proc``, or off
-    #: Linux a compiled module on no quiet list), which could have connected unseen.
+    #: Linux compiled code on no quiet list), which could have connected unseen.
     native_libraries_unexamined: bool = False
     #: Name lookups the observed processes made through Python's ``socket`` module:
     #: reported, neither a connection nor a gap.
