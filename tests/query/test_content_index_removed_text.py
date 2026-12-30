@@ -703,7 +703,7 @@ def test_a_redaction_that_fails_still_says_what_was_not_cleared(
 ) -> None:
     cap = _listed_and_indexed(home)
 
-    def full(*_: object) -> None:
+    def full(*_: object, **__: object) -> None:
         raise RelistError("disk full") if fails == "relist" else OSError("disk full")
 
     monkeypatch.setattr(f"novafabric.cli.redact.{fails}", full)
