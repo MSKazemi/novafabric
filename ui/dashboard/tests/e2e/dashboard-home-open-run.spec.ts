@@ -55,6 +55,14 @@ for (const use of ['click', 'Enter', 'Space'] as const) {
     // The other row has the same command: it was never asked for.
     expect([...new Set(asked)]).toEqual(['/api/runs/run-007']);
     expect(page.url()).not.toContain('agent.py');
+
+    // Back returns to the button that opened the run; View all still opens the whole list.
+    await page.goBack();
+    await expect(openButton(page, 'run-007')).toBeFocused();
+    await page.getByRole('button', { name: /View all/ }).click();
+    await expect.poll(() => new URL(page.url()).search).toBe('?tab=runs');
+    await expect(page.locator('[data-run-row="run-001"]')).toBeVisible();
+    await expect(openedRun(page)).toHaveCount(0);
   });
 }
 
