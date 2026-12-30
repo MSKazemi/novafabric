@@ -29,6 +29,7 @@ from novafabric.capture.orchestrator import (
     check_asset_status,
 )
 from novafabric.capture.session import InvalidSessionMembershipError
+from novafabric.capture.system_id import InvalidSystemIdError
 from novafabric.capture.variant import InvalidVariantAttributionError
 from novafabric.cli._community import (
     FIRST_CAPSULE_INVITE,
@@ -162,6 +163,17 @@ def capture_cmd(
                 "prod-eu). Recorded verbatim, never inferred. Overrides the "
                 "NOVAFABRIC_ENVIRONMENT env var. Distinct from the env.lock "
                 "technical environment. Omitted = absent (unknown)."
+            ),
+        ),
+    ] = None,
+    system_id: Annotated[
+        Optional[str],
+        typer.Option(
+            "--system-id",
+            help=(
+                "Experimental: name of the system this run belongs to, recorded on the "
+                "capsule as system_id so that nova diff --cycles can check it. "
+                "Never inferred. Overrides the NOVAFABRIC_SYSTEM_ID env var."
             ),
         ),
     ] = None,
@@ -393,7 +405,7 @@ def capture_cmd(
                 "Delegate a plain capture to the warm capture daemon if one is "
                 "running (eliminates per-run cold-start). Auto: falls back to "
                 "in-process direct spawn when no daemon is reachable. Ignored when "
-                "any of --runner/--runner-option/--timeout/--asset/--environment/"
+                "any of --runner/--runner-option/--timeout/--asset/--environment/--system-id/"
                 "--experiment/--variant*/--session*/--mark-provenance/--capture-media/"
                 "--output-dir are set (those run in-process to honor the flags)."
             ),
@@ -464,6 +476,7 @@ def capture_cmd(
         and require_asset_status is None
         and warn_if_asset_status is None
         and environment is None
+        and system_id is None
         and experiment is None
         and variant is None
         and variant_label is None
@@ -579,6 +592,7 @@ def capture_cmd(
             variant_assigned_at=variant_assigned_at,
             session_id=session_id,
             session_sequence=session_sequence,
+            system_id=system_id,
         )
     except (KeyboardInterrupt, SystemExit) as exc:
         # An interrupted capture has no result to print, but its capsule may say that
@@ -591,6 +605,8 @@ def capture_cmd(
         raise
     except InvalidDeploymentEnvironmentError as exc:
         raise typer.BadParameter(str(exc), param_hint="'--environment'") from exc
+    except InvalidSystemIdError as exc:
+        raise typer.BadParameter(str(exc), param_hint="'--system-id'") from exc
     except InvalidVariantAttributionError as exc:
         raise typer.BadParameter(str(exc), param_hint="'--variant'") from exc
     except InvalidSessionMembershipError as exc:

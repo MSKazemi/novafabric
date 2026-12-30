@@ -427,6 +427,15 @@
       ],
       "description": "Provenance of deployment_environment (ADR-0126): 'cli-flag' | 'env-var' | 'sdk-arg'. Absent when deployment_environment is absent."
     },
+    "system_id": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 200,
+      "not": {
+        "pattern": "[\\u0000-\\u001f\\u007f]"
+      },
+      "description": "Optional, experimental: the name an operator gives the system this run belongs to, from --system-id, NOVAFABRIC_SYSTEM_ID or an SDK argument. Never derived. It is a declaration, covered by the seal like the rest of this file. Absent means unknown, never 'the same system'."
+    },
     "variant": {
       "type": "object",
       "additionalProperties": false,

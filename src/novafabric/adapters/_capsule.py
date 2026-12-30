@@ -49,6 +49,7 @@ from novafabric.capture.process_invocation import AdapterRun, attach_facet, begi
 # Module-level so tests can patch via ``novafabric.adapters._capsule.<name>``.
 from novafabric.capture.record_roles import count_logical_model_calls_in_file
 from novafabric.capture.run_settings import run_settings
+from novafabric.capture.system_id import resolve_system_id
 from novafabric.capture.teardown import TeardownSteps, novafabric_version, open_capsule_writer
 from novafabric.policies.capture_level import PAYLOAD_LEVELS
 
@@ -237,6 +238,9 @@ class AdapterCapture:
         if self.extensions:
             manifest["extensions"] = self.extensions
         attach_facet(manifest, self.invocation)
+        system = steps.run("system-id", resolve_system_id, None)
+        if system is not None:
+            manifest["system_id"] = system
 
         # Main scan (after replay.yaml), manifest redaction, lineage, residual pass,
         # evidence_digests, gate and opt-in seal: the path `nova capture` uses.

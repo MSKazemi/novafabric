@@ -67,6 +67,7 @@ from novafabric.capture.secrets import (
     redact_secrets_in_text,
 )
 from novafabric.capture.session import resolve_session_membership
+from novafabric.capture.system_id import resolve_system_id
 from novafabric.capture.tamper import (
     inspect_capsule_after_workload,
     record_tamper_in_manifest,
@@ -495,6 +496,7 @@ class CaptureOrchestrator:
         session_id: str | None = None,
         session_sequence: int | None = None,
         before_seal: Callable[[Path], None] | None = None,
+        system_id: str | None = None,
     ) -> CaptureResult:
         """Run *command* under capture and write its capsule.
 
@@ -504,7 +506,8 @@ class CaptureOrchestrator:
         runner's default), the asset-status pre-flight (*asset_ref*,
         *require_asset_statuses*, *warn_if_asset_statuses*,
         *require_registered*, *registry_db_path*), the deployment-environment
-        tag (*environment*), the variant attribution (*experiment*, *variant*,
+        tag (*environment*), the declared system identifier (*system_id*), the
+        variant attribution (*experiment*, *variant*,
         *variant_label*, *variant_source*, *variant_assigned_at*) and the session
         back-reference (*session_id*, *session_sequence*).
 
@@ -518,7 +521,7 @@ class CaptureOrchestrator:
         Raises:
             AssetStatusCheckError: an asset-status check the caller opted into
                 failed. Raised before anything is written.
-            ValueError: an explicit environment, variant or session value is
+            ValueError: an explicit environment, system, variant or session value is
                 invalid (a ``ValueError`` subclass). Raised before anything is
                 written.
             KeyboardInterrupt, SystemExit: re-raised from the run; when the
@@ -553,6 +556,9 @@ class CaptureOrchestrator:
             if _warn is not None:
                 import logging as _logging
                 _logging.getLogger(__name__).warning(_warn)
+
+        # Declared system identifier: resolved pre-flight, like the environment tag.
+        system = resolve_system_id(cli_value=system_id)
 
         # ADR-0116: resolve the variant attribution pre-flight (CLI flags >
         # NOVAFABRIC_VARIANT* env vars; record-only — every field is copied
@@ -954,6 +960,8 @@ class CaptureOrchestrator:
         if deployment_env is not None:
             manifest["deployment_environment"] = deployment_env.value
             manifest["environment_source"] = deployment_env.source
+        if system is not None:
+            manifest["system_id"] = system
         if git is not None:
             manifest["git"] = git
         # ADR-0116: additive optional variant-attribution block (record-only —

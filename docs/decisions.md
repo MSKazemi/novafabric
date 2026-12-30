@@ -29,7 +29,7 @@ process](governance/rfc-process.md), not an ADR. RFCs are public and live in
 | **rejected** | Considered and declined; kept as provenance. |
 
 
-**405 decisions recorded** — **349** accepted · **53** proposed · **3** superseded.
+**407 decisions recorded** — **349** accepted · **55** proposed · **3** superseded.
 
 | ADR | Title | Status | Date |
 |---|---|---|---|
@@ -438,3 +438,5 @@ process](governance/rfc-process.md), not an ADR. RFCs are public and live in
 | `ADR-0428` | Record schemas: unreported token counts and MCP exchange records | accepted | 2026-12-28 |
 | `ADR-0429` | Model-call records may carry Bedrock Converse content blocks | accepted | 2026-12-28 |
 | `ADR-0430` | MLflow Skill Registry: no adapter while its API is experimental | accepted | 2026-12-29 |
+| `ADR-0431` | Read-only server commands for workspaces, service accounts and webhooks | proposed | 2026-12-30 |
+| `ADR-0432` | A declared system identifier on the capsule, checked when assessment cycles are compared | proposed | 2026-12-30 |

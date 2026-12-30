@@ -89,6 +89,9 @@ Read-only server commands: `nova server workspace list|show`, `nova server servi
 `nova server webhook list|deliveries` (**experimental**). Commands that change these (create, disable,
 retry, ping) are **not planned** without their own decision.
 
+A capsule can name the system its run belongs to (`nova capture --system-id`), and
+`nova diff --cycles` checks it (**experimental**).
+
 The other changes since v0.128.0 are listed, with their maturity, in [`changelog.d/`](changelog.d/).
 
 ### Landed — v0.128.0 (2026-12-30)
