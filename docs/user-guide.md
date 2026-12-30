@@ -603,11 +603,14 @@ guess. An imported tool record always lacks `transport` and `mutates`, and lacks
 and `result` unless made as described above. `tool-call.schema.json` makes these optional,
 and also `started_at`, `finished_at` and `duration_ms` (experimental): absent means not
 reported, which is unknown, never false, empty or zero. Releases before this change reject
-such a record. An imported model record often does not pass `model-call.schema.json` in
-full, because a required field there stays required: model records lack
-`gen_ai.request.messages` and `gen_ai.response.choices` in the default content mode, and in
-`full` mode when the messages do not convert as described above. An
-operation name the schema does not list (`general`, say) is kept as sent. A token count
+such a record. A model record lacks `gen_ai.request.messages` and `gen_ai.response.choices`
+in the default content mode, and in `full` mode when the messages do not convert as described
+above. `model-call.schema.json` makes these two optional on an imported record, one that
+carries `novafabric.mapping_version`, and also `started_at`, `finished_at`, `duration_ms`,
+`gen_ai.system`, `gen_ai.request.model` and `gen_ai.response.model` (experimental). Every
+other record still needs them. Releases before this change reject such a record. An
+operation name the schema does not list (`general`, say) is kept as sent and still fails
+the schema. A token count
 the span does not report is left out too, and the record is valid without it as long as
 `nova.usage` is present and does not state that count; releases before this change require
 both counts. The schema lists

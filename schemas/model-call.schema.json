@@ -11,18 +11,26 @@
     "semconv_version",
     "model_call_id",
     "parent_span_id",
-    "started_at",
-    "finished_at",
-    "duration_ms",
-    "gen_ai.system",
-    "gen_ai.request.model",
-    "gen_ai.response.model",
     "gen_ai.operation.name",
-    "gen_ai.request.messages",
-    "gen_ai.response.choices",
     "status"
   ],
   "allOf": [
+    {
+      "$comment": "A record imported from a trace names the mapping that made it, novafabric.mapping_version, and may leave out what its source did not report: the times, the duration, the system, the models, the request messages and the response choices. Absent means unknown, never empty or zero. Every other record needs them, as before. Additive: no record that was valid is refused.",
+      "if": {"required": ["novafabric.mapping_version"]},
+      "else": {
+        "required": [
+          "started_at",
+          "finished_at",
+          "duration_ms",
+          "gen_ai.system",
+          "gen_ai.request.model",
+          "gen_ai.response.model",
+          "gen_ai.request.messages",
+          "gen_ai.response.choices"
+        ]
+      }
+    },
     {
       "$comment": "A record imported over OTLP leaves out a token count its source did not report. gen_ai.usage.input_tokens and output_tokens may each be absent only when nova.usage is there and does not state that count, so the absence is said, never silent. Every other record needs both, as before. Additive: no record that was valid is refused.",
       "anyOf": [
@@ -66,31 +74,31 @@
     "started_at": {
       "type": "string",
       "format": "date-time",
-      "description": "UTC call start, microsecond precision (RFC 3339)."
+      "description": "UTC call start, microsecond precision (RFC 3339). Optional on an imported record: absent means the source did not report it, which is unknown, never empty or zero."
     },
     "finished_at": {
       "type": "string",
       "format": "date-time",
-      "description": "UTC call end, microsecond precision (RFC 3339)."
+      "description": "UTC call end, microsecond precision (RFC 3339). Optional on an imported record: absent means the source did not report it, which is unknown, never empty or zero."
     },
     "duration_ms": {
       "type": "integer",
       "minimum": 0,
-      "description": "Wall-clock duration in milliseconds."
+      "description": "Wall-clock duration in milliseconds. Optional on an imported record: absent means the source did not report it, which is unknown, never empty or zero."
     },
     "gen_ai.system": {
       "type": "string",
       "minLength": 1,
-      "description": "OTel gen_ai.system: provider id, e.g. 'openai', 'anthropic', 'ollama'."
+      "description": "OTel gen_ai.system: provider id, e.g. 'openai', 'anthropic', 'ollama'. Optional on an imported record: absent means the source did not report it, which is unknown, never empty or zero."
     },
     "gen_ai.request.model": {
       "type": "string",
       "minLength": 1,
-      "description": "OTel gen_ai.request.model: model id as the user requested it."
+      "description": "OTel gen_ai.request.model: model id as the user requested it. Optional on an imported record: absent means the source did not report it, which is unknown, never empty or zero."
     },
     "gen_ai.response.model": {
       "type": "string",
-      "description": "OTel gen_ai.response.model: model id as the provider reported it serving. May differ from request."
+      "description": "OTel gen_ai.response.model: model id as the provider reported it serving. May differ from request. Optional on an imported record: absent means the source did not report it, which is unknown, never empty or zero."
     },
     "gen_ai.operation.name": {
       "type": "string",
@@ -110,14 +118,14 @@
       "items": {
         "$ref": "#/$defs/Message"
       },
-      "description": "OTel-aligned. Full message list sent to the model."
+      "description": "OTel-aligned. Full message list sent to the model. Optional on an imported record: absent means the source did not report it, which is unknown, never empty or zero."
     },
     "gen_ai.response.choices": {
       "type": "array",
       "items": {
         "$ref": "#/$defs/Choice"
       },
-      "description": "OTel-aligned. The model's response choices."
+      "description": "OTel-aligned. The model's response choices. Optional on an imported record: absent means the source did not report it, which is unknown, never empty or zero."
     },
     "gen_ai.usage.input_tokens": {
       "type": "integer",

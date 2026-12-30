@@ -1,8 +1,8 @@
 """Records written by OTLP ingest, checked against the full record schemas.
 
-A span does not say everything a record requires. Ingest writes what it knows and
-leaves the rest out rather than invent it, so the only errors allowed here are the
-absent required fields listed in ``CANNOT_KNOW``.
+A span does not say everything a captured record holds. Ingest writes what it knows
+and leaves the rest out rather than invent it, which the schemas allow of an imported
+record, so no record has an error here.
 """
 
 from __future__ import annotations
@@ -25,22 +25,6 @@ from novafabric.otel.genai_ingest import (
 FIXTURES = Path(__file__).parents[1] / "fixtures" / "otlp"
 SCHEMAS = Path(novafabric.__file__).parent / "schemas"
 CANONICAL_SCHEMAS = Path(__file__).parents[2] / "schemas"
-
-#: Required fields a span may not report. Writing a value would be a guess.
-CANNOT_KNOW = {
-    "model": {
-        "started_at",
-        "finished_at",
-        "duration_ms",
-        "gen_ai.system",
-        "gen_ai.request.model",
-        "gen_ai.response.model",
-        "gen_ai.request.messages",
-        "gen_ai.response.choices",
-    },
-    #: The tool-call schema makes each of these optional.
-    "tool": set(),
-}
 
 #: Operations a span can name that the model-call enum does not have. Kept as sent.
 OPERATIONS_OUTSIDE_THE_ENUM = {"general", "self_check_input"}
@@ -124,13 +108,22 @@ def test_a_span_that_reports_everything_gives_a_valid_model_call(tmp_path: Path)
     assert _errors(record, "model") == []
 
 
-def test_withheld_content_is_the_only_thing_the_default_leaves_out(tmp_path: Path) -> None:
+def test_a_record_without_the_withheld_content_is_valid(tmp_path: Path) -> None:
     result = ingest_otlp_json(_export(_model_span()))
     (record,) = _written(write_ingest_capsule(result, tmp_path), "model-calls.jsonl")
-    assert _errors(record, "model") == [
-        "missing gen_ai.request.messages",
-        "missing gen_ai.response.choices",
-    ]
+    assert not {"gen_ai.request.messages", "gen_ai.response.choices"} & set(record)
+    assert _errors(record, "model") == []
+
+
+def test_a_span_that_reports_nothing_about_the_model_gives_a_valid_record(
+    tmp_path: Path,
+) -> None:
+    span = _span(1, {"gen_ai.operation.name": "chat"})
+    del span["startTimeUnixNano"], span["endTimeUnixNano"]
+    result = ingest_otlp_json(_export(span), content="full")
+    (record,) = _written(write_ingest_capsule(result, tmp_path), "model-calls.jsonl")
+    assert not {"started_at", "duration_ms", "gen_ai.request.model"} & set(record)
+    assert _errors(record, "model") == []
 
 
 @pytest.mark.parametrize("content", ["digest", "full"])
@@ -254,7 +247,7 @@ def test_fixture_records_have_no_error_but_an_absent_field(
     capsule = write_ingest_capsule(result, tmp_path)
     for kind in ("model", "tool"):
         for record in _written(capsule, f"{kind}-calls.jsonl"):
-            allowed = {f"missing {field}" for field in CANNOT_KNOW[kind]}
+            allowed: set[str] = set()
             operation = record.get("gen_ai.operation.name")
             if operation in OPERATIONS_OUTSIDE_THE_ENUM:
                 allowed |= {e for e in _errors(record, kind) if e.startswith("gen_ai.operation")}
