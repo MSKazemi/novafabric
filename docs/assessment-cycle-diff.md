@@ -24,7 +24,9 @@ Path("q2.json").write_text(json.dumps(signed_q2))
 
 ## Compare two cycles from the command line
 
-Put the Evidence Bundles of each cycle in a directory of their own, and give the public keys you
+Capture each run with the name your cycle file uses as `system_id`
+(`nova capture --system-id demo-support-agent`, or `NOVAFABRIC_SYSTEM_ID`), so that the
+comparison can check which system a bundle comes from. Then put the Evidence Bundles of each cycle in a directory of their own, and give the public keys you
 already trust: one for the cycle files and one for the bundles. A key counts only for the use you
 give it for; if one signer signed both, give its key twice.
 
@@ -35,7 +37,7 @@ nova diff --cycles q1.json q2.json \
 ```
 
 For two synthetic quarters, where the second adds a tool, revokes a permission and has a new
-failure, it prints:
+failure, with every run naming the system, it prints:
 
 ```text
 Assessment cycles 2026-Q1 -> 2026-Q2 (demo-support-agent)
@@ -98,18 +100,19 @@ too large to be read back.
   control-map version (controls are then not compared), a control ID that only one cycle lists
   (`not_comparable`, never reported as added, removed or unchanged), results no bundle backs, a bundle
   reused from the earlier cycle, overlapping periods, one cycle ID in both files
-  (`same_cycle_id_in_both`), and the four in this table:
+  (`same_cycle_id_in_both`), and the ones in this table:
 
   | Kind | Reported when |
   |---|---|
   | `previous_bundle_scope_limited`, `current_bundle_scope_limited` | A bundle says that it leaves out runs its producer listed, or that an operator picked its runs. One that holds every run its producer listed is not reported |
   | `previous_seal_does_not_cover_everything`, `current_seal_does_not_cover_everything` | A bundle notes something its capsule's seal does not cover. `nova verify` prints the same notes |
+  | `previous_bundle_names_no_system`, `current_bundle_names_no_system` | A run in a bundle names no system, so nothing checks that it is of this one. Runs captured without `system_id`, and every run captured by a release without the field |
   | `report_reused_from_previous_cycle` | A third-party report has the digest of a report of the earlier cycle, under the same or another name |
   | `time_between_periods_not_covered` | More than one second lies between the end of the earlier period and the start of the later one |
 
 No comparison is returned if either manifest or any bundle fails verification, any signature
 on a cycle file is not from a trusted cycle signer, a bundle holds a run outside its cycle's
-period or does not date one, a signer is not trusted, one of the keys you give is not an Ed25519
+period or does not date one, a run names another system than its cycle, a signer is not trusted, one of the keys you give is not an Ed25519
 public key (even if another one verifies), the systems differ, or the cycles are out of order.
 
 Text and JSON output write control characters in names as escapes.
@@ -118,5 +121,7 @@ Text and JSON output write control characters in names as escapes.
 
 The inventories are what the signer declared. Only an evaluation result's `run_id` is
 checked against the runs the bundles sign; its outcome is not re-derived. A `third_party`
-source label is also a declaration, not proof of an external test. A bundle names no system,
-so nothing checks that a listed bundle comes from the system the cycle describes.
+source label is also a declaration, not proof of an external test. A run's `system_id` is a
+declaration too: the signatures show who signed the capsule that says it, not that the run was
+of that system. A run that names none is listed as unknown, so `--assert-no-regressions` exits
+`2` for runs captured without it.

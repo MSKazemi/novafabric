@@ -10,8 +10,9 @@ anything, and raises instead of returning a partial comparison.
 The comparison is internal. It is not an audit, a test by a third party or a
 certification, and the inventories are the signer's declarations: they are not
 derived from the bundles. Only an evaluation result's ``run_id`` is checked
-against the runs the bundles sign. A bundle signs no system identifier, so that it
-belongs to ``system_id`` is the signer's declaration too.
+against the runs the bundles sign. A run whose signed capsule names a system
+(``system_id``) has to name the cycle's; one that names none is listed as unknown.
+That name is a declaration too, made by whoever captured the run.
 
 ``None`` means "not known" throughout and is reported as an uncertainty, never as
 "unchanged". Controls appear as identifiers only.
@@ -304,14 +305,16 @@ _UNDATED: Final[tuple[type[BaseException], ...]] = (
 )
 
 
-def _check_period(
+def _check_runs(
     zf: zipfile.ZipFile, copies: Sequence[str], manifest: CycleManifest, where: str
-) -> None:
-    """Refuse a bundle unless each run it signs started and ended inside the period.
+) -> bool:
+    """Refuse a bundle unless each run it signs is of the period and of no other system.
 
-    The times are read from the signed ``capsule.yaml`` of each capsule copy, so call
-    this only on a bundle that verified.
+    A run has to start and end inside the period. Returns True when a run names no
+    system. Both are read from the signed ``capsule.yaml`` of each capsule copy, so
+    call this only on a bundle that verified.
     """
+    unnamed = False
     undated = f"{where} does not date its run, so it cannot be placed in the period"
     if not copies:
         raise AssessmentCycleError(undated)
@@ -330,6 +333,12 @@ def _check_period(
             raise AssessmentCycleError(undated)
         if not manifest.period_start <= started <= finished <= manifest.period_end:
             raise AssessmentCycleError(f"{where} holds a run outside the cycle's period")
+        if "system_id" not in record:
+            unnamed = True
+        elif record["system_id"] != manifest.system_id:
+            # The other name is not repeated: the reader asked about their own system.
+            raise AssessmentCycleError(f"{where} holds a run of another system")
+    return unnamed
 
 
 def _scope_limit(result: BundleVerification, names: Sequence[str]) -> str | None:
@@ -377,7 +386,7 @@ def _verify_cycle(
                             f"{label} cycle: {path.name} failed verification: "
                             + "; ".join(result.problems()[:3] or ["not every member is signed"])
                         )
-                    _check_period(
+                    unnamed = _check_runs(
                         zf,
                         result.signatures.capsule_copies,
                         manifest,
@@ -390,7 +399,9 @@ def _verify_cycle(
             ) from exc
         seen.add(digest)
         run_ids.update(result.signatures.signed_run_ids)
-        # Neither fails a bundle, but a reader has to know.
+        # None of these fails a bundle, but a reader has to know.
+        if unnamed:
+            notes.append((digest, "bundle_names_no_system", ""))
         if limit is not None:
             notes.append((digest, "bundle_scope_limited", limit))
         notes += [

@@ -11229,7 +11229,8 @@ another mode, such as `--media`, `--perceptual`, `--significance`, `--baseline`,
 `--group-by`, `--graph-shape` or `--output-format github-annotation`.
 
 Two files with the same cycle ID are compared, and `same_cycle_id_in_both` is listed as unknown.
-So are a bundle that is partial, curated or has a seal note, a third-party report reused from
+So are a bundle that is partial, curated or has a seal note, a bundle with a run that names no
+system (`system_id`), a third-party report reused from
 the earlier cycle, and time between the two periods. An expected report that the later cycle drops
 is a gap. The kinds are in [What is reported](assessment-cycle-diff.md#what-is-reported).
 
@@ -11239,7 +11240,7 @@ Exit codes:
 |---|---|
 | `0` | The cycles were compared. With `--assert-no-regressions`: they are equivalent |
 | `1` | `--assert-no-regressions` only: a change or a gap is listed |
-| `2` | Nothing was compared: a file cannot be read, a key is not an Ed25519 public key, a signature, signer or bundle does not verify, a bundle is missing or not listed or holds a run outside the cycle's period, the systems differ, the order is wrong, or a usage error. One `error:` line is on stderr and nothing on stdout. Or, with `--assert-no-regressions`, no change or gap is listed but something is unknown or not comparable |
+| `2` | Nothing was compared: a file cannot be read, a key is not an Ed25519 public key, a signature, signer or bundle does not verify, a bundle is missing or not listed or holds a run outside the cycle's period or of another system, the systems differ, the order is wrong, or a usage error. One `error:` line is on stderr and nothing on stdout. Or, with `--assert-no-regressions`, no change or gap is listed but something is unknown or not comparable |
 
 ### nova diff --significance (experimental)
 
