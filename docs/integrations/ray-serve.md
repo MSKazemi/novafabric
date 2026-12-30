@@ -73,7 +73,7 @@ async def __call__(self, request): ...
 ```
 
 `model_files` is a file or a directory **as the replica sees it**; use an absolute path. Each
-replica process reads it once, in the thread that writes receipts and never on the request path,
+replica process reads it, once when the read succeeds, in the thread that writes receipts and never on the request path,
 and every receipt it writes afterwards has `model_files_digest` with
 `model_files_digest_source: verified`. The digest is computed as
 [for a Ray Train checkpoint](ray-train.md#what-a-capsule-says). The path and file names are not
@@ -83,6 +83,9 @@ recorded.
   that they answered the request. A change made later is not seen until the replica restarts.
 - By default at most 1 GiB and 1000 directory entries are read; a larger tree, a link, a special
   file or an unreadable path gives `unknown` and `model_files_not_verified_reason`.
+- A path that could not be read (`unreadable`) or changed while it was read
+  (`changed_while_reading`) is read again for a later receipt, three reads in all. The other
+  reasons are kept for the life of the process.
 - Reading takes CPU time in the replica. Receipts wait meanwhile, and a full queue drops them
   (`receipts_lost`).
 

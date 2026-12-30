@@ -20,6 +20,7 @@ import pytest
 import yaml
 
 from novafabric.adapters import ray_serve
+from novafabric.adapters._tree_digest import NotVerifiable
 from novafabric.adapters.ray_serve import EXTENSION_KEY, capture_request, flush
 
 _SCHEMA = (
@@ -802,6 +803,44 @@ def test_model_files_that_cannot_be_read_are_not_verified(
     assert facet["model_files_digest"] == "unknown"
     assert facet["model_files_not_verified_reason"] == reason
     assert "model_files_digest_source" not in facet
+
+
+@pytest.mark.parametrize(
+    ("failure", "failures", "reads", "verified"),
+    [
+        (OSError("busy"), 1, 2, 4),
+        (NotVerifiable("changed_while_reading"), 2, 3, 3),
+        (OSError("gone"), 99, 3, 0),  # given up: a large tree is not read for every request
+        (NotVerifiable("too_large"), 99, 1, 0),
+    ],
+    ids=["unreadable-once", "changed-twice", "unreadable-always", "too-large"],
+)
+def test_a_model_read_that_may_succeed_later_is_tried_again_a_few_times(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+    failure: Exception, failures: int, reads: int, verified: int,
+) -> None:
+    _fake_serve(monkeypatch)
+    folder = _model(tmp_path)
+    real, calls = ray_serve.hash_tree, []
+
+    def flaky(*args: Any) -> Any:
+        calls.append(1)
+        if len(calls) <= failures:
+            raise failure
+        return real(*args)
+
+    monkeypatch.setattr(ray_serve, "hash_tree", flaky)
+
+    @capture_request("chat", data_dir=tmp_path / "store", model_files=folder)
+    def answer() -> None:
+        return None
+
+    for _ in range(5):
+        answer()
+
+    facets = [_facet(m) for m in _manifests(tmp_path / "store")]
+    assert len(calls) == reads
+    assert [f.get("model_files_digest_source") for f in facets].count("verified") == verified
 
 
 def test_without_model_files_a_receipt_has_no_such_field(
