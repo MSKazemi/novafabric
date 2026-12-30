@@ -1,7 +1,9 @@
 # Langfuse import (observations API)
 
-**Status: experimental.** Python API only; there is no `nova` command for it. It has been tested
-against offline fixtures only, **not against a running Langfuse**. The request and reply shapes
+**Status: experimental.** Python API only; there is no `nova` command for it. It is tested against
+offline fixtures and, on 2026-12-30, against a self-hosted Langfuse 4.104.0 (the `import` check of
+[the live script](../../integrations/langfuse/README.md)). Langfuse Cloud, other versions, and a
+real server's rate limit and errors were not tried. The request and reply shapes
 follow `GET /api/public/v2/observations` in Langfuse's
 [published OpenAPI description](https://cloud.langfuse.com/generated/api/openapi.yml) as read on
 2026-12-23.
@@ -97,9 +99,10 @@ authority is not supported yet.
 
 - Scores, blob-storage exports, and reading several traces or a time range in one call.
 - Costs, prompt references and model parameters.
-- Provenance in the capsule. It records `capture_mode: otel-import`, but not that the source was
-  Langfuse, nor the server, project, trace id or observation ids. Keep those yourself if you need
-  them.
+- Provenance in the capsule. It records `capture_mode: otel-import` and names the reader in
+  `metadata.otlp.producers` (`novafabric-langfuse-import`; `producer_support` is `unidentified`,
+  because a reply does not state the server's version), but not the server, project, trace id or
+  observation ids. Keep those yourself if you need them.
 
 A seal shows the capsule was not changed after import. It does not show that Langfuse's data was
 true or complete.

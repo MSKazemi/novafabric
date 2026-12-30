@@ -28,6 +28,7 @@ from novafabric.interop.langfuse_import import (
     read_observations,
 )
 from novafabric.otel.genai_ingest import write_ingest_capsule_finalized
+from novafabric.trust.novaseal.local_identity import init_local_identity
 
 # Built from two pieces so that no key-shaped literal is committed.
 PUBLIC_KEY = "pk-lf-" + "fixture0000"
@@ -680,3 +681,29 @@ def test_the_capsule_of_an_incomplete_read_is_partial_and_holds_no_content(
             data = path.read_bytes()
             assert CANARY.encode() not in data, path.name
             assert SECRET_KEY.encode() not in data, path.name
+
+
+def test_a_later_import_of_the_same_trace_leaves_the_sealed_capsule_unchanged(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    home = tmp_path / "home"
+    init_local_identity(home)
+    monkeypatch.setenv("NOVAFABRIC_HOME", str(home))
+
+    def imported(*items: dict[str, Any]) -> Path:
+        result = map_observations(read(Server(page(*items))), digest_key=DIGEST_KEY)
+        capsule, finalized = write_ingest_capsule_finalized(result, tmp_path / "runs")
+        assert finalized.sealed, finalized.unsealed_reason
+        return capsule
+
+    def files(capsule: Path) -> dict[str, bytes]:
+        return {str(p): p.read_bytes() for p in sorted(capsule.rglob("*")) if p.is_file()}
+
+    first = imported(observation("a", model="model-x"))
+    before = files(first)
+    # The same trace again, once identical and once after a late observation arrived.
+    repeat = imported(observation("a", model="model-x"))
+    late = imported(observation("a", model="model-x"), observation("b", model="model-x"))
+
+    assert len({first, repeat, late}) == 3
+    assert files(first) == before

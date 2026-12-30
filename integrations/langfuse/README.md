@@ -1,6 +1,6 @@
 # Check the trace export on a real Langfuse
 
-**Status: experimental.** Tested on 2026-12-26: all 23 checks passed against a self-hosted
+**Status: experimental.** Tested on 2026-12-30: all 24 checks passed against a self-hosted
 Langfuse 4.104.0 on one Linux machine, with NovaFabric built from source. Langfuse Cloud was not
 tried.
 
@@ -24,6 +24,11 @@ Langfuse's public API. It prints `PASS` or `FAIL` per check and exits 0 only if 
   large and server errors are not tried here
 - the other direction (`prompt-link`): Langfuse's own SDK makes two generations linked to a prompt
   version, and the same export, imported by NovaFabric, states that prompt and version
+- the observations reader (`import`): the [experimental import](../../docs/integrations/langfuse-import.md)
+  reads traces through the observations API, also one observation a page, and the capsules are
+  compared with what the API lists. A read cut after one page is a partial run. A wrong key, an
+  unknown trace and another project are refused, and nothing of the prompts and completions in the
+  SDK's trace is kept
 - scores (`scores`): numeric, categorical and boolean scores are made through Langfuse's public
   API, on a trace and on an observation, with and without a comment. One is changed and one
   deleted. The export is imported twice: every value and target is compared, no comment is kept,
@@ -90,12 +95,11 @@ What to know before you do this with real data:
 
 Each passing run prints a `NOTE` line with the trace id, the run id and the address of the trace in
 Langfuse's web page. The web page is there while the script runs; it is not opened or checked.
-On 2026-12-26 the check printed this (the ids differ on every run):
+On 2026-12-30 the check printed this (the ids differ on every run):
 
 ```text
-NOTE  coexist: ok: trace 8543904d2ac3b04723ec8c865182d699 has 3 observations; capsule 01MARC3KDJCRT9CZXGSWX2MPBX verifies; view http://127.0.0.1:57243/project/nova-live-project/traces/8543904d2ac3b04723ec8c865182d699
-NOTE  coexist: fail: trace afee1c41cf979ba17edcf31782966110 has 5 observations; capsule 01MARC3PGVEGX1MCS4DN8X2K62 verifies; view http://127.0.0.1:57243/project/nova-live-project/traces/afee1c41cf979ba17edcf31782966110
-PASS  coexist: an agent traced by Langfuse's SDK under nova capture: a trace and a capsule
+NOTE  coexist: ok: trace 9d1c5df9be2f20c7e3787e364176e4f4 has 3 observations; capsule 01MB2CKS4YFM47BRF9SMFFRDCQ verifies; view http://127.0.0.1:47471/project/nova-live-project/traces/9d1c5df9be2f20c7e3787e364176e4f4
+NOTE  coexist: fail: trace dcbc65ee76ebfa2e78e897528370474d has 5 observations; capsule 01MB2CKXTNA7QF0H3RE3E885QQ verifies; view http://127.0.0.1:47471/project/nova-live-project/traces/dcbc65ee76ebfa2e78e897528370474d
 ```
 
 ## Measure the overhead
