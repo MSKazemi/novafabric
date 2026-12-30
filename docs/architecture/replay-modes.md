@@ -833,6 +833,20 @@ A recorded exception is raised again as the same class only when it is a builtin
 `Exception` subclass; anything else is `ReplayRecordedToolError`. Results are
 decoded as JSON only — never unpickled or imported by name.
 
+<a id="tool-record-cost"></a>**What a tool record costs at the default capture level**
+(**experimental**; `record.tool` and the tool seams below share this code). Below `forensic`
+the values are not kept. The call's thread masks the arguments and the result with the secret
+rules and keeps a digest of each masked value.
+
+- **Results** are bounded: only a result of up to 64 KiB of canonical JSON is scanned and
+  digested. A larger one keeps no digest.
+- **Arguments** have no such bound, because replay matches a call on their digest. The work
+  grows in proportion to their size.
+- **The rate depends on the shape**, because every string and key is read on its own. Measured
+  on one laptop, one warm process: a plain-text result of 64,000 bytes took 30–110 ms; 1,000
+  small records (60 kB) took about 0.35 s; the slowest shape tried, 16,000 one-character
+  strings (64 kB), about 1.1 s. Arguments of 1 MiB took 1.4–4.2 s.
+
 **Google ADK tools** (ADR-0306 slice 3, **experimental**, since v0.106.0). A workload
 that passes `novafabric.adapters.google_adk.make_tool_plugin()` **first** in its
 ADK `Runner(plugins=[...])` gets a third intercepted surface,

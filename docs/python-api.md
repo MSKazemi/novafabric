@@ -575,9 +575,9 @@ async def lookup_order(order_id: str) -> dict: ...
   customer number — still feeds the digest, and a digest of a low-entropy value can
   be confirmed offline by guessing. **Do not decorate a tool that takes credentials
   or other low-entropy secrets at the default capture level**; pass them through an
-  `ignore=` parameter or leave the function undecorated. Redaction costs roughly
-  150 µs per KiB of argument text per call at that level. MCP `call_tool`
-  arguments are matched the same way since slice 4 (v0.106.0).
+  `ignore=` parameter or leave the function undecorated. MCP `call_tool`
+  arguments are matched the same way since slice 4 (v0.106.0). For what this costs
+  per call, see [the cost at the default capture level](architecture/replay-modes.md#tool-record-cost).
 - **Undeclared functions** are not served, but since slice 4 (v0.106.0,
   experimental) mocked replay compares the result such a function sends
   back to the model (the `role: "tool"` message, or an Anthropic `tool_result`
