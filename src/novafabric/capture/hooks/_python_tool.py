@@ -41,9 +41,13 @@ if TYPE_CHECKING:
     from novafabric.capture.capsule import CapsuleWriter
     from novafabric.capture.record import ToolSpec
 
-#: The arguments did not fit the signature but the call did not end in ``TypeError``:
-#: a decorator under ``record.tool`` completed them, so the record cannot say what ran.
+#: The arguments did not fit the signature: a decorator under ``record.tool`` completed
+#: them, or the function refused them. The record cannot say what ran.
 UNBOUND_REASON = "the arguments could not be matched to the tool's signature"
+
+#: Such a call that ended in ``TypeError``: a refusal of the arguments and an error of
+#: the body look the same from here.
+UNKNOWN_BODY_REASON = "it is unknown whether the function body ran"
 
 #: Why a record is not servable when payload capture was off.
 PAYLOADS_OFF_REASON = (
@@ -120,11 +124,7 @@ class PythonToolHook:
         try:
             value = fn(*args, **kwargs)
         except Exception as exc:
-            nested = pending.close()
-            # An unmatched call that ends in TypeError is the function refusing its
-            # arguments before the body ran: nothing to record.
-            if pending.bound or not isinstance(exc, TypeError):
-                self._finish(pending, nested, error=exc, verdict=_verdict(fn))
+            self._finish(pending, pending.close(), error=exc, verdict=_verdict(fn))
             raise
         except BaseException:
             pending.close()
@@ -143,11 +143,7 @@ class PythonToolHook:
         try:
             value = await fn(*args, **kwargs)
         except Exception as exc:
-            nested = pending.close()
-            # An unmatched call that ends in TypeError is the function refusing its
-            # arguments before the body ran: nothing to record.
-            if pending.bound or not isinstance(exc, TypeError):
-                self._finish(pending, nested, error=exc, verdict=_verdict(fn))
+            self._finish(pending, pending.close(), error=exc, verdict=_verdict(fn))
             raise
         except BaseException:
             pending.close()
@@ -216,6 +212,8 @@ class PythonToolHook:
             arguments = call.arguments or {}
         else:
             ext[codec.ARGUMENTS_DIGEST_EXT] = call.digest
+        if not pending.bound and isinstance(error, TypeError):
+            reasons.append(UNKNOWN_BODY_REASON)
         if not payloads:
             reasons.append(PAYLOADS_OFF_REASON)
         # Nesting is not a reason (ADR-0306 slice 4): replay serves the boundary

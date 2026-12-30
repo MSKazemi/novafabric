@@ -62,6 +62,11 @@ def _tool(decider: Any, ran: list[int], **options: Any) -> Any:
     return send
 
 
+def _not_servable_reason(rec: dict[str, Any]) -> str:
+    assert rec["extensions"][codec.RESULT_CODEC_EXT] == codec.CODEC_NOT_SERVABLE
+    return str(rec["extensions"][codec.NOT_SERVABLE_REASON_EXT])
+
+
 def _raises(_request: _hold.HoldRequest) -> bool:
     raise RuntimeError("approval service is down: token=abc")
 
@@ -327,7 +332,9 @@ def test_a_call_that_a_decorator_completes_is_recorded(is_async: bool, approved:
 
 
 @pytest.mark.parametrize("is_async", [False, True])
-def test_a_call_that_the_function_itself_refuses_is_not_recorded(is_async: bool) -> None:
+def test_a_refused_unmatched_call_says_it_is_unknown_whether_the_body_ran(
+    is_async: bool,
+) -> None:
     ran: list[int] = []
 
     async def send_async(amount: int) -> None:
@@ -341,7 +348,27 @@ def test_a_call_that_the_function_itself_refuses_is_not_recorded(is_async: bool)
         asyncio.run(send(1, 2)) if is_async else send(1, 2)
 
     assert ran == []
-    assert records == []
+    [rec] = records
+    assert rec["status"] == "error"
+    assert "unknown whether the function body ran" in _not_servable_reason(rec)
+
+
+def test_a_completed_call_whose_body_raises_type_error_is_recorded() -> None:
+    ran: list[str] = []
+
+    @record.tool
+    @_with_session
+    def pay(session: str, amount: str) -> int:
+        ran.append(amount)
+        return amount + 1  # type: ignore[operator, no-any-return]
+
+    with _capturing() as records, pytest.raises(TypeError):
+        pay("5")  # type: ignore[call-arg]
+
+    assert ran == ["5"]
+    [rec] = records
+    assert rec["status"] == "error" and rec["error"]["type"] == "TypeError"
+    assert "unknown whether the function body ran" in _not_servable_reason(rec)
 
 
 def test_a_decider_with_an_async_call_method_is_refused() -> None:

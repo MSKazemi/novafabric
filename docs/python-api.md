@@ -631,6 +631,11 @@ the caller does not), the arguments cannot be matched to the function's signatur
 held and recorded all the same, but its record has no arguments, and a mocked replay raises
 `TypeError` at that call: it neither serves a result nor runs the function.
 
+A call that does not fit the signature and ends in `TypeError` is recorded too, also a plain wrong
+call, because an error of the body looks the same. Its record says that it is unknown whether the
+function body ran. Replay cannot serve that record and normally reports it as unconsumed, also
+when your program catches the error.
+
 Limits:
 
 - This is a check inside your process, not a security boundary: code that calls

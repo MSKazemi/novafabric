@@ -402,10 +402,12 @@ def test_exceptions_propagate_unchanged_and_are_recorded(sink: _ListWriter) -> N
     assert codec.EXCEPTION_BUILTIN_EXT not in custom_rec["extensions"]
 
 
-def test_a_call_that_does_not_bind_raises_and_records_nothing(sink: _ListWriter) -> None:
+def test_a_call_that_does_not_bind_raises_and_is_recorded_as_unknown(sink: _ListWriter) -> None:
     with pytest.raises(TypeError):
         add()  # type: ignore[call-arg]
-    assert sink.records == []
+    (rec,) = sink.records
+    assert rec["status"] == "error"
+    assert "unknown whether the function body ran" in str(not_servable_reason(rec))
 
 
 def test_a_recording_failure_never_reaches_the_workload(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -565,16 +567,6 @@ def test_an_argument_that_cannot_be_canonicalised_is_recorded_not_servable(
     assert rec["arguments"] is None or rec["arguments"] == {}
     reason = not_servable_reason(rec)
     assert reason and "holder" in reason
-
-
-def test_a_call_that_does_not_bind_still_raises_and_records_nothing(sink: _ListWriter) -> None:
-    @record.tool
-    def two(a: int, b: int) -> int:
-        return a + b
-
-    with pytest.raises(TypeError):
-        two(1)  # type: ignore[call-arg]
-    assert sink.records == []
 
 
 def test_canonical_call_raises_only_for_binding() -> None:
