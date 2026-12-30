@@ -636,6 +636,13 @@ call, because an error of the body looks the same. Its record says that it is un
 function body ran. Replay cannot serve that record and normally reports it as unconsumed, also
 when your program catches the error.
 
+A plain function can return something still to be awaited, for example an `async` function under
+a wrapper that is not `async`. A coroutine or an `asyncio` future is then recorded when it has been
+awaited or has finished, and replay does not serve that record. A coroutine that is never awaited
+leaves no record. Under capture, reading a failed future's outcome also stops `asyncio` from
+logging that its exception was never retrieved. Any other awaitable is handed back as it is, and
+its record says that how the call ended is unknown.
+
 Limits:
 
 - This is a check inside your process, not a security boundary: code that calls

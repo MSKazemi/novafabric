@@ -18,8 +18,11 @@ unchanged.
 
 from __future__ import annotations
 
+import asyncio
+import functools
+import inspect
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Coroutine
 from datetime import datetime, timezone
 from typing import TYPE_CHECKING, Any
 
@@ -35,7 +38,7 @@ from novafabric.capture.hooks._fail_open import (
     fail_open,
     note_capture_failure,
 )
-from novafabric.capture.hooks._lifecycle import TOOL_CALLS, tracked
+from novafabric.capture.hooks._lifecycle import TOOL_CALLS, begin_call, tracked
 
 if TYPE_CHECKING:
     from novafabric.capture.capsule import CapsuleWriter
@@ -48,6 +51,14 @@ UNBOUND_REASON = "the arguments could not be matched to the tool's signature"
 #: Such a call that ended in ``TypeError``: a refusal of the arguments and an error of
 #: the body look the same from here.
 UNKNOWN_BODY_REASON = "it is unknown whether the function body ran"
+
+#: A plain call returned something to await. Replay could only hand back a value.
+AWAITED_REASON = (
+    "the result came from awaiting what the function returned, which replay cannot hand back"
+)
+
+#: An awaitable that is neither a coroutine nor a future is handed back untouched.
+UNWATCHED_REASON = "the function returned an awaitable object, so how the call ended is unknown"
 
 #: Why a record is not servable when payload capture was off.
 PAYLOADS_OFF_REASON = (
@@ -64,16 +75,23 @@ def _now() -> str:
 class _Pending:
     """One decorated call between its start and its record."""
 
-    __slots__ = ("spec", "call", "tool_call_id", "started", "t0", "boundary", "token", "bound")
+    __slots__ = (
+        "spec", "call", "tool_call_id", "started", "t0", "boundary", "token", "bound", "later",
+    )
 
     def __init__(self, spec: ToolSpec, call: codec.CanonicalCall, *, bound: bool) -> None:
         self.bound = bound
+        #: Why the end of the call is not one replay can serve, when it came later.
+        self.later: str | None = None
         self.spec = spec
         self.call = call
         self.tool_call_id = new_ulid()
         self.started = _now()
         self.t0 = time.monotonic()
         self.boundary, self.token = _tool_scope.enter(self.tool_call_id)
+
+    def resume(self) -> None:
+        self.token = _tool_scope.resume(self.boundary)
 
     def close(self) -> int:
         _tool_scope.leave(self.token)
@@ -129,8 +147,7 @@ class PythonToolHook:
         except BaseException:
             pending.close()
             raise
-        self._finish(pending, pending.close(), value=value, verdict=_verdict(fn))
-        return value
+        return self._settle(pending, pending.close(), value, _verdict(fn))
 
     @tracked(TOOL_CALLS)
     async def call_async(
@@ -148,8 +165,65 @@ class PythonToolHook:
         except BaseException:
             pending.close()
             raise
-        self._finish(pending, pending.close(), value=value, verdict=_verdict(fn))
+        return self._settle(pending, pending.close(), value, _verdict(fn))
+
+    # ── a result that is still to come ──────────────────────────────────────
+
+    def _settle(
+        self, pending: _Pending, nested: int, value: Any, verdict: Verdict | None
+    ) -> Any:
+        """Record a call that returned *value*, and give the caller what it is to get.
+
+        A coroutine or a future has not ended yet: its record is written when it has.
+        """
+        if inspect.iscoroutine(value):
+            pending.later = AWAITED_REASON
+            return self._when_awaited(pending, value, verdict)
+        if asyncio.isfuture(value):
+            pending.later = AWAITED_REASON
+            with fail_open("record.tool", TOOL_CALLS_STREAM):
+                done = begin_call(TOOL_CALLS_STREAM)
+                value.add_done_callback(
+                    functools.partial(self._finish_future, pending, verdict, done)
+                )
+            return value
+        if inspect.isawaitable(value):
+            pending.later = UNWATCHED_REASON
+        self._finish(pending, nested, value=value, verdict=verdict)
         return value
+
+    @tracked(TOOL_CALLS)
+    async def _when_awaited(
+        self, pending: _Pending, coroutine: Coroutine[Any, Any, Any],
+        verdict: Verdict | None,
+    ) -> Any:
+        pending.resume()  # the body runs now, so what it records is inside the call
+        try:
+            value = await coroutine
+        except Exception as exc:
+            self._finish(pending, pending.close(), error=exc, verdict=verdict)
+            raise
+        except BaseException:
+            pending.close()
+            raise
+        self._finish(pending, pending.close(), value=value, verdict=verdict)
+        return value
+
+    def _finish_future(
+        self, pending: _Pending, verdict: Verdict | None, done: Callable[[], bool],
+        future: asyncio.Future[Any],
+    ) -> None:
+        try:
+            if future.cancelled():
+                return  # like a cancelled ``await``: no outcome to record
+            error = future.exception()
+            self._finish(
+                pending, pending.boundary.nested,
+                value=None if error is not None else future.result(),
+                error=error, verdict=verdict,
+            )
+        finally:
+            done()
 
     # ── recording ───────────────────────────────────────────────────────────
 
@@ -214,6 +288,8 @@ class PythonToolHook:
             ext[codec.ARGUMENTS_DIGEST_EXT] = call.digest
         if not pending.bound and isinstance(error, TypeError):
             reasons.append(UNKNOWN_BODY_REASON)
+        if pending.later is not None:
+            reasons.append(pending.later)
         if not payloads:
             reasons.append(PAYLOADS_OFF_REASON)
         # Nesting is not a reason (ADR-0306 slice 4): replay serves the boundary

@@ -20,7 +20,7 @@ from typing import Any
 import jsonschema
 import pytest
 
-from novafabric.capture import _hold, record
+from novafabric.capture import _hold, _tool_scope, record
 from novafabric.capture import _tool_codec as codec
 from novafabric.capture._tool_content_projection import STRUCTURAL_EXTENSIONS
 from novafabric.capture.hooks._python_tool import PythonToolHook
@@ -369,6 +369,89 @@ def test_a_completed_call_whose_body_raises_type_error_is_recorded() -> None:
     [rec] = records
     assert rec["status"] == "error" and rec["error"]["type"] == "TypeError"
     assert "unknown whether the function body ran" in _not_servable_reason(rec)
+
+
+def _plain(fn: Any) -> Any:
+    """A wrapper that is not ``async``: the tool looks like a plain function."""
+
+    @functools.wraps(fn)
+    def wrapper(*args: Any, **kwargs: Any) -> Any:
+        return fn(*args, **kwargs)
+
+    return wrapper
+
+
+@pytest.mark.parametrize("fails", [False, True])
+def test_a_returned_coroutine_is_recorded_when_it_has_been_awaited(fails: bool) -> None:
+    inner: dict[str, Any] = {}
+
+    @record.tool
+    @_plain
+    async def send(amount: int) -> int:
+        await asyncio.sleep(0)
+        _tool_scope.mark_nested(inner)
+        if fails:
+            raise ValueError("no")
+        return amount
+
+    with _capturing() as records:
+        coroutine = send(5)
+        assert records == []  # nothing has run yet
+        if fails:
+            with pytest.raises(ValueError):
+                asyncio.run(coroutine)
+        else:
+            assert asyncio.run(coroutine) == 5
+
+    [rec] = records
+    jsonschema.validate(rec, _SCHEMA)
+    assert rec["status"] == ("error" if fails else "success")
+    assert "awaiting what the function returned" in _not_servable_reason(rec)
+    assert inner["extensions"][_tool_scope.WITHIN_TOOL_CALL_EXT] == rec["tool_call_id"]
+
+
+@pytest.mark.parametrize("fails", [False, True])
+def test_a_returned_task_is_recorded_when_it_has_finished(fails: bool) -> None:
+    async def body() -> int:
+        if fails:
+            raise ValueError("no")
+        return 7
+
+    @record.tool
+    def send() -> Any:
+        return asyncio.ensure_future(body())
+
+    async def scenario() -> None:
+        task = send()
+        assert isinstance(task, asyncio.Task)  # the workload keeps what it was given
+        with contextlib.suppress(ValueError):
+            await task
+        await asyncio.sleep(0)
+
+    with _capturing() as records:
+        asyncio.run(scenario())
+
+    [rec] = records
+    assert rec["status"] == ("error" if fails else "success")
+    assert "awaiting what the function returned" in _not_servable_reason(rec)
+
+
+def test_another_awaitable_is_handed_back_untouched_and_not_called_known() -> None:
+    class Deferred:
+        def __await__(self) -> Any:
+            yield
+
+    made = Deferred()
+
+    @record.tool
+    def send() -> Any:
+        return made
+
+    with _capturing() as records:
+        assert send() is made
+
+    [rec] = records
+    assert "how the call ended is unknown" in _not_servable_reason(rec)
 
 
 def test_a_decider_with_an_async_call_method_is_refused() -> None:

@@ -45,6 +45,11 @@ def enter(tool_call_id: str) -> tuple[_Boundary, Token[_Boundary | None]]:
     return boundary, _boundary.set(boundary)
 
 
+def resume(boundary: _Boundary) -> Token[_Boundary | None]:
+    """Enter *boundary* again: its body runs later, when what it returned is awaited."""
+    return _boundary.set(boundary)
+
+
 def leave(token: Token[_Boundary | None]) -> None:
     try:
         _boundary.reset(token)
