@@ -4,7 +4,7 @@
  * the tokens/roles load loop, the Session + Issued-tokens chrome, and the
  * render order. (DD-8 / v0.19.0)
  */
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import { api, type RolesListResult, type TokensListResult } from '../../../lib/api';
 import { Loading } from '../helpers';
 import {
@@ -25,7 +25,24 @@ import LoadError from '../../ui/LoadError';
 import { FEATURE_CAPABILITY } from '../../../lib/featureGate';
 import { readFailureText } from '../../../lib/capabilityState';
 import { isRefusal } from '../../../lib/freshness';
+import { useLayout } from '../../../lib/layout';
 import EmptyState from '../../ui/EmptyState';
+
+const GROUPS = ['Access', 'Diagnostics', 'Maintenance'] as const;
+const groupId = (name: string) => `admin-${name.toLowerCase()}`;
+
+/** A named group in the five-area layout; in the classic layout its panels as they were. */
+function Group({ name, grouped, children }: { name: (typeof GROUPS)[number]; grouped: boolean; children: ReactNode }) {
+  if (!grouped) return <>{children}</>;
+  return (
+    <section aria-labelledby={groupId(name)} className="space-y-6">
+      <h3 id={groupId(name)} tabIndex={-1} className="text-xs font-semibold text-[var(--color-text)] scroll-mt-4">
+        {name}
+      </h3>
+      {children}
+    </section>
+  );
+}
 
 export default function AdminTab({ serverReachable = true }: { serverReachable?: boolean } = {}) {
   const [tokensData, setTokensData] = useState<TokensListResult | null>(null);
@@ -35,6 +52,7 @@ export default function AdminTab({ serverReachable = true }: { serverReachable?:
   const [showIssueDialog, setShowIssueDialog] = useState(false);
   const intervalRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const issueGate = useActionAvailability(FEATURE_CAPABILITY.issueToken);
+  const grouped = useLayout() === 'areas';
 
   // Set by the first good load: after it the tab stays mounted whatever a reload answers.
   const [opened, setOpened] = useState(false);
@@ -106,6 +124,17 @@ export default function AdminTab({ serverReachable = true }: { serverReachable?:
         />
       )}
 
+      {grouped && (
+        <nav aria-label="Admin sections" className="flex gap-4 text-xs">
+          {GROUPS.map((name) => (
+            <a key={name} href={`#${groupId(name)}`} className="text-[var(--color-accent)] underline">
+              {name}
+            </a>
+          ))}
+        </nav>
+      )}
+
+      <Group name="Access" grouped={grouped}>
       {tokensData && (<>
       {/* Session info */}
       <Panel>
@@ -170,17 +199,24 @@ export default function AdminTab({ serverReachable = true }: { serverReachable?:
       {/* OIDC Configuration */}
       <FlushJwksCachePanel />
 
+      </Group>
+
+      <Group name="Diagnostics" grouped={grouped}>
       {/* New Run ID */}
       <NewRunIdPanel />
 
       {/* System diagnostics */}
       <DoctorPanel serverReachable={serverReachable} />
 
+      </Group>
+
+      <Group name="Maintenance" grouped={grouped}>
       {/* Reindex capsules */}
       <IngestCapsulePanel />
 
       {/* Database operations */}
       <DatabaseOpsPanel />
+      </Group>
 
       {showIssueDialog && (
         <IssueTokenDialog
