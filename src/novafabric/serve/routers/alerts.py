@@ -166,6 +166,17 @@ def parse_alert_ts(value: str) -> datetime:
         return _EPOCH
 
 
+def _log_unreadable(log: str, offsets: list[int]) -> None:
+    """One warning for a read, however many of its lines could not be read."""
+    if offsets:
+        logger.warning(
+            "alerts: %d unreadable line(s) in the %s log, the first met at byte %d",
+            len(offsets),
+            log,
+            offsets[0],
+        )
+
+
 def delivery_rows(
     audit_path: Path,
     limit: int,
@@ -190,13 +201,12 @@ def delivery_rows(
 
     rows: list[dict[str, Any]] = []
     covered: set[str] = set()
+    bad: list[int] = []
     for off, raw in tail_lines(audit_path, budget=budget):
         try:
             entry = AuditEntry.model_validate_json(raw)
         except ValidationError:
-            logger.warning("alerts: unreadable line at byte %d of the audit log", off)
-            if unreadable is not None:
-                unreadable.append(off)
+            bad.append(off)
             continue
         if entry.event_type != AuditEventType.ALERT_DELIVERY:
             continue
@@ -217,6 +227,9 @@ def delivery_rows(
         })
         if len(rows) >= limit:
             break
+    _log_unreadable("audit", bad)
+    if unreadable is not None:
+        unreadable.extend(bad)
     return rows, covered
 
 
@@ -237,15 +250,14 @@ def emitted_rows(
     from novafabric.serve.audit import tail_lines  # noqa: PLC0415
 
     rows: list[dict[str, Any]] = []
+    bad: list[int] = []
     for off, raw in tail_lines(events_path, budget=budget):
         try:
             rec = json.loads(raw.decode("utf-8"))
         except (ValueError, RecursionError):  # not UTF-8, not JSON, or past a decoder limit
             rec = None
         if not isinstance(rec, dict):
-            logger.warning("alerts: unreadable line at byte %d of the events log", off)
-            if unreadable is not None:
-                unreadable.append(off)
+            bad.append(off)
             continue
         event_type = str(rec.get("type", ""))
         if not event_type.startswith("ops."):
@@ -267,6 +279,9 @@ def emitted_rows(
         })
         if len(rows) >= limit:
             break
+    _log_unreadable("events", bad)
+    if unreadable is not None:
+        unreadable.extend(bad)
     return rows
 
 

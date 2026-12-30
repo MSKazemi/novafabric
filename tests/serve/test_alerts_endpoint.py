@@ -10,6 +10,7 @@ files, and a log that exists but cannot be read is a 503, never "no alerts".
 from __future__ import annotations
 
 import json
+import logging
 from pathlib import Path
 from typing import Any
 
@@ -335,6 +336,33 @@ def test_skipped_lines_of_both_logs_are_counted(
     assert data["unreadable_lines"] == 3
     # `truncated` keeps its meaning: the byte window did not run out.
     assert data["truncated"] is False
+
+
+def test_many_unreadable_lines_are_one_warning_for_each_log(
+    client: TestClient,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """A damaged log can hold any number of bad lines: one read says so once."""
+    audit_path = tmp_path / "audit.jsonl"
+    audit_path.write_bytes(b"{bad\n" * 500)
+    events_path = tmp_path / "events.jsonl"
+    events_path.write_bytes(b"[1]\n" * 300)
+    monkeypatch.setenv("NOVA_EVENTS_LOG", str(events_path))
+
+    with caplog.at_level(logging.WARNING, logger="novafabric.serve.routers.alerts"):
+        data = client.get("/api/alerts/recent", headers=AUTH_HEADERS).json()
+
+    assert data["unreadable_lines"] == 800
+    warnings = [
+        r.getMessage() for r in caplog.records if r.name == "novafabric.serve.routers.alerts"
+    ]
+    # The logs are read from the end, so the first line met is the last one.
+    assert warnings == [
+        "alerts: 500 unreadable line(s) in the audit log, the first met at byte 2495",
+        "alerts: 300 unreadable line(s) in the events log, the first met at byte 1196",
+    ]
 
 
 def test_large_events_log_stays_bounded_and_returns_newest(
