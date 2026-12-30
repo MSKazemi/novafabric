@@ -23,8 +23,9 @@ class Chat:
 ```
 
 Put `capture_request` on the method, not on the class. Sync, `async def` and generator methods
-work. To record what a *client* saw, including request and response
-text, see [`examples/ray-serve-capture`](../../examples/ray-serve-capture/README.md).
+work. To record what a *client* saw, see
+[`examples/ray-serve-capture`](../../examples/ray-serve-capture/README.md). `nova capture` stores
+request and response text by default; that example passes a masker, so its capsule does not.
 
 ## Recording the request id
 
