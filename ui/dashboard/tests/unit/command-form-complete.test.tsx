@@ -41,6 +41,12 @@ describe('a default-on option that is cleared', () => {
     expect(screen.getByRole('checkbox', { name: /--no-daemon/ })).toBeChecked();
   });
 
+  it('names each toggle by its option once, not by two labels', () => {
+    open('nova capture');
+    expect(field('daemon').labels).toHaveLength(1);
+    expect(screen.getByRole('checkbox', { name: /^--daemon .*--no-daemon/ })).toBe(field('daemon'));
+  });
+
   it('has an off flag in every generated form that starts it on', () => {
     const on = GENERATED_COMMANDS.flatMap((c) =>
       c.fields.filter((f) => f.type === 'toggle' && f.defaultValue === 'true').map((f) => [c.name, f.key, 'offFlag' in f ? f.offFlag : undefined]),

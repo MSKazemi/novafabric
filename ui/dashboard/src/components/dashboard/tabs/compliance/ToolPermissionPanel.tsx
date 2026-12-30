@@ -6,6 +6,7 @@ import { FIELD_EDGE } from '../../../../lib/fieldClass';
 import { novaCommand, orPlaceholder } from '../../../../lib/shell';
 import EmptyState from '../../../ui/EmptyState';
 import { ErrorBox } from '../../helpers';
+import OperationStatus, { BusyDots } from '@/components/ui/OperationStatus';
 
 // ---------- Tool Permission Events panel ----------
 
@@ -81,8 +82,9 @@ export default function ToolPermissionPanel({ runIds }: { runIds: string[] }) {
           disabled={loading || !runId.trim()}
           className="px-3 py-1.5 text-xs rounded border border-[var(--color-accent)] text-[var(--color-accent-on-tint)] bg-[color-mix(in_oklab,var(--color-accent)_10%,transparent)] hover:bg-[color-mix(in_oklab,var(--color-accent)_20%,transparent)] disabled:opacity-40 disabled:cursor-not-allowed transition-colors"
         >
-          {loading ? '…' : 'Load'}
+          {loading ? <BusyDots label="Load" /> : 'Load'}
         </button>
+        <OperationStatus busy={loading} name="Tool permissions" done={events != null} />
       </div>
 
       <div className="font-mono text-[10px] text-[var(--color-text-faint)] px-2 py-1 bg-[var(--color-bg-sunken)] rounded border border-[var(--color-border)]">

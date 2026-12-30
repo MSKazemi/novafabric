@@ -13,6 +13,7 @@ import LoadError from '../../ui/LoadError';
 import EmptyState from '../../ui/EmptyState';
 import PartNotice from '../../ui/PartNotice';
 import { readFailureText } from '../../../lib/capabilityState';
+import OperationStatus, { BusyDots } from '@/components/ui/OperationStatus';
 
 // DB-CAP-1 — Capture-level policy panel (v0.18.0, cap-004)
 function CaptureLevelPanel() {
@@ -548,8 +549,9 @@ function PolicyTestPanel() {
           disabled={loading || !gate.enabled}
           className="px-3 py-1.5 text-xs rounded border border-[var(--color-accent)] text-[var(--color-accent-on-tint)] bg-[color-mix(in_oklab,var(--color-accent)_10%,transparent)] hover:bg-[color-mix(in_oklab,var(--color-accent)_20%,transparent)] disabled:opacity-40 transition-colors"
         >
-          {loading ? '…' : 'Run tests'}
+          {loading ? <BusyDots label="Run tests" /> : 'Run tests'}
         </button>
+        <OperationStatus busy={loading} name="Policy tests" done={result ? (result.backend === 'stub' ? 'Policy tests: opa was not found.' : result.ok ? 'Policy tests passed.' : 'Policy tests failed.') : null} />
       </div>
       <ActionGateNote availability={gate} />
       {err && <ErrorBox message={err} />}
@@ -642,8 +644,9 @@ function PolicyExplainPanel() {
           disabled={loading || !decisionId.trim()}
           className="px-3 py-1.5 text-xs rounded border border-[var(--color-accent)] text-[var(--color-accent-on-tint)] bg-[color-mix(in_oklab,var(--color-accent)_10%,transparent)] hover:bg-[color-mix(in_oklab,var(--color-accent)_20%,transparent)] disabled:opacity-40 transition-colors"
         >
-          {loading ? '…' : 'Explain'}
+          {loading ? <BusyDots label="Explain" /> : 'Explain'}
         </button>
+        <OperationStatus busy={loading} name="Policy decision lookup" done={result != null} />
       </div>
       <SuggestionsNotice what="recent decision ids" suggestions={recent} />
       {err && <LoadError what="the decision history" error={err} />}
@@ -720,8 +723,9 @@ function PolicyInventoryPanel() {
           disabled={loading}
           className="px-3 py-1.5 text-xs rounded border border-[var(--color-accent)] text-[var(--color-accent-on-tint)] bg-[color-mix(in_oklab,var(--color-accent)_10%,transparent)] hover:bg-[color-mix(in_oklab,var(--color-accent)_20%,transparent)] disabled:opacity-40 transition-colors"
         >
-          {loading ? '…' : 'Load'}
+          {loading ? <BusyDots label="Load" /> : 'Load'}
         </button>
+        <OperationStatus busy={loading} name="Policy inventory" done={result != null} />
       </div>
       {err && <LoadError what="the policy bundle" error={err} />}
       {result && (

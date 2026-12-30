@@ -6,6 +6,7 @@ import { isRefusal } from '../../../../lib/freshness';
 import { labelClass, type KGTopology } from './shared';
 import LoadError from '../../../ui/LoadError';
 import PartNotice from '../../../ui/PartNotice';
+import OperationStatus, { BusyDots } from '@/components/ui/OperationStatus';
 
 const LAYER_COLORS: Record<string, string> = {
   Agent: 'text-[var(--color-accent)]',
@@ -70,8 +71,9 @@ export default function TopologyLayerPanel() {
           disabled={loading}
           className="text-[10px] font-mono px-2 py-1 rounded border border-[var(--color-border)] text-[var(--color-text-faint)] hover:text-[var(--color-text)] transition-colors"
         >
-          {loading ? '…' : loaded ? 'Refresh' : 'Load topology'}
+          {loading ? <BusyDots label={loaded ? 'Refresh' : 'Load topology'} /> : loaded ? 'Refresh' : 'Load topology'}
         </button>
+        <OperationStatus busy={loading} name="Topology layer" done={!error} />
       </div>
 
       {!loaded && !loading && (

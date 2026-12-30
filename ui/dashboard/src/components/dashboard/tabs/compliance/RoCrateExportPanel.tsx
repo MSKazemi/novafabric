@@ -6,6 +6,7 @@ import { ErrorBox } from '../../helpers';
 import RedactionRefusalHelp from '../../RedactionRefusalHelp';
 import { isRedactionRefusal } from '../../../../lib/redactionRefusal';
 import { novaCommand, placeholder } from '../../../../lib/shell';
+import OperationStatus from '@/components/ui/OperationStatus';
 
 // ---------- RO-Crate export panel (nova export-rocrate) ----------
 
@@ -83,6 +84,7 @@ export default function RoCrateExportPanel({ runIds }: { runIds: string[] }) {
         >
           {loading ? 'Exporting…' : 'Export RO-Crate'}
         </button>
+        <OperationStatus busy={loading} name="RO-Crate export" done={result != null} />
       </div>
 
       <p className="text-[10px] text-[var(--color-text-faint)]">

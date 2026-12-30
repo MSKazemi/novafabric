@@ -8,6 +8,7 @@ import LoadError from '../../../ui/LoadError';
 import Button from '../../../ui/primitives/Button';
 import { MAX_RECORDS, readUpTo, unloadedLists } from './runPages';
 import type { RunRest } from './useRunDetail';
+import OperationStatus from '@/components/ui/OperationStatus';
 
 const fmt = (n: number) => n.toLocaleString('en-US');
 
@@ -45,6 +46,7 @@ export default function UnloadedRecords({ capsule, rest }: { capsule: FullCapsul
           {rest.loading ? 'Loading more records…' : rest.changed ? 'Read the run again' : `Load ${fmt(Math.min(left, rest.step))} more records of each`}
         </Button>
       )}
+      <OperationStatus busy={rest.loading} name="More records" done={rest.error === null && !rest.changed} />
     </section>
   );
 }

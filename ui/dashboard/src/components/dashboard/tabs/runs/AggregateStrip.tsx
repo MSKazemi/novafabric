@@ -95,6 +95,7 @@ function Strip({
   return (
     <div
       data-testid="aggregate-strip"
+      role="group"
       aria-label="Run aggregates"
       className="px-3 py-2 border-b border-[var(--color-border)] space-y-1 shrink-0"
     >

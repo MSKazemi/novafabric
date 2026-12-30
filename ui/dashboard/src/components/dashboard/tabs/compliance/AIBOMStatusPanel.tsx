@@ -2,6 +2,7 @@ import { useState, useEffect } from 'react';
 import { api } from '../../../../lib/api';
 import { isRefusal } from '../../../../lib/freshness';
 import { ErrorBox } from '../../helpers';
+import OperationStatus, { BusyDots } from '@/components/ui/OperationStatus';
 
 // ---------- AIBOM status panel (nova aibom status — cap-008) ----------
 
@@ -56,8 +57,9 @@ export default function AIBOMStatusPanel() {
           disabled={loading}
           className="text-[10px] px-2 py-1 rounded border border-[var(--color-border)] text-[var(--color-text-muted)] hover:text-[var(--color-text)] disabled:opacity-40 transition-colors shrink-0"
         >
-          {loading ? '…' : 'Refresh'}
+          {loading ? <BusyDots label="Refresh" /> : 'Refresh'}
         </button>
+        <OperationStatus busy={loading} name="AI-SBOM status" done={result != null && !error} />
       </div>
 
       {error && (

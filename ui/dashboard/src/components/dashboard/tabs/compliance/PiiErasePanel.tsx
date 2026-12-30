@@ -10,6 +10,7 @@ import ActionGateNote, { useActionAvailability } from '../../../ui/ActionGateNot
 import { FEATURE_CAPABILITY } from '../../../../lib/featureGate';
 import { novaCommand } from '../../../../lib/shell';
 import { ErrorBox } from '../../helpers';
+import OperationStatus from '@/components/ui/OperationStatus';
 
 // ---------- PII DEK crypto-shredding panel (nova pii erase — ADR-0069) ----------
 
@@ -107,6 +108,7 @@ export default function PiiErasePanel({ runIds }: { runIds: string[] }) {
         >
           {loading ? 'Erasing…' : 'Erase DEK…'}
         </button>
+        <OperationStatus busy={loading} name="Erasure" done={result != null && !error} />
       </div>
       <ActionGateNote availability={gate} />
 

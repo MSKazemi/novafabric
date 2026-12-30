@@ -7,6 +7,7 @@ import { novaCommand, orPlaceholder, placeholder } from '../../../../lib/shell';
 import { ErrorBox } from '../../helpers';
 import RedactionRefusalHelp from '../../RedactionRefusalHelp';
 import { isRedactionRefusal } from '../../../../lib/redactionRefusal';
+import OperationStatus, { BusyDots } from '@/components/ui/OperationStatus';
 
 // ---------- Examiner Export panel ----------
 
@@ -120,8 +121,9 @@ export default function ExaminerPanel({ runIds }: { runIds: string[] }) {
           disabled={loading || !runId.trim()}
           className="px-3 py-1.5 text-xs rounded border border-[var(--color-accent)] text-[var(--color-accent-on-tint)] bg-[color-mix(in_oklab,var(--color-accent)_10%,transparent)] hover:bg-[color-mix(in_oklab,var(--color-accent)_20%,transparent)] disabled:opacity-40 disabled:cursor-not-allowed transition-colors shrink-0"
         >
-          {loading ? '…' : 'Export'}
+          {loading ? <BusyDots label="Export" /> : 'Export'}
         </button>
+        <OperationStatus busy={loading} name="Examiner export" done={result != null} />
       </div>
 
       {error && current && (

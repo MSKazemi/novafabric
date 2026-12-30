@@ -5,6 +5,7 @@ import CopyButton from '../../../ui/CopyButton';
 import { FIELD_EDGE } from '../../../../lib/fieldClass';
 import { novaCommand, placeholder } from '../../../../lib/shell';
 import { ErrorBox } from '../../helpers';
+import OperationStatus from '@/components/ui/OperationStatus';
 
 // ---------- AI-SBOM export panel (nova export-aibom — cap-008) ----------
 
@@ -64,6 +65,7 @@ export default function AIBOMExportPanel({ runIds }: { runIds: string[] }) {
         >
           {loading ? 'Exporting…' : 'Export AI-SBOM'}
         </button>
+        <OperationStatus busy={loading} name="AI-SBOM export" done={result != null} />
       </div>
 
       <p className="text-[10px] text-[var(--color-text-faint)]">

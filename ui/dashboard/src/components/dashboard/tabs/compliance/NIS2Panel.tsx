@@ -7,6 +7,7 @@ import { FIELD_EDGE } from '../../../../lib/fieldClass';
 import SealStatusNotice from '../../../ui/SealStatusNotice';
 import { novaCommand, orPlaceholder, placeholder } from '../../../../lib/shell';
 import { ErrorBox } from '../../helpers';
+import OperationStatus, { BusyDots } from '@/components/ui/OperationStatus';
 
 // ---------- NIS2 export panel ----------
 
@@ -108,8 +109,9 @@ export default function NIS2Panel({ runIds }: { runIds: string[] }) {
           disabled={loading || !runId.trim() || !incidentId.trim()}
           className="px-3 py-1 text-xs rounded border border-[var(--color-accent)] text-[var(--color-accent-on-tint)] bg-[color-mix(in_oklab,var(--color-accent)_10%,transparent)] hover:bg-[color-mix(in_oklab,var(--color-accent)_20%,transparent)] disabled:opacity-40 disabled:cursor-not-allowed transition-colors"
         >
-          {loading ? '…' : 'Export'}
+          {loading ? <BusyDots label="Export" /> : 'Export'}
         </button>
+        <OperationStatus busy={loading} name="NIS2 export" done={result != null} />
       </div>
 
       <div className="font-mono text-[10px] text-[var(--color-text-faint)] px-2 py-1 bg-[var(--color-bg-sunken)] rounded border border-[var(--color-border)]">

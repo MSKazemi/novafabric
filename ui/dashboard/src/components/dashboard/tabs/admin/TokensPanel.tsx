@@ -7,6 +7,7 @@ import { ConfirmDialog } from './helpers';
 import Modal from '../../../ui/primitives/Modal';
 import { FIELD_EDGE } from '../../../../lib/fieldClass';
 import { ErrorBox } from '../../helpers';
+import OperationStatus from '@/components/ui/OperationStatus';
 
 export function IssueTokenDialog({
   onClose,
@@ -131,6 +132,7 @@ export function IssueTokenDialog({
               >
                 {submitting ? 'Issuing…' : 'Issue token'}
               </button>
+              <OperationStatus busy={submitting} name="Token issue" done={result != null} />
             </div>
           </form>
         )}

@@ -6,6 +6,7 @@ import { api } from '../../../../lib/api';
 import { FIELD_EDGE } from '../../../../lib/fieldClass';
 import { ErrorBox } from '../../helpers';
 import PartNotice from '../../../ui/PartNotice';
+import OperationStatus, { BusyDots } from '@/components/ui/OperationStatus';
 
 export default function MCPRiskReportPanel() {
   const [manifestJson, setManifestJson] = useState('{\n  "name": "my-server",\n  "version": "1.0.0",\n  "tools": []\n}');
@@ -64,8 +65,9 @@ export default function MCPRiskReportPanel() {
         disabled={loading}
         className="px-3 py-1.5 text-xs rounded border border-[var(--color-accent)] text-[var(--color-accent-on-tint)] bg-[color-mix(in_oklab,var(--color-accent)_10%,transparent)] hover:bg-[color-mix(in_oklab,var(--color-accent)_20%,transparent)] disabled:opacity-40 disabled:cursor-not-allowed transition-colors"
       >
-        {loading ? '…' : 'Generate Report'}
+        {loading ? <BusyDots label="Generate Report" /> : 'Generate Report'}
       </button>
+      <OperationStatus busy={loading} name="MCP risk report" done={result != null} />
       {err && (
         <ErrorBox size="compact" message={err} />
       )}

@@ -7,6 +7,7 @@ import { clsx } from 'clsx';
 import { api } from '../../../../lib/api';
 import { FIELD_EDGE } from '../../../../lib/fieldClass';
 import { novaCommand } from '../../../../lib/shell';
+import OperationStatus from '@/components/ui/OperationStatus';
 
 // ValidateSpecPanel — mirrors `nova validate <spec.yaml>`
 export function ValidateSpecPanel({ onFlash }: { onFlash: (tone: 'success' | 'error', text: string) => void }) {
@@ -57,6 +58,7 @@ export function ValidateSpecPanel({ onFlash }: { onFlash: (tone: 'success' | 'er
       >
         {busy ? 'Validating…' : 'Validate'}
       </button>
+      <OperationStatus busy={busy} name="Spec validation" done={result ? (result.valid ? 'The spec is valid.' : 'The spec is invalid.') : null} />
       {result && (
         <div className={clsx(
           'rounded border px-3 py-2 text-xs space-y-1',
@@ -128,6 +130,7 @@ export function ReportPanel({ onFlash }: { onFlash: (tone: 'success' | 'error', 
         >
           {busy ? 'Generating…' : 'Generate report'}
         </button>
+        <OperationStatus busy={busy} name="Asset report" done={result?.ok === true} />
       </div>
       {result && (
         <div className="space-y-1">

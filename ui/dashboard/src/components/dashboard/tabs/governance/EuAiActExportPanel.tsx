@@ -6,6 +6,7 @@ import CopyButton from '../../../ui/CopyButton';
 import Badge from '../../../ui/primitives/Badge';
 import { FIELD_EDGE } from '../../../../lib/fieldClass';
 import { ErrorBox } from '../../helpers';
+import OperationStatus from '@/components/ui/OperationStatus';
 
 export default function EuAiActExportPanel() {
   const [fromDate, setFromDate] = useState('');
@@ -93,6 +94,7 @@ export default function EuAiActExportPanel() {
         >
           {loading ? 'Exporting…' : 'Export'}
         </button>
+        <OperationStatus busy={loading} name="EU AI Act export" done={result != null} />
       </div>
 
       {error && (

@@ -6,6 +6,7 @@ import { api } from '../../../../lib/api';
 import { FIELD_EDGE } from '../../../../lib/fieldClass';
 import { ErrorBox } from '../../helpers';
 import PartNotice from '../../../ui/PartNotice';
+import OperationStatus, { BusyDots } from '@/components/ui/OperationStatus';
 
 export default function MCPScanPanel() {
   const [manifestJson, setManifestJson] = useState('{\n  "name": "my-server",\n  "version": "1.0.0",\n  "tools": []\n}');
@@ -70,8 +71,9 @@ export default function MCPScanPanel() {
         disabled={loading}
         className="px-3 py-1.5 text-xs rounded border border-[var(--color-accent)] text-[var(--color-accent-on-tint)] bg-[color-mix(in_oklab,var(--color-accent)_10%,transparent)] hover:bg-[color-mix(in_oklab,var(--color-accent)_20%,transparent)] disabled:opacity-40 disabled:cursor-not-allowed transition-colors"
       >
-        {loading ? '…' : 'Scan Manifest'}
+        {loading ? <BusyDots label="Scan Manifest" /> : 'Scan Manifest'}
       </button>
+      <OperationStatus busy={loading} name="MCP manifest scan" done={result != null} />
       {err && (
         <ErrorBox size="compact" message={err} />
       )}

@@ -17,6 +17,7 @@ import SealInvalidBadge from './SealInvalidBadge';
 import SealStatusNotice from '../../../ui/SealStatusNotice';
 import EmptyState from '../../../ui/EmptyState';
 import LoadError from '../../../ui/LoadError';
+import OperationStatus from '@/components/ui/OperationStatus';
 
 function TreeNodeRow({ node, depth }: { node: CapsuleTreeNode; depth: number }) {
   return (
@@ -86,6 +87,7 @@ export function CapsuleTreePanel({ runIds }: { runIds: string[] }) {
         >
           {busy ? 'Loading…' : 'Load tree'}
         </button>
+        <OperationStatus busy={busy} name="Capsule tree" done={data != null} />
       </div>
       {err && <LoadError what="the run tree" error={err} />}
       {data && (
@@ -162,6 +164,7 @@ export function RunSpoolLineagePanel({ runIds }: { runIds: string[] }) {
         >
           {busy ? 'Querying…' : 'Query'}
         </button>
+        <OperationStatus busy={busy} name="Run lineage query" done={data != null} />
       </div>
       {/* Edge-type filter — none checked = no filter */}
       <div className="flex items-center gap-3 flex-wrap text-[10px] font-mono text-[var(--color-text-muted)]">
@@ -307,6 +310,7 @@ export function ScanSecretsPanel({ runIds }: { runIds: string[] }) {
         >
           {busy ? 'Scanning…' : 'Scan'}
         </button>
+        <OperationStatus busy={busy} name="Secret scan" done={answer != null} />
       </div>
       {err && (
         <LoadError

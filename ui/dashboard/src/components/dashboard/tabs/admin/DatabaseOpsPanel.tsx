@@ -9,6 +9,7 @@ import { DB_UPGRADE_REASON } from '../../../../lib/commandOnly';
 import { FIELD_EDGE } from '../../../../lib/fieldClass';
 import { novaCommand } from '../../../../lib/shell';
 import { ErrorBox } from '../../helpers';
+import OperationStatus from '@/components/ui/OperationStatus';
 
 // `POST /api/db/upgrade` always answers 501, so this offers the command, not a button.
 function DbUpgradeSection() {
@@ -107,6 +108,7 @@ function CapsuleMigrateSection() {
         >
           {loading ? 'Migrating…' : 'Migrate capsule'}
         </button>
+        <OperationStatus busy={loading} name="Capsule migration" done={result != null && !err} />
       </form>
       {confirming && (
         <WriteConfirmDialog

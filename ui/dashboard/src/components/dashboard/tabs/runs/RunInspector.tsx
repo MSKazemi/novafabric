@@ -44,6 +44,7 @@ import SealStatusNotice from '../../../ui/SealStatusNotice';
 import LoadError from '../../../ui/LoadError';
 import { shortId } from '../../../../lib/shortId';
 import EmptyState from '../../../ui/EmptyState';
+import OperationStatus from '@/components/ui/OperationStatus';
 
 export interface SecretsState {
   runId: string;
@@ -532,6 +533,7 @@ function ValidateDistributedBlock({
         >
           {busy ? 'Validating…' : 'Validate distributed run'}
         </button>
+        <OperationStatus busy={busy} name="Distributed run validation" done={result ? (result.ok ? 'The distributed run is valid.' : 'The distributed run did not validate.') : null} />
       </div>
 
       {/* Worker list */}

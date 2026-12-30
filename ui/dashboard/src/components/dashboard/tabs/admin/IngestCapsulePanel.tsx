@@ -6,6 +6,7 @@ import { CliRefRow, Panel, RegistryDb, SectionHeading, WriteConfirmDialog } from
 import { FIELD_EDGE } from '../../../../lib/fieldClass';
 import { novaCommand } from '../../../../lib/shell';
 import { ErrorBox } from '../../helpers';
+import OperationStatus from '@/components/ui/OperationStatus';
 
 export default function IngestCapsulePanel() {
   const inputClass =
@@ -82,6 +83,7 @@ export default function IngestCapsulePanel() {
           >
             {loading ? 'Ingesting…' : 'Ingest'}
           </button>
+          <OperationStatus busy={loading} name="Capsule indexing" done={msg} />
         </form>
         {confirming && (
           <WriteConfirmDialog

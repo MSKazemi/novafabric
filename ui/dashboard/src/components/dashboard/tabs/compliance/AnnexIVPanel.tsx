@@ -6,6 +6,7 @@ import { FIELD_EDGE } from '../../../../lib/fieldClass';
 import SealStatusNotice from '../../../ui/SealStatusNotice';
 import { novaCommand, orPlaceholder, placeholder } from '../../../../lib/shell';
 import { ErrorBox } from '../../helpers';
+import OperationStatus, { BusyDots } from '@/components/ui/OperationStatus';
 
 // ---------- Annex IV export panel ----------
 
@@ -97,8 +98,9 @@ export default function AnnexIVPanel({ runIds }: { runIds: string[] }) {
           disabled={loading || !runId.trim() || !deploymentId.trim()}
           className="px-3 py-1 text-xs rounded border border-[var(--color-accent)] text-[var(--color-accent-on-tint)] bg-[color-mix(in_oklab,var(--color-accent)_10%,transparent)] hover:bg-[color-mix(in_oklab,var(--color-accent)_20%,transparent)] disabled:opacity-40 disabled:cursor-not-allowed transition-colors shrink-0"
         >
-          {loading ? '…' : 'Export'}
+          {loading ? <BusyDots label="Export" /> : 'Export'}
         </button>
+        <OperationStatus busy={loading} name="Annex IV export" done={result != null} />
       </div>
 
       {error && current && (
