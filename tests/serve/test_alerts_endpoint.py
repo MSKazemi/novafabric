@@ -360,8 +360,8 @@ def test_many_unreadable_lines_are_one_warning_for_each_log(
     ]
     # The logs are read from the end, so the first line met is the last one.
     assert warnings == [
-        "alerts: 500 unreadable line(s) in the audit log, the first met at byte 2495",
-        "alerts: 300 unreadable line(s) in the events log, the first met at byte 1196",
+        "alerts: unreadable line at byte 2495 of the audit log; 500 such line(s) in this read",
+        "alerts: unreadable line at byte 1196 of the events log; 300 such line(s) in this read",
     ]
 
 

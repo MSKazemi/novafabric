@@ -170,10 +170,10 @@ def _log_unreadable(log: str, offsets: list[int]) -> None:
     """One warning for a read, however many of its lines could not be read."""
     if offsets:
         logger.warning(
-            "alerts: %d unreadable line(s) in the %s log, the first met at byte %d",
-            len(offsets),
-            log,
+            "alerts: unreadable line at byte %d of the %s log; %d such line(s) in this read",
             offsets[0],
+            log,
+            len(offsets),
         )
 
 
