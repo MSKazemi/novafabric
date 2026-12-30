@@ -296,6 +296,33 @@ def test_a_malformed_reply_is_refused(body: bytes) -> None:
     assert error_code(lambda: read(server)) == "invalid_response"
 
 
+@pytest.mark.parametrize(
+    "reply",
+    [
+        page(observation("a"), cursor="\ud800"),
+        page(observation("\ud800")),
+        page(observation("a", projectId="p\udfff")),
+        page(observation("a", parentObservationId="\ud800")),
+        page(observation("a", type="\ud800")),
+    ],
+)
+def test_text_that_cannot_be_encoded_is_an_invalid_response(reply: dict[str, Any]) -> None:
+    server = Server(reply)
+
+    assert error_code(lambda: read(server)) == "invalid_response"
+    assert len(server.requests) == 1
+
+
+def test_an_optional_name_that_cannot_be_encoded_is_left_out(tmp_path: Path) -> None:
+    server = Server(page(observation("a", name="\ud800", model="m\udfff")))
+
+    result = read(server)
+
+    (only,) = result.observations
+    assert (only.name, only.model) == (None, None)
+    write_ingest_capsule_finalized(map_observations(result), tmp_path / "run")
+
+
 def test_a_compressed_reply_is_refused_before_it_is_expanded() -> None:
     server = Server(httpx.Response(200, content=b"x", headers={"content-encoding": "x-compressed"}))
 

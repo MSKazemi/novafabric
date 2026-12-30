@@ -257,18 +257,30 @@ def _parse_page(body: bytes) -> tuple[list[Any], str | None]:
     if not isinstance(items, list) or not isinstance(meta, dict):
         raise _invalid("the reply has no 'data' array and 'meta' object")
     cursor = meta.get("cursor")
-    usable = isinstance(cursor, str) and 0 < len(cursor) <= _MAX_CURSOR_CHARS
+    usable = (
+        isinstance(cursor, str) and 0 < len(cursor) <= _MAX_CURSOR_CHARS and _encodable(cursor)
+    )
     if cursor is not None and not usable:
         raise _invalid("'meta.cursor' is not a usable string")
     return items, cursor
 
 
+def _encodable(value: str) -> bool:
+    """JSON can carry a lone surrogate, which no request and no capsule file can."""
+    try:
+        value.encode("utf-8")
+    except UnicodeEncodeError:
+        return False
+    return True
+
+
 def _is_id(value: Any) -> bool:
-    return isinstance(value, str) and 0 < len(value) <= _MAX_ID_CHARS
+    return isinstance(value, str) and 0 < len(value) <= _MAX_ID_CHARS and _encodable(value)
 
 
 def _text(value: Any) -> str | None:
-    return bound_name(value) if isinstance(value, str) and value else None
+    usable = isinstance(value, str) and value and _encodable(value)
+    return bound_name(value) if usable else None
 
 
 def _count(value: Any) -> int | None:
