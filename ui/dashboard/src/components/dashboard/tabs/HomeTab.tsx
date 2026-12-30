@@ -103,18 +103,24 @@ function focusIsFree(): boolean {
 
 // ── Sub-components ────────────────────────────────────────────────────
 
-function StatusPill({ ok, label, onOpen }: { ok: boolean; label: string; onOpen?: () => void }) {
+/** After a failed refresh, what is shown is from an earlier answer: say so, on every count. */
+const lastKnown = (label: string, stale: boolean) => (stale ? `${label} (last known)` : label);
+
+function StatusPill({ ok, label, onOpen, stale = false }: { ok: boolean; label: string; onOpen?: () => void; stale?: boolean }) {
   const look = 'flex items-center gap-1.5 text-[11px] text-[var(--color-text-faint)]';
   const mark = (
     <span className={clsx(
       'w-1.5 h-1.5 rounded-full shrink-0',
-      ok ? 'bg-[var(--color-status-success)]' : 'bg-[var(--color-status-failure)]',
+      // Nothing old is shown as good: a zero from an earlier answer may not be one now.
+      !ok ? 'bg-[var(--color-status-failure)]'
+        : stale ? 'bg-[var(--color-text-faint)]' : 'bg-[var(--color-status-success)]',
     )} aria-hidden="true" />
   );
-  if (!onOpen) return <span className={look}>{mark}{label}</span>;
+  const text = lastKnown(label, stale);
+  if (!onOpen) return <span className={look}>{mark}{text}</span>;
   return (
     <button type="button" onClick={onOpen} className={clsx(look, 'min-h-6 underline underline-offset-2 rounded-sm')}>
-      {mark}{label}
+      {mark}{text}
     </button>
   );
 }
@@ -353,7 +359,7 @@ export default function HomeTab({ onNavigate, onOpenRun }: {
   const inOrder = useAnswerOrder();
   const load = useCallback(async () => {
     const take = inOrder();
-    setError(null);
+    // The error stays until a request is answered: a retry in flight proves nothing.
     try {
       const [statsRes, runsRes] = await Promise.all([
         api.getStats(),
@@ -501,6 +507,8 @@ export default function HomeTab({ onNavigate, onOpenRun }: {
   const serverIncomplete = counts?.incompleteRuns ?? null;
   const storeIncomplete = serverIncomplete === null ? null : Math.max(serverIncomplete, recentIncomplete);
   const anyIncomplete = (storeIncomplete ?? 0) > 0 || recentIncomplete > 0;
+  // The newest request failed and what is on screen is older than it.
+  const stale = error !== null && counts !== null;
 
   return (
     <div className="space-y-4">
@@ -510,21 +518,21 @@ export default function HomeTab({ onNavigate, onOpenRun }: {
           <>
             {counts.failedRuns === null ? (
               <span title={counts.runsRefusal ?? undefined} data-testid="home-runs-refusal">
-                <StatusPill ok={false} label="Run counts withheld — index incomplete" />
+                <StatusPill stale={stale} ok={false} label="Run counts withheld — index incomplete" />
               </span>
             ) : (
-              <StatusPill ok={counts.failedRuns === 0} label={counts.failedRuns === 0 ? 'No failed runs' : `${counts.failedRuns} failed run${counts.failedRuns === 1 ? '' : 's'}`} onOpen={counts.failedRuns ? () => onNavigate('runs') : undefined} />
+              <StatusPill stale={stale} ok={counts.failedRuns === 0} label={counts.failedRuns === 0 ? 'No failed runs' : `${counts.failedRuns} failed run${counts.failedRuns === 1 ? '' : 's'}`} onOpen={counts.failedRuns ? () => onNavigate('runs') : undefined} />
             )}
             {storeIncomplete !== null ? (storeIncomplete > 0 && (
               <span data-testid="home-incomplete" title="Captures that stopped before their final manifest, in the whole store; nova validate fails them. They are also counted by recorded status.">
-                <StatusPill ok={false} label={`${storeIncomplete} capture${storeIncomplete === 1 ? '' : 's'} incomplete`} onOpen={() => onNavigate('runs')} />
+                <StatusPill stale={stale} ok={false} label={`${storeIncomplete} capture${storeIncomplete === 1 ? '' : 's'} incomplete`} onOpen={() => onNavigate('runs')} />
               </span>
             )) : recentIncomplete > 0 && (
               <span data-testid="home-recent-incomplete" title="A capture that stopped before its final manifest; nova validate fails it.">
-                <StatusPill ok={false} label={`${recentIncomplete} recent capture${recentIncomplete === 1 ? '' : 's'} incomplete`} onOpen={() => onNavigate('runs')} />
+                <StatusPill stale={stale} ok={false} label={`${recentIncomplete} recent capture${recentIncomplete === 1 ? '' : 's'} incomplete`} onOpen={() => onNavigate('runs')} />
               </span>
             )}
-            <StatusPill ok={counts.pendingEval === 0} label={counts.pendingEval === 0 ? 'No pending evals' : `${counts.pendingEval} pending eval`} onOpen={counts.pendingEval ? () => onNavigate('registry') : undefined} />
+            <StatusPill stale={stale} ok={counts.pendingEval === 0} label={counts.pendingEval === 0 ? 'No pending evals' : `${counts.pendingEval} pending eval`} onOpen={counts.pendingEval ? () => onNavigate('registry') : undefined} />
             {/* Reachability only: the stats call just answered (or, if the latest poll
                 failed, did not). It says nothing about registry integrity. */}
             <StatusPill ok={!error} label={error ? 'Registry unreachable' : 'Registry reachable'} />
@@ -550,6 +558,7 @@ export default function HomeTab({ onNavigate, onOpenRun }: {
             <li>Captures: those counted here stopped before their final manifest. Runs has no filter for them; its list marks each one. An older server counts only the recent runs.</li>
             <li>Pending eval: assets in staging, listed in the Registry.</li>
             <li>Registry reachable: the last request for these counts was answered. It says nothing about its integrity.</li>
+            <li>Last known: the newest request failed, so the figure is from an earlier answer.</li>
           </ul>
         </details>
       )}
@@ -562,13 +571,13 @@ export default function HomeTab({ onNavigate, onOpenRun }: {
           title="Debug & Investigate"
           description="Inspect runs, trace waterfalls, diff against a known-good capsule, replay forensically."
           stats={[
-            { value: counts?.totalRuns ?? '—', label: 'total runs' },
-            { value: counts?.failedRuns ?? '—', label: 'failed', tone: (counts?.failedRuns ?? 0) > 0 ? 'failure' : 'normal' },
+            { value: counts?.totalRuns ?? '—', label: lastKnown('total runs', stale) },
+            { value: counts?.failedRuns ?? '—', label: lastKnown('failed', stale), tone: (counts?.failedRuns ?? 0) > 0 ? 'failure' : 'normal' },
             // Recorded status `success`, incomplete captures included (see storeIncomplete).
-            { value: counts?.passedRuns ?? '—', label: 'recorded success', tone: anyIncomplete ? 'normal' : 'success' },
+            { value: counts?.passedRuns ?? '—', label: lastKnown('recorded success', stale), tone: anyIncomplete || stale ? 'normal' : 'success' },
             // Only with the server's store-wide count: a count of recent runs is not a total.
             ...(storeIncomplete !== null
-              ? [{ value: storeIncomplete, label: 'incomplete', tone: storeIncomplete > 0 ? 'pending' as const : 'normal' as const }]
+              ? [{ value: storeIncomplete, label: lastKnown('incomplete', stale), tone: storeIncomplete > 0 ? 'pending' as const : 'normal' as const }]
               : []),
           ]}
           cta="Go to Runs"
@@ -580,9 +589,9 @@ export default function HomeTab({ onNavigate, onOpenRun }: {
           title="Govern & Promote"
           description="Manage the asset registry, run eval suites, gate promotions, track eval trends."
           stats={[
-            { value: counts?.totalAssets ?? '—', label: 'assets' },
-            { value: counts?.pendingEval ?? '—', label: 'pending eval', tone: (counts?.pendingEval ?? 0) > 0 ? 'pending' : 'normal' },
-            { value: counts?.productionAssets ?? '—', label: 'production', tone: 'success' },
+            { value: counts?.totalAssets ?? '—', label: lastKnown('assets', stale) },
+            { value: counts?.pendingEval ?? '—', label: lastKnown('pending eval', stale), tone: (counts?.pendingEval ?? 0) > 0 ? 'pending' : 'normal' },
+            { value: counts?.productionAssets ?? '—', label: lastKnown('production', stale), tone: stale ? 'normal' : 'success' },
           ]}
           cta="Go to Registry"
           onClick={() => onNavigate('registry')}
@@ -593,14 +602,14 @@ export default function HomeTab({ onNavigate, onOpenRun }: {
           title="Audit & Verify"
           description="Walk the provenance chain, verify evidence bundles, export signed reports for compliance."
           stats={[
-            { value: evidence !== null ? evidence.total : '—', label: 'evidence bundles' },
-            { value: evidence !== null ? evidence.verified : '—', label: `verified${newestOnly}`, tone: 'success' },
+            { value: evidence !== null ? evidence.total : '—', label: lastKnown('evidence bundles', stale) },
+            { value: evidence !== null ? evidence.verified : '—', label: lastKnown(`verified${newestOnly}`, stale), tone: stale ? 'normal' : 'success' },
             // No policy-violation count is served to this page, so none is shown (it read a
             // constant "0 violations" in green — review frontend-dashboard-14). What the
             // page does know is how many bundles are not verified.
             {
               value: evidence !== null ? Math.max(evidence.examined - evidence.verified, 0) : '—',
-              label: `not verified${newestOnly}`,
+              label: lastKnown(`not verified${newestOnly}`, stale),
               tone: evidence !== null && evidence.examined > evidence.verified ? 'pending' : 'normal',
             },
           ]}
@@ -661,7 +670,7 @@ export default function HomeTab({ onNavigate, onOpenRun }: {
               tabIndex={-1}
               className="text-xs font-semibold text-[var(--color-text-muted)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--color-accent)]"
             >
-              Recent Activity
+              {lastKnown('Recent Activity', stale)}
             </h2>
             <button
               onClick={() => onNavigate('runs')}
@@ -674,7 +683,7 @@ export default function HomeTab({ onNavigate, onOpenRun }: {
             ? recentRuns.map((r, i) => <ActivityRow key={r.run_id ?? i} run={r} onOpen={openRun} />)
             : (
               counts
-                ? <EmptyState variant="inline" message="No runs yet." />
+                ? <EmptyState variant="inline" message={stale ? 'No runs at the last answer; the list could not be refreshed.' : 'No runs yet.'} />
                 : error
                   ? <p className="px-4 py-6 text-xs text-[var(--color-text-faint)]">Recent runs could not be loaded, so whether there are any is unknown.</p>
                   : <Loading />
