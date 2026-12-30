@@ -1600,8 +1600,8 @@ class ReplayContractReport:
     #: loaded. The published gaps are a closed set, so these are named in the verdict's
     #: ``network_coverage`` check instead; the coverage is partial either way.
     unlisted_native_libraries: set[str] = field(default_factory=set)
-    #: An observed process could not examine its loaded libraries (no ``/proc``), so
-    #: compiled code in no list could have connected unseen: the coverage is partial.
+    #: An observed process has compiled code it could not examine (no ``/proc``, or off
+    #: Linux a compiled module on no quiet list), which could have connected unseen.
     native_libraries_unexamined: bool = False
     #: Name lookups the observed processes made through Python's ``socket`` module:
     #: reported, neither a connection nor a gap.

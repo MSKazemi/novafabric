@@ -343,7 +343,9 @@ def replay_cmd(
     Unix sockets (named as a gap, coverage partial) and DNS lookups. On Linux,
     loading any other compiled library that can open connections (pyarrow, a
     database driver) also makes the coverage partial; the verdict's reason
-    names it. With partial coverage the fidelity verdict is never faithful. A
+    names it. Off Linux a compiled module outside the standard library and a
+    short known list does the same. With partial coverage the fidelity verdict
+    is never faithful. A
     command that is not Python is not observed itself (only the Python
     processes it starts with the replay's environment report in). A zero
     count never shows that nothing reached the network.

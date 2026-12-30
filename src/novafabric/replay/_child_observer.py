@@ -71,6 +71,7 @@ import threading
 import time
 import urllib.parse
 import weakref
+from importlib.machinery import EXTENSION_SUFFIXES
 from typing import IO, Any
 
 #: Path of the replay's event log; set for every observed process.
@@ -970,6 +971,16 @@ _QUIET_LIBRARIES = (
 #: ``cryptography``, which carries OpenSSL's connecting code and offers no way to call it.
 _QUIET_PACKAGES = frozenset({n.partition(".")[0] for n in NATIVE_TRANSPORTS} | {"cryptography"})
 _LIBRARY_FILE = re.compile(r"\.so(?:\.| |$)")
+#: Off Linux a library cannot be read for what it imports, so these are quiet by name too:
+#: the compiled parsers, serialisers and compressors that the replay's own hooks import
+#: with the libraries they serve. None of them connects (``connect`` through ``cffi`` is a
+#: documented limit, on Linux too).
+_QUIET_UNEXAMINED = _QUIET_PACKAGES | {
+    "_brotli", "_cffi_backend", "aiohttp", "frozenlist", "jiter", "multidict", "propcache",
+    "pydantic_core", "rpds", "watchfiles", "yaml", "yarl", "zstandard",
+}
+#: Where Linux lists what a process has mapped; ``None`` where there is no such list.
+_MAPS = "/proc/self/maps" if sys.platform == "linux" else None
 
 
 def library_name(path: str) -> str:
@@ -1047,16 +1058,20 @@ class NativeLibraryObserver:
     looks up a function in a library it opened, at exit, and before ``os._exit``. Looking
     up ``connect`` itself through ``ctypes`` is reported as ``ctypes``.
 
-    Reading the list needs ``/proc/self/maps`` (Linux). Elsewhere ``install`` returns
-    ``False`` and says that the libraries were not examined, which leaves the coverage
-    partial. Not seen: code that makes its system calls without the C library (other than
-    Go's), ``connect`` taken from the C library through ``cffi``, and a library that another
+    Reading the list needs ``/proc/self/maps`` (Linux); one that cannot be read there
+    leaves the coverage partial. Elsewhere (*maps* ``None``) the compiled Python modules
+    are looked at instead: one that is neither the standard library's nor quiet, or a
+    library ``ctypes`` opens from an installed package, is compiled code that cannot be
+    examined, which also leaves the coverage partial. A library a module loads itself,
+    and one ``ctypes`` opens by name from the system, are not seen there.
+    Not seen: code that makes its system calls without the C library (other than Go's),
+    ``connect`` taken from the C library through ``cffi``, and a library that another
     library loaded in a process that is killed or leaves through ``posix._exit``.
     The audit hook cannot be removed; ``uninstall`` makes it inert. Stdlib only: this module
     is copied into replayed children.
     """
 
-    def __init__(self, events: Any, *, maps: str = "/proc/self/maps") -> None:
+    def __init__(self, events: Any, *, maps: str | None = _MAPS) -> None:
         self._events = events
         self._maps = maps
         self._active = False
@@ -1076,8 +1091,9 @@ class NativeLibraryObserver:
         try:
             from importlib.machinery import ExtensionFileLoader
 
-            with open(self._maps, "rb"):
-                pass
+            if self._maps is not None:
+                with open(self._maps, "rb"):
+                    pass
             owner: Any = ExtensionFileLoader
             original = owner.exec_module
 
@@ -1145,6 +1161,8 @@ class NativeLibraryObserver:
             return
         if event == "ctypes.dlopen":
             self._pending = True  # raised before the library is mapped
+            if self._maps is None and args:
+                self._opened(args[0])
         elif event == "ctypes.dlsym":
             name = args[1] if len(args) > 1 else None
             if isinstance(name, str):
@@ -1172,7 +1190,42 @@ class NativeLibraryObserver:
                 raise
             self._say_unexamined()
 
+    def _opened(self, name: Any) -> None:
+        """Off Linux: a library ``ctypes`` opens from an installed package is compiled code."""
+        try:
+            path = os.fsdecode(name).replace(os.sep, "/")
+        except TypeError:  # None: the program itself
+            return
+        if ("/site-packages/" in path or "/dist-packages/" in path) and (
+            library_name(path) not in _QUIET_UNEXAMINED
+        ):
+            self._say_unexamined()
+
+    def _look_at_modules(self) -> None:
+        """Off Linux: say so if a compiled module that is not quiet is loaded."""
+        if self._unexamined_said:
+            return
+        suffixes = tuple(EXTENSION_SUFFIXES)
+        for name, module in list(sys.modules.items()):
+            try:  # no attribute access: that would load a lazy module
+                file = object.__getattribute__(module, "__dict__").get("__file__")
+            except AttributeError:
+                continue
+            if not isinstance(file, str) or not file.endswith(suffixes):
+                continue
+            path = file.replace(os.sep, "/")
+            if (
+                name.partition(".")[0] not in sys.stdlib_module_names
+                and "/lib-dynload/" not in path
+                and library_name(path) not in _QUIET_UNEXAMINED
+            ):
+                self._say_unexamined()
+                return
+
     def _look(self) -> None:
+        if self._maps is None:
+            self._look_at_modules()
+            return
         with open(self._maps, "rb") as file:
             rows = [line.rstrip(b"\n").split(None, 5) for line in file]
         mapped = {r[5] for r in rows if len(r) == 6 and b"x" in r[1] and r[5].startswith(b"/")}

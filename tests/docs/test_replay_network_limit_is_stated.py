@@ -234,10 +234,11 @@ _PAGES: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
             "A zero count never shows that nothing reached the network",
             "process coverage, not connection coverage",
             "child_processes_unobserved whenever the replay contract carries them",
-            "elsewhere the coverage is always partial",
-            "On other systems the loaded libraries cannot be examined",
+            "elsewhere a compiled module it does not know does the same",
+            "On other systems what a loaded library imports cannot be read",
         ),
         (
+            "elsewhere the coverage is always partial",
             "elsewhere, native code it does not know leaves no trace",
             "can still connect while the coverage reads complete",
             "Loopback and AF_UNIX sockets are never unserved",
@@ -260,8 +261,8 @@ _PAGES: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
         ),
     ),
     "docs/comparison.md": (
-        ("on other systems the loaded libraries cannot be examined, so no replay reads faithful",),
-        ("can still leave it faithful, as can a DNS lookup",),
+        ("on other systems what a library imports cannot be read",),
+        ("can still leave it faithful, as can a DNS lookup", "so no replay reads faithful"),
     ),
     "docs/glossary.md": (("no live call that replay can observe",), ()),
     "docs/concepts.md": (
@@ -276,7 +277,7 @@ _PAGES: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
         ("a model call that replay does not intercept still runs live",),
         ("so no model call is made",),
     ),
-    "docs/user-guide.md": (("Unix sockets", "DNS lookups"), ()),
+    "docs/user-guide.md": (("Unix sockets", "DNS lookups"), ("no replay reads faithful",)),
     "docs/faq.md": (("no live call that replay can observe",), ()),
     "docs/dashboard.md": (("the two network counters are left out",), ()),
 }

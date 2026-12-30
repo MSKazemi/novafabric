@@ -961,8 +961,8 @@ def test_a_library_is_reported_when_it_is_loaded(
 
 
 def test_libraries_that_cannot_be_examined_leave_coverage_partial(tmp_path: Path) -> None:
-    """A system with no list of mapped libraries, such as macOS: a compiled client in no
-    listed transport would connect unseen, so the coverage is not complete."""
+    """A Linux process that cannot read its list of mapped libraries: a compiled client in
+    no listed transport would connect unseen, so the coverage is not complete."""
     sink = _Sink()
     obs = NativeLibraryObserver(sink, maps=str(tmp_path / "none"))
     assert obs.install() is False
@@ -1008,6 +1008,107 @@ def test_the_libraries_are_looked_at_again_before_os_exit(tmp_path: Path) -> Non
 
     assert done.returncode == 7, done.stderr
     assert [json.loads(x)["library"] for x in log.read_text().splitlines()] == ["acme"]
+
+
+# Off Linux there is no list of mapped libraries (``maps=None``): the compiled Python
+# modules are looked at instead (ADR-0319 amendment 7). Each case runs in its own process,
+# whose compiled modules are its own.
+
+_OFF_LINUX = r"""
+import importlib.machinery, os, sys, types
+from novafabric.replay._child_observer import EventLog, NativeLibraryObserver
+observer = NativeLibraryObserver(EventLog(sys.argv[1]), maps=None)
+assert observer.install()
+SUFFIX = importlib.machinery.EXTENSION_SUFFIXES[0]
+def compiled(name, file):
+    module = types.ModuleType(name)
+    module.__file__ = file + SUFFIX
+    sys.modules[name] = module
+"""
+
+
+def _off_linux(tmp_path: Path, body: str) -> list[str]:
+    log = tmp_path / "events.jsonl"
+    done = subprocess.run(
+        [sys.executable, "-c", _OFF_LINUX + body, str(log)],
+        capture_output=True, text=True, timeout=60,
+        env={"PATH": "/usr/bin:/bin", "HOME": str(tmp_path), "PYTHONPATH": str(REPO / "src")},
+    )
+    assert done.returncode == 0, done.stderr
+    lines = log.read_text().splitlines() if log.exists() else []
+    return [json.loads(x)["event"] for x in lines]
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "",
+        # what the replay itself loads, and the standard library's compiled modules
+        "import novafabric.replay._dispatcher, _json, _sqlite3, _ssl, decimal, ctypes",
+        "compiled('cryptography.hazmat.bindings._rust',"
+        " '/v/site-packages/cryptography/hazmat/bindings/_rust')",
+        "import ctypes; ctypes.CDLL(None)",
+    ],
+    ids=["nothing", "the-replay-and-stdlib", "a-quiet-package", "ctypes-on-the-c-library"],
+)
+def test_off_linux_a_replay_with_no_other_compiled_code_is_not_partial(
+    tmp_path: Path, body: str
+) -> None:
+    assert _off_linux(tmp_path, body) == []
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "compiled('acme._a', '/v/site-packages/acme/_a'); observer.sweep()",
+        "compiled('acme', '/srv/build/acme'); observer.sweep()",
+        # seen at exit, and before os._exit, which runs no exit handler
+        "compiled('acme', '/v/site-packages/acme')",
+        "compiled('acme', '/v/site-packages/acme'); os._exit(0)",
+        # a library a package opens through ctypes is compiled code too
+        "import ctypes\n"
+        "try: ctypes.CDLL('/v/site-packages/acme.libs/liba.dylib')\n"
+        "except OSError: pass",
+        # the list of modules cannot be read: fail closed
+        "sys.modules = None; observer.sweep(); os._exit(0)",
+    ],
+    ids=["installed", "elsewhere", "at-exit", "os-exit", "ctypes-dlopen", "unreadable"],
+)
+def test_off_linux_other_compiled_code_leaves_coverage_partial(
+    tmp_path: Path, body: str
+) -> None:
+    assert _off_linux(tmp_path, body) == [NATIVE_LIBRARIES_UNEXAMINED_EVENT]
+
+
+def test_off_linux_a_compiled_module_is_seen_when_it_is_imported(tmp_path: Path) -> None:
+    pytest.importorskip("ormsgpack")
+    assert _off_linux(tmp_path, "import ormsgpack; os._exit(0)") == [NATIVE_LIBRARIES_UNEXAMINED_EVENT]
+
+
+def test_off_linux_the_dispatcher_of_a_replay_loads_nothing_that_counts(tmp_path: Path) -> None:
+    """The replay's hooks import the libraries they serve, compiled helpers included. With
+    whatever this environment has installed, none of them may make every replay partial."""
+    (tmp_path / "models.json").write_text("[]")
+    log = tmp_path / "events.jsonl"
+    done = subprocess.run(
+        [
+            sys.executable, "-c",
+            "from novafabric.replay._child_observer import NativeLibraryObserver\n"
+            "NativeLibraryObserver.__init__.__kwdefaults__['maps'] = None\n"
+            "from novafabric.replay._dispatcher import install_from_env\n"
+            "install_from_env()\n",
+        ],
+        capture_output=True, text=True, timeout=120,
+        env={
+            "PATH": "/usr/bin:/bin", "HOME": str(tmp_path), "PYTHONPATH": str(REPO / "src"),
+            "NOVAFABRIC_REPLAY_QUEUE_PATH": str(tmp_path / "models.json"),
+            "NOVAFABRIC_REPLAY_EVENTS_PATH": str(log),
+        },
+    )
+    assert done.returncode == 0, done.stderr
+    events = [json.loads(x)["event"] for x in log.read_text().splitlines()]
+    assert "network_observer_installed" in events
+    assert NATIVE_LIBRARIES_UNEXAMINED_EVENT not in events
 
 
 def test_uninstalling_gives_os_exit_back(tmp_path: Path) -> None:
