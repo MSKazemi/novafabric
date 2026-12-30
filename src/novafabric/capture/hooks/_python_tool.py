@@ -41,11 +41,11 @@ if TYPE_CHECKING:
     from novafabric.capture.capsule import CapsuleWriter
     from novafabric.capture.record import ToolSpec
 
-#: Why a record is not servable when payload capture was off.
 #: The arguments did not fit the signature but the call did not end in ``TypeError``:
 #: a decorator under ``record.tool`` completed them, so the record cannot say what ran.
 UNBOUND_REASON = "the arguments could not be matched to the tool's signature"
 
+#: Why a record is not servable when payload capture was off.
 PAYLOADS_OFF_REASON = (
     "arguments and result were not recorded: payload capture was off at capture "
     "time (capture level below forensic) -- re-capture with payload capture enabled "

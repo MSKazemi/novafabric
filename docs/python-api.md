@@ -628,7 +628,8 @@ kept). A call that was not run has `status: "denied"`.
 
 If a decorator under `record.tool` completes the arguments (it passes a session or a client that
 the caller does not), the arguments cannot be matched to the function's signature. The call is
-held and recorded all the same, but its record has no arguments and replay does not serve it.
+held and recorded all the same, but its record has no arguments, and a mocked replay raises
+`TypeError` at that call: it neither serves a result nor runs the function.
 
 Limits:
 
