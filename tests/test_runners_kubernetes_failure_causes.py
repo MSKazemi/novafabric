@@ -333,3 +333,56 @@ def test_the_security_profile_is_recorded(
     result = _run(tmp_path, _Kubectl(job={"succeeded": 1}), **options)
 
     assert result.runner_metadata["security_profile"] == recorded
+
+
+class _LeakyKubectl(_Kubectl):
+    """A ``kubectl`` whose named verbs fail with a text that quotes ``TOKEN``.
+
+    The value starts more than 300 characters before the end of the text, so cutting
+    first would keep the end of it.
+    """
+
+    ERROR = b"error: object given to jsonpath engine was: value:%s %s" % (
+        TOKEN.encode(), b"y" * 270
+    )
+
+    def __init__(self, *failing: str, **kwargs: Any) -> None:
+        super().__init__(**kwargs)
+        self.failing = failing
+
+    def __call__(self, argv: list[str], **kwargs: Any) -> subprocess.CompletedProcess[bytes]:
+        verb = " ".join(argv[1:3]) if argv[1] == "get" else argv[1]
+        if argv[1:3] == ["get", "pods"]:
+            verb = "get pods " + ("jsonpath" if argv[-1].startswith("jsonpath") else argv[-1])
+        if verb in self.failing:
+            return subprocess.CompletedProcess(argv, 1, b"", self.ERROR)
+        return super().__call__(argv, **kwargs)
+
+
+@pytest.mark.parametrize(
+    ("failing", "job", "pods"),
+    [
+        (("get pods jsonpath",), {"succeeded": 1}, {"items": []}),
+        (("logs", "cp", "delete"), {"succeeded": 1}, {"items": []}),
+        (("get job", "delete"), {}, {"items": []}),
+        (("get pods json",), {}, {"items": []}),
+    ],
+    ids=["lookup", "logs-cp-delete", "poll", "waiting"],
+)
+def test_a_value_quoted_in_a_kubectl_error_is_masked_before_the_cut(
+    tmp_path: Path,
+    caplog: pytest.LogCaptureFixture,
+    failing: tuple[str, ...],
+    job: dict[str, int],
+    pods: dict[str, Any],
+) -> None:
+    fake = _LeakyKubectl(*failing, job=job, pods=pods)
+
+    result = _run(tmp_path, fake, extra_env={"API_TOKEN": TOKEN})
+
+    said = "\n".join([
+        result.runner_error or "", result.stderr.decode(), repr(result.runner_metadata),
+        caplog.text,
+    ])
+    assert "y" * 200 in said  # the error did reach what is kept
+    assert "AAAAAAAA" not in said

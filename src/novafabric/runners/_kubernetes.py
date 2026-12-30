@@ -123,6 +123,15 @@ def _masked_excerpt(message: str, scrub: Callable[[bytes], bytes]) -> str:
 _coerce_str_dict = coerce_str_dict
 
 
+def _masked_tail(data: bytes | None, scrub: Callable[[bytes], bytes]) -> str:
+    """The last 300 characters of ``kubectl``'s error text, masked before it is cut.
+
+    ``kubectl`` may quote the object it read, which holds the ``extra_env`` values;
+    cutting first would keep the end of a value that crosses the limit.
+    """
+    return scrub(data or b"").decode(errors="replace").strip()[-300:]
+
+
 def _literal(value: str) -> str:
     """*value* as a manifest ``command`` item or env ``value`` that reaches the pod unchanged.
 
@@ -285,7 +294,9 @@ class KubernetesRunner:
             return False, "kubectl found but cluster not reachable (check kubeconfig)"
         return True, ""
 
-    def _poll_job(self, job_name: str, namespace: str) -> dict[str, Any] | str:
+    def _poll_job(
+        self, job_name: str, namespace: str, scrub: Callable[[bytes], bytes]
+    ) -> dict[str, Any] | str:
         """The Job object from ``kubectl get job -o json``, or why that poll failed."""
         try:
             status = subprocess.run(
@@ -295,7 +306,7 @@ class KubernetesRunner:
         except (subprocess.TimeoutExpired, OSError) as exc:
             return f"{type(exc).__name__}: {exc}"[:300]
         if status.returncode != 0:
-            tail = (status.stderr or b"").decode(errors="replace").strip()[-300:]
+            tail = _masked_tail(status.stderr, scrub)
             return tail or f"kubectl get job exited {status.returncode}"
         try:
             doc = json.loads(status.stdout.decode(errors="replace"))
@@ -345,7 +356,9 @@ class KubernetesRunner:
             _log.warning("kubernetes runner: could not read the exit code of job %s", job_name)
         return None
 
-    def _delete_job(self, job_name: str, namespace: str) -> dict[str, Any]:
+    def _delete_job(
+        self, job_name: str, namespace: str, scrub: Callable[[bytes], bytes]
+    ) -> dict[str, Any]:
         """``kubectl delete job`` (background propagation removes its pod); the outcome."""
         try:
             done = subprocess.run(
@@ -356,7 +369,7 @@ class KubernetesRunner:
         except (subprocess.TimeoutExpired, OSError) as exc:
             return {"cancelled": False, "cancel_error": f"{type(exc).__name__}: {exc}"[:300]}
         if done.returncode != 0:
-            tail = (done.stderr or b"").decode(errors="replace").strip()[-300:]
+            tail = _masked_tail(done.stderr, scrub)
             return {"cancelled": False, "cancel_error": tail or f"exit {done.returncode}"}
         return {"cancelled": True}
 
@@ -372,7 +385,9 @@ class KubernetesRunner:
             return False  # not known is not "no pod"
         return done.returncode == 0 and not done.stdout.strip()
 
-    def _pod_waiting(self, job_name: str, namespace: str) -> tuple[str, str] | None:
+    def _pod_waiting(
+        self, job_name: str, namespace: str, scrub: Callable[[bytes], bytes]
+    ) -> tuple[str, str] | None:
         """The Job pod's notable waiting ``(reason, message)``, or ``None``.
 
         A stuck reason (:data:`_STUCK_WAITING_REASONS`) wins over a pull reason
@@ -393,7 +408,7 @@ class KubernetesRunner:
         except (subprocess.TimeoutExpired, OSError) as exc:
             raise _PodLookupError(f"{type(exc).__name__}: {exc}"[:300]) from None
         if done.returncode != 0:
-            tail = (done.stderr or b"").decode(errors="replace").strip()[-300:]
+            tail = _masked_tail(done.stderr, scrub)
             raise _PodLookupError(tail or f"kubectl get pods exited {done.returncode}")
         try:
             doc = json.loads(done.stdout.decode(errors="replace"))
@@ -544,7 +559,7 @@ class KubernetesRunner:
             # The API server may have created the Job all the same: not "never
             # started". "NotFound" is not proof either, so only a delete that
             # succeeded counts as cancelled.
-            deleted = self._delete_job(job_name, namespace)
+            deleted = self._delete_job(job_name, namespace, scrub)
             return RunnerJobResult(
                 exit_code=124, runner_status="timeout",
                 stderr=scrub(exc.stderr or b""),
@@ -566,7 +581,7 @@ class KubernetesRunner:
         except (KeyboardInterrupt, SystemExit) as exc:
             # As for a timeout: only a delete that succeeded shows the Job is gone.
             try:
-                deleted = self._delete_job(job_name, namespace)
+                deleted = self._delete_job(job_name, namespace, scrub)
             except (KeyboardInterrupt, SystemExit):
                 raise exc from None
             if deleted["cancelled"]:
@@ -610,7 +625,7 @@ class KubernetesRunner:
         stuck_since: float | None = None
         try:
             while time.monotonic() < deadline:
-                doc = self._poll_job(job_name, namespace)
+                doc = self._poll_job(job_name, namespace, scrub)
                 if isinstance(doc, str):
                     poll_errors += 1
                     last_poll_error = doc
@@ -631,7 +646,7 @@ class KubernetesRunner:
                     failed = True
                     break
                 try:
-                    waiting = self._pod_waiting(job_name, namespace)
+                    waiting = self._pod_waiting(job_name, namespace, scrub)
                     if waiting is not None:
                         waiting = (waiting[0], _masked_excerpt(waiting[1], scrub))
                 except _PodLookupError as exc:
@@ -650,7 +665,7 @@ class KubernetesRunner:
                     ):
                         stuck_since = time.monotonic()
                     elif time.monotonic() - stuck_since >= _POD_SETUP_GRACE_S:
-                        deleted = self._delete_job(job_name, namespace)
+                        deleted = self._delete_job(job_name, namespace, scrub)
                         return RunnerJobResult(
                             exit_code=127, runner_status="failed_setup",
                             runner_error=(
@@ -669,7 +684,7 @@ class KubernetesRunner:
             # writes only inside the pod (nothing was copied back), so once the
             # delete is accepted the local capsule can be finalised.
             try:
-                deleted = self._delete_job(job_name, namespace)
+                deleted = self._delete_job(job_name, namespace, scrub)
             except (KeyboardInterrupt, SystemExit):
                 raise exc from None
             if deleted["cancelled"]:
@@ -710,7 +725,10 @@ class KubernetesRunner:
                 # search all of it; only what is shown is cut.
                 said = (pods.stderr or b"").decode(errors="replace").strip()
                 if _NO_POD_JSONPATH_ERROR not in said:
-                    lookup_error = said[-300:] or f"kubectl get pods exit {pods.returncode}"
+                    lookup_error = (
+                        _masked_tail(pods.stderr, scrub)
+                        or f"kubectl get pods exit {pods.returncode}"
+                    )
         except (subprocess.TimeoutExpired, OSError) as exc:
             lookup_error = f"{type(exc).__name__}: {exc}"[:300]
         no_pod = "the workload pod was not found" if lookup_error is None else (
@@ -738,7 +756,7 @@ class KubernetesRunner:
                     stderr_bytes, logs_error = logs.stderr, None
                     note_stream("stderr", stderr_bytes)
                 else:  # its stderr is kubectl's own error, not the workload's
-                    tail = (logs.stderr or b"").decode(errors="replace").strip()[-300:]
+                    tail = _masked_tail(logs.stderr, scrub)
                     logs_error = tail or f"kubectl logs exit {logs.returncode}"
             except (subprocess.TimeoutExpired, OSError) as exc:
                 logs_error = f"{type(exc).__name__}: {exc}"[:300]
@@ -756,7 +774,7 @@ class KubernetesRunner:
             except (subprocess.TimeoutExpired, OSError) as exc:
                 sync_error = f"{type(exc).__name__}: {exc}"[:300]
             else:
-                tail = (copied.stderr or b"").decode(errors="replace").strip()[-300:]
+                tail = _masked_tail(copied.stderr, scrub)
                 sync_error = (
                     None if copied.returncode == 0
                     else tail or f"kubectl cp exit {copied.returncode}"
@@ -799,7 +817,7 @@ class KubernetesRunner:
                 never_started = exc
 
         # 6. Best-effort cleanup of the Job (and its Pod).
-        deleted = self._delete_job(job_name, namespace)
+        deleted = self._delete_job(job_name, namespace, scrub)
 
         runner_metadata: dict[str, Any] = {
             **job_identity,
