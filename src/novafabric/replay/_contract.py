@@ -60,6 +60,7 @@ from novafabric.capture.record_roles import (
 from novafabric.mcp.exchanges import is_exchange_leg
 from novafabric.replay._child_observer import (
     NAME_LOOKUP_EVENT,
+    NATIVE_LIBRARIES_UNEXAMINED_EVENT,
     NATIVE_LIBRARY_EVENT,
     NATIVE_TRANSPORT_EVENT,
     NATIVE_TRANSPORTS,
@@ -1599,6 +1600,9 @@ class ReplayContractReport:
     #: loaded. The published gaps are a closed set, so these are named in the verdict's
     #: ``network_coverage`` check instead; the coverage is partial either way.
     unlisted_native_libraries: set[str] = field(default_factory=set)
+    #: An observed process could not examine its loaded libraries (no ``/proc``), so
+    #: compiled code in no list could have connected unseen: the coverage is partial.
+    native_libraries_unexamined: bool = False
     #: Name lookups the observed processes made through Python's ``socket`` module:
     #: reported, neither a connection nor a gap.
     network_name_lookups: int = 0
@@ -1665,6 +1669,7 @@ class ReplayContractReport:
             or not self.child_processes_observed
             or self.network_observation_gaps
             or self.unlisted_native_libraries
+            or self.native_libraries_unexamined
         ):
             return COVERAGE_PARTIAL
         return COVERAGE_COMPLETE
@@ -2047,6 +2052,8 @@ def summarize(
             transport = ev.get("transport")
             if isinstance(transport, str) and transport in NATIVE_TRANSPORTS:
                 report.network_observation_gaps.add(transport)
+        elif kind == NATIVE_LIBRARIES_UNEXAMINED_EVENT:
+            report.native_libraries_unexamined = True
         elif kind == NATIVE_LIBRARY_EVENT:
             # The name is read from a file the workload can write: keep it one short word.
             # A name that is missing still says that a library was loaded.

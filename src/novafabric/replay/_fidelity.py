@@ -1380,6 +1380,11 @@ def _coverage_check(report: ReplayContractReport) -> FidelityCheck | None:
         why = f"{' and '.join(parts)} in an observed process, whose connections are not seen"
     elif report.child_processes_unobserved:
         why = f"{report.child_processes_unobserved} child process(es) did not report in"
+    elif report.native_libraries_unexamined:
+        why = (
+            "compiled libraries could not be examined on this system, where only the listed "
+            "native transports are recognised"
+        )
     else:
         why = report.launch_unobserved_reason or "child processes were not counted"
     return FidelityCheck(

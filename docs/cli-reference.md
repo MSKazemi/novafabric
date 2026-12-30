@@ -2080,8 +2080,8 @@ using it is not a gap) and makes the coverage `partial` too (`--hermetic` still 
 `diverged` when something differs, and `nova replay` prints the gap as the reason. On Linux, loading any other
 [compiled library that can open connections](architecture/replay-modes.md#unlisted-compiled-libraries)
 (`pyarrow`, `duckdb`, a database driver, a library opened with `ctypes`) makes the coverage `partial` too, used or not, and the
-reason names it (experimental); on other systems only the modules listed here are
-recognised. `complete` coverage is still no proof that every connection was seen. File activity is not observed. Neither is a connection that
+reason names it (experimental); other systems have no list of loaded libraries to examine, so the
+coverage is always `partial` there and `--require-faithful` exits 4. `complete` coverage is still no proof that every connection was seen. File activity is not observed. Neither is a connection that
 native code opens itself, without Python's `socket` module (`grpcio`, `uvloop`'s own TCP
 connect, other native extensions), nor are Unix sockets (named in `network_observation_gaps`; the coverage reads `partial`) and DNS lookups (those made through Python's `socket` module are reported in
 `network_name_lookups`, without the name, and do not change the verdict): none is counted as a connection or fails a strict replay; a datagram sent with `sendto` / `sendmsg` and a direct `_socket` connect are counted (experimental); `--hermetic` (experimental, Linux) runs the replay without network

@@ -23,6 +23,7 @@ from __future__ import annotations
 import importlib
 import importlib.util
 import json
+import os
 import socket
 import struct
 import subprocess
@@ -39,6 +40,7 @@ from typer.testing import CliRunner
 
 from novafabric.cli.main import app
 from novafabric.replay._child_observer import (
+    NATIVE_LIBRARIES_UNEXAMINED_EVENT,
     NATIVE_LIBRARY_CAP,
     NATIVE_LIBRARY_EVENT,
     NATIVE_TRANSPORT_EVENT,
@@ -51,6 +53,7 @@ from novafabric.replay._child_observer import (
     opens_connections,
 )
 from novafabric.replay._contract import summarize
+from novafabric.replay._fidelity import _coverage_check
 from novafabric.replay._hermetic import HermeticUnavailableError, select_sandbox
 
 pytestmark = pytest.mark.skipif(sys.platform == "win32", reason="POSIX process tree")
@@ -955,3 +958,64 @@ def test_a_library_is_reported_when_it_is_loaded(
     assert done.returncode == 0, done.stderr
     lines = [json.loads(x) for x in log.read_text().splitlines()] if log.exists() else []
     assert [x["library"] for x in lines] == names
+
+
+def test_libraries_that_cannot_be_examined_leave_coverage_partial(tmp_path: Path) -> None:
+    """A system with no list of mapped libraries, such as macOS: a compiled client in no
+    listed transport would connect unseen, so the coverage is not complete."""
+    sink = _Sink()
+    obs = NativeLibraryObserver(sink, maps=str(tmp_path / "none"))
+    assert obs.install() is False
+    assert [event for event, _ in sink.events] == [NATIVE_LIBRARIES_UNEXAMINED_EVENT]
+
+    report = summarize(
+        [], [],
+        [{"event": "network_observer_installed", "pid": 10},
+         {"event": NATIVE_LIBRARIES_UNEXAMINED_EVENT, "pid": 10}],
+        divergence_policy="fail", substitute_tools=True,
+    )
+
+    assert report.network_observation_coverage == "partial"
+    assert report.unlisted_native_libraries == set()  # none is named: none was read
+    assert report.as_dict().keys() == _fold([]).keys()
+    check = _coverage_check(report)
+    assert check is not None and check.equal is None
+    assert "compiled libraries could not be examined" in str(check.note)
+
+
+_MAPPED_LATE = r"""
+import os, sys
+from novafabric.replay._child_observer import EventLog, NativeLibraryObserver
+assert NativeLibraryObserver(EventLog(sys.argv[1]), maps=sys.argv[2]).install()
+# Mapped after the last look, as a library that another library loads is.
+with open(sys.argv[2], "a") as maps:
+    maps.write("7f00-7f01 r-xp 0000 08:01 42   " + sys.argv[3] + "\n")
+os._exit(7)
+"""
+
+
+def test_the_libraries_are_looked_at_again_before_os_exit(tmp_path: Path) -> None:
+    library = tmp_path / "site-packages" / "acme" / "a.so"
+    library.parent.mkdir(parents=True)
+    library.write_bytes(_elf([("connect", True)]))
+    log = tmp_path / "events.jsonl"
+
+    done = subprocess.run(
+        [sys.executable, "-c", _MAPPED_LATE, str(log), str(_maps(tmp_path)), str(library)],
+        capture_output=True, text=True, timeout=60,
+        env={"PATH": "/usr/bin:/bin", "HOME": str(tmp_path), "PYTHONPATH": str(REPO / "src")},
+    )
+
+    assert done.returncode == 7, done.stderr
+    assert [json.loads(x)["library"] for x in log.read_text().splitlines()] == ["acme"]
+
+
+def test_uninstalling_gives_os_exit_back(tmp_path: Path) -> None:
+    original = os._exit
+    obs = NativeLibraryObserver(_Sink(), maps=str(_maps(tmp_path)))
+    assert obs.install()
+    try:
+        assert os._exit is not original
+    finally:
+        obs.uninstall()
+    assert os._exit is original

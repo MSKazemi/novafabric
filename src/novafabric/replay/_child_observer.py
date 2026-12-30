@@ -946,6 +946,8 @@ class NativeTransportObserver:
 
 #: The event naming one loaded library that can open connections and is in no list above.
 NATIVE_LIBRARY_EVENT = "native_library_loaded"
+#: The event saying that a process could not examine its loaded libraries at all.
+NATIVE_LIBRARIES_UNEXAMINED_EVENT = "native_libraries_unexamined"
 #: Most such events one process writes: the first one already makes the coverage partial.
 NATIVE_LIBRARY_CAP = 20
 #: The C functions through which code reaches a peer. ``send`` and ``write`` need a socket
@@ -1042,12 +1044,14 @@ class NativeLibraryObserver:
     it did connect is not known, which is what a partial coverage says.
 
     It looks when it is installed, after each compiled module is imported, when ``ctypes``
-    looks up a function in a library it opened, and at exit. Looking up ``connect`` itself
-    through ``ctypes`` is reported as ``ctypes``.
+    looks up a function in a library it opened, at exit, and before ``os._exit``. Looking
+    up ``connect`` itself through ``ctypes`` is reported as ``ctypes``.
 
-    Linux only (``/proc/self/maps``); elsewhere ``install`` returns ``False`` and only the
-    listed transports are known. Not seen: code that makes its system calls without the C
-    library (other than Go's), and ``connect`` taken from the C library through ``cffi``.
+    Reading the list needs ``/proc/self/maps`` (Linux). Elsewhere ``install`` returns
+    ``False`` and says that the libraries were not examined, which leaves the coverage
+    partial. Not seen: code that makes its system calls without the C library (other than
+    Go's), ``connect`` taken from the C library through ``cffi``, and a library that another
+    library loaded in a process that is killed or leaves through ``posix._exit``.
     The audit hook cannot be removed; ``uninstall`` makes it inert. Stdlib only: this module
     is copied into replayed children.
     """
@@ -1059,6 +1063,8 @@ class NativeLibraryObserver:
         self._hooked = False
         self._atexit = False
         self._loader: tuple[Any, Any, Any] | None = None
+        self._exit: tuple[Any, Any] | None = None
+        self._unexamined_said = False
         self._read: set[str] = set()
         self._reported: set[str] = set()
         #: A library may have been mapped since the last look.
@@ -1085,16 +1091,46 @@ class NativeLibraryObserver:
                 self._hooked = True
             self._loader = (owner, original, exec_module)
             owner.exec_module = exec_module
+            self._watch_os_exit()
             atexit.register(self.sweep)
             self._atexit = True
             self._active = True
         except Exception:  # noqa: BLE001 -- observation must never break the workload
+            self._say_unexamined()
             return False
         self.sweep()
         return True
 
+    def _watch_os_exit(self) -> None:
+        """Look once more before ``os._exit``, which runs no exit handler."""
+        leave = os._exit
+
+        def look_and_leave(status: int) -> None:
+            try:
+                if self._active:
+                    self.sweep()
+            finally:
+                leave(status)
+
+        os._exit = look_and_leave  # type: ignore[assignment]
+        self._exit = (leave, look_and_leave)
+
+    def _say_unexamined(self) -> None:
+        if self._unexamined_said:
+            return
+        self._unexamined_said = True
+        try:
+            self._events.emit(NATIVE_LIBRARIES_UNEXAMINED_EVENT)
+        except Exception:  # noqa: BLE001, S110 -- observation must never break the workload
+            pass
+
     def uninstall(self) -> None:
         self._active = False
+        if self._exit is not None:
+            leave, ours = self._exit
+            if os._exit is ours:
+                os._exit = leave
+            self._exit = None
         if self._loader is not None:
             owner, original, ours = self._loader
             if owner.exec_module is ours:
@@ -1134,6 +1170,7 @@ class NativeLibraryObserver:
         except Exception as exc:  # noqa: BLE001 -- observation must never break the workload
             if _raised_by_a_signal_handler(exc):
                 raise
+            self._say_unexamined()
 
     def _look(self) -> None:
         with open(self._maps, "rb") as file:

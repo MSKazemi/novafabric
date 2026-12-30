@@ -1575,6 +1575,8 @@ is not observed itself, so an empty list never shows that nothing reached the ne
 On Linux, loading another compiled library that can open connections (`pyarrow`, `duckdb`, a
 database driver) makes the coverage `partial` and keeps the verdict from `faithful`, used or
 not ([details](architecture/replay-modes.md#unlisted-compiled-libraries); experimental).
+On macOS and other systems compiled libraries are not examined, so the coverage is always
+`partial` there and no replay reads `faithful`.
 In a strict replay (the default) a listed connection past loopback fails the replay with the
 divergence `unserved_network`, since nothing served opens a socket
 (`replay_contract.network_connections_unserved`; `--permissive` only counts it;
