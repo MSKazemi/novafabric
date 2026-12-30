@@ -1456,8 +1456,11 @@ a day later is noted as time values only.
 
 **Not detected.** The replay can read `faithful` although replies were swapped:
 
-- when the request is no other record's exact request, for example when every date
-  or time in the parallel requests moved since capture;
+- under `--allow-request-changes`, when the request is no other record's exact request
+  and differs in more than dates and times, for example parallel calls with different
+  prompts that each name the current date: the request check lists the differences but
+  does not decide the verdict (without the flag each one is `model_request_mismatch`;
+  for requests that differ only in dates and times, see **Dates that all moved**);
 - when a moved date makes a request read exactly like the record it is given;
 - between two calls that finished in the order they were made, also when one request is
   exactly the other record's (a hedged request replayed on a later date);
