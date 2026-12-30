@@ -152,7 +152,7 @@ def _score_row(record: dict[str, Any]) -> dict[str, Any]:
         # ``source`` is the other tool's word, so it is never shown without ``imported``.
         row["imported"] = True
         source = record.get("source")
-        if source in {s.value for s in ScoreSource}:
+        if isinstance(source, str) and source in {s.value for s in ScoreSource}:
             row["source"] = source
     return row
 

@@ -28,6 +28,7 @@ from novafabric.capture.hooks._python_tool import PythonToolHook
 from novafabric.replay._contract import ReplayEventLog
 from novafabric.replay._dispatcher import _PythonToolServer
 from novafabric.replay._errors import ReplayToolRecordNotServableError
+from novafabric.sdk.agent import agent
 
 _SCHEMA = json.loads(
     (Path(__file__).resolve().parents[2] / "src/novafabric/schemas/tool-call.schema.json")
@@ -520,6 +521,39 @@ def test_a_returned_thread_future_is_recorded_when_it_has_finished(outcome: str)
     assert rec["status"] == ("success" if outcome == "success" else "error")
     reason = _not_servable_reason(rec)
     assert ("was cancelled" if outcome == "cancelled" else "a future the function returned") in reason
+
+
+@pytest.mark.parametrize("runs", [1, 2])
+def test_a_thread_future_returned_inside_an_agent_keeps_its_record(
+    tmp_path: Path, runs: int
+) -> None:
+    # A concurrent future runs its done-callback in the worker thread, outside the
+    # capture's context; with two captures open there is no one writer to fall back on.
+    open_together = threading.Barrier(runs, timeout=10)
+
+    @record.tool
+    def send(release: threading.Event) -> Any:
+        return pool.submit(release.wait, 10)
+
+    @agent(name="a", version="1", capsule_dir=tmp_path)
+    def run() -> None:
+        open_together.wait()
+        release = threading.Event()
+        future = send(release)  # still running: the record is written from the worker
+        release.set()
+        assert future.result(timeout=10)
+        open_together.wait()  # neither capture ends while the other is still calling
+
+    with concurrent.futures.ThreadPoolExecutor(max_workers=runs) as pool:
+        with concurrent.futures.ThreadPoolExecutor(max_workers=runs) as workloads:
+            for done in [workloads.submit(run) for _ in range(runs)]:
+                done.result(timeout=30)
+
+    capsules = sorted(tmp_path.glob("*/tool-calls.jsonl"))
+    assert len(capsules) == runs
+    for stream in capsules:
+        [line] = stream.read_text(encoding="utf-8").splitlines()
+        assert json.loads(line)["status"] == "success"
 
 
 @pytest.mark.parametrize("approved", [True, False])

@@ -316,6 +316,20 @@ def test_imported_scores_say_their_origin(golden_capsule_dir: Path) -> None:
     assert "1 human score(s) were imported from another tool" in page
 
 
+@pytest.mark.parametrize("source", [["human"], {"by": "human"}, 3, None, "robot"])
+def test_an_imported_score_with_an_unusable_source_does_not_fail_the_view(
+    golden_capsule_dir: Path, source: object
+) -> None:
+    _write_records(
+        golden_capsule_dir / "scores.jsonl",
+        [{"name": "match", "value": 1, "source": source, "evaluator_id": "inspect-ai:m"}],
+    )
+    view = build_capsule_view(golden_capsule_dir).view
+    _validate(view)
+    assert view["scores"] == [{"suite": "match", "value": 1.0, "imported": True}]
+    assert render_capsule_view_html(view)
+
+
 def test_native_scores_carry_no_import_note(golden_capsule_dir: Path) -> None:
     page = render_capsule_view_html(build_capsule_view(golden_capsule_dir).view)
     assert "imported from another tool" not in page

@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import asyncio
 import concurrent.futures
+import contextvars
 import functools
 import inspect
 import time
@@ -195,9 +196,11 @@ class PythonToolHook:
             pending.later = FUTURE_REASON if threaded else AWAITED_REASON
             with fail_open("record.tool", TOOL_CALLS_STREAM):
                 done = begin_call(TOOL_CALLS_STREAM)
-                value.add_done_callback(
-                    functools.partial(self._finish_future, pending, verdict, done)
-                )
+                # A concurrent future calls back in its worker thread, which does not
+                # have the capture's context: the record is written in this one.
+                context = contextvars.copy_context()
+                finish = functools.partial(self._finish_future, pending, verdict, done)
+                value.add_done_callback(lambda future: context.run(finish, future))
             return value
         if inspect.isawaitable(value):
             pending.later = UNWATCHED_REASON
