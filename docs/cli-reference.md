@@ -2278,7 +2278,8 @@ the same arguments, on one server or on servers that share a name or give none, 
 same time and were answered differently, each served result may be another call's. So may
 the result of a call made on another connection than the recorded one, when a record of a
 third connection or of the live one holds another result: servers of one name, called one
-after the other in another order
+after the other in another order. So may the result of a call on a server that reports
+another version than the recorded one, when a record of the live version holds another result
 ([details and limits](architecture/replay-modes.md#the-mocked-replay-contract-adr-0300-adr-0304)). The
 check is `null`, `replay_contract.tool_calls_answer_uncertain` counts the calls, and
 `--require-faithful` exits `4`. See

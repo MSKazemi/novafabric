@@ -3270,6 +3270,14 @@ class MockToolDispatcher:
         except Exception:  # noqa: BLE001 -- unnamed: reported as not checked
             return None
 
+    @staticmethod
+    def _version_of(session: Any) -> str | None:
+        """The version the server of *session* reports, read as capture reads it."""
+        try:
+            return MCPHook._server_attr(session, "server_version", "") or None
+        except Exception:  # noqa: BLE001 -- unknown: nothing to compare
+            return None
+
     def _make_enter(self, original: Any) -> Any:
         @functools.wraps(original)
         async def entered(inner_self: Any, *args: Any, **kwargs: Any) -> Any:
@@ -3416,7 +3424,7 @@ class MockToolDispatcher:
             return await self._run_live(original, inner_self, name, arguments, *args, **kwargs)
         match = self._matcher.match(
             None, name, arguments, server=server, session=session_ordinal(inner_self),
-            twin=self._has_twin(inner_self, server),
+            twin=self._has_twin(inner_self, server), version=self._version_of(inner_self),
         )
         unservable = (
             _tool_codec.unservable_tool_record_reason(match.record)
