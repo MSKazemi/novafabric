@@ -107,11 +107,14 @@ _worker: threading.Thread | None = None
 #: What was read of each ``(path, max bytes)``, kept for the life of the process.
 #: Only the writer thread uses these two.
 _model_digests: dict[tuple[str, int], dict[str, str]] = {}
-#: Reads so far that failed for a cause that can pass. Such a failure is read again, for a
-#: later request, until there were ``_MODEL_READS`` of them; then it is kept too.
-_model_failures: dict[tuple[str, int], int] = {}
+#: A read that failed for a cause that can pass: the reads so far, when the next may start,
+#: and what to say until then. It is read again for a later request, at least
+#: ``_MODEL_RETRY_S`` after the last one, until there were ``_MODEL_READS`` of them; then
+#: the failure is kept too.
+_model_failures: dict[tuple[str, int], tuple[int, float, dict[str, str]]] = {}
 _PASSING = frozenset({"unreadable", "changed_while_reading"})
 _MODEL_READS = 3
+_MODEL_RETRY_S = 10.0
 #: Requests of this process whose receipt was dropped or could not be written.
 _lost = 0
 _COUNT = CaptureLock()
@@ -531,16 +534,18 @@ def _model_facts(model_files: tuple[Any, int] | None) -> dict[str, str]:
         return {"model_files_digest": UNKNOWN, "model_files_not_verified_reason": "not_a_path"}
     found = _model_digests.get(key)
     if found is None:
+        failed, not_before, last = _model_failures.get(key, (0, 0.0, {}))
+        if failed and time.monotonic() < not_before:
+            return last
         try:
             digest, _, _ = hash_tree(Path(key[0]), key[1], _MAX_MODEL_ENTRIES)
             found = {"model_files_digest": digest, "model_files_digest_source": "verified"}
         except Exception as exc:  # noqa: BLE001 -- the receipt is written without a digest
             reason = str(exc) if isinstance(exc, NotVerifiable) else "unreadable"
             found = {"model_files_digest": UNKNOWN, "model_files_not_verified_reason": reason}
-            if reason in _PASSING:
-                _model_failures[key] = _model_failures.get(key, 0) + 1
-                if _model_failures[key] < _MODEL_READS:
-                    return found
+            if reason in _PASSING and failed + 1 < _MODEL_READS:
+                _model_failures[key] = (failed + 1, time.monotonic() + _MODEL_RETRY_S, found)
+                return found
         _model_digests[key] = found
     return found
 

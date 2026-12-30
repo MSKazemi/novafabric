@@ -84,8 +84,9 @@ recorded.
 - By default at most 1 GiB and 1000 directory entries are read; a larger tree, a link, a special
   file or an unreadable path gives `unknown` and `model_files_not_verified_reason`.
 - A path that could not be read (`unreadable`) or changed while it was read
-  (`changed_while_reading`) is read again for a later receipt, three reads in all. The other
-  reasons are kept for the life of the process.
+  (`changed_while_reading`) is read again for a later receipt, at least 10 seconds after the last
+  read, three reads in all; the receipts in between say what that read said. The other reasons
+  are kept for the life of the process.
 - Reading takes CPU time in the replica. Receipts wait meanwhile, and a full queue drops them
   (`receipts_lost`).
 

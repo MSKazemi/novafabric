@@ -830,6 +830,7 @@ def test_a_model_read_that_may_succeed_later_is_tried_again_a_few_times(
         return real(*args)
 
     monkeypatch.setattr(ray_serve, "hash_tree", flaky)
+    monkeypatch.setattr(ray_serve, "_MODEL_RETRY_S", 0.0)
 
     @capture_request("chat", data_dir=tmp_path / "store", model_files=folder)
     def answer() -> None:
@@ -841,6 +842,44 @@ def test_a_model_read_that_may_succeed_later_is_tried_again_a_few_times(
     facets = [_facet(m) for m in _manifests(tmp_path / "store")]
     assert len(calls) == reads
     assert [f.get("model_files_digest_source") for f in facets].count("verified") == verified
+
+
+def test_a_failed_model_read_is_not_tried_again_at_once(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # A mount that is gone for a moment must not use up every read within milliseconds.
+    _fake_serve(monkeypatch)
+    folder = _model(tmp_path)
+    real, calls = ray_serve.hash_tree, []
+
+    def once_busy(*args: Any) -> Any:
+        calls.append(1)
+        if len(calls) == 1:
+            raise OSError("busy")
+        return real(*args)
+
+    monkeypatch.setattr(ray_serve, "hash_tree", once_busy)
+    monkeypatch.setattr(ray_serve, "_MODEL_RETRY_S", 3600.0)
+
+    @capture_request("chat", data_dir=tmp_path / "store", model_files=folder)
+    def answer() -> None:
+        return None
+
+    for _ in range(3):
+        answer()
+    first = [_facet(m) for m in _manifests(tmp_path / "store")]
+    assert len(calls) == 1
+    assert {f["model_files_not_verified_reason"] for f in first} == {"unreadable"}
+
+    # The wait is over.
+    ((key, (failed, _, found)),) = [
+        item for item in ray_serve._model_failures.items() if item[0][0] == str(folder)
+    ]
+    ray_serve._model_failures[key] = (failed, 0.0, found)
+    answer()
+    later = [_facet(m) for m in _manifests(tmp_path / "store")]
+    assert len(calls) == 2
+    assert [f.get("model_files_digest_source") for f in later].count("verified") == 1
 
 
 def test_without_model_files_a_receipt_has_no_such_field(
