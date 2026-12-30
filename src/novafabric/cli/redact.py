@@ -30,6 +30,7 @@ from novafabric._safe_path import atomic_write_bytes, fsync_dir
 from novafabric.capsule._manifest_write import FORCE_UNSEAL_FLAG, is_sealed
 from novafabric.capsule._relist import (
     RelistError,
+    carried_forward,
     explained_by_redaction,
     matching_entries,
     moved_by_redaction,
@@ -984,6 +985,9 @@ def redact_cmd(
                                     strategy_overrides=overrides or None,
                                 ),
                                 proof,
+                            )
+                            proof = carried_forward(
+                                proof, earlier_proof, accepted | dict.fromkeys(moved, "")
                             )
                             _write_proof(proof_path, proof)
                         _relist_and_say(

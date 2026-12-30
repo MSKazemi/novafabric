@@ -392,6 +392,42 @@ def test_the_server_redaction_readdresses_a_blob_it_rewrites(
     _assert_valid_and_listed(capsule)
 
 
+def test_a_rerun_repairs_the_digests_after_the_server_could_not_list_twice(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    pytest.importorskip("fastapi")
+    from fastapi.testclient import TestClient
+
+    from novafabric.serve.app import create_app
+
+    capsule = _captured_by_older_rules(tmp_path, monkeypatch, TEXT_DOC)
+    client = TestClient(create_app(
+        token="t", capsule_dir=capsule.parent, static_dir=None,
+        db_path=tmp_path / "registry.db",
+    ), base_url="http://localhost")
+
+    def refuse(*args: object, **kwargs: object) -> None:
+        raise RelistError("no space left")
+
+    with monkeypatch.context() as failing:
+        failing.setattr("novafabric.capsule._relist.relist", refuse)
+        for _ in range(2):
+            done = client.post(
+                f"/api/runs/{capsule.name}/redact",
+                json={"confirmed": True},
+                headers={"Authorization": "Bearer t"},
+            )
+            assert done.status_code == 200, done.text
+    assert stale_entries(capsule) != ()
+
+    again = runner.invoke(app, ["redact", str(capsule)])
+
+    assert again.exit_code == 0, again.output
+    assert stale_entries(capsule) == ()
+    _assert_valid_and_listed(capsule)
+    _assert_proof_matches_the_disk(capsule)
+
+
 def _rewrite_media(capsule: Path, change: Callable[[int, dict[str, Any]], None]) -> None:
     """Apply *change* to every media block, then list the stream as it now is."""
     path = capsule / "model-calls.jsonl"
@@ -509,6 +545,30 @@ def test_a_rerun_repairs_the_digests_a_failed_listing_left(
     again = runner.invoke(app, ["redact", str(capsule)])
 
     assert again.exit_code == 0, again.output
+    _assert_agrees(capsule, _media(capsule))
+    _assert_valid_and_listed(capsule)
+    _assert_proof_matches_the_disk(capsule)
+
+
+@pytest.mark.parametrize("failures", [2, 3])
+def test_a_rerun_repairs_the_digests_after_the_listing_failed_more_than_once(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, failures: int
+) -> None:
+    capsule = _captured_by_older_rules(tmp_path, monkeypatch, TEXT_DOC)
+
+    def refuse(*args: object, **kwargs: object) -> None:
+        raise RelistError("no space left")
+
+    with monkeypatch.context() as failing:
+        failing.setattr("novafabric.cli.redact.relist", refuse)
+        for _ in range(failures):
+            refused = runner.invoke(app, ["redact", str(capsule)])
+            assert refused.exit_code == 1, refused.output
+
+    again = runner.invoke(app, ["redact", str(capsule)])
+
+    assert again.exit_code == 0, again.output
+    assert stale_entries(capsule) == ()
     _assert_agrees(capsule, _media(capsule))
     _assert_valid_and_listed(capsule)
     _assert_proof_matches_the_disk(capsule)

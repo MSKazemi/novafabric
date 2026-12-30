@@ -6976,6 +6976,7 @@ def create_app(
             from novafabric.capsule._manifest_write import is_sealed
             from novafabric.capsule._relist import (
                 RelistError,
+                carried_forward,
                 explained_by_redaction,
                 matching_entries,
                 moved_by_redaction,
@@ -7154,6 +7155,9 @@ def create_app(
                                 cdir,
                                 SecretScannerV0(capsule_dir=cdir, run_id=proof_run_id),
                                 proof,
+                            )
+                            proof = carried_forward(
+                                proof, prior, accepted | dict.fromkeys(moved, "")
                             )
                             _write_proof(proof_path, proof)
                         except Exception as e:
