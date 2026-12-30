@@ -89,6 +89,8 @@ Read-only server commands: `nova server workspace list|show`, `nova server servi
 `nova server webhook list|deliveries` (**experimental**). Commands that change these (create, disable,
 retry, ping) are **not planned** without their own decision.
 
+The other changes since v0.128.0 are listed, with their maturity, in [`changelog.d/`](changelog.d/).
+
 ### Landed — v0.128.0 (2026-12-30)
 
 A correctness and security release with several behaviour changes: every export that copies capsule files checks the

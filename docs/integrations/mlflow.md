@@ -625,7 +625,8 @@ model calls. NovaFabric cannot limit that cost.
 
 ## Recording the prompt version a run loaded
 
-**Status: experimental.** Python API only; not checked against a live MLflow.
+**Status: experimental.** Python API only; not released yet. The
+[live check](../../integrations/mlflow/README.md) ran it against MLflow 3.19.0.
 
 A run that loads a prompt from the MLflow Prompt Registry leaves nothing in the capsule by itself.
 Add one call where the prompt is loaded:
@@ -753,8 +754,8 @@ Limits:
 
 ## Drift trigger over saved receipts
 
-**Status: experimental.** Python API only; there is no `nova` command. Not released yet, and not
-checked against a live MLflow.
+**Status: experimental.** Python API only; there is no `nova` command. Not released yet. The
+[live check](../../integrations/mlflow/README.md) ran it against MLflow 3.19.0.
 
 `evaluate_trigger` answers one question from files you already have: should you run the offline
 assurance checks now? It reads [score receipts](#score-provenance-receipts) you saved, the capsules
