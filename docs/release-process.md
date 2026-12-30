@@ -145,7 +145,8 @@ The dashboard of an installed wheel is checked earlier, in CI's `golden-capsule`
 (`scripts/smoke_wheel_dashboard.py`): with the `serve` extra and no network, `nova serve` must serve
 the dashboard and topology pages and every file they load, and list a run captured before. The
 installed dashboard files must also be exactly those of `serve/static-manifest.json` (path, size and
-sha256), which the build wrote: none missing, none added, none changed. That is a
+sha256), which the build wrote: none missing, none added, none changed. The server and the
+dashboard's scripts must both name the installed version. That is a
 wheel CI builds from the same commit, not the uploaded file, and no browser runs the pages there.
 
 The sdist is not installed on its own: `uv build` builds the wheel from it. A user's install
