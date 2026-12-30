@@ -29,6 +29,7 @@ migration is new. The dashboard API contract becomes 1.13.
 | **A linked `.novafabric` or `.novafabric/views` directory** in a project: saving and removing views now refuses it. A link at `~/.novafabric` still works. | name the target with `--views-dir` or `NOVAFABRIC_VIEWS_DIR` |
 | **Programs that read the MLflow comparison** (experimental): its `schema_version` is now `0.3.0` and it has new fields. | a program that refuses unknown fields or versions needs updating |
 | **Programs that read the run-history CSV** (`GET /api/reports/run-history?format=csv`): it has a new last column, `capture_gaps` (experimental), after `seal_invalid`. | a program that expects a fixed set of columns needs updating |
+| **`nova diff` gates over imported records** (OTLP ingest and the trace importers): a provider, model, request or reply that a source did not report is no longer treated as equal. With no other difference, `nova diff --assert-no-regressions` now exits 2 (cannot compare), not 0. | run the gate on two imports of your own; report the missing field at the source if it must pass |
 | **Programs that match a content search answer**: the server now stops the database query after 10 seconds and answers 504. | monitoring of 504 answers on `GET /api/runs/search` |
 
 **Going back** to v0.128.0: it does not read MLflow score receipts of `schema_version` `0.2.0`, which this release

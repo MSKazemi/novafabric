@@ -34,6 +34,8 @@ from typing import Any, Final
 import httpcore
 import httpx
 
+from novafabric._decode_error import without_document
+
 #: Addresses a self-hosted server may have when the caller allows private ones.
 _PRIVATE_NETWORKS: Final = tuple(
     ipaddress.ip_network(n)
@@ -114,7 +116,7 @@ def checked_addresses(url: httpx.URL, *, allow_private: bool) -> tuple[str, ...]
         try:
             infos = socket.getaddrinfo(host, url.port, type=socket.SOCK_STREAM)
         except (OSError, UnicodeError) as exc:
-            raise RefusedHost("the host does not resolve") from exc
+            raise RefusedHost("the host does not resolve") from without_document(exc)
         addresses = list(dict.fromkeys(str(info[4][0]) for info in infos))
     loopback = is_loopback_name(host)
     if not addresses or not all(
