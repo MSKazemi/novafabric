@@ -33,14 +33,14 @@ export default function ChartCard({
 
   return (
     <div className="rounded border border-[var(--color-border)] bg-[var(--color-bg-raised)] p-3">
-      <div className="mb-2 flex items-center justify-between gap-2">
+      <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
         <span className="flex items-center gap-2 min-w-0">
           <span className="text-2xs font-mono uppercase tracking-wider text-[var(--color-text-faint)] truncate">
             {title}
           </span>
           {approximate && <Badge tone="pending">approx</Badge>}
         </span>
-        <span className="flex items-center gap-3 shrink-0">
+        <span className="flex items-center gap-3 shrink-0 ml-auto">
           {legend}
           {!loading && (
             <span className="flex items-center gap-1 text-2xs font-mono text-[var(--color-text-faint)]">

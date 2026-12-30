@@ -1089,7 +1089,9 @@ of a capture its references follow the result. A masked text blob is stored unde
 the SHA-256 of the masked bytes, with `content_hash`, `byte_size` and `blob_ref`
 updated and `redacted: true`; a mocked replay then does not compare that request.
 A dropped binary blob leaves `blob_ref: null` and `redacted: true`, keeping the
-hash and size of the original bytes.
+hash and size of the original bytes. `nova redact` (and the redact action of
+`nova serve`) does the same when it rewrites or drops a stored blob, and updates
+the `outputs` and `evidence_digests` entries of `capsule.yaml` with it.
 
 ```bash
 nova media list <capsule-dir>          # table: type, media_type, hash, bytes, blob_ref, redacted
@@ -2078,8 +2080,9 @@ using it is not a gap) and makes the coverage `partial` too (`--hermetic` still 
 `diverged` when something differs, and `nova replay` prints the gap as the reason. On Linux, loading any other
 [compiled library that can open connections](architecture/replay-modes.md#unlisted-compiled-libraries)
 (`pyarrow`, `duckdb`, a database driver, a library opened with `ctypes`) makes the coverage `partial` too, used or not, and the
-reason names it (experimental); on other systems only the modules listed here are
-recognised. `complete` coverage is still no proof that every connection was seen. File activity is not observed. Neither is a connection that
+reason names it (experimental); on other systems what a library imports cannot be read, so there a
+compiled module outside the standard library and a short list of known ones, or a library opened by a
+path outside the system's directories, makes the coverage `partial`, and `--require-faithful` then exits 4. `complete` coverage is still no proof that every connection was seen. File activity is not observed. Neither is a connection that
 native code opens itself, without Python's `socket` module (`grpcio`, `uvloop`'s own TCP
 connect, other native extensions), nor are Unix sockets (named in `network_observation_gaps`; the coverage reads `partial`) and DNS lookups (those made through Python's `socket` module are reported in
 `network_name_lookups`, without the name, and do not change the verdict): none is counted as a connection or fails a strict replay; a datagram sent with `sendto` / `sendmsg` and a direct `_socket` connect are counted (experimental); `--hermetic` (experimental, Linux) runs the replay without network
@@ -2376,7 +2379,8 @@ nova diff my-agent@v1.0 my-agent@v1.1 --output-format json
 
 **Recorded asset versions** *(experimental)*. When the two capsules' `assets.jsonl` differ, the
 report lists each asset (for example a prompt recorded with
-[`record.asset`](python-api.md#recordassetref)) that was added, removed, or recorded at another
+[`record.asset`](python-api.md#recordassetref), or an MLflow prompt recorded with
+[`record.external_prompt`](python-api.md#recordexternal_promptprompt--requested_ref-registrymlflow)) that was added, removed, or recorded at another
 version or content hash, and counts it as a change, so `--assert-no-regressions` exits 1. The
 `json` report adds `sections.assets`. The label is not compared: a label moved between two runs
 that used the same version is not a change. An asset whose version is `unknown` on either side is
@@ -2713,6 +2717,12 @@ and `--assert-no-regressions` exits **`2`** when nothing else differs.
   which one side asked for or dropped a call that only the other side recorded, has
   `content_not_comparable: "tool calls not recorded"`. With nothing else different,
   `--assert-no-regressions` exits **`2`**.
+- An imported record (a non-empty `novafabric.mapping_version`) may leave out what its source did
+  not report. A pair in which either side leaves out `gen_ai.system`, `gen_ai.request.model`, the
+  messages or the choices is not compared on that field, neither as equal nor as changed, and has
+  `content_not_comparable: "not reported by the source"` (experimental). With nothing else
+  different, `--assert-no-regressions` exits **`2`**. Withheld content is still compared by its
+  keyed digests. A failed call and an embeddings call have no choices to report.
 - A boolean is never equal to a number (`false` is not `0`) in arguments, results, messages,
   parameters and asset spec fields. `1` and `1.0` stay equal.
 - When a capture did not finish (`metadata.capture_incomplete`, or record streams with no
@@ -2943,8 +2953,9 @@ of its two counts has no `total_tokens` (works today).
 When a query aggregates `score[<name>]`, it also says what the figure hides: scores of that name
 that differ on the same subject of one run, and human scores imported from another tool. The table
 notes it on stderr and the JSON adds `score_caveats` (a list of sentences with metric names and
-counts, never an evaluator or a value). Only the scores behind the answer are counted, and no
-figure or exit code changes (experimental).
+counts, never an evaluator or a value). The console's query panel and dashboard widgets show the
+same sentences. Only the scores behind the answer are counted, and no figure or exit code changes
+(experimental).
 - `--since 7d|24h|P30D|<RFC 3339>` / `--until <RFC 3339>` — time window over the
   capsule `created_at` (since inclusive, until exclusive; default: all history → now).
   A window whose `since` is not before its `until` is refused (exit 1, "empty time
@@ -3088,9 +3099,13 @@ committing a file, reviewing a view is reading a diff. No server, no network.
 Wire contract: `schemas/saved-view.schema.json`; spec: `saved-views-v0`.
 
 A view file that is a symbolic link is neither read nor written, so a linked file that
-came with a project cannot make a save write through it. The views directory itself is
-still followed when it is a link, so check that in a project you did not write.
-`nova view list` names it in a warning, `view show`/`view run` and
+came with a project cannot make a save write through it. For the same reason nothing is
+saved or removed through a project's `.novafabric` or `.novafabric/views` that is a link
+*(experimental)*: `view save`, `view rm` and the dashboard answer that it is a link. To use
+the directory it leads to, name that directory with `--views-dir` or
+`NOVAFABRIC_VIEWS_DIR`. A link at `.novafabric` in your home directory is your own and is
+followed, and a linked directory is still read.
+`nova view list` names a linked view file in a warning, `view show`/`view run` and
 `nova trend --view` answer that it is a link, `view save` refuses it (also with
 `--force`), and `view rm` removes the link itself, never its target. To share one
 view between projects, copy the file.
@@ -3780,7 +3795,8 @@ no evidence rather than evidence of no drift.
 A note on stderr (experimental) says when scores of one name differ on the same subject, so that
 their mean hides a disagreement, and how many human scores were imported from another tool. It is
 given for every score name with `--emit runs`, for the sampled score with `--emit detect` and for
-`--quality-metric`. The document on stdout does not carry it.
+`--quality-metric`. The document on stdout carries it too, in the optional field `score_caveats`, and
+`nova drift detect` and `nova drift silent-failure` print it for the document they are given.
 
 `--emit root-cause` reads the lineage store rather than the capsule tree, so it
 needs no `--capsules`. A run **absent from the lineage graph is refused**: an empty
@@ -5722,6 +5738,24 @@ An import of an agent trace often skips spans that are not calls, such as chain 
 expect `inconclusive` for many imported capsules. Only the signs above are looked at: `same` or
 `different` does not show that no call was lost.
 
+**Sources and lower bounds** (experimental; not in a release yet; `schema_version` `0.3.0`). The
+`mlflow` object also describes each side in `sources`:
+
+| Field | `capsule` | `mlflow` |
+|---|---|---|
+| `capture_mode`, `capture_level` | as `capsule.yaml` states them, else `unknown` | `mlflow-stored-traces`, `unknown` |
+| `denominator` | `model_calls` and `tool_calls` from the manifest's own counts (`basis` `manifest_count`); for an OTLP import, `spans` the importer says it received (`import_spans_seen`) | `spans`, the sum of the span counts MLflow recorded for the traces read (`mlflow_trace_size_stats`); `executions` is always `null` |
+| `limits` | fixed codes: the reasons above, `import_scope` (an OTLP or journal import), `records_lost`, `unusable_file` | always `sampling_not_visible`, `export_drops_not_visible`, `deleted_traces_not_visible`, `hidden_experiments_not_searched`; `untyped_spans` when there are any |
+
+A number is there only if that source stated it, otherwise `null`: it is never taken from the count
+that was observed, and never set to zero for "nothing said". `model_calls` and `tool_calls` carry
+`lower_bound`, the sides whose count may be short of what happened: always `mlflow`, and `capsule`
+for an import or when the capsule has one of the signs in its `limits` for that stream. The state is
+not changed by it, so `same` reads "equal counts of what each side holds". `independent_outcome` is
+always `unsupported`: NovaFabric has no observer of what a call did apart from the records. None of
+these fields shows that either side is complete, how many executions there were, or that two equal
+counts are the same calls. Calls are not matched one by one, by name or by trace id.
+
 `mlflow_run` says whether the run was `found`, `deleted`, `not_found` or why it was not read. Spans
 without a type are counted in `mlflow_untyped_spans` only. The exit code is 0 whatever the
 states are, and 2 when nothing could be compared: a missing option, a bad run id, no `mlflow`
@@ -6514,7 +6548,9 @@ each with `nova export-evidence`, then run the command again with one `--bundle`
 The output is a DSSE envelope holding an in-toto Statement
 (`https://novafabric.ai/audit-sample-index/v0`): the selection method, **every listed run
 ID** (including those not sampled), the counts, each sample's bundle file name and SHA-256,
-and `does_not_prove`. The seeded sample is the first N
+and `does_not_prove`. The decoded statement is described by
+[`schemas/audit-sample-index.schema.json`](../schemas/audit-sample-index.schema.json).
+The seeded sample is the first N
 run IDs ordered by `sha256(seed NUL run_id)`.
 For each run with a bundle, `recorded` repeats four fields of its signed `capsule.yaml`:
 `started_at`, `finished_at`, `capture_mode` and `capture_level`. An absent field is `not recorded`;
@@ -7713,7 +7749,8 @@ resolved in `$NOVAFABRIC_CAPSULE_DIR`, or by path) and renders the evidence a
 creditor's compliance team uses to author an ECOA / Reg B adverse-action notice:
 the recorded model call(s) — model ref plus SHA-256 digests of the recorded
 request messages and response choices (the prompt and response text are never
-copied out); the capsule's `inputs/` files, each checked against the capsule's
+copied out; the model-call row is `partial` when a record lacks the model, the request or the reply, as
+an imported one can); the capsule's `inputs/` files, each checked against the capsule's
 sealed `evidence_digests`; the recorded `facets.feature_attribution` principal
 reasons **in the order and with the rank recorded — never re-ranked, re-scored or
 computed**; and the capsule's NovaSeal seal, verified against the `novaseal.yaml`
@@ -7774,7 +7811,8 @@ mapping is explicit and nothing else is read:
 
 Events are ordered by UTC-normalised recorded timestamp, ties broken by stage, stream
 and line; an event without a timestamp is kept (never given a guessed time), placed
-last, and its stage marked `partial`. A **missing required stage makes the trail
+last, and its stage marked `partial`, as is the `decision` stage when a model call names no model (an
+imported record can). A **missing required stage makes the trail
 `partial`**; `authorization` is reported but optional (a run whose policy needed no
 decision records none). No event is ever synthesised; prompt/response text, tool
 arguments/results and approval rationales never reach the trail. Every rendered
@@ -13311,6 +13349,57 @@ The same lifecycle is also available over REST at the admin-gated
 `GET /api/admin/api-keys`.
 
 ---
+
+### nova server workspace, service-account, webhook (read-only, experimental)
+
+Read a running server's workspaces, memberships, service accounts and webhook
+deliveries. Each command is one `GET` on an existing route, always over HTTP, so
+the server decides who may read. Nothing here creates, changes, disables, retries
+or pings anything; those operations have no command.
+
+| Command | Route | Role needed | Workspace-bound key, with enforcement on |
+|---|---|---|---|
+| `nova server workspace list [--org ORG_ID]` | `GET /v0/workspaces` | admin | refused |
+| `nova server workspace show WORKSPACE_ID` | `GET /v0/workspaces/{ws_id}` | admin | its own workspace only |
+| `nova server service-account list` | `GET /v0/service-accounts` | admin | refused |
+| `nova server webhook list` | `GET /v0/webhooks` | auditor or admin | its own webhooks only |
+| `nova server webhook deliveries HOOK_ID` | `GET /v0/webhooks/{hook_id}/deliveries` | auditor or admin | its own webhooks only |
+
+**Workspace binding is off by default.** A workspace-bound key is limited as above
+only when the server sets `server.api_keys.enforce_workspace_binding: true`;
+otherwise it reads whatever its role reads, in every workspace.
+
+```bash
+nova server workspace list --server https://nova.example.com
+nova server workspace show <ws-id> --server https://nova.example.com --json
+nova server service-account list --server https://nova.example.com
+nova server webhook list --server https://nova.example.com
+nova server webhook deliveries <hook-id> --server https://nova.example.com --status failed --limit 20
+```
+
+Options (all five):
+- `--server URL` — required, `http://` or `https://`
+- `--token TEXT` — bearer token or API key (default: `NOVA_ADMIN_TOKEN`, then the
+  stored `nova login` credential)
+- `--json` — the server's answer, so `truncated`, `total`, `memberships_truncated`
+  and `next_cursor` are kept
+
+A token sent over plain `http://` to a host that is not this machine is still sent,
+with a warning on stderr that it travels unencrypted.
+
+`webhook deliveries` also takes `--status STATE`, `--limit N` (1 to 500, default
+50) and `--cursor CURSOR`; the table names the next cursor and leaves the payload
+out. The delivery log is bounded and pruned by the server.
+
+`workspace show` lists the memberships of that workspace only. Global role
+assignments are not memberships, so it is not the full list of who can act there.
+Lists are cut at 10,000 rows and say so.
+
+Exit codes:
+- `0` — read
+- `1` — the server refused (401, 403, 404 or other), could not be reached, or
+  answered something else than the expected JSON
+- `2` — usage error (no `--server`, not an http(s) URL, malformed id)
 
 ### nova server usage reconcile (experimental, ADR-0208)
 

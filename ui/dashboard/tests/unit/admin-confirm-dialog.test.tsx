@@ -41,15 +41,15 @@ describe('Admin token confirmations', () => {
     expect(dialog.contains(document.activeElement)).toBe(true);
     const confirm = screen.getByRole('button', { name: 'Revoke' });
     confirm.focus();
-    fireEvent.keyDown(window, { key: 'Tab' });
+    fireEvent.keyDown(document.activeElement!, { key: 'Tab' });
     expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Cancel' }));
-    fireEvent.keyDown(window, { key: 'Tab', shiftKey: true });
+    fireEvent.keyDown(document.activeElement!, { key: 'Tab', shiftKey: true });
     expect(document.activeElement).toBe(confirm);
   });
 
   it('Escape closes it, revokes nothing and gives focus back to the button', () => {
     const { opener } = openRevoke();
-    fireEvent.keyDown(window, { key: 'Escape' });
+    fireEvent.keyDown(document.activeElement!, { key: 'Escape' });
     expect(screen.queryByRole('dialog')).toBeNull();
     expect(revokeToken).not.toHaveBeenCalled();
     expect(document.activeElement).toBe(opener);
@@ -60,7 +60,7 @@ describe('Admin token confirmations', () => {
     revokeToken.mockReturnValue(new Promise((_, reject) => { fail = reject; }));
     const { opener } = openRevoke();
     fireEvent.click(screen.getByRole('button', { name: 'Revoke' }));
-    fireEvent.keyDown(window, { key: 'Escape' });
+    fireEvent.keyDown(document.activeElement!, { key: 'Escape' });
     expect(screen.getByRole('dialog', { name: 'Revoke token?' })).toBeTruthy();
     fail(new Error('refused'));
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
@@ -77,7 +77,7 @@ describe('Admin token confirmations', () => {
     opener.focus();
     fireEvent.click(opener);
     expect(screen.getByRole('dialog', { name: 'Issue new token?' })).toBeTruthy();
-    fireEvent.keyDown(window, { key: 'Escape' });
+    fireEvent.keyDown(document.activeElement!, { key: 'Escape' });
     expect(screen.queryByRole('dialog', { name: 'Issue new token?' })).toBeNull();
     expect(screen.getByRole('dialog', { name: 'Issue new token' })).toBeTruthy();
     expect(onClose).not.toHaveBeenCalled();
@@ -98,8 +98,9 @@ describe('Admin token confirmations', () => {
 
 /** Escape, then a click on the scrim around the dialog's panel. */
 function tryToDismiss() {
-  fireEvent.keyDown(window, { key: 'Escape' });
-  fireEvent.click(screen.getByRole('dialog', { name: 'Issue new token' }));
+  fireEvent.keyDown(document.activeElement!, { key: 'Escape' });
+  // Hidden from a screen reader while the confirmation is open on top of it.
+  fireEvent.click(screen.getByRole('dialog', { name: 'Issue new token', hidden: true }));
 }
 
 describe('Issue token window', () => {

@@ -22,6 +22,9 @@ bounded queue; when the queue is full the receipt is dropped, and a capture fail
 the handler's result or exception. What is lost is counted per process, and every receipt says in
 ``receipts_lost`` how many were lost up to the moment it was written.
 
+The model revision and image digest a deployment passes are recorded as declared: NovaFabric
+reads no weights and verifies neither.
+
 A fact that cannot be read is recorded as ``unknown``. Ray Serve has no public getter for the
 request id (checked against Ray 2.61.0), so ``request_id`` is ``unknown`` unless the deployment
 passes ``request_id=``, a function that picks it out of the handler's own arguments.
@@ -45,6 +48,7 @@ from pathlib import Path
 from typing import Any, TypeVar
 
 from novafabric.adapters._capsule import AdapterCapture, _now, resolve_data_dir
+from novafabric.adapters._refs import clean_ref
 from novafabric.adapters._streaming import ABANDONED, CANCELLED
 from novafabric.capture._locks import CaptureLock, defer, drain_deferred
 from novafabric.capture._ulid import new_span_id, new_ulid
@@ -65,6 +69,8 @@ _MAX_VALUE = 256
 #: A caller can put any text in ``X-Request-ID``: only an identifier is kept, never a cut one,
 #: because two long ids that share a prefix would become the same id.
 _REQUEST_ID = re.compile(r"[A-Za-z0-9._:\-]{1,128}")
+_REVISION = re.compile(r"[A-Za-z0-9._:/@+\-]{1,256}")
+_IMAGE_DIGEST = re.compile(r"sha256:[0-9a-f]{64}")
 _HOOK = "adapter-ray_serve"
 LOST_KEY = "receipts_lost"
 _F = TypeVar("_F", bound=Callable[..., Any])
@@ -103,6 +109,8 @@ def capture_request(
     *,
     data_dir: Path | None = None,
     request_id: Callable[..., str | None] | None = None,
+    model_revision: str | None = None,
+    image_digest: str | None = None,
 ) -> Callable[[_F], _F]:
     """Decorate a Ray Serve deployment method so each request writes a metadata receipt.
 
@@ -114,7 +122,15 @@ def capture_request(
     the ``X-Request-ID`` header, which Ray Serve documents as the way to set the id:
     https://docs.ray.io/en/latest/serve/monitoring.html#set-request-id
     The client can choose the value, so it is a correlation hint, not an identity.
+
+    *model_revision* (the revision the deployment is configured to load) and *image_digest*
+    (``sha256:`` and 64 hex digits, of the image it is deployed from) are recorded as declared
+    values; one of another shape is ``unknown``. Neither says which weights answered.
     """
+    declared = {
+        "configured_model_revision": _declared("model_revision", model_revision, _REVISION),
+        "declared_image_digest": _declared("image_digest", image_digest, _IMAGE_DIGEST),
+    }
 
     def decorate(func: _F) -> _F:
         label = name or func.__qualname__
@@ -124,7 +140,7 @@ def capture_request(
 
             @functools.wraps(func)
             async def asyncgen_wrapper(*args: Any, **kwargs: Any) -> Any:
-                receipt = _begin(label, data_dir, request_id, args, kwargs)
+                receipt = _begin(label, data_dir, request_id, declared, args, kwargs)
                 stream = func(*args, **kwargs)
                 try:
                     step = stream.__anext__()
@@ -159,7 +175,7 @@ def capture_request(
 
             @functools.wraps(func)
             def gen_wrapper(*args: Any, **kwargs: Any) -> Any:
-                receipt = _begin(label, data_dir, request_id, args, kwargs)
+                receipt = _begin(label, data_dir, request_id, declared, args, kwargs)
                 try:
                     value = yield from func(*args, **kwargs)
                 except BaseException as exc:
@@ -174,7 +190,7 @@ def capture_request(
 
             @functools.wraps(func)
             async def async_wrapper(*args: Any, **kwargs: Any) -> Any:
-                receipt = _begin(label, data_dir, request_id, args, kwargs)
+                receipt = _begin(label, data_dir, request_id, declared, args, kwargs)
                 try:
                     result = await guarded(func(*args, **kwargs))
                 except BaseException as exc:
@@ -186,7 +202,7 @@ def capture_request(
 
         @functools.wraps(func)
         def sync_wrapper(*args: Any, **kwargs: Any) -> Any:
-            receipt = _begin(label, data_dir, request_id, args, kwargs)
+            receipt = _begin(label, data_dir, request_id, declared, args, kwargs)
             try:
                 result = func(*args, **kwargs)
             except BaseException as exc:
@@ -213,13 +229,14 @@ def _begin(
     name: str,
     data_dir: Path | None,
     request_id: Callable[..., str | None] | None,
+    declared: dict[str, str],
     args: tuple[Any, ...],
     kwargs: dict[str, Any],
 ) -> _Receipt | None:
     try:
         # Before the caller's function runs, so its time counts as part of the request.
         created_at, t0 = _now(), time.monotonic()
-        facts = _serve_facts()
+        facts = {**_serve_facts(), **declared}
         if request_id is not None:
             facts["request_id"] = _read_request_id(request_id, args, kwargs)
         return _Receipt(name, data_dir, facts, created_at, t0)
@@ -251,6 +268,22 @@ def _read_request_id(
     if isinstance(value, str) and _REQUEST_ID.fullmatch(value):
         return value
     return UNKNOWN
+
+
+def _declared(option: str, value: str | None, shape: re.Pattern[str]) -> str:
+    if isinstance(value, str) and shape.fullmatch(value) and _holds_no_credential(value):
+        return value
+    if value is not None:
+        # A wrong value must not stop the deployment from starting; it is not repeated here.
+        logger.warning("novafabric: %s has the wrong shape and is recorded as unknown", option)
+    return UNKNOWN
+
+
+def _holds_no_credential(value: str) -> bool:
+    try:
+        return clean_ref(value) == value
+    except ValueError:
+        return False
 
 
 def _record(receipt: _Receipt | None, exc: BaseException) -> None:

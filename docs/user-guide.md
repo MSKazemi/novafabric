@@ -603,11 +603,16 @@ guess. An imported tool record always lacks `transport` and `mutates`, and lacks
 and `result` unless made as described above. `tool-call.schema.json` makes these optional,
 and also `started_at`, `finished_at` and `duration_ms` (experimental): absent means not
 reported, which is unknown, never false, empty or zero. Releases before this change reject
-such a record. An imported model record often does not pass `model-call.schema.json` in
-full, because a required field there stays required: model records lack
-`gen_ai.request.messages` and `gen_ai.response.choices` in the default content mode, and in
-`full` mode when the messages do not convert as described above. An
-operation name the schema does not list (`general`, say) is kept as sent. A token count
+such a record. A model record lacks `gen_ai.request.messages` and `gen_ai.response.choices`
+in the default content mode, and in `full` mode when the messages do not convert as described
+above. `model-call.schema.json` makes these two optional on an imported record, one that
+carries a non-empty `novafabric.mapping_version`, and also `started_at`, `finished_at`,
+`duration_ms`, `gen_ai.system`, `gen_ai.request.model` and `gen_ai.response.model`
+(experimental). Every other record still needs them. The mark says which mapping wrote the
+record; it is not proof that the record was imported, because anyone who can write the file
+can add it. Releases before this change reject such a record. An
+operation name the schema does not list (`general`, say) is kept as sent and still fails
+the schema. A token count
 the span does not report is left out too, and the record is valid without it as long as
 `nova.usage` is present and does not state that count; releases before this change require
 both counts. The schema lists
@@ -738,6 +743,9 @@ with `"spans_ingested": 0` and the OTLP field `partialSuccess`: `rejectedSpans` 
 spans in the request and `errorMessage` says that none was imported. The server logs one warning
 with the counts, without span names. A collector that also sends ordinary spans to this endpoint
 will therefore report them as rejected. An export with no span at all has no `partialSuccess`.
+
+A [Langfuse import](integrations/langfuse-import.md) (experimental) can add `langfuse_*` codes
+for a read that was not complete.
 
 **One capsule per trace (experimental).** An OTLP request is a transport batch, not a run: a
 collector may put unrelated traces into one. Start the server with
@@ -1575,6 +1583,10 @@ is not observed itself, so an empty list never shows that nothing reached the ne
 On Linux, loading another compiled library that can open connections (`pyarrow`, `duckdb`, a
 database driver) makes the coverage `partial` and keeps the verdict from `faithful`, used or
 not ([details](architecture/replay-modes.md#unlisted-compiled-libraries); experimental).
+On macOS and other systems what a library imports cannot be read, so there any compiled module
+outside the standard library and a short list of known ones does the same (`numpy`, `pyarrow`), as does
+a library that `ctypes` or `cffi` opens by a path outside the system's directories;
+a replay of a pure Python workload can still read `faithful`.
 In a strict replay (the default) a listed connection past loopback fails the replay with the
 divergence `unserved_network`, since nothing served opens a socket
 (`replay_contract.network_connections_unserved`; `--permissive` only counts it;

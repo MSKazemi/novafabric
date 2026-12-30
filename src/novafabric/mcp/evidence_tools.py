@@ -103,6 +103,7 @@ from novafabric._capsule_manifest import (
     read_capsule_manifest,
     signed_payload,
 )
+from novafabric._capture_gaps import capture_gaps
 from novafabric._decode_error import decode_utf8
 from novafabric._lines import split_lines
 from novafabric._safe_path import (
@@ -872,6 +873,12 @@ def _digest_fields(
     return no_seal_digest_fields(directory, removed=removed)
 
 
+def _capture_gaps(manifest: dict[str, Any]) -> dict[str, dict[str, str]]:
+    """``{"capture_gaps": {...}}`` when the manifest says something was not captured."""
+    gaps = capture_gaps(manifest)
+    return {"capture_gaps": gaps} if gaps else {}
+
+
 def _capture_flags(manifest: dict[str, Any]) -> dict[str, bool]:
     """Whether capture stopped part way, or recorded tampering by the workload.
 
@@ -1474,6 +1481,7 @@ class EvidenceScope:
                 "signature_checked": False,
                 **_digest_fields(directory, signed, removed="tampered" in marks),
                 **_capture_flags(data),
+                **_capture_gaps(data),
                 **marks,
                 "fields": fields,
                 "withheld_fields": _bounded(withheld),
@@ -1600,6 +1608,7 @@ class EvidenceScope:
                 "manifest_source": manifest.source,
                 "sealed": manifest.sealed,
                 **_capture_flags(manifest.data),
+                **_capture_gaps(manifest.data),
                 **_tampered_flag(directory),
             }
 

@@ -5,10 +5,11 @@ Prints ``PASS`` or ``FAIL`` per check and exits 1 on any ``FAIL``. Run it on a
 throwaway machine with Docker: it starts Langfuse's own compose file, pinned by
 commit and digest, with made-up credentials, on loopback only. It captures
 synthetic runs, exports them and reads them back through Langfuse's public API.
-Two checks go the other way: they import what Langfuse's own SDK sends, and scores
-made in Langfuse. ``coexist`` captures an agent that Langfuse's SDK traces, so that one
-run has a trace and a capsule. ``two-projects`` adds a second project and tries to mix the
-two. The last three export many runs at once, one run of many calls, and delete a trace.
+Three checks go the other way: they import what Langfuse's own SDK sends, traces read
+through the observations API, and scores made in Langfuse. ``coexist`` captures an agent
+that Langfuse's SDK traces, so that one run has a trace and a capsule. ``two-projects``
+adds a second project and tries to mix the two. The last three export many runs at once,
+one run of many calls, and delete a trace.
 
 The containers and their volumes are removed at the end. Standard library only.
 """
@@ -230,6 +231,7 @@ class Live:
         self.requests: dict[str, dict[str, Any]] = {}
         self.results: dict[str, dict[str, Any]] = {}
         self.read: dict[str, list[dict[str, Any]]] = {}
+        self.sdk_trace_id = ""  # of the trace with content, once "prompt-link" made it
         self.rows_while_down: int | None = None
         # Only what Docker needs: compose prefers the caller's variables to its env file.
         self.docker_env = {k: v for k, v in os.environ.items()
@@ -580,7 +582,9 @@ def compare_coexistence(
                 (row.get("usageDetails") or {}).get("output", 0))
                for row in of_type("GENERATION")),
         sorted((call["gen_ai.response.model"], call["status"] == "error",
-                call["gen_ai.usage.input_tokens"], call["gen_ai.usage.output_tokens"])
+                # The capsule states no count for a call whose provider reported none.
+                call.get("gen_ai.usage.input_tokens", 0),
+                call.get("gen_ai.usage.output_tokens", 0))
                for call in models),
         "model calls in Langfuse, against the capsule")
     expect(
@@ -873,6 +877,7 @@ def _(live: Live) -> None:
            "LANGFUSE_SECRET_KEY": live.secret_key}
     used = json.loads(_run([live.sdk_python, str(HERE / "prompt.py")], env=env))
     expect(used["version"], 2, "the version the label gave when the run started")
+    live.sdk_trace_id = used["trace_id"]
     linked = [(used["name"], 2)] * 2
 
     def in_langfuse() -> list[tuple[str, int]]:
@@ -903,6 +908,78 @@ def _(live: Live) -> None:
         expect([leak for leak in LEAKS if leak.encode() in data], [], f"content in {path.name}")
         if path.name in ("assets.jsonl", "lineage.jsonl"):
             expect(used["name"].encode() in data, False, f"the stated prompt is in {path.name}")
+
+
+# -- check: the observations reader ------------------------------------------------
+
+
+@check("import", "traces read through the observations API are imported, without their content")
+def _(live: Live) -> None:
+    def read(trace_id: str, secret_key: str | None = None, **options: object) -> dict[str, Any]:
+        env = {**live.env, "LANGFUSE_PUBLIC_KEY": live.public_key,
+               "LANGFUSE_SECRET_KEY": secret_key or live.secret_key}
+        return dict(json.loads(_run(
+            [live.python, str(HERE / "read_trace.py"), str(live.work / "read"), live.url,
+             trace_id, json.dumps(options)], env=env)))
+
+    def usage(row: dict[str, Any], side: str) -> int | None:
+        value = (row.get("usageDetails") or {}).get(side)
+        return None if value is None else int(value)
+
+    for name, status in (("ok", "success"), ("fail", "partial")):
+        rows, trace_id = live.rows(name), live.spans(name)[0]["traceId"]
+        sent = sorted(span["spanId"] for span in live.spans(name))
+        found = read(trace_id)
+        expect(
+            (found["code"], found["incomplete"], found["ids"], found["project_id"],
+             found["status"], found["unsealed_reason"], found["producers"]),
+            (None, [], sent, live.project_id, status, None, ["novafabric-langfuse-import"]),
+            f"the read of {name}")
+        expect("span_error" in found["reasons"], name == "fail", f"reasons of {name}")
+        expect(
+            sorted(((c.get("gen_ai.request.model"), c.get("gen_ai.usage.input_tokens"),
+                     c.get("gen_ai.usage.output_tokens"), c["status"])
+                    for c in found["model-calls"]), key=str),
+            sorted(((row["model"], usage(row, "input"), usage(row, "output"),
+                     "error" if row["level"] == "ERROR" else "success")
+                    for row in rows if row["type"] == "GENERATION"), key=str),
+            f"model calls of {name}")
+        expect(
+            sorted((c["tool_name"], c["status"] == "error") for c in found["tool-calls"]),
+            sorted((row["name"], row["level"] == "ERROR") for row in rows if row["type"] == "TOOL"),
+            f"tool calls of {name}")
+        # One observation a page: every page is followed and nothing changes.
+        paged = read(trace_id, page_size=1)
+        expect((paged["incomplete"], paged["ids"], paged["status"]), ([], sent, status),
+               f"{name}, one observation a page")
+        if paged["pages"] < len(sent):
+            raise AssertionError(f"{paged['pages']} pages for {len(sent)} observations")
+
+    # A successful run of which only a part was read must not count as successful.
+    ok = live.spans("ok")[0]["traceId"]
+    part = read(ok, page_size=1, max_pages=1)
+    expect((part["incomplete"], len(part["ids"]), part["status"]),
+           (["langfuse_page_limit"], 1, "partial"), "a read cut after one page")
+    expect("langfuse_page_limit" in part["reasons"], True, "the reason on the run")
+
+    expect(read(ok, secret_key="sk-" + "lf-" + "0" * 32), {"code": "auth_refused"}, "a wrong key")
+    expect(read("0" * 32), {"code": "no_observations"}, "a trace that does not exist")
+    expect(read(ok, project_id="someone-else"), {"code": "project_mismatch"}, "another project")
+
+    # The SDK's trace holds prompts and completions in Langfuse.
+    stored = json.dumps([(row.get("input"), row.get("output"))
+                         for row in live.observations(live.sdk_trace_id)])
+    expect(all(leak in stored for leak in LEAKS), True, "the trace holds no content to leave out")
+    found = read(live.sdk_trace_id)
+    expect((found["code"], found["incomplete"], len(found["model-calls"])), (None, [], 2),
+           "the read of the SDK's trace")
+    held = [json.dumps(found).encode()]
+    held += [path.read_bytes() for path in (live.work / "read").rglob("*") if path.is_file()]
+    for secret in (*LEAKS, live.secret_key, live.public_key):
+        expect(any(secret.encode() in data for data in held), False,
+               "content or a key in what the reader kept")
+    print(f"NOTE  import: the SDK's trace: {len(found['ids'])} observations, run "
+          f"{found['status']}, reasons {found['reasons']}", flush=True)
 
 
 # -- check: scores -----------------------------------------------------------------

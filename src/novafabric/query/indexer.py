@@ -132,6 +132,9 @@ class CallRow:
     children_expected: int | None = None
     children_arrived: int | None = None
     orphan_reason: str | None = None
+    #: The row of a capsule with no model call. A real call can hold as little (an
+    #: imported record, ADR-0428), so its values cannot tell the two apart.
+    placeholder: bool = False
 
 
 @dataclass(frozen=True)
@@ -444,6 +447,7 @@ def _model_call_rows(capsule_dir: Path, dims: dict[str, Any]) -> list[CallRow]:
                 completion_tokens=None,
                 total_tokens=None,
                 latency=None,
+                placeholder=True,
             )
         )
     return rows

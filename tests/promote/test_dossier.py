@@ -6,6 +6,7 @@ import json
 import shutil
 import time
 from dataclasses import replace
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -50,13 +51,17 @@ from novafabric.promote.dossier_signals import EvaluationQuery, ModelVersionQuer
 from novafabric.promote.policy_store import PolicyStore
 from novafabric.promote.predicates import (
     APPROVAL_PAYLOAD_TYPE,
+    BYPASS_PAYLOAD_TYPE,
     PROPOSAL_PAYLOAD_TYPE,
     PromoteTrust,
     build_approval_predicate,
+    build_bypass_predicate,
     build_policy_predicate,
     build_proposal_predicate,
     sign_promote_envelope,
 )
+from novafabric.registry.service import get_asset, register_asset
+from novafabric.spec.validator import validate_spec
 from novafabric.trust.novaseal import KeyConfig, NovaSeal
 
 FIXTURE_KEYS = Path(__file__).parent.parent / "fixtures" / "promote" / "keys"
@@ -728,3 +733,53 @@ def test_an_expected_database_kind_does_not_check_the_registry(tmp_path: Path) -
 
     assert dossier.model_version.status == "signed_claim", dossier.model_version
     assert any("names no single registry" in gap for gap in dossier.gaps)
+
+
+def test_a_bypass_is_an_override_that_names_no_approver(tmp_path: Path) -> None:
+    candidate = _sealed(tmp_path, "run-cand", "m2")
+    policy = PolicyStore(tmp_path / "policy.db")
+    policy.put(json.dumps(build_policy_predicate(["proposer"], ["approver"])))
+    bundles = PromoteBundleStore(tmp_path / "data")
+    until = (datetime.now(UTC) + timedelta(hours=1)).isoformat()
+    predicate = build_bypass_predicate(
+        candidate.name, capsule_content_digest(candidate), "staging",
+        "Incident hotfix, reviewed afterwards.", "approver", until, [],
+    )
+    envelope = sign_promote_envelope(
+        json.dumps(predicate).encode(),
+        BYPASS_PAYLOAD_TYPE,
+        FIXTURE_KEYS / "approver.pem",
+        FIXTURE_KEYS / "approver_cert.pem",
+    )
+    bundles.put_bypass(candidate.name, envelope, until)
+
+    dossier = build_dossier(candidate, policy_store=policy, bundle_store=bundles, trust=TRUST)
+
+    assert dossier.approval.status == "bypassed", dossier.approval.message
+    assert dossier.approval.approver is None
+    assert "approval: nobody approved; a bypass skipped the maker-checker checks" in dossier.gaps
+
+
+def test_a_dossier_that_finds_everything_in_order_moves_no_stage(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Where the registry is written when no path is given: a transition would land here.
+    monkeypatch.setenv("NOVAFABRIC_HOME", str(tmp_path / "home"))
+    spec_path = Path(__file__).parents[1] / "fixtures" / "valid_agent.yaml"
+    spec = validate_spec(spec_path)
+    registered = register_asset(spec, spec_path)
+    baseline, base = _experiment(tmp_path, "base")
+    candidate, cand = _experiment(tmp_path, "cand")
+    policy, bundles = _approve(tmp_path, candidate)
+    before = _files(tmp_path / "home", tmp_path / "data")
+
+    dossier = build_dossier(
+        candidate, baseline, policy_store=policy, bundle_store=bundles, trust=TRUST,
+        model_version=_statement(tmp_path, candidate), evaluation=_evaluation(base, cand),
+    )
+
+    assert dossier.approval.status == "approved"
+    assert dossier.evaluation.status == "PASS_CANDIDATE", dossier.evaluation
+    after = get_asset(registered["name"], registered["version"])
+    assert (registered["status"], after["status"]) == ("development", "development")
+    assert _files(tmp_path / "home", tmp_path / "data") == before

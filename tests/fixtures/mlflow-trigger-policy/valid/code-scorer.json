@@ -1,0 +1,20 @@
+{
+  "schema_version": "0.1.0",
+  "score_name": "correct",
+  "scorer_version": "v3",
+  "source_type": "CODE",
+  "scorer": "exact-match",
+  "max_score_age_seconds": 86400,
+  "as_of": "2026-01-02T00:00:00+00:00",
+  "baseline_id": "base-1",
+  "baseline_outcomes": [
+    1,
+    1,
+    1,
+    0,
+    1
+  ],
+  "min_evaluated": 4,
+  "p0": 0.9,
+  "p1": 0.4
+}

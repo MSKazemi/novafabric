@@ -36,6 +36,7 @@ from novafabric._capsule_incomplete import (
     capture_incomplete_note,
     manifest_marks_incomplete,
 )
+from novafabric._capture_gaps import CAPTURE_GAPS_FIELD, capture_gaps
 from novafabric._counts import stored_count
 from novafabric._decode_error import decode_utf8
 from novafabric._time_bounds import stored_time
@@ -417,6 +418,8 @@ def summarize_manifest(capsule_dir: Path, m: dict[str, Any]) -> dict[str, Any]:
     summary = _summary_fields(capsule_dir, m)
     if capture_incomplete_note(m) is not None:
         summary[CAPTURE_INCOMPLETE_FIELD] = True
+    if gaps := capture_gaps(m):
+        summary[CAPTURE_GAPS_FIELD] = gaps
     return mark_sealed([summary])[0]
 
 
@@ -691,6 +694,8 @@ def load_full_capsule(
     }
     if capture_incomplete_note(manifest) is not None:
         detail[CAPTURE_INCOMPLETE_FIELD] = True
+    if gaps := capture_gaps(manifest):
+        detail[CAPTURE_GAPS_FIELD] = gaps
     if unparsed:
         detail[UNPARSED_LINES_FIELD] = unparsed
     return detail

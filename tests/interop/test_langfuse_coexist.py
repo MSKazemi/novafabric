@@ -31,13 +31,13 @@ def check() -> ModuleType:
     return module
 
 
-def _call(model: str, status: str, tokens: tuple[int, int]) -> dict[str, Any]:
-    return {
-        "gen_ai.response.model": model,
-        "status": status,
+def _call(model: str, status: str, tokens: tuple[int, int] | None) -> dict[str, Any]:
+    """A model-call record; as capture writes it, no count means no field."""
+    counts = {} if tokens is None else {
         "gen_ai.usage.input_tokens": tokens[0],
         "gen_ai.usage.output_tokens": tokens[1],
     }
+    return {"gen_ai.response.model": model, "status": status, **counts}
 
 
 def _row(kind: str, **fields: Any) -> dict[str, Any]:
@@ -50,7 +50,7 @@ def capsule(tmp_path: Path) -> Path:
     folder = tmp_path / RUN_ID
     folder.mkdir()
     streams = {
-        "model-calls.jsonl": [_call("good", "success", (120, 30)), _call("bad", "error", (0, 0))],
+        "model-calls.jsonl": [_call("good", "success", (120, 30)), _call("bad", "error", None)],
         "tool-calls.jsonl": [
             {"tool_name": "look_up", "status": "success"},
             {"tool_name": "look_up_broken", "status": "error"},

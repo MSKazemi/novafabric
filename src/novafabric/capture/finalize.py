@@ -30,18 +30,19 @@ import os
 import shutil
 import stat
 import sys
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from novafabric import _fast_yaml
+from novafabric import _bounded_yaml, _fast_yaml
 from novafabric._capsule_fs import (
     CapsuleEntryError,
     find_capsule_special_entries,
     is_capsule_regular_file,
     make_capsule_dir,
     open_capsule_file,
+    read_required_capsule_member,
     replace_capsule_file,
 )
 from novafabric._capsule_incomplete import (
@@ -115,12 +116,17 @@ def settle_masked_media(
     A rewritten blob is scanned once more first (masking one of two keys written
     together can uncover the other), so the name it takes is of its final bytes.
     Fail-open: a failure is logged and leaves a mismatch ``nova validate`` reports.
-    Returns the proof, with that second scan folded in.
+    Returns the proof, with that second scan and the blobs' new names folded in, so
+    its hashes are of the files as they are left.
     """
     from novafabric.capture.media import (  # noqa: PLC0415
+        iter_media_parts,
         masked_media_refs,
         reconcile_masked_media,
     )
+
+    def refs() -> list[Any]:
+        return [media.get("blob_ref") for _, media in iter_media_parts(capsule_dir)]
 
     try:
         for ref in masked_media_refs(capsule_dir, proof):
@@ -129,13 +135,100 @@ def settle_masked_media(
             )
             for target in targets:
                 proof = scanner.fold_rescan(proof, target, findings)
-        reconcile_masked_media(capsule_dir, proof)
+        before = refs()
+        if reconcile_masked_media(capsule_dir, proof):
+            # The same parts in the same order: only what each one names changed.
+            proof = _record_moved_blobs(capsule_dir, proof, zip(before, refs()))
     except Exception as exc:  # noqa: BLE001 -- never fails the capture
         logger.warning(
             "novafabric: media references not updated after masking (%s)",
             type(exc).__name__,
         )
     return proof
+
+
+def _record_moved_blobs(
+    capsule_dir: Path,
+    proof: dict[str, Any],
+    pairs: Iterable[tuple[Any, Any]],
+) -> dict[str, Any]:
+    """Record in *proof* what became of each blob a reference moved off.
+
+    *pairs* is ``(old, new)`` of every media reference, ``new`` None for a blob that
+    was dropped. The old name's target records a removed file and the new name gets
+    a target of its own, which keeps the digest of the bytes before redaction: a
+    later `nova redact` accounts for a file that could not be listed by it.
+    """
+    targets = [dict(target) for target in proof.get("targets", [])]
+    by_ref = {target["ref"]: target for target in targets}
+    # A name that is no string names no file, and cannot be a key.
+    for old, new in dict.fromkeys(pair for pair in pairs if isinstance(pair[0], str)):
+        target = by_ref.get(old)
+        if target is None or old == new:
+            continue
+        if new is not None and new not in by_ref and (made := _digest_entry(capsule_dir, new)):
+            by_ref[new] = {
+                **target,
+                "ref": new,
+                "findings_count": 0,
+                "bytes_scanned": 0,
+                "hash_after_redaction": made["sha256"],
+            }
+            targets.append(by_ref[new])
+        if not os.path.lexists(capsule_dir / old):
+            target["hash_after_redaction"] = "sha256:" + hashlib.sha256(b"").hexdigest()
+    calls = by_ref.get("model-calls.jsonl")
+    if calls and (stream := _digest_entry(capsule_dir, "model-calls.jsonl")):
+        calls["hash_after_redaction"] = stream["sha256"]
+    return recompute_chain_hash({**proof, "targets": targets})
+
+
+def settle_redacted_media(
+    capsule_dir: Path, scanner: SecretScannerV0, proof: dict[str, Any]
+) -> tuple[dict[str, Any], tuple[str, ...]]:
+    """:func:`settle_masked_media` for a finished capsule, whose manifest exists.
+
+    ``capsule.yaml`` lists each stored blob among its ``outputs``, so that list
+    follows the blobs too. Returns ``(proof, new blob refs)``; the caller lists
+    the new refs in ``evidence_digests`` with the other rewritten files.
+    """
+    from novafabric.capsule._manifest_write import write_capsule_manifest  # noqa: PLC0415
+    from novafabric.capture.media import (  # noqa: PLC0415
+        collect_media_artifacts,
+        iter_media_parts,
+    )
+
+    def stored() -> set[str]:
+        # Every name, not one per content: the same bytes can be stored twice.
+        return {
+            media["blob_ref"]
+            for _, media in iter_media_parts(capsule_dir)
+            if isinstance(media.get("blob_ref"), str)
+        }
+
+    before = stored()
+    proof = settle_masked_media(capsule_dir, scanner, proof)
+    after = stored()
+    gone = before - after
+    if not gone:
+        return proof, ()
+    created = tuple(sorted(after - before))
+    artifacts = {a["path"]: a for a in collect_media_artifacts(capsule_dir)}
+    text = read_required_capsule_member(
+        capsule_dir / "capsule.yaml", operation="media masking"
+    )
+    manifest = _bounded_yaml.safe_load(text or "")
+    outputs = manifest.get("outputs") if isinstance(manifest, dict) else None
+    if isinstance(outputs, list):
+        kept = [
+            e
+            for e in outputs
+            if not (isinstance(e, dict) and isinstance(e.get("path"), str) and e["path"] in gone)
+        ]
+        # ``outputs`` lists one blob per content, as at capture.
+        manifest["outputs"] = kept + [artifacts[ref] for ref in created if ref in artifacts]
+        write_capsule_manifest(capsule_dir, _fast_yaml.dump(manifest))
+    return proof, created
 
 
 def extend_masker_results(

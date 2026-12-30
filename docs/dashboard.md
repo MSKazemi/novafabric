@@ -695,6 +695,11 @@ example with the disk full) leaves a `capsule.yaml` that still carries
   older than that list). The
   recent-runs wording is used when the field is absent (an older server) or `null` (a large
   store not yet checked in full); an unknown count is never shown as 0.
+- **Counts under the Home status bar** *(experimental)*. A count of failed runs, incomplete
+  captures or pending evals that is above zero is a button: the first two open Runs, the last
+  opens the Registry. Runs opens unfiltered, because it filters by one status at a time and has
+  no filter for incomplete captures. **What these counts mean**, under the bar, says what each
+  one counts.
 - **Filters and failure triage go by recorded status.** The Runs status chips (a `success`
   filter included) and *Failed runs first* select by the manifest's `status`, so an incomplete
   capture that recorded `success` is listed under `success` and not among the failed runs; its
@@ -705,6 +710,32 @@ example with the disk full) leaves a `capsule.yaml` that still carries
 - **Not in this slice:** the comparison, Evidence and Lineage views, a status filter for
   incomplete runs, and capsules with no `capsule.yaml` at all (the run list lists only
   directories that hold a `capsule.yaml`).
+
+### Calls a capture could not record *(experimental)*
+
+Some runners and adapters cannot record model or tool calls (a Kubernetes job, say), and the
+capsule says so in `metadata.wire_capture` (adapters: `tags.wire_capture`). Its call counts are
+then 0, which is not "no call was made".
+
+- The run list row reads **calls not captured** instead of `0m · 0t`; where some calls were
+  recorded, the counts stay and the row adds *may be partial*.
+- The run summary shows **not captured**, or *N (may be partial)*, with a line naming the
+  recorded value, such as `wire_capture: unavailable`.
+- The **Run History** report gains a `capture_gaps` column, and **Executive Summary** and
+  **Cost Burn** gain `runs_with_capture_gaps`, only when a listed run has such a gap (the
+  streamed run-history CSV always has the column).
+- A run whose manifest could not be checked reads **calls not checked** or *not checked*, and
+  its history cell is `manifest=not-checked`: the manifest is missing, unreadable or too large,
+  or it names no gap and lacks `tool_call_count` (empty or cut short), or it names a gap and
+  cannot be parsed. A manifest that names no gap is not parsed here, so other damage that
+  leaves `tool_call_count` in place is not found; `nova validate` checks the whole file.
+- **Analytics**, the **Cost** view and the **Home** cost card say how many runs could not record
+  every call, or were not checked. Analytics and Home then mark call totals `≥`; Home and Cost
+  mark the spend as a lower bound. The spend chart and the per-day rows of Analytics are not
+  marked one by one.
+- With ClickHouse (`NOVA_CLICKHOUSE_URL`) or the local DuckDB accumulator, the cost total comes
+  from that store, but the count of runs with gaps always comes from the capsules this server
+  reads (those whose manifest was written in the period). The two may not describe the same runs.
 
 ### Broken seals in the run lists *(experimental)*
 
@@ -1693,14 +1724,26 @@ A browser that gives the page no WebGL context does not draw them. This happens 
 WebGL is turned off, the machine has no usable GPU driver, or the driver is
 blocklisted. The page then opens on the **Table** view with a plain notice saying the
 graph views need WebGL. The Table and Treemap views list the clusters as usual; a cluster
-cannot be opened from them, because there is no graph to open it in. The three WebGL
+cannot be opened from them, because there is no graph to open it in, but the Table view
+still lists its agents and links (below). The three WebGL
 views are disabled, and each says why in its title. The page checks this once when
 it opens. If the graph renderer fails to start even though a context was available,
 the page falls back the same way rather than going blank. With WebGL, nothing changes.
 
-**When a load fails or the data may be old** *(works today in the viewer's source; the
-viewer bundle that `nova serve --topology` serves has not been rebuilt, so the served page
-does not do this yet)*. The viewer keeps the last good data on screen and says what is wrong:
+**Agents and links as tables** *(works today)*. In the **Table** view, **list agents and
+links** on a cluster's row shows what the graph only draws, as tables: the cluster's agents
+with their type and state, the links between them, and the number of links to and from each
+other cluster. It needs no WebGL, moves focus to the list's heading, and leaves the graph
+views as they were. **Close the list** returns focus to the row's button.
+
+A list is what was there when it was read. It does not change under the reader, so a screen
+reader hears one sentence per list and nothing for the live changes after it; **List again**
+reads it anew. When the request could not be sent or the connection drops before the answer,
+the list says so, and after the clusters were grouped again it is marked as read before. A
+table draws at most 500 rows and says how many there are. Links between single agents of
+different clusters are not listed, only their number per pair of clusters.
+
+**When a load fails or the data may be old** *(works today)*. The viewer keeps the last good data on screen and says what is wrong:
 
 - **Nothing loaded yet:** the message gives the reason, for example `HTTP 500`, and a
   **Retry** button. The other views stay usable.
@@ -2145,6 +2188,14 @@ its path and length, with Windows line endings read as `\n`
 example a locally rebuilt bundle or a cached copy. It is a digest of the inputs, not of the emitted
 files, so it cannot prove which bytes the browser loaded. It contains no credential. A build that
 could not compute it shows "frontend build digest not recorded".
+
+**The files a wheel ships** *(works today in CI)*. The build writes
+`novafabric/serve/static-manifest.json`, the path, size and sha256 of every dashboard and topology
+file. CI installs the built wheel and fails when its files are not exactly those. The server does not
+read the manifest and does not report it, so this says nothing about the files a browser loaded.
+The dashboard is released only inside the `novafabric` wheel; there is no separate frontend release.
+Renaming the private npm package `novafabric-showcase` was considered and is not done: it is never
+published, so its name reaches no user.
 
 ### Compatibility matrix *(experimental)*
 
@@ -3006,7 +3057,8 @@ keep working either way.
   region. Results that arrive late do not move the highlight to another entry. Focus stays inside the
   palette and returns to where you were when it closes.
 - **Dialogs** (confirmations, keyboard reference) are named by their title, take focus when they
-  open, keep `Tab` inside, and give focus back on close.
+  open, keep `Tab` inside, and give focus back on close. Confirmations are built on Radix Dialog;
+  where one says in a sentence what the action does, a screen reader hears it after the title.
 - **Toasts** are a polite live region. Each is spoken with its tone in words ("Error: …",
   "Success: …"). Hovering or focusing a toast stops the auto-dismiss.
 - **Verification verdicts are spoken, not only coloured.** In the Evidence list the manifest
@@ -3028,6 +3080,9 @@ keep working either way.
   in the eval trend and reads *fail* in the eval history; an eval run's metrics read *passed* or
   *failed*, and a significant change in an eval comparison reads *significant*; an old entry under
   **Resume Last Session** reads *may be stale*.
+- **Chart series differ by more than colour.** On the Analytics, Reports and Dashboards charts the
+  first series is solid; each further line has its own dash and point shape, each further bar its
+  own hatch, and the legend shows the same mark. Exported SVG and PNG images keep them.
 - **A selected control has a bar and says that it is selected.** The chosen filter, view, time range,
   file, report, asset, version or run carries a bar on its bottom edge, the same one in every view
   and in the sidebar, and a screen reader hears it as pressed, selected or current (WCAG 1.4.1, 4.1.2). The bar is
@@ -3343,19 +3398,17 @@ in a real high-contrast session.
 
 ### Known gaps
 
-- **Live Topology's table stops at the clusters** *(a table of nodes and edges is future design)*. Its
-  **Table** view lists each cluster with its number of agents and links; the nodes inside a
-  cluster and the edges between them are only drawn, with no structured table for screen readers or
-  keyboard-only use. The Lineage view does have one: its **Table** view *(experimental)*, see the
-  Lineage explorer section.
+- **Live Topology's tables do not list links between single agents of different clusters.** Its
+  **Table** view lists a cluster's agents and the links between them, and only counts the links
+  to other clusters (see *Agents and links as tables* above).
 - **No manual screen-reader or zoom verification** *(not done)*: NVDA/VoiceOver output, a
   manual 200 % zoom review (the automated reflow check above is not one), Windows high-contrast
   (`forced-colors`) mode in a real session. Real-screen-reader results are NOT_RUN.
 - **Colour-only state was checked by reading the code, not by a person.** Every use of a status
   colour in the dashboard's components was read, and the places found were fixed (see *Status
-  marks have a shape and a name* above). Not covered: the live topology viewer, a separate package;
-  and the series of the dashboard charts, which are matched to their legend by colour (the name
-  also shows on hover).
+  marks have a shape and a name* above). In the live topology viewer, a separate package, the 3D view's live badge now reads **LIVE** or
+  **GO LIVE** and its connection mark has a name. Its two canvases still use colour alone for a node's
+  kind (graph) and latency (3D view); the **Table** view states the kind in words, not the latency.
 - **The other accessibility checks cover only part of the 30 views** (shell, sidebar, dialogs,
   palette, toasts, Evidence list, data table, form labels everywhere; then the run **Events**
   view and failed-runs strip, the per-check verification list, the replay workspace, the

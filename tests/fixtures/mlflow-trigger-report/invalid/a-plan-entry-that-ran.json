@@ -1,0 +1,78 @@
+{
+  "schema_version": "0.1.0",
+  "trigger_id": "sha256:1111111111111111111111111111111111111111111111111111111111111111",
+  "policy_digest": "sha256:1111111111111111111111111111111111111111111111111111111111111111",
+  "state": "insufficient_evidence",
+  "reasons": [
+    "unknown_runs",
+    "selection_not_stated"
+  ],
+  "authenticity": "unauthenticated",
+  "scorer_version_basis": "declared",
+  "coverage": {
+    "expected": 1,
+    "evaluated": 0,
+    "passed": 0,
+    "failed": 0,
+    "unknown": 1,
+    "unknown_by_reason": {
+      "no_receipt": 1
+    },
+    "scored_not_listed": 0,
+    "selection": "unknown",
+    "pass_rate_among_evaluated_runs": null,
+    "runs_without_a_capsule": null
+  },
+  "freshness": {
+    "as_of": "2026-01-02T00:00:00+00:00",
+    "max_score_age_seconds": 86400,
+    "oldest_score_time": null,
+    "newest_score_time": null,
+    "oldest_receipt_time": null,
+    "newest_receipt_time": null,
+    "watermark": null
+  },
+  "receipts": [],
+  "runs": [
+    {
+      "run_id": "01HZY000000000000000000001",
+      "capsule": "capsule-1",
+      "outcome": null,
+      "reason": "no_receipt",
+      "binding": null
+    }
+  ],
+  "alarm": {
+    "schema_version": "0.1.0",
+    "metric": "correct",
+    "verdict": "inconclusive",
+    "fired": false,
+    "baseline_n": 5,
+    "window_n": 0,
+    "baseline_successes": 4,
+    "window_successes": 0,
+    "sprt": {},
+    "population": {
+      "expected": 1,
+      "unknown": 1,
+      "scored_not_listed": 0,
+      "selection": "unknown"
+    }
+  },
+  "plan": [
+    {
+      "check": "canary",
+      "command": null,
+      "status": "ran"
+    }
+  ],
+  "checked": [
+    "baseline_pin"
+  ],
+  "not_checked": [
+    "mlflow_not_read",
+    "no_receipt_to_check",
+    "no_score_to_check",
+    "no_run_evaluated"
+  ]
+}

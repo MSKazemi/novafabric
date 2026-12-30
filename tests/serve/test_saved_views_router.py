@@ -190,6 +190,30 @@ def test_delete_by_another_views_name_is_404_and_deletes_nothing(
     assert client.delete("/api/views/alpha", headers=AUTH_HEADERS).status_code == 200
 
 
+def test_the_routes_refuse_a_linked_project_views_directory(
+    tmp_path: Path, client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from novafabric.views import SavedView, save_view
+
+    elsewhere, project = tmp_path / "elsewhere", tmp_path / "project"
+    view = SavedView.model_validate({
+        "view_id": "theirs", "name": "theirs", "query": {"select": ["count()"]},
+        "created_at": "2026-07-15T10:00:00Z",
+    })
+    save_view(view, elsewhere)
+    (project / ".novafabric").mkdir(parents=True)
+    (project / ".novafabric" / "views").symlink_to(elsewhere, target_is_directory=True)
+    monkeypatch.delenv("NOVAFABRIC_VIEWS_DIR")
+    monkeypatch.chdir(project)
+
+    assert _save(client, name="mine", f="status:error").status_code == 422  # type: ignore[attr-defined]
+    deleted = client.delete("/api/views/theirs", headers=AUTH_HEADERS)
+
+    assert deleted.status_code == 422, deleted.text
+    assert "is a link" in deleted.json()["detail"]
+    assert [p.name for p in elsewhere.iterdir()] == ["theirs.yaml"]
+
+
 def test_routes_are_classified() -> None:
     from novafabric.serve.authz import ROUTE_SCOPES, Scope
 

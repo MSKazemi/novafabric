@@ -95,7 +95,7 @@ def test_run_history_of_a_whole_store_carries_no_notice(small: TestClient) -> No
     assert "truncation" not in body and "notes" not in body
     assert 'filename="run-history.csv"' in csv_file.headers["content-disposition"]
     assert "x-nova-report-truncated" not in csv_file.headers
-    assert csv_file.text.splitlines()[0].endswith("seal_invalid")
+    assert csv_file.text.splitlines()[0].endswith(",seal_invalid,capture_gaps")
 
 
 def test_run_history_csv_holds_every_run_read(tmp_path: Path) -> None:

@@ -350,12 +350,14 @@ def _k8s_spec(tmp_path: Path) -> RunnerJobSpec:
     )
 
 
-def _k8s_calls(pods_stdout: bytes, pods_rc: int = 0) -> list[subprocess.CompletedProcess[bytes]]:
+def _k8s_calls(
+    pods_stdout: bytes, pods_rc: int = 0, pods_stderr: bytes = b""
+) -> list[subprocess.CompletedProcess[bytes]]:
     ok = subprocess.CompletedProcess([], 0, b"", b"")
     return [
         subprocess.CompletedProcess([], 0, b"job/x created\n", b""),
         subprocess.CompletedProcess([], 0, json.dumps({"status": {"succeeded": 1}}).encode(), b""),
-        subprocess.CompletedProcess([], pods_rc, pods_stdout, b""),
+        subprocess.CompletedProcess([], pods_rc, pods_stdout, pods_stderr),
         ok, ok, ok,  # logs, cp, delete
     ]
 
@@ -383,7 +385,10 @@ class TestKubernetesImageDigest:
         assert set(block) == {"reference", "unresolved_reason"}
 
     def test_no_pod_is_unresolved(self, tmp_path: Path) -> None:
-        calls = _k8s_calls(b"", pods_rc=1)[:3] + [subprocess.CompletedProcess([], 0, b"", b"")]
+        no_pod = b"error executing jsonpath: array index out of bounds: index 0, length 0"
+        calls = _k8s_calls(b"", pods_rc=1, pods_stderr=no_pod)[:3] + [
+            subprocess.CompletedProcess([], 0, b"", b"")
+        ]
         with patch("subprocess.run", side_effect=calls):
             result = KubernetesRunner().run(_k8s_spec(tmp_path))
         assert "pod_name" not in result.runner_metadata

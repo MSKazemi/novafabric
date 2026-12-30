@@ -447,6 +447,44 @@ file, or followed it. Outside capture the call does nothing and returns `None`.
 
 [`examples/skill-check`](../examples/skill-check/) is a runnable demo.
 
+### `record.external_prompt(prompt, *, requested_ref, registry="mlflow")`
+
+*Experimental; not in a release yet.*
+
+Records the version of a prompt your code loaded from the MLflow Prompt Registry.
+Call it where you load the prompt, with the object MLflow returned and the URI
+you asked for:
+
+```python
+prompt = mlflow.genai.load_prompt("prompts:/triage@production")
+record.external_prompt(prompt, requested_ref="prompts:/triage@production")
+```
+
+NovaFabric reads `name`, `version` and `template` from that object. It does not
+import `mlflow`, open a connection or look the alias up: the alias may have moved,
+and a cached object is what your run had. Under `nova capture` it appends one
+`assets.jsonl` line with `registry: "mlflow"` and a
+[`resolved-asset-ref`](../schemas/resolved-asset-ref.schema.json) record of type
+`mlflow-prompt`, and returns that record. Moving the alias later does not change
+the capsule, and `lineage.jsonl` gets a `consumed` edge to the version.
+
+- **This is what your application reported,** not something NovaFabric saw MLflow
+  hold. It also does not show that the text reached the model.
+- **The template is not written,** only its SHA-256 (of the text, or of the chat
+  messages as JSON with sorted keys). The digest of a short prompt can be guessed
+  by trying texts. It is not comparable with a local registry `content_hash`, and
+  does not cover model configuration or response format. The MLflow tracking URI
+  is not stored.
+- `requested_ref` is `prompts:/<name>/<version>` or `prompts:/<name>@<alias>`.
+  Any other string is not recorded, and neither is a `registry` that is not a
+  short name (letters, digits, `.`, `_`, `-`) or is `local`. The call returns
+  `None`, and the log does not quote the value.
+- If the object cannot be read, or holds another name or version than the URI
+  names, the line says `resolved_version: "unknown"` and the call returns `None`.
+- [`nova diff`](cli-reference.md#nova-diff-capsule-a-capsule-b) compares these
+  like other recorded assets, apart from a local prompt of the same name.
+- Outside capture it does nothing. It never raises.
+
 ### `record.wrap_retriever(fn, *, vector_store, collection=None, operation="query")`
 
 Wraps any sync callable retriever; emits `VectorRetrievalStarted` before the

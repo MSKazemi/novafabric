@@ -173,7 +173,8 @@ test.describe('replay error states (#269)', () => {
     await expect(toast).toBeVisible();
     await expect(toast).not.toContainText(/failed|success/i);
     await expect(successToasts(page)).toHaveCount(0);
-    // A 403 keeps the session: the shell is still there.
+    // A 403 keeps the session: the dialog stays open, and behind it the shell is still there.
+    await page.getByRole('dialog', { name: 'Run forensic replay' }).getByRole('button', { name: 'Cancel' }).click();
     await expect(nav(page)).toBeVisible();
   });
 

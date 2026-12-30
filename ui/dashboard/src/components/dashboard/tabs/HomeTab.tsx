@@ -11,6 +11,7 @@ import { usePolling } from '../../../lib/usePolling';
 import type { Tab } from '../Sidebar';
 import { FEATURE_CAPABILITY, isUnavailable, unavailableProps, useCapabilityStale, useCapabilityState } from '../../../lib/featureGate';
 import FeatureUnavailable from '../../ui/FeatureUnavailable';
+import CaptureGapNotice, { type CaptureGapCounts } from '../../ui/CaptureGapNotice';
 import { LoadFailedNotice } from '../../ui/SuggestionsNotice';
 import StatusMark, { type StatusTone } from '../../ui/primitives/StatusMark';
 import { toneFor } from '../../ui/primitives/StatusPill';
@@ -102,15 +103,19 @@ function focusIsFree(): boolean {
 
 // ── Sub-components ────────────────────────────────────────────────────
 
-function StatusPill({ ok, label }: { ok: boolean; label: string }) {
+function StatusPill({ ok, label, onOpen }: { ok: boolean; label: string; onOpen?: () => void }) {
+  const look = 'flex items-center gap-1.5 text-[11px] text-[var(--color-text-faint)]';
+  const mark = (
+    <span className={clsx(
+      'w-1.5 h-1.5 rounded-full shrink-0',
+      ok ? 'bg-[var(--color-status-success)]' : 'bg-[var(--color-status-failure)]',
+    )} aria-hidden="true" />
+  );
+  if (!onOpen) return <span className={look}>{mark}{label}</span>;
   return (
-    <span className="flex items-center gap-1.5 text-[11px] text-[var(--color-text-faint)]">
-      <span className={clsx(
-        'w-1.5 h-1.5 rounded-full shrink-0',
-        ok ? 'bg-[var(--color-status-success)]' : 'bg-[var(--color-status-failure)]',
-      )} aria-hidden="true" />
-      {label}
-    </span>
+    <button type="button" onClick={onOpen} className={clsx(look, 'min-h-6 underline underline-offset-2 rounded-sm')}>
+      {mark}{label}
+    </button>
   );
 }
 
@@ -337,7 +342,7 @@ export default function HomeTab({ onNavigate, onOpenRun }: {
   const [evidenceTry, setEvidenceTry] = useState(0);
   const [costTry, setCostTry] = useState(0);
   const [healthTry, setHealthTry] = useState(0);
-  const [costSummary, setCostSummary] = useState<{ cost_usd: number | null; calls: number | null; available: boolean; refusal: string | null; costAtLeast: boolean; callsAtLeast: boolean; unchecked: boolean } | null>(null);
+  const [costSummary, setCostSummary] = useState<{ cost_usd: number | null; calls: number | null; available: boolean; refusal: string | null; costAtLeast: boolean; callsAtLeast: boolean; unchecked: boolean; gaps: CaptureGapCounts } | null>(null);
 
   // The run whose button should have the focus: the one opened before Back, or
   // the one focused when a refresh replaces the list.
@@ -439,7 +444,7 @@ export default function HomeTab({ onNavigate, onOpenRun }: {
     if (!getConnection().token) return;
     authedFetch('/api/cost/report?days=7')
       .then(r => r.ok ? r.json() : Promise.reject(new Error(`HTTP ${r.status}`)))
-      .then((data: { ok?: boolean; totals?: { cost_usd: number | null } | null; by_model?: Array<{ calls: number }>; aggregate?: CostAggregate }) => {
+      .then((data: CaptureGapCounts & { ok?: boolean; totals?: { cost_usd: number | null } | null; by_model?: Array<{ calls: number }>; aggregate?: CostAggregate }) => {
         setCostError(null);
         if (data.ok) {
           // Capsules left unread: no calls were counted, which is not zero calls.
@@ -454,8 +459,10 @@ export default function HomeTab({ onNavigate, onOpenRun }: {
             available: true,
             refusal: refused ? (data.aggregate?.reason ?? 'cost not computable') : null,
             // Runs that could not be read, or unpriced calls: the figures are not the whole.
-            costAtLeast: !!data.aggregate?.notes?.cost_is_lower_bound,
-            callsAtLeast: !!data.aggregate?.notes?.unreadable_runs,
+            // A run that could not record every call leaves both figures low.
+            costAtLeast: !!data.aggregate?.notes?.cost_is_lower_bound || !!data.runs_with_capture_gaps,
+            callsAtLeast: !!data.aggregate?.notes?.unreadable_runs || !!data.runs_with_capture_gaps,
+            gaps: data,
             unchecked: data.aggregate?.notes?.unreadable_runs_checked === false,
           });
         }
@@ -506,18 +513,18 @@ export default function HomeTab({ onNavigate, onOpenRun }: {
                 <StatusPill ok={false} label="Run counts withheld — index incomplete" />
               </span>
             ) : (
-              <StatusPill ok={counts.failedRuns === 0} label={counts.failedRuns === 0 ? 'No failed runs' : `${counts.failedRuns} failed run${counts.failedRuns === 1 ? '' : 's'}`} />
+              <StatusPill ok={counts.failedRuns === 0} label={counts.failedRuns === 0 ? 'No failed runs' : `${counts.failedRuns} failed run${counts.failedRuns === 1 ? '' : 's'}`} onOpen={counts.failedRuns ? () => onNavigate('runs') : undefined} />
             )}
             {storeIncomplete !== null ? (storeIncomplete > 0 && (
               <span data-testid="home-incomplete" title="Captures that stopped before their final manifest, in the whole store; nova validate fails them. They are also counted by recorded status.">
-                <StatusPill ok={false} label={`${storeIncomplete} capture${storeIncomplete === 1 ? '' : 's'} incomplete`} />
+                <StatusPill ok={false} label={`${storeIncomplete} capture${storeIncomplete === 1 ? '' : 's'} incomplete`} onOpen={() => onNavigate('runs')} />
               </span>
             )) : recentIncomplete > 0 && (
               <span data-testid="home-recent-incomplete" title="A capture that stopped before its final manifest; nova validate fails it.">
-                <StatusPill ok={false} label={`${recentIncomplete} recent capture${recentIncomplete === 1 ? '' : 's'} incomplete`} />
+                <StatusPill ok={false} label={`${recentIncomplete} recent capture${recentIncomplete === 1 ? '' : 's'} incomplete`} onOpen={() => onNavigate('runs')} />
               </span>
             )}
-            <StatusPill ok={counts.pendingEval === 0} label={counts.pendingEval === 0 ? 'No pending evals' : `${counts.pendingEval} pending eval`} />
+            <StatusPill ok={counts.pendingEval === 0} label={counts.pendingEval === 0 ? 'No pending evals' : `${counts.pendingEval} pending eval`} onOpen={counts.pendingEval ? () => onNavigate('registry') : undefined} />
             {/* Reachability only: the stats call just answered (or, if the latest poll
                 failed, did not). It says nothing about registry integrity. */}
             <StatusPill ok={!error} label={error ? 'Registry unreachable' : 'Registry reachable'} />
@@ -535,6 +542,17 @@ export default function HomeTab({ onNavigate, onOpenRun }: {
           <span className="text-[var(--color-text-faint)]">auto-refresh 30s</span>
         </span>
       </div>
+      {counts && (
+        <details className="px-1 text-[11px] text-[var(--color-text-faint)]">
+          <summary className="cursor-pointer min-h-6 w-fit">What these counts mean</summary>
+          <ul className="mt-1 space-y-1">
+            <li>Failed runs: every run whose recorded status is not success, also aborted and still running ones. Runs filters by one status at a time, so the count opens the whole list.</li>
+            <li>Captures: those counted here stopped before their final manifest. Runs has no filter for them; its list marks each one. An older server counts only the recent runs.</li>
+            <li>Pending eval: assets in staging, listed in the Registry.</li>
+            <li>Registry reachable: the last request for these counts was answered. It says nothing about its integrity.</li>
+          </ul>
+        </details>
+      )}
 
       {/* Journey cards */}
       {/* As many columns as fit: the open sidebar takes part of the window's width. */}
@@ -611,6 +629,8 @@ export default function HomeTab({ onNavigate, onOpenRun }: {
           />
         )}
       </div>
+
+      <CaptureGapNotice source={costSummary?.gaps} />
 
       {evidenceAbsent && (
         <FeatureUnavailable {...unavailableProps(FEATURE_CAPABILITY.homeEvidence, evidenceAbsent)} />

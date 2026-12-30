@@ -204,6 +204,8 @@ class WidgetDataResponse(BaseModel):
     truncated: bool
     #: Why rows are missing, and what to do about it. Sent only when they are.
     truncated_reasons: list[str] | None = None
+    #: What the score figures do not say. Sent only when there is something to say.
+    score_caveats: list[str] | None = None
     index: dict[str, Any]
     derived: list[DerivedColumn]
     cli_equivalent: str
@@ -663,7 +665,7 @@ def build_dashboards_router(
                 # load_widget already ran this; kept so a refusal stays a 422.
                 raise HTTPException(status_code=422, detail=str(exc)) from exc
             try:
-                result = run_query(plan, capsule_dir, limits=limits)
+                result = run_query(plan, capsule_dir, limits=limits, note_scores=True)
             except (QueryParseError, QueryExecutionError, UnknownQueryEngineError) as exc:
                 raise HTTPException(status_code=422, detail=str(exc)) from exc
             except ValueError as exc:

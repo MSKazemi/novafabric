@@ -639,7 +639,12 @@ nova capture \
 | `resources` | no | Container resources block (requests and limits): a JSON object, `--runner-option resources='{"limits":{"memory":"4Gi"}}'`. Anything else is refused before the Job is submitted |
 | `poll_interval_s` | no | Job status poll interval in seconds. Default 2.0 |
 | `extra_env` | no | Dict of env vars to place in the pod. **The submitting shell's environment is not inherited** — see below |
+| `security_profile` | no | **Experimental.** `restricted`: run as non-root, drop every capability and use the runtime's default seccomp profile. See **Restricted clusters** below |
 | `secret_env` | no | **Experimental.** Variables filled from a Kubernetes `Secret`: `NAME=SECRET:KEY[,NAME2=SECRET2:KEY2]`, or a JSON object of strings. The Job carries `valueFrom.secretKeyRef`, never the value — see below |
+
+Any other key is refused before the Job is submitted (`WorkloadNotStarted`, exit code 127),
+so that a misspelt `security_profile` cannot run a Job without the hardening. Earlier
+versions ignored it.
 
 **Example resources block:**
 
@@ -668,11 +673,26 @@ runners:
 | The Job failed and no pod says how: the pod was deleted or replaced, the lookup failed, or the container itself exited 0 | `aborted`, `OutcomeUnknown` | 1, a placeholder |
 | The Job was deleted while it was watched | `aborted`, `KilledBySignal` | 1 |
 | The deadline passed | `aborted`, `Timeout` | 124 |
+| The deadline passed and the Job's status was never read (RBAC, API server) | `aborted`, `Timeout`; the message says whether the workload completed is not known | 124 |
+| The deadline passed and the Job had no pod (pod admission, quota, permissions) | `aborted`, `Timeout`; the message says there was no pod | 124 |
+| The image cannot start the command (`StartError`, `ContainerCannotRun`) | `failure`, `WorkloadNotStarted` | 127 |
 | The container cannot start (missing Secret or key, unreadable image name) | `failure`, `WorkloadNotStarted` | 127 |
 | `kubectl apply` was refused (RBAC, an invalid manifest) | `failure`, `WorkloadNotStarted` | 125 |
 
-The pod is never restarted (`restartPolicy: Never`, `backoffLimit: 0`). These cases are
-tested with a faked `kubectl`, not against a live cluster.
+The pod is never restarted (`restartPolicy: Never`, `backoffLimit: 0`). If the Job
+nevertheless had more than one pod, output is read from one of them only: the capsule says
+`metadata.workload_output: incomplete`, and the warning in `outputs/stderr.txt` gives the
+number.
+A pod lookup that fails is reported as a failed lookup, with `kubectl`'s reason, not as a
+missing pod. These cases are tested with a faked `kubectl`, not against a live cluster.
+
+**Restricted clusters** (experimental). By default the Job does not require a non-root user,
+so a namespace that enforces the `restricted` Pod Security Standard refuses its pod.
+`--runner-option security_profile=restricted` sets `runAsNonRoot: true`, drops all
+capabilities and asks for the `RuntimeDefault` seccomp profile. It sets no user id, so the
+image must declare a non-root numeric `USER`, or the platform must assign one, as
+OpenShift's `restricted-v2` SCC does. This manifest has not been admitted by a live
+restricted namespace or an OpenShift cluster.
 
 > ### ⚠ Wire-level capture does not run under the Kubernetes runner
 >

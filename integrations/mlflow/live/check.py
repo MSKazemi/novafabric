@@ -672,6 +672,12 @@ def _(live: Live) -> None:
         return found["state"], found["reason"], found["capsule"], found["mlflow"]
 
     expect(item("outcome")[0], "same", "the outcome")
+    said = live.nova("compare", capsule, run_id, tracking_uri=live.relay.url)
+    theirs = {s["source"]: s for s in said["sources"]}["mlflow"]["denominator"]
+    expect((theirs["basis"], theirs["executions"]), ("mlflow_trace_size_stats", None),
+           "what MLflow states of the traces it stored")
+    bounds = {i["item"]: i["lower_bound"] for i in said["items"]}
+    expect(bounds["model_calls"][-1], "mlflow", "MLflow's count is a lower bound")
     expect(item("tool_calls"), ("same", None, 1, 1), "one tool call on both sides")
     # One model call was traced in the run's own experiment and one in another.
     expect(item("model_calls"), ("different", None, 1, 2), "the model calls")
@@ -859,6 +865,68 @@ def _(live: Live) -> None:
     population = alarm("right", names, names[:-1], 1)["alarm"]["population"]
     expect((population["scored_not_listed"], population["selection"]["candidates"]),
            (1, len(names)), "a scored run that was left out")
+
+
+@check("trigger", "saved scores trigger, or do not; an edited score is new evidence and a "
+                  "deleted one leaves the run unknown")
+def _(live: Live) -> None:
+    env = {**live.env, "MLFLOW_TRACKING_URI": live.url}
+    names = list(live.capsules)
+    made = json.loads(_run([live.python, str(HERE / "evaluate.py"), live.experiment,
+                            str(len(names))], env=env, timeout=180, cwd=live.work).splitlines()[-1])
+    capsules = [str(live.capsules[name]) for name in names]
+
+    def receipts(answer: str) -> list[dict[str, Any]]:
+        return [live.nova("scores", capsule, trace, tracking_uri=live.relay.url,
+                          scorer_versions={"exact_match": "v1"})
+                for capsule, trace in zip(capsules, made[answer], strict=True)]
+
+    def trigger(saved: list[dict[str, Any]], previous: object = None) -> dict[str, Any]:
+        return live.nova("trigger", capsules, saved, capsules[0], previous=previous)
+
+    right = trigger(receipts("right"))
+    expect((right["state"], right["reasons"], right["coverage"]["evaluated"]),
+           ("quiet", [], len(names)), "all passed")
+    first = trigger(receipts("wrong"))
+    expect((first["state"], bool(first["plan"])), ("triggered", True), "failed scores")
+    expect(trigger(receipts("wrong"), first)["reasons"], ["no_new_evidence"], "nothing new")
+
+    trace = made["wrong"][0]
+    (feedback,) = [a for a in live.trace(trace)["trace_info"]["assessments"] if "feedback" in a]
+    path = f"3.0/mlflow/traces/{trace}/assessments/{feedback['assessment_id']}"
+    live.api("PATCH", path,
+             {"assessment": {"assessment_id": feedback["assessment_id"],
+                             "trace_id": trace, "feedback": {"value": True}},
+              "update_mask": "feedback"})
+    edited = trigger(receipts("wrong"), first)
+    expect(("no_new_evidence" in edited["reasons"], edited["coverage"]["passed"]),
+           (False, 1), "an edited score")
+    live.api("DELETE", path)
+    gone = trigger(receipts("wrong"))
+    expect(gone["coverage"]["unknown_by_reason"], {"no_score": 1}, "a deleted score")
+
+
+@check("prompt", "the prompt version a run loaded is recorded from MLflow's own object: a moved "
+                 "alias gives the new version, and no template is stored")
+def _(live: Live) -> None:
+    root = live.work / "prompted"
+    env = {**live.env, "MLFLOW_TRACKING_URI": live.url}
+    _run([live.nova_command, "capture", "--output-dir", str(root), "--",
+          live.python, str(HERE / "prompt_app.py")], env=env, timeout=180, cwd=live.work)
+    (manifest,) = root.glob("*/capsule.yaml")
+    lines = _lines(manifest.parent / "assets.jsonl")
+    bound = [(line["asset_ref"], line["resolution"]["resolved_via"]) for line in lines[:3]]
+    expect(bound, [("live-triage@1", "label"), ("live-triage@2", "label"),
+                   ("live-chat@1", "explicit-version")], "the versions the run loaded")
+    first = "sha256:" + hashlib.sha256(b"TEMPLATE-ONE {{ text }}").hexdigest()
+    expect(lines[0]["resolution"]["resolved_content_hash"], first, "the first template's digest")
+    expect([line["resolved_version"] for line in lines[3:]], ["unknown"], "a wrong reference")
+    edges = _lines(manifest.parent / "lineage.jsonl")
+    consumed = {e["target"].get("asset_ref") for e in edges if e["edge_type"] == "consumed"}
+    expect({ref for ref, _via in bound} <= consumed, True, "the lineage edges")
+    kept = [p.name for p in manifest.parent.rglob("*")
+            if p.is_file() and b"TEMPLATE-" in p.read_bytes()]
+    expect(kept, [], "files that hold a template")
 
 
 # -- checks: traces from MLflow --------------------------------------------------------

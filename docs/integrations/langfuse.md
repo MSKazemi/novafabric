@@ -18,6 +18,8 @@ Send the call metadata of one Run Capsule to an OTLP/HTTP JSON traces endpoint, 
 by NovaFabric can also be seen in Langfuse. Nothing is sent unless you call it: there is no
 setting or environment variable that turns it on.
 
+The other direction, reading a trace from Langfuse, is [Langfuse import](langfuse-import.md).
+
 ```python
 import base64
 import os

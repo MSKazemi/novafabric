@@ -2,10 +2,11 @@
  * TableView — the anti-hairball. Exact, sortable, searchable cluster list.
  *
  * Reads /topology/cluster-list (plain JSON). Clicking a row, or its button, asks the
- * parent to expand that cluster (and typically switch to the cluster graph view).
+ * parent to expand that cluster (and typically switch to the cluster graph view). The
+ * other button lists the cluster's agents and links here, as tables.
  */
 
-import { useMemo, useState } from "react";
+import { useMemo, useRef, useState } from "react";
 import {
   filterClusters,
   MAX_DRAWN_CLUSTERS,
@@ -13,6 +14,7 @@ import {
   type SortDir,
   type SortKey,
 } from "../../views/clusterTable.js";
+import { ClusterMembers, type Members } from "./ClusterMembers.js";
 import { LoadProblem } from "./LoadProblem.js";
 import { clusterListProblem, useClusterList } from "./useClusterList.js";
 
@@ -22,6 +24,10 @@ interface Props {
   onSelectCluster?: (clusterId: number) => void;
   /** A new value reads the list again (the server's clusters changed). */
   version?: number;
+  /** Ask for one cluster's agents and links; without it the rows offer no list. */
+  onListMembers?: (clusterId: number) => void;
+  onCloseMembers?: () => void;
+  members?: Members | null;
 }
 
 const COLUMNS: Array<{ key: SortKey; label: string }> = [
@@ -40,7 +46,16 @@ const PLAIN_BUTTON: React.CSSProperties = {
   cursor: "pointer",
 };
 
-export function TableView({ token, onSelectCluster, version }: Props): React.ReactElement {
+export function TableView({
+  token,
+  onSelectCluster,
+  version,
+  onListMembers,
+  onCloseMembers,
+  members,
+}: Props): React.ReactElement {
+  const page = useRef<HTMLDivElement>(null);
+  const [focusRequest, setFocusRequest] = useState(0);
   const list = useClusterList(token, version);
   const { rows, error, loading, reload } = list;
   const problem = clusterListProblem(list);
@@ -62,6 +77,13 @@ export function TableView({ token, onSelectCluster, version }: Props): React.Rea
     }
   };
 
+  /** Close the list and give focus back to its row, or to the filter if the row is gone. */
+  const closeMembers = (clusterId: number): void => {
+    const opener = page.current?.querySelector<HTMLElement>(`[data-members-of="${clusterId}"]`);
+    (opener ?? page.current?.querySelector<HTMLElement>('input[type="search"]'))?.focus();
+    onCloseMembers?.();
+  };
+
   const th: React.CSSProperties = {
     textAlign: "left",
     padding: "6px 12px",
@@ -70,7 +92,7 @@ export function TableView({ token, onSelectCluster, version }: Props): React.Rea
   const td: React.CSSProperties = { padding: "5px 12px", borderBottom: "1px solid #f1f5f9" };
 
   return (
-    <div style={{ width: "100%", height: "100%", overflow: "auto", background: "#fff", fontFamily: "monospace", fontSize: 12 }}>
+    <div ref={page} style={{ width: "100%", height: "100%", overflow: "auto", background: "#fff", fontFamily: "monospace", fontSize: 12 }}>
       <div style={{ padding: 12 }}>
         <input
           type="search"
@@ -101,6 +123,15 @@ export function TableView({ token, onSelectCluster, version }: Props): React.Rea
           {problem}
         </LoadProblem>
       )}
+      {members && onListMembers && (
+        <ClusterMembers
+          token={token}
+          members={members}
+          focusRequest={focusRequest}
+          onList={onListMembers}
+          onClose={() => closeMembers(members.clusterId)}
+        />
+      )}
       <table style={{ borderCollapse: "collapse", width: "100%" }}>
         <thead>
           <tr>
@@ -116,6 +147,7 @@ export function TableView({ token, onSelectCluster, version }: Props): React.Rea
                 </button>
               </th>
             ))}
+            {onListMembers && <th style={th}>inside the cluster</th>}
           </tr>
         </thead>
         <tbody>
@@ -137,6 +169,23 @@ export function TableView({ token, onSelectCluster, version }: Props): React.Rea
               </td>
               <td style={td}>{r.agent_count}</td>
               <td style={td}>{r.inter_cluster_edges}</td>
+              {onListMembers && (
+                <td style={td}>
+                  <button
+                    type="button"
+                    data-members-of={r.cluster_id}
+                    aria-label={`list agents and links of cluster ${r.cluster_id}`}
+                    style={{ fontFamily: "monospace", fontSize: 12 }}
+                    onClick={(e) => {
+                      e.stopPropagation(); // the row opens the graph: this stays in the table
+                      setFocusRequest((n) => n + 1);
+                      onListMembers(r.cluster_id);
+                    }}
+                  >
+                    list agents and links
+                  </button>
+                </td>
+              )}
             </tr>
           ))}
         </tbody>

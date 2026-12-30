@@ -38,7 +38,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from novafabric.capture.secrets import redact_secrets_in_text
 from novafabric.interop.mlflow_feedback import TraceClient
@@ -54,7 +54,10 @@ from novafabric.replay._result_content import ResultContent
 
 _log = logging.getLogger(__name__)
 
-SCHEMA_VERSION: Literal["0.1.0"] = "0.1.0"
+#: 0.2.0 added the two times of a score. A 0.1.0 receipt has none: its age is unknown.
+SCHEMA_VERSION: Literal["0.2.0"] = "0.2.0"
+#: The last millisecond of year 9999.
+_MAX_TIME_MS = 253_402_300_799_999
 UNKNOWN = "unknown"
 _MAX_ASSESSMENTS = 1000
 _MAX_CHARS = 128
@@ -86,6 +89,9 @@ class ScoreEntry(BaseModel):
     #: Keyed digest of everything compared later; None when no digest can be made.
     fingerprint: str | None
     grade: Literal["imported_unverified"] = "imported_unverified"
+    #: Milliseconds since 1970 as MLflow reported them; whoever writes a score can set them.
+    create_time_ms: int | None = Field(default=None, ge=0, le=_MAX_TIME_MS)
+    last_update_time_ms: int | None = Field(default=None, ge=0, le=_MAX_TIME_MS)
 
 
 class ScoreReceipt(BaseModel):
@@ -93,7 +99,7 @@ class ScoreReceipt(BaseModel):
 
     model_config = ConfigDict(extra="forbid", frozen=True)
 
-    schema_version: Literal["0.1.0"] = SCHEMA_VERSION
+    schema_version: Literal["0.1.0", "0.2.0"] = SCHEMA_VERSION
     mlflow_trace_id: str
     capsule_run_id: str
     capsule_digest: str
@@ -104,6 +110,15 @@ class ScoreReceipt(BaseModel):
     dataset_split: str
     scores: tuple[ScoreEntry, ...]
     created_at: str
+
+    @model_validator(mode="after")
+    def _no_times_before_0_2_0(self) -> ScoreReceipt:
+        if self.schema_version == "0.1.0" and any(
+            s.create_time_ms is not None or s.last_update_time_ms is not None
+            for s in self.scores
+        ):
+            raise ValueError("score times need schema_version 0.2.0")
+        return self
 
 
 class ScoreCheck(BaseModel):
@@ -122,6 +137,10 @@ def _text(raw: str | None) -> str:
     if not raw or not raw.strip():
         return UNKNOWN
     return redact_secrets_in_text(raw.strip())[:_MAX_CHARS]
+
+
+def _time_ms(raw: object) -> int | None:
+    return raw if type(raw) is int and 0 <= raw <= _MAX_TIME_MS else None
 
 
 def _digest(policy: ResultContent, value: Any, kind: str) -> str | None:
@@ -212,6 +231,8 @@ def _entry(
         error=error is not None,
         valid=valid,
         fingerprint=_digest(policy, compared, "fingerprint"),
+        create_time_ms=_time_ms(getattr(item, "create_time_ms", None)),
+        last_update_time_ms=_time_ms(getattr(item, "last_update_time_ms", None)),
     )
 
 

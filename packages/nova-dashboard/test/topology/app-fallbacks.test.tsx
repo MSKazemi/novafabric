@@ -159,7 +159,9 @@ describe("without WebGL", () => {
     await act(async () => { row.click(); });
     expect(container.querySelector("tbody tr")?.textContent).toContain("cluster 7");
     expect(button("Table").getAttribute("aria-pressed")).toBe("true");
-    expect(row.querySelector("button")).toBeNull();
+    // The cluster's name opens nothing; the list button beside it works without WebGL.
+    expect(row.querySelector("td button")).not.toBeNull();
+    expect(row.querySelector("td")!.querySelector("button")).toBeNull();
   });
 
   it("disables the graph and 3D views with the reason", async () => {

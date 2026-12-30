@@ -1,0 +1,54 @@
+{
+  "schema_version": "0.3.0",
+  "mlflow_run_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "mlflow_source": null,
+  "mlflow_run": "found",
+  "mlflow_traces": 2,
+  "mlflow_untyped_spans": 0,
+  "items": [
+    {
+      "item": "tool_calls",
+      "state": "same",
+      "sides": [],
+      "reason": null,
+      "capsule": 2,
+      "mlflow": 2,
+      "lower_bound": [
+        "capsule",
+        "mlflow"
+      ]
+    }
+  ],
+  "sources": [
+    {
+      "source": "capsule",
+      "capture_mode": "otel-import",
+      "capture_level": "unknown",
+      "denominator": {
+        "model_calls": null,
+        "tool_calls": null,
+        "spans": 7,
+        "basis": "import_spans_seen"
+      },
+      "limits": [
+        "import_scope"
+      ]
+    },
+    {
+      "source": "mlflow",
+      "capture_mode": "mlflow-stored-traces",
+      "capture_level": "unknown",
+      "denominator": {
+        "spans": 17,
+        "executions": null,
+        "basis": "mlflow_trace_size_stats"
+      },
+      "limits": [
+        "sampling_not_visible",
+        "export_drops_not_visible",
+        "deleted_traces_not_visible"
+      ]
+    }
+  ],
+  "independent_outcome": "unsupported"
+}

@@ -213,3 +213,31 @@ def _gone(pid: int, within: float) -> bool:
             return True
         time.sleep(0.05)
     return False
+
+
+@pytest.mark.parametrize("exc", [KeyboardInterrupt(), SystemExit(143)], ids=["ctrl-c", "sigterm"])
+def test_an_interrupted_container_capture_says_output_is_incomplete(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, exc: BaseException
+) -> None:
+    """``docker`` and ``kubernetes`` store no output when interrupted; the CLI says so."""
+    from typer.testing import CliRunner
+
+    from novafabric.cli.main import app
+    from novafabric.runners._types import interrupted_job_result
+
+    def interrupted(self: CaptureOrchestrator, *args: object, **kwargs: object) -> None:
+        attach_interrupted_result(exc, interrupted_job_result(exc, runner_metadata={
+            "output_capture": "incomplete", "incomplete_streams": ["stdout", "stderr"],
+        }))
+        raise exc
+
+    monkeypatch.setenv("NOVAFABRIC_HOME", str(tmp_path / "home"))
+    monkeypatch.setattr(CaptureOrchestrator, "run", interrupted)
+
+    done = CliRunner().invoke(
+        app, ["capture", "--output-dir", str(tmp_path / "runs"), "true"]
+    )
+
+    assert "Output is incomplete: part of the command's stdout and stderr" in " ".join(
+        done.output.split()
+    )

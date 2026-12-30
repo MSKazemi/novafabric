@@ -280,10 +280,10 @@ def pinned_block_from_capsule(capsule_dir: Path) -> PinnedBlock:
         calls = read_logical_model_calls(calls_path, required=True)
         if calls:
             first = calls[0]
-            request_model = str(first.get("gen_ai.request.model", "unknown"))
             model = PinnedModel(
-                request_model=request_model,
-                response_model=str(first.get("gen_ai.response.model", request_model)),
+                request_model=str(first.get("gen_ai.request.model", "unknown")),
+                # Never the requested model: that would sign for a model nothing named.
+                response_model=str(first.get("gen_ai.response.model", "unknown")),
                 model_digest=_shared_pin([_sha256_pin(c.get("model_digest")) for c in calls]),
                 seed=_shared_pin([_int_pin(c.get("gen_ai.request.seed")) for c in calls]),
                 temperature=_shared_pin(

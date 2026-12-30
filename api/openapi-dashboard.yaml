@@ -2024,6 +2024,13 @@ components:
         schema_version:
           title: Schema Version
           type: string
+        score_caveats:
+          anyOf:
+          - items:
+              type: string
+            type: array
+          - type: 'null'
+          title: Score Caveats
         time_window:
           additionalProperties: true
           title: Time Window
@@ -2148,7 +2155,7 @@ info:
     name: Apache-2.0
   title: NovaFabric Dashboard API (serve)
   version: 0.128.0
-  x-nova-api-contract: '1.12'
+  x-nova-api-contract: '1.13'
   x-nova-capabilities:
     admin_tokens: POST /api/admin/tokens
     alerts: GET /api/alerts/recent

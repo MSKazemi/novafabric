@@ -38,6 +38,9 @@ main {
 /* `transform` makes the stage the box that a fixed dialog fills, instead of the window. */
 .gallery-stage { position: relative; overflow: auto; border: 1px dashed var(--color-border-strong); transform: translateZ(0); }
 
+/* A modal dialog of a stage turns off the pointer for the rest of the page: the gallery stays usable. */
+body { pointer-events: auto !important; }
+
 .gallery-tip { padding: var(--spacing-8); }
 .gallery-tip [role='tooltip'] { opacity: 1; }
 .gallery-row { display: flex; position: relative; width: 12rem; font-size: var(--text-xs); }

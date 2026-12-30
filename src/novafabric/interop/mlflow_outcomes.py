@@ -20,6 +20,11 @@ they name; :func:`window_alarm` passes the result to
 :func:`novafabric.assure.alarm.evaluate`. Neither contacts MLflow or writes
 anything, and ``mlflow`` is not imported.
 
+Each run with a receipt is labelled with how its trace is tied to it: ``derived`` (the trace
+id is the one an export of the run has), ``recorded`` (the capsule's own call records name
+the trace) or ``asserted`` (only the receipt says so). The first two show that ids agree,
+not that the score is about that execution.
+
 The caller names every run that should have a score. A run for which a pass or a
 fail cannot be shown is *unknown*: it is counted, left out of the outcomes, and
 stops a ``no-regression`` verdict. A trace that the receipts put under two
@@ -36,18 +41,21 @@ outputs that earlier scores selected, and stale context in a scored run.
 from __future__ import annotations
 
 from collections import Counter
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from datetime import datetime
 from pathlib import Path
 from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from novafabric._capsule_fs import CapsuleRequiredFileError, read_required_capsule_member
 from novafabric._capsule_incomplete import incomplete_capsule_kind
+from novafabric._lines import parse_jsonl_text
 from novafabric.assure import alarm
 from novafabric.assure.canary import SUPPORTED_REPLAY_MODES
 from novafabric.interop.mlflow_link import MlflowLinkError, _capsule_identity
-from novafabric.interop.mlflow_scores import UNKNOWN, ScoreReceipt
+from novafabric.interop.mlflow_scores import UNKNOWN, ScoreEntry, ScoreReceipt
+from novafabric.otel.genai_emitter import run_span_ids
 
 UnknownReason = Literal[
     "capsule_unusable",
@@ -61,7 +69,15 @@ UnknownReason = Literal[
     "scorer_version_mismatch",
     "scorer_error",
     "not_boolean",
+    # Given only by the drift trigger, whose policy states a source and an age.
+    "old_score",
+    "no_score_time",
+    "future_score",
+    "source_mismatch",
 ]
+Binding = Literal["derived", "recorded", "asserted"]
+#: Why a score cannot count, or ``None``.
+ScoreRule = Callable[[ScoreEntry, ScoreReceipt], "UnknownReason | None"]
 
 
 class RunOutcome(BaseModel):
@@ -73,6 +89,8 @@ class RunOutcome(BaseModel):
     run_id: str | None
     outcome: bool | None
     reason: UnknownReason | None = None
+    #: How the run's receipts are tied to it; ``None``: it has no receipt.
+    binding: Binding | None = None
 
 
 class WindowSelection(BaseModel):
@@ -147,6 +165,7 @@ def _outcome(
     scorer_version: str,
     not_before: datetime | None,
     shared: frozenset[str],
+    refuse: ScoreRule | None,
 ) -> tuple[bool | None, UnknownReason | None]:
     """A recorded failure wins; otherwise any gap makes the run unknown."""
     if not receipts:
@@ -166,7 +185,10 @@ def _outcome(
         if not scores:
             gaps.append("no_score")
         for score in scores:
-            if score.scorer_version != scorer_version:
+            # A score the rule refuses is a gap, whatever its value says.
+            if refuse and (refused := refuse(score, receipt)):
+                gaps.append(refused)
+            elif score.scorer_version != scorer_version:
                 gaps.append("scorer_version_mismatch")
             elif score.error:
                 gaps.append("scorer_error")
@@ -179,6 +201,36 @@ def _outcome(
     if gaps:
         return None, gaps[0]
     return True, None
+
+
+def _recorded_traces(directory: Path) -> set[str]:
+    """The MLflow trace ids the capsule's call records name; none when unreadable."""
+    from novafabric.otel.genai_ingest import MLFLOW_EXTENSION_KEY  # noqa: PLC0415
+
+    named: set[str] = set()
+    for stream in ("model-calls.jsonl", "tool-calls.jsonl"):
+        try:
+            text = read_required_capsule_member(directory / stream, operation="score window")
+        except (CapsuleRequiredFileError, OSError):
+            continue  # nothing is read as a record of the trace
+        for _, record in parse_jsonl_text(text or "")[0]:
+            extensions = record.get("extensions")
+            kept = extensions.get(MLFLOW_EXTENSION_KEY) if isinstance(extensions, dict) else None
+            trace = kept.get("trace_id") if isinstance(kept, dict) else None
+            if isinstance(trace, str):
+                named.add(trace)
+    return named
+
+
+def _binding(directory: Path, run_id: str, receipts: Sequence[ScoreReceipt]) -> Binding | None:
+    """The weakest way one of the run's traces is tied to it."""
+    traces = {receipt.mlflow_trace_id for receipt in receipts}
+    if not traces:
+        return None
+    traces.discard("tr-" + run_span_ids(run_id)[0])
+    if not traces:
+        return "derived"
+    return "recorded" if traces <= _recorded_traces(directory) else "asserted"
 
 
 def _ran_again(manifest: Mapping[str, Any]) -> bool:
@@ -252,6 +304,28 @@ def score_window(
             time (``not_before`` or a receipt's) that is unusable or has no
             UTC offset.
     """
+    return _window(
+        capsule_dirs,
+        receipts,
+        name=name,
+        scorer_version=scorer_version,
+        not_before=not_before,
+        selection=selection,
+        refuse=None,
+    )
+
+
+def _window(
+    capsule_dirs: Sequence[str | Path],
+    receipts: Sequence[ScoreReceipt],
+    *,
+    name: str,
+    scorer_version: str,
+    not_before: datetime | None,
+    selection: WindowSelection | None,
+    refuse: ScoreRule | None,
+) -> ScoreWindow:
+    """:func:`score_window`, with a rule that can refuse single scores."""
     if not capsule_dirs:
         raise ValueError("no capsule given: there is no population to report on")
     if not scorer_version.strip() or scorer_version == UNKNOWN:
@@ -303,10 +377,16 @@ def score_window(
         else:
             ran.append(run_id)
             outcome, reason = _outcome(
-                by_run.get(run_id, []), digest, name, scorer_version, not_before, shared
+                by_run.get(run_id, []), digest, name, scorer_version, not_before, shared, refuse
             )
         runs.append(
-            RunOutcome(capsule=directory.name, run_id=run_id, outcome=outcome, reason=reason)
+            RunOutcome(
+                capsule=directory.name,
+                run_id=run_id,
+                outcome=outcome,
+                reason=reason,
+                binding=_binding(directory, run_id, by_run.get(run_id, [])),
+            )
         )
     scored = {r.capsule_run_id for r in receipts if any(s.name == name for s in r.scores)}
     return ScoreWindow(

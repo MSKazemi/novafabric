@@ -21,6 +21,7 @@ from typing import Annotated, Any
 import typer
 from rich.console import Console
 
+from novafabric._oneline import one_line
 from novafabric.assure._honesty import HONESTY_LINE
 from novafabric.cli._markup import safe as escape
 from novafabric.cli._path_arg import require_sqlite_database
@@ -33,6 +34,10 @@ app = typer.Typer(
 
 console = Console(emoji=False)
 err_console = Console(emoji=False, stderr=True)
+
+#: A document is the caller's file: at most this many of its caveats are repeated.
+_MAX_DOCUMENT_CAVEATS = 50
+_MAX_CAVEAT_CHARS = 500
 
 
 def _honesty(json_out: bool) -> None:
@@ -86,6 +91,7 @@ def detect(
         err_console.print("[red]Document must be a JSON object.[/red]")
         raise typer.Exit(2)
 
+    _say_document_caveats(doc)
     kind = doc.get("kind", "output")
     record: OutputDriftRecord | BehavioralDriftRecord
     try:
@@ -194,6 +200,7 @@ def silent_failure(
         err_console.print("[red]Document must be a JSON object.[/red]")
         raise typer.Exit(2)
 
+    _say_document_caveats(doc)
     runs = doc.get("runs")
     if not isinstance(runs, list):
         err_console.print("[red]`runs` must be an array.[/red]")
@@ -451,6 +458,17 @@ def fingerprint(
     raise typer.Exit(0)
 
 
+def _say_document_caveats(doc: dict[str, Any]) -> None:
+    """Repeat on stderr what a collected document says about its scores."""
+    notes = doc.get("score_caveats")
+    if isinstance(notes, list) and all(isinstance(note, str) for note in notes):
+        for note in notes[:_MAX_DOCUMENT_CAVEATS]:
+            err_console.print(
+                f"[yellow]Note:[/yellow] {escape(one_line(note, _MAX_CAVEAT_CHARS))}",
+                soft_wrap=True,
+            )
+
+
 def _window(spec: str, what: str) -> tuple[str | None, str | None]:
     """Split a ``SINCE..UNTIL`` window spec. Either side may be empty."""
     if ".." not in spec:
@@ -661,6 +679,8 @@ def collect(
             err_console.print(f"[red]Could not collect:[/red] {escape(str(exc))}")
             raise typer.Exit(2) from exc
         say_notes()
+        if notes:
+            payload["score_caveats"] = list(dict.fromkeys(notes))
         if json_out:
             print(json.dumps(payload, indent=2))
             _honesty(json_out=True)
@@ -721,6 +741,8 @@ def collect(
         raise typer.Exit(2) from exc
 
     say_notes()
+    if notes:
+        payload["score_caveats"] = list(dict.fromkeys(notes))
     if json_out:
         print(json.dumps(payload, indent=2))
         _honesty(json_out=True)

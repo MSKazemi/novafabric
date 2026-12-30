@@ -32,12 +32,17 @@ import httpx
 import yaml
 
 from novafabric import _bounded_yaml
+from novafabric.evidence.ray_serve_join import join_serve_evidence
 
 HERE = Path(__file__).resolve().parent
 FACET = "io.novafabric.ray_serve"
 WIRE_RESPONSE = "io.novafabric.wire.response"
+#: Passed to ``nova capture --masker``: the client's capsule keeps no request or response text.
+MASKER = "content_mask:MaskContent"
 #: What the client sends as its prompt (``client.request_body``): it must not be in a receipt.
 PROMPT = b"synthetic demo question"
+#: How every synthetic answer starts (``synthetic.completion``).
+ANSWER = b"synthetic answer"
 NOVA = [sys.executable, "-m", "novafabric.cli.main"]
 START_SECONDS = 180.0
 #: The request that asks whether the server is up: not one of those counted.
@@ -135,6 +140,7 @@ class Demo:
             "NOVAFABRIC_HOME": str(home / "nova"),
             "NOVAFABRIC_URL_REGISTRY": str(out / "registry.yaml"),
             "RAY_USAGE_STATS_ENABLED": "0",
+            "PYTHONPATH": str(HERE),  # where nova capture finds the demo's masker
         }
         self.check = Checks()
 
@@ -171,7 +177,7 @@ class Demo:
     def client_scenarios(self) -> None:
         runs = self.out / "runs"
         done = self.run(
-            *NOVA, "capture", "--output-dir", runs, "--",
+            *NOVA, "capture", "--output-dir", runs, "--masker", MASKER, "--",
             sys.executable, HERE / "client.py", "--base-url", f"{self.root}/receipts/v1",
         )
         print(done.stdout)
@@ -185,6 +191,10 @@ class Demo:
         calls = (capsule / "model-calls.jsonl").read_text(encoding="utf-8").splitlines()
         self.check("one call per scenario, none counted twice", len(calls) == 5, len(calls))
         self.check("redaction proof", (capsule / "redaction-proof.json").is_file())
+        holding = [p.name for p in capsule.rglob("*") if p.is_file()
+                   and any(text in p.read_bytes() for text in (PROMPT, ANSWER))]
+        self.check("the client's capsule holds no request or response text", not holding,
+                   len(holding))
         for name, command in {
             "nova validate": ("validate", capsule),
             "nova replay --mode forensic": ("replay", capsule, "--mode", "forensic"),
@@ -208,6 +218,11 @@ class Demo:
         known = {r["request_id"] for r in found}
         self.check("client calls with a receipt of the same X-Request-ID",
                    len(ids) >= 3 and set(ids) <= known, f"{len(set(ids) & known)} of {len(ids)}")
+        report = join_serve_evidence([capsule], [p for p in self.receipts.iterdir() if p.is_dir()])
+        correlated = [j.request_id for j in report.joins if j.outcome == "correlated"]
+        self.check("the join report correlates each of them with one receipt",
+                   sorted(correlated) == sorted(ids) and not report.rejected,
+                   f"{len(correlated)} of {len(ids)}")
 
     def routing(self) -> None:
         with ThreadPoolExecutor(20) as pool:
@@ -250,7 +265,8 @@ class Demo:
     def latency(self, repeats: int, requests: int) -> dict[str, list[dict[str, float]]]:
         """Each mode once per repeat, in a rotated order, so that drift does not favour one."""
         samples: dict[str, list[dict[str, float]]] = {mode: [] for mode in MODES}
-        capture = [*NOVA, "capture", "--output-dir", self.out / "bench-runs", "--"]
+        runs = self.out / "bench-runs"
+        capture = [*NOVA, "capture", "--output-dir", runs, "--masker", MASKER, "--"]
         written = 0
         for n in range(repeats):
             for mode in MODES[n % 3:] + MODES[:n % 3]:

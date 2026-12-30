@@ -1,0 +1,18 @@
+{
+  "schema_version": "0.2.0",
+  "mlflow_run_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "mlflow_source": null,
+  "mlflow_run": "found",
+  "mlflow_traces": 2,
+  "mlflow_untyped_spans": 0,
+  "items": [
+    {
+      "item": "tool_calls",
+      "state": "same",
+      "sides": [],
+      "reason": null,
+      "capsule": 2,
+      "mlflow": 2
+    }
+  ]
+}

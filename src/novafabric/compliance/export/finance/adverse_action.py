@@ -112,6 +112,9 @@ REASON_MODEL_CALL_SUPPRESSED = (
     "model-call text matching a secret shape was suppressed, never rendered "
     "(ADR-0009 rules: {rules})"
 )
+REASON_MODEL_CALL_UNREPORTED = (
+    "{n} recorded model call(s) lack the model, the request or the reply"
+)
 REASON_UNKNOWN_CALL = (
     "attribution names model_call_id {call_id!r}, which is not among the recorded model calls"
 )
@@ -252,6 +255,12 @@ def _row(key: str, status: RowStatus, refs: list[str], reasons: list[str]) -> Pa
     )
 
 
+def _lacks_evidence(call: ModelCallFacts) -> bool:
+    unnamed = call.request_model is None and call.response_model is None
+    suppressed = any(key.endswith(".model") for key in call.suppressed_fields)
+    return (unnamed and not suppressed) or call.input_digest is None or call.output_digest is None
+
+
 def _model_call_row(facts: CapsuleFacts) -> PackRow:
     if not facts.model_calls:
         return _row("model_call", "missing", [], [REASON_NO_MODEL_CALL])
@@ -267,6 +276,10 @@ def _model_call_row(facts: CapsuleFacts) -> PackRow:
     if facts.model_call_suppressed_rule_ids:
         rules = ", ".join(facts.model_call_suppressed_rule_ids)
         reasons.append(REASON_MODEL_CALL_SUPPRESSED.format(rules=rules))
+    # An imported record may leave these out (ADR-0428): the pack then cannot show them.
+    unreported = sum(1 for c in facts.model_calls if _lacks_evidence(c))
+    if unreported:
+        reasons.append(REASON_MODEL_CALL_UNREPORTED.format(n=unreported))
     refs = [f"{facts.capsule_ref}/model-calls.jsonl#L{c.line}" for c in facts.model_calls]
     return _row("model_call", "partial" if reasons else "complete", refs, reasons)
 

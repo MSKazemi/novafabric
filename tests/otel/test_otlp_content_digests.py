@@ -119,6 +119,17 @@ def _chat(text: str) -> dict[str, Any]:
     }
 
 
+def _answered_chat(text: str) -> dict[str, Any]:
+    """:func:`_chat` whose source also reports the provider and the reply: a diff does
+    not call a field equal that neither side reported (ADR-0428)."""
+    payload = _chat(text)
+    reply = [{"role": "assistant", "parts": [{"type": "text", "content": "ok"}]}]
+    payload["resourceSpans"][0]["scopeSpans"][0]["spans"][0]["attributes"].update(
+        {"gen_ai.provider.name": "openai", "gen_ai.output.messages": json.dumps(reply)}
+    )
+    return payload
+
+
 def _expected(key: bytes, name: str, value: Any) -> str:
     """Independent stdlib recomputation of a digest."""
     data = _TAG + f"otlp.{name}".encode() + b"\x00" + canonical_content(value).encode()
@@ -439,9 +450,9 @@ def test_diff_under_one_key_compares_digests(
     from novafabric.diff._format import format_text
 
     monkeypatch.setenv("NOVAFABRIC_HOME", str(tmp_path / "install"))
-    same_a = write_ingest_capsule(ingest_otlp_json(_chat("hello")), tmp_path / "a")
-    same_b = write_ingest_capsule(ingest_otlp_json(_chat("hello")), tmp_path / "b")
-    changed = write_ingest_capsule(ingest_otlp_json(_chat("goodbye")), tmp_path / "c")
+    same_a = write_ingest_capsule(ingest_otlp_json(_answered_chat("hello")), tmp_path / "a")
+    same_b = write_ingest_capsule(ingest_otlp_json(_answered_chat("hello")), tmp_path / "b")
+    changed = write_ingest_capsule(ingest_otlp_json(_answered_chat("goodbye")), tmp_path / "c")
 
     same = DiffEngine().compare(same_a, same_b)
     assert not same.has_changes

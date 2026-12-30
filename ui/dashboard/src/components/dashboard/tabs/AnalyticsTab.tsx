@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, useId } from 'react';
 import { api, type AnalyticsBucket, type AnalyticsSummary, type QueryPanelResult } from '../../../lib/api';
 import { isRefusal } from '../../../lib/freshness';
 import CapabilityGate from '../../ui/CapabilityGate';
@@ -9,9 +9,11 @@ import AggregateRefusal from '../AggregateRefusal';
 import TabShell from './TabShell';
 import ToggleButton from '../../ui/primitives/ToggleButton';
 import ChartCard from '../../ui/ChartCard';
+import { SeriesPatterns, SeriesPoint, SeriesSwatch, seriesDash, seriesFill } from '../../ui/chartSeries';
 import DataTable, { type Column } from '../../ui/DataTable';
 import { FIELD_EDGE } from '../../../lib/fieldClass';
 import SealCountNotice from '../../ui/SealCountNotice';
+import CaptureGapNotice from '../../ui/CaptureGapNotice';
 import UnusableCapsulesNotice from '../../ui/UnusableCapsulesNotice';
 import { useChartWidth } from '../../../lib/useChartWidth';
 import LoadError from '../../ui/LoadError';
@@ -56,10 +58,10 @@ function StatTile({ label, value, sub }: { label: string; value: string; sub?: s
   );
 }
 
-function LegendChip({ color, label }: { color: string; label: string }) {
+function LegendChip({ kind, index, color, label }: { kind: 'line' | 'bar'; index: number; color: string; label: string }) {
   return (
     <span className="inline-flex items-center gap-1.5 text-[10px] font-mono text-[var(--color-text-muted)]">
-      <span className="inline-block h-2 w-2 rounded-sm" style={{ background: color }} />
+      <SeriesSwatch kind={kind} index={index} color={color} />
       {label}
     </span>
   );
@@ -93,6 +95,7 @@ const PAD_T = 8;
 /** Stacked run-volume bars: completed + failed per day, 2px gaps, rounded data-end. */
 function RunVolumeBars({ buckets }: { buckets: AnalyticsBucket[] }) {
   const [tip, setTip] = useState<TooltipState | null>(null);
+  const patternId = useId().replace(/:/g, '');
   const maxRuns = Math.max(1, ...buckets.map((b) => b.run_count));
   const { ref, W } = useChartWidth();
   const innerW = W - PAD_L - 8;
@@ -104,6 +107,7 @@ function RunVolumeBars({ buckets }: { buckets: AnalyticsBucket[] }) {
   return (
     <div ref={ref} className="relative">
       <svg viewBox={`0 0 ${W} ${H}`} className="w-full" role="img" aria-label="Runs per day">
+        <SeriesPatterns id={patternId} colors={[C_PRIMARY, C_FAILED]} />
         {yTicks.map((t) => {
           const y = PAD_T + innerH * (1 - t / maxRuns);
           return (
@@ -147,7 +151,7 @@ function RunVolumeBars({ buckets }: { buckets: AnalyticsBucket[] }) {
                 />
               )}
               {b.failed_count > 0 && (
-                <rect x={x} y={Math.max(PAD_T, failY)} width={barW} height={failH} fill={C_FAILED} rx={3} />
+                <rect x={x} y={Math.max(PAD_T, failY)} width={barW} height={failH} fill={seriesFill(patternId, 1, C_FAILED)} rx={3} />
               )}
               {(i === 0 || i === buckets.length - 1) && (
                 <text
@@ -229,12 +233,12 @@ function DurationLines({ buckets }: { buckets: AnalyticsBucket[] }) {
         {hoverIdx != null && (
           <line x1={xOf(hoverIdx)} x2={xOf(hoverIdx)} y1={PAD_T} y2={PAD_T + innerH} stroke="var(--color-border-strong)" strokeWidth={1} />
         )}
-        <path d={path('duration_ms_p95')} fill="none" stroke={C_P95} strokeWidth={2} strokeLinejoin="round" />
+        <path d={path('duration_ms_p95')} fill="none" stroke={C_P95} strokeWidth={2} strokeLinejoin="round" strokeDasharray={seriesDash(1)} />
         <path d={path('duration_ms_p50')} fill="none" stroke={C_PRIMARY} strokeWidth={2} strokeLinejoin="round" />
         {/* One point draws no line: without these the chart of a single day looks empty. */}
         {withDur.length === 1 && buckets.map((b, i) => (b.duration_ms_p50 == null ? null : (
           <g key={b.bucket} data-testid="duration-single-point">
-            {b.duration_ms_p95 != null && <circle cx={xOf(i)} cy={yOf(b.duration_ms_p95)} r={4} fill={C_P95} />}
+            {b.duration_ms_p95 != null && <SeriesPoint index={1} cx={xOf(i)} cy={yOf(b.duration_ms_p95)} r={4} color={C_P95} />}
             <circle cx={xOf(i)} cy={yOf(b.duration_ms_p50)} r={4} fill={C_PRIMARY} />
           </g>
         )))}
@@ -242,15 +246,15 @@ function DurationLines({ buckets }: { buckets: AnalyticsBucket[] }) {
           (['duration_ms_p50', 'duration_ms_p95'] as const).map((k) => {
             const b = buckets[hoverIdx];
             if (b?.[k] == null) return null;
+            const second = k === 'duration_ms_p95';
             return (
-              <circle
+              <SeriesPoint
                 key={k}
+                index={second ? 1 : 0}
                 cx={xOf(hoverIdx)}
                 cy={yOf(b[k] as number)}
                 r={4}
-                fill={k === 'duration_ms_p50' ? C_PRIMARY : C_P95}
-                stroke="var(--color-bg-raised)"
-                strokeWidth={2}
+                color={second ? C_P95 : C_PRIMARY}
               />
             );
           })}
@@ -419,6 +423,11 @@ function QueryPanelBody() {
               {reason}.
             </PartNotice>
           ))}
+          {result.score_caveats?.map((note) => (
+            <PartNotice key={note} role="note" testId="analytics-score-note" shown="About these scores:">
+              {note}.
+            </PartNotice>
+          ))}
           <UnusableCapsulesNotice block={result.unusable_capsules} />
           <DataTable
             columns={columns}
@@ -469,6 +478,8 @@ export default function AnalyticsTab() {
     };
   }, [data]);
 
+  const atLeast = data?.runs_with_capture_gaps ? '≥ ' : '';
+
   return (
     <TabShell
       title="Analytics"
@@ -500,6 +511,7 @@ export default function AnalyticsTab() {
         <LoadError stale={data !== null} what="the analytics summary" error={error} cli="nova trend" onRetry={() => void load()} />
       )}
       <SealCountNotice source={data} />
+      <CaptureGapNotice source={data} />
       {data?.aggregate && !data.aggregate.computable && (
         <AggregateRefusal verdict={data.aggregate} testId="analytics-refusal" />
       )}
@@ -511,7 +523,7 @@ export default function AnalyticsTab() {
           <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
             <StatTile label="runs" value={String(data.totals.run_count)} sub={`last ${loaded?.days} days`} />
             <StatTile label="failure rate" value={overall?.failRate ?? '—'} sub={`${data.totals.failed_count} failed`} />
-            <StatTile label="model calls" value={String(data.totals.model_call_count)} sub={`${data.totals.tool_call_count} tool calls`} />
+            <StatTile label="model calls" value={`${atLeast}${data.totals.model_call_count}`} sub={`${atLeast}${data.totals.tool_call_count} tool calls`} />
             <StatTile label="worst daily p95" value={overall?.worstP95 ?? '—'} sub="run duration" />
           </div>
           {showTable ? (
@@ -523,8 +535,8 @@ export default function AnalyticsTab() {
                 filename="analytics-runs-per-day"
                 legend={
                   <span className="flex gap-3">
-                    <LegendChip color={C_PRIMARY} label="completed" />
-                    <LegendChip color={C_FAILED} label="failed" />
+                    <LegendChip kind="bar" index={0} color={C_PRIMARY} label="completed" />
+                    <LegendChip kind="bar" index={1} color={C_FAILED} label="failed" />
                   </span>
                 }
               >
@@ -535,8 +547,8 @@ export default function AnalyticsTab() {
                 filename="analytics-duration-percentiles"
                 legend={
                   <span className="flex gap-3">
-                    <LegendChip color={C_PRIMARY} label="p50" />
-                    <LegendChip color={C_P95} label="p95" />
+                    <LegendChip kind="line" index={0} color={C_PRIMARY} label="p50" />
+                    <LegendChip kind="line" index={1} color={C_P95} label="p95" />
                   </span>
                 }
               >

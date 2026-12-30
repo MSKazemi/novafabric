@@ -23,6 +23,7 @@ from novafabric.adapters.ray_train import (
     EXTENSION_KEY,
     capture_train_worker,
     record_checkpoint,
+    record_restored_checkpoint,
 )
 from novafabric.evidence import ray_train_workers
 from novafabric.evidence.ray_train_workers import RayTrainRunReport, aggregate_train_workers
@@ -418,3 +419,45 @@ def test_live_a_restarted_run_gets_its_checkpoint_back(
     report = _report(store)
     assert report.completeness == "partial"
     assert 1 in report.repeated_ranks and report.not_successful
+
+
+def test_live_a_restarted_run_is_linked_to_the_attempt_it_resumed(
+    fit: Callable[..., Any], tmp_path: Path
+) -> None:
+    store = tmp_path / "store"
+
+    @capture_train_worker("train", data_dir=store)
+    def loop() -> None:
+        import time
+
+        import ray.train
+
+        saved = ray.train.get_checkpoint()
+        if saved is not None:
+            with saved.as_directory() as folder:
+                record_restored_checkpoint(folder)
+            return
+        rank = ray.train.get_context().get_world_rank()
+        with tempfile.TemporaryDirectory() as folder:
+            if rank == 0:
+                Path(folder, "model.pt").write_bytes(b"weights")
+                record_checkpoint(folder)
+                ray.train.report({}, checkpoint=ray.train.Checkpoint.from_directory(folder))
+            else:
+                ray.train.report({})
+        ray.train.get_all_reported_checkpoints(
+            consistency_mode=ray.train.CheckpointConsistencyMode.COMMITTED
+        )
+        if rank == 1:
+            time.sleep(5)  # rank 0 has returned and written its capsule by now
+            raise RuntimeError("boom")
+
+    fit(loop, tmp_path / "ray", max_failures=1)
+
+    report = _report(store)
+    workers = {w.run_id: w for w in report.workers}
+    assert report.completeness == "partial", report
+    assert report.unlinked_restores == []
+    assert [workers[link.from_run_id].world_rank for link in report.restored_from] == [0, 0]
+    assert sorted(workers[link.run_id].world_rank for link in report.restored_from) == [0, 1]
+    assert {link.digest_source for link in report.restored_from} == {"verified"}

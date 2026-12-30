@@ -75,6 +75,10 @@ export interface AnalyticsSummary {
   seal_invalid_count?: number;
   /** Sealed runs in the totals that were not checked; absent when there is none. */
   seal_unchecked_count?: number;
+  /** Runs in the totals that may lack call records; absent when there is none. */
+  runs_with_capture_gaps?: number;
+  /** Runs in the totals that were not checked for that; absent when there is none. */
+  capture_gaps_unchecked_runs?: number;
 }
 
 // P4 dashboard query panel — POST /api/query (ADR-0129 read surface).
@@ -89,6 +93,8 @@ export interface QueryPanelResult {
   truncated: boolean;
   /** Why rows are missing, and what to do about it. Sent only when they are. */
   truncated_reasons?: string[];
+  /** What the score figures do not say. Sent only when there is something to say. */
+  score_caveats?: string[];
   index: { engine: string; built_at: string; capsule_count: number };
   unusable_capsules?: UnusableCapsules;
   cli_equivalent: string;
@@ -210,6 +216,9 @@ export interface RunSummary {
   /** #273: present (true) only when the capture stopped before its final manifest
    *  (`metadata.capture_incomplete`); absent means not flagged, never "verified". */
   capture_incomplete?: boolean;
+  /** Present only when the capture says something was not recorded (fixed words,
+   *  e.g. `wire_capture: unavailable`): a call count of 0 is then not "no call". */
+  capture_gaps?: Record<string, string>;
   /** Present (true) only when the capsule carries a seal; redaction is then refused. */
   sealed?: boolean;
   unsealed?: boolean;
@@ -279,6 +288,8 @@ export interface FullCapsule {
   findings?: Array<{ code: string; message: string }>;
   /** #273: true when the capture stopped before its final manifest (as on RunSummary). */
   capture_incomplete?: boolean;
+  /** As on the run summary. */
+  capture_gaps?: Record<string, string>;
   /** Sent for a read with `limit`/`offset` (ADR-0339): how many records each list has in
    *  all. Absent from a whole read, and from a server that does not page: all is here. */
   page?: { offset: number; limit: number | null; totals: Record<string, number> };
@@ -2708,6 +2719,8 @@ export const api = {
       unpriced_models?: string[];
       aggregate?: CostAggregate;
       note: string;
+      runs_with_capture_gaps?: number;
+      capture_gaps_unchecked_runs?: number;
     }>('/api/cost/report', params as Record<string, unknown>),
 
   // ---------- DB-SCH-1: Schema list (v0.19.0 — cap-001) ----------

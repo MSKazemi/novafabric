@@ -275,7 +275,7 @@ test('the dashboard, the API and the CLI agree on one store', async ({ browser }
   };
   /** `Runs (22)` or `Runs (22 of ~40)`: the total is the last number. */
   const runsShown = async (wanted: number) => {
-    const heading = page.locator('h3', { hasText: /^\s*Runs/ }).first();
+    const heading = page.locator('h2', { hasText: /^\s*Runs/ }).first();
     await expect(heading).toHaveText(new RegExp(`\\D${wanted}\\)$`)).catch(() => { /* what it does say is the answer */ });
     return /(\d+)\)\s*$/.exec((await heading.textContent()) ?? '')?.[1] ?? 'no number';
   };

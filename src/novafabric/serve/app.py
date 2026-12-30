@@ -68,6 +68,12 @@ from novafabric._capsule_fs import (
     read_capsule_text,
     read_required_capsule_text,
 )
+from novafabric._capture_gaps import (
+    CAPTURE_GAPS_FIELD,
+    CaptureGapCounter,
+    capsule_dirs_written_since,
+    mark_capture_gaps,
+)
 from novafabric._command_line import Option, gap, nova_argv, nova_command, or_gap, quote
 from novafabric._decode_error import without_document
 from novafabric._lines import split_lines
@@ -2766,6 +2772,7 @@ def create_app(
                     # The cache holds no metadata: flag a capture that stopped part
                     # way from its capsule (additive capture_incomplete field).
                     mark_capture_incomplete(page)
+                    mark_capture_gaps(page)
                     mark_sealed(page)
                 else:
                     summaries, cut = list_run_summaries_bounded(capsule_dir)
@@ -3088,12 +3095,14 @@ def create_app(
         FTS5-unavailable environments degrade to a 501 error envelope for
         content scopes only — metadata search is unaffected.
         """
+        from novafabric.query import content_index  # noqa: PLC0415
         from novafabric.query.content_index import (  # noqa: PLC0415
             SNIPPET_MARKERS,
             ContentIndexUnavailableError,
             ContentSearchError,
             partly_indexed_runs,
             search_content,
+            time_limit,
         )
         from novafabric.registry.store import get_connection, init_schema  # noqa: PLC0415
 
@@ -3103,19 +3112,22 @@ def create_app(
                 detail=f"scope={scope} requires a non-empty q parameter",
             )
         conn = get_connection(db_path)
+        seconds = content_index.SEARCH_TIME_LIMIT_SECONDS
         try:
             init_schema(conn)
+            deadline = time.monotonic() + seconds
             try:
-                # One run past the limit shows whether the list was cut.
-                hits = search_content(
-                    conn, q, limit=limit + 1,
-                    since=since, until=until, status=status,
-                )
-                truncated = len(hits) > limit
-                hits = hits[:limit]
-                partial = partly_indexed_runs(
-                    conn, since=since, until=until, status=status
-                )
+                with time_limit(conn, deadline):
+                    # One run past the limit shows whether the list was cut.
+                    hits = search_content(
+                        conn, q, limit=limit + 1,
+                        since=since, until=until, status=status,
+                    )
+                    truncated = len(hits) > limit
+                    hits = hits[:limit]
+                    partial = partly_indexed_runs(
+                        conn, since=since, until=until, status=status
+                    )
             except ContentIndexUnavailableError as exc:
                 return JSONResponse(
                     status_code=501,
@@ -3151,15 +3163,22 @@ def create_app(
                 # Metadata hits follow content hits, deduplicated by run_id,
                 # in the existing newest-first order (no `matches` array).
                 seen = {item["run_id"] for item in items}
-                meta_page, meta_total = _query_runs_cache(
-                    conn, limit=limit, offset=0,
-                    since=since, until=until, status=status, q=q,
-                )
+                with time_limit(conn, deadline):
+                    meta_page, meta_total = _query_runs_cache(
+                        conn, limit=limit, offset=0,
+                        since=since, until=until, status=status, q=q,
+                    )
                 truncated = truncated or meta_total > len(meta_page)
                 items.extend(
                     r for r in meta_page if r.get("run_id") not in seen
                 )
             _flag_search_hits(conn, items)
+        except TimeoutError as exc:
+            raise HTTPException(
+                status_code=504,
+                detail=f"content search did not finish within {seconds:g} seconds; "
+                "narrow the search",
+            ) from exc
         finally:
             conn.close()
         return {
@@ -3242,7 +3261,9 @@ def create_app(
                             page[-1]["created_at"], page[-1]["run_id"]
                         )
                     return {
-                        "items": _seal_listing.flag(mark_sealed(mark_capture_incomplete(page))),
+                        "items": _seal_listing.flag(
+                            mark_sealed(mark_capture_gaps(mark_capture_incomplete(page)))
+                        ),
                         "next_cursor": next_cursor,
                         "total_approx": total_approx,
                     }
@@ -6976,8 +6997,10 @@ def create_app(
             from novafabric.capsule._manifest_write import is_sealed
             from novafabric.capsule._relist import (
                 RelistError,
+                carried_forward,
                 explained_by_redaction,
                 matching_entries,
+                moved_by_redaction,
                 relist,
                 relist_lock,
                 shown_names,
@@ -6992,6 +7015,7 @@ def create_app(
                 UnreadableFolderError,
                 time_limit,
             )
+            from novafabric.capture.finalize import settle_redacted_media
             from novafabric.capture.secrets import STREAMS_READ_WHOLE, SecretScannerV0
             from novafabric.cli.redact import (
                 SEALED_REFUSAL,
@@ -7138,28 +7162,39 @@ def create_app(
                     with relist_lock(cdir):
                         try:
                             # Asked before the writes, as `nova redact` does.
-                            listed = matching_entries(cdir, [*staged.refs, proof_path.name])
+                            listed = matching_entries(
+                                cdir, [*staged.refs, proof_path.name, "model-calls.jsonl"]
+                            )
                             accepted = explained_by_redaction(cdir, prior)
+                            moved = moved_by_redaction(cdir, prior)
                         except Exception as e:
                             raise _NotWrittenError(type(e).__name__) from e
                         writing = True
                         try:
                             staged.commit(operation="nova serve")
+                            proof, new_blobs = settle_redacted_media(
+                                cdir,
+                                SecretScannerV0(capsule_dir=cdir, run_id=proof_run_id),
+                                proof,
+                            )
+                            proof = carried_forward(
+                                proof, prior, accepted | dict.fromkeys(moved, "")
+                            )
                             _write_proof(proof_path, proof)
                         except Exception as e:
                             raise _WritesUnfinishedError(type(e).__name__) from e
                         try:
-                            relist(cdir, listed | accepted)
+                            relist(cdir, listed | accepted, created=new_blobs + moved)
                         except RelistError as e:
-                            # Redacted all the same; `nova redact` accounts for the files
-                            # and lists them.
+                            # Redacted all the same; a `nova redact` run lists what the
+                            # proof accounts for and names any other file.
                             logger.warning(
                                 "redact: evidence_digests of %s not updated (%s)", cdir.name, e
                             )
                         else:
-                            if accepted:
+                            if accepted or moved:
                                 accepted_answer = {
-                                    "accepted_through_proof": shown_names(accepted),
+                                    "accepted_through_proof": shown_names([*accepted, *moved]),
                                     "unsafe_skips": shown_skips(prior),
                                 }
                                 logger.warning(
@@ -10398,6 +10433,20 @@ def create_app(
             "note": "All prices are estimates; actual billing may differ.",
         }
 
+    _cost_gaps = CaptureGapCounter()
+
+    def _cost_gap_fields(run_id: str | None, days: int) -> dict[str, int]:
+        """How many runs of a cost window may lack the call records a total is made of."""
+        try:
+            dirs = capsule_dirs_with_entry(capsule_dir, "capsule.yaml")
+        except OSError:
+            return {}  # the report itself says that the capsules cannot be read
+        if run_id:
+            # One named run is read, so it is held, as by every route that reads one run.
+            dirs = [hold_capsule(d) for d in dirs if d.name == run_id]
+        since = time.time() - days * 86400
+        return _cost_gaps.fields(capsule_dirs_written_since(dirs, since))
+
     @app.get("/api/cost/report", dependencies=[Depends(verify_token)])
     async def cost_report_endpoint(
         request: Request,
@@ -10422,6 +10471,12 @@ def create_app(
         call counts are real; an unpriced call adds 0.0 to ``cost_usd``, which
         does not mean it was free.
         """
+        report = await _cost_report(request, run_id, days)
+        report.update(await asyncio.to_thread(_cost_gap_fields, run_id, days))
+        return report
+
+    async def _cost_report(request: Request, run_id: str | None, days: int) -> dict[str, Any]:
+        """The report of the first cost backend that answers."""
         import datetime as _dt  # noqa: PLC0415
 
         from novafabric.cost.pricing_catalog import UNNAMED_MODEL  # noqa: PLC0415
@@ -16062,7 +16117,7 @@ def create_app(
                 _reports.report_run_history,
                 capsule_dir, from_ts, to_ts, status, agent, seals=_seal_listing,
             )
-            columns = [*_reports.RUN_HISTORY_COLS, SEAL_INVALID_FIELD]
+            columns = [*_reports.RUN_HISTORY_COLS, SEAL_INVALID_FIELD, CAPTURE_GAPS_FIELD]
             return _csv_response(columns, rows, "run-history", cut=True)
         if format == "csv":
             # Streamed in keyset pages — bounded memory at any store size

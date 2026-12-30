@@ -24,6 +24,7 @@ from novafabric.events.model import (
     Subject,
     SubjectKind,
 )
+from novafabric.serve import tenancy
 from novafabric.serve.app import create_app
 
 TOKEN = "testtoken"
@@ -116,6 +117,34 @@ def _ops_event(
 def test_requires_token(client: TestClient) -> None:
     r = client.get("/api/alerts/recent", headers=H)
     assert r.status_code == 401
+
+
+@pytest.mark.parametrize(
+    "headers", [H, {**H, "Authorization": "Bearer not-the-token"}], ids=["none", "wrong"]
+)
+def test_a_caller_without_a_credential_learns_no_row(
+    client: TestClient, tmp_path: Path, headers: dict[str, str]
+) -> None:
+    _seed_delivery(tmp_path / "audit.jsonl", event_id="EVT-HIDDEN", subject="run:01HIDDENRUN")
+
+    r = client.get("/api/alerts/recent", headers=headers)
+
+    assert r.status_code == 401
+    assert "EVT-HIDDEN" not in r.text and "01HIDDENRUN" not in r.text
+
+
+def test_the_two_logs_of_the_feed_alone_refuse_a_multi_tenant_server(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Neither log names a tenant, so scoping every other store would not let the feed out."""
+    only = {name: tenancy.STORE_TENANCY[name] for name in ("audit_log", "events_log")}
+    monkeypatch.setattr(tenancy, "STORE_TENANCY", only)
+    monkeypatch.setenv(tenancy.ENV_TENANCY_MODE, "multi")
+
+    with pytest.raises(tenancy.MultiTenancyUnavailableError) as refused:
+        create_app(token=TOKEN, capsule_dir=tmp_path, db_path=tmp_path / "r.db", static_dir=None)
+
+    assert "audit_log" in str(refused.value) and "events_log" in str(refused.value)
 
 
 def test_empty_returns_empty_shape(client: TestClient) -> None:

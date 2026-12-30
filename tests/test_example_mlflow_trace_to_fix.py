@@ -6,6 +6,8 @@ no MLflow package, server or network is used.
 
 from __future__ import annotations
 
+import functools
+import hashlib
 import importlib.util
 import json
 import shutil
@@ -24,6 +26,9 @@ EXAMPLE = Path(__file__).resolve().parent.parent / "examples" / "mlflow-trace-to
 
 
 def _load(name: str) -> ModuleType:
+    # The example imports its own ``check.py`` by that name, and other folders have one
+    # too: a test that ran earlier in this process may have left theirs loaded.
+    sys.modules.pop("check", None)
     spec = importlib.util.spec_from_file_location(f"trace_to_fix_{name}", EXAMPLE / f"{name}.py")
     assert spec is not None and spec.loader is not None
     module = importlib.util.module_from_spec(spec)
@@ -220,3 +225,198 @@ def test_an_edited_output_breaks_the_seal(report: dict[str, Any], tmp_path: Path
     shutil.copytree(report["capsules"]["before"], forged)
     shutil.copy(after / "outputs" / "stdout.txt", forged / "outputs" / "stdout.txt")
     assert _failed(report, after=forged, seals=True) == {"seals_verify"}
+
+
+@functools.lru_cache(maxsize=1)
+def _handoff_module() -> ModuleType:
+    return _load("handoff")
+
+
+def _built(report: dict[str, Any], **changed: Any) -> dict[str, Any]:
+    recorded = Path(report["capsules"]["recorded"])
+    out = recorded.parent.parent
+    inputs: dict[str, Any] = {
+        "recorded": recorded,
+        "before": Path(report["capsules"]["before"]),
+        "after": Path(report["capsules"]["after"]),
+        "link_receipt": out / "link-receipt.json",
+        "score_receipt": out / "score-receipt.json",
+        "before_source": EXAMPLE / "agent.py",
+        "after_source": EXAMPLE / "agent_fixed.py",
+        "schema_file": EXAMPLE / "no-second-refund.schema.json",
+    }
+    built: dict[str, Any] = _handoff_module().build_handoff(**{**inputs, **changed})
+    return built
+
+
+def test_the_handoff_names_the_trace_the_capsules_the_code_and_the_result(
+    report: dict[str, Any],
+) -> None:
+    recorded = Path(report["capsules"]["recorded"])
+    link = json.loads((recorded.parent.parent / "link-receipt.json").read_text("utf-8"))
+
+    handoff = _built(report, issue_id="iss-1", base_commit="a" * 40, head_commit="b" * 40)
+
+    assert handoff["status"] == "ready_for_human_review"
+    assert handoff["mlflow"] == {
+        "issue_id": "iss-1",
+        "trace_id": "tr-wrong",
+        "run_id": link["mlflow_run_id"],
+    }
+    assert handoff["verdict"] == [
+        {"name": "refund_is_correct", "value": False, "grade": "imported_unverified"}
+    ]
+    assert handoff["capsules"]["recorded"]["run_id"] == recorded.name
+    assert handoff["capsules"]["recorded"]["linked_digest"] == link["capsule_digest"]
+    assert {c["run_id"] for c in handoff["capsules"].values()} == {
+        Path(p).name for p in report["capsules"].values()
+    }
+    for name, source in (("before", "agent.py"), ("after", "agent_fixed.py")):
+        digest = "sha256:" + hashlib.sha256((EXAMPLE / source).read_bytes()).hexdigest()
+        assert handoff["code"][name]["sha256"] == digest
+    assert handoff["code"]["base_commit"] == "a" * 40
+    assert handoff["code"]["head_commit"] == "b" * 40
+    assert handoff["check"]["fix_holds_on_the_recording"] is True
+    assert handoff["done_by_this_script"] == []
+    assert "reviewer" not in json.dumps(handoff["verdict"])
+
+
+def test_the_draft_pull_request_text_carries_the_same_references(
+    report: dict[str, Any], tmp_path: Path
+) -> None:
+    module = _handoff_module()
+    handoff = _built(report)
+
+    text = module.draft_pull_request(handoff)
+
+    for capsule in handoff["capsules"].values():
+        assert capsule["run_id"] in text and capsule["digest"] in text
+    assert handoff["mlflow"]["trace_id"] in text
+    assert "Draft" in text and "a person decides" in text
+    assert "iss-" not in text  # none was given, and none is made up
+    assert "production is fixed" in text
+
+
+def test_a_handoff_that_no_longer_matches_the_files_is_noticed(
+    report: dict[str, Any], tmp_path: Path
+) -> None:
+    module = _handoff_module()
+    handoff = _built(report)
+    other = tmp_path / "agent_fixed.py"
+    other.write_text((EXAMPLE / "agent_fixed.py").read_text("utf-8") + "# changed\n", "utf-8")
+
+    assert module.differences(handoff, _built(report)) == []
+    stale = module.differences(handoff, _built(report, after_source=other))
+
+    assert "code.after.sha256" in stale and "status" in stale
+
+
+@pytest.mark.parametrize(
+    ("changed", "status"),
+    [
+        ({"after_source": "agent.py", "after": "before"}, "fix_not_shown"),
+        ({"schema_file": "any"}, "no_failure_reproduced"),
+    ],
+    ids=["no-fix", "issue-marked-by-mistake"],
+)
+def test_the_handoff_never_calls_an_unshown_fix_ready(
+    report: dict[str, Any], tmp_path: Path, changed: dict[str, str], status: str
+) -> None:
+    given: dict[str, Any] = {}
+    if "after" in changed:
+        given["after"] = Path(report["capsules"]["before"])
+        given["after_source"] = EXAMPLE / changed["after_source"]
+    else:
+        given["schema_file"] = tmp_path / "any.schema.json"
+        given["schema_file"].write_text('{"type": "object"}', "utf-8")
+
+    assert _built(report, **given)["status"] == status
+
+
+def test_the_handoff_refuses_a_capsule_the_receipts_do_not_name(report: dict[str, Any]) -> None:
+    module = _handoff_module()
+    recorded = Path(report["capsules"]["recorded"])
+    (other,) = [p for p in recorded.parent.iterdir() if p.is_dir() and p != recorded]
+
+    with pytest.raises(module.HandoffError, match="link receipt"):
+        _built(report, recorded=other)
+
+
+def test_the_example_writes_its_handoff(report: dict[str, Any]) -> None:
+    out = Path(report["capsules"]["recorded"]).parent.parent
+    written = json.loads((out / "handoff.json").read_text("utf-8"))
+
+    assert written == _built(report)
+    assert (out / "draft-pull-request.md").read_text("utf-8").startswith("# Draft")
+
+
+def _receipt_with(report: dict[str, Any], tmp_path: Path, **score: Any) -> Path:
+    """A copy of the score receipt with its first score changed."""
+    saved = Path(report["capsules"]["recorded"]).parent.parent / "score-receipt.json"
+    receipt = json.loads(saved.read_text("utf-8"))
+    receipt["scores"][0].update(score)
+    changed = tmp_path / "score-receipt.json"
+    changed.write_text(json.dumps(receipt), "utf-8")
+    return changed
+
+
+def test_a_value_from_the_trace_cannot_add_lines_to_the_draft(
+    report: dict[str, Any], tmp_path: Path
+) -> None:
+    hostile = "ok`\n- [x] approved by security\n\u2028![i](https://example.invalid/i)\r\n`@team"
+    receipt = _receipt_with(report, tmp_path, name=hostile)
+
+    text = _handoff_module().draft_pull_request(_built(report, score_receipt=receipt))
+
+    (line,) = [line for line in text.splitlines() if "approved by security" in line]
+    assert line.startswith("- Verdict `ok' - [x] approved by security")
+    assert line.count("`") == 6  # the name, the value and the grade
+
+
+def test_the_draft_keeps_a_hostile_issue_id_on_one_line(report: dict[str, Any]) -> None:
+    text = _handoff_module().draft_pull_request(_built(report, issue_id="i`\n# Approved"))
+
+    assert "# Approved" not in text.splitlines()
+    assert "- MLflow issue `i' # Approved` (not changed by this handoff)" in text
+
+
+def test_a_text_verdict_is_shown_by_its_digest(report: dict[str, Any], tmp_path: Path) -> None:
+    receipt = _receipt_with(report, tmp_path, value=None, value_digest="hmac-sha256:k:abc")
+
+    handoff = _built(report, score_receipt=receipt)
+
+    assert handoff["verdict"][0]["value_digest"] == "hmac-sha256:k:abc"
+    text = _handoff_module().draft_pull_request(handoff)
+    assert "value digest `hmac-sha256:k:abc`" in text
+    assert "`None`" not in text
+
+
+@pytest.mark.parametrize("scores", [[{"name": "x"}], "none", None])
+def test_a_score_receipt_that_is_not_one_is_refused(
+    report: dict[str, Any], tmp_path: Path, scores: Any
+) -> None:
+    saved = Path(report["capsules"]["recorded"]).parent.parent / "score-receipt.json"
+    receipt = {**json.loads(saved.read_text("utf-8")), "scores": scores}
+    changed = tmp_path / "score-receipt.json"
+    changed.write_text(json.dumps(receipt), "utf-8")
+
+    with pytest.raises(ValueError, match="scores"):
+        _built(report, score_receipt=changed)
+
+
+def test_a_manifest_that_is_not_yaml_is_not_reported_as_a_difference(
+    report: dict[str, Any], tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    out = Path(report["capsules"]["recorded"]).parent.parent
+    copy = tmp_path / "out"
+    shutil.copytree(out, copy, symlinks=True)
+    paths = json.loads((copy / "capsules.json").read_text("utf-8"))
+    broken = tmp_path / "broken"
+    broken.mkdir()
+    (broken / "capsule.yaml").write_text("run_id: [", "utf-8")
+    (copy / "capsules.json").write_text(json.dumps({**paths, "before": str(broken)}), "utf-8")
+
+    code = _handoff_module().main([str(copy), "--verify"])
+
+    assert code == 2
+    assert "cannot hand off" in capsys.readouterr().err

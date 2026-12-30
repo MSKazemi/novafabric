@@ -162,7 +162,7 @@ describe("TV5Panel reopened with a pinned window", () => {
     useTV5Store.setState({ selectedWindowId: "old" });
     await act(async () => { root.render(<TV5Panel token="t" />); });
     await vi.waitFor(() => expect(container.textContent).toContain("Showing window old"));
-    const live = [...container.querySelectorAll("button")].find((b) => b.textContent?.trim() === "LIVE")!;
+    const live = [...container.querySelectorAll("button")].find((b) => b.textContent?.trim() === "GO LIVE")!;
     await act(async () => { live.click(); });
     await vi.waitFor(() => expect(container.textContent).toContain("Showing window new"));
   });

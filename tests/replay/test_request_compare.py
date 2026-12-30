@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 import json
 from typing import Any
 
@@ -60,6 +61,21 @@ def test_what_cannot_be_compared_is_none_never_equal() -> None:
     assert compare_request(_record(), {"messages": iter([])}) is None
     media = [{"type": "image_url", "media": {"sha256": "x"}}]
     assert compare_request(_record(media), _request(media)) is None
+
+
+def _converse(source: Any) -> list[dict[str, Any]]:
+    return [{"role": "user", "content": [{"image": {"format": "png", "source": source}}]}]
+
+
+def test_a_converse_record_with_inline_media_still_matches_the_sent_request() -> None:
+    """A capture made before Converse media was externalised holds the base64 bytes."""
+    record = {"gen_ai.request.messages": _converse(
+        {"bytes": base64.b64encode(b"\x89PNG one").decode()})}
+    queue = "aws.bedrock.converse"
+    same = {"messages": _converse({"bytes": b"\x89PNG one"})}
+    other = {"messages": _converse({"bytes": b"\x89PNG two"})}
+    assert compare_request(record, same, queue) == []
+    assert compare_request(record, other, queue) == ["messages"]
 
 
 def _event(outcome: str, **extra: Any) -> dict[str, Any]:

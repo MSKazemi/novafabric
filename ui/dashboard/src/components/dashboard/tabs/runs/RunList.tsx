@@ -14,6 +14,7 @@ import { useVirtualizer } from '@tanstack/react-virtual';
 import { clsx } from 'clsx';
 import type { RunSummary } from '../../../../lib/api';
 import { StatusDot } from '../../helpers';
+import { callGapReason, runCallsText } from './captureGaps';
 import EmptyState from '../../../ui/EmptyState';
 import TruncationNotice from '../../../ui/TruncationNotice';
 import { useActionAvailability } from '../../../ui/ActionGateNote';
@@ -300,7 +301,9 @@ export default function RunList({
                 {/* Meta row */}
                 <div className="flex items-center gap-3 mt-0.5 text-2xs text-[var(--color-text-faint)] font-mono">
                   <span>{r.created_at?.slice(0, 16) ?? '—'}</span>
-                  <span>{r.model_call_count}m · {r.tool_call_count}t</span>
+                  <span title={callGapReason(r.capture_gaps) ?? undefined}>
+                    {runCallsText(r.model_call_count, r.tool_call_count, r.capture_gaps)}
+                  </span>
                   {r.exit_code !== null && r.exit_code !== 0 && (
                     <span className="text-[var(--color-status-failure)]">exit {r.exit_code}</span>
                   )}

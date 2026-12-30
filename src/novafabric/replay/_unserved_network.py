@@ -34,7 +34,8 @@ reported in ``network_name_lookups``). A process that may have used one of the
 ``NATIVE_TRANSPORTS`` of ``_child_observer`` is named in ``network_observation_gaps`` and
 makes the coverage ``partial``: no divergence, and never a ``faithful`` verdict. So does,
 on Linux, any other compiled library that can open connections
-(``NativeLibraryObserver``), which the verdict's reason names. A
+(``NativeLibraryObserver``), which the verdict's reason names, and elsewhere a compiled
+module it does not know. A
 process that did not report in (``child_processes_unobserved``,
 ``network_observation_coverage: partial``) is not seen either; the divergence message
 then says its count is a lower bound. A command

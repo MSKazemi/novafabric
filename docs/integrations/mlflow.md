@@ -2,7 +2,7 @@
 
 What NovaFabric does with MLflow today, and what it does not do.
 
-**Checked against one real MLflow server.** On 2026-12-24 the functions marked "3.19.0" below ran
+**Checked against one real MLflow server.** On 2026-12-30 the functions marked "3.19.0" below ran
 against an MLflow 3.19.0 tracking server (SQLite store, one Linux machine, NovaFabric from a
 built wheel) with synthetic runs, and the results were read back through MLflow's REST API. The
 [live check](../../integrations/mlflow/README.md) repeats that run. No other MLflow version has
@@ -30,6 +30,8 @@ The rows marked 0.124.0 need NovaFabric 0.124.0 or later. The published release 
 | Send it to MLflow tracing (`export_to_mlflow`) | experimental | 0.124.0 | 3.19.0 |
 | Retry, queue and receipt for that export (`otlp_delivery`) | experimental | 0.124.0 | 3.19.0 |
 | [Import MLflow traces over OTLP](#importing-mlflow-traces-over-otlp) into a capsule | experimental | 0.60.0 | 3.19.0 |
+| [Record the prompt version a run loaded](#recording-the-prompt-version-a-run-loaded) (`record.external_prompt`) | experimental | not released yet | 3.19.0 |
+| [Drift trigger over saved score receipts](#drift-trigger-over-saved-receipts) (`evaluate_trigger`) | experimental | not released yet | 3.19.0 |
 | [Run lookup](#checking-that-a-run-id-exists): does a run ID exist (`lookup_run`) | experimental | 0.124.0 | 3.19.0 |
 | [Score provenance receipts](#score-provenance-receipts) (`score_receipt`) | experimental | 0.124.0 | 3.19.0 |
 | [Regression alarm over saved receipts](#regression-alarm-over-saved-receipts) (`score_window`, `window_alarm`) | experimental | 0.124.0 | Not needed |
@@ -51,6 +53,9 @@ Limits of the run comparison and of the store address:
   makes a count `inconclusive`: a trace MLflow sampled out, dropped or deleted is not looked for.
 - Traces in an experiment you may not see are not counted, and nothing says so.
 - A missing SQLite file is refused, but a missing file store (`./mlruns`) is not: MLflow creates the folder.
+- Each report names, per side, the capture mode, the count that side states and the limits on it, and
+  marks call counts that may be short in `lower_bound` (experimental, not in a release yet; [fields](../cli-reference.md#nova-evidence-experimental-v0500-adr-0087)).
+  How many executions MLflow should hold is not knowable from it, so that number is always `null`.
 
 ## Native, imported, offline and signed evidence
 
@@ -448,18 +453,23 @@ Commands that compare runs do average. `nova drift collect` takes the mean of al
 a run, and `nova trend --metric score:<name>` the mean over a time bucket.
 
 **Status: experimental.** Both now say what the mean hides. So do `nova query` and `nova view run` when
-they aggregate `score[<name>]`, and `nova diff --significance` and the `nova promote` significance gate,
-which count each score as one trial:
+they aggregate `score[<name>]`, the console's query panel and dashboard widgets, and
+`nova diff --significance` and the `nova promote` significance gate, which count each score as one
+trial:
 
 - scores of one name that **differ on the same subject**, with the number of cases;
 - the number of **imported human scores**, because nothing shows that a person gave them.
 
-The note goes to stderr; a trend report carries it in `warnings`, and the query JSON in
-`score_caveats`. It names the metric and counts, never
-a reviewer or a value. No number, exit code or JSON field of `drift collect` changes, so **the
-document you pass to a drift detector does not carry the note**. The console's query panel, dashboard
-widgets and other score views do not say either. `nova eval score list` shows each score. This was tried with a
-stand-in MLflow client and synthetic feedback only.
+The note goes to stderr. A trend report carries it in `warnings`; the query JSON, the console's query
+and widget answers, and the documents of `nova drift collect --json` carry it in `score_caveats`.
+`nova drift detect` and `nova drift silent-failure` print the note of a document they are given. It
+names the metric and counts, never a reviewer or a value, and no number or exit code changes.
+
+`nova experiment compare` (and `nova experiment run` with a baseline) says how many of the compared
+scores were imported human scores; an item has one score per metric, so nothing is averaged there. The
+console says the same in the warnings of its experiment comparison and of its score list. `nova eval
+score list` shows each score and marks an imported one. This was tried with a stand-in MLflow client
+and synthetic feedback only.
 
 ### Reviewer role
 
@@ -613,6 +623,26 @@ runs LLM judges inside the MLflow server, and those model calls cost money. Noth
 until you turn it on in MLflow, where you also set the sample rate and the filter, and you pay for the
 model calls. NovaFabric cannot limit that cost.
 
+## Recording the prompt version a run loaded
+
+**Status: experimental.** Python API only; not released yet. The
+[live check](../../integrations/mlflow/README.md) ran it against MLflow 3.19.0.
+
+A run that loads a prompt from the MLflow Prompt Registry leaves nothing in the capsule by itself.
+Add one call where the prompt is loaded:
+
+```python
+from novafabric.capture import record
+
+prompt = mlflow.genai.load_prompt("prompts:/triage@production")
+record.external_prompt(prompt, requested_ref="prompts:/triage@production")
+```
+
+The capsule keeps the name, the version of that object, the alias you asked for and a SHA-256 of the
+template, never the template. It is what your application reported; NovaFabric opens no connection to
+MLflow. The fields, limits and refusals are in the
+[Python API](../python-api.md#recordexternal_promptprompt--requested_ref-registrymlflow).
+
 ## Score provenance receipts
 
 **Status: experimental.** Python API only; there is no `nova` command for it.
@@ -641,6 +671,9 @@ print(check_score_receipt(receipt, tracking_uri="http://127.0.0.1:5000").state)
   capture level; rationales only count towards the change check. Expectations are not included.
 - The check returns `current`, `stale` (changed, missing or added scores) or `unverifiable` (for
   example, another installation's digest key). It never updates the receipt.
+- Each score also keeps the creation and last update time MLflow reports. These receipts have
+  `schema_version` `0.2.0` (not released yet): this version reads `0.1.0` receipts too, which have no
+  times, and an older NovaFabric refuses a `0.2.0` receipt.
 - The receipt is unsigned and returned to you, not written anywhere. It does not show that the trace
   and the capsule describe the same execution.
 - `scored_after=<time with a UTC offset>` makes no receipt (`MlflowLinkError`) if a valid feedback of the
@@ -718,6 +751,69 @@ Limits:
 - Not detected: runs chosen after their scores were seen, if you also leave out their receipts; a
   feedback loop, where the scored outputs come from examples or prompts that earlier scores selected;
   and stale context, where an answer passes although it was built on an outdated retrieved document.
+
+## Drift trigger over saved receipts
+
+**Status: experimental.** Python API only; there is no `nova` command. Not released yet. The
+[live check](../../integrations/mlflow/README.md) ran it against MLflow 3.19.0.
+
+`evaluate_trigger` answers one question from files you already have: should you run the offline
+assurance checks now? It reads [score receipts](#score-provenance-receipts) you saved, the capsules
+of the runs that should have been scored, a [pinned baseline](../cli-reference.md#nova-assure-baseline-pin-experimental-adr-0147) and a policy you
+write. It runs once, when you call it: no loop, no schedule, no connection to MLflow, no process and
+no model call. It changes no capsule.
+
+```python
+from datetime import datetime, timezone
+
+from novafabric.assure.baseline import BaselinePin
+from novafabric.interop.mlflow_outcomes import WindowSelection
+from novafabric.interop.mlflow_trigger import (
+    TriggerPolicy, evaluate_trigger, write_trigger_report,
+)
+
+policy = TriggerPolicy(
+    score_name="correct", scorer_version="v3", source_type="CODE", scorer="exact-match",
+    max_score_age_seconds=7 * 86400, as_of=datetime.now(timezone.utc),
+    baseline_id="golden-1", baseline_outcomes=[1] * 20, min_evaluated=20,
+)
+pin = BaselinePin.model_validate_json(open("golden-1.json").read())
+report = evaluate_trigger(
+    capsules, receipts, policy,              # every run that should have a score, oldest first
+    baseline_pin=pin,
+    baseline_capsules={"<pinned-run-id>": "<its capsule folder>"},
+    selection=WindowSelection(rule="every run of the day", candidates=len(capsules)),
+)
+write_trigger_report(report, "trigger.json")  # a new file, never inside a capsule
+```
+
+| `state` | When |
+|---|---|
+| `triggered` | The regression alarm fired on the runs that have an outcome, whatever else is unknown. `plan` lists checks you may run; none is run |
+| `quiet` | No regression shown in the listed runs: every one evaluated, at least `min_evaluated`, the selection stated and no scored run left out |
+| `insufficient_evidence` | Anything else; `reasons` says what |
+
+**No state means passed or healthy.** A score counts only if it has the policy's `source_type` and
+`scorer`, the declared `scorer_version`, and a creation time that is not older than
+`max_score_age_seconds` at `as_of` and not later than `as_of` or the receipt. Otherwise the run is
+unknown (`source_mismatch`, `no_score_time`, `old_score`, `future_score`, or one of the window's
+own reasons). The age is counted from creation, so editing a score does not make it new. A receipt
+saved before score times existed (`schema_version` `0.1.0`) has an unknown age: save it again.
+
+The report states what was `checked` and what was `not_checked`, and per run how the trace is tied
+to it: `derived` (the id an export of the run has), `recorded` (the capsule's own call records name
+it) or `asserted` (only the receipt says so). Pass the previous report as `previous=` to get
+`insufficient_evidence` (`no_new_evidence`) when it already evaluated the same scores; `trigger_id`
+is the same for the same policy and scores. A score that arrived late or changed counts as new, and
+so does a run the previous report had no outcome for, such as one whose receipt you saved again.
+
+Limits: at most 10,000 runs, 10,000 receipts, 100,000 scores and 64 MiB of receipts. Receipts are
+unsigned (`authenticity: unauthenticated`), and every value, source and time in them is what
+whoever can write to the MLflow server said. A forged or altered receipt can start a check or hide
+one. The alarm reads newest first, so an older burst of failures can go unweighed: read
+`coverage.failed` beside any verdict. Evaluating overlapping windows again and again raises the
+chance of a false alarm above that of one evaluation. NovaFabric starts no judge and cannot limit
+[what MLflow's judges cost](#judge-cost).
 
 ## Importing MLflow traces over OTLP
 

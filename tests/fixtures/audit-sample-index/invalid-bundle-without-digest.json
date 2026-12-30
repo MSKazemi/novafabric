@@ -1,0 +1,62 @@
+{
+  "_type": "https://in-toto.io/Statement/v1",
+  "subject": [
+    {
+      "name": "run-a.zip",
+      "digest": {
+        "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      }
+    }
+  ],
+  "predicateType": "https://novafabric.ai/audit-sample-index/v0",
+  "predicate": {
+    "created_at": "2026-01-02T00:00:00+00:00",
+    "selection": {
+      "kind": "seeded",
+      "algorithm": "sha256-rank-v1",
+      "seed": "s1",
+      "size": 2
+    },
+    "population": [
+      "run-a",
+      "run-b",
+      "run-c"
+    ],
+    "counts": {
+      "population": 3,
+      "selected": 2,
+      "omitted": 1,
+      "with_bundle": 1,
+      "without_bundle": 1
+    },
+    "samples": [
+      {
+        "run_id": "run-a",
+        "bundle": "run-a.zip",
+        "sha256": null,
+        "recorded": {
+          "started_at": "2026-01-01T10:00:00+00:00",
+          "finished_at": "2026-01-01T10:00:05+00:00",
+          "capture_mode": "cli-wrapper",
+          "capture_level": "not recorded"
+        }
+      },
+      {
+        "run_id": "run-b",
+        "bundle": null,
+        "sha256": null,
+        "recorded": null
+      }
+    ],
+    "does_not_prove": [
+      "that any control is met"
+    ],
+    "controls": {
+      "framework": "AIUC-1",
+      "release": "2026-Q4",
+      "ids": [
+        "E015.1"
+      ]
+    }
+  }
+}

@@ -109,7 +109,7 @@ describe.each(WRITES)('$name', (w) => {
 
   it.each([
     ['Cancel', () => fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))],
-    ['Escape', () => fireEvent.keyDown(window, { key: 'Escape' })],
+    ['Escape', () => fireEvent.keyDown(document.activeElement!, { key: 'Escape' })],
   ])('%s sends nothing and gives focus back to the button', (_how, leave) => {
     const { opener } = ask();
     leave();
@@ -125,7 +125,7 @@ describe.each(WRITES)('$name', (w) => {
     const confirm = within(dialog).getByRole('button', { name: w.button });
     fireEvent.click(confirm);
     fireEvent.click(confirm);
-    fireEvent.keyDown(window, { key: 'Escape' });
+    fireEvent.keyDown(document.activeElement!, { key: 'Escape' });
     expect(screen.getByRole('dialog', { name: w.title })).toBeInTheDocument();
     await act(async () => finish(w.answer));
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());

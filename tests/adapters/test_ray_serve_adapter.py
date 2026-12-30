@@ -69,6 +69,8 @@ def test_concurrent_requests_each_write_a_metadata_only_receipt(
         "replica_id": "r1",
         "multiplexed_model_id": "unknown",
         "request_id": "unknown",
+        "configured_model_revision": "unknown",
+        "declared_image_digest": "unknown",
         "outcome_scope": "handler_return",
         "receipts_lost": 0,
     }
@@ -685,3 +687,51 @@ def test_a_receipt_that_could_not_be_written_is_counted_too(
     assert (lost(), kept()) == (1, 2)
     (manifest,) = _manifests(tmp_path / "store")
     assert _facet(manifest)["receipts_lost"] == 1
+
+
+_DIGEST = "sha256:" + "0a" * 32
+
+
+def test_the_model_identity_a_deployment_declares_is_recorded_as_declared(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _fake_serve(monkeypatch)
+
+    @capture_request(
+        "chat", data_dir=tmp_path, model_revision="org/model@9f3c1e2", image_digest=_DIGEST
+    )
+    def handle() -> int:
+        return 1
+
+    assert handle() == 1
+    (manifest,) = _manifests(tmp_path)
+    facet = _facet(manifest)
+    assert facet["configured_model_revision"] == "org/model@9f3c1e2"
+    assert facet["declared_image_digest"] == _DIGEST
+    # Declared by the deployment; nothing says that these weights were loaded.
+    assert not any("artifact" in key or "verified" in key for key in facet)
+
+
+@pytest.mark.parametrize(
+    ("revision", "digest"),
+    [
+        ("two words", "latest"),
+        ("x" * 257, "sha256:" + "0a" * 31),
+        ("line\nbreak", "registry.example/model:v1"),
+        ("", _DIGEST.upper()),
+        ("https://user:s3cr3t@host/repo", None),
+        ("user:s3cr3t@host/repo", "latest"),
+    ],
+)
+def test_a_declared_value_of_the_wrong_shape_is_unknown(
+    tmp_path: Path, revision: str, digest: str | None
+) -> None:
+    @capture_request("chat", data_dir=tmp_path, model_revision=revision, image_digest=digest)
+    def handle() -> int:
+        return 1
+
+    assert handle() == 1
+    (manifest,) = _manifests(tmp_path)
+    facet = _facet(manifest)
+    assert facet["configured_model_revision"] == "unknown"
+    assert facet["declared_image_digest"] == "unknown"

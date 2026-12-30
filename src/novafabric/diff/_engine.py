@@ -3,6 +3,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 import stat
 import sys
 from collections.abc import Callable, Iterator
@@ -62,6 +63,7 @@ from novafabric.diff._withheld import (
     NOT_COMPARABLE_OTHER_KEY,
     NOT_COMPARABLE_UNAVAILABLE,
     NOT_RECORDED,
+    NOT_REPORTED,
     REPLY_NOT_RECORDED,
     TOOL_CALLS_NOT_RECORDED,
     error_not_compared,
@@ -777,6 +779,41 @@ def _withholds_content(record: dict[str, Any]) -> bool:
     return _native_withheld_block(record) is not None
 
 
+#: Request and reply fields that say which source attribute held them, by its name.
+_SOURCE_NAMES = {
+    "gen_ai.request.messages": re.compile("input|prompt"),
+    "gen_ai.response.choices": re.compile("output|completion|response"),
+}
+_COMPARED_FIELDS = ("gen_ai.system", "gen_ai.request.model", *_SOURCE_NAMES)
+
+
+def _not_reported(record: dict[str, Any], key: str) -> bool:
+    """True when an imported record leaves *key* out because its source did not report it.
+
+    That is not an empty value (ADR-0428). Content that was withheld is named under
+    the source's own attribute and compared by digest.
+    """
+    if key in record or not record.get("novafabric.mapping_version"):
+        return False
+    withheld = record.get(_CONTENT_WITHHELD)
+    named = _SOURCE_NAMES.get(key)
+    if named is None or not isinstance(withheld, dict):
+        return True
+    return not any(named.search(name) for name in withheld)
+
+
+def _unreported_fields(a: dict[str, Any], b: dict[str, Any]) -> set[str]:
+    """The compared fields that one side of a pair did not report."""
+    unreported = {key for key in _COMPARED_FIELDS if _not_reported(a, key) or _not_reported(b, key)}
+    # A failed call is compared by its status and error, and an embeddings call has
+    # no choices to report.
+    if a.get("status") == b.get("status") == "error" or (
+        a.get("gen_ai.operation.name") == b.get("gen_ai.operation.name") == "embeddings"
+    ):
+        unreported.discard("gen_ai.response.choices")
+    return unreported
+
+
 def _native_digests(block: dict[str, Any]) -> dict[str, object]:
     """Field -> digest block of a native projection block.
 
@@ -1077,7 +1114,10 @@ class DiffEngine:
                 # (_align._request_key) includes it, and a call that moved to another
                 # provider under the same model name and prompt was reported as
                 # unchanged, so --assert-no-regressions passed on it.
-                provider_changed = a.get("gen_ai.system") != b.get("gen_ai.system")
+                unreported = _unreported_fields(a, b)
+                provider_changed = "gen_ai.system" not in unreported and (
+                    a.get("gen_ai.system") != b.get("gen_ai.system")
+                )
                 # Sampling parameters are part of the request too: a temperature
                 # or seed change can alter every response (ADR-0303 Am. 2).
                 changed_params, not_compared, other_key = _compare_settings(
@@ -1107,6 +1147,15 @@ class DiffEngine:
                     # or changed (one side stored). It is compared by keyed digest
                     # only (content_changed / content_not_comparable below).
                     req_a["messages"] = req_b["messages"] = None
+                    resp_a, resp_b = [], []
+                # What one side did not report is neither equal nor changed.
+                for key, part in (
+                    ("gen_ai.request.model", "model"),
+                    ("gen_ai.request.messages", "messages"),
+                ):
+                    if key in unreported:
+                        del req_a[part], req_b[part]
+                if "gen_ai.response.choices" in unreported:
                     resp_a, resp_b = [], []
                 # Issue #490: a generic-wire record (ADR-0324) parses no messages or
                 # choices; its request is a body digest and its reply the recorded HTTP
@@ -1146,6 +1195,8 @@ class DiffEngine:
                     content.setdefault("content_not_comparable", TOOL_CALLS_NOT_RECORDED)
                 if _reply_not_recorded(a) or _reply_not_recorded(b):
                     content.setdefault("content_not_comparable", REPLY_NOT_RECORDED)
+                if unreported:
+                    content.setdefault("content_not_comparable", NOT_REPORTED)
                 changed = (
                     req_changed
                     or resp_changed

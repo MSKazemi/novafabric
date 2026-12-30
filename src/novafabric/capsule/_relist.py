@@ -18,6 +18,7 @@ import hashlib
 import json
 import logging
 import os
+import re
 import time
 from collections.abc import Iterable, Iterator, Mapping
 from contextlib import contextmanager
@@ -47,6 +48,8 @@ _PROOF = "redaction-proof.json"
 _EMPTY = "sha256:" + hashlib.sha256(b"").hexdigest()
 #: Longest wait for another of our writers of the same capsule; then the write goes on.
 _LOCK_WAIT_S = 10.0
+#: The name of a stored media blob: the digest of its bytes.
+_BLOB_REF = re.compile(r"outputs/([0-9a-f]{64})\.[a-z0-9]{1,16}")
 #: Most ``unsafe_skips`` of one proof put into output.
 MAX_SHOWN_SKIPS = 100
 
@@ -221,6 +224,102 @@ def explained_by_redaction(capsule_dir: Path, proof: Mapping[str, Any]) -> dict[
     ):
         explained[_PROOF] = listed[_PROOF]
     return explained
+
+
+def moved_by_redaction(capsule_dir: Path, proof: Mapping[str, Any]) -> tuple[str, ...]:
+    """Unlisted media blobs that *proof* records as made from a listed file now gone.
+
+    A redaction moves a rewritten blob to the name of its new bytes. When it could not
+    write the list, the new name is in no entry. It is taken only if the file holds
+    the bytes its name and *proof* say, and *proof* made them from the listed digest
+    of a file that is missing. The proof is not signed: a caller names these files.
+    """
+    listed = listed_digests(capsule_dir)
+    missing = _differences(capsule_dir, listed)[1]
+    gone = {listed[rel] for rel in missing}
+    recorded = proof.get("targets")
+    moved: set[str] = set()
+    for target in recorded if gone and isinstance(recorded, list) else []:
+        if not isinstance(target, dict) or target.get("skipped") is not False:
+            continue
+        ref, before = target.get("ref"), target.get("hash_before_redaction")
+        match = _BLOB_REF.fullmatch(ref) if isinstance(ref, str) else None
+        if match is None or ref in listed or not isinstance(before, str) or before not in gone:
+            continue
+        current = _sha256_of(capsule_dir, match[0])
+        if current == f"sha256:{match[1]}" == target.get("hash_after_redaction"):
+            moved.add(match[0])
+    return tuple(sorted(moved))
+
+
+def carried_forward(
+    proof: Mapping[str, Any], earlier: Mapping[str, Any], accounted: Mapping[str, str]
+) -> dict[str, Any]:
+    """*proof* with what *earlier* recorded of the files it accounts for.
+
+    A proof holds one redaction. Until those files are listed again, the earlier one
+    is all that ties a listed digest to the bytes on disk, so the proof that replaces
+    it keeps their digest from before redaction. *accounted* is what
+    :func:`explained_by_redaction` returned, and each name from
+    :func:`moved_by_redaction` with ``""``. A blob that this redaction moved again
+    keeps the digest from before the first move, as no entry lists the one in between.
+    Only the digests, flags and known kinds of a target are taken over: *earlier* is
+    not signed.
+    """
+    from novafabric.capture.secrets import (  # noqa: PLC0415
+        ARTIFACT_SCAN_TARGETS,
+        SCAN_TARGETS,
+        recompute_chain_hash,
+    )
+
+    kinds = {kind for _, kind in (*SCAN_TARGETS, *ARTIFACT_SCAN_TARGETS)}
+    kinds |= {"input-artifact", "output-artifact", "capsule-file"}
+
+    recorded = earlier.get("targets")
+    old = [
+        t
+        for t in (recorded if isinstance(recorded, list) else [])
+        if isinstance(t, dict)
+        and t.get("skipped") is False
+        and isinstance(t.get("ref"), str)
+        and isinstance(t.get("hash_before_redaction"), str)
+    ]
+    old_by_ref = {t["ref"]: t for t in old}
+    removed = {
+        t["hash_before_redaction"]: t for t in old if t.get("hash_after_redaction") == _EMPTY
+    }
+    targets = [dict(t) for t in proof.get("targets", [])]
+    by_ref = {t["ref"]: t for t in targets}
+    #: Digest a blob had when this redaction read it -> the one before the earlier.
+    first: dict[str, str] = {}
+    for rel, listed in accounted.items():
+        target = by_ref.get(rel)
+        # By digest too: the name of a removed file may itself be what was redacted.
+        before = old_by_ref.get(rel) or (None if target else removed.get(listed))
+        if before is None:
+            continue
+        if target is not None:
+            if _BLOB_REF.fullmatch(rel):
+                first[target["hash_before_redaction"]] = before["hash_before_redaction"]
+            target["hash_before_redaction"] = before["hash_before_redaction"]
+        elif before.get("hash_after_redaction") == _EMPTY:
+            kind = before.get("kind")
+            targets.append({
+                "kind": kind if isinstance(kind, str) and kind in kinds else "capsule-file",
+                "ref": before["ref"],
+                "bytes_scanned": 0,
+                "findings_count": 0,
+                "skipped": False,
+                "binary": before.get("binary") is True,
+                "hash_before_redaction": before["hash_before_redaction"],
+                "hash_after_redaction": _EMPTY,
+            })
+    for target in targets:
+        ref = target["ref"]
+        if ref not in old_by_ref and ref not in accounted and _BLOB_REF.fullmatch(ref):
+            read = target["hash_before_redaction"]
+            target["hash_before_redaction"] = first.get(read, read)
+    return recompute_chain_hash({**proof, "targets": targets})
 
 
 def _only_skips_added(proof: Mapping[str, Any], listed: str) -> bool:

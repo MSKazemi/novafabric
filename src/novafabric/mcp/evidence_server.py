@@ -236,8 +236,9 @@ TOOLS: Final[list[dict[str, Any]]] = [
             "a sentence) is left out and its field named. File names are as recorded. "
             "capture_incomplete or capture_tampered true "
             "means the record is not to be trusted as complete, as does torn_streams (a "
-            "record was cut short); tampered true means its seal was removed. Does not "
-            "verify a seal: use verify_capsule."
+            "record was cut short); tampered true means its seal was removed. When "
+            "capture_gaps names wire_capture, a call count of 0 does not mean no call was "
+            "made. Does not verify a seal: use verify_capsule."
         ),
         "inputSchema": {
             "type": "object",

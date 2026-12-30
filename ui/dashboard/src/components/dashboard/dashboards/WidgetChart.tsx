@@ -12,6 +12,7 @@ import { useId, type ReactElement } from 'react';
 import { formatSI } from '../../../lib/chartFormat';
 import { labelChars, useChartWidth } from '../../../lib/useChartWidth';
 import { SERIES_COLORS, formatValue, type ChartModel } from './model';
+import { SeriesPatterns, SeriesPoint, seriesDash, seriesFill } from '../../ui/chartSeries';
 
 const H = 220;
 const ML = 48;
@@ -36,6 +37,7 @@ export default function WidgetChart({
   label: string;
 }) {
   const titleId = useId();
+  const patternId = useId().replace(/:/g, '');
   const { ref, W } = useChartWidth();
   const { categories, series } = model;
   const stack = kind === 'bar' && stacked && series.length > 1;
@@ -113,7 +115,7 @@ export default function WidgetChart({
             y={Math.min(top, bottom)}
             width={Math.max(barW - (stack ? 0 : 1), 1)}
             height={Math.max(Math.abs(bottom - top), v === 0 ? 0 : 1)}
-            fill={color(si)}
+            fill={seriesFill(patternId, si, color(si))}
           >
             <title>{`${name}: ${formatValue(v, unit)}`}</title>
           </rect>,
@@ -149,16 +151,16 @@ export default function WidgetChart({
         }
         if (run.length > 1) {
           marks.push(
-            <polyline key={`l-${si}-${ri}`} points={pts} fill="none" stroke={color(si)} strokeWidth={2} />,
+            <polyline key={`l-${si}-${ri}`} points={pts} fill="none" stroke={color(si)} strokeWidth={2} strokeDasharray={seriesDash(si)} />,
           );
         }
       });
       s.points.forEach((p, i) => {
         if (p.y === null) return;
         marks.push(
-          <circle key={`p-${si}-${i}`} cx={xOf(i)} cy={yOf(p.y)} r={3} fill={color(si)}>
+          <SeriesPoint key={`p-${si}-${i}`} index={si} cx={xOf(i)} cy={yOf(p.y)} r={3} color={color(si)}>
             <title>{`${p.x} · ${s.name}: ${formatValue(p.y, unit)}`}</title>
-          </circle>,
+          </SeriesPoint>,
         );
       });
     });
@@ -174,6 +176,7 @@ export default function WidgetChart({
         data-testid="widget-chart"
       >
         <title id={titleId}>{label}</title>
+        {kind === 'bar' && <SeriesPatterns id={patternId} colors={series.map((_, si) => color(si))} />}
         {ticks.map((v) => (
           <g key={`t-${v}`}>
             <line x1={ML} x2={W - MR} y1={yOf(v)} y2={yOf(v)} stroke="var(--color-border)" strokeWidth={1} />

@@ -25,6 +25,10 @@ kept apart:
 - ``inconclusive`` — the capsule shows that calls may be missing from its count, so the two
   counts give no verdict.
 
+Each side is also described in ``sources``: its capture mode, the count it *states* (never
+one taken from what was observed) and the fixed codes of what limits it. A call count names
+in ``lower_bound`` the sides whose count may be short. MLflow is always one of them.
+
 There is no score and no "complete" state: neither side shows what neither observed. That
 the run and the capsule describe one execution is the caller's statement, except where the
 ``capsule_run_id`` and ``capsule_digest`` tags say so, and tags can be edited.
@@ -45,11 +49,11 @@ import socket
 from collections.abc import Callable, Mapping
 from functools import partial
 from pathlib import Path
-from typing import Any, Literal, Protocol
+from typing import Annotated, Any, Literal, NamedTuple, Protocol
 from urllib.parse import urlsplit
 from urllib.request import getproxies, proxy_bypass
 
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field
 
 from novafabric._capsule_fs import CapsuleRequiredFileError
 from novafabric.capture.record_roles import count_logical_model_calls_in_file
@@ -58,7 +62,9 @@ from novafabric.evidence.completeness import (
     _NO_ACTIVE_HOOKS,
     CoverageReport,
     _emitters_and_uncertain,
+    _recorded_int,
     compute_coverage,
+    recorded_capture_level,
 )
 from novafabric.interop.mlflow_link import (
     _ID_RE,
@@ -74,8 +80,9 @@ from novafabric.interop.mlflow_link import (
 from novafabric.interop.mlflow_registry import _failure
 from novafabric.interop.mlflow_sync import _VIEW_ALL, TAG_SYNC_RECORD_ID
 
-#: 0.2.0 added the item state ``inconclusive``.
-SCHEMA_VERSION: Literal["0.2.0"] = "0.2.0"
+#: 0.2.0 added the item state ``inconclusive``; 0.3.0 ``sources``, ``lower_bound`` and
+#: ``independent_outcome``.
+SCHEMA_VERSION: Literal["0.3.0"] = "0.3.0"
 _TAG_GIT_COMMIT = "mlflow.source.git.commit"
 _SPAN_STATS = "mlflow.trace.sizeStats"
 _PAGE = 100
@@ -86,6 +93,16 @@ _MAX_CHARS = 128
 _CONNECT_TIMEOUT_S = 10.0
 _SHA_RE = re.compile(r"[0-9a-f]{7,64}")
 
+#: A capture mode whose records were written from someone else's account of the run.
+_IMPORT_MODES = frozenset({"otel-import", "manual"})
+#: What no read used here shows about MLflow's side.
+_MLFLOW_LIMITS: tuple[Limit, ...] = (
+    "sampling_not_visible",
+    "export_drops_not_visible",
+    "deleted_traces_not_visible",
+    "hidden_experiments_not_searched",
+)
+_CALL_STREAMS = {"model_calls": "model-calls.jsonl", "tool_calls": "tool-calls.jsonl"}
 _MODEL_SPANS = frozenset({"LLM", "CHAT_MODEL", "EMBEDDING"})
 #: MLflow says FAILED or KILLED, a capsule failure or aborted; which one depends on who
 #: noticed the end, so only success against no success is compared.
@@ -97,6 +114,21 @@ _MLFLOW_OUTCOMES = {"FINISHED": True, "FAILED": False, "KILLED": False}
 Side = Literal["capsule", "mlflow"]
 ItemState = Literal[
     "same", "different", "missing", "not_readable", "not_comparable", "inconclusive"
+]
+#: Why a source may hold less than happened. Fixed words, never server or free text.
+Limit = Literal[
+    "no_capture_hook",
+    "capture_truncated",
+    "drops_uncertain",
+    "import_spans_skipped",
+    "import_scope",
+    "records_lost",
+    "unusable_file",
+    "sampling_not_visible",
+    "export_drops_not_visible",
+    "deleted_traces_not_visible",
+    "hidden_experiments_not_searched",
+    "untyped_spans",
 ]
 
 
@@ -123,6 +155,49 @@ class ComparedItem(BaseModel):
     reason: str | None = None
     capsule: str | int | None = None
     mlflow: str | int | None = None
+    #: For a call count, the sides whose count may be short of what happened.
+    lower_bound: tuple[Side, ...] = ()
+
+
+class CapsuleDenominator(BaseModel):
+    """What the capsule states there was to record. ``None``: it states nothing."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    model_calls: int | None = None
+    tool_calls: int | None = None
+    #: Spans an OTLP importer says it received.
+    spans: int | None = None
+    basis: Literal["manifest_count", "import_spans_seen"] | None = None
+
+
+class MlflowDenominator(BaseModel):
+    """What MLflow states it stored for the traces read. ``None``: it states nothing."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    spans: int | None = None
+    #: Not knowable: a trace that was never stored leaves nothing to count.
+    executions: None = None
+    basis: Literal["mlflow_trace_size_stats"] | None = None
+
+
+class _Source(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    capture_mode: str
+    capture_level: str
+    limits: tuple[Limit, ...] = ()
+
+
+class CapsuleSource(_Source):
+    source: Literal["capsule"] = "capsule"
+    denominator: CapsuleDenominator
+
+
+class MlflowSource(_Source):
+    source: Literal["mlflow"] = "mlflow"
+    denominator: MlflowDenominator
 
 
 class RunComparison(BaseModel):
@@ -130,7 +205,7 @@ class RunComparison(BaseModel):
 
     model_config = ConfigDict(extra="forbid", frozen=True)
 
-    schema_version: Literal["0.1.0", "0.2.0"] = SCHEMA_VERSION
+    schema_version: Literal["0.1.0", "0.2.0", "0.3.0"] = SCHEMA_VERSION
     mlflow_run_id: str
     mlflow_source: str | None = None
     #: ``found``, ``deleted`` (still readable), ``not_found`` or why it was not read.
@@ -140,6 +215,10 @@ class RunComparison(BaseModel):
     #: Spans with no type. A model or tool call may be among them; they are not counted.
     mlflow_untyped_spans: int | None = None
     items: tuple[ComparedItem, ...]
+    #: Empty in a report older than 0.3.0.
+    sources: tuple[Annotated[CapsuleSource | MlflowSource, Field(discriminator="source")], ...] = ()
+    #: No independent party observes what a call did; a record is not upgraded to one.
+    independent_outcome: Literal["unsupported"] | None = None
 
 
 class _Unreadable(Exception):
@@ -170,7 +249,10 @@ def _item(name: str, capsule: object, mlflow: object, same: bool | None = None) 
         state = "missing"
     else:
         state = "same" if (capsule == mlflow if same is None else same) else "different"
-    return ComparedItem(item=name, state=state, sides=missing, reason=reason, **shown)
+    return ComparedItem(
+        item=name, state=state, sides=missing, reason=reason,
+        capsule=shown["capsule"], mlflow=shown["mlflow"],
+    )
 
 
 def _outcome(capsule: object, mlflow: object, tags: Mapping[str, str]) -> ComparedItem:
@@ -201,10 +283,10 @@ def _git(capsule: object, mlflow: object) -> ComparedItem:
 
 def _possible_loss(
     report: CoverageReport, metadata: object, uncertain: Mapping[str, int], stream: str
-) -> str | None:
-    """Why calls may be missing from *stream*, as fixed codes; ``None``: no sign of it."""
+) -> list[Limit]:
+    """Why calls may be missing from *stream*; empty: no sign of it."""
     state = metadata.get("wire_capture") if isinstance(metadata, dict) else None
-    reasons = []
+    reasons: list[Limit] = []
     # "unknown": the capture could not tell which hook state it had.
     if isinstance(state, str) and state in _NO_ACTIVE_HOOKS | {"unknown"}:
         reasons.append("no_capture_hook")
@@ -215,23 +297,31 @@ def _possible_loss(
     # The count does not say whether a skipped span was a model or tool call.
     if report.import_spans and report.import_spans.skipped:
         reasons.append("import_spans_skipped")
-    return ", ".join(reasons) or None
+    return reasons
 
 
-def _calls(name: str, capsule: object, mlflow: object, loss: str | None) -> ComparedItem:
+class _CapsuleCalls(NamedTuple):
+    """One call count of the capsule and what may make it short."""
+
+    total: object
+    #: Signs that calls may be missing: no verdict is given.
+    loss: list[Limit]
+    #: Other limits on the count: it is a lower bound and keeps its verdict.
+    bounds: list[Limit]
+
+
+def _calls(name: str, ours: _CapsuleCalls, mlflow: object, imported: bool) -> ComparedItem:
     """A call count. A capsule count that may be short gets no verdict."""
-    compared = _item(name, capsule, mlflow)
-    if loss is None or compared.state == "not_readable":
-        return compared
-    return compared.model_copy(
-        update={"state": "inconclusive", "sides": ("capsule",), "reason": loss}
-    )
+    compared = _item(name, ours.total, mlflow)
+    short = imported or ours.loss or ours.bounds
+    update: dict[str, object] = {"lower_bound": ("capsule", "mlflow") if short else ("mlflow",)}
+    if ours.loss and compared.state != "not_readable":
+        update.update(state="inconclusive", sides=("capsule",), reason=", ".join(ours.loss))
+    return compared.model_copy(update=update)
 
 
-def _capsule_calls(
-    directory: Path, run_id: str, metadata: object
-) -> tuple[tuple[object, str | None], tuple[object, str | None]]:
-    """``(count, possible loss)`` for model calls and for tool calls of the capsule.
+def _capsule_calls(directory: Path, run_id: str, metadata: object) -> dict[str, _CapsuleCalls]:
+    """The model call and tool call counts of the capsule, by stream.
 
     A known loss makes a count unreadable; a possible one is named beside it.
     """
@@ -246,17 +336,64 @@ def _capsule_calls(
             "tool-calls.jsonl": streams["tool-calls.jsonl"].observed,
         }
     except CapsuleRequiredFileError:
-        unusable = _Unreadable("unusable_file"), None
-        return unusable, unusable
-    for name in counts:
+        unusable = _CapsuleCalls(_Unreadable("unusable_file"), [], ["unusable_file"])
+        return dict.fromkeys(_CALL_STREAMS.values(), unusable)
+    calls = {}
+    for name, count in counts.items():
+        bounds: list[Limit] = []
         if streams[name].state == "missing" or report.capture_incomplete:
             # The count is a lower bound, so neither "same" nor "different" would be sound.
-            counts[name] = _Unreadable("records_lost")
-    models, tools = (
-        (counts[name], _possible_loss(report, metadata, uncertain, name))
-        for name in ("model-calls.jsonl", "tool-calls.jsonl")
+            count, bounds = _Unreadable("records_lost"), ["records_lost"]
+        loss = _possible_loss(report, metadata, uncertain, name)
+        calls[name] = _CapsuleCalls(count, loss, bounds)
+    return calls
+
+
+def _stated(raw: object) -> str:
+    """A capture mode or level as the manifest wrote it: bounded, without secrets."""
+    return str(_value(str(raw)) or "unknown") if raw else "unknown"
+
+
+def _capsule_source(
+    manifest: Mapping[str, Any], calls: Mapping[str, _CapsuleCalls]
+) -> CapsuleSource:
+    """The capsule's side: its denominator comes from what the manifest states, only."""
+    mode = str(manifest.get("capture_mode") or "")
+    metadata = manifest.get("metadata")
+    metadata = metadata if isinstance(metadata, dict) else {}
+    denominator = CapsuleDenominator()
+    if mode == "otel-import":
+        # The counts of an imported manifest are what the importer kept, not what there was.
+        seen = _recorded_int(metadata.get("otlp.spans_seen"))
+        if seen is not None:
+            denominator = CapsuleDenominator(spans=seen, basis="import_spans_seen")
+    else:
+        models = _recorded_int(manifest.get("model_call_count"))
+        tools = _recorded_int(manifest.get("tool_call_count"))
+        if models is not None or tools is not None:
+            denominator = CapsuleDenominator(
+                model_calls=models, tool_calls=tools, basis="manifest_count"
+            )
+    limits: list[Limit] = ["import_scope"] if mode in _IMPORT_MODES else []
+    for count in calls.values():
+        limits += [*count.loss, *count.bounds]
+    return CapsuleSource(
+        capture_mode=_stated(mode),
+        capture_level=_stated(recorded_capture_level(dict(manifest))),
+        denominator=denominator,
+        limits=tuple(dict.fromkeys(limits)),
     )
-    return models, tools
+
+
+def _mlflow_source(spans: int | None, untyped: int | None) -> MlflowSource:
+    return MlflowSource(
+        capture_mode="mlflow-stored-traces",
+        capture_level="unknown",
+        denominator=MlflowDenominator(
+            spans=spans, basis=None if spans is None else "mlflow_trace_size_stats"
+        ),
+        limits=(*_MLFLOW_LIMITS, "untyped_spans") if untyped else _MLFLOW_LIMITS,
+    )
 
 
 def _every(search: Callable[..., Any], limit: int, page_size: int, reason: str) -> list[Any]:
@@ -285,8 +422,11 @@ def _expected_spans(info: Any) -> int:
 
 def _mlflow_calls(
     client: CompareClient, experiment: str, run_id: str
-) -> tuple[object, object, int | None, int | None]:
-    """``(model calls, tool calls, traces, untyped spans)`` of the run in MLflow."""
+) -> tuple[object, object, int | None, int | None, int | None]:
+    """``(model calls, tool calls, traces, untyped spans, recorded spans)`` in MLflow.
+
+    The last is MLflow's own count of the spans it stored, ``None`` when no trace states one.
+    """
     try:
         everywhere = _every(
             partial(client.search_experiments, view_type=_VIEW_ALL),
@@ -310,11 +450,13 @@ def _mlflow_calls(
         loaded = search(True) if listed else {}
         if loaded.keys() != listed.keys():
             raise _Unreadable("trace_spans_unavailable")
-        models = tools = untyped = 0
+        models = tools = untyped = recorded = 0
         for trace_id, trace in loaded.items():
             types = {span.span_id: span.span_type for span in trace.data.spans}
-            if len(types) < _expected_spans(listed[trace_id]):
+            expected = _expected_spans(listed[trace_id])
+            if len(types) < expected:
                 raise _Unreadable("trace_spans_unavailable")
+            recorded += expected
             for span in trace.data.spans:
                 if span.span_type in _MODEL_SPANS:
                     # A framework's model span around the client's own is one call.
@@ -324,11 +466,11 @@ def _mlflow_calls(
                 elif span.span_type in (None, "UNKNOWN"):
                     untyped += 1
     except _Unreadable as exc:
-        return exc, exc, None, None
+        return exc, exc, None, None, None
     except Exception as exc:  # noqa: BLE001 — third-party client; classified
         failed = _Unreadable(_failure("mlflow_search_traces_failed", exc))
-        return failed, failed, None, None
-    return models, tools, len(listed), untyped
+        return failed, failed, None, None, None
+    return models, tools, len(listed), untyped, recorded or None
 
 
 def _require_reachable(tracking_uri: str) -> None:
@@ -396,7 +538,7 @@ def compare_run(
     assert client is not None  # noqa: S101 — narrowed above
 
     tags: Mapping[str, str] = {}
-    traces = untyped = None
+    traces = untyped = spans = None
     tag_run: object
     tag_digest: object
     status: object
@@ -422,12 +564,13 @@ def compare_run(
         tag_run, tag_digest = tags.get(TAG_CAPSULE_RUN_ID), tags.get(TAG_CAPSULE_DIGEST)
         commit = tags.get(_TAG_GIT_COMMIT)
         with _quiet_mlflow(redirects=False):
-            models, tools, traces, untyped = _mlflow_calls(client, experiment, mlflow_run_id)
+            models, tools, traces, untyped, spans = _mlflow_calls(
+                client, experiment, mlflow_run_id
+            )
 
     git = manifest.get("git")
-    (our_models, models_loss), (our_tools, tools_loss) = _capsule_calls(
-        directory, capsule_run_id, manifest.get("metadata")
-    )
+    ours = _capsule_calls(directory, capsule_run_id, manifest.get("metadata"))
+    imported = str(manifest.get("capture_mode")) in _IMPORT_MODES
     return RunComparison(
         mlflow_run_id=mlflow_run_id,
         mlflow_source=_describe_source(tracking_uri),
@@ -439,7 +582,13 @@ def compare_run(
             _item("capsule_digest", digest, tag_digest),
             _outcome(manifest.get("status"), status, tags),
             _git(git.get("commit_sha") if isinstance(git, dict) else None, commit),
-            _calls("model_calls", our_models, models, models_loss),
-            _calls("tool_calls", our_tools, tools, tools_loss),
+            *(
+                _calls(name, ours[stream], theirs, imported)
+                for (name, stream), theirs in zip(
+                    _CALL_STREAMS.items(), (models, tools), strict=True
+                )
+            ),
         ),
+        sources=(_capsule_source(manifest, ours), _mlflow_source(spans, untyped)),
+        independent_outcome="unsupported",
     )

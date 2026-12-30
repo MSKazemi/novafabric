@@ -214,3 +214,55 @@ def test_fts5_unavailable_returns_501_envelope_and_meta_still_works(
     r = _get(client, q="invoice-tool")
     assert r.status_code == 200
     assert [i["run_id"] for i in r.json()["items"]] == ["run-meta-only"]
+
+
+# ── the time limit ───────────────────────────────────────────────────────
+
+
+@requires_fts5
+@pytest.mark.parametrize("scope", ["content", "all"])
+def test_a_content_search_over_its_time_limit_is_an_error_not_a_partial_answer(
+    harness: tuple[TestClient, Path, Path], monkeypatch: pytest.MonkeyPatch, scope: str
+) -> None:
+    from novafabric.query import content_index
+
+    client, _, _ = harness
+    monkeypatch.setattr(content_index, "SEARCH_TIME_LIMIT_SECONDS", -1.0)
+    monkeypatch.setattr(content_index, "_CHECK_EVERY", 1)
+
+    response = _get(client, q="invoice", scope=scope)
+
+    assert response.status_code == 504, response.text
+    assert "did not finish within" in response.json()["detail"]
+    assert "items" not in response.json()
+
+
+@requires_fts5
+def test_the_time_limit_leaves_meta_search_alone(
+    harness: tuple[TestClient, Path, Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from novafabric.query import content_index
+
+    client, _, _ = harness
+    monkeypatch.setattr(content_index, "SEARCH_TIME_LIMIT_SECONDS", -1.0)
+    monkeypatch.setattr(content_index, "_CHECK_EVERY", 1)
+
+    assert _get(client, q="invoice", scope="meta").status_code == 200
+
+
+@requires_fts5
+def test_a_stopped_search_leaves_the_connection_usable(tmp_path: Path) -> None:
+    from novafabric.query import content_index
+
+    conn = get_connection(tmp_path / "registry.db")
+    try:
+        init_schema(conn)
+        ensure_runs_cache(conn)
+        maybe_index_capsule(conn, _make_capsule(tmp_path, "run-a", "a zebra"), "run-a")
+        conn.commit()
+        with pytest.raises(TimeoutError), content_index.time_limit(conn, 0.0, every=1):
+            content_index.search_content(conn, "zebra")
+
+        assert [h.run_id for h in content_index.search_content(conn, "zebra")] == ["run-a"]
+    finally:
+        conn.close()

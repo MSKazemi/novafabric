@@ -52,7 +52,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, PrivateAttr
 
 from novafabric.eval.experiment import (
     DatasetRef,
@@ -76,8 +76,10 @@ from novafabric.eval.score_store import capsule_scores
 from novafabric.eval.scores import (
     SCORES_FILENAME,
     Score,
+    ScoreSource,
     ScoreValueType,
     effective_scores,
+    imported_human_note,
 )
 
 EXPERIMENT_COMPARISON_SCHEMA_VERSION: Literal["0.1.0"] = "0.1.0"
@@ -167,6 +169,16 @@ class ExperimentComparison(BaseModel):
     exit_code: Literal[0, 3]
     created_at: str
     score_config: ScoreConfigComparability | None = None
+    #: What the judged scores do not say; not part of the record.
+    _score_caveats: list[str] = PrivateAttr(default_factory=list)
+
+    @property
+    def score_caveats(self) -> list[str]:
+        """What the compared values do not say (:func:`~novafabric.eval.scores.score_caveats`).
+
+        Set by :func:`compare_experiments`; a record read back from a file has none.
+        """
+        return self._score_caveats
 
     def lost_item_ids(self) -> list[str]:
         """Items scored in the baseline that have no score in the candidate."""
@@ -286,6 +298,7 @@ def _item_values(
     scores_of: ScoresOf,
     logs: dict[str, _ScoreLog],
     check: Callable[[], None],
+    imported: set[tuple[str, str]],
 ) -> tuple[dict[str, float], ScoreValueType | None]:
     """Per-item value for *metric* from one experiment's capsule score logs.
 
@@ -305,7 +318,9 @@ def _item_values(
             )
         seen.add(run.item_id)
         check()
-        value, vt = _run_value(run, metric, scores_of, logs=logs, check=check)
+        value, vt = _run_value(
+            run, metric, scores_of, logs=logs, check=check, imported=imported
+        )
         if value is None or vt is None:
             continue
         if value_type is None:
@@ -332,6 +347,7 @@ def _run_value(
     *,
     logs: dict[str, _ScoreLog] | None = None,
     check: Callable[[], None] = _no_check,
+    imported: set[tuple[str, str]] | None = None,
 ) -> tuple[float | None, ScoreValueType | None]:
     if run.status is not ItemRunStatus.OK or not run.score_ids:
         return None, None
@@ -365,6 +381,12 @@ def _run_value(
         raise AmbiguousScoreError(
             f"item {run.item_id!r} has {len(judged)} {metric!r} scores in {scores_path}, "
             "so which one is its result is not known"
+        )
+    if imported is not None:
+        imported.update(
+            (run.capsule_ref, s.score_id)
+            for s in judged
+            if s.imported and s.source is ScoreSource.HUMAN
         )
     for score in judged:
         if score.value_type is ScoreValueType.BOOLEAN:
@@ -417,8 +439,10 @@ def compare_experiments(
         )
 
     logs: dict[str, _ScoreLog] = {}
-    base_values, base_type = _item_values(baseline, metric, scores_of, logs, check)
-    cand_values, cand_type = _item_values(candidate, metric, scores_of, logs, check)
+    #: By run and score: the same assessment imported into two runs has one id.
+    imported: set[tuple[str, str]] = set()
+    base_values, base_type = _item_values(baseline, metric, scores_of, logs, check, imported)
+    cand_values, cand_type = _item_values(candidate, metric, scores_of, logs, check, imported)
     if base_type is not None and cand_type is not None and base_type is not cand_type:
         raise MetricTypeMismatchError(
             f"metric {metric!r} is {base_type.value} in the baseline but "
@@ -485,7 +509,7 @@ def compare_experiments(
     # and passed the rest would otherwise read as "no regression".
     lost = any(i.baseline is not None and i.candidate is None for i in per_item)
     exit_code: Literal[0, 3] = 3 if lost or diff.exit_code() == 3 else 0
-    return ExperimentComparison(
+    comparison = ExperimentComparison(
         comparison_of=ComparisonOf(
             baseline_experiment_id=baseline.experiment_id,
             candidate_experiment_id=candidate.experiment_id,
@@ -498,3 +522,6 @@ def compare_experiments(
         created_at=_now_iso(),
         score_config=score_config_comparability(baseline, candidate, metric=metric),
     )
+    if imported:
+        comparison._score_caveats = [imported_human_note(len(imported))]
+    return comparison

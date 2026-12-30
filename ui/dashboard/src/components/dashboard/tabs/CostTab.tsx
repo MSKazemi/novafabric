@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { clsx } from 'clsx';
 import { api, type CostAggregate } from '../../../lib/api';
 import { SuggestInput } from '../../ui/SuggestInput';
+import CaptureGapNotice from '../../ui/CaptureGapNotice';
 import SuggestionsNotice from '../../ui/SuggestionsNotice';
 import { useRunIdSuggestions } from '../../../lib/useSuggestions';
 import ReportChart from '../ReportChart';
@@ -42,6 +43,8 @@ interface CostReport {
   unpriced_models?: string[];
   aggregate?: CostAggregate;
   note: string;
+  runs_with_capture_gaps?: number;
+  capture_gaps_unchecked_runs?: number;
 }
 
 const inputClass =
@@ -97,7 +100,7 @@ function ReportPanel({ report }: { report: CostReport }) {
     : 'text-[var(--color-status-pending)] border-[color-mix(in_oklab,var(--color-status-pending)_35%,transparent)]';
   const notes = report.aggregate?.notes;
   const unreadable = report.totals?.unreadable_runs ?? notes?.unreadable_runs;
-  const lowerBound = notes?.cost_is_lower_bound && report.totals?.cost_usd != null;
+  const lowerBound = (notes?.cost_is_lower_bound || report.runs_with_capture_gaps) && report.totals?.cost_usd != null;
   return (
     <div className="space-y-3">
       <div className="flex items-center gap-2 flex-wrap">
@@ -137,6 +140,8 @@ function ReportPanel({ report }: { report: CostReport }) {
           Token totals are lower bounds: {fmtCount(report.totals.calls_without_tokens)} call(s) did not report full usage.
         </p>
       )}
+
+      <CaptureGapNotice source={report} />
 
       {report.aggregate && !report.aggregate.computable && (
         <p role="status" data-testid="cost-refusal" className="text-xs text-[var(--color-status-pending)]">

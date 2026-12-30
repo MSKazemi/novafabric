@@ -3233,20 +3233,38 @@ def _with_quotes_of(masked: str, original: str) -> str:
 _UTF16_BOMS = {codecs.BOM_UTF16_LE: "utf-16-le", codecs.BOM_UTF16_BE: "utf-16-be"}
 
 
-def _utf16_text(data: bytes, ref: str) -> tuple[str, str] | None:
-    """``(codec, text)`` of a text file written as UTF-16 with a byte-order mark, else None.
+def _utf16_text(data: bytes, ref: str) -> tuple[bytes, str, str, bytes] | None:
+    """``(head, codec, text, tail)`` of a text file written as UTF-16, else None.
 
-    As PowerShell's ``>`` writes. Read as bytes, no rule sees a value in it.
+    With a byte-order mark, as PowerShell's ``>`` writes, or without one where the
+    NUL bytes and printable characters show UTF-16 text. Read as bytes, no rule sees
+    a value in it. ``head`` is what comes before the text: the mark, nothing, or the
+    lines of a log that starts as plain text and has UTF-16 appended. ``tail`` is
+    the odd byte of a text cut inside a character. Half a surrogate pair stays in
+    ``text``, so a rewrite with ``surrogatepass`` keeps every byte.
     """
-    codec = _UTF16_BOMS.get(data[:2])
-    if codec is None or data.startswith(codecs.BOM_UTF32_LE):
+    if not ref.lower().endswith(_TEXT_SUFFIXES) or data.startswith(codecs.BOM_UTF32_LE):
         return None
-    if not ref.lower().endswith(_TEXT_SUFFIXES):
-        return None
+    head = data[:2]
+    codec = _UTF16_BOMS.get(head)
+    if codec is None:
+        from novafabric.pii.envelope import utf16_encoding  # noqa: PLC0415 - heavy
+
+        # Plain lines before the line of the first NUL byte are read as plain text,
+        # however much UTF-16 follows them.
+        head = data[: data.rfind(b"\n", 0, max(0, data.find(b"\0"))) + 1]
+        plain = head.strip() and len(head.translate(None, _CONTROL_BYTES)) == len(head)
+        codec = utf16_encoding(data[len(head) :], "surrogatepass") if plain else None
+        if codec is None:
+            head, codec = b"", utf16_encoding(data, "surrogatepass")
+        if codec is None:
+            return None
+    end = len(data) - (len(data) - len(head)) % 2
     try:
-        return codec, data[2:].decode(codec)
+        text = data[len(head) : end].decode(codec, "surrogatepass")
     except UnicodeDecodeError:
         return None
+    return head, codec, text, data[end:]
 
 
 def _between_stray_bytes(text: str) -> Iterator[tuple[int, int]]:
@@ -4107,15 +4125,43 @@ class SecretScannerV0:
         )
 
     def _mask_utf16(
-        self, ref: str, kind: str, original: bytes, wide: tuple[str, str],
+        self, ref: str, kind: str, original: bytes, wide: tuple[bytes, str, str, bytes],
         file_mode: int, hash_before: str,
     ) -> tuple[dict[str, Any], list[dict[str, Any]], int] | None:
         """Mask UTF-16 text as any text, written back as it was; None when nothing matches."""
-        codec, text = wide
-        findings = self._span_findings(text, _RULES, kind, ref, 0)
-        if not findings:
-            return None
-        redacted = original[:2] + self._redact_text(text).encode(codec, errors="replace")
+        head, codec, text, tail = wide
+        plain = head.decode("utf-8", errors="surrogateescape")
+        # Plain text appended afterwards has no NUL byte: it starts after the last one,
+        # or after the low byte that follows it. Read as UTF-16 it is other characters,
+        # so a value in it is looked for in the bytes. A text cut inside a character has
+        # no such low byte (big-endian) or one byte more (little-endian), so both places
+        # are tried; the usual one wins unless the other shows more.
+        nul = max(original.rfind(b"\0"), len(head) - 1)
+        start, appended = len(original), ""
+        in_appended: list[dict[str, Any]] = []
+        for at in (nul + 2, nul + 1) if codec == "utf-16-be" else (nul + 1, nul + 2):
+            if at >= len(head):
+                rest = original[at:].decode("utf-8", errors="surrogateescape")
+                found = self._span_findings(rest, _RULES, kind, ref, 0)
+                if len(found) > len(in_appended):
+                    start, appended, in_appended = at, rest, found
+        half = b""
+        if in_appended:
+            whole = start - (start - len(head)) % 2
+            text = original[len(head) : whole].decode(codec, "surrogatepass")
+            half, tail = original[whole:start], b""
+        findings = self._span_findings(plain, _RULES, kind, ref, 0)
+        findings += self._span_findings(text, _RULES, kind, ref, 0)
+        if not findings and not in_appended:
+            return None  # the caller reads the bytes
+        findings += in_appended
+        redacted = (
+            self._redact_text(plain).encode("utf-8", errors="surrogateescape")
+            + self._redact_text(text).encode(codec, errors="surrogatepass")
+            + half
+            + tail
+            + self._redact_text(appended).encode("utf-8", errors="surrogateescape")
+        )
         self._replace(ref, redacted, file_mode)
         return (
             self._target(

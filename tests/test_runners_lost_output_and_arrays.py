@@ -72,9 +72,9 @@ get) if [ "$2" = job ]; then echo '{{"status":{{"succeeded":1}}}}'; else printf 
 logs) echo hello; echo problem >&2; exit {logs_exit};;
 esac
 """)
-    result = KubernetesRunner(kubectl_bin=kubectl).run(
-        _spec(tmp_path / "capsule", image="i", namespace="n")
-    )
+    spec = _spec(tmp_path / "capsule", image="i", namespace="n")
+    del spec.runner_options["partition"]  # a SLURM option, which Kubernetes refuses
+    result = KubernetesRunner(kubectl_bin=kubectl).run(spec)
 
     gaps = _capture_surface(KubernetesRunner(), result.runner_metadata, None, started=True, calls_recorded=False)
     assert gaps.get("workload_output") == ("incomplete" if logs_exit else None)

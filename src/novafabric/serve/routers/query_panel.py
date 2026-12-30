@@ -175,7 +175,7 @@ def build_query_panel_router(
             result = await reads.run(
                 request,
                 lambda limits: run_query(
-                    plan, capsule_dir, engine=body.engine, limits=limits
+                    plan, capsule_dir, engine=body.engine, limits=limits, note_scores=True
                 ),
             )
         except (QueryParseError, QueryExecutionError, UnknownQueryEngineError) as exc:

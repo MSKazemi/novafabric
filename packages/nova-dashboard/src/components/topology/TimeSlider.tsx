@@ -42,7 +42,7 @@ export interface TimeSliderProps {
   isLive: boolean;
   /** Called with new windowId after the morph phase completes. */
   onWindowSelect: (windowId: string) => void;
-  /** Called when the user clicks the LIVE badge to resume live mode. */
+  /** Called when the user clicks GO LIVE to resume live mode. */
   onLiveModeResume: () => void;
 }
 
@@ -195,7 +195,7 @@ export function TimeSlider({
             flexShrink: 0,
           }}
         >
-          LIVE
+          GO LIVE
         </button>
       )}
 

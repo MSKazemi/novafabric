@@ -502,6 +502,13 @@ def iter_media_parts(capsule_dir: Path) -> Iterator[tuple[str | None, dict[str, 
             yield call_id, media
 
 
+def _recorded_size(media: dict[str, Any]) -> int:
+    """``byte_size`` of a stored media block; ``0`` for one that is no size (a capsule
+    is untrusted input, and ``nova validate`` reports the block)."""
+    size = media.get("byte_size")
+    return size if type(size) is int and size >= 0 else 0
+
+
 def collect_media_artifacts(capsule_dir: Path) -> list[dict[str, Any]]:
     """Manifest ``Artifact`` entries for every stored media blob (deduped).
 
@@ -523,7 +530,7 @@ def collect_media_artifacts(capsule_dir: Path) -> list[dict[str, Any]]:
             "name": f"{media.get('type', 'media')}-{content_hash[7:19]}",
             "path": blob_ref,
             "content_hash": content_hash,
-            "size_bytes": int(media.get("byte_size", 0)),
+            "size_bytes": _recorded_size(media),
             "media_type": str(media.get("media_type", "application/octet-stream")),
             "produced_by_call": (
                 call_id if call_id and _ULID_RE.match(call_id) else None
@@ -652,7 +659,9 @@ def reconcile_masked_media(capsule_dir: Path, proof: Mapping[str, Any]) -> list[
     out: list[str] = []
     for line, record in lines:
         parts = [] if record is None else [
-            m for m in _iter_record_media(record) if m.get("blob_ref") in changed
+            m
+            for m in _iter_record_media(record)
+            if isinstance(m.get("blob_ref"), str) and m["blob_ref"] in changed
         ]
         if not parts:
             out.append(line)

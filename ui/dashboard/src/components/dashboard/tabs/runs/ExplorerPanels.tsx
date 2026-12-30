@@ -25,6 +25,7 @@ import type { RunAction } from './types';
 import TrustChecks from '../../trust/TrustChecks';
 import { CAPTURE_INCOMPLETE_VERDICT, MISSING_SEAL_WORDS, buildTrustChecks, logInclusionOk, missingSeal, trustVerdict } from '../../trust/checks';
 import { CaptureIncompleteBadge, isCaptureIncomplete } from './CaptureIncomplete';
+import { callCountText, callGapReason } from './captureGaps';
 import SkippedLineageNote from './SkippedLineageNote';
 import { totalOf } from './runPages';
 import SealInvalidBadge from './SealInvalidBadge';
@@ -68,6 +69,8 @@ export function CapsuleSummary({
   const modelCalls = (capsule.model_calls ? totalOf(capsule, 'model_calls') : pick<number>('model_call_count')) ?? 0;
   const toolCalls = (capsule.tool_calls ? totalOf(capsule, 'tool_calls') : pick<number>('tool_call_count')) ?? 0;
   const mutating = pick<number>('mutating_tool_count') ?? 0;
+  const gaps = capsule.capture_gaps ?? run.capture_gaps;
+  const gapReason = callGapReason(gaps);
   const command = (run.command?.length ? run.command : (m.command as string[] | undefined)) ?? [];
   // Never a token-bearing link, even if start-up left ?token= in the address bar (#278).
   const link = typeof window === 'undefined' ? '' : shareableUrl(window.location.href);
@@ -94,9 +97,10 @@ export function CapsuleSummary({
         <Fact label="Started" value={created ? new Date(created).toLocaleString() : '—'} />
         <Fact label="Duration" value={fmtDuration(duration)} />
         <Fact label="Exit code" value={exit ?? '—'} />
-        <Fact label="Model calls" value={modelCalls} />
-        <Fact label="Tool calls" value={mutating > 0 ? `${toolCalls} (${mutating} mutating)` : toolCalls} />
+        <Fact label="Model calls" value={callCountText(modelCalls, gaps)} />
+        <Fact label="Tool calls" value={mutating > 0 ? `${callCountText(toolCalls, gaps)} (${mutating} mutating)` : callCountText(toolCalls, gaps)} />
       </dl>
+      {gapReason && <p role="note" className="text-2xs text-[var(--color-text-muted)]">{gapReason}</p>}
       {command.length > 0 && (
         <code className="block text-[10px] font-mono text-[var(--color-text-muted)] truncate" title={command.join(' ')}>
           $ {command.join(' ')}

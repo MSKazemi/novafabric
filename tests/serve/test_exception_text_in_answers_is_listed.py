@@ -219,6 +219,9 @@ REVIEWED: dict[str, str] = {
     "serve/routers/holds.py::create_hold::ValueError": (
         "the hold store's own sentences about the submitted hold"
     ),
+    "serve/routers/saved_views.py::delete_saved_view::ViewError": (
+        "shown_text takes the server directory out"
+    ),
     "serve/routers/saved_views.py::delete_saved_view::ViewNotFoundError": (
         "admin only, without the views directory; any other role gets a fixed sentence"
     ),

@@ -46,12 +46,15 @@ from __future__ import annotations
 import functools
 import hashlib
 import inspect
+import json
 import logging
 import os
+import re
 import stat
 import time
 from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass
+from datetime import datetime, timezone
 from typing import Any, Protocol, TypeVar, overload
 
 from novafabric.capture._content_policy import withholds_content
@@ -83,6 +86,7 @@ __all__ = [
     "tool",
     "asset",
     "skill",
+    "external_prompt",
     "HoldRequest",
     "ToolDeniedError",
 ]
@@ -98,6 +102,14 @@ _MAX_DOC_CONTENT_CHARS = 4096
 
 #: Larger than any skill file; bounds what :func:`skill` reads into memory.
 _MAX_SKILL_BYTES = 1024 * 1024
+
+#: A prompt in the MLflow Prompt Registry, by version or by alias.
+_MLFLOW_PROMPT_URI = re.compile(
+    r"prompts:/(?P<name>[^/@:\s]{1,256})"
+    r"(?:/(?P<version>[0-9]{1,18})|@(?P<alias>[^/@:\s]{1,256}))"
+)
+#: A registry is a short name, never a URI: a URI can hold credentials and host names.
+_REGISTRY_NAME = re.compile(r"[A-Za-z0-9_.-]{1,64}")
 
 
 def active() -> bool:
@@ -699,6 +711,101 @@ def asset(ref: str) -> dict[str, Any] | None:
     line, resolution, _, _ = resolved
     recorder.record_asset(line)
     return resolution
+
+
+def external_prompt(
+    prompt: Any, *, requested_ref: str, registry: str = "mlflow"
+) -> dict[str, Any] | None:
+    """Record the version of a prompt loaded from the MLflow Prompt Registry (experimental).
+
+    .. code-block:: python
+
+        prompt = mlflow.genai.load_prompt("prompts:/triage@production")
+        record.external_prompt(prompt, requested_ref="prompts:/triage@production")
+
+    *prompt* is the object the application loaded; its ``name``, ``version`` and
+    ``template`` are read. *requested_ref* is the URI that was asked for,
+    ``prompts:/<name>/<version>`` or ``prompts:/<name>@<alias>``. Nothing is
+    looked up: an alias may have moved, and a cached object is what the run had.
+
+    Appends one ``assets.jsonl`` line of type ``mlflow-prompt`` with the version
+    and a SHA-256 of the template, and returns its ``resolved-asset-ref`` record.
+    This is what the application reports, not a registry lookup. The template is
+    never stored. An object that cannot be read, or that names another prompt or
+    version than the URI, gives a line with ``resolved_version: "unknown"``.
+
+    Returns ``None`` then, outside a capture, and for a *requested_ref* or
+    *registry* that is refused (nothing is recorded). ``mlflow`` is not
+    imported, no connection is opened and nothing is raised.
+    """
+    recorder = get_current_recorder()
+    if recorder is None:
+        return None
+    # Neither value is quoted in a log: a string passed by mistake may be prompt text.
+    uri = _MLFLOW_PROMPT_URI.fullmatch(requested_ref) if isinstance(requested_ref, str) else None
+    if uri is None:
+        logger.warning("record.external_prompt: not an MLflow prompt URI; not recorded")
+        return None
+    if (
+        not isinstance(registry, str)
+        or not _REGISTRY_NAME.fullmatch(registry)
+        or registry == "local"  # NovaFabric's own registry: the lineage nodes would merge
+    ):
+        logger.warning("record.external_prompt: not a registry name; not recorded")
+        return None
+    name, asked, alias = uri.group("name", "version", "alias")
+    try:
+        from novafabric.spec.asset_labels import ResolvedAssetRef  # noqa: PLC0415
+
+        version, digest = _read_prompt(prompt, name, asked)
+        resolution: dict[str, Any] = ResolvedAssetRef(
+            asset_type="mlflow-prompt",
+            asset_name=name,
+            requested_ref=requested_ref,
+            resolved_via="label" if asked is None else "explicit-version",
+            resolved_label=alias,
+            resolved_version=version,
+            resolved_content_hash=digest,
+            resolved_at=datetime.now(timezone.utc).isoformat(),
+        ).model_dump(mode="json")
+    except Exception as exc:  # noqa: BLE001 — capture must never block the workload
+        # The record is scanned at finalization; the log is not.
+        shown = redact_secrets_in_text(requested_ref)
+        logger.warning(
+            "record.external_prompt: %r not bound (%s)", shown, type(exc).__name__
+        )
+        recorder.record_asset(
+            {
+                # Not the URI: a reader splits this as <type>:<name>@<selector>.
+                "requested_ref": f"mlflow-prompt:{name}@{alias if asked is None else asked}",
+                "registry": registry,
+                "resolved_version": "unknown",
+            }
+        )
+        return None
+    recorder.record_asset(
+        {"asset_ref": f"{name}@{version}", "registry": registry, "resolution": resolution}
+    )
+    return resolution
+
+
+def _read_prompt(prompt: Any, name: str, asked: str | None) -> tuple[str, str]:
+    """``(version, template digest)`` of *prompt*, if it is the prompt *name* (at *asked*)."""
+    read_name, number, template = prompt.name, prompt.version, prompt.template
+    if isinstance(number, bool) or not isinstance(number, (int, str)):
+        raise TypeError("version is not a number")
+    version = int(number)
+    if version < 1 or read_name != name or (asked is not None and version != int(asked)):
+        raise ValueError("the object is not what the reference names")
+    if isinstance(template, str):
+        body = template
+    elif isinstance(template, list):  # chat messages
+        body = json.dumps(
+            template, sort_keys=True, separators=(",", ":"), ensure_ascii=False, allow_nan=False
+        )
+    else:
+        raise TypeError("template is neither text nor messages")
+    return str(version), "sha256:" + hashlib.sha256(body.encode("utf-8")).hexdigest()
 
 
 def skill(ref: str, path: str | os.PathLike[str]) -> dict[str, str] | None:

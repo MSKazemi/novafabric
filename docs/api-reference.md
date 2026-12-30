@@ -1342,6 +1342,22 @@ success. The field is additive and optional: a finished run does not carry it, a
 `status` values are unchanged. On the runs-cache path each listed row's capsule is read
 once, bounded, without following a link; a directory with no `capsule.yaml` is not a
 listed run.
+The content search scopes (`scope=content` or `all`) add neither this field nor the next one.
+
+The same three answers add `capture_gaps` *(experimental)* for a run whose manifest says
+something was not captured, so that a call count of 0 is not read as "no call was made". It is
+an object of fixed words, never the recorded reason: `wire_capture` (`unavailable`,
+`not-reported`, `none-active`, `skipped-concurrent`, `scoped-truncated` or `unrecognised`),
+`in_pod_capsule_sync: "failed"`, `workload_output: "incomplete"` and, on a run list row whose
+manifest could not be checked, `manifest: "not-checked"`. The field is additive and
+optional: a run with nothing missing does not carry it. In the reports,
+`GET /api/reports/run-history` adds a `capture_gaps` column (`wire_capture=unavailable`) for the
+call records (its streamed CSV always has that column, last), and `executive-summary` and `cost-burn` add `runs_with_capture_gaps` (and
+`capture_gaps_unchecked_runs` for runs beyond the 10,000 newest capsules or whose manifest
+could not be read), only when not zero. `GET /api/analytics/summary` and `GET /api/cost/report`
+carry the same two top-level fields under the same rule. The analytics answer counts the runs
+its totals cover; the cost report counts the capsules whose manifest was written inside the
+requested days (of the one run with `run_id`).
 
 `GET /api/runs/{run_id}` skips a JSONL line it cannot parse (for example a record cut short
 when the disk filled) instead of failing, and then adds `"unparsed_lines": {"<file>": <count>}`
@@ -1706,6 +1722,11 @@ any filter.
 
 Both content scopes return `truncated`: `true` when more runs matched than
 `limit`. They have no cursor, so raise `limit` (max 200) or narrow the search.
+
+A content search has 10 seconds in the database *(experimental)*. Over that it is stopped
+and answered `504` with `detail` `content search did not finish within 10 seconds; narrow
+the search`, never with the matches found so far. The console read `search` stops its query
+the same way, at its own 10-second limit. `nova search` has no time limit.
 
 In every scope `q` is a literal, case-insensitive substring of the run id or of
 the command (`%` and `_` match themselves). `total` and `total_approx` count
@@ -2135,7 +2156,7 @@ API. It is not a lifecycle promise: the deprecation windows above still apply on
 `nova server` API.
 
 `API_CONTRACT_VERSION` in `src/novafabric/serve/routers/version_contract.py` is a
-`MAJOR.MINOR` string (`1.12` today). `GET /api/version` reports it as `api_contract`, and the
+`MAJOR.MINOR` string (`1.13` today; v0.128.0 has `1.12`). `GET /api/version` reports it as `api_contract`, and the
 generator writes it into `api/openapi-dashboard.yaml` as `info.x-nova-api-contract`, next to
 the capability-to-route map (`info.x-nova-capabilities`). The dashboard compares it with the
 contract it was built for (`DASHBOARD_API_CONTRACT` in

@@ -398,7 +398,10 @@ export function TV5Panel({ token }: { token: string }) {
         }}
       >
         <span style={{ color: "#94a3b8", fontSize: "12px" }}>
-          TV-5 3D View {wsConnected ? "●" : "○"}
+          TV-5 3D View{" "}
+          <span role="img" aria-label={wsConnected ? "live feed connected" : "live feed not connected"}>
+            {wsConnected ? "●" : "○"}
+          </span>
         </span>
         {shownWindowId && (
           <span style={{ color: "#94a3b8", fontSize: "12px" }}>

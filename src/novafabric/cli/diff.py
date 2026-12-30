@@ -867,9 +867,21 @@ def _why_incomplete(report: DiffReport) -> str:
             "cannot be shown to agree (exit 2)."
         )
     from novafabric.diff._withheld import (  # noqa: PLC0415
+        NOT_REPORTED,
         REPLY_NOT_RECORDED,
         TOOL_CALLS_NOT_RECORDED,
     )
+
+    unreported = sum(
+        1
+        for pair in report.model_call_pairs
+        if pair.get("content_not_comparable") == NOT_REPORTED
+    )
+    if unreported:
+        return (
+            f"{unreported} imported model call(s) leave out a compared field "
+            f"({NOT_REPORTED}), so the runs cannot be shown to agree (exit 2)."
+        )
 
     unrecorded = sum(
         1
