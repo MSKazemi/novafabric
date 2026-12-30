@@ -36,6 +36,7 @@ import atexit
 import functools
 import inspect
 import logging
+import os
 import queue
 import re
 import sys
@@ -50,6 +51,7 @@ from typing import Any, TypeVar
 from novafabric.adapters._capsule import AdapterCapture, _now, resolve_data_dir
 from novafabric.adapters._refs import clean_ref
 from novafabric.adapters._streaming import ABANDONED, CANCELLED
+from novafabric.adapters._tree_digest import NotVerifiable, hash_tree
 from novafabric.capture._locks import CaptureLock, defer, drain_deferred
 from novafabric.capture._ulid import new_span_id, new_ulid
 from novafabric.capture.hooks._fail_open import note_capture_failure
@@ -73,6 +75,7 @@ _REVISION = re.compile(r"[A-Za-z0-9._:/@+\-]{1,256}")
 _IMAGE_DIGEST = re.compile(r"sha256:[0-9a-f]{64}")
 _HOOK = "adapter-ray_serve"
 LOST_KEY = "receipts_lost"
+_MAX_MODEL_ENTRIES = 1000
 _F = TypeVar("_F", bound=Callable[..., Any])
 _T = TypeVar("_T")
 
@@ -91,6 +94,8 @@ class _Receipt:
     error_type: str | None = None
     partial_reason: str | None = None
     submitted: bool = False
+    #: ``(path, max bytes)`` of the model files the deployment named.
+    model_files: tuple[Any, int] | None = None
 
 
 _PENDING: queue.Queue[_Receipt] = queue.Queue(maxsize=MAX_PENDING)
@@ -99,6 +104,8 @@ _FOLLOW = CaptureLock()
 #: The lock is held for a few attribute accesses; an answer never waits longer for it.
 _FOLLOW_WAIT_S = 0.05
 _worker: threading.Thread | None = None
+#: What was read of each ``(path, max bytes)``, once per process. Only the writer thread uses it.
+_model_digests: dict[tuple[str, int], dict[str, str]] = {}
 #: Requests of this process whose receipt was dropped or could not be written.
 _lost = 0
 _COUNT = CaptureLock()
@@ -111,6 +118,8 @@ def capture_request(
     request_id: Callable[..., str | None] | None = None,
     model_revision: str | None = None,
     image_digest: str | None = None,
+    model_files: str | os.PathLike[str] | None = None,
+    model_files_max_bytes: int = 1 << 30,
 ) -> Callable[[_F], _F]:
     """Decorate a Ray Serve deployment method so each request writes a metadata receipt.
 
@@ -126,11 +135,19 @@ def capture_request(
     *model_revision* (the revision the deployment is configured to load) and *image_digest*
     (``sha256:`` and 64 hex digits, of the image it is deployed from) are recorded as declared
     values; one of another shape is ``unknown``. Neither says which weights answered.
+
+    *model_files* is a file or directory of model files as the replica sees it. Each replica
+    process reads it once, in the thread that writes receipts, never on the request path, and
+    records its digest (``model_files_digest``, ``verified``). At most
+    *model_files_max_bytes* and 1000 entries are read. The path is not recorded. The digest
+    says what was there when it was read, not that these files were loaded or answered.
     """
     declared = {
         "configured_model_revision": _declared("model_revision", model_revision, _REVISION),
         "declared_image_digest": _declared("image_digest", image_digest, _IMAGE_DIGEST),
     }
+
+    files = None if model_files is None else (model_files, model_files_max_bytes)
 
     def decorate(func: _F) -> _F:
         label = name or func.__qualname__
@@ -140,7 +157,7 @@ def capture_request(
 
             @functools.wraps(func)
             async def asyncgen_wrapper(*args: Any, **kwargs: Any) -> Any:
-                receipt = _begin(label, data_dir, request_id, declared, args, kwargs)
+                receipt = _begin(label, data_dir, request_id, declared, args, kwargs, files)
                 stream = func(*args, **kwargs)
                 try:
                     step = stream.__anext__()
@@ -175,7 +192,7 @@ def capture_request(
 
             @functools.wraps(func)
             def gen_wrapper(*args: Any, **kwargs: Any) -> Any:
-                receipt = _begin(label, data_dir, request_id, declared, args, kwargs)
+                receipt = _begin(label, data_dir, request_id, declared, args, kwargs, files)
                 try:
                     value = yield from func(*args, **kwargs)
                 except BaseException as exc:
@@ -190,7 +207,7 @@ def capture_request(
 
             @functools.wraps(func)
             async def async_wrapper(*args: Any, **kwargs: Any) -> Any:
-                receipt = _begin(label, data_dir, request_id, declared, args, kwargs)
+                receipt = _begin(label, data_dir, request_id, declared, args, kwargs, files)
                 try:
                     result = await guarded(func(*args, **kwargs))
                 except BaseException as exc:
@@ -202,7 +219,7 @@ def capture_request(
 
         @functools.wraps(func)
         def sync_wrapper(*args: Any, **kwargs: Any) -> Any:
-            receipt = _begin(label, data_dir, request_id, declared, args, kwargs)
+            receipt = _begin(label, data_dir, request_id, declared, args, kwargs, files)
             try:
                 result = func(*args, **kwargs)
             except BaseException as exc:
@@ -232,6 +249,7 @@ def _begin(
     declared: dict[str, str],
     args: tuple[Any, ...],
     kwargs: dict[str, Any],
+    model_files: tuple[Any, int] | None,
 ) -> _Receipt | None:
     try:
         # Before the caller's function runs, so its time counts as part of the request.
@@ -239,7 +257,7 @@ def _begin(
         facts = {**_serve_facts(), **declared}
         if request_id is not None:
             facts["request_id"] = _read_request_id(request_id, args, kwargs)
-        return _Receipt(name, data_dir, facts, created_at, t0)
+        return _Receipt(name, data_dir, facts, created_at, t0, model_files=model_files)
     except Exception as exc:  # noqa: BLE001 -- capture never fails the request
         _lose("begin", exc)
         return None
@@ -481,7 +499,9 @@ def _write(receipt: _Receipt) -> None:
     cap.tags["run_name"] = receipt.name
     # Read now, not when the request ended: a receipt is dropped only while others wait, so
     # one of those, written later, carries the count.
-    cap.extensions[EXTENSION_KEY] = {**receipt.facet, LOST_KEY: _lost}
+    cap.extensions[EXTENSION_KEY] = {
+        **receipt.facet, **_model_facts(receipt.model_files), LOST_KEY: _lost
+    }
     if receipt.error_type is not None:
         cap.exit_code = 1
         cap.error = {
@@ -492,6 +512,27 @@ def _write(receipt: _Receipt) -> None:
     elif receipt.partial_reason is not None:
         cap.mark_partial(receipt.partial_reason)
     cap.write_unhooked(receipt.finished_at, receipt.duration_ms)
+
+
+def _model_facts(model_files: tuple[Any, int] | None) -> dict[str, str]:
+    """The digest of the model files a deployment named, or why there is none."""
+    if model_files is None:
+        return {}
+    path, max_bytes = model_files
+    try:
+        key = (os.fspath(Path(path)), int(max_bytes))
+    except (TypeError, ValueError):
+        return {"model_files_digest": UNKNOWN, "model_files_not_verified_reason": "not_a_path"}
+    found = _model_digests.get(key)
+    if found is None:
+        try:
+            digest, _, _ = hash_tree(Path(key[0]), key[1], _MAX_MODEL_ENTRIES)
+            found = {"model_files_digest": digest, "model_files_digest_source": "verified"}
+        except Exception as exc:  # noqa: BLE001 -- the receipt is written without a digest
+            reason = str(exc) if isinstance(exc, NotVerifiable) else "unreadable"
+            found = {"model_files_digest": UNKNOWN, "model_files_not_verified_reason": reason}
+        _model_digests[key] = found
+    return found
 
 
 def _serve_facts() -> dict[str, str]:

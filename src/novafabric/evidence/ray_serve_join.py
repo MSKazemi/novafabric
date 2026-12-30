@@ -13,6 +13,9 @@ answered:
 * ``ambiguous`` -- more carry it on either side (a retry that reused it, two clients, a copied or
   forged id). Nothing is picked from them.
 
+``source_trust`` says for each recorded fact where its recorder got it, which is not how true it
+is.
+
 A receipt can be dropped or never written, so a call without one does not show that the request
 did not run; a receipt without a call may belong to a client whose capsules were not given. Give
 the capsules of one client, or one tenant, and the receipts it may see: the join knows no tenant.
@@ -55,6 +58,30 @@ _REQUEST_ID = re.compile(r"[A-Za-z0-9._:\-]{1,128}")
 _OPERATION = "Ray Serve join"
 #: Largest ``model-calls.jsonl`` read; a larger one is refused, not cut.
 _MAX_CALLS_BYTES = 256 * 1024 * 1024
+_DIGEST = re.compile(r"sha256:[0-9a-f]{64}")
+
+#: ``observed``: the recording process saw it itself. ``ray_reported``: Ray told that process.
+#: ``client_asserted`` / ``server_asserted``: text the caller, or the reply, chose.
+#: ``user_code_asserted``: what the deployment's code declared.
+SourceTrust = Literal[
+    "observed", "ray_reported", "client_asserted", "server_asserted", "user_code_asserted"
+]
+_SOURCE_TRUST: dict[str, SourceTrust] = {
+    **{f"client_call.{name}": "observed" for name in (
+        "run_id", "digest", "model_call_id", "status"
+    )},
+    "client_call.request_id": "client_asserted",
+    "client_call.requested_model": "client_asserted",
+    "client_call.answered_model": "server_asserted",
+    **{f"receipt.{name}": "observed" for name in (
+        "run_id", "digest", "status", "outcome_scope", "model_files_digest"
+    )},
+    **{f"receipt.{name}": "ray_reported" for name in ("app_name", "deployment", "replica_id")},
+    "receipt.request_id": "client_asserted",
+    "receipt.multiplexed_model_id": "client_asserted",
+    "receipt.configured_model_revision": "user_code_asserted",
+    "receipt.declared_image_digest": "user_code_asserted",
+}
 
 
 class ServeClientCall(BaseModel):
@@ -89,6 +116,9 @@ class ServeReceipt(BaseModel):
     #: Both as the deployment declared them; neither was checked against what was loaded.
     configured_model_revision: str | None = None
     declared_image_digest: str | None = None
+    #: Of the model files the replica process read, at a path the deployment named. It is not
+    #: shown that these files were loaded.
+    model_files_digest: str | None = None
     status: str
     outcome_scope: str | None = None
 
@@ -113,8 +143,12 @@ class ServeJoinReport(BaseModel):
     basis: Literal["request_id"] = "request_id"
     #: Receipts can be dropped or never written.
     receipts_are: Literal["samples"] = "samples"
-    #: No model files are read, so no model name or revision here is a verified artifact.
+    #: No model name, revision or image here is a verified artifact, and a
+    #: ``model_files_digest`` does not show which weights answered.
     weights: Literal["not_verified"] = "not_verified"
+    #: ``"client_call.<field>"`` and ``"receipt.<field>"``: where each recorded value came
+    #: from. A seal does not raise any of these.
+    source_trust: dict[str, SourceTrust] = Field(default_factory=lambda: dict(_SOURCE_TRUST))
 
 
 class _Client(BaseModel):
@@ -185,6 +219,10 @@ def _text(value: Any) -> str | None:
     return value if isinstance(value, str) and value and value != "unknown" else None
 
 
+def _sha256(value: Any) -> str | None:
+    return value if isinstance(value, str) and _DIGEST.fullmatch(value) else None
+
+
 def _identifier(value: Any) -> str | None:
     found = _text(value)
     return found if found is not None and _REQUEST_ID.fullmatch(found) else None
@@ -209,6 +247,7 @@ def _read_receipt(
         signer=seal.signer,
         request_id=_identifier(facet.get("request_id")),
         status=status,
+        model_files_digest=_sha256(facet.get("model_files_digest")),
         **{
             key: _text(facet.get(key))
             for key in (
