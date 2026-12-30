@@ -7,11 +7,13 @@
 import { cleanup, render, screen } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import CaptureTab from '@/components/dashboard/tabs/CaptureTab';
+import HomeTab from '@/components/dashboard/tabs/HomeTab';
 import CollectorCard from '@/components/dashboard/tabs/infra/CollectorCard';
 import ObjectStoreCard from '@/components/dashboard/tabs/infra/ObjectStoreCard';
 import OpsTab from '@/components/dashboard/tabs/OpsTab';
 import StorageTab from '@/components/dashboard/tabs/StorageTab';
-import { COLLECTOR_LIMIT, OBJECT_STORE_LIMIT } from '@/lib/metricLimits';
+import { ADAPTER_LIMIT, COLLECTOR_LIMIT, HEALTH_LIMIT, OBJECT_STORE_LIMIT } from '@/lib/metricLimits';
 
 const answers: Record<string, unknown> = {
   '/api/doctor': { ok: true, checks: [] },
@@ -22,6 +24,11 @@ const answers: Record<string, unknown> = {
   },
   '/api/storage/manifest-chain': { configured: true, entries: [] },
   '/api/infra/collector': { detected: true, stale: false, spool_lag: 0 },
+  '/api/health': {
+    ok: true, version: '1', backend_type: 'sqlite', db_path: '~/registry.db',
+    keystore_ok: true, opa_available: true, novaseal_configured: true, schema_version: '0.1.0',
+  },
+  '/api/adapters': { adapters: [{ id: 'a', framework: 'a-framework', framework_installed: true, available: true }] },
 };
 
 beforeEach(() => {
@@ -71,5 +78,19 @@ describe('object store views show no tile for an uncollected value', () => {
     await screen.findByText(OBJECT_STORE_LIMIT);
     expect(screen.getByText(/^Chunks:?$/)).toBeTruthy(); // the Infra row adds a colon
     for (const label of uncollected) expect(screen.queryByText(label)).toBeNull();
+  });
+});
+
+describe('status marks say what they checked', () => {
+  it('System Health says that its marks show presence, not working parts', async () => {
+    render(<HomeTab onNavigate={() => {}} />);
+    expect(await screen.findByText('Key store: found')).toBeTruthy();
+    expect(screen.getByText(HEALTH_LIMIT)).toBeTruthy();
+  });
+
+  it('the adapter list says that an installed framework is not a captured run', async () => {
+    render(<CaptureTab />);
+    expect(await screen.findByText('a-framework')).toBeTruthy();
+    expect(screen.getByText(ADAPTER_LIMIT)).toBeTruthy();
   });
 });

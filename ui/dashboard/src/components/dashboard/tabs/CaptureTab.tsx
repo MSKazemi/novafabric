@@ -3,6 +3,7 @@ import { clsx } from 'clsx';
 import { api } from '../../../lib/api';
 import type { RunSummary } from '../../../lib/api';
 import { adapterFrameworkLabel } from '../../../lib/capabilities';
+import { ADAPTER_LIMIT } from '../../../lib/metricLimits';
 import CopyButton from '../../ui/CopyButton';
 import LoadError from '../../ui/LoadError';
 import { readFailureText } from '../../../lib/capabilityState';
@@ -243,6 +244,7 @@ function AdaptersPanel() {
             Every adapter ships with NovaFabric; the framework it wraps is installed separately.
             Each row shows the command that installs it on this server.
           </p>
+          <p className="text-[10px] text-[var(--color-text-faint)] mt-0.5">{ADAPTER_LIMIT}</p>
         </div>
         <span className="text-[9px] font-mono text-[var(--color-text-faint)] uppercase tracking-wider px-1.5 py-0.5 rounded border border-[var(--color-border)]">E-5..E-8</span>
       </div>

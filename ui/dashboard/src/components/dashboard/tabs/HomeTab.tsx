@@ -2,6 +2,7 @@ import { useState, useEffect, useCallback, useRef } from 'react';
 import { clsx } from 'clsx';
 import { api, getConnection, signInRefused, type CostAggregate, type RunSummary } from '../../../lib/api';
 import { isRefusal } from '../../../lib/freshness';
+import { HEALTH_LIMIT } from '../../../lib/metricLimits';
 import { useAnswerOrder, useOutage } from '../../../lib/useOutage';
 import { authedFetch } from '../../../lib/authedFetch';
 import { isValidRunId } from '../../../lib/investigationContext';
@@ -313,6 +314,8 @@ function SystemHealthCard({ health, error, onRetry }: { health: SystemHealth | n
             </span>
           </div>
         </div>
+
+        <p className="text-[10px] text-[var(--color-text-faint)]">{HEALTH_LIMIT}</p>
 
         {/* Hint */}
         <p className="text-[9px] text-[var(--color-text-faint)] font-mono pt-1">
