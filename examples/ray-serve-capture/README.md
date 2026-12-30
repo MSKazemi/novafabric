@@ -53,7 +53,6 @@ ok   one receipt per request: 5
 ok   the full stream ended
 ok   the closed stream and the timeout are partial
 ok   client calls with a receipt of the same X-Request-ID: 4 of 4
-ok   the join report correlates each of them with one receipt: 4 of 4
 ok   40 requests, 20 at a time: {200: 40}
 ok   each has its own receipt: 40
 ok   receipts name the replica that answered: {'86s55hg7': 20, 'vvfwnkws': 20}
@@ -73,6 +72,10 @@ all checks passed
 PRO 4650U, 12 threads, 30 GB, Linux 7.0) that was also doing other work, in an unprivileged network
 namespace with only the loopback device. All checks passed, including `the client's capsule holds no
 request or response text: 0`. The output above is from before that check existed.
+
+**The join check** (`the join report correlates each of them with one receipt`) is newer than both
+runs above, so their output does not have it. It passed, 4 of 4, on 2026-12-30 in a separate short
+run from this checkout (editable install, one repeat of 50 requests, same laptop).
 
 **Only against a stand-in:** the other tests in
 [`tests/test_example_ray_serve_capture.py`](../../tests/test_example_ray_serve_capture.py) run the
