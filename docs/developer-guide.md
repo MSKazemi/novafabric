@@ -2657,7 +2657,9 @@ Failure semantics (the contract your masker lives under):
   In a log or text file, cp1252 curly quotes are read as quotes, and UTF-16 text, with a
   byte-order mark or without one, is masked in its own encoding *(works today)*. Not covered:
   without a mark, text that opens mostly non-Latin or short output heavy with terminal colour
-  codes; UTF-16 that starts in the middle of a line; and a UTF-16 file over 64 MiB.
+  codes; UTF-16 that starts in the middle of a line; a file that goes from UTF-16 to plain text
+  and back to UTF-16, where a value in the plain text or in the UTF-16 after it may stay; and a
+  UTF-16 file over 64 MiB.
   A window of text ends where it splits no match. Residual: a single match
   longer than 64 KiB, or a cut forced because 32 MiB of text offers no such place (no
   whitespace, or whitespace only inside matches), may differ at that one point.

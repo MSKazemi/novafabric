@@ -71,3 +71,10 @@ def test_a_captured_record_still_needs_the_field(schema: Path, field: str) -> No
     del captured[field]
 
     assert _errors(captured, schema)
+
+
+@pytest.mark.parametrize("schema", SCHEMAS, ids=IDS)
+def test_an_empty_mapping_mark_relaxes_nothing(schema: Path) -> None:
+    record = {**_lines("imported-valid.jsonl")[0], "novafabric.mapping_version": ""}
+
+    assert any("is a required property" in error for error in _errors(record, schema))

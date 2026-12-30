@@ -22,11 +22,13 @@ from typer.testing import CliRunner
 
 from novafabric.capsule._relist import (
     RelistError,
+    carried_forward,
     listed_digests,
     matching_entries,
     relist,
     stale_entries,
 )
+from novafabric.capture import secrets
 from novafabric.capture.capsule import CapsuleWriter
 from novafabric.capture.finalize import finalize_in_process_capsule
 from novafabric.capture.media import (
@@ -595,3 +597,57 @@ def test_the_proof_of_a_capture_matches_the_media_left_on_disk(
     capsule = _capture_doc(tmp_path, doc)
 
     _assert_proof_matches_the_disk(capsule)
+
+
+def test_a_blob_moved_twice_is_listed_after_two_failed_listings(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    second = "xoxb-" + "123456789012-abcdefghijklmnopqrstuvwx"
+    doc = TEXT_DOC + f"chat {second}\n".encode()
+    capsule = _captured_by_older_rules(tmp_path, monkeypatch, doc)
+    names = [{p.name for p in (capsule / "outputs").glob("*.*")}]
+
+    def refuse(*args: object, **kwargs: object) -> None:
+        raise RelistError("no space left")
+
+    with monkeypatch.context() as failing:
+        failing.setattr("novafabric.cli.redact.relist", refuse)
+        with failing.context() as narrower:  # the first run has no rule for the second key
+            narrower.setattr(
+                "novafabric.capture.secrets._RULES",
+                [r for r in secrets._RULES if r["id"] != "slack-token"],
+            )
+            first = runner.invoke(app, ["redact", str(capsule)])
+        names.append({p.name for p in (capsule / "outputs").glob("*.*")})
+        then = runner.invoke(app, ["redact", str(capsule)])
+        names.append({p.name for p in (capsule / "outputs").glob("*.*")})
+    assert first.exit_code == 1, first.output
+    assert then.exit_code == 1, then.output
+    assert len({frozenset(n) for n in names}) == 3, names  # moved by each of the two runs
+
+    third = runner.invoke(app, ["redact", str(capsule)])
+
+    assert third.exit_code == 0, third.output
+    assert second.encode() not in b"".join(p.read_bytes() for p in (capsule / "outputs").iterdir())
+    _assert_agrees(capsule, _media(capsule))
+    _assert_valid_and_listed(capsule)
+    _assert_proof_matches_the_disk(capsule)
+
+
+@pytest.mark.parametrize("kind", [None, 3, "no-such-kind"])
+def test_a_carried_target_takes_no_kind_the_proof_does_not_allow(kind: object) -> None:
+    digest = "sha256:" + "a" * 64
+    earlier_target: dict[str, Any] = {
+        "ref": "outputs/gone.txt",
+        "skipped": False,
+        "hash_before_redaction": digest,
+        "hash_after_redaction": "sha256:" + hashlib.sha256(b"").hexdigest(),
+    }
+    if kind is not None:
+        earlier_target["kind"] = kind
+
+    proof = carried_forward(
+        {"targets": []}, {"targets": [earlier_target]}, {"outputs/gone.txt": digest}
+    )
+
+    assert [t["kind"] for t in proof["targets"]] == ["capsule-file"]

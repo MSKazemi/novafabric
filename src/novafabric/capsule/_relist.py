@@ -261,10 +261,19 @@ def carried_forward(
     is all that ties a listed digest to the bytes on disk, so the proof that replaces
     it keeps their digest from before redaction. *accounted* is what
     :func:`explained_by_redaction` returned, and each name from
-    :func:`moved_by_redaction` with ``""``. Only the digests and flags of a target
-    are taken over: *earlier* is not signed.
+    :func:`moved_by_redaction` with ``""``. A blob that this redaction moved again
+    keeps the digest from before the first move, as no entry lists the one in between.
+    Only the digests, flags and known kinds of a target are taken over: *earlier* is
+    not signed.
     """
-    from novafabric.capture.secrets import recompute_chain_hash  # noqa: PLC0415
+    from novafabric.capture.secrets import (  # noqa: PLC0415
+        ARTIFACT_SCAN_TARGETS,
+        SCAN_TARGETS,
+        recompute_chain_hash,
+    )
+
+    kinds = {kind for _, kind in (*SCAN_TARGETS, *ARTIFACT_SCAN_TARGETS)}
+    kinds |= {"input-artifact", "output-artifact", "capsule-file"}
 
     recorded = earlier.get("targets")
     old = [
@@ -281,6 +290,8 @@ def carried_forward(
     }
     targets = [dict(t) for t in proof["targets"]]
     by_ref = {t["ref"]: t for t in targets}
+    #: Digest a blob had when this redaction read it -> the one before the earlier.
+    first: dict[str, str] = {}
     for rel, listed in accounted.items():
         target = by_ref.get(rel)
         # By digest too: the name of a removed file may itself be what was redacted.
@@ -288,10 +299,13 @@ def carried_forward(
         if before is None:
             continue
         if target is not None:
+            if _BLOB_REF.fullmatch(rel):
+                first[target["hash_before_redaction"]] = before["hash_before_redaction"]
             target["hash_before_redaction"] = before["hash_before_redaction"]
         elif before.get("hash_after_redaction") == _EMPTY:
+            kind = before.get("kind")
             targets.append({
-                "kind": str(before.get("kind")),
+                "kind": kind if isinstance(kind, str) and kind in kinds else "capsule-file",
                 "ref": before["ref"],
                 "bytes_scanned": 0,
                 "findings_count": 0,
@@ -300,6 +314,11 @@ def carried_forward(
                 "hash_before_redaction": before["hash_before_redaction"],
                 "hash_after_redaction": _EMPTY,
             })
+    for target in targets:
+        ref = target["ref"]
+        if ref not in old_by_ref and ref not in accounted and _BLOB_REF.fullmatch(ref):
+            read = target["hash_before_redaction"]
+            target["hash_before_redaction"] = first.get(read, read)
     return recompute_chain_hash({**proof, "targets": targets})
 
 

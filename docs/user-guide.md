@@ -606,9 +606,11 @@ reported, which is unknown, never false, empty or zero. Releases before this cha
 such a record. A model record lacks `gen_ai.request.messages` and `gen_ai.response.choices`
 in the default content mode, and in `full` mode when the messages do not convert as described
 above. `model-call.schema.json` makes these two optional on an imported record, one that
-carries `novafabric.mapping_version`, and also `started_at`, `finished_at`, `duration_ms`,
-`gen_ai.system`, `gen_ai.request.model` and `gen_ai.response.model` (experimental). Every
-other record still needs them. Releases before this change reject such a record. An
+carries a non-empty `novafabric.mapping_version`, and also `started_at`, `finished_at`,
+`duration_ms`, `gen_ai.system`, `gen_ai.request.model` and `gen_ai.response.model`
+(experimental). Every other record still needs them. The mark says which mapping wrote the
+record; it is not proof that the record was imported, because anyone who can write the file
+can add it. Releases before this change reject such a record. An
 operation name the schema does not list (`general`, say) is kept as sent and still fails
 the schema. A token count
 the span does not report is left out too, and the record is valid without it as long as

@@ -370,3 +370,50 @@ def test_plain_text_appended_after_utf16_text_that_holds_a_value_is_read_too(
 
     assert after == written(_MASKED)
     assert len(proof["findings"]) == 2  # type: ignore[arg-type]
+
+
+_PLAIN_LINE = b"password=" + _VALUE.encode() + b"\n"
+_PLAIN_MASKED = b"password=[REDACTED:named-secret-value]\n"
+
+
+@pytest.mark.parametrize("codec", ["utf-16-le", "utf-16-be"])
+@pytest.mark.parametrize("bom", [False, True], ids=["no_mark", "mark"])
+@pytest.mark.parametrize("script", ["cyrillic", "emoji"])
+def test_plain_text_appended_after_utf16_text_with_no_value_is_read(
+    tmp_path: Path, codec: str, bom: bool, script: str
+) -> None:
+    mark = "\ufeff".encode(codec) if bom else b""
+    if script == "emoji":
+        text = "a line of the other program\n" * 40 + "done \U0001f600\n"
+    elif bom:
+        text = "строка другой программы\n" * 40
+    else:  # without a mark, only mostly Latin text is seen to be UTF-16
+        text = "a line of the other program\n" * 40 + "готово\n"
+    written = mark + text.encode(codec)
+
+    after, proof = _scan(tmp_path, "outputs/stdout.txt", written + _PLAIN_LINE)
+
+    assert after == written + _PLAIN_MASKED
+    assert [f["rule_id"] for f in proof["findings"]] == ["named-secret-value"]  # type: ignore[attr-defined]
+
+
+@pytest.mark.parametrize("codec", ["utf-16-le", "utf-16-be"])
+@pytest.mark.parametrize("bom", [False, True], ids=["no_mark", "mark"])
+@pytest.mark.parametrize("secret_before", [False, True], ids=["appended_only", "both"])
+def test_plain_text_appended_after_utf16_text_cut_inside_a_character_is_read(
+    tmp_path: Path, codec: str, bom: bool, secret_before: bool
+) -> None:
+    mark = "\ufeff".encode(codec) if bom else b""
+    # One byte of the last character was written: its first byte in that byte order.
+    half = "z".encode(codec)[:1]
+    text = "a line of the other program\n" * 40
+    masked_text = text
+    if secret_before:
+        text, masked_text = text + _PLAIN_LINE.decode(), text + _PLAIN_MASKED.decode()
+
+    after, proof = _scan(
+        tmp_path, "outputs/stdout.txt", mark + text.encode(codec) + half + _PLAIN_LINE
+    )
+
+    assert after == mark + masked_text.encode(codec) + half + _PLAIN_MASKED
+    assert len(proof["findings"]) == 1 + secret_before  # type: ignore[arg-type]

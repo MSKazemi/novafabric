@@ -234,8 +234,12 @@ _PAGES: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
             "A zero count never shows that nothing reached the network",
             "process coverage, not connection coverage",
             "child_processes_unobserved whenever the replay contract carries them",
+            "elsewhere the coverage is always partial",
+            "On other systems the loaded libraries cannot be examined",
         ),
         (
+            "elsewhere, native code it does not know leaves no trace",
+            "can still connect while the coverage reads complete",
             "Loopback and AF_UNIX sockets are never unserved",
             "with zero live model calls",
             "live_calls counts child_processes_spawned",
@@ -254,6 +258,10 @@ _PAGES: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
             "zero-token intervention replays",
             "0 live connections from the replayed Python process",
         ),
+    ),
+    "docs/comparison.md": (
+        ("on other systems the loaded libraries cannot be examined, so no replay reads faithful",),
+        ("can still leave it faithful, as can a DNS lookup",),
     ),
     "docs/glossary.md": (("no live call that replay can observe",), ()),
     "docs/concepts.md": (
