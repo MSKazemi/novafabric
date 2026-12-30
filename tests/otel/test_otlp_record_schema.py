@@ -26,9 +26,6 @@ FIXTURES = Path(__file__).parents[1] / "fixtures" / "otlp"
 SCHEMAS = Path(novafabric.__file__).parent / "schemas"
 CANONICAL_SCHEMAS = Path(__file__).parents[2] / "schemas"
 
-#: Operations a span can name that the model-call enum does not have. Kept as sent.
-OPERATIONS_OUTSIDE_THE_ENUM = {"general", "self_check_input"}
-
 
 def _errors(record: dict[str, Any], kind: str, schemas: Path = SCHEMAS) -> list[str]:
     """Every error of *record* against a full schema, one line each."""
@@ -247,11 +244,7 @@ def test_fixture_records_have_no_error_but_an_absent_field(
     capsule = write_ingest_capsule(result, tmp_path)
     for kind in ("model", "tool"):
         for record in _written(capsule, f"{kind}-calls.jsonl"):
-            allowed: set[str] = set()
-            operation = record.get("gen_ai.operation.name")
-            if operation in OPERATIONS_OUTSIDE_THE_ENUM:
-                allowed |= {e for e in _errors(record, kind) if e.startswith("gen_ai.operation")}
-            assert set(_errors(record, kind)) - allowed == set()
+            assert _errors(record, kind) == []
 
 
 def test_a_generate_content_call_passes_the_full_schema(tmp_path: Path) -> None:
@@ -265,10 +258,15 @@ def test_a_generate_content_call_passes_the_full_schema(tmp_path: Path) -> None:
     assert only.startswith("schema_version:")
 
 
-def test_an_operation_the_enum_does_not_have_is_kept_and_still_reported() -> None:
+def test_an_operation_the_enum_does_not_have_is_kept_and_passes_on_an_imported_record(
+    tmp_path: Path,
+) -> None:
     span = _model_span(**{"gen_ai.operation.name": "general"})
-    (record,) = ingest_otlp_json(_export(span), content="full").model_calls
+    result = ingest_otlp_json(_export(span), content="full")
+    (record,) = _written(write_ingest_capsule(result, tmp_path), "model-calls.jsonl")
     assert record["gen_ai.operation.name"] == "general"
+    assert _errors(record, "model") == []
+    del record["novafabric.mapping_version"]  # as a captured record would be
     assert any(e.startswith("gen_ai.operation.name:") for e in _errors(record, "model"))
 
 

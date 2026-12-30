@@ -386,16 +386,16 @@ observe the run, and an exporter can omit, sample or invent spans before ingest.
 re-seal it with another key; pin the signer you expect. Without an anchored RFC 3161
 timestamp the ingest time is only the importing machine's clock.
 
-**Imported model and tool records are partial.** They do not pass the full record schemas
-([`model-call.schema.json`](../src/novafabric/schemas/model-call.schema.json),
-[`tool-call.schema.json`](../src/novafabric/schemas/tool-call.schema.json)), because the source span
-does not give every required field and ingest does not invent one. A model record can lack its times,
+**Imported model and tool records are partial.** The source span does not give every field a
+captured record has, and ingest does not invent one. A model record can lack its times,
 provider, request or response model, token counts, and its messages and choices (withheld by default).
 A tool record lacks `transport` and `mutates`, and can lack its times. It has `arguments` and `result`
-only at `forensic`/`air_gapped`, and only when the span reports them as objects. An operation name that the schema does not list, such as `general` or `self_check_input`
-from NeMo Guardrails, is kept as sent. This holds for every trace sent this way, from MLflow, Langfuse,
-NeMo Guardrails or another producer. A tool that validates each record against these schemas rejects
-such records.
+only at `forensic`/`air_gapped`, and only when the span reports them as objects. An operation name such
+as `general` or `self_check_input` from NeMo Guardrails is kept as sent. This holds for every trace sent
+this way, from MLflow, Langfuse, NeMo Guardrails or another producer. The record schemas
+([`model-call.schema.json`](../src/novafabric/schemas/model-call.schema.json),
+[`tool-call.schema.json`](../src/novafabric/schemas/tool-call.schema.json)) accept such records
+(experimental); those of earlier releases reject them. Read an absent field as unknown.
 
 **Which attributes are mapped.**
 
@@ -610,9 +610,9 @@ carries a non-empty `novafabric.mapping_version`, and also `started_at`, `finish
 `duration_ms`, `gen_ai.system`, `gen_ai.request.model` and `gen_ai.response.model`
 (experimental). Every other record still needs them. The mark says which mapping wrote the
 record; it is not proof that the record was imported, because anyone who can write the file
-can add it. Releases before this change reject such a record. An
-operation name the schema does not list (`general`, say) is kept as sent and still fails
-the schema. A token count
+can add it. Releases before this change reject such a record. On such a record
+`gen_ai.operation.name` may also be any non-empty name (`general`, say): it is kept as sent. A
+captured record still has one of the listed names. A token count
 the span does not report is left out too, and the record is valid without it as long as
 `nova.usage` is present and does not state that count; releases before this change require
 both counts. The schema lists

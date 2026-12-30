@@ -49,7 +49,10 @@ def test_an_imported_record_without_the_unreported_fields_is_valid(schema: Path)
 @pytest.mark.parametrize(
     "record",
     _lines("imported-invalid.jsonl"),
-    ids=["not-imported", "empty-model", "null-messages", "negative-duration", "no-status"],
+    ids=[
+        "not-imported", "empty-model", "null-messages", "negative-duration", "no-status",
+        "empty-operation",
+    ],
 )
 def test_a_wrong_value_is_still_invalid(schema: Path, record: dict[str, Any]) -> None:
     assert _errors(record, schema)
@@ -78,3 +81,38 @@ def test_an_empty_mapping_mark_relaxes_nothing(schema: Path) -> None:
     record = {**_lines("imported-valid.jsonl")[0], "novafabric.mapping_version": ""}
 
     assert any("is a required property" in error for error in _errors(record, schema))
+
+
+@pytest.mark.parametrize("schema", SCHEMAS, ids=IDS)
+@pytest.mark.parametrize("mark", [None, ""], ids=["no-mark", "empty-mark"])
+def test_an_operation_name_outside_the_list_needs_the_import_mark(
+    schema: Path, mark: str | None
+) -> None:
+    imported = _lines("imported-valid.jsonl")[-1]
+    assert imported["gen_ai.operation.name"] == "self_check_input"
+    assert _errors(imported, schema) == []
+
+    captured = {
+        **imported,
+        "started_at": "2026-07-07T12:00:00Z", "finished_at": "2026-07-07T12:00:01Z",
+        "duration_ms": 1000, "gen_ai.system": "openai", "gen_ai.request.model": "m",
+        "gen_ai.response.model": "m", "gen_ai.request.messages": [],
+        "gen_ai.response.choices": [],
+    }
+    del captured["novafabric.mapping_version"]
+    if mark is not None:
+        captured["novafabric.mapping_version"] = mark
+
+    assert any("self_check_input" in error for error in _errors(captured, schema))
+    assert _errors({**captured, "gen_ai.operation.name": "chat"}, schema) == []
+
+
+@pytest.mark.parametrize("schema", SCHEMAS, ids=IDS)
+def test_a_replay_placeholder_keeps_the_listed_operation_names(schema: Path) -> None:
+    placeholder = {
+        "schema_version": "0.1.0", "model_call_id": "01J00000000000000000000004",
+        "extensions": {"io.novafabric.replay_placeholder": "refused"},
+        "gen_ai.operation.name": "general",
+    }
+
+    assert any("general" in error for error in _errors(placeholder, schema))
