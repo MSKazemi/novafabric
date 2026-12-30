@@ -675,7 +675,7 @@ function DashboardInner() {
             </Suspense>
           )}
           {tab === 'home' && (
-            <HomeTab onNavigate={handleTabChange} onOpenRun={handleOpenFromHome} />
+            <HomeTab onNavigate={handleTabChange} onOpenRun={handleOpenFromHome} serverReachable={serverReachable} />
           )}
           {tab === 'analytics' && <AnalyticsTab />}
           {tab === 'dashboards' && <DashboardsTab refreshTick={refreshTick} />}
