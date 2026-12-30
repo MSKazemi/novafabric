@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import errno
 import io
 import zipfile
 from contextlib import AbstractContextManager
@@ -15,7 +16,7 @@ pytest.importorskip("httpx")
 from fastapi.testclient import TestClient  # noqa: E402
 
 from novafabric._safe_path import PathEscapeError, UnsafePathSegmentError  # noqa: E402
-from novafabric.server import deps  # noqa: E402
+from novafabric.server import capsule_store, deps  # noqa: E402
 from novafabric.server.app import create_app  # noqa: E402
 from novafabric.server.capsule_store import (  # noqa: E402
     CapsuleAlreadyStoredError,
@@ -63,6 +64,41 @@ def test_publish_refuses_a_stored_run_id_and_keeps_both(tmp_path: Path, root: Pa
 
     assert (root / "run-a" / "capsule.yaml").read_text() == "run_id: run-a\n"
     assert second.is_dir()
+
+
+def test_two_publishes_of_one_run_id_at_once_refuse_the_second(
+    tmp_path: Path, root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A second upload that passed the taken check must not answer with a server error."""
+    store = FilesystemCapsuleStore(root)
+    first = _staged(tmp_path, "first", "run_id: run-a\nowner: first\n")
+    second = _staged(tmp_path, "second", "run_id: run-a\nowner: second\n")
+    fsync_tree = capsule_store.fsync_tree
+
+    def the_other_publish_wins(staged: Path) -> None:
+        # Between the second publish's check and its rename.
+        monkeypatch.setattr(capsule_store, "fsync_tree", fsync_tree)
+        store.publish(first, "run-a")
+        fsync_tree(staged)
+
+    monkeypatch.setattr(capsule_store, "fsync_tree", the_other_publish_wins)
+
+    with pytest.raises(CapsuleAlreadyStoredError):
+        store.publish(second, "run-a")
+    assert (root / "run-a" / "capsule.yaml").read_text() == "run_id: run-a\nowner: first\n"
+    assert (second / "capsule.yaml").exists()
+
+
+def test_a_publish_that_fails_for_another_reason_is_not_called_a_duplicate(
+    tmp_path: Path, root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def refuse(source: object, target: object) -> None:
+        raise PermissionError(errno.EACCES, "denied")
+
+    monkeypatch.setattr(capsule_store.os, "rename", refuse)
+
+    with pytest.raises(PermissionError):
+        FilesystemCapsuleStore(root).publish(_staged(tmp_path), "run-a")
 
 
 @pytest.mark.parametrize("run_id", ["../escape", "a/b", ""])
