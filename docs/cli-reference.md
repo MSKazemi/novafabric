@@ -6334,7 +6334,7 @@ A telephone number is recognised only by how it is written:
 | An Italian mobile: `32x` to `39x`, a space or hyphen, 7 digits | `333 1234567` |
 | `00` and a country code, then at least 8 digits, separated by spaces or hyphens | `0039 333 123 4567` |
 | A leading `0`, 9 to 11 digits separated by spaces or hyphens | `020 7946 0958`, `0333-1234567` |
-| A bare run of 7 to 15 digits right after `phone`, `telephone`, `tel`, `mobile`, `fax` or `WhatsApp` (with `number`, `no.`, `nr`, `:`, `=`, `#` or a space between) | `tel:5550104477`, `customer_phone=5550104477` |
+| A bare run of 7 to 15 digits after `phone`, `telephone`, `tel`, `mobile`, `fax` or `WhatsApp` (then `number`, `no.` or `nr` if written, and one to four of space, tab, `:`, `=`, `#`, `(` or a quote), unless it reads as a date such as `20261230` | `tel:5550104477`, `"phone": "5550104477"` |
 
 Non-breaking and thin spaces count as spaces, and a dash of any kind between two digits counts as
 a hyphen; elsewhere a long dash is punctuation. An index before a date (`run 01 2026-12-26`,

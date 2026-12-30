@@ -506,6 +506,11 @@ def test_a_file_named_by_index_and_date_is_not_a_telephone_number(
     assert statement["subject"][0]["name"] == name
 
 
+def test_a_tab_after_a_telephone_word_is_a_separator_too() -> None:
+    # The stated fields are one printable line; other values that are checked need not be.
+    assert handover._holds_phone("phone\t5551234567")
+
+
 # A bare run of digits is a telephone number where the word before it says so.
 @pytest.mark.parametrize(
     "value",
@@ -519,6 +524,11 @@ def test_a_file_named_by_index_and_date_is_not_a_telephone_number(
         "customer_phone=5550104477",
         "WhatsApp 3331234567",
         "fax #02079460958",
+        "phone:  5551234567",
+        "phone (5551234567)",
+        '"phone": "5551234567"',
+        "'mobile': '5551234567'",
+        "phone 2026123456",
     ],
 )
 def test_a_bare_number_after_a_telephone_word_is_refused(tmp_path: Path, value: str) -> None:
@@ -602,6 +612,9 @@ def test_a_telephone_number_is_refused_by_field_and_never_printed(
         "smartphone: 1766750000",
         "phone 123456",
         "mobile build 1766750000",
+        "mobile 20261230",
+        "tel: 20260101.",
+        "phone     5551234567",
     ],
 )
 def test_ids_times_versions_digests_and_addresses_are_not_telephone_numbers(
