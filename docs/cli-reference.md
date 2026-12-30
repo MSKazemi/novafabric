@@ -6541,7 +6541,9 @@ each with `nova export-evidence`, then run the command again with one `--bundle`
 The output is a DSSE envelope holding an in-toto Statement
 (`https://novafabric.ai/audit-sample-index/v0`): the selection method, **every listed run
 ID** (including those not sampled), the counts, each sample's bundle file name and SHA-256,
-and `does_not_prove`. The seeded sample is the first N
+and `does_not_prove`. The decoded statement is described by
+[`schemas/audit-sample-index.schema.json`](../schemas/audit-sample-index.schema.json).
+The seeded sample is the first N
 run IDs ordered by `sha256(seed NUL run_id)`.
 For each run with a bundle, `recorded` repeats four fields of its signed `capsule.yaml`:
 `started_at`, `finished_at`, `capture_mode` and `capture_level`. An absent field is `not recorded`;

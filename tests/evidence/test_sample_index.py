@@ -12,6 +12,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+import jsonschema
 import pytest
 import yaml
 from typer.testing import CliRunner, Result
@@ -395,3 +396,90 @@ def test_the_index_holds_no_content_of_the_run(tmp_path: Path) -> None:
 
     assert run_id in text
     assert "canary" not in text and str(tmp_path) not in text
+
+
+def _resign(tmp_path: Path, key: Path, statement: dict[str, Any]) -> None:
+    (tmp_path / "index.json").write_text(json.dumps(dsse_sign(statement, LocalSigner(key))))
+
+
+@pytest.mark.parametrize("change", ["left out", "reordered"])
+def test_a_resigned_seeded_index_that_changes_the_sample_list_is_reported(
+    tmp_path: Path, change: str
+) -> None:
+    """The counts are made to agree, so only the seed can show the change."""
+    key, pub = _key(tmp_path)
+    runs = [f"run-{i}" for i in range(6)]
+    result = _index(tmp_path, key, runs, "--size", "3", "--seed", "s1")
+    assert result.exit_code == 0, result.output
+    statement = _statement(tmp_path / "index.json")
+    predicate = statement["predicate"]
+    if change == "left out":
+        del predicate["samples"][1]
+        predicate["counts"].update(selected=2, omitted=4, without_bundle=2)
+    else:
+        predicate["samples"].reverse()
+    _resign(tmp_path, key, statement)
+    (tmp_path / "bundles").mkdir()
+
+    result = _verify(pub)
+
+    assert result.exit_code == 1
+    assert "the sample is not what the seed and population give" in result.output
+
+
+def test_building_the_index_opens_no_socket(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    key, _ = _key(tmp_path)
+    bundle, run_id = _bundle(tmp_path, key, "a.zip")
+
+    def _no_network(*args: Any, **kwargs: Any) -> None:
+        raise AssertionError("building the index opened a socket")
+
+    monkeypatch.setattr(socket, "socket", _no_network)
+    result = _index(tmp_path, key, [run_id], "--select", run_id, "--bundle", str(bundle))
+
+    assert result.exit_code == 0, result.output
+
+
+# ── the published schema of the signed statement ────────────────────────────
+
+_REPO = Path(__file__).parents[2]
+_SCHEMA = _REPO / "schemas" / "audit-sample-index.schema.json"
+_FIXTURES = _REPO / "tests" / "fixtures" / "audit-sample-index"
+
+
+def _schema_errors(statement: dict[str, Any]) -> list[str]:
+    schema = json.loads(_SCHEMA.read_text())
+    jsonschema.Draft202012Validator.check_schema(schema)
+    validator = jsonschema.Draft202012Validator(
+        schema, format_checker=jsonschema.FormatChecker()
+    )
+    return [error.message for error in validator.iter_errors(statement)]
+
+
+@pytest.mark.parametrize("how", ["seeded", "manual with a bundle and controls"])
+def test_what_the_command_writes_matches_the_schema(tmp_path: Path, how: str) -> None:
+    key, _ = _key(tmp_path)
+    bundle, run_id = _bundle(tmp_path, key, "a.zip")
+    if how == "seeded":
+        result = _index(tmp_path, key, [run_id, "run-b"], "--size", "2", "--seed", "s1")
+    else:
+        result = _index(
+            tmp_path, key, [run_id, "run-b"], "--select", run_id, "--bundle", str(bundle),
+            "--control", "E015.1", "--control-release", "2026-Q4",
+        )  # fmt: skip
+    assert result.exit_code == 0, result.output
+
+    assert _schema_errors(_statement(tmp_path / "index.json")) == []
+
+
+def test_the_golden_statement_matches_the_schema() -> None:
+    assert _schema_errors(json.loads((_FIXTURES / "valid.json").read_text())) == []
+
+
+@pytest.mark.parametrize(
+    "name", sorted(p.name for p in _FIXTURES.glob("invalid-*.json"))
+)
+def test_a_golden_fault_is_refused_by_the_schema(name: str) -> None:
+    assert _schema_errors(json.loads((_FIXTURES / name).read_text())) != []
