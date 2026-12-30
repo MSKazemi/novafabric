@@ -32,7 +32,7 @@ TOKEN = "t" * 32
 RUN = "01HZZZZZZZZZZZZZZZZZZZZZZA"
 SESSION = "01HZZZZZZZZZZZZZZZZZZZZZS1"
 #: Never in an answer: it is only in files outside the server's stores.
-SECRET = "outside-9f27c1"
+OUTSIDE_MARKER = "outside-9f27c1"
 WINDOW = {"since": "2026-01-01T00:00:00Z", "until": "2026-01-04T00:00:00Z"}
 TREND = {"metric": "cost", **WINDOW}
 
@@ -135,7 +135,7 @@ def _tree(root: Path) -> dict[str, bytes]:
 
 
 def _clean(text: str, tmp_path: Path) -> None:
-    for never in (str(tmp_path), tmp_path.name, "Traceback", SECRET):
+    for never in (str(tmp_path), tmp_path.name, "Traceback", OUTSIDE_MARKER):
         assert never not in text
 
 
@@ -325,7 +325,7 @@ def test_the_recorded_copy_in_the_capsule_directory_that_changed_is_still_said_a
 
 @pytest.mark.parametrize("how", ["absolute", "relative", "run_id", "linked_run", "linked_file"])
 def test_a_member_outside_the_stores_is_never_read(home: Path, tmp_path: Path, how: str) -> None:
-    outside = _capsule(tmp_path / "outside", RUN, SECRET, status=SECRET)
+    outside = _capsule(tmp_path / "outside", RUN, OUTSIDE_MARKER, status=OUTSIDE_MARKER)
     digest = _digest(outside)
     run_id, ref = RUN, digest
     if how == "absolute":
@@ -432,7 +432,7 @@ def test_a_view_is_found_by_its_name_too(home: Path) -> None:
 
 @pytest.mark.parametrize("name", ["linked", "Elsewhere"])
 def test_a_linked_view_file_is_not_read(home: Path, tmp_path: Path, name: str) -> None:
-    outside = _view(tmp_path / "outside.yaml", "linked", "Elsewhere", SECRET)
+    outside = _view(tmp_path / "outside.yaml", "linked", "Elsewhere", OUTSIDE_MARKER)
     Path(".novafabric/views").mkdir(parents=True)
     Path(".novafabric/views/linked.yaml").symlink_to(outside)
 
@@ -477,7 +477,7 @@ def test_a_trend_never_reads_outside_the_capsule_directory(
     home: Path, tmp_path: Path, how: str
 ) -> None:
     _capsule(home / "capsules" / RUN, RUN)
-    outside = _capsule(tmp_path / "outside", SECRET, SECRET)
+    outside = _capsule(tmp_path / "outside", OUTSIDE_MARKER, OUTSIDE_MARKER)
     linked = home / "capsules" / "linked"
     if how == "directory":
         linked.symlink_to(outside, target_is_directory=True)
@@ -576,7 +576,7 @@ def test_the_card_tells_the_auth_of_this_servers_configuration(home: Path) -> No
     _server_config(
         home,
         "oidc:\n  issuer_url: https://id.example.com\n  audience: nova\n"
-        f"admin_note: {SECRET}\n",
+        f"admin_note: {OUTSIDE_MARKER}\n",
     )
 
     response = _client(home, "read").post(CARD, json={})
@@ -587,7 +587,7 @@ def test_the_card_tells_the_auth_of_this_servers_configuration(home: Path) -> No
         "issuer": "https://id.example.com",
     }
     assert response.json()["result"]["endpoints"] == []
-    assert SECRET not in response.text
+    assert OUTSIDE_MARKER not in response.text
 
 
 @pytest.mark.parametrize(
@@ -623,12 +623,12 @@ def test_trend_declares_every_store_it_reads() -> None:
 # ---------------------------------------------------------------------------
 
 #: Built from pieces so that no scanner takes this file for a leak.
-PASSWORD = "hunter2" + "-9f27c1aa"
+MARKED_VALUE = "hunter2" + "-9f27c1aa"
 PRIVATE = (
     "alice@example.com",
     "bob@corp.example",
     "carol@example.com",
-    PASSWORD,
+    MARKED_VALUE,
     "plain-" + "value-77",
     "/srv/team/secret-plan",
 )
@@ -642,7 +642,7 @@ def _private_session() -> None:
     record["metadata"] = {
         "contact": "bob@corp.example",
         "api_key": "plain-" + "value-77",
-        "note": f"password={PASSWORD}",
+        "note": f"password={MARKED_VALUE}",
         "plan": "/srv/team/secret-plan/q3.txt",
         "topic": "triage",
     }
@@ -655,7 +655,7 @@ def _private_view() -> None:
     _view(path, "mine", "mine", "ask bob@corp.example, see /srv/team/secret-plan/p.md")
     document = json.loads(path.read_text(encoding="utf-8"))
     document["created_by"] = "carol@example.com"
-    document["tags"] = [f"password={PASSWORD}"]
+    document["tags"] = [f"password={MARKED_VALUE}"]
     path.write_text(json.dumps(document), encoding="utf-8")
 
 

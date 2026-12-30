@@ -186,8 +186,9 @@ def _capture_surface(
         gaps["wire_capture_reason"] = reason
     elif started:  # a workload that never ran made no call: nothing to explain
         gaps.update(wire_capture_metadata(hooks, calls_recorded=calls_recorded))
-    if metadata.get("capsule_sync") == "failed":
-        gaps["in_pod_capsule_sync"] = "failed"
+    sync = metadata.get("capsule_sync")
+    if sync in ("failed", "damaged"):
+        gaps["in_pod_capsule_sync"] = sync
     if metadata.get("output_capture") == "incomplete":
         gaps["workload_output"] = "incomplete"
         gaps["incomplete_streams"] = ",".join(_incomplete_streams(metadata))

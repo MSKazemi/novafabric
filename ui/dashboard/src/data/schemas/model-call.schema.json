@@ -67,6 +67,28 @@
           }
         ]
       }
+    },
+    {
+      "$comment": "A record imported from a trace (a non-empty novafabric.mapping_version) keeps the operation name its source sent, whatever it is. Every other record names one of these, as before. Additive: no record that was valid is refused.",
+      "if": {
+        "required": ["novafabric.mapping_version"],
+        "properties": {"novafabric.mapping_version": {"type": "string", "minLength": 1}}
+      },
+      "else": {
+        "properties": {
+          "gen_ai.operation.name": {
+            "enum": [
+              "chat",
+              "text_completion",
+              "embeddings",
+              "image_generation",
+              "audio_transcription",
+              "tool_use",
+              "generate_content"
+            ]
+          }
+        }
+      }
     }
   ],
   "properties": {
@@ -120,16 +142,8 @@
     },
     "gen_ai.operation.name": {
       "type": "string",
-      "enum": [
-        "chat",
-        "text_completion",
-        "embeddings",
-        "image_generation",
-        "audio_transcription",
-        "tool_use",
-        "generate_content"
-      ],
-      "description": "OTel gen_ai.operation.name: the operation kind."
+      "minLength": 1,
+      "description": "OTel gen_ai.operation.name: the operation kind. A record with a non-empty novafabric.mapping_version keeps the name its source sent; every other record has one of the names listed in allOf."
     },
     "gen_ai.request.messages": {
       "type": "array",

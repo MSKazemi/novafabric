@@ -840,9 +840,10 @@ for the server's `0 of N spans imported` log line (experimental). NovaFabric doe
 carry an operation name but are neither a model call nor a tool call. A capsule imported this
 way is what MLflow reported, not a capture of the run.
 
-The model and tool records of such an import are **partial** and do not pass the full record
-schemas, because MLflow's spans do not give every required field; see
-[imported records](../user-guide.md#seal-an-otlp-trace-export-as-evidence-experimental).
+The model and tool records of such an import are **partial**: MLflow's spans do not give every
+field, and ingest does not invent one. See
+[imported records](../user-guide.md#seal-an-otlp-trace-export-as-evidence-experimental) for what the
+record schemas allow on an imported record (experimental).
 
 Also set `OTEL_EXPORTER_OTLP_TRACES_HEADERS` to `Authorization=Bearer%20<nova-serve-token>`. MLflow documents
 [exporting its traces over OTLP](https://mlflow.org/docs/latest/genai/tracing/opentelemetry/export/).

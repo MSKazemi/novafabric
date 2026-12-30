@@ -64,8 +64,9 @@ def capture_gaps(manifest: Any) -> dict[str, str]:
     if state is not None and not (isinstance(state, str) and state in _WIRE_CAPTURE_WHOLE):
         known = isinstance(state, str) and state in _WIRE_CAPTURE_GAPS
         gaps["wire_capture"] = state if known else "unrecognised"
-    if metadata.get("in_pod_capsule_sync") == "failed":
-        gaps["in_pod_capsule_sync"] = "failed"
+    sync = metadata.get("in_pod_capsule_sync")
+    if sync in ("failed", "damaged"):
+        gaps["in_pod_capsule_sync"] = sync
     if metadata.get("workload_output") == "incomplete":
         gaps["workload_output"] = "incomplete"
     return gaps

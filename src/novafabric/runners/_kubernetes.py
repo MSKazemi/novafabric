@@ -32,6 +32,7 @@ import time
 from collections.abc import Callable
 from typing import Any
 
+from novafabric._capsule_incomplete import unreadable_record_reason
 from novafabric.capture._output_tail import note_stream
 from novafabric.runners._env import forwardable_env, scrub_client_output
 from novafabric.runners._image import (
@@ -819,6 +820,26 @@ class KubernetesRunner:
         # 6. Best-effort cleanup of the Job (and its Pod).
         deleted = self._delete_job(job_name, namespace, scrub)
 
+        # A copy that reports success can still bring records no reader can use.
+        # Looked at after the delete: the pod chose these bytes, and a check that
+        # fails on them must leave no Job behind and must not end the capture.
+        damage = None
+        if not sync_error:
+            try:
+                damage = unreadable_record_reason(spec.capsule_dir, count_unlooked=False)
+            except Exception as exc:  # MemoryError on a line with no end
+                damage = (
+                    "unreadable_lines: the stream files could not be checked "
+                    f"({type(exc).__name__}), so the record of this run is not complete"
+                )
+        if damage:
+            if stderr_bytes and not stderr_bytes.endswith(b"\n"):
+                stderr_bytes += b"\n"
+            stderr_bytes += (
+                "[novafabric] WARNING: the capsule copied back from the pod is damaged: "
+                f"{damage}\n"
+            ).encode()
+
         runner_metadata: dict[str, Any] = {
             **job_identity,
             IMAGE_PROVENANCE_KEY: image_block(image, image_resolution),
@@ -835,6 +856,9 @@ class KubernetesRunner:
         if sync_error:
             runner_metadata["capsule_sync"] = "failed"
             runner_metadata["capsule_sync_error"] = sync_error
+        elif damage:
+            runner_metadata["capsule_sync"] = "damaged"
+            runner_metadata["capsule_sync_error"] = damage
 
         # B3 / ADR-0272 option E, until the loader can actually reach the pod.
         # This runner injects neither `sitecustomize.py` nor `PYTHONPATH`, so the
