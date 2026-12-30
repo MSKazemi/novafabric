@@ -409,6 +409,61 @@ def test_servers_with_their_own_names_are_not_marked_for_their_connection_number
     assert not match.answer_uncertain
 
 
+@pytest.mark.parametrize(
+    ("answers", "twin", "uncertain"),
+    [
+        (("one", "two"), True, True),
+        (("same", "same"), True, False),
+        (("one", "two"), False, False),
+    ],
+)
+def test_records_without_a_number_are_uncertain_while_two_connections_share_a_name(
+    answers: tuple[str, str], twin: bool, uncertain: bool
+) -> None:
+    matcher = ToolCallMatcher([
+        _on(None, text, ident=text + str(i), at=2.0 * i) for i, text in enumerate(answers)
+    ])
+    match = matcher.match(None, "status", {}, server="s", session=2, twin=twin)
+    assert match.answer_uncertain is uncertain
+
+
+@pytest.mark.parametrize("together", [True, False])
+def test_the_dispatcher_sees_two_open_connections_of_one_name(
+    tmp_path: Path, together: bool
+) -> None:
+    """Open at once, an unnumbered record may be either's. One after the other, as a new
+    connection for each call, the recorded order says whose it is."""
+    pytest.importorskip("mcp")
+    from mcp.server.fastmcp import FastMCP
+    from mcp.shared.memory import create_connected_server_and_client_session as connect
+
+    async def run() -> None:
+        if together:
+            async with connect(FastMCP("s")) as one, connect(FastMCP("s")) as two:
+                await two.call_tool("status", {})
+                await one.call_tool("status", {})
+            return
+        for _ in range(2):
+            async with connect(FastMCP("s")) as only:
+                await only.call_tool("status", {})
+
+    records = [
+        _record("s", "one", ident="1", start=0, end=1),
+        _record("s", "two", ident="2", start=2, end=3),
+    ]
+    log = tmp_path / "events.jsonl"
+    dispatcher = MockToolDispatcher(records, events=ReplayEventLog(log))
+    dispatcher.install()
+    try:
+        asyncio.run(run())
+    finally:
+        dispatcher.uninstall()
+    report = summarize(
+        [], records, read_events(log), divergence_policy="fail", substitute_tools=True
+    ).as_dict()
+    assert report.get("tool_calls_answer_uncertain", 0) == (2 if together else 0)
+
+
 _SEQUENTIAL_AGENT = r'''
 import asyncio, os
 from mcp.server.fastmcp import FastMCP
