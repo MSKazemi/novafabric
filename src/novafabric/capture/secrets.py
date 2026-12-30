@@ -4137,7 +4137,8 @@ class SecretScannerV0:
         # no such low byte (big-endian) or one byte more (little-endian), so both places
         # are tried; the usual one wins unless the other shows more.
         nul = max(original.rfind(b"\0"), len(head) - 1)
-        start, appended, in_appended = len(original), "", []
+        start, appended = len(original), ""
+        in_appended: list[dict[str, Any]] = []
         for at in (nul + 2, nul + 1) if codec == "utf-16-be" else (nul + 1, nul + 2):
             if at >= len(head):
                 rest = original[at:].decode("utf-8", errors="surrogateescape")
