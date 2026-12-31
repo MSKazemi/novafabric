@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import socket
 from pathlib import Path
 from typing import Any
 
@@ -250,3 +251,36 @@ def test_help_names_the_options(command: str, options: tuple[str, ...]) -> None:
     text = _ANSI.sub("", result.output)
     for option in options:
         assert option in text
+
+
+def test_import_verify_and_bind_need_no_network_and_keep_secrets_out(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A disconnected site runs all three, and a secret in the audit log stays there."""
+    p = _inputs(tmp_path)
+    marker = "s3cr3t-" + "bearer-value"
+    event = json.loads(p["audit"].read_text(encoding="utf-8"))
+    event["requestObject"] = {"kind": "Secret", "data": {"token": marker}}
+    event["responseObject"] = event["requestObject"]
+    event["user"]["extra"] = {"authorization": [marker]}
+    p["audit"].write_text(json.dumps(event) + "\n", encoding="utf-8")
+
+    def refuse(*_: object, **__: object) -> None:
+        raise AssertionError("an outbound connection was attempted")
+
+    monkeypatch.setattr(socket.socket, "connect", refuse)
+    monkeypatch.setattr(socket.socket, "connect_ex", refuse)
+    monkeypatch.setattr(socket, "getaddrinfo", refuse)
+
+    report_path = tmp_path / "report.json"
+    results = [
+        _import(p),
+        _run("verify", p["statement"], *_sources(p)),
+        _bind(p, "--output", report_path),
+    ]
+
+    assert [r.exit_code for r in results] == [0, 0, 0], [r.output for r in results]
+    written = [p["statement"], report_path]
+    assert not any(marker in r.output for r in results)
+    assert not any(marker in path.read_text(encoding="utf-8") for path in written)
+
