@@ -460,7 +460,7 @@ that carries a key-shaped match is dropped
 ([which files count as binary](#text-with-bytes-that-are-not-utf-8)). A final residual pass rescans every
 file in the finished capsule before `evidence_digests` is computed, and the final
 manifest is checked again before it is sealed. The rule pack is `gitleaks-core-v0`
-0.15.10, which matches known key formats, URL passwords and values after a name such as `password=`. Its proof file records:
+0.15.11, which matches known key formats, URL passwords and values after a name such as `password=`. Its proof file records:
 
 - the SHA-256 of each scanned file before redaction and as finally written. Where a
   value a person chose was found (such as a URL password), the value recorded for
@@ -491,7 +491,7 @@ a capsule contains no secret: detection is by pattern, so a secret in a format o
 rule knows passes through unchanged and the proof shows zero findings for it. The known
 limits are listed below.
 
-**Detected** by `gitleaks-core-v0` 0.15.10 (40 rules, `capture/secrets.py:_RULES`):
+**Detected** by `gitleaks-core-v0` 0.15.11 (42 rules, `capture/secrets.py:_RULES`):
 API keys with a known prefix for OpenAI, Anthropic, Hugging Face, Replicate,
 LangFuse, LangSmith, Weaviate, Qdrant and Pinecone (`pckey_`/`pcsk_`); from pack 0.11.0
 Groq (`gsk_`) and Perplexity (`pplx-`) keys with 40 or more letters or digits; from pack 0.13.0
@@ -505,7 +505,9 @@ escaped, as in a JSON line), quotes and `: = , -`, such as `${AWS_SECRET_ACCESS_
 and from pack 0.12.5 (works today) also `>`, `|`, a backtick and `*`, as in XML
 (`<SecretAccessKey>…`), `=>` and Markdown tables, code spans and bold names; in a binary file
 the name and the value may be on two lines); GitHub tokens (`ghp_`, `gho_`, `ghu_`, `ghs_`, `ghr_`,
-`github_pat_`); NovaFabric's own API keys and webhook secrets; the password in a
+`github_pat_`; from pack 0.15.11 (works today) also an installation token written as
+`ghs_<app id>_<JSON Web Token>`); from pack 0.15.11 (works today) LangSmith keys that start
+`lsv2_pt_`, `lsv2_sk_` or `lsv2_tr_` (older packs know only the `ls__` form); NovaFabric's own API keys and webhook secrets; the password in a
 `scheme://user:password@host` URL (only the password is replaced, and the proof's
 `match_hash` for it is keyed, so it is not a plain SHA-256 of the password), and from pack
 0.12.1 (works today) a PostgreSQL, MySQL or MariaDB URL password that holds an unencoded

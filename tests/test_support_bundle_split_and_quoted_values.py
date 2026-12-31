@@ -505,7 +505,7 @@ def test_a_library_name_and_a_short_word_after_a_quoted_prefix_stay(line: str) -
 
 
 def test_the_ruleset_version_says_so() -> None:
-    assert REDACTION_RULESET_VERSION == "v31"
+    assert REDACTION_RULESET_VERSION == "v32"
 
 
 @pytest.mark.parametrize(

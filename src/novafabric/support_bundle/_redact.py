@@ -117,7 +117,9 @@ from novafabric.capture.secrets import _NAMED_SECRET
 #: the whole line that holds a split ``sk-`` key, as no rule can tell where the key ends.
 #: v31 masks a rest of letters after ``'sk-'`` also when ``:``, ``=``, ``>`` or a bracket
 #: follows it, and a rest such as ``s-abcd`` that only starts like an English ending.
-REDACTION_RULESET_VERSION = "v31"
+#: v32 adds the current LangSmith keys (``lsv2_pt_``, ``lsv2_sk_``, ``lsv2_tr_``) and GitHub
+#: App installation tokens written as ``ghs_<app id>_<JSON Web Token>``.
+REDACTION_RULESET_VERSION = "v32"
 
 #: Placeholder written in place of any redacted value.
 REDACTED = "[REDACTED]"
@@ -874,8 +876,14 @@ _VALUE_SECRET_PATTERNS: tuple[tuple[str, str], ...] = (
     ("together-prefixed-key", r"tg[po]_v1_[A-Za-z0-9_\-]{40,}"),
     ("langfuse-key", r"[ps]k-lf-[A-Za-z0-9\-]{30,50}"),
     ("langsmith-key", r"ls__[A-Za-z0-9]{40,60}"),
+    ("langsmith-api-key", r"lsv2_(?:pt|sk|tr)_[A-Za-z0-9_]{20,}"),
     ("weaviate-api-key", r"wcs_[A-Za-z0-9]{30,50}"),
     ("qdrant-api-key", r"qdrant_[A-Za-z0-9]{30,50}"),
+    # Before `github-token`, which would take a long app id for a whole token.
+    (
+        "github-app-installation-token",
+        r"ghs_[0-9]+_eyJ[A-Za-z0-9_\-]{8,}(?:\.[A-Za-z0-9_\-]+)*",
+    ),
     ("github-token", r"gh[pousr]_[A-Za-z0-9]{16,80}"),
     ("github-fine-grained-pat", r"github_pat_[A-Za-z0-9_]{22,}"),
     (

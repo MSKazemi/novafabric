@@ -95,7 +95,8 @@ def test_proof_pack_has_correct_name(tmp_path: Path) -> None:
     # + credential-field, split-bearer-token (pack 0.15.6)
     # + split-api-key (pack 0.15.7)
     # + api-key-field (pack 0.15.8)
-    assert proof["packs"][0]["rules_count"] == 40
+    # + langsmith-api-key, github-app-installation-token (pack 0.15.11)
+    assert proof["packs"][0]["rules_count"] == 42
 
 
 def test_findings_dont_store_secret(tmp_path: Path) -> None:

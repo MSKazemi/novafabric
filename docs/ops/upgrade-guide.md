@@ -23,6 +23,7 @@ when you need to go back. Labels follow the
 | What is different | Check |
 |---|---|
 | Support bundles, `nova serve` records and log lines and SIEM exports mask more (ruleset `v31`, experimental): two more forms of an `sk-` key split by an apostrophe. What was written before is not changed. | make a support bundle again before you share it; a consumer that matches `redaction_ruleset` accepts `adr0187-v31` |
+| **Current LangSmith keys (`lsv2_pt_`, `lsv2_sk_`, `lsv2_tr_`) and GitHub installation tokens of the `ghs_<app id>_<JSON Web Token>` form are now masked** (rule pack 0.15.11, bundle ruleset `v32`). Earlier releases kept such a value readable where no name such as `api_key=` or `Bearer` covered it. Capsules written before are not changed. | search earlier capsules, support bundles and exports for `lsv2_` and `ghs_`; revoke any key you find; a consumer that matches `redaction_ruleset` accepts `adr0187-v32` |
 
 ## This release: before, during, after, going back
 

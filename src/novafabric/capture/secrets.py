@@ -144,7 +144,10 @@ PACK_NAME = "gitleaks-core-v0"
 #        a prefixed token after a key that was cut off is left to its own rule.
 # 0.15.10: no new rule; a named value and a quoted key's value are read after up to 64 spaces
 # or tabs on each side of the separator, not only 4.
-PACK_VERSION = "0.15.10"
+# 0.15.11: two new rules for formats the older ones did not reach, which stay as they were:
+# `langsmith-api-key` (lsv2_pt_, lsv2_sk_, lsv2_tr_; `langsmith-key` reads only the ended
+# ls__ form) and `github-app-installation-token` (ghs_<app id>_<JSON Web Token>).
+PACK_VERSION = "0.15.11"
 #                        0.4.0: + novafabric-webhook-secret (nvwh_, ADR-0205)
 
 # A rule that must not start inside a longer token is bounded on the left. In a
@@ -284,6 +287,10 @@ def _long_gaps(text: str) -> Iterator[re.Match[str]]:
 _AWS_SECRET_END = r"(?![A-Za-z0-9/+=])"
 _GITHUB_TOKEN = r"gh[pousr]_[A-Za-z0-9]{36,}"
 _GITHUB_PAT = r"github_pat_[A-Za-z0-9_]{22,}"
+# The vendors state these prefixes and no length. An installation token is the app id and
+# a JSON Web Token; what follows the header is taken as it comes.
+_GITHUB_APP_TOKEN = r"ghs_[0-9]+_eyJ[A-Za-z0-9_\-]{8,}(?:\.[A-Za-z0-9_\-]+)*"
+_LANGSMITH = r"lsv2_(?:pt|sk|tr)_[A-Za-z0-9_]{20,}"
 _COHERE = r"(?![0-9a-f]{40}(?![A-Za-z0-9]))[A-Za-z0-9]{40}"
 _TOGETHER = r"(?<!sha256:)(?<!outputs/)[0-9a-f]{64}"
 # CamelCase words ending as an exception class name does. Letters only, so that a
@@ -903,6 +910,8 @@ _RULES: list[dict[str, Any]] = [
      "pattern": re.compile(r"[ps]k-lf-[A-Za-z0-9\-]{30,50}")},
     {"id": "langsmith-key", "severity": "medium",
      "pattern": re.compile(r"ls__[A-Za-z0-9]{40,60}")},
+    {"id": "langsmith-api-key", "severity": "high",
+     "pattern": re.compile(_LANGSMITH)},
     {"id": "weaviate-api-key", "severity": "medium",
      "pattern": re.compile(r"wcs_[A-Za-z0-9]{30,50}")},
     {"id": "qdrant-api-key", "severity": "medium",
@@ -932,6 +941,10 @@ _RULES: list[dict[str, Any]] = [
     {"id": "github-fine-grained-pat", "severity": "critical",
      "body": re.compile(_GITHUB_PAT),
      "pattern": _prefixed("github_pat_", "[A-Za-z0-9_]", _GITHUB_PAT)},
+    # Pack 0.15.11. Before `jwt`, which does not start after the `_` of the app id.
+    {"id": "github-app-installation-token", "severity": "critical",
+     "body": re.compile(_GITHUB_APP_TOKEN),
+     "pattern": _prefixed("ghs_", "[A-Za-z0-9_]", _GITHUB_APP_TOKEN)},
     # Pack 0.9.0. All of these stand before the shape-only rules below: a 32-, 40- or
     # 64-character run inside a key body or a token would be masked first, and the
     # rule for the whole value would then no longer match what is left.
@@ -1077,6 +1090,7 @@ _RULE_SINCE: dict[str, tuple[int, ...]] = {
     **dict.fromkeys(("credential-field", "split-bearer-token"), (0, 15, 6)),
     "split-api-key": (0, 15, 7),
     "api-key-field": (0, 15, 8),
+    **dict.fromkeys(("langsmith-api-key", "github-app-installation-token"), (0, 15, 11)),
 }
 #: The last pack that changed what an existing rule reads. Leaving out newer rules gives
 #: exactly the rules of this pack and of later ones, and not those of an earlier one.

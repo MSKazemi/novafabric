@@ -221,9 +221,11 @@ def test_the_rules_of_an_older_pack() -> None:
     assert set(_RULE_SINCE) <= {str(r["id"]) for r in _RULES}
     assert rules_newer_than(PACK_VERSION) == frozenset()
     encoded = {"encoded-url-credential", "encoded-url-password"}
-    newest = {"credential-field", "split-bearer-token", "split-api-key", "api-key-field"}
-    assert rules_newer_than("0.15.7") == {"api-key-field"}
-    assert rules_newer_than("0.15.6") == {"split-api-key", "api-key-field"}
+    latest = {"langsmith-api-key", "github-app-installation-token"}
+    newest = {"credential-field", "split-bearer-token", "split-api-key", "api-key-field"} | latest
+    assert rules_newer_than("0.15.10") == latest
+    assert rules_newer_than("0.15.7") == {"api-key-field"} | latest
+    assert rules_newer_than("0.15.6") == {"split-api-key", "api-key-field"} | latest
     assert rules_newer_than("0.15.5") == newest
     assert rules_newer_than("0.14.1") == encoded | {"password-field"} | newest
     assert rules_newer_than(OLD) == {"named-secret-value", "password-field"} | encoded | newest
