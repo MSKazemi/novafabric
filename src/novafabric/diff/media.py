@@ -35,7 +35,8 @@ found nothing".
 never promoted to ``near-duplicate`` on missing evidence, and never presented as though the
 perceptual check had run and cleared it.
 
-It **reports; it does not gate**: the classifications are facts about two runs, not a verdict.
+The report itself carries no verdict: the classifications are facts about two runs. Whether a
+difference fails a build is ``nova diff --media --assert-no-regressions``, decided by the CLI.
 """
 
 from __future__ import annotations

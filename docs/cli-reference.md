@@ -11263,8 +11263,15 @@ promoted to `near-duplicate` on missing evidence.
 fill or a purely high-frequency pattern hashes like every other one, so any answer would be a
 coincidence — such pairs are reported unavailable, not near-duplicate.
 
-Exit codes: `0` (rendered, whatever the classifications — it reports, it does not gate),
-`2` (missing capsule, a `model-calls.jsonl` that is present but cannot be read — a symlink,
+With `--assert-no-regressions` the command gates on the media parts: `1` when any part is
+changed, added, removed or a near-duplicate; `2` when that cannot be established (a malformed
+line in `model-calls.jsonl`, or, with no difference found, a capture that did not finish or lost
+a model call). The `json` output then carries an `assert_no_regressions` object. Only media
+parts are compared: a URL-referenced image is not one.
+
+Exit codes: `0` (rendered; without `--assert-no-regressions` this is so whatever the
+classifications), `1` (`--assert-no-regressions` and the media differ),
+`2` (`--assert-no-regressions` cannot compare, missing capsule, a `model-calls.jsonl` that is present but cannot be read — a symlink,
 FIFO, directory or a file the process may not read; it is never followed — or `--perceptual`
 with no decoder available). An absent `model-calls.jsonl` is a capsule with no media parts.
 

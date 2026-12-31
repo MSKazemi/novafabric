@@ -675,7 +675,10 @@ def diff_cmd(
          (capture-health.json), a recorded asset with an unresolved version, content
          that cannot be compared, or an approximate alignment
       3  --significance found a significant regression (SPRT accept_h1)
-    --media reports and never gates: 0 whatever it finds, 2 if it cannot run.
+    --media: 0 whatever it finds, 2 if it cannot run. With
+    --assert-no-regressions it exits 1 when any media part differs, and 2 when
+    that cannot be established (malformed model-call lines, or, with no
+    difference, a capture that did not finish or lost a model call).
     --cycles: 2 if a cycle or a bundle does not verify. --assert-no-regressions
     then exits 1 on a change or a gap, 2 if only unknown items are listed.
     """
@@ -738,7 +741,9 @@ def diff_cmd(
 
     # NF-170 media diff — capsule paths only, and a distinct output shape.
     if media:
-        _run_media_diff(ref_a, ref_b, perceptual, hamming_threshold, as_json)
+        _run_media_diff(
+            ref_a, ref_b, perceptual, hamming_threshold, output_format, assert_no_regressions
+        )
         return
 
     # NF-007 statistical regression diff — a distinct mode with no positional refs.
@@ -1016,7 +1021,8 @@ def _run_media_diff(
     ref_b: str | None,
     perceptual: bool,
     threshold: int,
-    json_out: bool,
+    output_format: DiffOutputFormat,
+    assert_no_regressions: bool,
 ) -> None:
     """NF-170: compare two capsules' media parts by exact hash, optionally also by pHash.
 
@@ -1025,7 +1031,8 @@ def _run_media_diff(
     than returning exact-only results under a ``--perceptual`` flag — that would report "no
     near-duplicates" about a check that never ran.
 
-    It reports; it does not gate: exit ``0`` whatever the classifications.
+    Without ``--assert-no-regressions`` it reports and exits ``0`` whatever the
+    classifications; with it, :func:`_media_gate` decides the exit code.
     """
     from novafabric.diff.media import (  # noqa: PLC0415
         MediaDiffError,
@@ -1056,9 +1063,15 @@ def _run_media_diff(
         console.print(f"[red]Could not diff media:[/red] {safe(exc)}")
         raise typer.Exit(2) from exc
 
-    if json_out:
-        print(json.dumps(result.model_dump(exclude_none=True), indent=2))
-        raise typer.Exit(0)
+    gate = (
+        _media_gate(Path(ref_a), Path(ref_b), result.counts) if assert_no_regressions else None
+    )
+    if output_format == DiffOutputFormat.json:
+        document = result.model_dump(exclude_none=True)
+        if gate is not None:
+            document["assert_no_regressions"] = gate
+        print(json.dumps(document, indent=2))
+        _exit_media_gate(gate, output_format)
 
     counts = result.counts
     console.print(
@@ -1073,4 +1086,74 @@ def _run_media_diff(
         console.print(f"    [{pair.index}] {pair.verdict}{detail}")
         if pair.perceptual_unavailable:
             console.print(f"        [dim]{pair.perceptual_unavailable}[/dim]")
-    raise typer.Exit(0)
+    _exit_media_gate(gate, output_format)
+
+
+def _media_gate(dir_a: Path, dir_b: Path, counts: dict[str, int]) -> dict[str, Any]:
+    """``--assert-no-regressions`` for ``--media``: its result, and why.
+
+    As for the capsule diff: malformed lines are checked before differences, lost
+    records after them. A difference that was found stands; "no difference" over
+    a partial read does not.
+    """
+    from novafabric._capsule_incomplete import (  # noqa: PLC0415
+        health_report_unwritten,
+        incomplete_capsule_kind,
+        torn_jsonl_streams,
+        unparseable_whole_lines,
+    )
+    from novafabric.diff._engine import (  # noqa: PLC0415
+        CapsuleFileError,
+        _calls_not_captured,
+        _load_yaml,
+    )
+
+    def cannot_compare(reason: str) -> dict[str, Any]:
+        return {"result": "cannot_compare", "failed_on": [], "reason": f"{reason} (exit 2)."}
+
+    stream = "model-calls.jsonl"
+    skipped = sum(unparseable_whole_lines(d, stream)[0] for d in (dir_a, dir_b))
+    if skipped:
+        return cannot_compare(
+            f"{skipped} malformed line(s) in {stream} were skipped, so not every media part "
+            "was compared. Repair or re-capture the capsule"
+        )
+    row = {
+        "section": "media",
+        "changed": counts.get("changed", 0) + counts.get("near-duplicate", 0),
+        "added": counts.get("added", 0),
+        "removed": counts.get("removed", 0),
+    }
+    if row["changed"] or row["added"] or row["removed"]:
+        return {"result": "fail", "failed_on": [row]}
+
+    def partial(capsule: Path) -> bool:
+        try:
+            manifest = _load_yaml(capsule / "capsule.yaml")
+        except CapsuleFileError:
+            return True
+        return (
+            incomplete_capsule_kind(capsule) is not None
+            or stream in torn_jsonl_streams(capsule)
+            or bool(_calls_not_captured(capsule).keys() & {"model_calls", "report_unreadable"})
+            or health_report_unwritten(manifest) is not None
+        )
+
+    sides = [side for side, d in (("A", dir_a), ("B", dir_b)) if partial(d)]
+    if sides:
+        return cannot_compare(
+            f"model calls of run {' and '.join(sides)} may be missing, so no difference "
+            "found does not establish that the media agree. Re-capture the run"
+        )
+    return {"result": "pass", "failed_on": []}
+
+
+def _exit_media_gate(gate: dict[str, Any] | None, output_format: DiffOutputFormat) -> None:
+    """Exit for ``--media``: ``0`` with no gate or a pass, else the gate's code."""
+    if gate is None or gate["result"] == "pass":
+        raise typer.Exit(0)
+    if gate["result"] == "cannot_compare":
+        typer.echo(f"--assert-no-regressions: cannot compare: {gate['reason']}", err=True)
+        raise typer.Exit(EXIT_CANNOT_COMPARE)
+    _say_gate_failed(gate["failed_on"], output_format)
+    raise typer.Exit(EXIT_DIFFERENCES)
