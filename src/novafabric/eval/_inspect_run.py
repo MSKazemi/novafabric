@@ -32,6 +32,7 @@ from pathlib import Path
 from typing import Any
 
 from novafabric._capsule_fs import CapsuleRequiredFileError
+from novafabric._capsule_incomplete import health_report_unwritten
 from novafabric._capsule_manifest import read_capsule_manifest
 from novafabric.capture.record_roles import (
     count_logical_model_calls_in_file,
@@ -170,6 +171,8 @@ def _lost_calls(capsule_dir: Path, manifest: Mapping[str, Any]) -> int | None:
     A run that lost nothing writes no report, so its absence means 0, unless the
     manifest's digests list the file: then it was written and has been removed.
     """
+    if health_report_unwritten(dict(manifest)) is not None:
+        return None
     try:
         lost = _health_drops(capsule_dir).get(_MODEL_CALLS, 0)
     except CapsuleRequiredFileError:

@@ -16,6 +16,7 @@ from pathlib import Path
 
 import pytest
 
+from novafabric._capsule_incomplete import HEALTH_UNWRITTEN_KEY, health_report_unwritten
 from novafabric.capture import event_recorder
 from novafabric.capture.event_recorder import EventRecorder
 
@@ -101,3 +102,29 @@ def test_a_health_report_that_cannot_be_written_is_logged(
     (warning,) = [r.getMessage() for r in caplog.records if r.levelno >= logging.WARNING]
     assert "could not write capture-health.json" in warning
     assert "OSError" in warning and "file_events.jsonl" in warning
+
+
+def test_an_unwritten_health_report_hands_back_the_counts_for_the_manifest(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    rec = _recorder(_broken_dir(tmp_path))
+    rec.record_file_event(operation="read", path="/x")
+
+    def full_disk(*_args: object, **_kwargs: object) -> None:
+        raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr(event_recorder, "replace_capsule_file", full_disk)
+    note = rec.finalize_health(tmp_path)
+
+    assert note is not None and "OSError" in note
+    manifest = {"metadata": {HEALTH_UNWRITTEN_KEY: note}}
+    assert health_report_unwritten(manifest) == {"file_events.jsonl": 1}
+    assert health_report_unwritten({"metadata": {}}) is None
+
+
+def test_a_written_or_unneeded_health_report_hands_back_nothing(tmp_path: Path) -> None:
+    clean = _recorder(tmp_path)
+    assert clean.finalize_health(tmp_path) is None
+    lossy = _recorder(_broken_dir(tmp_path))
+    lossy.record_file_event(operation="read", path="/x")
+    assert lossy.finalize_health(tmp_path) is None

@@ -674,6 +674,7 @@ def assess_streams(
     The one place that says which members count, for capture and the server.
     """
     from novafabric import _bounded_yaml  # noqa: PLC0415
+    from novafabric._capsule_incomplete import health_report_unwritten  # noqa: PLC0415
     from novafabric.replay._recorded_pack import recorded_pack_of_text  # noqa: PLC0415
 
     policy_text = read("replay.yaml")
@@ -681,6 +682,8 @@ def assess_streams(
     models, bad_models = parse_jsonl(read(_MODEL_CALLS))
     tools, bad_tools = parse_jsonl(read(_TOOL_CALLS))
     dropped, uncertain, health_readable = health_counts(read(_HEALTH))
+    if health_report_unwritten(dict(manifest)) is not None:
+        health_readable = False  # capture could not write the report: losses unknown
     try:
         proof = read("redaction-proof.json")
     except Exception:  # noqa: BLE001 -- absent, unusable or too large: it states no version

@@ -651,8 +651,9 @@ class UnattributedRecorder(_er.EventRecorder):
         held: _er.EventRecorder | None = target.recorder.hold_drop(stream)
         return held
 
-    def finalize_health(self, capsule_dir: Path | None = None) -> None:
+    def finalize_health(self, capsule_dir: Path | None = None) -> str | None:
         """Nothing: it has no capsule. Each capture writes its own report."""
+        return None
 
     def note_disabled_emitter(self, stream: str, error_type: str) -> None:
         target = place(stream)

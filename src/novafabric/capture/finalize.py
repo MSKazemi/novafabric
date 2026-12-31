@@ -48,6 +48,7 @@ from novafabric._capsule_fs import (
 from novafabric._capsule_incomplete import (
     CAPTURE_INCOMPLETE_KEY,
     CAPTURE_INCOMPLETE_NOTE,
+    HEALTH_UNWRITTEN_KEY,
     holds_unredacted_streams,
     incomplete_capsule_kind,
     unfinished_call,
@@ -599,6 +600,14 @@ def _finalize_capsule(
 
     if before_residual is not None:
         before_residual()
+
+    # A health report that was due and could not be written (by nova capture just
+    # above, or at hook release for an in-process capsule): say so in the manifest,
+    # before anything reads it, is digested into it or is signed.
+    if unwritten := getattr(writer, "health_unwritten", None):
+        manifest["metadata"] = {
+            **(manifest.get("metadata") or {}), HEALTH_UNWRITTEN_KEY: unwritten,
+        }
 
     # Replayability at capture: what a strict mocked replay would do, classified now
     # from the redacted streams by the replay's own predicates. Written before the

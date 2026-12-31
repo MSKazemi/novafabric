@@ -1159,7 +1159,8 @@ def _close_capture(capture: _lifecycle.LiveCapture) -> None:
     try:
         # A whole-process capture's losses are merged by the orchestrator.
         if not capture.process_wide:
-            recorder.finalize_health()
+            if unwritten := recorder.finalize_health():
+                capture.writer.health_unwritten = unwritten
     except Exception:
         _log.warning("capture: could not write capture-health.json", exc_info=True)
     recorder.close()

@@ -49,6 +49,34 @@ CAPTURE_INCOMPLETE_NOTE = (
 #: What a report says beside evidence it does not accept from an incomplete capsule.
 CAPTURE_INCOMPLETE_REASON = f"{CAPTURE_INCOMPLETE_KEY}: the capture stopped before it finished"
 
+#: The ``metadata`` key of a finished capsule whose capture lost records (or met
+#: tampering) and then could not write ``capture-health.json``. Without it the absent
+#: report reads as a clean run. The capsule is otherwise whole, so this is not
+#: :data:`CAPTURE_INCOMPLETE_KEY`, which says finalization never completed.
+HEALTH_UNWRITTEN_KEY = "capture_health_not_written"
+_DROPPED_LABEL = "dropped events: "
+
+
+def health_unwritten_value(error_type: str, dropped: dict[str, int]) -> str:
+    """The value of :data:`HEALTH_UNWRITTEN_KEY`: the counts the lost report held."""
+    counts = ", ".join(f"{name}={n}" for name, n in sorted(dropped.items())) or "none"
+    return f"capture-health.json could not be written ({error_type}); {_DROPPED_LABEL}{counts}"
+
+
+def health_report_unwritten(manifest: Any) -> dict[str, int] | None:
+    """The drop counts of an unwritten health report; None when *manifest* names none."""
+    metadata = manifest.get("metadata") if isinstance(manifest, dict) else None
+    value = metadata.get(HEALTH_UNWRITTEN_KEY) if isinstance(metadata, dict) else None
+    if not value:
+        return None
+    dropped: dict[str, int] = {}
+    for part in str(value).partition(_DROPPED_LABEL)[2].split(", "):
+        name, _, count = part.partition("=")
+        if count.isascii() and count.isdigit() and len(count) <= 18:
+            dropped[name] = int(count)
+    return dropped
+
+
 #: The streams ``nova capture`` creates in a capsule before the workload starts
 #: (``CapsuleWriter.open``). A directory holding one of them but no
 #: ``capsule.yaml`` is a capsule whose capture never reached its manifest.

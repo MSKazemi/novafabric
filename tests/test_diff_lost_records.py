@@ -176,3 +176,11 @@ def test_a_run_that_lost_no_call_is_unchanged(tmp_path: Path, health: Any) -> No
     assert "records_not_captured" not in report.as_dict()
     assert report.is_complete is True
     assert _gate(a, b).exit_code == 0
+
+
+def test_a_report_capture_could_not_write_does_not_read_as_nothing_lost(tmp_path: Path) -> None:
+    a, b = _capsule(tmp_path, "run-a"), _capsule(tmp_path, "run-b")
+    with (a / "capsule.yaml").open("a") as manifest:
+        manifest.write("metadata:\n  capture_health_not_written: 'could not be written'\n")
+
+    assert DiffEngine().compare(a, b).records_not_captured == {"a": {"report_unreadable": 1}}

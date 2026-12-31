@@ -32,7 +32,7 @@ from novafabric._capsule_fs import (
     read_required_capsule_file,
     read_required_capsule_member,
 )
-from novafabric._capsule_incomplete import incomplete_capsule_kind
+from novafabric._capsule_incomplete import health_report_unwritten, incomplete_capsule_kind
 from novafabric._lines import split_lines
 from novafabric.capture.streams import CAPSULE_STREAMS
 from novafabric.capture.workload_hooks import WIRE_CAPTURE_HOOKS_KEY
@@ -312,7 +312,10 @@ def compute_completeness(capsule_dir: Path, run_id: str) -> CompletenessAssertio
         if isinstance(dropped_raw, dict)
         else {}
     )
-    for stream, n in _health_drops(capsule_dir).items():
+    # A report capture could not write left its counts in the manifest.
+    for stream, n in {
+        **(health_report_unwritten(manifest) or {}), **_health_drops(capsule_dir)
+    }.items():
         if n:
             dropped[stream] = max(n, dropped.get(stream, 0))
 
@@ -434,6 +437,11 @@ def compute_coverage(capsule_dir: Path, run_id: str) -> CoverageReport:
         gap = "no capture hook is known to have been active"
     elif wire_capture == "scoped-truncated":
         gap = "the capture may have a gap"
+    if health_report_unwritten(manifest) is not None:
+        not_captured.append(
+            "capture-health.json could not be written, so losses it would have listed "
+            "may be missing here (metadata.capture_health_not_written)"
+        )
     if gap:
         gap = f"{gap} ({field}: {wire_capture})"
         recorded = any(
