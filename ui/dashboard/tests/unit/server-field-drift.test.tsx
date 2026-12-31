@@ -23,7 +23,7 @@ describe('ManualClassifyPanel', () => {
     render(<ManualClassifyPanel />);
     fireEvent.change(screen.getByPlaceholderText('my-ai-system'), { target: { value: 'sys' } });
     fireEvent.change(screen.getByPlaceholderText(/What the system does/), { target: { value: 'does things' } });
-    fireEvent.click(screen.getByRole('button', { name: /classify/i }));
+    fireEvent.click(screen.getByRole('button', { name: 'Classify' }));
     await waitFor(() => expect(screen.getByText(/NIST RMF/)).toBeTruthy());
     expect(screen.getByText(/OMB M-24-10: rights-impacting/)).toBeTruthy();
   });

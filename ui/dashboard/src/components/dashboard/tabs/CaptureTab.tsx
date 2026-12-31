@@ -138,7 +138,7 @@ COPY . .`}</pre>
             desc="view a distributed run's full hierarchy — PARENT + all WORKER capsules"
           />
           <CmdRow
-            cmd="nova run validate-distributed &lt;parent-run-id&gt;"
+            cmd="nova run validate-distributed &lt;parent-capsule-dir&gt;"
             desc="validate schema, lifecycle state, and typed edge vocabulary for a distributed run"
           />
         </div>

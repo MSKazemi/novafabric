@@ -65,7 +65,8 @@ export default function KGIngestPanel({ capsuleDirs }: { capsuleDirs: string[] }
         </div>
         <p className="text-[10px] text-[var(--color-text-faint)]">
           Events are marked NovaSeal-verified only when the capsule's own seal verifies; the server
-          reads that from the seal, and the browser cannot assert it.
+          reads that from the seal, and the browser cannot assert it. The command line below does not
+          read the seal, so it marks nothing verified.
         </p>
       </div>
 

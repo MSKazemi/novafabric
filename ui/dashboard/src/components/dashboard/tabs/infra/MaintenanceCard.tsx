@@ -84,7 +84,7 @@ export default function MaintenanceCard() {
           {...unavailableProps({ ...FEATURE_CAPABILITY.liveTopology, feature: 'Re-seed topology' }, topology)}
         />
       )}
-      <CliEquivalent command="nova ingest-capsule --all" note="run index" />
+      <CliEquivalent command="nova ingest-capsule --all" note="run index of the store this shell's NovaFabric settings name" />
       <CliEquivalent command={KG_REINGEST} note={`knowledge graph; ${SERVER_STORE_NOTE}`} />
       <NoCliCommand>re-seeds the topology store of a running console.</NoCliCommand>
       <ActionGateNotes gates={reseedGate.status === 'not-permitted' ? [reindexGate, reseedGate, kgGate] : [reindexGate, kgGate]} />
