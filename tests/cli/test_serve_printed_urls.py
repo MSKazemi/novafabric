@@ -8,6 +8,7 @@ material was detected only after the token was minted and the panel printed.
 from __future__ import annotations
 
 import datetime as dt
+import json
 import re
 import socket
 from collections.abc import Iterator
@@ -302,6 +303,35 @@ def test_end_sessions_revokes_the_tokens_of_scoped_links_only(
     assert "revoked 1 dashboard-link and topology-viewer token" in " ".join(result.output.split())
     states = {r["label"]: bool(r.get("revoked")) for r in token_store.load()}
     assert states == {"dashboard-link": True, "ci": False}
+
+
+def test_end_sessions_is_recorded_without_any_token(
+    tmp_path: Path, running: int, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    log = tmp_path / "audit.jsonl"
+    monkeypatch.setenv("NOVAFABRIC_DASHBOARD_AUDIT_FILE", str(log))
+
+    result = runner.invoke(app, ["serve", "--end-sessions"])
+
+    assert result.exit_code == 0, result.output
+    (record,) = [json.loads(line) for line in log.read_text().splitlines()]
+    assert record["action"] == "session.end_all"
+    assert record["args"] == {"revoked_tokens": 0}
+    assert "tok-abc" not in log.read_text()
+
+
+def test_end_sessions_still_succeeds_when_the_record_cannot_be_written(
+    tmp_path: Path, running: int, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def refuse(**_: object) -> None:
+        raise OSError("disk full")
+
+    monkeypatch.setattr("novafabric.serve.audit.append", refuse)
+
+    result = runner.invoke(app, ["serve", "--end-sessions"])
+
+    assert result.exit_code == 0, result.output
+    assert "audit record of this was not written" in " ".join(result.output.split())
 
 
 def test_end_sessions_in_a_home_no_server_has_used_fails(

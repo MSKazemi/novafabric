@@ -663,9 +663,10 @@ recorded in the audit log under that token's fingerprint.
 
 **Records and the sign-in limit**
 
-- Signing in, signing out and a refused sign-in are written to the dashboard
-  audit log (`session.sign_in`, `session.sign_out`, `session.refused`), without
-  tokens, tickets, page keys, cookies or source addresses.
+- Signing in, signing out, a refused sign-in and `nova serve --end-sessions` are
+  written to the dashboard audit log (`session.sign_in`, `session.sign_out`,
+  `session.refused`, `session.end_all`), without tokens, tickets, page keys,
+  cookies or source addresses.
 - After 10 refused sign-ins within 60 seconds from one address,
   `POST /api/session` answers `429` with `Retry-After`. A token is then not looked
   at. A fresh link still signs in, and open sessions are not affected.
