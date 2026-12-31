@@ -23,7 +23,8 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from tests.packaging_metadata.test_dashboard_bundle_is_current import (
+
+from packaging_metadata.test_dashboard_bundle_is_current import (
     DASHBOARD,
     DASHBOARD_RULE,
     _digest,
