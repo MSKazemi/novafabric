@@ -43,6 +43,7 @@ from novafabric.capture._content_policy import withholds_content
 from novafabric.capture._content_projection import NOT_RECORDED_TEXT, WITHHELD_TEXT
 from novafabric.capture.env import capture_environment, dump_env_lock, host_info
 from novafabric.capture.finalize import finalize_in_process_capsule
+from novafabric.capture.hooks._fail_open import note_capture_failure
 from novafabric.capture.hooks._lifecycle import finaliser_safe
 from novafabric.capture.process_invocation import AdapterRun, attach_facet, begin_adapter_run
 
@@ -324,9 +325,12 @@ def begin_capture(
     if run.replaying:
         return ReplayedRun(run=run)
     run_id = new_ulid()
-    writer = open_capsule_writer(
-        resolve_data_dir(data_dir), run_id, hook=f"adapter-{framework}"
-    )
+    try:
+        base_dir = resolve_data_dir(data_dir)
+    except OSError as exc:  # the default store is under a working directory that is gone
+        note_capture_failure(f"adapter-{framework}", "capsule", exc)
+        return UncapturedRun()
+    writer = open_capsule_writer(base_dir, run_id, hook=f"adapter-{framework}")
     if writer is None:
         return UncapturedRun()
     writer.record_identity({"framework": framework, **(identity or {})})
