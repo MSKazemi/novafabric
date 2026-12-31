@@ -1070,7 +1070,8 @@ _AUTH_TLS_VARS = (
 )
 _TLS_FIX = (
     "bind the port to 127.0.0.1 and use an SSH tunnel, or put an authenticating TLS proxy "
-    "in front, or set NOVA_TLS_CERT_PATH and NOVA_TLS_KEY_PATH"
+    "in front, or set NOVA_TLS_CERT_PATH and NOVA_TLS_KEY_PATH in the service's environment "
+    "and mount both files into the container (server mode also needs NOVA_TLS_ENABLED=true)"
 )
 
 
