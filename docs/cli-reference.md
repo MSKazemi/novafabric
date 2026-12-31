@@ -13741,7 +13741,7 @@ computer only; nothing is uploaded. It contains ONLY allowlisted members:
 | `logs/*.log` | Redacted tails of `*.log` files modified within `--log-window-hours`, only if you keep logs in `NOVAFABRIC_LOG_DIR` or `$NOVAFABRIC_HOME/logs` (`logs/README.txt` says when none were found, and names any recent log left out because it could not be read or the 5 MiB log limit was used up) |
 | `manifest.json` | SHA-256 and size of every other member, the redaction ruleset version and the local scrub version |
 
-Two passes run on every member. **Redaction** (ruleset `v30`) replaces values
+Two passes run on every member. **Redaction** (ruleset `v31`) replaces values
 under secret-like keys (from `v8` a quoted value up to its closing quote), known credential shapes (from `v7` also Google API keys, GitLab
 tokens and Stripe live keys) and the password of a URL's
 userinfo (`postgresql://nova:[REDACTED]@db/nova`) whatever key holds them, plus
@@ -13845,6 +13845,10 @@ letters after a first part that ends in a letter or a digit (`sk-ab'abcd`), exce
 `ve` (`sk-learn's`), and when the part before the apostrophe is long. After a token or key name, a quoted value that
 is `;`, any spaces and then one word of eight characters or more is replaced without a digit
 (`token="; examplevalue"`).
+From `v31` (experimental) the rest after a quoted `'sk-'` is also replaced when `:`, `=`, `>` or a bracket follows
+it, and so is a rest that starts like an English ending and goes on (`sk-ab's-abcd`; `sk-learn's-style` and
+`sk-image's-based` stay). What stays readable: a rest of up to seven letters when no key character stands between
+`sk-` and the apostrophe (`'sk-'prod`, `sk-'word'`), and an ending that stands alone (`sk-ab's`, `sk-ab'll`).
 Also from `v30`, a line holding an `sk-` key split by an apostrophe, as described above, is replaced whole by one
 `[REDACTED]`, so nothing else on that line stays readable. In a text of several lines the other lines stay. More is
 replaced when a name on such a line stands for a value on another one, and the whole text when a rule joins lines,
