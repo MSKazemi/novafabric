@@ -9,6 +9,7 @@ import { FIELD_EDGE } from '../../../../lib/fieldClass';
 import UnsealedBadge from '../runs/UnsealedBadge';
 import { CAPSULE_PLACEHOLDER, MISSING_SEAL_WORDS, buildTrustChecks, logInclusionOk, missingSeal } from '../../trust/checks';
 import { novaCommand, pathWord } from '../../../../lib/shell';
+import { useCapsulePath } from '../../../../lib/useCapsulePath';
 import OperationStatus from '@/components/ui/OperationStatus';
 
 function CheckRow({ id, label, ok, why }: { id: string; label: string; ok: boolean | null | undefined; why?: string }) {
@@ -102,8 +103,10 @@ export default function CapsuleVerifyPanel({ runIds }: { runIds: string[] }) {
   const inputClass =
     `${FIELD_EDGE} text-xs rounded bg-[var(--color-bg-sunken)] px-2 py-1.5 font-mono focus:outline-none w-full`;
 
-  // `nova verify` takes a capsule directory; a run id is not one.
-  const cliCmd = novaCommand('nova verify', { args: [pathWord(null)] });
+  // `nova verify` takes a capsule directory, not a run id: read it for a listed or asked-for run.
+  const id = runId.trim();
+  const capsulePath = useCapsulePath(askedFor === id || runIds.includes(id) ? id : null);
+  const cliCmd = novaCommand('nova verify', { args: [pathWord(capsulePath)] });
   const reasons = new Map(result ? buildTrustChecks(result).map(c => [c.id, c.reason]) : []);
 
   return (
@@ -154,7 +157,7 @@ export default function CapsuleVerifyPanel({ runIds }: { runIds: string[] }) {
         </div>
       </div>
       <p className="text-[10px] text-[var(--color-text-faint)]">
-        Reproduces these checks offline. Replace {CAPSULE_PLACEHOLDER} with the run’s capsule directory.
+        Reproduces these checks offline.{!capsulePath && ` Replace ${CAPSULE_PLACEHOLDER} with the run’s capsule directory.`}
       </p>
 
       <OperationStatus busy={loading} name="Capsule verification" done={result ? capsuleVerdict(result) : null} />
