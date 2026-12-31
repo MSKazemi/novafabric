@@ -76,6 +76,14 @@ routes read and write the same local files with either backend:
 | API keys, roles, organizations, workspaces, SCIM users, webhooks, usage | the same `registry.db` |
 | Run metadata (`runs`, with row-level security) | the MetadataStore that `NOVAFABRIC_METADATA_BACKEND` selects, but an upload adds **no row**: it is written only for a caller with a tenant, and no credential carries one ([Tenancy and isolation](server-admin-guide.md#4-tenancy-and-isolation)) |
 
+**An upload adds no lineage.** `POST /v0/capsules` stores the capsule, its `lineage.jsonl` included,
+and writes no lineage rows. `/v0/lineage` answers from the rows in the server's `registry.db`: those
+written by a capture that used the same database, or by `nova lineage import`. For a run that was
+only uploaded it answers `known: false`, or `known: null` to a caller limited to a workspace. To add
+such runs, run `nova lineage import <capsule directory>` on the server host, with
+`NOVAFABRIC_DB_PATH` naming the server's database. With the S3 capsule store there is no server
+directory to import from: import from your own copy of the capsule.
+
 With `--backend postgres` the server checks the registry schema in Postgres when it starts and
 on `/readyz`, reports not ready when Postgres is down, and accepts `--workers` above 1. All
 workers then share the one `registry.db`, so they must run on the same host. **Keep and back up
