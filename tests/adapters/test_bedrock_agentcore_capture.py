@@ -24,6 +24,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 import yaml
 
+from novafabric.adapters import bedrock_agentcore
 from novafabric.adapters.bedrock_agentcore import _WrappedBedrockClient
 from novafabric.replay._errors import ReplayUnsupportedSurfaceError
 from novafabric.replay._replayability import not_reexecutable_reason
@@ -368,7 +369,34 @@ def test_the_capsule_cannot_be_rerun_by_mocked_replay(tmp_path: Path) -> None:
     assert "deployed agent" in str(not_reexecutable_reason(manifest))
 
 
-def test_under_replay_a_call_that_is_not_refused_is_named_once(
+@pytest.mark.parametrize(
+    "operation",
+    [
+        "process_payment", "capture_payment_intent", "delete_memory_record",
+        "batch_delete_memory_records", "delete_agent_memory", "stop_runtime_session",
+        "end_session", "retrieve_and_generate", "get_resource_api_key",
+        "generate_presigned_url", "_make_api_call", "an_operation_added_later",
+    ],
+)
+def test_under_replay_a_call_that_is_not_a_known_read_is_refused(
+    operation: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    log = tmp_path / "events.jsonl"
+    monkeypatch.setenv("NOVAFABRIC_REPLAY_MODE", "mocked")
+    monkeypatch.setenv("NOVAFABRIC_REPLAY_EVENTS_PATH", str(log))
+    monkeypatch.setenv("NOVAFABRIC_REPLAY_DIVERGENCE_POLICY", "warn")
+    inner = MagicMock()
+    client = _WrappedBedrockClient(inner, tmp_path)
+
+    with pytest.raises(ReplayUnsupportedSurfaceError, match="not a known read"):
+        getattr(client, operation)(sessionId="s1")
+
+    assert inner.method_calls == []
+    (refused,) = [json.loads(line) for line in log.read_text().splitlines()]
+    assert (refused["event"], refused["surface"]) == ("divergence", operation)
+
+
+def test_under_replay_a_read_is_sent_and_named_once(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     log = tmp_path / "events.jsonl"
@@ -377,12 +405,53 @@ def test_under_replay_a_call_that_is_not_refused_is_named_once(
     inner = MagicMock()
     client = _WrappedBedrockClient(inner, tmp_path)
 
-    client.delete_memory_record(memoryRecordId="r1")
-    client.delete_memory_record(memoryRecordId="r2")
+    client.list_memory_records(memoryId="m1")
+    client.list_memory_records(memoryId="m2")
     client.can_paginate("list_sessions")
 
-    assert inner.delete_memory_record.call_count == 2
+    assert inner.list_memory_records.call_count == 2
     named = [json.loads(line) for line in log.read_text().splitlines()]
     assert [(e["event"], e["what"]) for e in named] == [
-        ("live_reach", "Bedrock delete_memory_record"),
+        ("live_reach", "Bedrock list_memory_records"),
     ]
+
+
+def test_under_replay_only_a_reads_paginator_is_given(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("NOVAFABRIC_REPLAY_MODE", "mocked")
+    monkeypatch.setenv("NOVAFABRIC_REPLAY_EVENTS_PATH", str(tmp_path / "events.jsonl"))
+    inner = MagicMock()
+    client = _WrappedBedrockClient(inner, tmp_path)
+
+    client.get_paginator("list_sessions")
+    with pytest.raises(ReplayUnsupportedSurfaceError):
+        client.get_paginator("rerank")
+
+    inner.get_paginator.assert_called_once_with("list_sessions")
+
+
+def test_outside_a_replay_every_call_is_passed_through(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delenv("NOVAFABRIC_REPLAY_MODE", raising=False)
+    inner = MagicMock()
+
+    _WrappedBedrockClient(inner, tmp_path).process_payment(amount="1")
+
+    inner.process_payment.assert_called_once_with(amount="1")
+
+
+def test_every_listed_read_is_an_operation_of_a_bedrock_service() -> None:
+    botocore_session = pytest.importorskip("botocore.session")
+    from botocore import xform_name
+
+    session = botocore_session.get_session()
+    known: set[str] = set()
+    for service in ("bedrock-agentcore", "bedrock-agent-runtime"):
+        if service not in session.get_available_services():
+            pytest.skip(f"this botocore has no {service} model")
+        model = session.get_service_model(service)
+        known |= {xform_name(name) for name in model.operation_names}
+
+    assert bedrock_agentcore._READS <= known

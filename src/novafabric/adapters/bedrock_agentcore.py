@@ -227,26 +227,66 @@ def _refused_in_replay(run: ReplayedRun, operation: str) -> Exception:
     run.finish()
     return error
 
-#: Operations passed through uncaptured that also run an agent, a flow or code on the
-#: service, so a replay refuses them like ``invoke_agent`` and ``invoke_agent_runtime``.
-_ALSO_RUN_ON_THE_SERVICE = frozenset({
-    "invoke_agent_runtime_command",
-    "invoke_browser",
-    "invoke_code_interpreter",
-    "invoke_flow",
-    "invoke_harness",
-    "invoke_inline_agent",
-    "start_flow_execution",
+#: The operations of the ``bedrock-agentcore`` and ``bedrock-agent-runtime`` clients that
+#: only return what the service holds. A re-run sends these and names them. Every other
+#: call is refused, an operation a service adds later too, as it may pay, delete, stop or
+#: start something. Not listed although named ``get_``: those that hand out a key or token.
+_READS = frozenset({
+    "check_ingested_document_acl",
+    "get_ab_test",
+    "get_agent_card",
+    "get_agent_insight",
+    "get_agent_memory",
+    "get_batch_evaluation",
+    "get_browser_session",
+    "get_code_interpreter_session",
+    "get_dataset_generation",
+    "get_document_content",
+    "get_event",
+    "get_execution_flow_snapshot",
+    "get_flow_execution",
+    "get_ingested_document_acl",
+    "get_invocation_step",
+    "get_memory_record",
+    "get_payment_instrument",
+    "get_payment_instrument_balance",
+    "get_payment_intent",
+    "get_payment_session",
+    "get_recommendation",
+    "get_session",
+    "list_ab_tests",
+    "list_actors",
+    "list_agent_insights",
+    "list_batch_evaluations",
+    "list_browser_sessions",
+    "list_code_interpreter_sessions",
+    "list_dataset_generations",
+    "list_events",
+    "list_flow_execution_events",
+    "list_flow_executions",
+    "list_invocation_steps",
+    "list_invocations",
+    "list_memory_extraction_jobs",
+    "list_memory_records",
+    "list_payment_instruments",
+    "list_payment_sessions",
+    "list_recommendations",
+    "list_sessions",
+    "list_tags_for_resource",
+    "retrieve",
+    "retrieve_memory_records",
+    "search_registry_records",
 })
 
-
 #: Client methods that send nothing to the service.
-_SENDS_NOTHING = frozenset({"can_paginate", "close", "generate_presigned_url"})
+_SENDS_NOTHING = frozenset({"can_paginate", "close"})
+
+_NOT_A_READ = "is not a known read, so a replay does not send it"
 
 
 def _named_when_called(operation: str, found: Callable[..., Any]) -> Callable[..., Any]:
-    """*found*, named in the replay output when the re-run calls it: it reaches the
-    service, as replay neither serves nor refuses it."""
+    """The read *found*, named in the replay output when the re-run calls it: it reaches
+    the service, as replay holds no answer for it."""
 
     @wraps(found)
     def called(*args: Any, **kwargs: Any) -> Any:
@@ -254,6 +294,18 @@ def _named_when_called(operation: str, found: Callable[..., Any]) -> Callable[..
         return found(*args, **kwargs)
 
     return called
+
+
+def _paginators_of_reads(get_paginator: Callable[..., Any]) -> Callable[..., Any]:
+    """``get_paginator`` in a re-run: a paginator sends its operation, so only a read's."""
+
+    def paginator(operation_name: str) -> Any:
+        if operation_name not in _READS:
+            raise refuse_deployed_agent_call(operation_name, because=_NOT_A_READ)
+        note_live_reach(f"Bedrock {operation_name}")
+        return get_paginator(operation_name)
+
+    return paginator
 
 
 class _WrappedBedrockClient:
@@ -305,11 +357,13 @@ class _WrappedBedrockClient:
         if name != "invoke_agent_runtime":
             if not os.environ.get("NOVAFABRIC_REPLAY_MODE") or not callable(found):
                 return found
-            if name in _ALSO_RUN_ON_THE_SERVICE:
-                return _refusing(name)
-            if name.startswith("_") or name in _SENDS_NOTHING:
+            if name in _SENDS_NOTHING:
                 return found
-            return _named_when_called(name, found)
+            if name in _READS:
+                return _named_when_called(name, found)
+            if name == "get_paginator":
+                return _paginators_of_reads(found)
+            return _refusing(name)
         from novafabric.adapters._bedrock_agentcore_runtime import invoke_agent_runtime
 
         def captured(**kwargs: Any) -> dict[str, Any]:
@@ -322,7 +376,7 @@ def _refusing(operation: str) -> Callable[..., Any]:
     """Stands in for *operation* in a process a replay re-ran."""
 
     def refused(*_args: Any, **_kwargs: Any) -> Any:
-        raise refuse_deployed_agent_call(operation)
+        raise refuse_deployed_agent_call(operation, because=_NOT_A_READ)
 
     return refused
 

@@ -1938,7 +1938,7 @@ Options:
 - `--allow-readonly` — safety-ladder rung: permit `read-only` tools
 - `--allow-mutating` — rung for `idempotent-write` and `non-idempotent-write` tools
 - `--allow-external-side-effects` — rung for `external-side-effect` tools (implies `--allow-mutating`)
-- **What runs live** (experimental naming). A `mocked` or `intervention` re-run can reach live services. MCP requests other than a tool call, smolagents remote code executors, Ray submissions and the Bedrock `wrap_client` operations that are not refused are named in a `[LIVE] reached by the re-run` line; remote agents through the A2A SDK client, `RemoteGraph` or a Bedrock `wrap_client` client are refused; other live calls show at most as network addresses. An intervention also runs tools live. The exact list: [what a mocked replay and a re-run reach](architecture/replay-modes.md#what-a-mocked-replay-and-a-re-run-reach).
+- **What runs live** (experimental naming). A `mocked` or `intervention` re-run can reach live services. MCP requests other than a tool call, smolagents remote code executors, Ray submissions and the reads of a Bedrock `wrap_client` client are named in a `[LIVE] reached by the re-run` line; remote agents through the A2A SDK client, `RemoteGraph`, and every call of a Bedrock `wrap_client` client that is not a known read, are refused; other live calls show at most as network addresses. An intervention also runs tools live. The exact list: [what a mocked replay and a re-run reach](architecture/replay-modes.md#what-a-mocked-replay-and-a-re-run-reach).
 - `--allow-unknown-mutation` — rung for tools with `unknown` mutation class (implies every lower rung). **Every MCP call counts as `unknown`**, whatever class the capsule recorded, so this is the rung MCP calls need
 - **Policy gate.** Any of the three write-permitting rungs (`--allow-mutating`, `--allow-external-side-effects`, `--allow-unknown-mutation`), alone or combined, triggers the audited `replay_mutating` policy check before the replay starts, in every mode and with `--dry-run`. A deny, or a policy-engine error, refuses the replay before anything runs. `--allow-readonly` and no flag are not gated. **The built-in policy refuses all three:** it allows only a subject with the `admin` role, and `nova replay` sends `subject.user` `cli` with no roles; no option or setting supplies one (works today). The refusal is one `error:` message on stderr with the reason and decision id, exit `1`, and no replay directory. To permit such a replay with `opa` installed, set `NOVAFABRIC_POLICY_BUNDLE_PATH` to a copy of the built-in bundle whose `replay_mutating.rego` allows it (the variable replaces the whole bundle). With no `opa` and no bundle configured the gate is disabled and allows. *Since v0.106.0:* up to v0.105.0 only `--allow-mutating` triggered the check.
 - The four rungs drive the `--dry-run` report. In a `mocked` replay they gate the intercepted tool surfaces (MCP `call_tool`, `record.tool`, Google ADK tools through the tool plugin, and OpenAI Agents function tools and LangChain tools through their `wrap_tools`) in two places only — ADR-0306, experimental: under `--permissive` an unmatched call runs live only if its class is permitted (`none` always is; a `record.tool` call uses its declared class, an ADK tool the class `make_tool_plugin` declares, an Agents SDK or LangChain tool the class its `wrap_tools` declares, a LangChain or Agents SDK tool not passed through `wrap_tools` `unknown`), and a `replay.yaml` `allow: true` override re-executes a tool only if its class is permitted. They never stop a tool replay does not intercept. `intervention` intercepts no tool: its `--dry-run` lists each recorded call as `[LIVE]` whatever the rungs or `replay.yaml` say (`[NOT RUN]` when nothing would be re-executed), and a `replay.yaml` `allow: false` makes it refuse to start without `--permissive` (`ToolOverrideUnenforceable`, exit 3).
@@ -18283,20 +18283,20 @@ covers capsules of both adapters, including ones written by earlier versions tha
 invocation: `nova replay --mode mocked` refuses them (`CapsuleNotReplayable`), and
 `--mode intervention` emits the counterfactual streams without re-running
 (`intervention.downstream_reexecuted: false`). A replay that re-runs another program which uses
-the wrapped client (a `nova capture` capsule, say) makes `invoke_agent()`,
-`invoke_agent_runtime()`, `invoke_inline_agent()`, `invoke_flow()`, `start_flow_execution()`,
-`invoke_harness()`, `invoke_agent_runtime_command()`, `invoke_code_interpreter()` and
-`invoke_browser()` raise `ReplayUnsupportedSurfaceError` instead of calling, under
-`--permissive` too. The other operations of a wrapped client (`retrieve`,
-`retrieve_and_generate`, the session, memory and payment operations and the rest) are not
-refused: they reach the service, where they can change or delete data, and the replay output
-names each one. Not covered: a `boto3` client used without `wrap_client`, and a child process
-started without the replay's environment variables. Before, mocked replay could re-run a Classic capsule and call
+the wrapped client (a `nova capture` capsule, say) sends only the client's known reads (the
+`get_…` and `list_…` operations that return stored data, `retrieve`, `retrieve_memory_records`,
+`search_registry_records`, `check_ingested_document_acl` and a read's paginator), and the replay
+output names each. Every other call raises `ReplayUnsupportedSurfaceError` instead of reaching
+the service, under `--permissive` too: `invoke_agent()`, `invoke_agent_runtime()` and the other
+agent, flow and code runs; payments; memory and session changes, `stop_runtime_session`
+included; model generation (`retrieve_and_generate`, `rerank`); the `get_…` operations that hand
+out a key or token; and any operation the list does not know. Not covered: a `boto3` client used
+without `wrap_client`, and a child process started without the replay's environment variables.
+Before, mocked replay could re-run a Classic capsule and call
 the deployed agent.
 
 All methods other than `invoke_agent` and `invoke_agent_runtime` are delegated to the
-underlying client unchanged. In a re-run program the ones named above raise, and the replay output
-names the others that are called.
+underlying client unchanged. In a re-run program only known reads are delegated, as said above.
 
 Top-level alias: `from novafabric.adapters import wrap_bedrock_agentcore`
 

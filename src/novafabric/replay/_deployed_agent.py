@@ -38,7 +38,10 @@ def deployed_agent_adapter(manifest: dict[str, Any]) -> str | None:
 
 
 def refuse_deployed_agent_call(
-    operation: str, *, provider: str = "aws.bedrock"
+    operation: str,
+    *,
+    provider: str = "aws.bedrock",
+    because: str = "calls a deployed agent, which mocked replay cannot serve",
 ) -> ReplayUnsupportedSurfaceError:
     """Report *operation* as refused to the replay and return the error to raise.
 
@@ -48,7 +51,7 @@ def refuse_deployed_agent_call(
     from novafabric.replay._contract import ReplayEventLog
 
     error = ReplayUnsupportedSurfaceError(
-        f"{operation} calls a deployed agent, which mocked replay cannot serve; refused",
+        f"{operation} {because}; refused",
         provider=provider,
         surface=operation,
     )
