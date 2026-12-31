@@ -328,8 +328,8 @@ You will see one JSON record per LLM call, following the
 This record is what `nova replay` uses to mock the call (Step 6), and what
 `nova diff` aligns when comparing two runs (Step 7). Sampling parameters such as
 `temperature`, `top_p`, and `seed` are captured when the call sets them (this example
-sets only `max_tokens`), because they are what an exact, deterministic replay would
-need to reproduce.
+sets only `max_tokens`), because the `exact` check looks for them. That check reports
+whether a byte-exact re-run would be possible and re-runs nothing.
 
 ### What NovaFabric captures automatically
 
@@ -420,7 +420,7 @@ The other modes each answer a different question:
 | Mode | Re-executes? | Network? | Use it for |
 |---|---|---|---|
 | `forensic` | No | No | Audit / post-incident inspection |
-| `mocked` | Yes | OpenAI/Anthropic model replies (sync or async, streamed or not; Anthropic: experimental, tested mostly against a stand-in SDK) and MCP tool results served from the capsule; other tools run live; fails closed on divergence | CI / regression |
+| `mocked` | Yes | OpenAI/Anthropic model replies (sync or async, streamed or not; Anthropic: experimental, tested mostly against a stand-in SDK) and MCP tool results served from the capsule; experimentally also other registered model hosts, `record.tool` functions and framework tools through the adapters; anything else runs live; fails closed on divergence | CI / regression |
 | `semantic` | No | No | Text-similarity score (0.0–1.0) over the capsule's *recorded* responses |
 | `exact` | No | No | Eligibility check for a byte-exact re-run (deterministic env, seeds) |
 | `intervention` (experimental) | Yes, mocked semantics | No | Counterfactual root-cause: substitute one captured event per an `InterventionSpec` and see whether the outcome flips |
