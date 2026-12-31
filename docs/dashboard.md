@@ -306,6 +306,67 @@ users, so where a tab sits may change. Tab ids, `?tab=` links and `g` shortcuts 
 
 ![The same layout on a phone-width window: the icon rail with the open area's tabs](assets/console/five-areas-390-light.png)
 
+#### Where each old link and shortcut leads
+
+Both layouts read the same address and the same shortcuts, so a bookmark, a shared link and `g` plus
+a letter open the same view in either. No tab id was renamed or removed. A test compares this table
+with the console's list of views.
+
+| Link | Shortcut | View | Area in the five-area layout | Group in the classic layout |
+|---|---|---|---|---|
+| `?tab=home` | `g h` | Home | Overview | Overview |
+| `?tab=analytics` | `g a` | Analytics | Overview | Overview |
+| `?tab=cost` | `g x` | Cost | Overview | Overview |
+| `?tab=dashboards` | `g 4` | Dashboards | Overview | Overview |
+| `?tab=runs` | `g r` | Runs | Investigate | Runs & Debug |
+| `?tab=diff` | `g d` | Diff | Investigate | Runs & Debug |
+| `?tab=capture` | `g t` | Capture | Operations | Runs & Debug |
+| `?tab=registry` | `g g` | Registry | Advanced Tools | Govern & Promote |
+| `?tab=governance` | `g v` | Governance | Evidence & Trust: Govern | Govern & Promote |
+| `?tab=eval` | `g e` | Eval | Investigate | Govern & Promote |
+| `?tab=risk` | `g k` | Risk | Evidence & Trust: Govern | Govern & Promote |
+| `?tab=policy` | `g p` | Policy | Evidence & Trust: Govern | Govern & Promote |
+| `?tab=holds` | `g z` | Holds | Evidence & Trust: Govern | Govern & Promote |
+| `?tab=lineage` | `g l` | Lineage | Investigate | Provenance & Trust |
+| `?tab=kg` | `g n` | KG | Advanced Tools | Provenance & Trust |
+| `?tab=evidence` | `g w` | Evidence | Evidence & Trust: Verify | Provenance & Trust |
+| `?tab=seal` | `g s` | Seal | Evidence & Trust: Verify | Provenance & Trust |
+| `?tab=spine` | `g y` | Spine | Advanced Tools | Provenance & Trust |
+| `?tab=audit` | `g u` | Audit | Evidence & Trust: Verify | Provenance & Trust |
+| `?tab=compliance` | `g c` | Compliance | Evidence & Trust: Govern | Compliance |
+| `?tab=incidents` | `g i` | Incidents | Operations | Compliance |
+| `?tab=schema` | `g m` | Schema | Advanced Tools | Compliance |
+| `?tab=infra` | `g f` | Infra | Operations | Platform |
+| `?tab=storage` | `g b` | Storage | Operations | Platform |
+| `?tab=ops` | `g o` | Ops | Operations | Platform |
+| `?tab=alerts` | `g j` | Alerts | Operations | Platform |
+| `?tab=admin` | `g q` | Admin | Operations | Platform |
+| `?tab=commands` | `g 1` | Commands | Advanced Tools | Platform |
+| `?tab=reports` | `g 2` | Reports | Evidence & Trust: Report | Reports & Export |
+| `?tab=export` | `g 3` | Export | Evidence & Trust: Report | Reports & Export |
+
+#### What travels in the address
+
+The rest of a view's state is in these query parameters. Switching the layout or the starting view
+changes none of them. No parameter carries a token: one found in an address is removed from it.
+
+| Parameter | View | Holds |
+|---|---|---|
+| `tab` | all | the view, as above |
+| `run` | Runs, Evidence, Eval | the chosen run's id |
+| `event`, `view` | Runs | the chosen event and the view of the run (Events, Integrity and the others) |
+| `q`, `status`, `sort`, `since`, `until`, `f`, `scope` | Runs | search text, status, order, date range, filter and filter scope |
+| `sub` | Runs, Diff, Compliance | the chosen part of the view |
+| `session`, `turn` | Runs, sessions | the chosen session and turn |
+| `run_a`, `run_b`, `run_ids` | Diff | the compared runs; ids only |
+| `lineage_focus`, `lineage_depth`, `lineage_zoom`, `lineage_view`, `lineage_kind` | Lineage | the graph's focus, depth, level, form and kind filter |
+| `records` | Evidence | the kind of a run's records |
+| `incident` | Incidents | the chosen incident |
+| `asset` | Registry | the chosen asset |
+| `run_id` | Risk, Spine, Storage | the run a form is filled with |
+| `cmd`, `cmdview`, `cov`, `covfam`, `covq` | Commands | the chosen command, the page's view and the coverage filters |
+| `ticket` | sign-in link | a one-time sign-in ticket, removed from the address when the page reads it |
+
 ### Where the Runs controls are *(experimental)*
 
 The list column keeps its controls short, so that the runs are on screen: at 1280 x 720 and
