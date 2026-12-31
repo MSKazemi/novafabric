@@ -1348,7 +1348,9 @@ The same three answers add `capture_gaps` *(experimental)* for a run whose manif
 something was not captured, so that a call count of 0 is not read as "no call was made". It is
 an object of fixed words, never the recorded reason: `wire_capture` (`unavailable`,
 `not-reported`, `none-active`, `skipped-concurrent`, `scoped-truncated` or `unrecognised`),
-`in_pod_capsule_sync` (`failed` or `damaged`), `workload_output: "incomplete"` and, on a run list row whose
+`in_pod_capsule_sync` (`failed` or `damaged`), `workload_output: "incomplete"`, `capture_health: "not-written"`
+(capture lost records and could not write `capture-health.json`, and the counts it left in the manifest
+do not show that the call records are whole) and, on a run list row whose
 manifest could not be checked, `manifest: "not-checked"`. The field is additive and
 optional: a run with nothing missing does not carry it. In the reports,
 `GET /api/reports/run-history` adds a `capture_gaps` column (`wire_capture=unavailable`) for the

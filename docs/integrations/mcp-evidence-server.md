@@ -103,8 +103,9 @@ No tool presents evidence as better than it is:
 - **Experimental.** `get_capsule_summary` and each side of `diff_capsules` return `capture_gaps`
   when the manifest says something was not captured: `wire_capture` (`unavailable`,
   `not-reported`, `none-active`, `skipped-concurrent`, `scoped-truncated`, or `unrecognised` for
-  any other value), `in_pod_capsule_sync` (`failed` or `damaged`) and `workload_output: incomplete`. With a
-  `wire_capture` gap, a `model_call_count` or `tool_call_count` of 0 does not mean that no call
+  any other value), `in_pod_capsule_sync` (`failed` or `damaged`), `workload_output: incomplete` and
+  `capture_health: not-written` (records were lost and `capture-health.json` could not be written). With a
+  `wire_capture` or `capture_health` gap, a `model_call_count` or `tool_call_count` of 0 does not mean that no call
   was made. The field is absent otherwise, and its absence does not show that capture was
   complete. The recorded reasons are not returned.
 - The same four tools and `replay_support` return `torn_streams`, the names of the capsule's

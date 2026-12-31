@@ -19,7 +19,7 @@ pytest.importorskip("fastapi")
 
 from fastapi.testclient import TestClient  # noqa: E402
 
-from novafabric._capture_gaps import capsule_capture_gaps  # noqa: E402
+from novafabric._capture_gaps import call_gap_text, capsule_capture_gaps  # noqa: E402
 from novafabric.registry.runs_cache import build_runs_index, ensure_runs_cache  # noqa: E402
 from novafabric.registry.store import get_connection, init_schema  # noqa: E402
 from novafabric.serve import reports  # noqa: E402
@@ -322,3 +322,23 @@ def test_a_complete_manifest_without_a_gap_has_none(tmp_path: Path, text: str) -
     (tmp_path / "capsule.yaml").write_text(text, encoding="utf-8")
 
     assert capsule_capture_gaps(tmp_path) == {}
+
+
+@pytest.mark.parametrize(
+    ("lost", "gap"),
+    [
+        ("model-calls.jsonl=2", True),
+        ("file_events.jsonl=1, tool-calls.jsonl=1", True),
+        ("none", True),
+        ("file_events.jsonl=1", False),
+    ],
+)
+def test_an_unwritten_health_report_is_a_call_gap_unless_the_calls_are_whole(
+    tmp_path: Path, lost: str, gap: bool
+) -> None:
+    note = f"capture-health.json could not be written (OSError); dropped events: {lost}"
+    _capsule(tmp_path, GAP, 1, metadata={"capture_health_not_written": note})
+
+    expected = {"capture_health": "not-written"} if gap else {}
+    assert capsule_capture_gaps(tmp_path / GAP) == expected
+    assert call_gap_text(expected) == ("capture_health=not-written" if gap else None)

@@ -8,6 +8,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { FullCapsule, RunSummary } from '@/lib/api';
 import RunList from '@/components/dashboard/tabs/runs/RunList';
+import { callGapReason } from '@/components/dashboard/tabs/runs/captureGaps';
 import { CapsuleSummary } from '@/components/dashboard/tabs/runs/ExplorerPanels';
 
 // The list is virtualised: jsdom gives it no size of its own.
@@ -117,5 +118,11 @@ describe('call counts of a run whose manifest was not checked', () => {
       model_calls: undefined, tool_calls: undefined,
     });
     expect(facts).toEqual({ model: '2 (not checked)', tool: 'not checked' });
+  });
+});
+
+describe('a lost capture-health report', () => {
+  it('counts as a call gap', () => {
+    expect(callGapReason({ capture_health: 'not-written' })).toContain('capture_health: not-written');
   });
 });
