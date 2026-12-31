@@ -78,6 +78,7 @@ from novafabric.capture.hooks._reply_blocks import (
 from novafabric.capture.hooks._sdk_streams import (
     REFUSAL_EXT,
     RESPONSE_STATUS_EXT,
+    RESPONSE_TRUNCATED_EXT,
     STREAM_ERROR_EVENT_EXT,
     is_raw_response_call,
 )
@@ -370,6 +371,17 @@ def _arguments_json(arguments: Any) -> str:
 
 def _well_formed_ref(ref: Any) -> bool:
     return isinstance(ref, dict) and isinstance(ref.get("name"), str) and bool(ref["name"])
+
+
+def _warn_truncated(surface: str, idx: int, record: dict[str, Any]) -> None:
+    """Say so when the reply about to be served is only the start of the recorded one."""
+    extensions = record.get("extensions")
+    reason = extensions.get(RESPONSE_TRUNCATED_EXT) if isinstance(extensions, dict) else None
+    if reason:
+        logger.warning(
+            "novafabric replay: the served reply of %s call #%d is incomplete: %s",
+            surface, idx + 1, reason,
+        )
 
 
 def _malformed_tool_call_refs(stored: dict[str, Any]) -> int:
@@ -2562,6 +2574,7 @@ class MockModelDispatcher:
                 queue, idx, record, stream=stream, asynchronous=asynchronous
             )
             if stream and raised_mid_stream(record):
+                _warn_truncated(surface, idx, record)
                 return record, exc
             raise exc
         malformed = _malformed_tool_call_refs(record)
@@ -2611,6 +2624,7 @@ class MockModelDispatcher:
             stream=stream,
             asynchronous=asynchronous,
         )
+        _warn_truncated(surface, idx, record)
         if self._recorded_tool_names is not None:
             calls = undeclared_tool_calls(record, self._recorded_tool_names)
             if calls:

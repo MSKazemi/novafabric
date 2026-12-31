@@ -38,7 +38,11 @@ from novafabric.capture._url_params import (
     innermost_name,
 )
 from novafabric.capture.hooks._ollama import RESPONSE_NOT_RECORDED_EXT
-from novafabric.capture.hooks._sdk_streams import API_SURFACE_EXT, ResponseNotRead
+from novafabric.capture.hooks._sdk_streams import (
+    API_SURFACE_EXT,
+    MAX_FOLDED_CHARS,
+    ResponseNotRead,
+)
 from novafabric.capture.hooks._wire_usage import apply_usage, note_reply_error
 from novafabric.capture.run_settings import WIRE_RESPONSES_ENV, run_settings
 
@@ -85,7 +89,7 @@ WIRE_KEY_VERSION = 2
 WIRE_KEY_VERSIONS: frozenset[int] = frozenset({1, 2})
 
 #: Caps per response (fail closed: past either, the body is dropped, never truncated).
-MAX_WIRE_BODY_CHARS = 8 * 1024 * 1024
+MAX_WIRE_BODY_CHARS = MAX_FOLDED_CHARS
 MAX_WIRE_CHUNKS = 65_536
 #: Encodings capture inflates itself (``zlib``), with their window bits. ``br``/``zstd``
 #: need a decoder of the observing library: its own decoded bytes, or a second

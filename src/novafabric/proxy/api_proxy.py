@@ -496,7 +496,7 @@ def _record_responses_reply(
     response: Any = None
     error_event: Any = None
     if content_type == "text/event-stream":
-        accumulator = OpenAIResponsesStreamAccumulator()
+        accumulator = OpenAIResponsesStreamAccumulator(bounded=False)
         for raw in _iter_sse_data_payloads(body):
             try:
                 event = json.loads(raw)

@@ -480,6 +480,13 @@ records. See [Model-call record roles](architecture/run-capsule.md#model-call-re
   partly read, without a `close`, is recorded the same way when Python collects it. So is one
   read to its last byte without the read that reports the end. A process that is killed by a
   signal or leaves through `os._exit` runs no exit handler: these records are lost.
+- **A very long streamed reply is recorded from its start.** The OpenAI, Anthropic and Ollama
+  hooks keep at most 8 Mi characters of one streamed reply (text, thinking and tool
+  arguments). The workload still receives every chunk. A longer reply's record carries
+  `io.novafabric.response_truncated`, a tool call whose arguments did not fit is recorded
+  as unparsed rather than with empty arguments, and a mocked replay that serves the record
+  warns that the reply is incomplete. A Responses API stream that reached its final event
+  is recorded whole, from the provider's own final object.
 - **A stream that breaks part-way is a failed call.** When reading a response body raises,
   the record says `status: "error"` with an `error` block naming the exception and
   `io.novafabric.stream_failed: true`, whatever the HTTP status was. This holds for

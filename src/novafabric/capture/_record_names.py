@@ -59,7 +59,7 @@ KNOWN_EXTENSIONS: Final[frozenset[str]] = frozenset({
     "ray_serve", "ray_train", "record_role", "record_truncated", "refusal",
     "replay.recorded_pack", "replay.rewritten_at_capture", "replay_placeholder", "replay_surface",
     "request_settings",
-    "response_not_recorded", "response_status", "result_codec", "result_digest", "result_source",
+    "response_not_recorded", "response_status", "response_truncated", "result_codec", "result_digest", "result_source",
     "result_source_model_call_id", "sdk_error", "sdk_helper", "smolagents.code_execution",
     "smolagents.managed_agent", "smolagents.outcome_scope", "smolagents.requested_only",
     "stream_body", "stream_complete", "stream_error_event", "stream_failed", "stream_fragments",

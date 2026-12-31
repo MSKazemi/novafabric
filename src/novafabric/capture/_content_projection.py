@@ -200,6 +200,8 @@ STRUCTURAL_EXTENSIONS: Final[frozenset[str]] = frozenset({
     "io.novafabric.provider_finish_reasons",
     "io.novafabric.tool_calls_dropped",
     "io.novafabric.stream_complete",
+    # A fixed sentence: replay needs it to say the served reply is incomplete.
+    "io.novafabric.response_truncated",
     # A boolean: without it replay would give a broken wire call an SDK queue place.
     "io.novafabric.stream_failed",
     # A fixed label: replay needs it to answer ``messages.stream()`` itself.

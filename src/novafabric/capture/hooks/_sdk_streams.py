@@ -44,6 +44,7 @@ import itertools
 import json
 import logging
 import os
+import sys
 import time
 import types
 import weakref
@@ -71,6 +72,59 @@ from novafabric.capture.hooks._stream_fragments import (
 from novafabric.capture.hooks._tool_call_refs import tool_delta_position
 
 _log = logging.getLogger(__name__)
+
+#: Most characters of one streamed reply capture keeps (text, thinking, tool
+#: arguments). Past it the chunks still reach the workload; the record holds the
+#: start of the reply and says so (``RESPONSE_TRUNCATED_EXT``). The wire hooks'
+#: body cap is this same number.
+MAX_FOLDED_CHARS = 8 * 1024 * 1024
+
+#: Reverse-DNS extension key: why the recorded reply is only the start of the
+#: delivered one. The record keeps its choices, so it keeps its replay position.
+RESPONSE_TRUNCATED_EXT = "io.novafabric.response_truncated"
+
+#: The stream-fragments value of a truncated reply: the lengths no longer add up.
+_TRUNCATED_FRAGMENTS: dict[str, Any] = {
+    "fragments": [], "argument_styles": [], "truncated": True,
+}
+
+
+class FoldBudget:
+    """What one stream accumulator may still keep. Once something does not fit,
+    nothing later is kept, so the record holds a start of the reply without holes."""
+
+    def __init__(self, *, bounded: bool = True) -> None:
+        self.limit = MAX_FOLDED_CHARS if bounded else sys.maxsize
+        self._left = self.limit
+        self._exceeded = False
+
+    def keep(self, parts: list[str], text: str) -> bool:
+        """Append *text* to *parts*, or as much of it as fits. False when cut."""
+        if len(text) <= self._left:
+            parts.append(text)
+            self._left -= len(text)
+            return True
+        parts.append(text[: self._left])
+        self._left = 0
+        self._exceeded = True
+        return False
+
+    def admit(self, size: int) -> bool:
+        """True when an item of *size* characters, kept whole or not at all, fits."""
+        if size <= self._left:
+            self._left -= size
+            return True
+        self._left = 0
+        self._exceeded = True
+        return False
+
+    @property
+    def truncated(self) -> str | None:
+        """The ``RESPONSE_TRUNCATED_EXT`` value, or ``None`` when everything was kept."""
+        if not self._exceeded:
+            return None
+        return (f"the reply is longer than {self.limit} characters; "
+                "the record holds only its start")
 
 #: Reverse-DNS extension key: ``False`` when the workload stopped consuming a
 #: stream before the provider ended it (the record holds what was delivered).
@@ -167,6 +221,13 @@ def _token_counts(usage: Any) -> dict[str, int]:
     }
 
 
+def _arguments(slot: dict[str, Any]) -> Any:
+    """A folded call's argument text. A cut one is marked unparsed: cut to
+    nothing, it would otherwise be recorded as a call with no arguments."""
+    text = "".join(slot["arguments"])
+    return {"_unparsed": text} if slot.get("cut") else text
+
+
 class OpenAIChatStreamAccumulator:
     """Fold ``ChatCompletionChunk`` objects into a ``ChatCompletion``-like object."""
 
@@ -176,6 +237,7 @@ class OpenAIChatStreamAccumulator:
         self.usage: Any = None
         self._choices: dict[int, dict[str, Any]] = {}
         self._fragments = StreamFragments()
+        self._budget = FoldBudget()
         #: ``role_chunks`` of the stream-fragments extension, by choice index.
         self._role_chunks: dict[int, str] = {}
         self._role_seen: set[int] = set()
@@ -205,10 +267,10 @@ class OpenAIChatStreamAccumulator:
                     elif not isinstance(_get(delta, "content"), str):
                         self._role_chunks[index] = "alone"
             if isinstance(_get(delta, "content"), str):
-                state["content"].append(_get(delta, "content"))
+                self._budget.keep(state["content"], _get(delta, "content"))
                 strings.append((index, None, _get(delta, "content")))
             if isinstance(_get(delta, "refusal"), str):
-                state["refusal"].append(_get(delta, "refusal"))
+                self._budget.keep(state["refusal"], _get(delta, "refusal"))
             for call in _get(delta, "tool_calls") or []:
                 function = _get(call, "function")
                 position = tool_delta_position(
@@ -223,24 +285,31 @@ class OpenAIChatStreamAccumulator:
                 if _get(function, "name") and not slot["name"]:
                     slot["name"] = _get(function, "name")
                 if isinstance(_get(function, "arguments"), str):
-                    slot["arguments"].append(_get(function, "arguments"))
+                    if not self._budget.keep(slot["arguments"], _get(function, "arguments")):
+                        slot["cut"] = True
                     strings.append((index, position, _get(function, "arguments")))
                 custom = _get(call, "custom")
                 if _get(custom, "name") and not slot.get("custom_name"):
                     slot["custom_name"] = _get(custom, "name")
                 if isinstance(_get(custom, "input"), str):
-                    slot.setdefault("input", []).append(_get(custom, "input"))
+                    self._budget.keep(slot.setdefault("input", []), _get(custom, "input"))
             legacy = _get(delta, "function_call")
             if _get(legacy, "name") and not state["function_call"]["name"]:
                 state["function_call"]["name"] = _get(legacy, "name")
             if isinstance(_get(legacy, "arguments"), str):
-                state["function_call"]["arguments"].append(_get(legacy, "arguments"))
+                self._budget.keep(state["function_call"]["arguments"], _get(legacy, "arguments"))
             if _get(choice, "finish_reason"):
                 state["finish_reason"] = _get(choice, "finish_reason")
         self._fragments.add(strings)
         self._fragments.kinds.add(chat_chunk_kind(chunk))
 
+    @property
+    def truncated(self) -> str | None:
+        return self._budget.truncated
+
     def fragments_extension(self) -> dict[str, Any]:
+        if self.truncated:
+            return dict(_TRUNCATED_FRAGMENTS)
         return self._fragments.extension([
             (index, key, "".join(slot["arguments"]))
             for index, state in sorted(self._choices.items())
@@ -265,7 +334,7 @@ class OpenAIChatStreamAccumulator:
                     id=slot["id"],
                     type="function",
                     function=types.SimpleNamespace(
-                        name=slot["name"], arguments="".join(slot["arguments"])
+                        name=slot["name"], arguments=_arguments(slot)
                     ),
                 )
                 for _, slot in sorted(state["tool_calls"].items())
@@ -300,6 +369,7 @@ class AnthropicStreamAccumulator:
         self.usage: dict[str, int] = {}
         self._blocks: dict[int, dict[str, Any]] = {}
         self._fragments = StreamFragments()
+        self._budget = FoldBudget()
 
     def add(self, event: Any) -> None:
         self._fragments.kinds.add(messages_event_kind(event))
@@ -313,9 +383,11 @@ class AnthropicStreamAccumulator:
             self.usage.pop("output_tokens", None)
         elif kind == "content_block_start":
             block = _get(event, "content_block")
+            text: list[str] = []
+            self._budget.keep(text, _get(block, "text") or "")
             self._blocks[int(_get(event, "index") or 0)] = {
                 "type": _get(block, "type"),
-                "text": [_get(block, "text") or ""],
+                "text": text,
                 "id": _get(block, "id"),
                 "name": _get(block, "name"),
                 "input": _get(block, "input"),
@@ -333,14 +405,19 @@ class AnthropicStreamAccumulator:
             )
             delta = _get(event, "delta")
             if _get(delta, "type") == "text_delta":
-                slot["text"].append(_get(delta, "text") or "")
+                self._budget.keep(slot["text"], _get(delta, "text") or "")
                 self._fragments.add([(0, None, _get(delta, "text") or "")])
             elif _get(delta, "type") == "thinking_delta":
-                slot.setdefault("thinking", []).append(_get(delta, "thinking") or "")
+                self._budget.keep(slot.setdefault("thinking", []), _get(delta, "thinking") or "")
             elif _get(delta, "type") == "signature_delta":
-                slot.setdefault("signature", []).append(_get(delta, "signature") or "")
+                self._budget.keep(
+                    slot.setdefault("signature", []), _get(delta, "signature") or ""
+                )
             elif _get(delta, "type") == "input_json_delta":
-                slot["partial_json"].append(_get(delta, "partial_json") or "")
+                if not self._budget.keep(
+                    slot["partial_json"], _get(delta, "partial_json") or ""
+                ):
+                    slot["cut"] = True
                 self._fragments.add(
                     [(0, int(_get(event, "index") or 0), _get(delta, "partial_json") or "")]
                 )
@@ -350,7 +427,13 @@ class AnthropicStreamAccumulator:
                 self.stop_reason = _get(delta, "stop_reason")
             self.usage.update(_token_counts(_get(event, "usage")))
 
+    @property
+    def truncated(self) -> str | None:
+        return self._budget.truncated
+
     def fragments_extension(self) -> dict[str, Any]:
+        if self.truncated:
+            return dict(_TRUNCATED_FRAGMENTS)
         blocks = sorted(self._blocks.items())
         return self._fragments.extension(
             [(0, index, "".join(slot["partial_json"]))
@@ -362,6 +445,8 @@ class AnthropicStreamAccumulator:
     @staticmethod
     def _tool_input(slot: dict[str, Any]) -> Any:
         raw = "".join(slot["partial_json"])
+        if slot.get("cut"):
+            return {"_unparsed": raw}
         if raw.strip():
             try:
                 return json.loads(raw)
@@ -423,9 +508,13 @@ class OpenAIResponsesStreamAccumulator:
     used verbatim. A stream that ended before it is rebuilt from the text
     deltas and the completed output items seen so far. The first ``error``
     event the stream delivered is kept as :attr:`error_event`.
+
+    ``bounded=False`` is for a caller that already holds the whole body (the API
+    proxy): there is nothing to bound, and cutting would lose what it has.
     """
 
-    def __init__(self) -> None:
+    def __init__(self, *, bounded: bool = True) -> None:
+        self._budget = FoldBudget(bounded=bounded)
         self.final: Any = None
         self.error_event: Any = None
         self._seed: Any = None
@@ -454,25 +543,36 @@ class OpenAIResponsesStreamAccumulator:
         elif kind == "response.created":
             self._seed = _get(event, "response")
         elif kind == "response.output_text.delta":
-            self._text.append(_get(event, "delta") or "")
+            self._budget.keep(self._text, _get(event, "delta") or "")
             index = int(_get(event, "output_index") or 0)
             self._text_indexes.add(index)
             self._fragments.add([(0, None, _get(event, "delta") or "")])
         elif kind == "response.refusal.delta":
             # Joined with the text, as ``responses_choice`` does for a whole response.
-            self._refusal.append(_get(event, "delta") or "")
+            self._budget.keep(self._refusal, _get(event, "delta") or "")
         elif kind == "response.function_call_arguments.delta":
             index = int(_get(event, "output_index") or 0)
             self._fragments.add([(0, index, _get(event, "delta") or "")])
         elif kind == "response.output_item.done":
             item = _get(event, "item")
             if _get(item, "type") == "function_call":
+                if not self._budget.admit(len(_get(item, "arguments") or "")):
+                    item = _cut_item(item, arguments={"_unparsed": ""})
                 self._items.append(item)
                 self._item_indexes.append(int(_get(event, "output_index") or 0))
             elif _get(item, "type") == "custom_tool_call":
+                if not self._budget.admit(len(_get(item, "input") or "")):
+                    item = _cut_item(item, input="")
                 self._custom_items.append(item)
 
+    @property
+    def truncated(self) -> str | None:
+        # The terminal event's response is the provider's own, recorded whole.
+        return None if self.final is not None else self._budget.truncated
+
     def fragments_extension(self) -> dict[str, Any]:
+        if self.truncated:
+            return dict(_TRUNCATED_FRAGMENTS)
         if self.final is not None:
             output = list(enumerate(_get(self.final, "output") or []))
             messages = [index for index, item in output if _get(item, "type") == "message"]
@@ -513,6 +613,14 @@ class OpenAIResponsesStreamAccumulator:
             # Not the provider's Response: its status is never recorded.
             nf_partial_fold=True,
         )
+
+
+def _cut_item(item: Any, **content: Any) -> Any:
+    """An output item kept without its content, which did not fit."""
+    return types.SimpleNamespace(
+        type=_get(item, "type"), id=_get(item, "id"), call_id=_get(item, "call_id"),
+        name=_get(item, "name"), **content,
+    )
 
 
 def _plain(value: Any) -> Any:
@@ -950,7 +1058,11 @@ def streaming_block(chunk_count: int, first_token_ms: int | None) -> dict[str, A
 
 
 def attach_stream_fragments(record: dict[str, Any], accumulator: Any) -> None:
-    """Record where the stream *accumulator* folded was cut. Never raises."""
+    """Record where the stream *accumulator* folded was cut, and that its reply
+    was too long to keep whole. Never raises."""
+    truncated = getattr(accumulator, "truncated", None)
+    if isinstance(truncated, str):
+        record.setdefault("extensions", {})[RESPONSE_TRUNCATED_EXT] = truncated
     build = getattr(accumulator, "fragments_extension", None)
     if build is None:
         return
