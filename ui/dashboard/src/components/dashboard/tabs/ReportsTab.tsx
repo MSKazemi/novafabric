@@ -13,6 +13,7 @@ import LoadError from '../../ui/LoadError';
 import EmptyState from '../../ui/EmptyState';
 import { readFailureText } from '../../../lib/capabilityState';
 import OperationStatus from '@/components/ui/OperationStatus';
+import { useToast } from '../../../lib/ToastContext';
 
 interface ReportDef {
   id: string;
@@ -193,6 +194,7 @@ export default function ReportsTab() {
     setSeals(null);
   }, []);
 
+  const { announce } = useToast();
   const failed = useCallback((e: unknown) => {
     // A refusal (401, 403): the rows of an earlier run may no longer be read, so they go.
     if (isRefusal(e)) clearPreview();
@@ -237,47 +239,40 @@ export default function ReportsTab() {
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [selected]);
 
-  const downloadCsv = useCallback(async () => {
+  // A download shows nothing on the page, so its start and end are said.
+  const download = useCallback(async (extension: 'csv' | 'json' | 'html' | 'pdf', read: () => Promise<Blob>) => {
+    const name = `${extension.toUpperCase()} report`;
+    announce(`${name}: in progress.`);
     try {
-      const blob = await api.reports.fetch(selected.endpoint, filterValues, 'csv') as Blob;
-      const url = URL.createObjectURL(blob);
+      const url = URL.createObjectURL(await read());
       const a = document.createElement('a');
-      a.href = url; a.download = `${selected.id}.csv`; a.click();
+      a.href = url; a.download = `${selected.id}.${extension}`; a.click();
       URL.revokeObjectURL(url);
+      announce(`${name}: download started.`);
     } catch (e) {
+      // The error box is an alert; the line that said "in progress" is cleared.
+      announce('');
       failed(e);
     }
-  }, [selected, filterValues, failed]);
+  }, [selected, failed, announce]);
 
-  const downloadJson = useCallback(async () => {
-    try {
-      const result = await api.reports.fetch(selected.endpoint, filterValues, 'json') as {
-        columns: string[]; rows: Record<string, unknown>[]; count: number;
-      };
-      const blob = new Blob([JSON.stringify(result.rows, null, 2)], { type: 'application/json' });
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url; a.download = `${selected.id}.json`; a.click();
-      URL.revokeObjectURL(url);
-    } catch (e) {
-      failed(e);
-    }
-  }, [selected, filterValues, failed]);
+  const downloadCsv = useCallback(() => download('csv', async () =>
+    await api.reports.fetch(selected.endpoint, filterValues, 'csv') as Blob,
+  ), [download, selected, filterValues]);
+
+  const downloadJson = useCallback(() => download('json', async () => {
+    const result = await api.reports.fetch(selected.endpoint, filterValues, 'json') as {
+      columns: string[]; rows: Record<string, unknown>[]; count: number;
+    };
+    return new Blob([JSON.stringify(result.rows, null, 2)], { type: 'application/json' });
+  }), [download, selected, filterValues]);
 
   const printPage = useCallback(() => { window.print(); }, []);
 
-  const downloadArtifact = useCallback(async (format: 'html' | 'pdf') => {
-    try {
-      const blob = await api.reports.export(selected.endpoint, filterValues, format);
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url; a.download = `${selected.id}.${format}`; a.click();
-      URL.revokeObjectURL(url);
-    } catch (e) {
-      // 501 carries the WeasyPrint install hint verbatim — surface it.
-      failed(e);
-    }
-  }, [selected, filterValues, failed]);
+  // A 501 carries the WeasyPrint install hint verbatim, which the error box shows.
+  const downloadArtifact = useCallback((format: 'html' | 'pdf') => download(format, () =>
+    api.reports.export(selected.endpoint, filterValues, format),
+  ), [download, selected, filterValues]);
 
   return (
     <div className="flex max-sm:flex-col sm:h-full gap-0 rounded-lg border border-[var(--color-border)] overflow-hidden bg-[var(--color-bg-raised)]" style={{ minHeight: 520 }}>

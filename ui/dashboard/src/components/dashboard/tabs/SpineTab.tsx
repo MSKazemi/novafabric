@@ -84,8 +84,17 @@ export default function SpineTab({ onNavigate }: { onNavigate?: (t: Tab) => void
     ledger.result && !ledger.error ? `Ledger check: ${ledger.result.status}.` : null,
   ].filter(Boolean).join(' ');
   useSpokenEnd(energy.pending || ledger.pending, evidence || null);
-  const claimCount = safety.result?.nodes?.filter((n) => n.node_type === 'claim').length ?? 0;
-  useSpokenEnd(safety.pending, safety.result && !safety.error ? `Safety case: ${claimCount} claim${claimCount === 1 ? '' : 's'}.` : null);
+  const safetyClaims = safety.result?.nodes?.filter((n) => n.node_type === 'claim') ?? [];
+  const claimCount = safetyClaims.length;
+  // The card marks each claim that is not supported, so the sentence counts them.
+  const notSupported = (['UNSUPPORTED', 'CONTESTED', 'UNKNOWN'] as const)
+    .map((state) => [safetyClaims.filter((n) => (n.backing_state ?? 'UNKNOWN') === state).length, state.toLowerCase()] as const)
+    .filter(([count]) => count > 0)
+    .map(([count, state]) => `${count} ${state}`);
+  const claimVerdict = claimCount === 0
+    ? 'no claims'
+    : `${claimCount} claim${claimCount === 1 ? '' : 's'}, ${notSupported.join(', ') || 'all supported'}`;
+  useSpokenEnd(safety.pending, safety.result && !safety.error ? `Safety case: ${claimVerdict}.` : null);
 
   const rid = runId.trim();
   const disabled = !rid;

@@ -163,20 +163,17 @@ export function TokenRow({
   const [confirming, setConfirming] = useState(false);
   const [revoking, setRevoking] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  // The list is read again afterwards, so the end is said by the page's announcer.
+  // The dialog says the start. The list is read again afterwards, so the end is said by the page's announcer.
   const { announce } = useToast();
 
   const handleRevoke = async () => {
     setRevoking(true);
     setError(null);
-    announce(`Revocation of token ${token.label}: in progress.`);
     try {
       await api.revokeToken(token.fingerprint);
       announce(`Token ${token.label}: revoked.`);
       onRevoked();
     } catch (e) {
-      // The error box is an alert; the line that said "in progress" is cleared.
-      announce('');
       setError((e as Error).message);
     } finally {
       setRevoking(false);

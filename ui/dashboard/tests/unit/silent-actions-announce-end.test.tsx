@@ -11,7 +11,7 @@ const answers = vi.hoisted(() => new Map<string, (...args: unknown[]) => Promise
 vi.mock('@/lib/api', async (orig) => {
   const never = () => new Promise(() => {});
   const any = (name: string): unknown => new Proxy(never, {
-    get: (_t, key) => (typeof key === 'string' && key !== 'then' ? any(key) : undefined),
+    get: (_t, key) => (typeof key === 'string' && key !== 'then' ? any(name === 'reports' ? `reports.${key}` : key) : undefined),
     apply: (_t, _this, args) => (answers.get(name) ?? never)(...(args as [])),
   });
   return { ...(await orig<typeof import('@/lib/api')>()), api: any('api') };
@@ -28,7 +28,7 @@ vi.mock('@/components/ui/ActionGateNote', async (orig) => ({
   ActionGateNotes: () => null,
 }));
 
-import { ToastProvider } from '@/lib/ToastContext';
+import { ToastProvider, useToast } from '@/lib/ToastContext';
 import PolicyTab from '@/components/dashboard/tabs/PolicyTab';
 import { LineageImportPanel, OpenLineageExportPanel } from '@/components/dashboard/tabs/LineageTab';
 import HoldsTab from '@/components/dashboard/tabs/HoldsTab';
@@ -51,6 +51,7 @@ import EvalTab from '@/components/dashboard/tabs/EvalTab';
 import OversightRecordsPanel from '@/components/dashboard/tabs/governance/OversightRecordsPanel';
 import RunRecordsPanel from '@/components/evidence/RunRecordsPanel';
 import LineageAnalysisPanel from '@/components/dashboard/tabs/kg/LineageAnalysisPanel';
+import ReportsTab from '@/components/dashboard/tabs/ReportsTab';
 
 beforeEach(() => { answers.clear(); window.history.replaceState(null, '', '/'); });
 
@@ -106,6 +107,7 @@ describe('lineage', () => {
     [imported, 'Lineage import: successful, 2 imported.'],
     [{ ...imported, ok: false }, 'Lineage import: failed.'],
     [{ ...imported, seal_invalid_runs: ['run_b'] }, 'Lineage import: finished, but not every seal verifies.'],
+    [{ ...imported, folders_with_running_capture: ['a', 'b'], folders_unreadable: ['c'] }, 'Lineage import: successful, 2 imported, 3 folders not imported.'],
   ])('announces the result of %o', async (result, verdict) => {
     answer('lineageImport', result);
     await show(<LineageImportPanel runIds={[]} />);
@@ -161,6 +163,13 @@ describe('entity queue', () => {
     await press('Refresh');
     await press('Reject');
     await heard('Rejected item-1');
+  });
+
+  it('keeps the empty status line in the accessibility tree', async () => {
+    await show(<EntityQueuePanel />);
+    const line = screen.getAllByRole('status').find((n) => n.tagName === 'P');
+    expect(line?.className).toContain('empty:sr-only');
+    expect(line?.className).not.toContain('empty:hidden');
   });
 
   it('announces a refused approval', async () => {
@@ -240,10 +249,17 @@ describe('spine', () => {
     await heard('Energy: unmeasurable. Ledger check: TAMPERED.');
   });
 
-  it('announces the safety case', async () => {
-    answer('getRunSafetyCase', { template_id: 't', case_hash: 'h', nodes: [{ id: 'c1', node_type: 'claim', backing_state: 'UNBACKED' }] });
+  const claim = (id: string, backing_state: string) => ({ id, node_type: 'claim', backing_state });
+
+  it.each([
+    [[claim('c1', 'SUPPORTED'), claim('c2', 'UNSUPPORTED'), claim('c3', 'CONTESTED'), claim('c4', 'CONTESTED')], 'Safety case: 4 claims, 1 unsupported, 2 contested.'],
+    [[claim('c1', 'SUPPORTED')], 'Safety case: 1 claim, all supported.'],
+    [[claim('c1', 'UNKNOWN')], 'Safety case: 1 claim, 1 unknown.'],
+    [[], 'Safety case: no claims.'],
+  ])('announces which claims of the safety case are not supported', async (nodes, verdict) => {
+    answer('getRunSafetyCase', { template_id: 't', case_hash: 'h', nodes });
     await load('Build safety-case');
-    await heard('Safety case: 1 claim.');
+    await heard(verdict);
   });
 });
 
@@ -338,7 +354,10 @@ it('announces a revoked token', async () => {
   const token = { label: 'ci', fingerprint: 'abc', created_at: '', revoked: false };
   await show(<table><tbody><TokenRow token={token} onRevoked={() => {}} /></tbody></table>);
   await press('revoke');
+  answers.set('revokeToken', () => new Promise((r) => setTimeout(() => r({}), 50)));
   await press('Revoke');
+  expect(said().match(/in progress/g)).toHaveLength(1);
+  expect(said()).toContain('Revoke token: in progress.');
   await heard('Token ci: revoked.');
 });
 
@@ -370,4 +389,35 @@ it.each([
   fill('Run', 'run_a');
   await press('Scan');
   await heard(verdict);
+});
+
+it('reads the same sentence again when it is announced again', async () => {
+  function Say() {
+    const { announce } = useToast();
+    return <button type="button" onClick={() => announce('Trust radar: fail.')}>say</button>;
+  }
+  await show(<Say />);
+  await press('say');
+  const first = screen.getByText('Trust radar: fail.');
+  await press('say');
+  // A live region says what is added to it: the same text has to be a new node.
+  expect(screen.getByText('Trust radar: fail.')).not.toBe(first);
+});
+
+describe('report downloads', () => {
+  beforeEach(() => {
+    URL.createObjectURL = vi.fn(() => 'blob:x');
+    URL.revokeObjectURL = vi.fn();
+    vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {});
+    answers.set('reports.catalog', () => Promise.resolve({ reports: [] }));
+  });
+
+  it.each(['CSV', 'JSON', 'HTML', 'PDF'])('announces the start and the end of the %s download', async (format) => {
+    answers.set('reports.fetch', () => new Promise((r) => setTimeout(() => r({ columns: [], rows: [], count: 0 }), 30)));
+    answers.set('reports.export', () => new Promise((r) => setTimeout(() => r(new Blob()), 30)));
+    await show(<ReportsTab />);
+    await press(format);
+    expect(said()).toContain(`${format} report: in progress.`);
+    await heard(`${format} report: download started.`);
+  });
 });

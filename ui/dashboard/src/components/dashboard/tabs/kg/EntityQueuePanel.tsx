@@ -87,7 +87,7 @@ export default function EntityQueuePanel() {
         </div>
       )}
       {/* Always mounted: a status line that appears with its text is not read by every reader. */}
-      <p role="status" className="text-[10px] font-mono text-[var(--color-text-muted)] empty:hidden">{actionResult}</p>
+      <p role="status" className="text-[10px] font-mono text-[var(--color-text-muted)] empty:sr-only">{actionResult}</p>
       {loadError !== null && <LoadError what="the queue" error={loadError} />}
       {!stats && !loading && loadError === null && (
         <p className="text-xs text-[var(--color-text-faint)]">Click Refresh to load queue.</p>

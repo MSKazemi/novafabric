@@ -3109,12 +3109,13 @@ keep working either way.
   checked when it is. An answer that reports failure is not announced as finished. A failed
   request is spoken by its error box or notification.
   Releasing a hold, revoking a token, reading records, refreshing eval suites and the risk,
-  energy, ledger, safety-case and storage checks say how they ended too. Confirmation dialogs,
+  energy, ledger, safety-case and storage checks say how they ended too. The safety case says how
+  many claims are unsupported, contested or unknown, and a lineage import how many folders it
+  did not import. A report download says when it started. Confirmation dialogs,
   recording an approval, registering a suggested asset and bulk promotion announce the start,
   and the notification says how they ended.
   A button that shows a spinner and keeps its label says "*label*: in progress." when pressed.
-  For downloads, **Load more** and **Retry** that is all that is said: the browser shows the
-  file, and the list shows what was loaded.
+  For **Load more** and **Retry** that is all that is said: the list shows what was loaded.
   A busy button that shows only dots keeps its label as its name. Views that read again by
   themselves announce nothing on each read.
 - **Triage panel loads are announced.** One polite status region in **Linked runs** says

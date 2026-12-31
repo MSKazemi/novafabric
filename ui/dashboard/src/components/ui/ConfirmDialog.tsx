@@ -56,7 +56,7 @@ export default function ConfirmDialog({
             {pending ? 'Working…' : confirmLabel}
           </Button>
           {/* In the footer, so it is inside the dialog and takes no space in it. */}
-          <OperationStatus busy={pending} name={title} />
+          <OperationStatus busy={pending} name={title.replace(/\?$/, '')} />
         </>
       }
     >

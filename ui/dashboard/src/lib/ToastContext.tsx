@@ -46,7 +46,10 @@ const TOAST_MS = 4500;
 
 export function ToastProvider({ children }: { children: ReactNode }) {
   const [toasts, setToasts] = useState<ToastItem[]>([]);
-  const [spoken, announce] = useState('');
+  const [spoken, setSpoken] = useState({ text: '', n: 0 });
+  // A live region says what is added to it. Each sentence gets a new node, so
+  // one that repeats the last is said again.
+  const announce = useCallback((text: string) => setSpoken((last) => ({ text, n: last.n + 1 })), []);
   const seq = useRef(0);
   const timers = useRef<Map<number, ReturnType<typeof setTimeout>>>(new Map());
   const hovered = useRef<Set<number>>(new Set());
@@ -89,7 +92,9 @@ export function ToastProvider({ children }: { children: ReactNode }) {
   return (
     <ToastContext.Provider value={{ toast, dismiss, announce }}>
       {children}
-      <div aria-live="polite" className="sr-only" data-testid="announcer">{spoken}</div>
+      <div aria-live="polite" className="sr-only" data-testid="announcer">
+        <span key={spoken.n}>{spoken.text}</span>
+      </div>
       {/* Always mounted, so screen readers announce each toast as it is added. */}
       <div
         aria-live="polite"
