@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+import pytest
 from typer.testing import CliRunner
 
 from novafabric.cli.main import app
@@ -43,6 +44,41 @@ def test_render_exit_zero(tmp_path):
     result = runner.invoke(app, ["cost", "usage-breakdown", str(_write(tmp_path, "u.json", doc))])
     assert result.exit_code == 0, result.output
     assert "composition" in result.output.lower()
+
+
+@pytest.mark.parametrize("target", ["", "capsule.yaml"])
+def test_reads_a_capsule_as_capture_writes_it(tmp_path, target):
+    """Capture puts usage_totals in capsule.yaml; there is no manifest.json."""
+    capsule = tmp_path / "capsule"
+    capsule.mkdir()
+    (capsule / "capsule.yaml").write_text(
+        "run_id: r-1\nusage_totals:\n  input_tokens: 100\n  cached_tokens: 25\n"
+    )
+    result = runner.invoke(app, ["cost", "usage-breakdown", str(capsule / target), "--json"])
+    assert result.exit_code == 0, result.output
+    assert json.loads(result.output)["cached_read_ratio"] == 0.25
+
+
+def test_capsule_yaml_without_usage_totals_is_unknown(tmp_path):
+    capsule = tmp_path / "capsule"
+    capsule.mkdir()
+    (capsule / "capsule.yaml").write_text("run_id: r-1\ninput_tokens: 5\n")
+    result = runner.invoke(app, ["cost", "usage-breakdown", str(capsule), "--json"])
+    assert result.exit_code == 0, result.output
+    assert json.loads(result.output)["counted_tokens"] is None
+
+
+def test_directory_without_a_manifest_exits_two(tmp_path):
+    result = runner.invoke(app, ["cost", "usage-breakdown", str(tmp_path)])
+    assert result.exit_code == 2
+
+
+def test_undecodable_document_exits_two(tmp_path):
+    document = tmp_path / "usage.json"
+    document.write_bytes(b"\xff\xfe\x00")
+    result = runner.invoke(app, ["cost", "usage-breakdown", str(document)])
+    assert result.exit_code == 2
+    assert result.exception is None or isinstance(result.exception, SystemExit)
 
 
 def test_missing_file_exits_two(tmp_path):

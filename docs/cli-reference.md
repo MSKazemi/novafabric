@@ -16847,15 +16847,16 @@ cross-currency facet).
 
 Read-only. Reports the **composition** of a capsule's reported usage categories —
 each one's share of their sum — plus the cached-read ratio and the factual
-`has_reasoning_tokens` / `is_multimodal` flags. It accepts JSON only: an object with a `usage_totals` key, or a bare `usage_totals` object. It does
-not read `capsule.yaml`, where capture records `usage_totals`; export that block to JSON first. It
+`has_reasoning_tokens` / `is_multimodal` flags. It accepts a capsule directory
+or its manifest file (reading `usage_totals`; a sealed capsule's signed manifest
+is used for a directory), or a JSON file holding a bare `usage_totals` object. It
 reports **token composition only**: no cost/dollars (pricing is ADR-0133) and no
 efficient/within-budget verdict. It honours the ADR-0132 "absent != zero" rule — a
 usage type that was never reported is absent from the composition, never
 zero-filled.
 
 ```bash
-nova cost usage-breakdown my-capsule/manifest.json
+nova cost usage-breakdown my-capsule
 nova cost usage-breakdown usage.json --json
 ```
 

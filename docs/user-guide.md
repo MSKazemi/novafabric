@@ -2986,7 +2986,7 @@ the operator's call. Each also takes `--json`.
   ledger (each agent's share, Gini coefficient, max/mean ratio) over per-dimension
   resource totals (`cost` / `energy` / `calls`) in a `{totals: {dimension: {agent:
   total}}}` document.
-- **`nova cost usage-breakdown <manifest.json>`** (ADR-0132) — token usage-type
+- **`nova cost usage-breakdown <capsule|usage.json>`** (ADR-0132) — token usage-type
   composition of a capsule (each usage type's share, cached-read ratio, reasoning /
   multimodal flags). Composition only — no cost, no verdict; honours "absent !=
   zero". The shares are of the sum of the reported categories, which can overlap:
