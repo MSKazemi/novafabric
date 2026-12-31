@@ -396,5 +396,7 @@ def export_blob_cmd(
             err_console.print(f"  {escape(content_hash)}: {escape(reason)}", soft_wrap=True)
     for failure in unwritten:
         err_console.print(f"[red]Error:[/red] not written: {escape(failure)}", soft_wrap=True)
-    if left_out or result.unlocked or unwritten:
+    if unwritten:
+        raise typer.Exit(code=2)  # as for any path that cannot be written
+    if left_out or result.unlocked:
         raise typer.Exit(code=1)

@@ -361,7 +361,7 @@ def test_a_local_copy_that_cannot_be_written_is_named(
     )
 
     assert isinstance(result.exception, SystemExit), result.exception
-    assert result.exit_code == 1, result.output
+    assert result.exit_code == 2, result.output
     assert "Exported 1 capsule(s)" in result.output
     assert "not written: --out" in result.output
     assert "not written: --public-key-out" in result.output
