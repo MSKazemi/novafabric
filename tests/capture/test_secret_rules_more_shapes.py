@@ -123,6 +123,8 @@ _B64 = "dXNlcjpw" + "YXNzd29yZA=="
         ("mysql-password", "mysql -h db -u root -p", _PW, " mydb"),
         ("mysql-password", "mysqldump -p'", _PW, "' db > x"),
         ("mysql-password", "mariadb-dump -uroot -p", _PW, ""),
+        # Starts like an option of `find`, but is longer than it.
+        ("mysql-password", "mysql -p", "rint" + _PW, " mydb"),
         ("pgpass-line", "localhost:5432:mydb:alice:", _PW, ""),
         ("pgpass-line", "*:*:x:y:z\n*:6432:*:alice:", _PW, "\n"),
         ("env-secret-value", "DB_PASS=", _PW, ""),
@@ -162,6 +164,11 @@ def test_a_password_or_named_credential_is_masked(
         "docker run mysql:8 -p3306:3306",
         "mysql -u root -p$PW db",
         "mysql db && ssh -p2222 h",
+        "find /var/lib/mysql -print",
+        "find /var/lib/mysql -type f -printf '%s'",
+        "find /var/lib/mysql -print0 | xargs -0 du",
+        "find /etc/mysql -path '*/conf.d/*' -prune -o -perm -600 -print;",
+        '["find", "/var/lib/mysql", "-print"]',
         "python -m tool -psecretvalue",
         # pgpass-line
         "main.py:1234:5:E501:too-long",

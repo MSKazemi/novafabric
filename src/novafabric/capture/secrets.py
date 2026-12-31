@@ -922,11 +922,14 @@ _CURL_PASSWORD = (
     r"""(?![$<{\[%*])(?!\d{1,10}+(?![^\s"'\\]))([^\s"'\\]{3,}+)"""
 )
 # `mysql -p<password>`: attached only, as `-p name` asks for the password and names a
-# database. Digits alone are a port, as in `docker run -p3306:3306`.
+# database. Digits alone are a port, as in `docker run -p3306:3306`. The whole words
+# `-print`, `-printf`, `-print0`, `-path`, `-perm` and `-prune` are options of `find`,
+# whose path may end in `mysql`.
 _MYSQL_PASSWORD = (
     r"(?:mysql(?:dump|admin|import|check|show|slap)?|mariadb(?:-dump|-admin|-import|-check)?)"
     r"""(?=[\s"'\\])[^\n|;&]{0,512}?(?:\\\r?\n[^\n|;&]{0,512}?){0,4}?"""
-    r"""-(?<=[\s"']-)p(?:\\{0,8}["'])?(?![$<{\[*])(?!\d{1,5}+(?::\d{1,5}+)?+(?![^\s"'\\]))([^\s"'\\]{3,}+)"""
+    r"""-(?<=[\s"']-)p(?!(?:rint[f0]?|ath|erm|rune)(?![^\s"'\\;|&<>)\]},`]))"""
+    r"""(?:\\{0,8}["'])?(?![$<{\[*])(?!\d{1,5}+(?::\d{1,5}+)?+(?![^\s"'\\]))([^\s"'\\]{3,}+)"""
 )
 # A `.pgpass` entry, `host:port:database:user:password`: five fields, the second one a usual
 # PostgreSQL or pooler port, which a `file:line:column:…` message seldom has. It starts at the
