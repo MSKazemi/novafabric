@@ -2255,9 +2255,10 @@ server's are read from `GET /api/version` of the server you are connected to.
 | Server: build | `build_sha`; left out when the build records none, and for a source checkout's commit (`build_sha_source` is `git`), which is not a release build | `nova --version` on the server host, which says which of the two it is |
 | Compatibility | the dashboard's comparison of the contract and capabilities above | none |
 | Served here, Not served, Not reported, Not enabled | `capabilities` and `flag_dependent`, read off the server's mounted routes, compared with the names this bundle knows | `GET /api/version` |
+| Evidence: Evidence Bundle format version (not shown in the panel) | `schema_version` in the bundle's `manifest.json`, `0.1.0` for the bundles this release writes; the server does not report it | `unzip -p <bundle>.zip manifest.json` |
 
-The panel shows no Run Capsule schema version, topology protocol or other artifact version. Those that
-the server reports are in the `identity` block of `GET /api/version`
+The panel shows no Run Capsule schema version, Evidence Bundle format version, topology protocol or other
+artifact version. Those that the server reports are in the `identity` block of `GET /api/version`
 ([API reference](api-reference.md#the-identity-block-of-get-apiversion)). The `0.1.0` in
 `ui/dashboard/package.json` is the version of a private, unpublished npm package and is shown nowhere.
 
