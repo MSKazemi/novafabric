@@ -289,6 +289,29 @@ def test_a_parent_never_replaces_the_capsules_own_or_points_to_itself(tmp_path: 
     assert parents == [plain.openlineage_run_id]
 
 
+def test_each_iteration_of_a_loop_has_its_own_row(tmp_path: Path) -> None:
+    loop = evidence.Loop("0198c0de-0000-7000-8000-000000000001", 1, 1)
+    for run_id, iteration in ((RUN_A, 1), (RUN_B, 2)):
+        _record(tmp_path, _capsule(tmp_path, run_id),
+                replace(ATTEMPT, loop=replace(loop, iteration=iteration)))
+    rows = _correlate(tmp_path, expected_tries=[1, 2], nova=_nova()).rows
+    assert [(r.iteration, r.trajectory, r.try_number, r.state, r.capsule_run_id) for r in rows] == [
+        # Try 2 was expected and no iteration has it: one row without an iteration.
+        (None, None, 2, lineage.UNKNOWN, None),
+        (1, 1, 1, lineage.MATCHED, RUN_A),
+        (2, 1, 1, lineage.MATCHED, RUN_B),
+    ]
+
+
+def test_lines_the_exporter_could_not_read_are_named_on_the_row(tmp_path: Path) -> None:
+    capsule = _capsule(tmp_path)
+    (capsule / "assets.jsonl").write_text("{not json\n", encoding="utf-8")
+    _record(tmp_path, capsule)
+    (row,) = _correlate(tmp_path, nova=_nova()).rows
+    assert (row.state, row.unread_files) == (lineage.MATCHED, ("assets.jsonl",))
+    assert str(tmp_path) not in " ".join(row.unread_files)
+
+
 @pytest.mark.parametrize("changes", [
     {"run_id": "manual__2026-12-24T10:00:00+00:00"}, {"run_id": ""}, {"run_id": None},
     {"run_id": "{0190a5f2-7c1e-7000-8000-000000000001}"}, {"job_namespace": ""}, {"job_name": ""},

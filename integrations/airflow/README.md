@@ -221,9 +221,11 @@ for receipt in found.receipts:
   0.3.0, which an older copy of this package rejects. The `loop` part is also in the XCom reference
   and in the capsule's directory name. Outside a loop nothing changes. A position that cannot be
   read never fails the task: it is left out of the receipt, with a warning in the task log, and the
-  XCom reference says `"loop": "unreadable"`, which `NovaVerifyOperator` never accepts. `load`, the OpenLineage
-  correlation and the MLflow join do not tell iterations apart: two iterations with the same try
-  number are conflicting tries there. For a gate over a whole DAG run, see the section after the
+  XCom reference says `"loop": "unreadable"`, which `NovaVerifyOperator` never accepts. `load`, the
+  OpenLineage correlation and the MLflow join keep iterations apart: the same try number in two
+  iterations is not a conflict, and each row names its `iteration` and `trajectory`. A receipt
+  without a loop position beside receipts of iterations, for the same try, could be any of them, so
+  that try is in conflict everywhere. For a gate over a whole DAG run, see the section after the
   next.
 
 ## Several Airflow deployments
@@ -377,6 +379,10 @@ for row in result.rows:
 | `AMBIGUOUS` | Several capsules for one try, or one capsule claimed by several tries or tasks |
 | `UNKNOWN` | No receipt, unknown deployment, capsule unreadable or changed, or not exported. With `row.reason` `unreadable_receipt`: it would match, but the store holds a file that cannot be read as a receipt and may contradict it |
 
+- In a task loop there is one row for each try of each iteration, with `row.iteration` and
+  `row.trajectory` (more than 1 after a rerun of the loop). The events do not carry them.
+- If the exporter could not read some lines of a capsule file, the row is still `MATCHED` and
+  `row.unread_files` names the file: its events do not hold those lines.
 - Only a `MATCHED` row has events. They are the exporter's, with the same run id
   and job, plus the run facet `novafabric_airflow`: DAG, run, task, map index,
   try, capsule digest and `identityTrust: self-reported`.
@@ -466,9 +472,10 @@ for task in report.rows:
 [completeness gate](#dag-run-completeness-gate). With that list, each try
 that Airflow counted and that left no receipt is an `UNKNOWN` row, also for a task you never
 meant to capture. Without it (`states=None`) such a try is not shown, and
-`missing_tries_checked` is false. It is also false if any task of the run was in a task loop: the
-rows do not tell iterations apart, so a missing try can be hidden by the same try of another
-iteration. Airflow stays the system of record for what ran.
+`missing_tries_checked` is false. In a task loop each iteration that Airflow reports gets rows
+for its own tries, but `missing_tries_checked` is false there too: a rerun of the loop replaces
+iterations, and Airflow's list does not say which rerun a receipt is of. Airflow stays the system
+of record for what ran.
 
 ## Check it on a real Airflow
 

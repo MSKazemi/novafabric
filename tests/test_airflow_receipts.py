@@ -512,6 +512,32 @@ def test_a_loop_receipt_names_its_iteration(tmp_path: Path) -> None:
     assert {r.attempt.loop for r in receipts.load(str(store), **TASK).receipts} == {None, LOOP}
 
 
+def test_iterations_of_a_loop_are_not_conflicting_tries(tmp_path: Path) -> None:
+    capsules, store = _roots(tmp_path)
+    first, second = replace(LOOP, iteration=1), replace(LOOP, iteration=2)
+    later = _record(store, capsules, _capsule(capsules, "B"), replace(ATTEMPT, loop=second))
+    early = _record(store, capsules, _capsule(capsules, "A"), replace(ATTEMPT, loop=first))
+    loaded = receipts.load(str(store), **TASK)
+    assert (loaded.receipts, loaded.conflicting_tries) == ((early, later), ())
+
+    _record(store, capsules, _capsule(capsules, "C"), replace(ATTEMPT, loop=second))
+    loaded = receipts.load(str(store), **TASK)
+    assert loaded.conflicting_tries == (1,)
+    assert receipts.conflicts(loaded.receipts) == {(second, 1)}
+
+
+def test_a_receipt_without_a_position_conflicts_with_every_iteration_of_its_try(
+    tmp_path: Path,
+) -> None:
+    capsules, store = _roots(tmp_path)
+    looped = replace(ATTEMPT, loop=LOOP)
+    _record(store, capsules, _capsule(capsules, "A"), looped)
+    _record(store, capsules, _capsule(capsules, "B"), replace(looped, try_number=2))
+    _record(store, capsules, _capsule(capsules, "C"))  # its position could not be read
+    loaded = receipts.load(str(store), **TASK)
+    assert receipts.conflicts(loaded.receipts) == {(None, 1), (LOOP, 1)}
+
+
 @pytest.mark.parametrize("changes", [
     {"iteration": 0}, {"iteration": -1}, {"iteration": 2**31}, {"iteration": "2"},
     {"iteration": True}, {"trajectory": 0}, {"region_id": "../x"}, {"region_id": ""},

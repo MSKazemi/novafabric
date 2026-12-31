@@ -22,7 +22,7 @@ import tempfile
 import uuid
 from collections import Counter
 from collections.abc import Iterable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
@@ -43,6 +43,11 @@ _SCHEMA_URL = (
 )
 _EXPORT_TIMEOUT_S = 120
 _REDACTED = "[REDACTED]"
+#: The exporter's note about lines it could not read: the events are then not all of them.
+#: Only the file name is kept; the note also holds the capsule's path.
+_UNREAD_RE = re.compile(
+    r"^warning: .*: \d+ lines? of ([\w.-]+) could not be read and (?:is|are) not in ", re.M
+)
 #: A DAG run id is free text chosen by whoever triggers the run, and the facet leaves
 #: this machine. Common shapes only; this is not NovaFabric's full secret scan.
 _SECRET_LIKE = re.compile(
@@ -80,7 +85,10 @@ class ParentRun:
 
 @dataclass(frozen=True)
 class Row:
-    """One try. The capsule fields are set, and events returned, only if ``MATCHED``."""
+    """One try. The capsule fields are set, and events returned, only if ``MATCHED``.
+
+    In a task loop a row is one try of one iteration.
+    """
 
     try_number: int
     state: str
@@ -91,12 +99,18 @@ class Row:
     """Whether the events name the *parent* given to :func:`correlate`."""
     reason: str | None = None
     """``unreadable_receipt`` if only that withheld a match; None for every other row."""
+    iteration: int | None = None
+    """The loop iteration, from 1. None outside a task loop, or if it is not known."""
+    trajectory: int | None = None
+    """1, and more after a rerun replaced iterations of the loop. None as ``iteration``."""
+    unread_files: tuple[str, ...] = ()
+    """Capsule files with lines that the exporter could not read, so ``events`` lack them."""
 
 
 @dataclass(frozen=True)
 class Correlation:
     rows: tuple[Row, ...]
-    """Ordered by try number."""
+    """Ordered by loop iteration, rerun and try number."""
     rejected: int
     """Receipt files anywhere in the store that could not be read as receipts."""
 
@@ -116,12 +130,15 @@ def correlate(
 ) -> Correlation:
     """One row for every try with a receipt, and for every one of *expected_tries*.
 
-    ``AMBIGUOUS``: one try has several capsules, or one capsule is claimed by
-    several tries, of this task instance or of another one. ``UNKNOWN``: no receipt, the capsule
-    cannot be read or no longer has the receipt's digest, or it was not
-    exported. A receipt that never arrived is only visible in *expected_tries*.
-    While the store holds a file that cannot be read as a receipt, no row is ``MATCHED``:
-    it might be the contradicting one.
+    A task in a loop has one row for each try of each iteration. An expected try number
+    that no receipt of any iteration has gets one row without an iteration.
+
+    ``AMBIGUOUS``: one try has several capsules (see :func:`receipts.conflicts`), or one
+    capsule is claimed by several tries, of this task instance or of another one.
+    ``UNKNOWN``: no receipt, the capsule cannot be read or no longer has the receipt's
+    digest, or it was not exported. A receipt that never arrived is only visible in
+    *expected_tries*. While the store holds a file that cannot be read as a receipt, no row
+    is ``MATCHED``: it might be the contradicting one.
 
     With *deployment*, only receipts that name it are joined. A try with a receipt of
     an unknown deployment (see :func:`receipts.load`) is ``UNKNOWN``.
@@ -137,25 +154,31 @@ def correlate(
         receipt_root, dag_id=dag_id, dag_run_id=dag_run_id,
         task_id=task_id, map_index=map_index, deployment=deployment,
     )
-    unclear = {r.try_number for r in loaded.unknown_deployment}
+    unclear = {receipts.position(r) for r in loaded.unknown_deployment}
     claims = Counter(r.capsule_run_id for r in loaded.receipts)
-    by_try = {r.try_number: r for r in loaded.receipts}
+    by_position = {receipts.position(r): r for r in loaded.receipts}
+    conflicting = receipts.conflicts(loaded.receipts)
+    seen = {number for _, number in (*by_position, *unclear)}
+    positions = {*by_position, *unclear, *((None, n) for n in expected_tries if n not in seen)}
     rows = []
-    for number in sorted({*by_try, *unclear, *expected_tries}):
-        receipt = by_try.get(number)
-        if receipt is None or number in unclear:
-            rows.append(Row(number, UNKNOWN, None, None, ()))
+    for where in sorted(positions, key=receipts.position_order):
+        loop, number = where
+        receipt = by_position.get(where)
+        if receipt is None or where in unclear:
+            row = Row(number, UNKNOWN, None, None, ())
         elif (
-            number in loaded.conflicting_tries
+            where in conflicting
             or claims[receipt.capsule_run_id] > 1
             or receipt.capsule_run_id in loaded.shared_capsules
         ):
-            rows.append(Row(number, AMBIGUOUS, None, None, ()))
+            row = Row(number, AMBIGUOUS, None, None, ())
         else:
             row = _join(receipt, capsule_root, parent, nova)
             if row.state == MATCHED and loaded.rejected:
                 row = Row(number, UNKNOWN, None, None, (), reason="unreadable_receipt")
-            rows.append(row)
+        if loop is not None:
+            row = replace(row, iteration=loop.iteration, trajectory=loop.trajectory)
+        rows.append(row)
     return Correlation(tuple(rows), loaded.rejected)
 
 
@@ -165,7 +188,7 @@ def _join(
     unknown = Row(receipt.try_number, UNKNOWN, None, None, ())
     if receipts.check_receipt(receipt, capsule_root) != receipts.VERIFIED:
         return unknown
-    events = _export(Path(capsule_root).resolve() / receipt.capsule_path, nova)
+    events, unread = _export(Path(capsule_root).resolve() / receipt.capsule_path, nova)
     try:
         (run_id,) = {str(event["run"]["runId"]) for event in events}
         for event in events:
@@ -175,7 +198,7 @@ def _join(
         return unknown
     return Row(
         receipt.try_number, MATCHED, receipt.capsule_run_id, run_id, tuple(events),
-        linked,
+        linked, unread_files=unread,
     )
 
 
@@ -196,11 +219,12 @@ def _link(events: list[Any], run_id: str, parent: ParentRun) -> bool:
     return True
 
 
-def _export(capsule: Path, nova: str | None) -> list[Any]:
-    """The exporter's events for *capsule*; empty if it wrote none."""
+def _export(capsule: Path, nova: str | None) -> tuple[list[Any], tuple[str, ...]]:
+    """The exporter's events for *capsule*, empty if it wrote none, and the capsule files
+    with lines that it says it left out."""
     executable = shutil.which(nova or "nova")
     if executable is None:
-        return []
+        return [], ()
     try:
         with tempfile.TemporaryDirectory() as scratch:
             out = Path(scratch) / "events.ndjson"
@@ -210,11 +234,13 @@ def _export(capsule: Path, nova: str | None) -> list[Any]:
                 capture_output=True, check=False, timeout=_EXPORT_TIMEOUT_S,
             )
             if done.returncode != 0:
-                return []
+                return [], ()
             text = out.read_text(encoding="utf-8")
-        return [json.loads(line) for line in text.split("\n") if line]
+        warned = done.stderr.decode("utf-8", errors="replace")
+        unread = tuple(sorted(set(_UNREAD_RE.findall(warned))))
+        return [json.loads(line) for line in text.split("\n") if line], unread
     except (OSError, ValueError, subprocess.TimeoutExpired):
-        return []
+        return [], ()
 
 
 def _public(identifier: str) -> str:
