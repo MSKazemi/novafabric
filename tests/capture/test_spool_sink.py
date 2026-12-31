@@ -7,6 +7,7 @@ used here, so these run on the laptop without ``libnovaspool.so``.
 """
 from __future__ import annotations
 
+import errno
 import json
 import re
 from datetime import datetime, timedelta, timezone
@@ -276,3 +277,25 @@ def test_an_event_with_nan_is_still_json(tmp_path: Path) -> None:
 
     (envelope,) = _read_envelopes(tmp_path / "spool")
     assert envelope["payload"] == {"duration_ms": None, "n": [None, {"x": None}, 1.5, 7]}
+
+
+@pytest.mark.parametrize("failing", ["write_fsync", "commit_link"])
+def test_a_full_disk_drops_the_event_without_raising_or_leaving_a_part(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, failing: str
+) -> None:
+    from novafabric.collector_cffi import spool as spool_mod
+
+    monkeypatch.setattr(spool_mod, "_find_libnovaspool", lambda: None)
+    sink = SpoolSink(tmp_path / "spool")
+
+    def full(*_: object, **__: object) -> None:
+        raise OSError(errno.ENOSPC, "No space left on device")
+
+    monkeypatch.setattr(spool_mod.os, "fsync" if failing == "write_fsync" else "link", full)
+    sink.emit_event(event_type="tool_call", run_id=new_ulid(), agent_id="agent-1")
+    monkeypatch.undo()
+
+    assert sink.dropped == 1
+    leftovers = [p.name for p in (tmp_path / "spool").iterdir() if ".jsonl" in p.name]
+    assert leftovers == []
+
