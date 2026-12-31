@@ -19,7 +19,7 @@ const SESSION = '@cookie:page-key';
 const SUBJECT = 'subject-7f3a';
 const CART = 'nova.evidenceCart.v1';
 const PAIR = 'nova_diff_last';
-const RESUME = 'novafabric.resume-items';
+const RESUME = 'novafabric.resume-items.v2';
 
 const inStorage = () => JSON.stringify([{ ...localStorage }, { ...sessionStorage }]);
 

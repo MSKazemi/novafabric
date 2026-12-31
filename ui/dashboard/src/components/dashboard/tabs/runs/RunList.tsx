@@ -270,7 +270,8 @@ export default function RunList({
                   writeResumeItem({
                     tab: 'runs',
                     label: `Inspecting run ${r.run_id.slice(0, 8)}`,
-                    meta: `${r.command.join(' ').slice(0, 40)} · ${incomplete ? 'capture incomplete' : (r.status ?? '—')}`,
+                    // The program only: an argument can be a prompt or a key, and this is stored.
+                    meta: `${r.command[0]?.split(/[/\\]/).pop() ?? ''} · ${incomplete ? 'capture incomplete' : (r.status ?? '—')}`,
                     icon: '🔍',
                   });
                 }}
