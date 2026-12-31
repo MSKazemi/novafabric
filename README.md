@@ -290,9 +290,10 @@ record what shipped when.
 ## FAQ
 
 **Does NovaFabric send my data anywhere?**
-No. Data stays on your machine in local mode, or on your own server in server mode.
-There are no accounts and no telemetry. NovaFabric itself needs no network; `capture` and
-`mocked` replay run your workload, which may.
+Not unless you configure it to. Data stays on your machine in local mode, or on your own
+server in server mode. There are no accounts and no telemetry, and NovaFabric itself needs
+no network; `capture` and `mocked` replay run your workload, which may. Features you set
+up, such as a timestamp authority or an export destination, send what they need to send.
 
 **Do I have to change my code?**
 No. `nova capture <command>` wraps any command. Non-Python clients are captured through

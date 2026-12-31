@@ -65,8 +65,10 @@ Use something else if:
 - **Showing that a recorded run has not been altered, months later, to someone who does
   not trust you.** A sealed capsule (sealing is opt-in: a `novaseal.yaml` and your own
   key; experimental) is signed, can carry an RFC 3161 timestamp, and verifies with no server and no
-  network. A seal proves the record is unchanged since signing; it does not prove the
-  record is complete.
+  network. A seal proves the record is unchanged since the holder of the key signed it;
+  it does not prove the record is complete. If that holder is you, it does not by itself
+  prove that you did not change the record and sign it again: give the other party the
+  capsule digest or the log head early, or use a timestamp from an authority they trust.
 - **Replaying a run against its recorded model responses** — recorded model calls on the
   supported surfaces are served from the capsule, so those calls are never sent live and
   spend no model tokens: OpenAI and Anthropic SDK calls (sync or async, streamed or not; Anthropic: experimental, tested mostly against a stand-in SDK)
@@ -169,8 +171,10 @@ cluster-scale collector, and the dashboard are `experimental`. The capsule forma
 is **not frozen** — expect schema changes before v1.0. Read
 [the roadmap](../ROADMAP.md) before betting a production pipeline on it.
 
-**Does it send any data anywhere?** No. No telemetry, no update checks, no
-analytics. NovaFabric's local-mode features need no internet; a workload you run may.
+**Does it send any data anywhere?** Not unless you configure it to. No telemetry, no
+update checks, no analytics, and NovaFabric's local-mode features need no internet (a
+workload you run may). Features you set up, such as a timestamp authority or an export
+destination, send what they need to send.
 
 **Does it work without a server or database?** Yes — that is the default mode. A
 server is optional and exists for teams sharing capsules.
