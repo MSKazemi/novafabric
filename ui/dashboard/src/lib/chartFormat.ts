@@ -46,6 +46,27 @@ function niceStep(rough: number): number {
   return nice * pow;
 }
 
+/**
+ * Runs of consecutive defined values. A line is drawn per run: a missing value
+ * breaks it and is never bridged, which would draw it as measured.
+ */
+export function splitAtGaps(
+  values: readonly (number | null | undefined)[],
+): { i: number; v: number }[][] {
+  const runs: { i: number; v: number }[][] = [];
+  let open = false;
+  values.forEach((v, i) => {
+    if (v === null || v === undefined) {
+      open = false;
+      return;
+    }
+    if (!open) runs.push([]);
+    runs[runs.length - 1].push({ i, v });
+    open = true;
+  });
+  return runs;
+}
+
 /** "2026-07-30" / ISO timestamp → short day label ("Jul 30"). */
 export function formatDay(iso: string): string {
   const d = new Date(iso.length === 10 ? `${iso}T00:00:00Z` : iso);

@@ -17,6 +17,7 @@ import { FIELD_EDGE } from '../../../lib/fieldClass';
 import SealCountNotice from '../../ui/SealCountNotice';
 import CaptureGapNotice from '../../ui/CaptureGapNotice';
 import UnusableCapsulesNotice from '../../ui/UnusableCapsulesNotice';
+import { splitAtGaps } from '../../../lib/chartFormat';
 import { useChartWidth } from '../../../lib/useChartWidth';
 import LoadError from '../../ui/LoadError';
 import EmptyState from '../../ui/EmptyState';
@@ -95,6 +96,33 @@ const PAD_L = 44;
 const PAD_B = 22;
 const PAD_T = 8;
 
+const DAY_MS = 86_400_000;
+
+/**
+ * The index names only the days that have runs. A chart needs the days between
+ * them too, or it draws them as neighbours and joins a line across them.
+ */
+function everyDay(buckets: AnalyticsBucket[]): AnalyticsBucket[] {
+  const at = (day: string) => Date.parse(`${day}T00:00:00Z`);
+  const first = at(buckets[0]?.bucket ?? '');
+  const last = at(buckets[buckets.length - 1]?.bucket ?? '');
+  if (!((last - first) / DAY_MS <= 1000)) return buckets;
+  const known = new Map(buckets.map((b) => [b.bucket, b]));
+  const days: AnalyticsBucket[] = [];
+  let found = 0;
+  for (let t = first; t <= last; t += DAY_MS) {
+    const day = new Date(t).toISOString().slice(0, 10);
+    const bucket = known.get(day);
+    if (bucket) found += 1;
+    days.push(bucket ?? {
+      bucket: day, run_count: 0, failed_count: 0, model_call_count: 0, tool_call_count: 0,
+      duration_ms_p50: null, duration_ms_p95: null, duration_ms_max: null,
+    });
+  }
+  // A bucket that is not a day is never dropped: show the list as it came.
+  return found === buckets.length ? days : buckets;
+}
+
 /** Stacked run-volume bars: completed + failed per day, 2px gaps, rounded data-end. */
 function RunVolumeBars({ buckets }: { buckets: AnalyticsBucket[] }) {
   const [tip, setTip] = useState<TooltipState | null>(null);
@@ -105,7 +133,7 @@ function RunVolumeBars({ buckets }: { buckets: AnalyticsBucket[] }) {
   const innerH = H - PAD_T - PAD_B;
   const slot = innerW / Math.max(1, buckets.length);
   const barW = Math.max(3, Math.min(28, slot - 2)); // ≥2px gap between bars
-  const yTicks = [0, Math.ceil(maxRuns / 2), maxRuns];
+  const yTicks = [...new Set([0, Math.ceil(maxRuns / 2), maxRuns])];
 
   return (
     <div ref={ref} className="relative">
@@ -190,11 +218,15 @@ function DurationLines({ buckets }: { buckets: AnalyticsBucket[] }) {
   const yOf = (v: number) => PAD_T + innerH * (1 - v / maxDur);
 
   const path = (key: 'duration_ms_p50' | 'duration_ms_p95') =>
-    buckets
-      .map((b, i) => (b[key] == null ? null : `${b[key] === null ? '' : ''}${xOf(i)},${yOf(b[key] as number)}`))
-      .filter(Boolean)
-      .map((pt, j) => `${j === 0 ? 'M' : 'L'}${pt}`)
+    splitAtGaps(buckets.map((b) => b[key]))
+      .map((run) => run.map((p, j) => `${j === 0 ? 'M' : 'L'}${xOf(p.i)},${yOf(p.v)}`).join(' '))
       .join(' ');
+  // Days with a percentile and none on either side: a path draws nothing for them.
+  const alone = new Set(
+    splitAtGaps(buckets.map((b) => b.duration_ms_p50))
+      .filter((run) => run.length === 1)
+      .map((run) => run[0].i),
+  );
 
   return (
     <div ref={ref} className="relative">
@@ -238,8 +270,8 @@ function DurationLines({ buckets }: { buckets: AnalyticsBucket[] }) {
         )}
         <path d={path('duration_ms_p95')} fill="none" stroke={C_P95} strokeWidth={2} strokeLinejoin="round" strokeDasharray={seriesDash(1)} />
         <path d={path('duration_ms_p50')} fill="none" stroke={C_PRIMARY} strokeWidth={2} strokeLinejoin="round" />
-        {/* One point draws no line: without these the chart of a single day looks empty. */}
-        {withDur.length === 1 && buckets.map((b, i) => (b.duration_ms_p50 == null ? null : (
+        {/* One point draws no line: without these a lone day is invisible. */}
+        {buckets.map((b, i) => (!alone.has(i) || b.duration_ms_p50 == null ? null : (
           <g key={b.bucket} data-testid="duration-single-point">
             {b.duration_ms_p95 != null && <SeriesPoint index={1} cx={xOf(i)} cy={yOf(b.duration_ms_p95)} r={4} color={C_P95} />}
             <circle cx={xOf(i)} cy={yOf(b.duration_ms_p50)} r={4} fill={C_PRIMARY} />
@@ -541,7 +573,7 @@ export default function AnalyticsTab() {
                   </span>
                 }
               >
-                <RunVolumeBars buckets={data.buckets} />
+                <RunVolumeBars buckets={everyDay(data.buckets)} />
               </ChartCard>
               <ChartCard
                 title="run duration percentiles"
@@ -553,7 +585,7 @@ export default function AnalyticsTab() {
                   </span>
                 }
               >
-                <DurationLines buckets={data.buckets} />
+                <DurationLines buckets={everyDay(data.buckets)} />
               </ChartCard>
             </>
           )}

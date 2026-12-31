@@ -1,7 +1,7 @@
 import { useId, useMemo, type ReactElement } from 'react';
 import ChartCard from '../ui/ChartCard';
-import { SeriesPatterns, SeriesSwatch, seriesDash, seriesFill } from '../ui/chartSeries';
-import { formatSI } from '../../lib/chartFormat';
+import { SeriesPatterns, SeriesPoint, SeriesSwatch, seriesDash, seriesFill } from '../ui/chartSeries';
+import { formatSI, splitAtGaps } from '../../lib/chartFormat';
 import { labelChars, useChartWidth } from '../../lib/useChartWidth';
 
 /** Chart spec served by GET /api/reports/catalog (ADR-0200/0201). */
@@ -107,15 +107,21 @@ export default function ReportChart({
       });
     } else {
       spec.y.forEach((k, ki) => {
-        const pts = order
-          .map((ri, i) => ({ v: seriesByKey[ki][ri], i }))
-          .filter((p): p is { v: number; i: number } => p.v !== null)
-          .map(p => `${xOf(p.i).toFixed(1)},${yOf(p.v).toFixed(1)}`);
-        if (pts.length > 1) {
+        splitAtGaps(order.map(ri => seriesByKey[ki][ri])).forEach((run, part) => {
+          // A value with no neighbour draws no line: without a point it is invisible.
+          if (run.length === 1) {
+            const { i, v } = run[0];
+            marks.push(
+              <SeriesPoint key={`point-${ki}-${part}`} index={ki} cx={xOf(i)} cy={yOf(v)} r={3} color={color(ki)}>
+                <title>{`${labels[order[i]]} · ${k}: ${v}`}</title>
+              </SeriesPoint>,
+            );
+            return;
+          }
           marks.push(
             <polyline
-              key={`line-${ki}`}
-              points={pts.join(' ')}
+              key={`line-${ki}-${part}`}
+              points={run.map(p => `${xOf(p.i).toFixed(1)},${yOf(p.v).toFixed(1)}`).join(' ')}
               fill="none"
               stroke={color(ki)}
               strokeWidth={2}
@@ -124,7 +130,7 @@ export default function ReportChart({
               <title>{k}</title>
             </polyline>,
           );
-        }
+        });
       });
     }
 
