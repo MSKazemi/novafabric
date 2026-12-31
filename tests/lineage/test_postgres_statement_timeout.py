@@ -283,6 +283,7 @@ def test_age_insert_takes_the_writer_lock_in_one_transaction(
 
     store.insert(_edge())
 
+    assert conn.isolation_level is psycopg.IsolationLevel.READ_COMMITTED  # type: ignore[attr-defined]
     writes = [s for s in conn.statements if "advisory" in s.sql or "cypher(" in s.sql]
     assert "pg_advisory_xact_lock" in writes[0].sql
     assert len(writes) == 4  # the lock, two nodes, one edge

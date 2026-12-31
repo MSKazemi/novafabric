@@ -79,6 +79,9 @@ class AGELineageStore(AbstractLineageStore):
         self.site_id = site_id
         self._lock = threading.Lock()
         self._conn = psycopg.connect(dsn, autocommit=True)
+        # A database default of repeatable read or serializable would take the snapshot of a
+        # write at its lock statement, before the writer it waits for has committed.
+        self._conn.isolation_level = psycopg.IsolationLevel.READ_COMMITTED
         with self._lock:
             self._conn.execute("CREATE EXTENSION IF NOT EXISTS age")
             self._prepare_session(self._conn)
