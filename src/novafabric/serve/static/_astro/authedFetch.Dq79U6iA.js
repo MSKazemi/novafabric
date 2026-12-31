@@ -1,1 +1,0 @@
-import{ar as e,dn as t,en as n,on as r}from"./ui.DBSBaRW9.js";async function i(i,a){let{token:o,base:s}=r();if(!o)throw new n(401,`no token configured — connect first`);let c=await fetch(`${s}${i}`,e(o,a));if(c.status===401)throw await t(o,s);return c}export{i as t};
