@@ -144,6 +144,7 @@ from novafabric.replay._contract import (
     tool_result_messages,
     tool_surface,
 )
+from novafabric.replay._deployed_agent import block_remote_agent_clients
 from novafabric.replay._errors import (
     ReplayDivergenceError,
     ReplayHubLookupUnservedError,
@@ -3632,6 +3633,9 @@ def install_from_env() -> None:
             )
             tool_dispatcher.install()
             surfaces.extend(tool_dispatcher.installed_surfaces)
+        # A remote agent has no recorded answer and a call would run it again, so
+        # its clients refuse, under every divergence policy.
+        block_remote_agent_clients()
         if NetworkObserver(events).install():
             events.emit("network_observer_installed")
         # Native transports connect in native code, which the observer above cannot see:

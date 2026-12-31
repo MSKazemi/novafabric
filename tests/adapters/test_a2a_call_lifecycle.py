@@ -11,7 +11,7 @@ import json
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 import pytest
 import yaml
@@ -23,6 +23,7 @@ from a2a.client.base_client import BaseClient  # noqa: E402
 from a2a.types.a2a_pb2 import (  # noqa: E402
     AgentCapabilities,
     AgentCard,
+    CancelTaskRequest,
     Message,
     Part,
     SendMessageRequest,
@@ -37,6 +38,8 @@ from a2a.types.a2a_pb2 import (  # noqa: E402
 from novafabric.adapters.a2a import NovaA2AInterceptor  # noqa: E402
 from novafabric.capture._content_policy import resolve_run_content_policy  # noqa: E402
 from novafabric.capture.capsule import CapsuleWriter  # noqa: E402
+from novafabric.replay._errors import ReplayUnsupportedSurfaceError  # noqa: E402
+from novafabric.replay._replayability import not_reexecutable_reason  # noqa: E402
 
 
 def _status(state: int) -> StreamResponse:
@@ -405,3 +408,45 @@ def test_under_a_content_policy_the_task_stream_holds_no_unkeyed_digest(
     assert not {"input", "input_digest"} & set(request)
     assert not {"result", "result_digest"} & set(response)
     assert response["state"] == "TASK_STATE_COMPLETED"
+
+
+@pytest.mark.parametrize("policy", ["fail", "warn"])
+@pytest.mark.parametrize("operation", ["send_message", "cancel_task"])
+def test_under_replay_the_remote_agent_is_not_called(
+    operation: str, policy: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    log = tmp_path.parent / f"{tmp_path.name}-events.jsonl"
+    monkeypatch.setenv("NOVAFABRIC_REPLAY_MODE", "mocked")
+    monkeypatch.setenv("NOVAFABRIC_REPLAY_EVENTS_PATH", str(log))
+    monkeypatch.setenv("NOVAFABRIC_REPLAY_DIVERGENCE_POLICY", policy)
+    transport = MagicMock()
+    card = AgentCard(name="remote", capabilities=AgentCapabilities(streaming=False))
+    client = BaseClient(
+        card, ClientConfig(streaming=False), transport,
+        [NovaA2AInterceptor(tmp_path)],  # type: ignore[list-item]
+    )
+
+    async def call() -> None:
+        if operation == "send_message":
+            async for _ in client.send_message(SendMessageRequest()):
+                pass
+        else:
+            await client.cancel_task(CancelTaskRequest(id="t1"))
+
+    with pytest.raises(ReplayUnsupportedSurfaceError):
+        asyncio.run(call())
+
+    assert transport.method_calls == []
+    refused = [
+        event for event in map(json.loads, log.read_text().splitlines())
+        if event.get("kind") == "unsupported_surface"
+    ]
+    assert [(e["policy"], e["surface"]) for e in refused] == [("fail", f"A2A {operation}")]
+    assert not list(tmp_path.rglob("capsule.yaml"))
+
+
+def test_an_a2a_capsule_cannot_be_rerun_by_mocked_replay(tmp_path: Path) -> None:
+    _exchange(tmp_path, _TEXT, _REPLY)
+    (manifest,) = _manifests(tmp_path)
+
+    assert "deployed agent (adapter a2a)" in str(not_reexecutable_reason(manifest))

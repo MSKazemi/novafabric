@@ -17916,9 +17916,9 @@ frozen app, directory changed before the run), `long_lived_host` (a notebook ker
 `entry_file_missing`, `entry_changed`, `entry_not_verifiable`. `--dry-run` prints the
 command, working directory and stdin it would use. A server replay, `nova serve` exact replay and the
 dashboard's Replay workspace read no entry file and report a `script` or `module`
-invocation as `entry_not_verifiable`. One exception: a capsule of a Bedrock agent adapter
-(`bedrock-agentcore`, `bedrock-agentcore-runtime`) is refused before any guard, without
-`error.guard`, because a re-run would invoke the deployed agent.
+invocation as `entry_not_verifiable`. One exception: a capsule of an adapter whose call
+reaches a remote agent (`a2a`, `bedrock-agentcore`, `bedrock-agentcore-runtime`) is refused
+before any guard, without `error.guard`, because a re-run would call the agent.
 
 ```bash
 python agent.py fixtures/snippet_a.py          # LangGraph wrap() writes the capsule
@@ -18310,8 +18310,20 @@ async for event in client.send_message(request):  # request: a2a.types.SendMessa
 
 The adapter implements `before()` and `after()` on a `NovaA2AInterceptor` instance.
 Only `send_message` and `send_message_streaming` calls are captured; other methods
-pass through unchanged. `capture_mode` is `sdk-decorator` and `command` is an `@a2a:…` label, so `nova replay --mode mocked` refuses the capsule (`CapsuleNotReplayable`) unless it is re-run only from the process invocation the adapter also records, when every replay guard passes (experimental, ADR-0306 Q7; see *Replaying an adapter capsule* below). Task envelopes are written
-to `a2a-tasks.jsonl` inside the capsule.
+pass through unchanged. `capture_mode` is `sdk-decorator` and `command` is an `@a2a:…` label.
+Task envelopes are written to `a2a-tasks.jsonl` inside the capsule.
+
+**A replay does not call a remote agent through the A2A SDK or `RemoteGraph`.** Nothing in
+replay can answer an agent, so a call would run it again. `nova replay --mode mocked` refuses an
+A2A capsule (`CapsuleNotReplayable`), also one written by an earlier version that records a
+process invocation, and `--mode intervention` emits the counterfactual streams without
+re-running (`intervention.downstream_reexecuted: false`). In another program that a replay does
+re-run (a `nova capture` capsule, say), every operation of an A2A `BaseClient`, with or without
+this interceptor and including reads such as `get_task`, and every server request of a LangGraph
+`RemoteGraph` raise `ReplayUnsupportedSurfaceError` instead of calling, under `--permissive` too
+and for an agent on the same host. Not covered: an A2A transport or HTTP client used directly,
+fetching an Agent Card, the LangGraph SDK client used without `RemoteGraph`, and a child process
+started without the replay's environment variables.
 
 The task input and result are stored only at the `forensic` and `air_gapped` capture
 levels. Below them each entry carries `input_digest` or `result_digest` instead (a

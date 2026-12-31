@@ -1183,8 +1183,8 @@ since capture. Otherwise the replay is refused up front (`CapsuleNotReplayable`,
 command it would run. During the replay the adapters write no new capsule. The verdict
 compares the framework call's recorded outcome and the served call sequence; an
 adapter capsule records no process output, so the verdict is at best `not_compared`.
-A capsule of a Bedrock agent adapter is the exception: it is never re-run, because that
-would invoke the deployed agent again.
+A capsule of the A2A adapter or of a Bedrock agent adapter is the exception: it is never
+re-run, because that would call the remote agent again.
 Tested end to end with LangGraph only. An adapter capsule written before this change
 records no invocation and is refused exactly as before — re-capture it, or capture the
 script with `nova capture -- python agent.py`. Full reference: [Which capsules each
@@ -1561,8 +1561,9 @@ that records no command — written by a framework adapter or `@agent`
 before anything is spawned (`CapsuleNotReplayable`, exit 1, also under `--dry-run`),
 unless it is an adapter capsule whose recorded process invocation passes every guard
 (experimental, ADR-0306 Q7; see [Which capsules each mode accepts](architecture/replay-modes.md#which-capsules-each-mode-accepts)).
-Capsules of the Bedrock agent adapters are refused even then: a re-run would invoke the
-deployed agent.
+Capsules of the A2A and Bedrock agent adapters are refused even then: a re-run would call
+the remote agent. A program a replay does re-run cannot call one through the A2A SDK
+client or LangGraph's `RemoteGraph` either.
 Recorded
 responses are served, in recorded order, for OpenAI `chat.completions.create`,
 OpenAI `responses.create` and Anthropic `messages.create` calls — sync or async,

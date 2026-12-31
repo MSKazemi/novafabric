@@ -237,11 +237,15 @@ without a command, and `error.guard` names the guard:
 | `not_first_adapter_run` | the capsule is the second or later adapter run of its process |
 | `entry_file_missing` / `entry_changed` / `entry_not_verifiable` | the entry file is not on this host, its SHA-256 differs from capture, or no digest was recorded. A server replay (`POST /v0/replays`) reads no file a capsule names, so it refuses every `script` and `module` invocation as `entry_not_verifiable`, whether or not the file is there |
 
-One capsule kind is refused before any guard, with no `error.guard`: that of a Bedrock agent
-adapter (`bedrock-agentcore`, `bedrock-agentcore-runtime`). Replay cannot serve an agent call, so
-the re-run would invoke the deployed agent. In a re-run program, the `invoke_agent` and
-`invoke_agent_runtime` of a client from their `wrap_client` raise instead of calling
-(`unsupported_surface`), under `--permissive` too.
+One capsule kind is refused before any guard, with no `error.guard`: that of an adapter whose
+call reaches a remote agent (`a2a`, `bedrock-agentcore`, `bedrock-agentcore-runtime`). Replay
+cannot serve an agent call, so the re-run would call the agent. In a re-run program these raise
+instead of calling (`unsupported_surface`), under `--permissive` too: the `invoke_agent` and
+`invoke_agent_runtime` of a client from the Bedrock `wrap_client`, every operation of an A2A SDK
+`BaseClient` (so also a framework's remote agent built on it), and every server request of a
+LangGraph `RemoteGraph`. Not covered: an A2A transport or HTTP client used directly, the
+LangGraph SDK client used directly, a `boto3` client used without `wrap_client`, and fetching an
+A2A Agent Card.
 
 In the re-run process the adapters write **no** capsule (the replay writes its own
 replay capsule, ADR-0321); they report each run to the replay. A process that makes
