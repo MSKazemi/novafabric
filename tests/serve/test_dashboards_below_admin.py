@@ -221,3 +221,26 @@ def test_values_that_the_cleaning_makes_alike_stay_two_groups() -> None:
     assert [row["status"] for row in shown["rows"]] == ["ok", "ok", "failed"]
     assert "erin" not in str(shown["rows"])
 
+
+def test_the_widget_answer_numbers_the_groups_the_cleaning_makes_alike(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def fake_query(plan: Any, capsule_dir: Path, **_: Any) -> dict[str, Any]:
+        return {
+            "query": {"group_by": ["status"]},
+            "columns": ["status", "count()"],
+            "rows": [
+                {"status": EMAIL, "count()": 1},
+                {"status": "frank@example.com", "count()": 2},
+            ],
+            "truncated": False,
+        }
+
+    monkeypatch.setattr("novafabric.serve.routers.dashboards.run_query", fake_query)
+
+    answer = client.get("/api/dashboard-widgets/plain/data", headers=_issued("read"))
+
+    assert answer.status_code == 200, answer.text
+    first, other = (row["status"] for row in answer.json()["rows"])
+    assert other == f"{first} (2)"
+
