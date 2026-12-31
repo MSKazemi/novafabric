@@ -23,11 +23,13 @@ function calls(pattern: RegExp): string[] {
 describe('web storage', () => {
   it('is written only with these keys', () => {
     expect(calls(/\.setItem\(\s*([\w.]+(?:\[\w+\])?(?:\(\w+\))?|'[^']*')/g)).toEqual([
-      // Where the server is, the page key of the cookie session (never a token), and a
-      // mark that is removed at once to tell other tabs about a Disconnect.
+      // Where the server is, the page key of the cookie session (never a token), and two
+      // marks that are removed at once to tell other tabs about a Disconnect or about a
+      // sign-in with another token.
       'src/lib/api.ts BASE_KEY',
       'src/lib/api.ts BASE_KEY',
       'src/lib/api.ts DISCONNECT_KEY',
+      'src/lib/api.ts SIGN_IN_CHANGED_KEY',
       'src/lib/api.ts TOKEN_KEY',
       // The topology viewer's copy, in its own tab, of the page key of a cookie session.
       '../../packages/nova-dashboard/src/auth/serveToken.ts SESSION_TOKEN_KEY',
