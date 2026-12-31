@@ -1,4 +1,4 @@
-"""A deployed agent is never invoked by a replay.
+"""A replay does not invoke a Bedrock agent through the Bedrock adapters.
 
 A call to a deployed Amazon Bedrock agent runs the agent, with whatever its tools
 change, and mocked replay holds no answer for it: the wire hooks serve model calls,

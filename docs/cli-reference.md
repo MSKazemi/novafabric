@@ -18218,10 +18218,8 @@ read raises (the error still reaches you) and `partial` when you close or drop t
 first. NovaFabric does not interpret the body, so an error your agent reports inside a
 successful response does not fail the run. The service response names no model and no token
 usage, so none is recorded: model calls made inside the runtime happen on AWS's side and are
-not captured. `nova replay --mode mocked` and `--mode intervention` refuse these capsules:
-replay serves no AgentCore call, so re-running your program would invoke the deployed agent
-for real. A program captured with `nova capture` that calls AgentCore is not covered by this
-refusal; its AgentCore calls run live on replay unless `--hermetic` blocks the network. Not covered: async clients, direct HTTPS calls (for example with OAuth), and
+not captured. Replay serves no AgentCore call, so it does not re-run these capsules: see
+*A replay does not invoke a Bedrock agent through these adapters* below. Not covered: async clients, direct HTTPS calls (for example with OAuth), and
 the other AgentCore operations, which are passed through uncaptured. Tested with a fake
 client only, not against AWS. The request and response fields are those of
 [`InvokeAgentRuntime`](https://docs.aws.amazon.com/bedrock-agentcore/latest/APIReference/API_InvokeAgentRuntime.html).
@@ -18264,15 +18262,18 @@ reaches you) or when `invoke_agent` itself fails, and `partial` (`metadata.parti
 abandoned`) when you stop reading, close it, or drop it unread.
 `capture_mode` is `sdk-decorator` and `command` is an `@bedrock-agentcore:…` label.
 
-**A replay never invokes a deployed agent.** `nova replay --mode mocked` and
-`--mode intervention` refuse these capsules (`CapsuleNotReplayable`), including ones written by
-earlier versions that record a process invocation: nothing in replay can answer an agent call,
-so re-running the process would run the agent, and its action groups, again. A replay that
-re-runs a program which uses the wrapped client (a `nova capture` capsule, say) refuses
-`invoke_agent()` and `invoke_agent_runtime()` with `ReplayUnsupportedSurfaceError` under every
-divergence policy, `--permissive` included. A `boto3` client used without `wrap_client` is not
-covered by this refusal. Before, mocked replay could re-run a Classic capsule and call the
-deployed agent.
+**A replay does not invoke a Bedrock agent through these adapters.** Nothing in replay can answer
+an agent call, so re-running the process would run the agent, and its action groups, again. This
+covers capsules of both adapters, including ones written by earlier versions that record a process
+invocation: `nova replay --mode mocked` refuses them (`CapsuleNotReplayable`), and
+`--mode intervention` emits the counterfactual streams without re-running
+(`intervention.downstream_reexecuted: false`). A replay that re-runs another program which uses
+the wrapped client (a `nova capture` capsule, say) makes `invoke_agent()` and
+`invoke_agent_runtime()` raise `ReplayUnsupportedSurfaceError` instead of calling, under
+`--permissive` too. Not covered: a `boto3` client used without `wrap_client`, the other
+operations of a wrapped client (`invoke_inline_agent`, `invoke_flow` and the rest, which are
+passed through), and a child process started without the replay's environment variables. Before,
+mocked replay could re-run a Classic capsule and call the deployed agent.
 
 All methods other than `invoke_agent` and `invoke_agent_runtime` are delegated to the
 underlying client unchanged.

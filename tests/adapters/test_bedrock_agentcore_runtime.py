@@ -101,7 +101,7 @@ def test_the_capsule_cannot_be_rerun_by_mocked_replay(tmp_path: Path) -> None:
 
     _, manifest = _capsule(tmp_path)
     assert "process_invocation" not in (manifest.get("facets") or {})
-    assert not_reexecutable_reason(manifest) is not None
+    assert "deployed agent" in str(not_reexecutable_reason(manifest))
 
 
 def test_the_account_the_user_and_the_session_id_are_not_recorded(tmp_path: Path) -> None:
@@ -266,9 +266,12 @@ def test_under_replay_the_deployed_agent_is_not_invoked(
     monkeypatch.setenv("NOVAFABRIC_REPLAY_MODE", "mocked")
     monkeypatch.setenv("NOVAFABRIC_REPLAY_EVENTS_PATH", str(tmp_path / "events.jsonl"))
 
-    with pytest.raises(ReplayUnsupportedSurfaceError):
-        _invoke(tmp_path, _response(b"{}"))
+    inner = MagicMock()
 
+    with pytest.raises(ReplayUnsupportedSurfaceError):
+        _WrappedBedrockClient(inner, tmp_path).invoke_agent_runtime(agentRuntimeArn=_ARN)
+
+    inner.invoke_agent_runtime.assert_not_called()
     assert not list(tmp_path.rglob("capsule.yaml"))
 
 
