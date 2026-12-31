@@ -10,6 +10,7 @@ which PyPI files are acceptable, and whether to sign and attach.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
@@ -804,6 +805,33 @@ def _sign_check(tmp_path: Path) -> subprocess.CompletedProcess[str]:
         },
     )
     return proc
+
+
+@needs_bash
+@pytest.mark.parametrize("recorded", ["right", "replaced", "missing"])
+def test_the_sign_job_signs_only_the_manifest_the_check_job_made(
+    tmp_path: Path, recorded: str
+) -> None:
+    """A later job runs the release and could replace the artifact."""
+    (tmp_path / "out").mkdir()
+    (tmp_path / "out" / "release-manifest.json").write_bytes(b"{}")
+    digest = {
+        "right": hashlib.sha256(b"{}").hexdigest(),
+        "replaced": hashlib.sha256(b"other").hexdigest(),
+        "missing": "",
+    }[recorded]
+    proc, _ = _run_step(
+        tmp_path,
+        _step("sign", "Refuse a file that changed"),
+        {
+            "SIGN_MANIFEST": "true",
+            "SIGN_COMPOSE": "false",
+            "MANIFEST_SHA256": digest,
+            "COMPOSE_SHA256": "",
+            "COMPOSE_FILE": "",
+        },
+    )
+    assert (proc.returncode == 0) == (recorded == "right"), proc.stderr
 
 
 @needs_bash
