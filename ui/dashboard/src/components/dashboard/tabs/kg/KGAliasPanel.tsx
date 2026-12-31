@@ -148,6 +148,11 @@ export default function KGAliasPanel() {
         >
           {regLoading ? 'registering…' : 'Register'}
         </button>
+        <OperationStatus
+          busy={regLoading}
+          name="Alias registration"
+          done={!regResult ? null : regResult.ok ? 'Alias registration: the alias is registered.' : `Alias registration: failed. ${regResult.error ?? ''}`.trim()}
+        />
         <CliEquivalent command={novaCommand('nova kg alias register', {
           args: [orPlaceholder(regAlias.trim(), 'alias'), orPlaceholder(regCanonical.trim(), 'canonical')],
           options: [['--type', orPlaceholder(regEntityType.trim(), 'entity_type')]],

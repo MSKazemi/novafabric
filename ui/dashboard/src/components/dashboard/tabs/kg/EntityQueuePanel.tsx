@@ -24,7 +24,6 @@ export default function EntityQueuePanel() {
 
   const load = useCallback(async () => {
     setLoading(true);
-    setActionResult(null);
     setLoadError(null);
     try {
       const [statsR, listR] = await Promise.all([api.kgEntityQueueStats(), api.kgEntityQueueList()]);
@@ -71,7 +70,7 @@ export default function EntityQueuePanel() {
           </p>
         </div>
         <button
-          onClick={load}
+          onClick={() => { setActionResult(null); void load(); }}
           disabled={loading}
           className="text-[10px] font-mono px-2 py-1 rounded border border-[var(--color-border)] text-[var(--color-text-muted)] hover:border-[var(--color-accent)] hover:text-[var(--color-accent)] transition-colors"
         >
@@ -87,9 +86,8 @@ export default function EntityQueuePanel() {
           <span className="text-[var(--color-status-failure)]">rejected {stats.rejected}</span>
         </div>
       )}
-      {actionResult && (
-        <p className="text-[10px] font-mono text-[var(--color-text-muted)]">{actionResult}</p>
-      )}
+      {/* Always mounted: a status line that appears with its text is not read by every reader. */}
+      <p role="status" className="text-[10px] font-mono text-[var(--color-text-muted)] empty:hidden">{actionResult}</p>
       {loadError !== null && <LoadError what="the queue" error={loadError} />}
       {!stats && !loading && loadError === null && (
         <p className="text-xs text-[var(--color-text-faint)]">Click Refresh to load queue.</p>

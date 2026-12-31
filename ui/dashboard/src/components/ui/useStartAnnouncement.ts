@@ -27,3 +27,17 @@ export function useStartAnnouncement(pending: boolean) {
   const pressed = useCallback(() => { asked.current = true; }, []);
   return { ref, pressed };
 }
+
+/**
+ * Says how a quiet action ended: `text` is announced when `pending` turns false. Null says
+ * nothing, as after a failure, which the toast or the error box says. Call it in the
+ * component that holds the button, so that it speaks after the button's own status is cleared.
+ */
+export function useSpokenEnd(pending: boolean, text: string | null) {
+  const { announce } = useToast();
+  const was = useRef(false);
+  useEffect(() => {
+    if (was.current && !pending && text) announce(text);
+    was.current = pending;
+  }, [pending, text, announce]);
+}

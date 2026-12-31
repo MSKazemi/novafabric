@@ -17,6 +17,7 @@ import CapabilityGate from '../../../ui/CapabilityGate';
 import { FEATURE_CAPABILITY } from '../../../../lib/featureGate';
 import { FIELD_EDGE } from '../../../../lib/fieldClass';
 import EmptyState from '../../../ui/EmptyState';
+import { useSpokenEnd } from '@/components/ui/useStartAnnouncement';
 
 const STATE_TONE: Record<FieldState, BadgeTone> = {
   clear: 'neutral',
@@ -108,6 +109,10 @@ function RedactionXrayPanelBody({ runIds }: { runIds: string[] }) {
   // The id the result on screen was asked for: hidden once the field names another.
   const [askedFor, setAskedFor] = useState('');
   const report = askedFor === runId.trim() ? xray.result : null;
+  const fields = xray.result?.fields.length ?? 0;
+  useSpokenEnd(xray.pending, xray.result && !xray.error
+    ? (fields === 0 ? 'Redaction X-ray: no scan metadata for this capsule.' : `Redaction X-ray: ${fields} field${fields === 1 ? '' : 's'}.`)
+    : null);
   const ask = () => {
     const id = runId.trim();
     if (!id) return;

@@ -289,11 +289,16 @@ export default function ProposalsPanel({ runIds }: { runIds: string[] }) {
         >
           {loading ? 'loading…' : 'Load proposals'}
         </button>
+        <OperationStatus
+          busy={loading}
+          name="Proposals"
+          done={loadedFor ? `Proposals: ${proposals.length === 0 ? 'none' : proposals.length} found.` : null}
+        />
       </div>
 
       {/* Error */}
       {proposalsError && (
-        <p className="text-xs text-[var(--color-status-failure)]">
+        <p role="alert" className="text-xs text-[var(--color-status-failure)]">
           Error: {proposalsError}
         </p>
       )}

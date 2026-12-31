@@ -15,6 +15,7 @@ import PanelScaffold from '../../PanelScaffold';
 import CapabilityGate from '../../../ui/CapabilityGate';
 import { FEATURE_CAPABILITY } from '../../../../lib/featureGate';
 import { FIELD_EDGE } from '../../../../lib/fieldClass';
+import { useSpokenEnd } from '@/components/ui/useStartAnnouncement';
 
 const VERDICT_TONE: Record<RadarVerdict, BadgeTone> = {
   attested: 'success',
@@ -57,6 +58,7 @@ function TrustRadarPanelBody({ runIds }: { runIds: string[] }) {
   // The id the result on screen was asked for: hidden once the field names another.
   const [askedFor, setAskedFor] = useState('');
   const result = askedFor === runId.trim() ? radar.result : null;
+  useSpokenEnd(radar.pending, radar.result && !radar.error ? `Trust radar: ${radar.result.verdict}.` : null);
   const ask = () => {
     const id = runId.trim();
     if (!id) return;

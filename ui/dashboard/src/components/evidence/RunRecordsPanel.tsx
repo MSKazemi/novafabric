@@ -21,6 +21,7 @@ import FrontierSafetySection, { frontierSafetyCount, safetyCommand } from './Fro
 import MediaProvenanceSection, { mediaProvenanceCount, provenanceCommand } from './ProvenanceRecordPanel';
 import ScienceSection, { scienceCommand, scienceCount } from './ScienceSection';
 import TrustSection, { trustCommand, trustCount } from './TrustSection';
+import { useSpokenEnd } from '@/components/ui/useStartAnnouncement';
 
 type Kind = 'media' | 'safety' | 'embodied' | 'science' | 'conversation' | 'trust';
 
@@ -81,6 +82,8 @@ export default function RunRecordsPanel() {
     setKind(next);
     if (addressKind() !== null) writeUrlParams({ [RECORDS_PARAM]: next }, 'replace');
   };
+
+  useSpokenEnd(pending, read ? 'Record of the run: read.' : null);
 
   const load = async () => {
     clear();

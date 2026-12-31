@@ -12,7 +12,14 @@ import { FEATURE_CAPABILITY } from '../../../../lib/featureGate';
 import { ErrorBox } from '../../helpers';
 import CliEquivalent from '@/components/ui/CliEquivalent';
 import { novaCommand, orPlaceholder } from '../../../../lib/shell';
-import OperationStatus from '@/components/ui/OperationStatus';
+import OperationStatus, { BusyDots } from '@/components/ui/OperationStatus';
+
+/** What a status check found, in one sentence. */
+function statusSpoken(status: ErasureStatus): string {
+  const n = status.requests.length;
+  const listed = n === 0 ? 'no requests listed' : `${n} request${n === 1 ? '' : 's'} listed`;
+  return `Erasure status: ${listed}${status.unreadable ? `, ${status.unreadable} cannot be read` : ''}.`;
+}
 
 // ---------- DB-ERA-1: GDPR erasure panel (v0.18.0, cap-003) ----------
 
@@ -208,8 +215,9 @@ export default function GdprErasurePanel({ runIds }: { runIds: string[] }) {
                 : 'border-[var(--color-accent)] text-[var(--color-accent)] hover:bg-[var(--color-accent)] hover:text-[var(--color-accent-fg)]',
             )}
           >
-            {statusLoading ? '…' : 'Check Status'}
+            {statusLoading ? <BusyDots label="Check Status" /> : 'Check Status'}
           </button>
+          <OperationStatus busy={statusLoading} name="Erasure status" done={statusResult ? statusSpoken(statusResult) : null} />
         </div>
         {statusResult && (
           <div className="rounded border border-[var(--color-border)] bg-[var(--color-bg-sunken)] px-3 py-2 text-xs font-mono space-y-1">

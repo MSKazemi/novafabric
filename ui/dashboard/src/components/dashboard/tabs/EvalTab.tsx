@@ -18,6 +18,7 @@ import { FIELD_EDGE } from '../../../lib/fieldClass';
 import SubmitScoreForm from './eval/SubmitScoreForm';
 import EvalEvidence from './eval/EvalEvidence';
 import { HEADING } from './eval/reads';
+import { useSpokenEnd } from '@/components/ui/useStartAnnouncement';
 
 interface Suite {
   suite_id: string;
@@ -38,7 +39,11 @@ export default function EvalTab({ onOpenForm }: { onOpenForm?: (command: string)
   const [candidate, setCandidate] = useState('');
   const [alpha, setAlpha] = useState('0.05');
 
-  const loadSuites = () => {
+  // Only a read that was asked for is spoken, not the one made when the page opens.
+  const [asked, setAsked] = useState(false);
+  useSpokenEnd(suitesLoading, asked && !suitesError ? `Eval suites: ${suites.length || 'none'} listed.` : null);
+  const loadSuites = (say = false) => {
+    setAsked(say);
     setSuitesLoading(true);
     setSuitesError(null);
     api.evalSuites()
@@ -46,7 +51,7 @@ export default function EvalTab({ onOpenForm }: { onOpenForm?: (command: string)
       .catch((e) => setSuitesError(e instanceof Error ? e.message : String(e)))
       .finally(() => setSuitesLoading(false));
   };
-  useEffect(loadSuites, []);
+  useEffect(() => loadSuites(), []);
 
   const runGate = useActionAvailability(FEATURE_CAPABILITY.evalRun);
   const runEval = useMutation(
@@ -81,7 +86,7 @@ export default function EvalTab({ onOpenForm }: { onOpenForm?: (command: string)
       subtitle="How good is a run, by which scorer, and can you trust the score?"
       cli={['nova eval score list', 'nova eval card verify', 'nova eval list', 'nova eval run', 'nova eval compare', 'nova score submit']}
       help="Standard suites (GAIA, SWE-bench, AgentBench, MMLU, Smoke) run in OCI-pinned containers. Compare uses a paired statistical test to flag significant regressions."
-      actions={<ActionButton onClick={loadSuites} pending={suitesLoading} variant="ghost" size="sm">Refresh suites</ActionButton>}
+      actions={<ActionButton onClick={() => loadSuites(true)} pending={suitesLoading} variant="ghost" size="sm">Refresh suites</ActionButton>}
     >
       <EvalEvidence onOpenForm={onOpenForm}>
       {/* Suites */}
@@ -93,7 +98,7 @@ export default function EvalTab({ onOpenForm }: { onOpenForm?: (command: string)
           rowKey={(r) => r.suite_id}
           loading={suitesLoading}
           error={suitesError}
-          onRetry={loadSuites}
+          onRetry={() => loadSuites(true)}
           maxHeight={240}
           minWidth={840}
           empty={<EmptyState message="No eval suites registered." />}

@@ -9,6 +9,7 @@ import { ActionGateNotes, useActionAvailability } from '../../../ui/ActionGateNo
 import { FEATURE_CAPABILITY } from '../../../../lib/featureGate';
 import CliEquivalent from '@/components/ui/CliEquivalent';
 import { novaCommand, orPlaceholder } from '@/lib/shell';
+import { useSpokenEnd } from '@/components/ui/useStartAnnouncement';
 
 /** Forward-secure per-node signing key ratchet (ADR-0089). */
 export default function RatchetPanel() {
@@ -20,6 +21,9 @@ export default function RatchetPanel() {
     silentSuccess: true,
     onSuccess: (r) => { setState(r.state ?? null); setEpochs(r.registry_epochs ?? []); },
   });
+  useSpokenEnd(status.pending, status.result && !status.error
+    ? (status.result.state ? `Ratchet status: epoch ${String(status.result.state.epoch ?? 'not recorded')}.` : 'Ratchet status: no state for this node.')
+    : null);
   const init = useMutation((id: string) => api.ratchetInit(id), {
     successMessage: 'Ratchet initialised', onSuccess: (r) => setState(r.state ?? null),
   });

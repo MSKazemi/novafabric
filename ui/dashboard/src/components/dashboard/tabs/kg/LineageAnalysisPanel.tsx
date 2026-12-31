@@ -18,6 +18,7 @@ import type { Segment } from '../../../ui/primitives';
 import StatusMark from '../../../ui/primitives/StatusMark';
 import { inputClass } from './shared';
 import PartNotice from '../../../ui/PartNotice';
+import { useSpokenEnd } from '@/components/ui/useStartAnnouncement';
 
 type Analysis = 'detect' | 'attack-path' | 'blast-radius';
 type Direction = 'downstream' | 'upstream';
@@ -94,6 +95,21 @@ function failureOf(error: unknown): Failure {
 }
 
 const counted = (count: number, one: string, many: string): string => `${count} ${count === 1 ? one : many}`;
+/** An analysis in one sentence, for the announcer; a failure is the alert's to say. */
+function outcomeSpoken(outcome: Outcome): string | null {
+  if (outcome.kind === 'failed') return null;
+  if (outcome.kind === 'detect') {
+    const n = outcome.answer.findings?.length ?? 0;
+    return `Lineage scan: ${n === 0 ? 'no unusual edge' : counted(n, 'unusual edge', 'unusual edges')} found.`;
+  }
+  if (outcome.kind === 'attack-path') {
+    return `Path search: ${outcome.answer.path_found ? 'a path exists' : 'no path found'}.`;
+  }
+  const n = outcome.answer.entities?.length ?? 0;
+  const more = outcome.answer.truncated ? ', and there is more beyond the depth' : '';
+  return `Lineage trace: ${counted(n, 'entity', 'entities')}${more}.`;
+}
+
 const wholeNumber = (text: string): number | null => (/^\d+$/.test(text.trim()) ? Number(text.trim()) : null);
 
 const CELL = 'px-3 py-1.5 text-xs align-top';
@@ -325,6 +341,8 @@ export default function LineageAnalysisPanel({ runIds }: { runIds: string[] }) {
       if (current()) setRunning(null);
     }
   }, [analysis, depthN, direction, entity, from, gate.enabled, ready, runName, running, to, topN]);
+
+  useSpokenEnd(running !== null, outcome ? outcomeSpoken(outcome) : null);
 
   const onEnter = ready && gate.enabled ? start : undefined;
   const action = analysis === 'detect' ? 'Scan' : analysis === 'attack-path' ? 'Find path' : 'Trace';

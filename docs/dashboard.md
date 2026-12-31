@@ -3101,16 +3101,20 @@ keep working either way.
   confirmation)" or "… (not permitted)", and the triage panel's claimed-run link reads "Open
   in the Run Explorer (not verified): Run *run id*".
 - **Long operations say that they started and how they ended.** Exports, report and proof
-  generation, comparisons, validations, scans, lineage and policy queries, reindexing and
-  migration announce "*<operation>*: in progress." and then "*<operation>*: finished.", or the
-  verdict (a valid or invalid spec, passed or failed policy tests; a capsule, Merkle log,
-  Sigstore bundle, seal proposal or audit report that passed, failed or was only partly
-  checked). An answer that reports failure is never announced as finished. A failure is spoken
-  by the error box. Confirmation dialogs, recording an approval, registering a suggested asset and
-  bulk promotion announce the start in the same way, and the notification says how they ended.
-  So does a button that shows a spinner and keeps its label (maintenance, validation and
-  export actions, **Load more**, **Retry**, dashboard and widget downloads, among others): the
-  one that was pressed says "*label*: in progress.".
+  generation, comparisons, validations, scans, policy checks, lineage queries, imports and
+  exports, reindexing and migration announce "*<operation>*: in progress." and then either
+  "*<operation>*: finished." or the verdict: for example ALLOW or DENY, a gate that passed or
+  failed, a secret scan that failed, or an erasure that was deferred or is partial. A capsule,
+  Merkle log, Sigstore bundle, seal proposal or audit report is also said to be only partly
+  checked when it is. An answer that reports failure is not announced as finished. A failed
+  request is spoken by its error box or notification.
+  Releasing a hold, revoking a token, reading records, refreshing eval suites and the risk,
+  energy, ledger, safety-case and storage checks say how they ended too. Confirmation dialogs,
+  recording an approval, registering a suggested asset and bulk promotion announce the start,
+  and the notification says how they ended.
+  A button that shows a spinner and keeps its label says "*label*: in progress." when pressed.
+  For downloads, **Load more** and **Retry** that is all that is said: the browser shows the
+  file, and the list shows what was loaded.
   A busy button that shows only dots keeps its label as its name. Views that read again by
   themselves announce nothing on each read.
 - **Triage panel loads are announced.** One polite status region in **Linked runs** says

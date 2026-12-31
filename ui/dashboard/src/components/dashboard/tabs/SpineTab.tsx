@@ -19,6 +19,7 @@ import ResultCard from './ResultCard';
 import ActionButton from '../../ui/ActionButton';
 import { FIELD_EDGE } from '../../../lib/fieldClass';
 import LoadError from '../../ui/LoadError';
+import { useSpokenEnd } from '@/components/ui/useStartAnnouncement';
 
 /** Energy receipts listed in the card; the rest are counted, never silently dropped. */
 const MAX_RECEIPT_ROWS = 20;
@@ -77,6 +78,14 @@ export default function SpineTab({ onNavigate }: { onNavigate?: (t: Tab) => void
     }),
     { silentSuccess: true },
   );
+
+  const evidence = [
+    energy.result && !energy.error ? `Energy: ${energy.result.conservation?.status ?? 'unmeasurable'}.` : null,
+    ledger.result && !ledger.error ? `Ledger check: ${ledger.result.status}.` : null,
+  ].filter(Boolean).join(' ');
+  useSpokenEnd(energy.pending || ledger.pending, evidence || null);
+  const claimCount = safety.result?.nodes?.filter((n) => n.node_type === 'claim').length ?? 0;
+  useSpokenEnd(safety.pending, safety.result && !safety.error ? `Safety case: ${claimCount} claim${claimCount === 1 ? '' : 's'}.` : null);
 
   const rid = runId.trim();
   const disabled = !rid;

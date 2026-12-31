@@ -11,6 +11,7 @@ import PanelScaffold from '../../PanelScaffold';
 import { AUDIT_PROFILE_IDS, DEFAULT_AUDIT_PROFILE } from './auditProfiles';
 import { FIELD_EDGE } from '../../../../lib/fieldClass';
 import { novaCommand } from '../../../../lib/shell';
+import { useSpokenEnd } from '@/components/ui/useStartAnnouncement';
 
 type CoverageEntry = {
   control_id: string;
@@ -79,6 +80,8 @@ export default function AuditCoveragePanel() {
   const gatePassed = result ? (result.gate_passed ?? result.threshold_met) : false;
   const findings = (result?.findings ?? []).filter(isBlockingFinding);
   const notices = (result?.findings ?? []).filter(f => !isBlockingFinding(f));
+  useSpokenEnd(coverage.pending, result && !coverage.error
+    ? `Audit coverage: gate ${gatePassed ? 'passed' : 'failed'}, score ${(result.overall_score * 100).toFixed(1)}%.` : null);
 
   return (
     <PanelScaffold

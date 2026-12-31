@@ -287,12 +287,17 @@ export default function Sidebar({
         {/* Connection dot when collapsed */}
         {serverInfo && collapsed && (
           <div className="flex justify-center py-1">
+            {/* A dot when connected, a cross when not: the difference is not colour alone. */}
             <span
               role="img"
-              className={`w-2 h-2 rounded-full shrink-0 ${serverReachable ? 'bg-[var(--color-status-success)]' : 'bg-[var(--color-status-failure)]'}`}
+              className={serverReachable
+                ? 'w-2 h-2 rounded-full shrink-0 bg-[var(--color-status-success)]'
+                : 'text-xs leading-none font-bold shrink-0 text-[var(--color-status-failure)]'}
               aria-label={serverReachable ? 'Connected' : 'Server unreachable'}
               title={`${serverReachable ? 'Connected' : 'Server unreachable'} · ${serverInfo.base}`}
-            />
+            >
+              {serverReachable ? null : '✕'}
+            </span>
           </div>
         )}
 

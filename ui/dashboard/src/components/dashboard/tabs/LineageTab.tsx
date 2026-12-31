@@ -374,6 +374,14 @@ export function LineageImportPanel({ runIds }: { runIds: string[] }) {
       >
         {loading ? 'importing…' : 'Import'}
       </button>
+      <OperationStatus
+        busy={loading}
+        name="Lineage import"
+        done={!result ? null
+          : !result.ok ? 'Lineage import: failed.'
+          : result.seal_invalid_runs?.length ? 'Lineage import: finished, but not every seal verifies.'
+          : `Lineage import: successful, ${result.imported} imported.`}
+      />
       <ActionGateNote availability={gate} />
 
       {error && (
@@ -505,6 +513,13 @@ export function OpenLineageExportPanel({ runIds }: { runIds: string[] }) {
       >
         {loading ? 'building…' : 'Export events'}
       </button>
+      <OperationStatus
+        busy={loading}
+        name="OpenLineage export"
+        done={!result ? null
+          : !result.ok ? `OpenLineage export: failed. ${result.error ?? ''}`.trim()
+          : `OpenLineage export: ${result.event_count} event${result.event_count === 1 ? '' : 's'}${result.skipped_lines ? ', and some lines could not be read' : ''}.`}
+      />
 
       {/* CLI reference */}
       <div className="relative rounded border border-[var(--color-border)] bg-[var(--color-bg-sunken)] pl-3 pr-24 py-2">
