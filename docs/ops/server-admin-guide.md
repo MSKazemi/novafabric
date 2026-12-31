@@ -164,7 +164,8 @@ What a binding grants, when a credential's own roles fall short:
 **Status: experimental.** Each running replay holds its run in memory, so one server process runs
 at most `replays.max_concurrent` of them at a time. While that many are running, `POST /v0/replays`
 answers `503 server_busy` with `Retry-After` and creates no job. With several workers, each has its
-own limit.
+own limit. A cancelled replay keeps its place until its work ends (for a run command, up to
+10 minutes).
 
 ```yaml
 replays:
