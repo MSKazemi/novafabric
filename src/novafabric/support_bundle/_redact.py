@@ -120,7 +120,8 @@ from novafabric.capture.secrets import _NAMED_SECRET, _RULES
 #: v32 adds the current LangSmith keys (``lsv2_pt_``, ``lsv2_sk_``, ``lsv2_tr_``) and GitHub
 #: App installation tokens written as ``ghs_<app id>_<JSON Web Token>``; also the npm,
 #: PyPI, Databricks, SendGrid, Google OAuth, Vault, age, xAI, account-wide OpenAI and
-#: Telegram bot keys.
+#: Telegram bot keys. It also replaces the line of a split ``sk-`` key whose rest reads like
+#: the name of a secret with a sign after it.
 REDACTION_RULESET_VERSION = "v32"
 
 #: Placeholder written in place of any redacted value.
@@ -782,21 +783,30 @@ _NO_SECRET_NAME_HERE = (
 _NOT_A_LIBRARY_ENDING = (
     r"""(?!(?:(?<=sk-learn')|(?<=sk-image')|(?<=sk-learn\\')|(?<=sk-image\\'))(?i:s)-)"""
 )
-_SPLIT_KEY_MIDDLE = rf"(?:[A-Za-z0-9_\-]{{0,7}}+{_APOSTROPHE}){{0,4}}" + _NO_SECRET_NAME_HERE
-_SPLIT_KEY_RE = re.compile(
-    _unjoined("sk-", r"[A-Za-z0-9_\-]")
-    + "sk-"
-    + r"[A-Za-z0-9_\-]*+"
-    + rf"(?:{_APOSTROPHE}{_SPLIT_KEY_MIDDLE}"
-    + r"(?:(?=[_\-]{0,16}+[A-Za-z0-9])[A-Za-z0-9_\-]{8,}+"
-    + r"|(?=[A-Za-z_\-]{0,6}+[0-9])[A-Za-z0-9_\-]{1,7}+)"
-    + rf"(?:{_APOSTROPHE}{_NO_SECRET_NAME_HERE}[A-Za-z0-9_\-]++)*+"
-    + rf"|(?<=[A-Za-z0-9]){_APOSTROPHE}{_SPLIT_KEY_MIDDLE}"
-    + r"(?!(?i:s|t|d|m|ll|re|ve)(?![A-Za-z_\-]))"
-    + _NOT_A_LIBRARY_ENDING
-    + r"(?=[_\-]{0,6}+[A-Za-z])"
-    + r"[A-Za-z_\-]{1,7}+(?![A-Za-z0-9_\-]))"
-)
+def _split_key_pattern(guard: str) -> re.Pattern[str]:
+    """The split-key pattern, with *guard* at the start of what follows an apostrophe."""
+    middle = rf"(?:[A-Za-z0-9_\-]{{0,7}}+{_APOSTROPHE}){{0,4}}" + guard
+    return re.compile(
+        _unjoined("sk-", r"[A-Za-z0-9_\-]")
+        + "sk-"
+        + r"[A-Za-z0-9_\-]*+"
+        + rf"(?:{_APOSTROPHE}{middle}"
+        + r"(?:(?=[_\-]{0,16}+[A-Za-z0-9])[A-Za-z0-9_\-]{8,}+"
+        + r"|(?=[A-Za-z_\-]{0,6}+[0-9])[A-Za-z0-9_\-]{1,7}+)"
+        + rf"(?:{_APOSTROPHE}{guard}[A-Za-z0-9_\-]++)*+"
+        + rf"|(?<=[A-Za-z0-9]){_APOSTROPHE}{middle}"
+        + r"(?!(?i:s|t|d|m|ll|re|ve)(?![A-Za-z_\-]))"
+        + _NOT_A_LIBRARY_ENDING
+        + r"(?=[_\-]{0,6}+[A-Za-z])"
+        + r"[A-Za-z_\-]{1,7}+(?![A-Za-z0-9_\-]))"
+    )
+
+
+_SPLIT_KEY_RE = _split_key_pattern(_NO_SECRET_NAME_HERE)
+#: The same without that exception: it says which line is replaced whole. A rest that reads
+#: like the name of a secret may as well be the end of the key, and a line that goes whole
+#: leaves no value of that name behind.
+_SPLIT_KEY_LINE_RE = _split_key_pattern("")
 
 #: Ruleset v5 — ``Basic <base64>`` outside a recognised header (an escaped or
 #: tuple-shaped header dump, a list of header pairs). The credential must hold a
@@ -1387,10 +1397,10 @@ _LINE_BREAK_RE: Final = re.compile(r"(\r\n|\r|\n)")
 
 def _holds_split_key(line: str) -> bool:
     """Whether *line* holds a split ``sk-`` key, as it is written or as it is read."""
-    if _SPLIT_KEY_RE.search(line):
+    if _SPLIT_KEY_LINE_RE.search(line):
         return True
     read = without_unseen(line)
-    return read != line and _SPLIT_KEY_RE.search(read) is not None
+    return read != line and _SPLIT_KEY_LINE_RE.search(read) is not None
 
 
 def _without_split_key_lines(text: str, mask: Callable[[str], str]) -> str:
