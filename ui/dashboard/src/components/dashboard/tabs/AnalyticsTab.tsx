@@ -18,6 +18,7 @@ import SealCountNotice from '../../ui/SealCountNotice';
 import CaptureGapNotice from '../../ui/CaptureGapNotice';
 import UnusableCapsulesNotice from '../../ui/UnusableCapsulesNotice';
 import { splitAtGaps } from '../../../lib/chartFormat';
+import { everyDay } from '../../../lib/analyticsDays';
 import { useChartWidth } from '../../../lib/useChartWidth';
 import LoadError from '../../ui/LoadError';
 import EmptyState from '../../ui/EmptyState';
@@ -95,33 +96,6 @@ const H = 180;
 const PAD_L = 44;
 const PAD_B = 22;
 const PAD_T = 8;
-
-const DAY_MS = 86_400_000;
-
-/**
- * The index names only the days that have runs. A chart needs the days between
- * them too, or it draws them as neighbours and joins a line across them.
- */
-function everyDay(buckets: AnalyticsBucket[]): AnalyticsBucket[] {
-  const at = (day: string) => Date.parse(`${day}T00:00:00Z`);
-  const first = at(buckets[0]?.bucket ?? '');
-  const last = at(buckets[buckets.length - 1]?.bucket ?? '');
-  if (!((last - first) / DAY_MS <= 1000)) return buckets;
-  const known = new Map(buckets.map((b) => [b.bucket, b]));
-  const days: AnalyticsBucket[] = [];
-  let found = 0;
-  for (let t = first; t <= last; t += DAY_MS) {
-    const day = new Date(t).toISOString().slice(0, 10);
-    const bucket = known.get(day);
-    if (bucket) found += 1;
-    days.push(bucket ?? {
-      bucket: day, run_count: 0, failed_count: 0, model_call_count: 0, tool_call_count: 0,
-      duration_ms_p50: null, duration_ms_p95: null, duration_ms_max: null,
-    });
-  }
-  // A bucket that is not a day is never dropped: show the list as it came.
-  return found === buckets.length ? days : buckets;
-}
 
 /** Stacked run-volume bars: completed + failed per day, 2px gaps, rounded data-end. */
 function RunVolumeBars({ buckets }: { buckets: AnalyticsBucket[] }) {

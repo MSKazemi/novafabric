@@ -2,7 +2,7 @@
  * A chart draws what was measured. A missing value breaks a line instead of
  * being bridged, and a day without runs keeps its place on the axis.
  */
-import { cleanup, render, screen } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 const day = (bucket: string, p50: number | null) => ({
@@ -25,6 +25,7 @@ vi.mock('@/lib/api', async (original) => ({
 
 import ReportChart, { type ReportChartSpec } from '@/components/dashboard/ReportChart';
 import AnalyticsTab from '@/components/dashboard/tabs/AnalyticsTab';
+import AggregateStrip from '@/components/dashboard/tabs/runs/AggregateStrip';
 import { splitAtGaps } from '@/lib/chartFormat';
 
 afterEach(cleanup);
@@ -66,5 +67,15 @@ describe('the Analytics charts', () => {
     // Five days, so five places on the axis: one hit area each.
     const volume = screen.getByRole('img', { name: 'Runs per day' });
     expect(volume.querySelectorAll('rect[fill="transparent"]')).toHaveLength(5);
+  });
+});
+
+describe('the Runs day strip', () => {
+  it('keeps the days without runs and draws nothing for a count of zero', async () => {
+    render(<AggregateStrip since="" until="" filterText="" statusFilter="all" search="" refreshTick={0} />);
+    fireEvent.click(await screen.findByRole('button', { name: 'failed' }));
+    const bars = (await screen.findByRole('img', { name: 'failed per day' })).querySelectorAll('span');
+    expect(bars).toHaveLength(5);
+    for (const bar of bars) expect(bar.style.height).toBe('0px');
   });
 });
