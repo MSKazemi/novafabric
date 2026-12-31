@@ -5,7 +5,9 @@ from __future__ import annotations
 import hashlib
 import io
 import json
+import os
 import shutil
+import time
 import zipfile
 from pathlib import Path
 
@@ -17,6 +19,7 @@ pytest.importorskip("httpx")
 from _sealed_capsule import seal_home, sealed_capsule, tree, verifies  # noqa: E402
 from fastapi.testclient import TestClient  # noqa: E402
 
+from novafabric._paths import default_capsule_dir  # noqa: E402
 from novafabric._safe_path import UnsafePathSegmentError  # noqa: E402
 from novafabric.server import deps  # noqa: E402
 from novafabric.server.app import create_app  # noqa: E402
@@ -34,6 +37,7 @@ from novafabric.server.config import (  # noqa: E402
     UnpartitionedStoreError,
     check_multi_org_shared_store,
 )
+from novafabric.server.ingest import SPOOL_DIR_NAME, SPOOL_REAP_GRACE_S  # noqa: E402
 from novafabric.server.pagination import encode_cursor  # noqa: E402
 from novafabric.server.s3_capsule_store import S3CapsuleStore  # noqa: E402
 from novafabric.storage.nova_object_store import NovaObjectStore  # noqa: E402
@@ -526,6 +530,24 @@ def test_routes_that_work_on_a_capsule_directory_are_refused(
     assert answer.status_code == 501, answer.text
     assert answer.json()["error"]["code"] == "unsupported_with_object_store"
     assert (local / "capsule.yaml").exists()
+
+
+def test_a_copy_left_by_a_killed_server_is_removed_at_a_later_start(
+    tmp_path: Path, bucket: FakeS3, home: Path
+) -> None:
+    staging = default_capsule_dir() / SPOOL_DIR_NAME
+    old, new = staging / "materialized-old", staging / "materialized-new"
+    for copy in (old, new):
+        (copy / RUN_ID).mkdir(parents=True)
+        (copy / RUN_ID / "capsule.yaml").write_text("run_id: run-a\n", encoding="utf-8")
+    an_age_ago = time.time() - SPOOL_REAP_GRACE_S - 60
+    os.utime(old, (an_age_ago, an_age_ago))
+
+    with _app(tmp_path):
+        pass
+
+    assert not old.exists()
+    assert new.exists()  # another worker's request may still be reading it
 
 
 def test_a_bucket_that_cannot_be_reached_stops_the_start(

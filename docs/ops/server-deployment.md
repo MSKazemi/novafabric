@@ -1225,6 +1225,14 @@ What changes with `backend: s3`:
   per server process. It does not cover the list, and it bounds the number of
   copies, not their size. Env override:
   `NOVAFABRIC_SERVER_CAPSULE_STORE_MAX_CONCURRENT_DOWNLOADS`.
+- **Temporary copies of a killed server.** A request removes its copy when it
+  ends. A copy that a killed process left in the spool directory of the capsule
+  directory is removed at a later server start, once it is more than an hour
+  old.
+- **Asset promotion does not read the bucket.** The count of unsafe redaction
+  skips that a promotion gives the policy is taken from the local capsule
+  directory only. For a consuming capsule that is only in the bucket, the count
+  is unknown (`unsafe_skips` is `null`).
 - **Refused with `501 unsupported_with_object_store`:** delete and bulk delete,
   score submission, replay, registration suggestions and usage reports.
 - The server refuses to start with storage quotas or usage metering configured,
