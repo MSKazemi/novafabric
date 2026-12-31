@@ -1014,7 +1014,8 @@ The body is a JSON object with the parameters, `{}` when there are none, of at m
   `POST /api/dashboards/validate` then gives it no `existing` and no `current_sha256`, and
   `action` reads `update`, also when nothing would change. `operate`, which can store over the
   file, gets the export and the preview as stored. `POST /api/query` is not changed by this: it
-  answers its rows as they are recorded.
+  answers its rows as they are recorded. A text such as `Tokens: input` or `total_tokens = 0`
+  reads as a named secret: it is masked, and a `read` token gets no export of that file.
 - **Hold reasons below `admin`.** `GET /api/holds` cleans its text in the same way: what
   somebody wrote as the reason of a hold is not shown as stored. Registry names, hold ids,
   dates and counts stay unless they match one of the shapes. `admin` gets the record as it
