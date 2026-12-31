@@ -872,6 +872,26 @@ class TestLlamaIndexStreaming:
         assert manifest["status"] == "success"
         assert manifest["metadata"]["entry_point"] == "query"
 
+    def test_a_read_only_streaming_response_is_still_followed(self, tmp_path: Path) -> None:
+        seen: list[int] = []
+
+        @dataclasses.dataclass(frozen=True)
+        class _ReadOnlyResponse:
+            response_gen: Any
+
+        class FakeQueryEngine:
+            def query(self, q: str) -> _ReadOnlyResponse:
+                return _ReadOnlyResponse(_tokens(seen, tmp_path))
+
+        with _fake("llama_index.core"), _no_hooks(), _quiet_capsule():
+            engine = self._wrap(FakeQueryEngine(), tmp_path)
+            response = engine.query("q")
+            assert _capsule_count(tmp_path) == 0, "closed before the stream was read"
+            assert "".join(response.response_gen) == "The answer is 42"
+
+        assert seen == [0, 0, 0, 0], "the capsule was written mid-stream"
+        assert _sole_manifest(tmp_path)["status"] == "success"
+
     def test_a_stream_closed_early_is_partial(self, tmp_path: Path) -> None:
         engine = self._engine(tmp_path, [])
         with _fake("llama_index.core"), _no_hooks(), _quiet_capsule():
