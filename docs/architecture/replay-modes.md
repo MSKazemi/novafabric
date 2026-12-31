@@ -711,7 +711,9 @@ blocked and is recorded `denied`.
 
 **Live connections in an intervention** (**experimental**). Tools run live in an intervention,
 so a tool may read or change a live service, and the outcome may follow from that and not
-from the substitution. The result therefore records, as yes/no, what the network observers of a
+from the substitution. This includes an MCP tool that is itself an agent: an intervention calls
+it again, with whatever it changes (see
+[what a mocked replay and a re-run reach](#what-a-mocked-replay-and-a-re-run-reach)). The result therefore records, as yes/no, what the network observers of a
 [mocked replay](#the-mocked-replay-contract-adr-0300-adr-0304) saw: `network_connection_observed`
 (an IPv4/IPv6 `connect` or datagram from the replayed Python process or a Python child that
 reported in, loopback included) and `child_process_unobserved` (a child process whose network
@@ -1610,7 +1612,8 @@ source's times over a leftover leaves them as they were.
 
 `faithful` then means: the checks above that could be computed are equal, and
 replay counted no live call. It does **not** mean that nothing else ran or was
-contacted. Not counted: connections native code opens itself, Unix sockets (named as a gap) and DNS lookups
+contacted: see [what a mocked replay and a re-run reach](#what-a-mocked-replay-and-a-re-run-reach).
+Not counted: connections native code opens itself, Unix sockets (named as a gap) and DNS lookups
 (`replay_contract.network_call_surface: python-inet-connect` names what is
 counted); a tool on a surface replay does not intercept that leaves no trace in a
 compared output; file writes of non-Python code; prompts (advisory only); MCP
@@ -1934,6 +1937,33 @@ results against the stubs above, not against a vendor.
 | HTTP, shell, filesystem, framework-native tools (other than Google ADK tools through the tool plugin, OpenAI Agents function tools, LangChain tools, and Pydantic AI tools) | network/file events, not tool records | Not intercepted — runs **live**; IPv4/IPv6 `connect` calls made on Python sockets by the replayed Python process and of its Python children -- also those whose environment drops the replay's variables, such as MCP stdio servers -- are reported (`network_connections_live`, `network_observation_scope: python-process`), and in a strict replay any such connection past loopback **fails the replay** (divergence `unserved_network`; `--permissive` counts it in `network_connections_unserved`); files are not; child processes are counted and named (`child_processes_spawned`, `child_processes_argv0`), and one that is not observed (a non-Python program) is counted in `child_processes_unobserved` with `network_observation_coverage: partial` (ADR-0319); `--hermetic` (experimental, Linux, ADR-0322) blocks the network of the whole process tree instead (bubblewrap, or Landlock + seccomp where user namespaces are restricted); a `replay.yaml` `allow: false` override on one makes a strict replay refuse to start (`ToolOverrideUnenforceable`, exit 3) | — | — | not controlled | `test_mocked_replay_contract.py::test_s13_network_tool_refused_and_uncontrolled_transports_reported`; `test_mocked_replay_contract.py::test_s13_live_network_from_an_uncontrolled_tool_is_reported_not_blocked`; `test_tool_overrides_enforced_e2e.py::test_strict_replay_refuses_to_start_on_an_unenforceable_override`; `test_unservable_model_surfaces_e2e.py::test_a_child_process_is_counted_and_named_with_a_warning`; `test_child_process_network.py::test_an_mcp_stdio_server_child_is_observed`; `test_child_process_network.py::test_a_non_python_child_is_counted_unobserved_and_the_count_is_a_lower_bound`; `test_hermetic_replay.py::test_hermetic_replay_reaches_no_host_service_from_any_process`; `test_unserved_network.py::test_e2e_strict_replay_fails_on_an_unserved_non_loopback_connection`; `test_unserved_network.py::test_e2e_permissive_replay_counts_it_and_does_not_diverge`; `test_unserved_network.py::test_a_child_process_connection_is_unserved_network_too`; `test_hermetic_replay.py::test_landlock_replay_reaches_no_host_service_from_any_process` |
 
 <!-- END GENERATED: replay-support-matrix -->
+
+### What a mocked replay and a re-run reach
+
+Both `mocked` and `intervention` replays run your program again. Only what is listed as answered or
+refused here is stopped from reaching a live service; everything else runs as it would without
+replay. The named and refused rows apply in the Python processes that load the replay dispatcher.
+
+| What the re-run does | `mocked` | `intervention` |
+|---|---|---|
+| A model request on a [served surface](#the-mocked-replay-contract-adr-0300-adr-0304) | answered from the capsule | answered from the capsule |
+| A model request with no recorded answer, to a model-API path or a recorded model host | refused (`--permissive` sends it) | refused (`--permissive` sends it) |
+| A model request replay cannot recognise (another client, path and host) | **live** | **live** |
+| A tool call on an intercepted surface: MCP `call_tool`, `record.tool`, the Google ADK, OpenAI Agents SDK, LangChain and Pydantic AI tool seams | answered or refused | **live**, an MCP tool that is itself an agent included |
+| A remote agent through the A2A SDK `BaseClient`, a LangGraph `RemoteGraph`, or an operation of a Bedrock `wrap_client` client that runs an agent, a flow or code | refused | refused |
+| Any other MCP request of the Python SDK's `ClientSession`: `initialize`, `send_ping`, `list_tools`, `list_resources`, `list_resource_templates`, `read_resource`, resource subscriptions, `list_prompts`, `get_prompt`, `complete`, `set_logging_level` | **live**, named | **live**, named |
+| A smolagents remote code executor (it runs the served code again); a Ray task, actor, actor method call or job submission | **live**, named | **live**, named |
+| Anything else: other tools, HTTP and database clients, files, shell, retrievers and other remote components, an A2A transport or the LangGraph SDK client used directly, `boto3` without `wrap_client` | **live** | **live** |
+
+**Named** means the output has a `[LIVE] reached by the re-run` line and
+`replay_contract.live_reach` (`intervention.live_reach` in an intervention) lists each name once
+(experimental). It does not say what the call changed, and it does not change the fidelity verdict.
+
+A live call that is not named shows, at most, by its address: a connection made by a Python socket
+is listed in the network line, and in a strict `mocked` replay one past loopback fails the replay
+(`unserved_network`) after it was made. An intervention records only that there was a connection.
+Connections native code opens itself, Unix sockets, DNS lookups and programs that are not Python
+are not seen as connections. Only `--hermetic` (experimental, Linux) blocks the network.
 
 ### What replay does not do today
 

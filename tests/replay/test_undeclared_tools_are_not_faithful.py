@@ -345,7 +345,8 @@ def test_an_unknown_name_that_ran_nothing_live_keeps_the_verdict(
 
     assert replay["fidelity"]["verdict"] == "faithful", replay["fidelity"]
     assert result.exit_code == 0, result.output
-    assert "[LIVE" not in result.output
+    # No tool call ran live. (The MCP case also names its session set-up, which did.)
+    assert "[LIVE] tool call" not in result.output and "[LIVE?]" not in result.output
     listed = replay["replay_contract"].get("tool_calls_undeclared", [])
     assert [entry["outcome"] for entry in listed] == ([outcome] if outcome else [])
     check = _check(replay, "undeclared_tool_calls")

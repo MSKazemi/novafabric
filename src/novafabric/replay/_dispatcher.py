@@ -175,6 +175,7 @@ from novafabric.replay._hub_lookup import (
     is_hub_agent_registry_request,
     is_hub_model_lookup,
 )
+from novafabric.replay._live_reach import observe_live_reach
 from novafabric.replay._model_errors import (
     UnreconstructableError,
     is_recorded_model_error,
@@ -3636,6 +3637,8 @@ def install_from_env() -> None:
         # A remote agent has no recorded answer and a call would run it again, so
         # its clients refuse, under every divergence policy.
         block_remote_agent_clients()
+        # What is neither served nor refused is named when the re-run reaches it.
+        observe_live_reach(events)
         if NetworkObserver(events).install():
             events.emit("network_observer_installed")
         # Native transports connect in native code, which the observer above cannot see:

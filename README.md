@@ -192,7 +192,7 @@ the capsule.
 
 | `--mode` | Group | What it does | Use for |
 |---|---|---|---|
-| `mocked` (default) | Replay mode | Re-runs a Python workload. Recorded OpenAI and Anthropic replies (Anthropic: experimental, tested mostly against a stand-in SDK) and MCP tool results are served from the capsule; experimentally also other model hosts (Ollama and AWS Bedrock `Converse` among them), `record.tool` functions and framework tools through the adapters. Anything else runs live. Fails closed on an unmatched call on an intercepted surface | CI, regression testing |
+| `mocked` (default) | Replay mode | Re-runs a Python workload. Recorded OpenAI and Anthropic replies (Anthropic: experimental, tested mostly against a stand-in SDK) and MCP tool results are served from the capsule; experimentally also other model hosts (Ollama and AWS Bedrock `Converse` among them), `record.tool` functions and framework tools through the adapters. Anything else runs live ([what is and is not intercepted](docs/architecture/replay-modes.md#what-a-mocked-replay-and-a-re-run-reach)). Fails closed on an unmatched call on an intercepted surface | CI, regression testing |
 | `intervention` *(experimental)* | Replay mode | Mocked replay after substituting one captured model or tool event (tools run live, so only a model substitution reaches the workload) | Counterfactual root-cause analysis |
 | `forensic` | Capsule check | Read-only inspection. No subprocess, no network | Audit, post-incident review |
 | `exact` | Capsule check | Checks whether the run is eligible for a byte-exact re-run, and why. Does not re-execute | Local, on-premises and compliance runs |

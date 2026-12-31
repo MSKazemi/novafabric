@@ -79,6 +79,7 @@ from novafabric.replay._event_log_integrity import (
 )
 from novafabric.replay._hub_lookup import MAX_LISTED_SIDE_REQUESTS
 from novafabric.replay._launched_program import LaunchedProgram
+from novafabric.replay._live_reach import LIVE_REACH_EVENT
 from novafabric.replay._model_errors import is_recorded_model_error
 from novafabric.replay._recorded_pack import cannot_be_repeated, pack_of
 from novafabric.replay._undeclared_tools import (
@@ -1647,6 +1648,9 @@ class ReplayContractReport:
     network_connections_unserved: int = 0
     network_connections_unserved_children: int = 0
     network_destinations_unserved: list[str] = field(default_factory=list)
+    #: What the re-run reached that replay neither serves nor refuses, by name, in
+    #: first-seen order (``_live_reach``). Informational: not in the fidelity verdict.
+    live_reach: list[str] = field(default_factory=list)
     #: Informational, never a divergence: a client's background request answered locally
     #: instead of sent (``_hub_lookup``), per ``(method, host, path, status)``.
     side_requests_unserved: dict[tuple[str, str, str, int], int] = field(default_factory=dict)
@@ -1852,6 +1856,8 @@ class ReplayContractReport:
             "network_observation_coverage": self.network_observation_coverage,
             "divergences": listed,
         }
+        if self.live_reach:
+            out["live_reach"] = self.live_reach[:MAX_LISTED_LIVE_TOOLS]
         if self.network_connect_attempts:
             out["network_connect_outcomes"] = self.connect_outcomes_listed()
         if self.side_requests_unserved:
@@ -2147,6 +2153,11 @@ def summarize(
                 report.network_observation_gaps.add(path)
         elif kind == NAME_LOOKUP_EVENT:
             report.network_name_lookups += 1
+        elif kind == LIVE_REACH_EVENT:
+            # Read from a file the workload can write: keep it one short string.
+            what = ev.get("what")
+            if isinstance(what, str) and what[:120] not in report.live_reach:
+                report.live_reach.append(what[:120])
         elif kind == "side_request_unserved":
             side = (
                 str(ev.get("method") or ""), str(ev.get("host") or ""),

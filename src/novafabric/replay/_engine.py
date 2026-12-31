@@ -236,6 +236,8 @@ def _account_live_calls(
     )
     network = summarize([], [], events, divergence_policy="warn", substitute_tools=False)
     meta["network_connection_observed"] = network.network_connections_live > 0
+    if network.live_reach:
+        meta["live_reach"] = network.live_reach
     meta["child_process_unobserved"] = (
         network.child_processes_unobserved > 0 or network.child_processes_capped
     )

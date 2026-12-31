@@ -282,7 +282,12 @@ def replay_cmd(
                      intercepted: they run live; the connections replay can
                      observe are reported, not blocked. One that a served
                      model reply asked for is named ([LIVE]), and the
-                     fidelity verdict is then not `faithful`
+                     fidelity verdict is then not `faithful`. MCP requests
+                     other than tools/call, smolagents remote code executors
+                     and Ray submissions also run live; they are named
+                     ([LIVE]) and do not change the verdict. A remote agent
+                     reached through the A2A SDK client, LangGraph RemoteGraph
+                     or a wrapped Bedrock agent client is refused
       forensic     — read-only: inspects the capsule, runs nothing
       semantic     — does not re-run: scores how similar the recorded LLM
                      responses are to each other (0.0-1.0). Bounded: at most
@@ -686,6 +691,7 @@ def replay_cmd(
         _print_network(
             contract, blocked=(result.hermetic or {}).get("mechanism") == "landlock"
         )
+        _print_live_reach(contract.get("live_reach"))
         if result.hermetic is not None:
             _print_hermetic(result.hermetic)
     masking_failed = (result.error or {}).get("type") == MASKING_ERROR_TYPE
@@ -720,6 +726,7 @@ def replay_cmd(
             int(result.intervention.get("model_calls_refused") or 0),
             [str(m) for m in result.intervention.get("model_call_messages") or []],
         )
+        _print_live_reach(result.intervention.get("live_reach"))
 
     if result.env_warnings:
         for w in result.env_warnings:
@@ -907,6 +914,19 @@ def _print_network(contract: dict[str, Any], *, blocked: bool = False) -> None:
             "file activity is not observed",
             markup=False, highlight=False,
         )
+
+
+def _print_live_reach(reached: Any) -> None:
+    """What the re-run used that replay neither serves nor refuses (``_live_reach``)."""
+    if not reached:
+        return
+    console.print(
+        visible(
+            f"  ⚠ [LIVE] reached by the re-run, not served from the capsule: "
+            f"{', '.join(str(name) for name in reached)}"
+        ),
+        style="yellow", markup=False, highlight=False,
+    )
 
 
 def _print_unserved_network(contract: dict[str, Any]) -> None:

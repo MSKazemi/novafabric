@@ -1597,6 +1597,10 @@ still feeds them, so do not decorate tools that take credentials at the default
 level. Results must be
 JSON-native (no tuples or objects) and at most 1 MiB. See
 [Python API: `record.tool`](python-api.md#extended-event-recording-experimental).
+MCP requests other than a tool call (session set-up, tool, resource and prompt lists, resource
+and prompt reads), smolagents remote code executors and Ray submissions reach their service
+again; the replay names them in a `[LIVE] reached by the re-run` line
+([what is and is not intercepted](architecture/replay-modes.md#what-a-mocked-replay-and-a-re-run-reach)).
 The result lists the outbound connections the replay made
 (`replay_contract.network_connections_live`); they are reported, not blocked. Only
 IPv4/IPv6 `connect` calls on Python sockets are listed. Connections that native code opens
@@ -1690,7 +1694,7 @@ Results land in `$NOVAFABRIC_HOME/replays/<replay-ulid>/replay_result.yaml`. Use
 | `forensic` | No | From capsule (read-only) | Not re-executed | Inspection report | Audit / post-incident |
 | `semantic` | No | Read-only analysis | Not re-executed | `similarity_score` (0–1.0) | Drift detection |
 | `exact` | No | Read-only analysis | Not re-executed | `exact_eligible` + `exact_reasons[]` | Determinism / compliance check |
-| `mocked` | Yes (refused for a capsule with no command) | OpenAI Chat Completions / Responses API and Anthropic Messages, sync or async, streamed or not: from the capsule, recorded errors raised again; unsupported surfaces refused | MCP `call_tool`: from the capsule or refused; other tools **live** | Replay result + divergence report | CI / regression |
+| `mocked` | Yes (refused for a capsule with no command) | OpenAI Chat Completions / Responses API and Anthropic Messages, sync or async, streamed or not: from the capsule, recorded errors raised again; unsupported surfaces refused | MCP `call_tool`: from the capsule or refused; other MCP requests and other tools **live** ([full list](architecture/replay-modes.md#what-a-mocked-replay-and-a-re-run-reach)) | Replay result + divergence report | CI / regression |
 | `intervention` (experimental) | Yes, under mocked semantics | From the capsule, with one substituted event | Other tools **live**; a substituted tool result is not delivered | Replay result + counterfactual capsule | Counterfactual root cause |
 
 **Refusals** (works today). When an OpenAI chat model refuses, the record keeps `content: null`
