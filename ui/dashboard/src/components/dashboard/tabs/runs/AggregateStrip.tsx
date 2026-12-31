@@ -26,6 +26,9 @@ import EmptyState from '../../../ui/EmptyState';
 
 type Metric = 'runs' | 'failed' | 'p95';
 
+/** More bars than this and the gaps between them take the width of a narrow list column. */
+const MAX_DAY_BARS = 90;
+
 const METRICS: Array<{ id: Metric; label: string }> = [
   { id: 'runs', label: 'runs' },
   { id: 'failed', label: 'failed' },
@@ -84,7 +87,8 @@ function Strip({
   const refused = !!verdict && !verdict.computable;
   const disabledReason = refused ? (verdict?.reason ?? 'aggregate not computable') : undefined;
 
-  const buckets = everyDay(data?.buckets ?? []);
+  const days = everyDay(data?.buckets ?? []);
+  const buckets = days.slice(-MAX_DAY_BARS);
   const values = buckets.map(b => (
     metric === 'runs' ? b.run_count
       : metric === 'failed' ? b.failed_count
@@ -159,6 +163,12 @@ function Strip({
             );
           })}
         </div>
+      )}
+
+      {!refused && days.length > buckets.length && (
+        <p className="text-[10px] text-[var(--color-text-faint)]">
+          Only the latest bars are drawn; the totals count the whole window.
+        </p>
       )}
 
       {!refused && data && data.buckets.length === 0 && !error && (
