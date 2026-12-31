@@ -19,6 +19,9 @@ import { FIELD_EDGE } from '../../../../lib/fieldClass';
 import EmptyState from '../../../ui/EmptyState';
 import { useSpokenEnd } from '@/components/ui/useStartAnnouncement';
 import { wholePercent } from '../../../../lib/chartFormat';
+import { useCapsulePath } from '../../../../lib/useCapsulePath';
+import { novaCommand, pathWord } from '../../../../lib/shell';
+import CliEquivalent from '../../../ui/CliEquivalent';
 
 const STATE_TONE: Record<FieldState, BadgeTone> = {
   clear: 'neutral',
@@ -110,6 +113,9 @@ function RedactionXrayPanelBody({ runIds }: { runIds: string[] }) {
   // The id the result on screen was asked for: hidden once the field names another.
   const [askedFor, setAskedFor] = useState('');
   const report = askedFor === runId.trim() ? xray.result : null;
+  // Read once the field names a listed run, or the one asked for.
+  const id = runId.trim();
+  const capsulePath = useCapsulePath(askedFor === id || runIds.includes(id) ? id : null);
   const fields = xray.result?.fields.length ?? 0;
   useSpokenEnd(xray.pending, xray.result && !xray.error
     ? (fields === 0 ? 'Redaction X-ray: no scan metadata for this capsule.' : `Redaction X-ray: ${fields} field${fields === 1 ? '' : 's'}.`)
@@ -132,7 +138,6 @@ function RedactionXrayPanelBody({ runIds }: { runIds: string[] }) {
       title="Redaction X-Ray"
       capBadge="ADR-0174"
       subtitle="Field-protection overlay. Paths and states only — a field value is never returned by this API."
-      cli="nova redaction-xray --capsule CAPSULE_DIR"
       form={(submit) => (
         <SuggestInput
           aria-label="Run ID for the redaction X-ray"
@@ -150,6 +155,7 @@ function RedactionXrayPanelBody({ runIds }: { runIds: string[] }) {
       pending={xray.pending}
       error={xray.error}
     >
+      <CliEquivalent command={novaCommand('nova redaction-xray', { options: [['--capsule', pathWord(capsulePath)]] })} />
       {report && (
         <div className="space-y-3">
           <CoverageMeter report={report} />

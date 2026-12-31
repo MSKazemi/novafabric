@@ -14,3 +14,5 @@ section: Changed
 - **The last read actions.** The custom query shows its command before it has run, and storage
   validation and inspection and the cost report show theirs. Where no CLI command does the same
   (one run's cost report, the topology layers, the catalog reports), the console says so.
+- **Trust radar and redaction X-ray name the run's capsule.** Their command lines showed a fixed
+  `CAPSULE_DIR`; they now name the capsule directory of the run in the field.
