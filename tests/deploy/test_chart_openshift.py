@@ -206,3 +206,27 @@ def test_the_route_points_at_the_service_with_edge_tls() -> None:
         "insecureEdgeTerminationPolicy": "Redirect",
     }
     assert not [doc for doc in _render(*_EXTERNAL) if doc["kind"] == "Route"]
+
+
+_DIGEST = "sha256:" + "a" * 64
+
+
+@helm_required
+def test_require_digest_refuses_an_image_named_by_tag_alone() -> None:
+    args = ["helm", "template", "nova", str(CHART), *_EXTERNAL, "--set", "image.requireDigest=true"]
+    proc = subprocess.run(args, capture_output=True, text=True, timeout=60, check=False)
+    assert proc.returncode != 0 and "image.digest is empty" in proc.stderr
+    documents = _render(*_EXTERNAL, "--set", "image.requireDigest=true",
+                        "--set", f"image.digest={_DIGEST}")
+    (deployment,) = [d for d in documents if d["kind"] == "Deployment"]
+    pod = deployment["spec"]["template"]["spec"]
+    images = [c["image"] for c in pod["containers"] + pod.get("initContainers", [])]
+    assert images and all(image.endswith("@" + _DIGEST) for image in images)
+
+
+@helm_required
+def test_require_digest_covers_the_bundled_postgres() -> None:
+    args = ["helm", "template", "nova", str(CHART), *_EVAL, "--set", "image.requireDigest=true",
+            "--set", f"image.digest={_DIGEST}"]
+    proc = subprocess.run(args, capture_output=True, text=True, timeout=60, check=False)
+    assert proc.returncode != 0 and "postgres.image names no digest" in proc.stderr

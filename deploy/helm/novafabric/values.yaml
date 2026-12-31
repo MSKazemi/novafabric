@@ -12,6 +12,9 @@ image:
   # (e.g. `crane digest` or `docker buildx imagetools inspect`). Do not also put
   # a digest in `tag` ("x@sha256:..."): the chart refuses to render that pair.
   digest: ""
+  # Refuse to render when an image would be pulled by tag alone. With true, set
+  # `digest` above, and give the bundled Postgres image a digest too.
+  requireDigest: false
   pullPolicy: IfNotPresent
 
 # Secrets for pulling from a private registry, e.g. [{ name: ghcr-creds }].

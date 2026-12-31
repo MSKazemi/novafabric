@@ -75,6 +75,21 @@ an invalid reference, so that pair is refused at render time.
 {{- end -}}
 {{- end -}}
 
+{{/*
+With image.requireDigest, no image the chart starts may be named by a tag alone:
+a tag can be pushed again, a digest cannot.
+*/}}
+{{- define "novafabric.assertPinnedImages" -}}
+{{- if .Values.image.requireDigest -}}
+{{- if not (or .Values.image.digest (contains "@sha256:" (.Values.image.tag | toString))) -}}
+{{- fail "\n\nRefusing to render: image.requireDigest is true and image.digest is empty.\n\nSet image.digest to the sha256 digest of the image you checked." -}}
+{{- end -}}
+{{- if and .Values.postgres.enabled (not (contains "@sha256:" .Values.postgres.image)) -}}
+{{- fail "\n\nRefusing to render: image.requireDigest is true and postgres.image names no digest.\n\nWrite it as name:tag@sha256:<digest>, or set postgres.enabled=false." -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+
 {{/* Postgres service name (bundled instance). */}}
 {{- define "novafabric.postgresName" -}}
 {{- printf "%s-postgres" (include "novafabric.fullname" .) | trunc 63 | trimSuffix "-" }}
