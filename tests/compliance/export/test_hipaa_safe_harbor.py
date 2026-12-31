@@ -390,3 +390,40 @@ def test_redacted_is_said_to_mean_at_least_one_detected_instance(tmp_path: Path)
     for text in (proof.legal_disclaimer, " ".join(proof.limitations)):
         assert "at least one detected instance" in text
         assert "may remain in clear text" in text
+
+
+def _with_native_proof(capsule: Path, *rule_ids: str) -> Path:
+    findings = [{"rule_id": rule_id, "redaction_strategy": "mask"} for rule_id in rule_ids]
+    (capsule / "redaction-proof.json").write_text(json.dumps({"findings": findings}))
+    return capsule
+
+
+def test_a_credential_redaction_counts_for_no_identifier(minimal_capsule: Path) -> None:
+    cap = _with_native_proof(minimal_capsule, "openai-api-key", "url-password")
+    proof = HIPAASafeHarborExporter(assessment_datetime=_FIXED_DT).build_proof(cap)
+
+    # Not "other_unique_identifiers = redacted": a masked key says nothing about a person.
+    assert {a.status for a in proof.identifiers} == {STATUS_NOT_ASSESSABLE}
+    assert "redaction-proof.json" in proof.source_files
+    assert any("2 recorded redaction(s)" in line for line in proof.limitations)
+
+
+def test_a_native_finding_of_a_rule_named_for_an_identifier_counts(
+    minimal_capsule: Path,
+) -> None:
+    cap = _with_native_proof(minimal_capsule, "email", "jwt")
+    proof = HIPAASafeHarborExporter(assessment_datetime=_FIXED_DT).build_proof(cap)
+
+    by_id = {a.identifier: a for a in proof.identifiers}
+    assert by_id["email_addresses"].status == STATUS_REDACTED
+    assert by_id["email_addresses"].evidence_refs == ["redaction-proof.json:email"]
+    assert by_id["other_unique_identifiers"].status == STATUS_NOT_ASSESSABLE
+    assert any("1 recorded redaction(s)" in line for line in proof.limitations)
+
+
+def test_a_clean_native_proof_adds_nothing(minimal_capsule: Path) -> None:
+    cap = _with_native_proof(minimal_capsule)
+    proof = HIPAASafeHarborExporter(assessment_datetime=_FIXED_DT).build_proof(cap)
+
+    assert proof.source_files == ["capsule.yaml"]
+    assert not any("recorded redaction(s)" in line for line in proof.limitations)

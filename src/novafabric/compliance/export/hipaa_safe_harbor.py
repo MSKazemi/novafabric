@@ -193,6 +193,12 @@ STATUS_NOT_ASSESSABLE = "not_assessable"
 EVIDENCE_COMPLETE = "complete"
 EVIDENCE_INCOMPLETE = "incomplete"
 
+#: Added to ``limitations`` when the capture's redaction proof names other rules.
+_UNMAPPED_NOTE = (
+    "{count} recorded redaction(s) are by rules that name no Safe Harbor identifier "
+    "(such as rules for credentials). They count toward no identifier above."
+)
+
 #: Read bound per redaction-evidence file; a larger file is reported unreadable.
 _MAX_REDACTION_FILE_BYTES = 64 * 1024 * 1024
 
@@ -373,7 +379,11 @@ class HIPAASafeHarborExporter:
 
         # Map entity types -> Safe Harbor IDs, counting evidence per ID
         redacted_ids: dict[str, list[str]] = {}  # id -> list of evidence_refs
+        unmapped = 0  # redactions that are evidence about no identifier
         for entry_type, source_label in redaction_data:
+            if entry_type is None:
+                unmapped += 1
+                continue
             safe_harbor_id = _ENTITY_TYPE_MAP.get(entry_type.upper(), "other_unique_identifiers")
             redacted_ids.setdefault(safe_harbor_id, [])
             redacted_ids[safe_harbor_id].append(source_label)
@@ -424,6 +434,8 @@ class HIPAASafeHarborExporter:
 
         incomplete = capture_incomplete_reason(capsule_dir)
         limitations = [*STANDARD_LIMITATIONS, incomplete] if incomplete else STANDARD_LIMITATIONS
+        if unmapped:
+            limitations = [*limitations, _UNMAPPED_NOTE.format(count=unmapped)]
 
         proof = HIPAASafeHarborProof(
             seal_status=seal.status,
@@ -492,17 +504,18 @@ class HIPAASafeHarborExporter:
 
     def _load_redaction_evidence(
         self, capsule_dir: Path
-    ) -> tuple[list[tuple[str, str]], list[str], list[str]]:
+    ) -> tuple[list[tuple[str | None, str]], list[str], list[str]]:
         """Read all supported redaction evidence files from *capsule_dir*.
 
         Returns a tuple of:
-        - List of (entity_type, source_label) tuples found across all files.
+        - List of (entity_type, source_label) tuples found across all files;
+          an entity type of ``None`` is a redaction that counts for no identifier.
         - List of source file names that were found and read.
         - List of ``'<file>: <reason>'`` for files present but unreadable or
           malformed. Their contents are not in the assessment, so the caller
           must not present the evidence as complete.
         """
-        redaction_entries: list[tuple[str, str]] = []
+        redaction_entries: list[tuple[str | None, str]] = []
         source_files_found: list[str] = []
         unreadable: list[str] = []
 
@@ -534,19 +547,22 @@ class HIPAASafeHarborExporter:
 
     def _parse_redaction_file(
         self, capsule_dir: Path, rel: str
-    ) -> tuple[list[tuple[str, str]], str | None]:
+    ) -> tuple[list[tuple[str | None, str]], str | None]:
         """Parse redaction evidence JSON file *rel* of *capsule_dir*.
 
-        Supports two formats:
+        Supports three formats:
         - ``{"redacted_items": [{"pii_type": "EMAIL"}, ...]}`` (legacy flat format)
         - ``{"entries": [{"detection_rule_id": "EMAIL"}, ...]}`` (RedactionManifest format)
+        - ``{"findings": [{"rule_id": "jwt"}, ...]}`` (the capture's redaction proof).
+          Its rules find credentials, so a finding counts for an identifier only
+          when the rule is named for one; any other is returned with ``None``.
 
         Returns ``(entries, problem)``: the (entity_type, source_label) tuples, and
         ``None`` or the reason a file that is present could not be used (a link,
         special or over-size file, not UTF-8, not JSON, not an object, or a
         section that is not a list). An absent file is ``([], None)``.
         """
-        results: list[tuple[str, str]] = []
+        results: list[tuple[str | None, str]] = []
         try:
             text = read_required_capsule_text(
                 capsule_dir,
@@ -573,7 +589,7 @@ class HIPAASafeHarborExporter:
 
         if not isinstance(data, dict):
             return results, "not a JSON object"
-        sections = {key: data.get(key, []) for key in ("redacted_items", "entries")}
+        sections = {key: data.get(key, []) for key in ("redacted_items", "entries", "findings")}
         for key, value in sections.items():
             if not isinstance(value, list):
                 return results, f"'{key}' is not a list"
@@ -589,6 +605,15 @@ class HIPAASafeHarborExporter:
             rule_id = entry.get("detection_rule_id", "") if isinstance(entry, dict) else ""
             if isinstance(rule_id, str) and rule_id:
                 results.append((rule_id.upper(), f"{rel}:{rule_id}"))
+
+        # Format 3: {"findings": [...]}. An unknown rule is not "any other unique
+        # identifying number": a masked API key says nothing about the individual.
+        for finding in sections["findings"]:
+            rule_id = finding.get("rule_id", "") if isinstance(finding, dict) else ""
+            if isinstance(rule_id, str) and rule_id:
+                entity = rule_id.upper()
+                known = entity if entity in _ENTITY_TYPE_MAP else None
+                results.append((known, f"{rel}:{rule_id}"))
 
         return results, None
 
