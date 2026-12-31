@@ -87,3 +87,17 @@ def test_the_provisioning_nginx_example_logs_no_query_and_overwrites_the_address
         assert logged not in log_format
     assert "proxy_set_header X-Forwarded-For $remote_addr;" in site
     assert "$proxy_add_x_forwarded_for" not in site
+
+
+def test_the_gateway_collector_admits_its_own_namespace_only() -> None:
+    k8s = REPO / "deploy" / "k8s"
+    policy = yaml.safe_load((k8s / "networkpolicy-gateway-collector.yaml").read_text())
+    deployment = yaml.safe_load((k8s / "deployment-gateway-collector.yaml").read_text())
+    spec = policy["spec"]
+    assert spec["podSelector"]["matchLabels"] == deployment["spec"]["selector"]["matchLabels"]
+    assert spec["policyTypes"] == ["Ingress"]
+    (rule,) = spec["ingress"]
+    assert rule["from"] == [{"podSelector": {}}]
+    (container,) = deployment["spec"]["template"]["spec"]["containers"]
+    assert {p["port"] for p in rule["ports"]} == {p["containerPort"] for p in container["ports"]}
+    assert "has no authentication" in (k8s / "README.md").read_text()

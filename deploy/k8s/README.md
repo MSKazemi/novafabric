@@ -18,6 +18,13 @@ These manifests do not run as written today
   them there; the `novafabric-collector` binary built from `collector/cmd/` opens no
   metrics port and rejects `service::telemetry::metrics`.
 
+**The gateway collector has no authentication.** Its OTLP receivers on 4317 and 4318 accept
+whatever any client that reaches them sends, over plain text, and what arrives goes on into
+the pipeline that signs it. `networkpolicy-gateway-collector.yaml` admits pods of the
+`novafabric` namespace only, and works only if the cluster's CNI plugin implements
+NetworkPolicy. Add a peer there for a sender elsewhere, and do not expose the Service outside
+the cluster.
+
 ---
 
 ## 1. Prerequisites
@@ -48,7 +55,8 @@ kubectl apply -f secret-novaseal-mtls.yaml
 # 3. Create ConfigMap
 kubectl apply -f configmap-collector.yaml
 
-# 4. Deploy gateway collector
+# 4. Restrict who may connect, then deploy the gateway collector
+kubectl apply -f networkpolicy-gateway-collector.yaml
 kubectl apply -f deployment-gateway-collector.yaml
 
 # 5. Expose gateway collector service
