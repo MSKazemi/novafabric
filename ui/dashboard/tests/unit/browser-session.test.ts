@@ -5,10 +5,11 @@
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { api, setConnection } from '@/lib/api';
+import { api, followOtherTabs, replaceSignIn, setConnection } from '@/lib/api';
 import { cookieSession } from '@/lib/bearer';
 import { endBrowserSession, linkRefusal, NEW_LINK_COMMAND, signInFromUrl } from '@/lib/browserSession';
 import { shareableUrl } from '@/lib/shareLink';
+import { RESUME_KEY } from '@/lib/signOutMemory';
 
 const BASE = 'http://127.0.0.1:4321';
 const HELD = cookieSession('page-key-1');
@@ -55,9 +56,23 @@ describe('signInFromUrl', () => {
       window.history.replaceState({}, '', '/dashboard?ticket=again');
       answer(200);
       await signInFromUrl(BASE, held);
-      expect(header(calls[0], 'x-nova-session')).toBe(sent);
-      expect(header(calls[0], 'authorization')).toBeNull();
+      const opened = calls.find((call) => call.init?.method === 'POST')!;
+      expect(header(opened, 'x-nova-session')).toBe(sent);
+      expect(header(opened, 'authorization')).toBeNull();
     }
+  });
+
+  it.each([
+    ['another token replaced a live sign-in', 200, 'page-key-2', true],
+    ['the same sign-in goes on', 200, 'page-key-1', undefined],
+    ['the held sign-in had already ended', 401, 'page-key-2', undefined],
+  ])('says whether the sign-in changed: %s', async (_case, held, key, switched) => {
+    window.history.replaceState({}, '', '/dashboard?ticket=t');
+    vi.stubGlobal('fetch', vi.fn(async (url: string) => String(url).endsWith('/api/version')
+      ? new Response('{}', { status: held })
+      : new Response(JSON.stringify({ page_key: key }), { status: 200 })));
+    expect(await signInFromUrl(BASE, HELD)).toEqual(
+      { kind: 'connected', token: cookieSession(key), ...(switched ? { switched } : {}) });
   });
 
   it('reports a used or expired ticket, still stripped', async () => {
@@ -146,4 +161,29 @@ it('a link that did not sign in says how to get a new one', () => {
 
 it('a share link drops a ticket', () => {
   expect(shareableUrl(`${BASE}/dashboard?ticket=t&tab=runs`)).toBe(`${BASE}/dashboard?tab=runs`);
+});
+
+describe('a sign-in with another token', () => {
+  const changed = () => window.dispatchEvent(new StorageEvent('storage', {
+    key: 'novafabric.sign-in-changed', newValue: '1', storageArea: localStorage,
+  }));
+
+  it('forgets the earlier work and keeps the new connection', () => {
+    localStorage.setItem(RESUME_KEY, '[]');
+    replaceSignIn(cookieSession('page-key-2'), BASE);
+    expect(localStorage.getItem(RESUME_KEY)).toBeNull();
+    expect(localStorage.getItem('novafabric.serve-token')).toBe(cookieSession('page-key-2'));
+  });
+
+  it('loads the other tabs again, and leaves one that holds its own token', () => {
+    const reload = vi.fn();
+    const unfollow = followOtherTabs(reload);
+    setConnection(HELD, BASE);
+    changed();
+    expect(reload).toHaveBeenCalledTimes(1);
+    setConnection('a-pasted-token', BASE);
+    changed();
+    expect(reload).toHaveBeenCalledTimes(1);
+    unfollow();
+  });
 });

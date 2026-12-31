@@ -576,6 +576,22 @@ export function disconnect(): void {
   clearConnection();
 }
 
+/** Written and removed at once: tells other tabs that another token signed in here. */
+const SIGN_IN_CHANGED_KEY = 'novafabric.sign-in-changed';
+
+/**
+ * Store a sign-in that replaced a live one with another token: what was worked on
+ * under the earlier one is forgotten, and other tabs start again.
+ */
+export function replaceSignIn(token: string, base: string): void {
+  forgetWork();
+  setConnection(token, base);
+  try {
+    localStorage.setItem(SIGN_IN_CHANGED_KEY, '1');
+    localStorage.removeItem(SIGN_IN_CHANGED_KEY);
+  } catch { /* other tabs keep their view until it is reloaded */ }
+}
+
 /** `elsewhere`: another tab ended the connection; otherwise the server refused it. */
 type Listener = (elsewhere: boolean) => void;
 const listeners: Set<Listener> = new Set();
@@ -594,12 +610,19 @@ function emitAuthChange(elsewhere = false): void {
 
 /**
  * End this tab's view when another tab ends the connection both use; until then it
- * went on showing what it had read. Returns the function that stops following.
+ * went on showing what it had read. When another tab signs in with another token,
+ * load the page again: nothing read under the earlier one stays. Returns the
+ * function that stops following.
  */
-export function followOtherTabs(): () => void {
+export function followOtherTabs(reload: () => void = () => window.location.reload()): () => void {
   const onStorage = (e: StorageEvent) => {
     if (e.storageArea !== localStorage) return;
     if (e.key === DISCONNECT_KEY && e.newValue !== null) forgetWork();
+    // A tab that holds its own token in memory did not sign in with the cookie.
+    if (e.key === SIGN_IN_CHANGED_KEY && e.newValue !== null && !held) {
+      forgetWork();
+      reload();
+    }
     // A null key is `localStorage.clear()`.
     if ((e.key === BASE_KEY || e.key === null) && localStorage.getItem(BASE_KEY) === null) {
       clearConnection();
