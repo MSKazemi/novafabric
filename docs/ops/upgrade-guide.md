@@ -1397,7 +1397,7 @@ Check the rows that name something you use. Features marked experimental stay ex
 | **`nova export-hipaa-proof`** (experimental) counts a redaction toward a Safe Harbor category only when its rule is named for one; credential redactions are counted in a note under `limitations`. | compare with earlier proofs |
 | **`nova evidence sample-index` refuses a bundle whose signer is not on a configured evidence trust list.** | the trust list holds every signer you index |
 | **An Evidence Bundle with a member name that is not a plain relative path no longer verifies.** NovaFabric does not write such names. | bundles other tools packed |
-| **A keyring name whose key file belongs to another name is refused** (`a_at_b` and `a@b`). | key names that differ only in that way |
+| **A keyring name whose key file belongs to another name is refused** (`a_at_b` and `a@b`). A key made before has no name record, so a name that contains `_at_` is refused until the record is written; the error names the file. | key names that differ only in that way, or contain `_at_` |
 | **SCIM de-provisioning also matches `externalId`** (experimental): an OIDC token whose `sub` is no stored `userName` is refused when every user with that `externalId` is deactivated or deleted. | your identity provider's `externalId` values |
 | **A webhook URL that points at a cloud platform service address is refused**, also when the address is publicly routable. | configured webhook targets |
 | **`nova server` runs at most 16 replays at once** (`replays.max_concurrent`); while that many run, `POST /v0/replays` answers `503 server_busy` with `Retry-After`. | clients that start many replays retry on 503 |
@@ -1407,6 +1407,31 @@ Check the rows that name something you use. Features marked experimental stay ex
 | **Kubernetes runner** (experimental): the workload pod gets no service account token unless you name an account. | a workload that calls the Kubernetes API passes `--runner-option service_account=...` |
 | **The Helm chart refuses `replicaCount` above 1.** | set `replicaCount: 1` before you upgrade |
 | **The planned collector manifests in `deploy/k8s` admit their own namespace only.** | clients that send from another namespace |
+
+### Unreleased — command line, console, capture and deployment changes
+
+| What is different | Check |
+|---|---|
+| **Some commands write errors to stderr, not stdout**: `nova annotate`, `label`, `ledger`, `prompt`, `retention`, `safety-case`, `session` and `pii status`. With `--json`, stdout now holds JSON or nothing. | scripts that search stdout for an error message, or capture stdout only |
+| **Three commands now exit 2** where they did not: `nova audit-log export` and `tail` with `--out` naming an audit log (it emptied the log), `nova evidence bind-custody --provenance` with an unknown value, and `nova kg ingest --all` with `--source nats` or a capsule directory (it ran a bulk ingest). | scripts that pass those arguments |
+| Recorded values are printed as written, and control characters in them as escapes. `nova safety-case verify` says that `case_hash` is a self-hash. | programs that match on report text |
+| `POST /api/kg/aliases` with an unknown `entity_type` answers `ok: false`. | clients that look only at the HTTP status |
+| Revoking a dashboard token also revokes the topology-viewer tokens it asked for. | open topology viewers |
+| For a credential below `admin`, dashboard widget groups that read the same after cleaning are numbered `(2)`, `(3)`. | programs that match on group names |
+| Up to four webhooks are sent to at once, so deliveries to different webhooks have no common order. | receivers that relied on one order |
+| `nova doctor --check-server` warns, and `nova server start` logs a warning, when API keys name a workspace and `api_keys.enforce_workspace_binding` is off. The exit code does not change. | monitoring that expects no warning |
+| **Compose bundle**: the install steps write `NOVA_DATA_DIR` to `.env`, database dumps are readable by their owner only, and the healthcheck also tries HTTPS. | jobs that read the dumps as another user |
+| The Fluent Bit DaemonSet in `deploy/k8s` drops every capability but the one that reads the spool, mounts no service account token and has a read-only root filesystem. | added plugins that write files or call the Kubernetes API |
+| The nginx example of the single-host provisioning module logs no query string or Referer and overwrites `X-Forwarded-For`. | log analysis, and a proxy in front of nginx |
+| The Kubernetes runner (experimental) keeps at most 64 MiB of the pod log. The Docker runner passes a proxy URL that holds a login by name or in a private env file. | jobs with very long output; tools that read the `docker run` command line |
+| Replays: parallel threads no longer receive the same recorded model reply; forensic and mocked replay add a `capture_gaps` warning; `--hermetic` with Landlock (experimental) refuses Unix datagram socket pairs; a program not shown to report its file writes makes files read `not_compared`. | replay gates and alerts on warnings |
+| `nova evidence completeness --coverage` reads the hook state recorded under `tags` and gives no call-count verdict after a failed pod copy. Losses of a capture whose health report could not be written are reported, not read as none. | gates on coverage or capture gaps |
+| OTLP ingest (experimental): an export that holds only an agentic-run approval now writes a capsule. An approval stated by a sender counts in no report. | capsule counts and reports of such senders |
+| A streamed call records the messages as they were sent, and `record.tool` records arguments as they were at the call and keeps cancelled or interrupted calls. | comparisons with capsules of earlier releases |
+| `AzureWormAdapter.put` reports `locked_until` as `None` when the blob shows no locked policy. | code that requires a date |
+| Langfuse correlation (experimental) reads `partial` for a trace read only in part. The Airflow joins (experimental) give one row per loop iteration. | programs that count rows or states |
+| **Console**: bulk "Promote" leaves production and archived assets as they are (it archived production ones); deleting a server saved view asks first; run actions that the sign-in may not do are disabled; a policy check that evaluated nothing reads `NOT EVALUATED`. | browser automation, and anyone who archived assets with bulk "Promote" |
+| **After going back**, a release before this one does not refuse a key name that collides with another, and a validator that uses its audit sample index schema rejects the new `signer_trust` field. | keep this release for those checks |
 
 ### v0.122.0 — broader redaction and stricter evidence checks
 
