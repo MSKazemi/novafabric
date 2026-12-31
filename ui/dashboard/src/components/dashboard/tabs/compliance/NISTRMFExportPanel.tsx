@@ -6,6 +6,7 @@ import { FIELD_EDGE } from '../../../../lib/fieldClass';
 import { novaCommand, placeholder } from '../../../../lib/shell';
 import { ErrorBox } from '../../helpers';
 import OperationStatus from '@/components/ui/OperationStatus';
+import { wholePercent } from '../../../../lib/chartFormat';
 
 // ---------- NIST AI RMF report panel (nova export-nist-rmf — cap-009) ----------
 
@@ -123,7 +124,7 @@ export default function NISTRMFExportPanel({ runIds }: { runIds: string[] }) {
                   )}
                 </div>
                 <span className="w-16 text-right text-[var(--color-text-muted)]">
-                  {typeof score === 'number' ? `${(score * 100).toFixed(0)}%` : 'not scored'}
+                  {typeof score === 'number' ? `${wholePercent(score)}%` : 'not scored'}
                 </span>
               </div>
             ))}

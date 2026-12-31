@@ -67,6 +67,16 @@ export function splitAtGaps(
   return runs;
 }
 
+/**
+ * A fraction as a whole percentage. Only the whole reads as 100: 199 of 200 is 99.
+ * The margin keeps a weighted sum of full parts, which can fall short of 1 in the
+ * last digit, a whole.
+ */
+export function wholePercent(fraction: number): number {
+  const rounded = Math.round(fraction * 100);
+  return rounded === 100 && fraction < 1 - 1e-9 ? 99 : rounded;
+}
+
 /** "2026-07-30" / ISO timestamp → short day label ("Jul 30"). */
 export function formatDay(iso: string): string {
   const d = new Date(iso.length === 10 ? `${iso}T00:00:00Z` : iso);

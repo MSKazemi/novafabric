@@ -18,6 +18,7 @@ import { FEATURE_CAPABILITY } from '../../../../lib/featureGate';
 import { FIELD_EDGE } from '../../../../lib/fieldClass';
 import EmptyState from '../../../ui/EmptyState';
 import { useSpokenEnd } from '@/components/ui/useStartAnnouncement';
+import { wholePercent } from '../../../../lib/chartFormat';
 
 const STATE_TONE: Record<FieldState, BadgeTone> = {
   clear: 'neutral',
@@ -57,7 +58,7 @@ function CoverageMeter({ report }: { report: XRayReport }) {
       <EmptyState variant="line" message="No sensitive surface detected — coverage is undefined rather than 100%." />
     );
   }
-  const pct = Math.round(report.coverage * 100);
+  const pct = wholePercent(report.coverage);
   const tone =
     pct === 100
       ? 'var(--color-status-success)'

@@ -6,6 +6,7 @@
 import { clsx } from 'clsx';
 import { replayReportCounts } from './replayReport';
 import type { ReplayResult } from './types';
+import { wholePercent } from '../../../../lib/chartFormat';
 
 export function ForensicResultPane({ result }: { result: ReplayResult }) {
   const isDryRun = result.status === 'dry_run';
@@ -146,7 +147,7 @@ export function SemanticResultPane({ result }: { result: ReplayResult }) {
   // #269: a result without a score measured nothing. It used to be drawn as 0%
   // ("High variation"); now it says no score was recorded, in a neutral tone.
   const score = typeof result.similarity_score === 'number' ? result.similarity_score : null;
-  const pct = score === null ? null : Math.round(score * 100);
+  const pct = score === null ? null : wholePercent(score);
   const why = typeof result.divergence_reason === 'string' ? result.divergence_reason.trim() : '';
   const tone = pct === null ? 'none' : pct >= 80 ? 'success' : pct >= 50 ? 'pending' : 'failure';
   const toneColor = tone === 'success'

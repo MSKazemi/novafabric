@@ -12,6 +12,7 @@
 import { useId } from 'react';
 import { clsx } from 'clsx';
 import type { RadarAxis, RadarAxisState } from '../../lib/api';
+import { wholePercent } from '../../lib/chartFormat';
 
 const STATE_COLOR: Record<RadarAxisState, string> = {
   ok: 'var(--color-status-success)',
@@ -139,7 +140,7 @@ export default function TrustRadarGlyph({
             strokeDasharray={isNa ? '1.5 1.5' : undefined}
           >
             <title>
-              {axis.label}: {isNa ? 'not applicable (not verified)' : `${Math.round((axis.value ?? 0) * 100)}% — ${axis.state}`}
+              {axis.label}: {isNa ? 'not applicable (not verified)' : `${wholePercent(axis.value ?? 0)}% — ${axis.state}`}
             </title>
           </circle>
         );

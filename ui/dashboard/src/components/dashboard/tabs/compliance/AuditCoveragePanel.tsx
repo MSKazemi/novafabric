@@ -13,6 +13,7 @@ import { AUDIT_PROFILE_IDS, DEFAULT_AUDIT_PROFILE } from './auditProfiles';
 import { FIELD_EDGE } from '../../../../lib/fieldClass';
 import { novaCommand } from '../../../../lib/shell';
 import { useSpokenEnd } from '@/components/ui/useStartAnnouncement';
+import { wholePercent } from '../../../../lib/chartFormat';
 
 type CoverageEntry = {
   control_id: string;
@@ -188,7 +189,7 @@ export default function AuditCoveragePanel() {
                       </td>
                       <td className="px-3 py-1.5 text-right text-[var(--color-text-faint)]">{c.capsule_count ?? '—'}</td>
                       <td className="px-3 py-1.5 text-right text-[var(--color-text-faint)]">
-                        {c.score !== undefined ? `${(c.score * 100).toFixed(0)}%` : '—'}
+                        {c.score !== undefined ? `${wholePercent(c.score)}%` : '—'}
                       </td>
                     </tr>
                   ))}

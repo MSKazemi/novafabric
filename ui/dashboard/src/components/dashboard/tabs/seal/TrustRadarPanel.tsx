@@ -16,6 +16,7 @@ import CapabilityGate from '../../../ui/CapabilityGate';
 import { FEATURE_CAPABILITY } from '../../../../lib/featureGate';
 import { FIELD_EDGE } from '../../../../lib/fieldClass';
 import { useSpokenEnd } from '@/components/ui/useStartAnnouncement';
+import { wholePercent } from '../../../../lib/chartFormat';
 
 const VERDICT_TONE: Record<RadarVerdict, BadgeTone> = {
   attested: 'success',
@@ -130,7 +131,7 @@ function TrustRadarPanelBody({ runIds }: { runIds: string[] }) {
                   <tr key={axis.key} className="border-b border-[var(--color-border)] last:border-0">
                     <td className="py-1 text-[var(--color-text)]">{axis.label}</td>
                     <td className="py-1 text-right tabular-nums text-[var(--color-text-muted)]">
-                      {axis.value === null ? '—' : `${Math.round(axis.value * 100)}%`}
+                      {axis.value === null ? '—' : `${wholePercent(axis.value)}%`}
                     </td>
                     <td className="py-1 text-right">
                       <Badge tone={AXIS_STATE_TONE[axis.state] ?? 'neutral'}>

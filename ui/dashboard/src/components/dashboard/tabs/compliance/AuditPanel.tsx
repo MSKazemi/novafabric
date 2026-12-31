@@ -8,6 +8,7 @@ import { FIELD_EDGE } from '../../../../lib/fieldClass';
 import { novaCommand, orPlaceholder } from '../../../../lib/shell';
 import { ErrorBox } from '../../helpers';
 import OperationStatus, { BusyDots } from '@/components/ui/OperationStatus';
+import { wholePercent } from '../../../../lib/chartFormat';
 
 // ---------- Compliance Audit panel ----------
 
@@ -49,6 +50,19 @@ export default function AuditPanel({ runIds }: { runIds: string[] }) {
   const coverages = Array.isArray(report?.coverages) ? report!.coverages as Array<Record<string, unknown>> : null;
   // The engine's `not_applicable`: evidence this version does not capture. Not in the score.
   const notCaptured = coverages?.filter((c) => c.status === 'not_applicable').length ?? 0;
+  // The gate is the score against the threshold and no blocking finding. The score alone
+  // is not a pass: a run whose seal fails verification can score in full.
+  const gate = typeof report?.gate_passed === 'boolean' ? report.gate_passed : null;
+  const thresholdMet = report?.threshold_met === true;
+  const threshold = typeof report?.threshold === 'number' ? report.threshold as number : null;
+  const findings = Array.isArray(report?.findings)
+    ? report!.findings as Array<{ code: string; capsule_id: string; message: string }>
+    : [];
+  // Nothing to score is not a score of 0.
+  const unscored = totalControls !== null && totalControls > 0 && notCaptured === totalControls;
+  const tone = gate === true ? 'success'
+    : gate === false && thresholdMet ? 'failure'
+    : overallScore !== null && overallScore >= 0.5 ? 'pending' : 'failure';
   // `nova audit report` always covers every capsule; `map` is the one that takes a single run.
   const cliCmd = novaCommand('nova audit map', {
     options: [['--capsule', orPlaceholder(runId.trim(), 'run_id')], ['--profile', profile]],
@@ -118,22 +132,23 @@ export default function AuditPanel({ runIds }: { runIds: string[] }) {
               <span>Overall coverage</span>
               <span className={clsx(
                 'font-bold',
-                overallScore >= 0.8 ? 'text-[var(--color-status-success)]'
-                  : overallScore >= 0.5 ? 'text-[var(--color-status-pending)]'
+                unscored ? 'text-[var(--color-text-faint)]'
+                  : tone === 'success' ? 'text-[var(--color-status-success)]'
+                  : tone === 'pending' ? 'text-[var(--color-status-pending)]'
                   : 'text-[var(--color-status-failure)]',
               )}>
-                {(overallScore * 100).toFixed(0)}%
+                {unscored ? 'not scored' : `${wholePercent(overallScore)}%`}
               </span>
             </div>
             <div className="h-2 rounded-full bg-[var(--color-bg-sunken)] overflow-hidden border border-[var(--color-border)]">
               <div
                 className={clsx(
                   'h-full rounded-full transition-all',
-                  overallScore >= 0.8 ? 'bg-[var(--color-status-success)]'
-                    : overallScore >= 0.5 ? 'bg-[var(--color-status-pending)]'
+                  tone === 'success' ? 'bg-[var(--color-status-success)]'
+                    : tone === 'pending' ? 'bg-[var(--color-status-pending)]'
                     : 'bg-[var(--color-status-failure)]',
                 )}
-                style={{ width: `${Math.round(overallScore * 100)}%` }}
+                style={{ width: `${unscored ? 0 : wholePercent(overallScore)}%` }}
               />
             </div>
             <div className="flex gap-3 text-[9px] font-mono text-[var(--color-text-faint)]">
@@ -144,6 +159,29 @@ export default function AuditPanel({ runIds }: { runIds: string[] }) {
               {totalControls !== null && <span>{totalControls} total</span>}
             </div>
           </div>
+
+          {gate !== null && !unscored && (
+            <p
+              data-testid="audit-gate"
+              className={clsx('text-[10px] font-mono font-bold', gate ? 'text-[var(--color-status-success)]' : 'text-[var(--color-status-failure)]')}
+            >
+              {gate ? 'gate passed' : thresholdMet ? 'gate failed: see the findings' : 'gate failed: below the threshold'}
+              {threshold !== null && ` (threshold ${wholePercent(threshold)}%)`}
+            </p>
+          )}
+
+          {findings.length > 0 && (
+            <ul className="space-y-1 text-[10px] font-mono" aria-label="Audit findings">
+              {findings.map((f, i) => (
+                <li
+                  key={`${f.code}-${f.capsule_id}-${i}`}
+                  className={f.code === 'seal_invalid' ? 'text-[var(--color-status-failure)]' : 'text-[var(--color-text-faint)]'}
+                >
+                  <span className="font-bold">{f.code}</span> · {f.capsule_id} — {f.message}
+                </li>
+              ))}
+            </ul>
+          )}
 
           {statusMeaning && (
             <p className="text-[10px] text-[var(--color-text-faint)]">{statusMeaning}</p>
@@ -172,7 +210,7 @@ export default function AuditPanel({ runIds }: { runIds: string[] }) {
                         <span className="text-[var(--color-text-muted)] truncate">{String(cov.control_title)}</span>
                       </div>
                       {status === 'not_applicable' && (
-                        <p className="text-[var(--color-text-faint)] text-[9px]">Not captured by this version.</p>
+                        <p className="text-[var(--color-text-faint)] text-2xs">Not captured by this version.</p>
                       )}
                       {Array.isArray(cov.evidence_missing) && (cov.evidence_missing as unknown[]).length > 0 && (
                         <p className="text-[var(--color-status-failure)] text-[9px]">
