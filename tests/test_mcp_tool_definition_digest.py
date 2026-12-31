@@ -711,6 +711,85 @@ def test_a_call_cancelled_while_its_digest_is_awaited_is_recorded(
     assert _digests([stored]) == ["unknown"]
 
 
+def _cancel_during_the_digest_wait(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caller: Callable[[Any, list[Any]], Any],
+    cancel: bool,
+) -> list[Any]:
+    """Run *caller* while the digest is held, so its cancellation arrives after the answer."""
+    release = threading.Event()
+
+    def _held(value: Any) -> str:
+        release.wait(20)
+        return payload_digest(value)
+
+    monkeypatch.setattr(_mcp_offer, "payload_digest", _held)
+
+    class Session:
+        async def list_tools(self) -> _Result:
+            return _Result.model_validate(_offer(TOOL)["result"])
+
+        async def call_tool(self, name: str, arguments: dict[str, Any] | None = None) -> _Result:
+            return _Result()
+
+    got: list[Any] = []
+
+    async def drive(session: Any) -> None:
+        await session.list_tools()
+        call = asyncio.create_task(caller(session, got))
+        if cancel:
+            await asyncio.sleep(0.05)
+            call.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await call
+        else:
+            await call
+
+    try:
+        _run_hook(tmp_path, Session, drive)
+    finally:
+        release.set()
+    return got
+
+
+defers_cancellation = pytest.mark.skipif(
+    sys.version_info < (3, 13), reason="uncancel() withdraws a request from Python 3.13"
+)
+
+
+@defers_cancellation
+def test_an_answer_that_arrived_is_returned_before_the_cancellation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def caller(session: Any, got: list[Any]) -> None:
+        got.append(await session.call_tool("read", {}))
+        await asyncio.sleep(0)  # the cancellation lands here
+        got.append("not reached")
+
+    got = _cancel_during_the_digest_wait(tmp_path, monkeypatch, caller, cancel=True)
+
+    assert [type(item) for item in got] == [_Result]
+    (stored,) = _records(tmp_path)
+    assert stored["status"] == "success"
+    assert _digests([stored]) == ["unknown"]
+
+
+@defers_cancellation
+def test_a_timeout_that_expires_after_the_answer_leaves_no_cancellation_behind(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def caller(session: Any, got: list[Any]) -> None:
+        async with asyncio.timeout(0.05):
+            got.append(await session.call_tool("read", {}))
+        await asyncio.sleep(0.01)
+        got.append("went on")
+
+    got = _cancel_during_the_digest_wait(tmp_path, monkeypatch, caller, cancel=False)
+
+    assert [type(got[0]), got[1]] == [_Result, "went on"]
+
+
 @every_path
 def test_a_long_server_name_is_cut_and_says_so(record: Any, tmp_path: Path) -> None:
     identity = {"name": "n" * 5000, "version": "v" * 256}
