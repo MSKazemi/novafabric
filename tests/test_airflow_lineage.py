@@ -305,10 +305,11 @@ def test_each_iteration_of_a_loop_has_its_own_row(tmp_path: Path) -> None:
 
 def test_lines_the_exporter_could_not_read_are_named_on_the_row(tmp_path: Path) -> None:
     capsule = _capsule(tmp_path)
-    (capsule / "assets.jsonl").write_text("{not json\n", encoding="utf-8")
+    # lineage.jsonl is the one capsule file the OpenLineage exporter reads line by line.
+    (capsule / "lineage.jsonl").write_text("{not json\n", encoding="utf-8")
     _record(tmp_path, capsule)
     (row,) = _correlate(tmp_path, nova=_nova()).rows
-    assert (row.state, row.unread_files) == (lineage.MATCHED, ("assets.jsonl",))
+    assert (row.state, row.unread_files) == (lineage.MATCHED, ("lineage.jsonl",))
     assert str(tmp_path) not in " ".join(row.unread_files)
 
 
