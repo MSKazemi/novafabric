@@ -3216,14 +3216,41 @@ _SHORTEST_NAMED = 12
 #: cp1252's curly quotes, as ``surrogateescape`` reads them: quotes to a name rule. The text
 #: is read once as it is and once with these, so nothing is masked that was not before.
 _CP1252_QUOTES = str.maketrans({0xDC91: "'", 0xDC92: "'", 0xDC93: '"', 0xDC94: '"'})
+_CP1252_QUOTE_RE = re.compile("[\udc91-\udc94]")
 _ASCII_QUOTE_RE = re.compile(r"""["']""")
 _WRITTEN_QUOTE_RE = re.compile("[\"'\udc91-\udc94]")
 
 
+#: Every name rule reads one of these words. A new name rule must be checked against it.
+_NAME_ANCHOR_RE = re.compile(r"(?i:pas|sec|tok|api|acc)")
+
+
+def _names_nothing(piece: str) -> bool:
+    """True when no name rule can match or rewrite anything in *piece*.
+
+    A log full of bad bytes is read as one short piece per stretch between them, and
+    searching each with every rule takes most of the time such a log costs. A long
+    piece, one with control sequences, which can split a word, and one that already
+    holds a marker are searched all the same.
+    """
+    return (
+        len(piece) <= _GAP_MAX
+        and _NAME_ANCHOR_RE.search(piece) is None
+        and "[REDACTED:" not in piece
+        and not has_sequence(piece)
+    )
+
+
 def _readings(text: str) -> tuple[str, ...]:
     """*text*, and *text* with cp1252's quotes read as quotes where it has any."""
-    quoted = text.translate(_CP1252_QUOTES)
+    quoted = _quotes_read(text)
     return (text,) if quoted == text else (text, quoted)
+
+
+def _quotes_read(text: str) -> str:
+    """*text* with cp1252's quotes read as quotes. ``translate`` alone takes seconds over
+    a large log, and most hold none."""
+    return text.translate(_CP1252_QUOTES) if _CP1252_QUOTE_RE.search(text) else text
 
 
 def _with_quotes_of(masked: str, original: str) -> str:
@@ -4270,8 +4297,8 @@ class SecretScannerV0:
                 seen = {f["byte_offset"] for f in findings[first_of_segment:]}
                 for start, end in _between_stray_bytes(reading):
                     checkpoint()
-                    if end - start >= _SHORTEST_NAMED:
-                        piece = reading[start:end]
+                    piece = reading[start:end]
+                    if end - start >= _SHORTEST_NAMED and not _names_nothing(piece):
                         matches = _matches(piece, _NAME_RULES)
                         if any(m[2] is _SCAN_LIMIT_RULE for m in matches):
                             return None
@@ -4293,9 +4320,9 @@ class SecretScannerV0:
             done = 0
             for start, end in _between_stray_bytes(segment):
                 checkpoint()
-                if end - start < _SHORTEST_NAMED:
-                    continue
                 piece = segment[start:end]
+                if end - start < _SHORTEST_NAMED or _names_nothing(piece):
+                    continue
                 masked = _redact(piece, _NAME_RULES, self._strategy_for)
                 if masked != piece:
                     parts += (segment[done:start], masked)
@@ -4307,7 +4334,7 @@ class SecretScannerV0:
             nonlocal written
             for segment in segments():
                 text = mask_pieces(segment)
-                quoted = text.translate(_CP1252_QUOTES)
+                quoted = _quotes_read(text)
                 if quoted != text:
                     masked = mask_pieces(quoted)
                     if masked != quoted:
