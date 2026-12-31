@@ -2684,7 +2684,7 @@ export const api = {
     // active legal hold kept the DEK, GDPR Art.17(3)(e)) is a 409 `legal_hold_active` of the same
     // shape, so postJson throws ServeApiError (shown by GdprErasurePanel). A resolved value is therefore ok:true; `erased` is true
     // only for COMPLETED (a DEFERRED retention-window request erases nothing yet).
-    postJson<{ ok: true; erased: boolean; not_erased?: string[]; unreadable_keys?: number; key_text_may_remain?: boolean; key_copies_may_remain?: number; cap003_enabled: boolean; crypto_shred_available?: boolean; reattached: boolean; request: { request_id: string; subject_sha256: string; state: string; reason: string; requested_at: string; executed_at: string | null; capsule_ids: string[]; receipt: Record<string, unknown> | null; receipt_sha256: string | null; error_class: string | null; error_detail: string | null } }>(
+    postJson<{ ok: true; erased: boolean; audit_recorded?: false; not_erased?: string[]; unreadable_keys?: number; key_text_may_remain?: boolean; key_copies_may_remain?: number; cap003_enabled: boolean; crypto_shred_available?: boolean; reattached: boolean; request: { request_id: string; subject_sha256: string; state: string; reason: string; requested_at: string; executed_at: string | null; capsule_ids: string[]; receipt: Record<string, unknown> | null; receipt_sha256: string | null; error_class: string | null; error_detail: string | null } }>(
       '/api/compliance/erasure/request', { subject_id, reason, confirmed }
     ),
   erasureStatus: (subject_id?: string) =>
@@ -3124,6 +3124,8 @@ export const api = {
       /** Files that may still hold a copy of the key. */
       key_copies_may_remain?: number;
       retention_window?: { months: number; source: string };
+      /** False when the erasure's audit record could not be written. */
+      audit_recorded?: boolean;
     }>('/api/compliance/pii/erase', { subject_id, capsule_ids, retention_months }),
 
   // ---------- HIPAA Safe Harbor proof (nova export-hipaa-proof) ----------

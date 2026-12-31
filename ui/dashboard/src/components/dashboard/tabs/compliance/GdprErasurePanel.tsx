@@ -13,6 +13,7 @@ import { ErrorBox } from '../../helpers';
 import CliEquivalent from '@/components/ui/CliEquivalent';
 import { novaCommand, orPlaceholder } from '../../../../lib/shell';
 import OperationStatus, { BusyDots } from '@/components/ui/OperationStatus';
+import AuditRecordLost, { auditRecordLost } from './AuditRecordLost';
 
 /** What a status check found, in one sentence. */
 function statusSpoken(status: ErasureStatus): string {
@@ -20,6 +21,9 @@ function statusSpoken(status: ErasureStatus): string {
   const listed = n === 0 ? 'no requests listed' : `${n} request${n === 1 ? '' : 's'} listed`;
   return `Erasure status: ${listed}${status.unreadable ? `, ${status.unreadable} cannot be read` : ''}.`;
 }
+
+// The dashboard's own record; the request itself stays in the queue below.
+const UNAUDITED = 'The audit record of this request was not written. Do not repeat it: the request is in the queue below and the server log names the lost record.';
 
 // ---------- DB-ERA-1: GDPR erasure panel (v0.18.0, cap-003) ----------
 
@@ -31,6 +35,7 @@ export default function GdprErasurePanel({ runIds }: { runIds: string[] }) {
   // the subject is named in a confirmation first (review frontend-dashboard-13).
   const [confirming, setConfirming] = useState<string | null>(null);
   const [err, setErr] = useState<string | null>(null);
+  const [unaudited, setUnaudited] = useState(false);
   const [result, setResult] = useState<{ state: string; erased: boolean; cap003_enabled: boolean; note: string; not_erased?: string[]; unreadable_keys?: number; key_text_may_remain?: boolean; key_copies_may_remain?: number } | null>(null);
   const [erasureSuggestions, pushErasureSubject] = useLocalMru('nova-erasure-subjects');
   const gate = useActionAvailability(FEATURE_CAPABILITY.erasureRequest);
@@ -60,9 +65,11 @@ export default function GdprErasurePanel({ runIds }: { runIds: string[] }) {
     setSubmitting(true);
     setErr(null);
     setResult(null);
+    setUnaudited(false);
     try {
       // ADR-0210: real execution — confirmed:true, terminal state + receipt hash.
       const r = await api.erasureRequest(id, reason);
+      setUnaudited(auditRecordLost(r));
       setResult({
         state: r.request.state,
         erased: r.erased,
@@ -81,6 +88,7 @@ export default function GdprErasurePanel({ runIds }: { runIds: string[] }) {
       });
       pushErasureSubject(id);
     } catch (e) {
+      setUnaudited(auditRecordLost(e));
       setErr((e as Error).message);
     } finally {
       setSubmitting(false);
@@ -109,6 +117,7 @@ export default function GdprErasurePanel({ runIds }: { runIds: string[] }) {
       </div>
 
       <OperationStatus busy={submitting} name="Erasure" done={result ? (!result.erased ? `Erasure: not erased yet, the request is ${result.state}.` : result.not_erased?.length || result.unreadable_keys || result.key_text_may_remain || result.key_copies_may_remain ? 'Erasure: finished, but not everything was erased.' : 'Erasure: finished.') : null} />
+      <AuditRecordLost>{unaudited ? UNAUDITED : null}</AuditRecordLost>
       {err && (
         <ErrorBox size="compact" message={err} />
       )}

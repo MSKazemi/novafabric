@@ -11,6 +11,12 @@ import { FEATURE_CAPABILITY } from '../../../../lib/featureGate';
 import { novaCommand } from '../../../../lib/shell';
 import { ErrorBox } from '../../helpers';
 import OperationStatus from '@/components/ui/OperationStatus';
+import AuditRecordLost, { auditRecordLost } from './AuditRecordLost';
+
+// `nova pii erase` keeps a note of a destroyed key and writes its event later; a deferred or
+// held request has only its receipt.
+const UNAUDITED_ERASURE = 'The audit record of this erasure was not written. Do not repeat the erasure: the server keeps a note and writes the record at the next erasure or nova retention apply.';
+const UNAUDITED_REQUEST = 'The audit record of this request was not written. Its receipt is the only record: keep it.';
 
 // ---------- PII DEK crypto-shredding panel (nova pii erase — ADR-0069) ----------
 
@@ -21,6 +27,7 @@ export default function PiiErasePanel({ runIds }: { runIds: string[] }) {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [noDek, setNoDek] = useState<{ note?: string } | null>(null);
+  const [unaudited, setUnaudited] = useState<string | null>(null);
   const [result, setResult] = useState<Awaited<ReturnType<typeof api.piiErase>> | null>(null);
   const [mruSubjects, pushSubject] = useLocalMru('nova-pii-subjects');
   const gate = useActionAvailability(FEATURE_CAPABILITY.piiErase);
@@ -38,9 +45,11 @@ export default function PiiErasePanel({ runIds }: { runIds: string[] }) {
     setLoading(true);
     setError(null);
     setNoDek(null);
+    setUnaudited(null);
     setResult(null);
     api.piiErase(id, [], retentionMonths)
       .then(r => {
+        if (auditRecordLost(r)) setUnaudited(r.erased ? UNAUDITED_ERASURE : UNAUDITED_REQUEST);
         if (!r.ok && r.error === 'no DEK found') {
           setNoDek({ note: r.note });
         } else {
@@ -48,7 +57,10 @@ export default function PiiErasePanel({ runIds }: { runIds: string[] }) {
           setResult(r);
         }
       })
-      .catch(e => setError(e.message ?? String(e)))
+      .catch(e => {
+        if (auditRecordLost(e)) setUnaudited(UNAUDITED_REQUEST);
+        setError(e.message ?? String(e));
+      })
       .finally(() => setLoading(false));
   }
 
@@ -138,6 +150,7 @@ export default function PiiErasePanel({ runIds }: { runIds: string[] }) {
         />
       )}
 
+      <AuditRecordLost>{unaudited}</AuditRecordLost>
       {error && (
         <ErrorBox size="compact" message={error} />
       )}
