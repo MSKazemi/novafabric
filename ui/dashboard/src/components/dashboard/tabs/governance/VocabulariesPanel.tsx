@@ -5,6 +5,7 @@ import { clsx } from 'clsx';
 import { api } from '../../../../lib/api';
 import EmptyState from '../../../ui/EmptyState';
 import LoadError from '../../../ui/LoadError';
+import OperationStatus from '@/components/ui/OperationStatus';
 
 interface VocabularyRow {
   framework: string;
@@ -56,6 +57,7 @@ export default function VocabulariesPanel() {
         {loading ? 'loading…' : 'Load'}
       </button>
 
+      <OperationStatus busy={loading} name="Vocabularies" done={result?.ok === true} />
       {error && (
         <LoadError what="the vocabularies" error={error} />
       )}

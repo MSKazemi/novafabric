@@ -6,6 +6,7 @@ import { api } from '../../../../lib/api';
 import CopyButton from '../../../ui/CopyButton';
 import { FIELD_EDGE } from '../../../../lib/fieldClass';
 import { ErrorBox } from '../../helpers';
+import OperationStatus from '@/components/ui/OperationStatus';
 
 interface MetricRow {
   name: string;
@@ -145,6 +146,7 @@ export default function EvalComparePanel() {
         {loading ? 'comparing…' : 'Compare'}
       </button>
 
+      <OperationStatus busy={loading} name="Eval comparison" done={result ? (result.regression_detected ? 'Eval comparison: a regression was detected.' : result.comparable === false ? 'Eval comparison: the runs cannot be compared.' : result.ok || 'Eval comparison failed.') : null} />
       {error && (
         <ErrorBox size="compact" message={error} />
       )}

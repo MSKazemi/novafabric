@@ -6,6 +6,7 @@ import { api } from '../../../../lib/api';
 import CopyButton from '../../../ui/CopyButton';
 import ActionGateNote, { useActionAvailability } from '../../../ui/ActionGateNote';
 import { FEATURE_CAPABILITY } from '../../../../lib/featureGate';
+import OperationStatus from '@/components/ui/OperationStatus';
 
 export default function KGIngestAllPanel({ onDone }: { onDone: () => void }) {
   const [loading, setLoading] = useState(false);
@@ -59,6 +60,7 @@ export default function KGIngestAllPanel({ onDone }: { onDone: () => void }) {
       </div>
       <ActionGateNote availability={gate} />
 
+      <OperationStatus busy={loading} name="Re-ingest" done={result ? (!result.ok ? 'Re-ingest failed.' : result.failed ? 'Re-ingest: finished with failures.' : true) : null} />
       {result && (
         <div className={clsx(
           'rounded px-3 py-2 text-xs font-mono space-y-0.5',

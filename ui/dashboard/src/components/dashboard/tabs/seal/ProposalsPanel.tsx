@@ -12,6 +12,7 @@ import { fmt, truncate } from './helpers';
 import { FIELD_EDGE } from '../../../../lib/fieldClass';
 import { novaCommand, placeholder } from '../../../../lib/shell';
 import CliEquivalent from '@/components/ui/CliEquivalent';
+import OperationStatus from '@/components/ui/OperationStatus';
 
 interface ProposalCardProps {
   proposal: SealProposalSummary;
@@ -127,6 +128,11 @@ function ProposalCard({ proposal, onVerify, verifying, verifyResult }: ProposalC
           {verifying ? 'verifying…' : 'Verify SoD chain'}
         </button>
 
+        <OperationStatus
+          busy={verifying}
+          name="SoD chain verification"
+          done={verifyResult ? `SoD chain verification: ${verifyResult.bypass_used ? 'bypassed' : verifyResult.passed ? 'passed' : 'failed'}.` : null}
+        />
         {verifyResult && <VerifyResultPanel result={verifyResult} />}
       </div>
     </div>

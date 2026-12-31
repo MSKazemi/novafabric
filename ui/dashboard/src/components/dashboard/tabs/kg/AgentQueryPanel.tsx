@@ -9,6 +9,7 @@ import { inputClass, labelClass, type KGEdge, type MCPServerEdge, type ModelEdge
 import { novaCommand, orPlaceholder } from '../../../../lib/shell';
 import { ErrorBox } from '../../helpers';
 import PartNotice from '../../../ui/PartNotice';
+import OperationStatus from '@/components/ui/OperationStatus';
 
 function EdgeTable<T extends KGEdge>({
   title,
@@ -128,6 +129,7 @@ export default function AgentQueryPanel({ runIds }: { runIds: string[] }) {
         {loading ? 'querying…' : 'Query'}
       </button>
 
+      <OperationStatus busy={loading} name="Agent query" done={!error} />
       {error && (
         <ErrorBox size="compact" message={error} />
       )}

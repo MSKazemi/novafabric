@@ -20,6 +20,7 @@ import { useChartWidth } from '../../../lib/useChartWidth';
 import LoadError from '../../ui/LoadError';
 import EmptyState from '../../ui/EmptyState';
 import PartNotice from '../../ui/PartNotice';
+import OperationStatus from '@/components/ui/OperationStatus';
 
 // Analytics tab — time-bucketed run metrics from /api/analytics/summary.
 // Charts are plain SVG on the dashboard tokens; series colors are
@@ -412,6 +413,7 @@ function QueryPanelBody() {
         )}
       </div>
       {waiting && <p role="status" className="text-[11px] text-[var(--color-text-muted)]">{waiting}</p>}
+      <OperationStatus busy={loading} name="Query" done={result != null} />
       {error && <LoadError what="the query result" error={error} />}
       {result && (
         <>

@@ -12,6 +12,7 @@ import { FEATURE_CAPABILITY } from '../../../../lib/featureGate';
 import { ErrorBox } from '../../helpers';
 import CliEquivalent from '@/components/ui/CliEquivalent';
 import { novaCommand, orPlaceholder } from '../../../../lib/shell';
+import OperationStatus from '@/components/ui/OperationStatus';
 
 // ---------- DB-ERA-1: GDPR erasure panel (v0.18.0, cap-003) ----------
 
@@ -100,6 +101,7 @@ export default function GdprErasurePanel({ runIds }: { runIds: string[] }) {
         </span>
       </div>
 
+      <OperationStatus busy={submitting} name="Erasure" done={result ? (!result.erased ? `Erasure: not erased yet, the request is ${result.state}.` : result.not_erased?.length || result.unreadable_keys || result.key_text_may_remain ? 'Erasure: finished, but not everything was erased.' : 'Erasure: finished.') : null} />
       {err && (
         <ErrorBox size="compact" message={err} />
       )}

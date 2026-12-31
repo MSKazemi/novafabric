@@ -169,6 +169,9 @@ describe.each(CASES)('%s panel refused with 403', (_label, Panel, button, name) 
 
 /** Files whose busy state is announced by something else, or is not an operation. */
 const SPOKEN_ELSEWHERE = new Set([
+  'diff/runCells.tsx', // a table cell; the Diff view announces the comparison
+  'dashboard/tabs/runs/RunList.tsx', // RunsTab announces the start and the verdict
+  'dashboard/tabs/runs/RunsSavedViewsBar.tsx', // a read, not an action
   'dashboard/ConnectPanel.tsx', // its own live line
   'dashboard/EvidenceCartPanel.tsx', // its own status lines
   'evidence/ConsentCheck.tsx', // the verdict is a status region
@@ -193,7 +196,7 @@ const SPOKEN_ELSEWHERE = new Set([
 
 it('every component with a busy button label announces the operation', () => {
   const root = join(__dirname, '../../src/components');
-  const busy = /(\b(loading|busy|submitting|assigning|revoking|bulkBusy|downloading)\b[^?\n]{0,30}\? ['"](…|[A-Z][A-Za-z-]+ing\b)|<BusyDots\b)/;
+  const busy = /(\b(loading|busy|submitting|assigning|revoking|bulkBusy|downloading|verifying|running)\b[^?\n]{0,40}\? ['"`](…|[A-Za-z][A-Za-z-]+ing\b)|<BusyDots\b)/;
   const files = readdirSync(root, { recursive: true, encoding: 'utf8' }).filter((f) => f.endsWith('.tsx'));
   const silent = files.filter((f) => {
     const path = relative(root, join(root, f));

@@ -7,6 +7,7 @@ import { SuggestInput } from '../../../ui/SuggestInput';
 import { FIELD_EDGE } from '../../../../lib/fieldClass';
 import ActionGateNote, { useActionAvailability } from '../../../ui/ActionGateNote';
 import { FEATURE_CAPABILITY } from '../../../../lib/featureGate';
+import OperationStatus from '@/components/ui/OperationStatus';
 
 export default function KGIngestPanel({ capsuleDirs }: { capsuleDirs: string[] }) {
   const [capsulePath, setCapsulePath] = useState('');
@@ -72,6 +73,7 @@ export default function KGIngestPanel({ capsuleDirs }: { capsuleDirs: string[] }
       </button>
       <ActionGateNote availability={gate} />
 
+      <OperationStatus busy={loading} name="Ingest" done={result ? result.ok || 'Ingest failed.' : null} />
       {result && (
         <div className={clsx(
           'rounded px-3 py-2 text-xs font-mono',

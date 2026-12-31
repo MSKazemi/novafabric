@@ -44,6 +44,7 @@ import {
   LINKABLE_VIEWS, parseDate, parseScope, parseSort, parseStatus, parseView, type FilterScope,
 } from './runs/viewState';
 import PartNotice from '../../ui/PartNotice';
+import { useToast } from '../../../lib/ToastContext';
 
 /** A run known only by id (deep link) until the list or detail fetch fills it in. */
 function stubRun(run_id: string): RunSummary {
@@ -361,24 +362,29 @@ function RunsView({
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [actionTarget, onFlash]);
 
+  const { announce } = useToast();
+  // The row shows the answer in place, which is silent: the start and the verdict are said.
   const handleValidate = useCallback(async (runId: string) => {
+    announce(`Validation of ${runId}: in progress.`);
     setValidationStates(prev => ({
       ...prev,
       [runId]: { runId, loading: true, result: null, error: null },
     }));
     try {
       const res = await api.validateRun(runId);
+      announce(`Validation of ${runId}: ${res.valid ? 'valid' : 'invalid'}.`);
       setValidationStates(prev => ({
         ...prev,
         [runId]: { runId, loading: false, result: { valid: res.valid, errors: res.errors }, error: null },
       }));
     } catch (e) {
+      announce(`Validation of ${runId} failed: ${(e as Error).message}`);
       setValidationStates(prev => ({
         ...prev,
         [runId]: { runId, loading: false, result: null, error: (e as Error).message },
       }));
     }
-  }, []);
+  }, [announce]);
 
   // Must be declared before early returns to satisfy React's Rules of Hooks
   // With a filter applied the list is the filter's selection (ADR-0232 D1),

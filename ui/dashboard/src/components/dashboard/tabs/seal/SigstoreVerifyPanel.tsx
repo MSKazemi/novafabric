@@ -10,6 +10,7 @@ import FeatureUnavailable from '../../../ui/FeatureUnavailable';
 import { FEATURE_EXTRAS, installCommand, useExtraState } from '../../../../lib/capabilities';
 import { FIELD_EDGE } from '../../../../lib/fieldClass';
 import { novaCommand, orPlaceholder, placeholder } from '../../../../lib/shell';
+import OperationStatus from '@/components/ui/OperationStatus';
 
 export default function SigstoreVerifyPanel({ runIds }: { runIds: string[] }) {
   const [capsuleId, setCapsuleId] = useState('');
@@ -128,8 +129,9 @@ export default function SigstoreVerifyPanel({ runIds }: { runIds: string[] }) {
       {/* The server stays authoritative: a 501 after the fact gets the same state. */}
       {notInstalled && !sigstoreMissing && unavailable}
 
+      <OperationStatus busy={loading} name="Sigstore verification" done={result ? (result.valid ? 'Sigstore verification: valid.' : result.ok ? 'Sigstore verification: invalid.' : 'Sigstore verification failed.') : null} />
       {error && (
-        <p className="text-xs text-[var(--color-status-failure)]">Error: {error}</p>
+        <p role="alert" className="text-xs text-[var(--color-status-failure)]">Error: {error}</p>
       )}
 
       {result && !result.ok && result.error && result.error.includes('No Sigstore bundle') ? (

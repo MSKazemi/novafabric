@@ -16,6 +16,7 @@ import { useSuggestions } from '../../../lib/useSuggestions';
 import { readFailureText } from '../../../lib/capabilityState';
 import { isRefusal } from '../../../lib/freshness';
 import { novaCommand } from '../../../lib/shell';
+import OperationStatus from '@/components/ui/OperationStatus';
 
 function HoldRow({
   hold,
@@ -204,6 +205,7 @@ function PlaceHoldForm({
         </button>
       </div>
       <ActionGateNote availability={gate} />
+      <OperationStatus busy={submitting} name="Placing the hold" done={!error} />
       {error && (
         <ErrorBox message={error} />
       )}

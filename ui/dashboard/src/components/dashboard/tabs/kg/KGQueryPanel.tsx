@@ -5,6 +5,7 @@ import { clsx } from 'clsx';
 import { api } from '../../../../lib/api';
 import { inputClass, labelClass } from './shared';
 import PartNotice from '../../../ui/PartNotice';
+import OperationStatus from '@/components/ui/OperationStatus';
 
 export default function KGQueryPanel() {
   const [agentId, setAgentId] = useState('');
@@ -58,6 +59,7 @@ export default function KGQueryPanel() {
       >
         {loading ? 'querying…' : 'Query'}
       </button>
+      <OperationStatus busy={loading} name="Graph query" done={result ? result.ok || 'Graph query failed.' : null} />
       {result && (
         <div className={clsx(
           'rounded px-3 py-2 text-xs font-mono space-y-1',

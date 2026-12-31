@@ -10,6 +10,7 @@ import { api } from '../../../../lib/api';
 import { useMutation } from '../../../../lib/useMutation';
 import PanelScaffold from '../../PanelScaffold';
 import { FIELD_EDGE } from '../../../../lib/fieldClass';
+import OperationStatus from '@/components/ui/OperationStatus';
 
 export default function AuditVerifyPanel() {
   const [reportJson, setReportJson] = useState('');
@@ -49,6 +50,7 @@ export default function AuditVerifyPanel() {
       pending={verify.pending}
       error={verify.error}
     >
+      <OperationStatus busy={verify.pending} name="Audit report check" done={result ? (result.valid ? 'Audit report check: the report is well-formed.' : 'Audit report check: the report is malformed.') : null} />
       {result && (
         <div className="space-y-1.5">
           <div className="flex items-center gap-2">

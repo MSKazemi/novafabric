@@ -3103,8 +3103,10 @@ keep working either way.
 - **Long operations say that they started and how they ended.** Exports, report and proof
   generation, comparisons, validations, scans, lineage and policy queries, reindexing and
   migration announce "*<operation>*: in progress." and then "*<operation>*: finished.", or the
-  verdict (a valid or invalid spec, passed or failed policy tests). A failure is spoken by the
-  error box. Confirmation dialogs, recording an approval, registering a suggested asset and
+  verdict (a valid or invalid spec, passed or failed policy tests; a capsule, Merkle log,
+  Sigstore bundle, seal proposal or audit report that passed, failed or was only partly
+  checked). An answer that reports failure is never announced as finished. A failure is spoken
+  by the error box. Confirmation dialogs, recording an approval, registering a suggested asset and
   bulk promotion announce the start in the same way, and the notification says how they ended.
   So does a button that shows a spinner and keeps its label (maintenance, validation and
   export actions, **Load more**, **Retry**, dashboard and widget downloads, among others): the

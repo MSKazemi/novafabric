@@ -19,6 +19,7 @@ import { FIELD_EDGE } from '../../lib/fieldClass';
 import ActionGateNote, { useActionAvailability } from '../ui/ActionGateNote';
 import { FEATURE_CAPABILITY } from '../../lib/featureGate';
 import { ErrorBox } from './helpers';
+import OperationStatus from '@/components/ui/OperationStatus';
 
 type Tool = 'attribute' | 'fairness' | 'usage-breakdown';
 
@@ -228,6 +229,7 @@ export default function CostToolsPanel() {
       </button>
       <ActionGateNote availability={gate} />
 
+      <OperationStatus busy={busy} name="Cost computation" done={result != null} />
       {err && (
         <ErrorBox size="compact" message={err} />
       )}
