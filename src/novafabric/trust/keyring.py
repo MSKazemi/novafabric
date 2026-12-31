@@ -69,7 +69,8 @@ def _check_name(identity: str, key_path: Path) -> None:
     """
     record = _record_path(key_path)
     try:
-        owner = read_regular_bytes(record).decode("utf-8", "replace").strip()
+        # Read as it was written; a record written by hand may end its line.
+        owner = read_regular_bytes(record).decode("utf-8", "surrogateescape")
     except FileNotFoundError:
         if "_at_" not in identity:
             return
@@ -80,7 +81,7 @@ def _check_name(identity: str, key_path: Path) -> None:
         ) from None
     except (NotRegularFileError, FileTooLargeError) as exc:
         raise KeyUnusableError(f"the key name record {record} cannot be read") from exc
-    if owner != identity:
+    if owner != identity and owner.rstrip("\r\n") != identity:
         raise KeyNameCollisionError(
             f"the key file for {identity!r} is {key_path}, which belongs to the name "
             f"{owner!r}. Use another name"

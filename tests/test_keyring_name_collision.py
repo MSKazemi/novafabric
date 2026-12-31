@@ -56,3 +56,10 @@ def test_a_new_key_replaces_a_stale_record() -> None:
     _, fingerprint = ensure_keypair("a_at_b")
 
     assert ensure_keypair("a_at_b", create=False)[1] == fingerprint
+
+
+@pytest.mark.parametrize("name", ["alice ", " alice", "a\udcff"])
+def test_a_name_is_accepted_again_as_it_was_given(name: str) -> None:
+    _, fingerprint = ensure_keypair(name)
+
+    assert ensure_keypair(name)[1] == fingerprint
