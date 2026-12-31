@@ -92,7 +92,7 @@ def _load_signer(path: Path, what: str) -> LocalSigner:
         err_console.print(f"[red]Failed to load {safe(what)}:[/red] {safe(exc)}", soft_wrap=True)
         if isinstance(exc, FileNotFoundError) and what == _SIGNING_KEY:
             made = nova_home() / "keys" / EVIDENCE_KEY_NAME
-            console.print(
+            err_console.print(
                 f"`nova init` creates a signing key at {safe(made)}; pass it with --key.",
                 soft_wrap=True,
             )
@@ -110,7 +110,7 @@ def _read_public_key(path: Path, what: str) -> bytes:
 
 
 def _advise_after_rotation(cause: Exception) -> None:
-    console.print(
+    err_console.print(
         "The rotation line is recorded. Fix what stopped the anchor "
         f"({safe(cause)}), then run the same command again.",
         soft_wrap=True,

@@ -570,7 +570,7 @@ def prompt_diff_cmd(
         elif stripped.startswith("+"):
             console.print(f"[green]{safe(stripped)}[/green]", soft_wrap=True)
         elif stripped.startswith("-"):
-            err_console.print(f"[red]{safe(stripped)}[/red]", soft_wrap=True)
+            console.print(f"[red]{safe(stripped)}[/red]", soft_wrap=True)
         elif stripped.startswith("@@"):
             console.print(f"[cyan]{safe(stripped)}[/cyan]", soft_wrap=True)
         else:
