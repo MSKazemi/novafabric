@@ -11,6 +11,15 @@ export function nextStatusFor(current: string): string {
   return 'staging';
 }
 
+/**
+ * Where "Promote" on a selection moves an asset, or null when it leaves it alone. The next
+ * step after production is archived, which is final and is not a promotion: it is taken one
+ * asset at a time, in the dialog that names it. Nothing follows archived.
+ */
+export function bulkTargetFor(current: string): string | null {
+  return current === 'production' || current === 'archived' ? null : nextStatusFor(current);
+}
+
 export function validTargetsFor(current: string): string[] {
   if (current === 'development') return ['staging', 'archived'];
   if (current === 'staging') return ['production', 'archived'];

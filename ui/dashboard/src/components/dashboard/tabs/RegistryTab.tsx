@@ -59,7 +59,9 @@ export default function RegistryTab({
   onNavigate?: (tab: Tab) => void;
 }) {
   const [search, setSearch] = useState('');
-  const [statusFilter, setStatusFilter] = useState<'all' | 'development' | 'staging' | 'production' | 'archived'>('all');
+  const [statusFilter, setStatusFilter] = useState<
+    'all' | 'development' | 'validated' | 'pending_approval' | 'staging' | 'production' | 'archived'
+  >('all');
 
   // Offset-paged asset list.
   const {
@@ -259,6 +261,8 @@ export default function RegistryTab({
         >
           <option value="all">all status</option>
           <option value="development">development</option>
+          <option value="validated">validated</option>
+          <option value="pending_approval">pending_approval</option>
           <option value="staging">staging</option>
           <option value="production">production</option>
           <option value="archived">archived</option>
