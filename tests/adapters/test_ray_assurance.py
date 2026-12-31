@@ -1,18 +1,22 @@
 """Offline assurance gates for the experimental Ray adapters. Ray is not needed."""
 from __future__ import annotations
 
+import socket
+import subprocess
 import sys
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 import yaml
+from typer.testing import CliRunner
 
 from novafabric.adapters import _capsule
 from novafabric.adapters.ray_core import capture_task, new_invocation
 from novafabric.adapters.ray_serve import capture_request, flush
 from novafabric.adapters.ray_train import capture_train_worker, record_checkpoint
 from novafabric.capture import finalize
+from novafabric.cli.main import app
 from novafabric.evidence import ray_attempts
 from novafabric.evidence.ray_attempts import aggregate_ray_attempts
 
@@ -156,3 +160,48 @@ def test_a_secret_across_the_cut_of_a_long_train_reference_is_not_stored_in_part
     ]
     assert len(entry["ref"]) <= 512
     assert _KEY[:12].encode() not in _stored(tmp_path)
+
+
+@pytest.mark.parametrize(
+    ("mode", "exit_code", "answer"),
+    [
+        ("forensic", 0, "Replay written"),
+        ("semantic", 0, "nothing to compare"),
+        ("exact", 1, "records no command"),
+        ("mocked", 1, "records no command"),
+        ("intervention", 1, "out of range"),
+    ],
+)
+def test_no_replay_mode_runs_a_captured_ray_task_again(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mode: str, exit_code: int, answer: str
+) -> None:
+    effects: list[str] = []  # stands for whatever the task does to the outside world
+
+    @capture_task("charge", data_dir=tmp_path / "store")
+    def charge() -> None:
+        effects.append("charged")
+
+    charge(nova_context=new_invocation())
+    (manifest,) = (tmp_path / "store").glob("*/capsule.yaml")
+    # Not a program: a label that says which function was captured.
+    assert yaml.safe_load(manifest.read_text(encoding="utf-8"))["command"] == ["@ray:charge"]
+    before = _stored(tmp_path / "store")
+    spec = tmp_path / "intervention.yaml"
+    spec.write_text("target: {event_index: 0}\nreplace_model_response: {text: other}\n")
+
+    reached: list[str] = []
+
+    def refused(*args: object, **_: object) -> None:
+        reached.append(repr(args))
+        raise OSError("refused by the test")
+
+    monkeypatch.setattr(socket.socket, "connect", refused)
+    monkeypatch.setattr(socket, "getaddrinfo", refused)
+    monkeypatch.setattr(subprocess, "Popen", refused)
+
+    extra = ["--intervention-file", str(spec)] if mode == "intervention" else []
+    result = CliRunner().invoke(app, ["replay", str(manifest.parent), "--mode", mode, *extra])
+
+    assert (result.exit_code, reached, effects) == (exit_code, [], ["charged"]), result.output
+    assert answer in " ".join(result.output.split())
+    assert _stored(tmp_path / "store") == before
