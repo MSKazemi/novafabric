@@ -3679,9 +3679,13 @@ def create_app(
             except PermissionError:
                 results = []  # nothing there can be read: the case says so
             # With a completeness assertion, the case also reads the capsule's streams.
-            asserted = os.path.lexists(cdir / "completeness.json")
+            # Listed like the results: through the held directory, never by path.
+            try:
+                top = list_capsule_dir_names(cdir, ".", operation="nova serve")
+            except PermissionError:
+                top = []
             return [
-                *(COVERAGE_FILES if asserted else ()),
+                *(COVERAGE_FILES if "completeness.json" in top else ()),
                 "capsule.yaml",
                 "completeness.json",
                 "criterion-bindings.json",
