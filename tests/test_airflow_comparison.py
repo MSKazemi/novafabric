@@ -228,6 +228,41 @@ def test_numbers_and_the_table() -> None:
     assert "| q | c | 1 correct, 1 wrong | not asked |" in score.table(cells, ["a", "b"])
 
 
+@pytest.mark.parametrize(
+    ("count", "ranks"),
+    [(1, None), (5, None), (6, (1, 6)), (10, (2, 9)), (30, (10, 21))],
+)
+def test_the_interval_of_a_median_is_two_of_the_samples(
+    count: int, ranks: tuple[int, int] | None
+) -> None:
+    values = [float(n) for n in range(count, 0, -1)]  # the value is its own rank
+    assert score.median_interval(values) == ranks
+
+
+def test_a_wider_level_needs_more_samples() -> None:
+    values = [float(n) for n in range(1, 9)]
+    assert score.median_interval(values, 0.95) == (1.0, 8.0)
+    assert score.median_interval(values, 0.999) is None
+
+
+def test_the_processor_time_has_its_own_table() -> None:
+    assert run.cpu_table([{"arm": "airflow"}]) == ""
+    rounds = [{"cpu": {"alone": [0.02] * 3, "captured": [0.5] * 3, "verify": [0.2] * 3}}] * 2
+    text = run.cpu_table(rounds)
+    assert "| the program under `nova capture` | 6 | 0.500 | 0.500 to 0.500 |" in text
+    assert "| `nova verify` of one capsule | 6 | 0.200 | 0.200 to 0.200 |" in text
+    few = run.cpu_table([{"cpu": {"alone": [0.1], "captured": [0.1], "verify": [0.1]}}])
+    assert "| the program alone | 1 | 0.100 | none to none |" in few
+
+
+def test_the_processor_time_of_a_command_and_of_its_failure() -> None:
+    env = dict(os.environ)
+    busy = [sys.executable, "-c", "sum(range(3_000_000))"]
+    assert run._cpu(busy, env) > 0
+    with pytest.raises(RuntimeError, match="exited 4"):
+        run._cpu([sys.executable, "-c", "raise SystemExit(4)"], env)
+
+
 def test_the_costs_name_the_offline_check_and_the_spread_of_the_rounds() -> None:
     def one(arm: str, seconds: list[float], checks: list[float]) -> dict[str, Any]:
         cost = {"seconds": seconds, "own_store_bytes": 1, "task_log_bytes": 1}

@@ -113,6 +113,8 @@ As `run.py` wrote them. There were three rounds, so "3 correct" means correct ea
   swap, or look like one.
 - `run.py` now also writes the commit, the offline check time, the spread of the rounds, and an
   archive of the stores.
+- It now also measures processor time, and gives each median a 95 % interval. Neither was in the
+  run of 2026-12-24.
 
 ## The arms
 
@@ -171,6 +173,17 @@ rank), the bytes of the store and of the task log per try, the time, bytes and p
 the installation, the settings, the commands, and the lines a DAG author writes. For NovaFabric
 also the time of one `nova verify` of one capsule. The raw samples are in `result.json`.
 
+Each median has a 95 % interval taken from two of the samples (order statistics, no assumed
+distribution), over the samples of all rounds. It treats the samples as independent, which runs on
+one machine are only roughly, so read it as a lower estimate of the spread. With fewer than six
+samples no such interval exists and the cell says `none`.
+
+**Processor time** (user and system) is measured apart from Airflow, after it is stopped: the same
+program alone and under `nova capture`, alternating, and one `nova verify` per capsule, as many
+times as `--samples`, in each round of the `novafabric` arm. It counts the process and the ones it
+waited for. It is not the processor time of an Airflow task: what Airflow's own processes use, and
+what the OpenLineage listener adds inside them, is not measured.
+
 ## Settings and their sources
 
 Each of the others runs with its documented, recommended configuration.
@@ -213,10 +226,11 @@ status is 0 when every round was measured, whoever does better, and 1 when one w
 - One machine, `airflow standalone`, a small synthetic program: no other executor, no load.
 - The "agent" is a program that prints one tool call. No model is called, and the agent
   tracing and durable retries of Airflow's Common AI provider are not covered.
-- Wall time only, no processor time. What a store leaks of a prompt or key is not measured.
+- Processor time only of the program and of NovaFabric's two commands, not of Airflow's tasks.
+  What a store leaks of a prompt or key is not measured.
 - NovaFabric is tested without author code, the other two with and without it.
 - What happens when capture itself fails is not measured (NovaFabric lets the task go on).
-- Three rounds show whether an answer is stable. They give no confidence interval: the lowest
-  and highest median of a round only show how far the rounds differ. The p95 of so few samples is
-  close to the slowest one.
+- Three rounds show whether an answer is stable. The interval of a median pools the samples of the
+  rounds; the lowest and highest median of a round show how far the rounds differ. The p95 of so
+  few samples is close to the slowest one.
 - NovaFabric's authors chose the questions. Corrections to the others' set-up are welcome.
