@@ -753,7 +753,7 @@ The HTTP response of `nova serve` repeats both for the whole request, as `schema
 With one capsule per trace (below), the response names a shared URL once and keeps the same 16
 entries; a URL that several capsules left unlisted is counted once for each in "and N more".
 
-**An export with no GenAI span** (experimental) writes no capsule. The answer is still `200`,
+**An export with no GenAI span** and no agentic-run approval (experimental) writes no capsule. The answer is still `200`,
 with `"spans_ingested": 0` and the OTLP field `partialSuccess`: `rejectedSpans` is the number of
 spans in the request and `errorMessage` says that none was imported. The server logs one warning
 with the counts, without span names. A collector that also sends ordinary spans to this endpoint
