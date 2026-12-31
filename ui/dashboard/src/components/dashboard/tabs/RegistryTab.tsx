@@ -414,6 +414,7 @@ export default function RegistryTab({
         <ApprovalsDialog
           asset={actions.approvalAsset}
           approvals={actions.approvals}
+          cutFrom={actions.approvalsCutFrom}
           required={actions.approvalsRequired}
           loading={actions.approvalsLoading}
           error={actions.approvalsError}

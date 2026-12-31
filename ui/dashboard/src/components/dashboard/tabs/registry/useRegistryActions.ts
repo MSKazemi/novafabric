@@ -66,6 +66,8 @@ export function useRegistryActions({
   const [approvals, setApprovals] = useState<ApprovalRecord[]>([]);
   const [approvalsRequired, setApprovalsRequired] = useState(1);
   const [approvalsSupported, setApprovalsSupported] = useState(true);
+  // Set when the server left older approvals out: how many are recorded in all.
+  const [approvalsCutFrom, setApprovalsCutFrom] = useState<number | null>(null);
   const [approvalsLoading, setApprovalsLoading] = useState(false);
   // A failed approvals read: the count is unknown, never "0 recorded".
   const [approvalsError, setApprovalsError] = useState<string | null>(null);
@@ -200,11 +202,13 @@ export function useRegistryActions({
   const onApprovalOpen = useCallback(async (a: AssetSummary) => {
     setApprovalAsset(a);
     setApprovals([]);
+    setApprovalsCutFrom(null);
     setApprovalsError(null);
     setApprovalsLoading(true);
     try {
       const res = await api.getApprovals(a.id);
       setApprovals(res.approvals);
+      setApprovalsCutFrom(res.approvals_truncated ? res.approvals_total ?? null : null);
       setApprovalsRequired(res.required);
       setApprovalsSupported(res.supported);
     } catch (e) {
@@ -234,6 +238,7 @@ export function useRegistryActions({
     try {
       const res = await api.getApprovals(approvalAsset.id);
       setApprovals(res.approvals);
+      setApprovalsCutFrom(res.approvals_truncated ? res.approvals_total ?? null : null);
       setApprovalsError(null);
     } catch (e) {
       setApprovals([]);
@@ -304,7 +309,7 @@ export function useRegistryActions({
     // unregister
     unregisterTarget, setUnregisterTarget, unregisterForce, setUnregisterForce, unregisterBusy, onUnregisterConfirm,
     // approvals
-    approvalAsset, setApprovalAsset, approvals, approvalsRequired, approvalsSupported,
+    approvalAsset, setApprovalAsset, approvals, approvalsCutFrom, approvalsRequired, approvalsSupported,
     approvalsLoading, approvalsError, approveRole, setApproveRole, approveNote, setApproveNote, approveBusy,
     onApprovalOpen, onApproveSubmit,
     // bulk

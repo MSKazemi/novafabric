@@ -7,6 +7,7 @@ import type { AssetSummary } from '../../../../lib/api';
 import type { ApprovalRecord } from './useRegistryActions';
 import LoadError from '../../../ui/LoadError';
 import OperationStatus from '../../../ui/OperationStatus';
+import PartNotice from '../../../ui/PartNotice';
 import { FIELD_EDGE } from '../../../../lib/fieldClass';
 import ActionGateNote, { useActionAvailability } from '../../../ui/ActionGateNote';
 import { FEATURE_CAPABILITY } from '../../../../lib/featureGate';
@@ -18,6 +19,7 @@ export default function ApprovalsDialog({
   required,
   loading,
   error = null,
+  cutFrom = null,
   role,
   setRole,
   note,
@@ -32,6 +34,8 @@ export default function ApprovalsDialog({
   loading: boolean;
   /** A failed approvals read: shown instead of a count, which is then unknown. */
   error?: string | null;
+  /** How many approvals are recorded, when `approvals` holds only the newest of them. */
+  cutFrom?: number | null;
   role: string;
   setRole: (v: string) => void;
   note: string;
@@ -67,9 +71,13 @@ export default function ApprovalsDialog({
           <div className="text-xs text-[var(--color-text-muted)]">
             {loading
               ? 'Loading approvals…'
-              : `${approvals.length} approval${approvals.length === 1 ? '' : 's'} recorded / ${required} required`
+              : `${cutFrom ?? approvals.length} approval${(cutFrom ?? approvals.length) === 1 ? '' : 's'} recorded / ${required} required`
             }
           </div>
+        )}
+
+        {!loading && !error && cutFrom != null && (
+          <PartNotice testId="approvals-part" shown={`Listing the newest ${approvals.length.toLocaleString('en-US')} of ${cutFrom.toLocaleString('en-US')}.`} />
         )}
 
         {/* Existing approvals list */}

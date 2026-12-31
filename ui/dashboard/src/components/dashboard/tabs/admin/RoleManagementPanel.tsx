@@ -101,7 +101,9 @@ export default function RoleManagementPanel({
       {rolesData?.server_mode && (
         <div className="flex items-center gap-2 mb-4">
           <span className="w-1.5 h-1.5 rounded-full bg-[var(--color-status-success)] shrink-0" aria-hidden="true" />
-          <span className="text-xs text-[var(--color-status-success)]">OIDC configured — {rolesData.roles.length} role(s) assigned</span>
+          <span className="text-xs text-[var(--color-status-success)]">OIDC configured — {rolesData.truncated
+              ? `more than ${rolesData.roles.length.toLocaleString('en-US')} role(s) assigned, not all listed here`
+              : `${rolesData.roles.length} role(s) assigned`}</span>
         </div>
       )}
       <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">

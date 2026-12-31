@@ -10,6 +10,7 @@ import LoadError from '../../../ui/LoadError';
 import { FEATURE_CAPABILITY } from '../../../../lib/featureGate';
 import { readFailureText } from '../../../../lib/capabilityState';
 import OperationStatus, { BusyDots } from '@/components/ui/OperationStatus';
+import PartNotice from '../../../ui/PartNotice';
 import { novaCommand, orPlaceholder } from '../../../../lib/shell';
 import { SERVER_QUEUE_DB, SERVER_STORE_NOTE } from './serverStores';
 
@@ -22,6 +23,8 @@ export default function EntityQueuePanel() {
   const [actionResult, setActionResult] = useState<string | null>(null);
 
   const [loadError, setLoadError] = useState<string | null>(null);
+  // Set when the server left pending items out: how many are pending in all.
+  const [cutFrom, setCutFrom] = useState<number | null>(null);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -30,9 +33,11 @@ export default function EntityQueuePanel() {
       const [statsR, listR] = await Promise.all([api.kgEntityQueueStats(), api.kgEntityQueueList()]);
       setStats(statsR);
       setItems(listR.items);
+      setCutFrom(listR.truncated ? listR.total ?? null : null);
     } catch (e) {
       setStats(null);
       setItems([]);
+      setCutFrom(null);
       setLoadError(readFailureText(e));
     } finally {
       setLoading(false);
@@ -92,6 +97,11 @@ export default function EntityQueuePanel() {
       {loadError !== null && <LoadError what="the queue" error={loadError} />}
       {!stats && !loading && loadError === null && (
         <p className="text-xs text-[var(--color-text-faint)]">Click Refresh to load queue.</p>
+      )}
+      {cutFrom !== null && (
+        <PartNotice testId="entity-queue-part" shown={`Showing ${items.length.toLocaleString('en-US')} of ${cutFrom.toLocaleString('en-US')} pending items.`}>
+          More appear as you approve or reject these.
+        </PartNotice>
       )}
       {items.length > 0 && (
         <div className="space-y-2 max-h-64 overflow-y-auto">

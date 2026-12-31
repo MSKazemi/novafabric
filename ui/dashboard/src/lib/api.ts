@@ -207,6 +207,8 @@ export interface ApiKeyRow {
 export interface AdminApiKeysResult {
   keys: ApiKeyRow[];
   total: number;
+  /** True when `keys` holds fewer than `total`. */
+  truncated?: boolean;
 }
 
 export interface RunSummary {
@@ -1220,6 +1222,8 @@ export interface TokenRecord {
 export interface TokensListResult {
   tokens: TokenRecord[];
   session_token_fingerprint: string;
+  /** True when older tokens are left out. */
+  truncated?: boolean;
 }
 
 export interface IssueTokenResult {
@@ -1240,6 +1244,8 @@ export interface RolesListResult {
   server_mode: boolean;
   roles: unknown[];
   message: string;
+  /** True when there are more assignments than `roles` holds. */
+  truncated?: boolean;
 }
 
 // ---------- B-1: cursor-based run search ----------
@@ -2551,7 +2557,7 @@ export const api = {
 
   // ---------- approvals (DD-4) ----------
   getApprovals: (assetId: string) =>
-    request<{ asset_id: string; approvals: Array<{ role: string; actor: string; note: string; approved_at: string }>; required: number; supported: boolean }>(
+    request<{ asset_id: string; approvals: Array<{ role: string; actor: string; note: string; approved_at: string }>; required: number; supported: boolean; approvals_total?: number; approvals_truncated?: boolean }>(
       `/api/assets/${encodeURIComponent(assetId)}/approvals`,
     ),
   approveAsset: (assetId: string, role: string, note = '', confirmed = true) =>
@@ -2782,7 +2788,7 @@ export const api = {
     }>('/v1/kg/query', { agent_id }),
   kgAudit: () => request<KgAudit>('/v1/kg/audit'),
   kgEntityQueueList: () =>
-    request<{ ok: boolean; count: number; items: Array<Record<string, unknown>> }>(
+    request<{ ok: boolean; count: number; items: Array<Record<string, unknown>>; total?: number; truncated?: boolean }>(
       '/api/kg/entity-queue'
     ),
   kgEntityQueueStats: () =>
