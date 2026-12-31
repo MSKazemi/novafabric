@@ -26,7 +26,7 @@ import logging
 from collections.abc import Callable
 from typing import Any
 
-from fastapi import APIRouter, Body, Depends, HTTPException
+from fastapi import APIRouter, Body, Depends, HTTPException, Request
 from pydantic import BaseModel
 
 from novafabric.retention.binding_holds import declared_binding_holds
@@ -46,7 +46,9 @@ from novafabric.retention.holds import (
 )
 from novafabric.serve.documented_refusals import documented_refusals
 from novafabric.serve.mutation_audit import unrecorded
+from novafabric.serve.reader_text import clean_record
 from novafabric.serve.refusal_text import hold_lock_refusal
+from novafabric.serve.shown_paths import full_paths
 
 logger = logging.getLogger(__name__)
 
@@ -152,7 +154,7 @@ def build_holds_router(
         },
         response_model=None,
     )
-    async def list_holds() -> dict[str, Any]:
+    async def list_holds(request: Request) -> dict[str, Any]:
         by_registry: dict[str, list[dict[str, Any]]] = {}
         try:
             holds = await asyncio.to_thread(read_holds_cut, MAX_LEDGER_BYTES, locations)
@@ -172,12 +174,18 @@ def build_holds_router(
         ]
         total_active = sum(len(r["holds"]) for r in registries)
         declared = await asyncio.to_thread(declared_binding_holds, extra_roots=locations)
-        return {
+        listed = {
             "total_active": total_active,
             "registries": registries,
             "binding_holds": list({h.hold_id: h.as_dict() for h in declared.holds}.values()),
             "binding_holds_unknown": [u.as_dict() for u in declared.unknown],
         }
+        if full_paths(request):
+            return listed
+        # A reason is what somebody wrote: below ``admin`` it is cleaned, as the
+        # other record reads do. Off the loop, the ledgers can be large.
+        cleaned: dict[str, Any] = await asyncio.to_thread(clean_record, listed)
+        return cleaned
 
     @router.post(
         "/api/holds",

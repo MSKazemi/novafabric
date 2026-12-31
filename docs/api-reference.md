@@ -1006,6 +1006,10 @@ The body is a JSON object with the parameters, `{}` when there are none, of at m
    other format or control characters) do not hide a shape from the rules; a word that nothing is taken from keeps them. **Cleaning catches known shapes
    only**: a secret, a name or a location written in another way is shown, and so are session ids. A path with
   a space in it can keep what follows the space.
+- **Hold reasons below `admin`.** `GET /api/holds` cleans its text in the same way: what
+  somebody wrote as the reason of a hold is not shown as stored. Registry names, hold ids,
+  dates and counts stay unless they match one of the shapes. `admin` gets the record as it
+  is stored. The same limits of the cleaning apply.
 - **View ids below `admin`.** The id of a saved view is made from its name. Where the cleaning changes the name or the
   id, `view-list`, `view-show`, the `view` of a `trend` and `GET`/`POST /api/views` show a stand-in,
   `view-withheld-` and 16 hex digits, and `cli_equivalent` and the file `path` read `[REDACTED]`. `view-show`,
