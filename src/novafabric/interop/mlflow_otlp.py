@@ -27,7 +27,12 @@ from collections.abc import Mapping
 from pathlib import Path
 from typing import Final
 
-from novafabric.interop.otlp_export import OtlpExportError, OtlpExportResult, export_capsule
+from novafabric.interop.otlp_export import (
+    OtlpEncoding,
+    OtlpExportError,
+    OtlpExportResult,
+    export_capsule,
+)
 
 _EXPERIMENT_HEADER: Final = "x-mlflow-experiment-id"
 _EXPERIMENT_ID: Final = re.compile(r"[0-9A-Za-z_-]{1,64}")
@@ -40,12 +45,14 @@ def export_to_mlflow(
     experiment_id: str,
     headers: Mapping[str, str] | None = None,
     timeout_s: float = 10.0,
+    encoding: OtlpEncoding = "json",
 ) -> OtlpExportResult:
     """Send the capsule's call metadata to an MLflow experiment, once.
 
     *endpoint* is the full traces URL, for example ``https://host/v1/traces``;
     nothing is appended. *headers* carries any authentication. A delivery
-    failure is reported in ``status``, not raised.
+    failure is reported in ``status``, not raised. *encoding* is that of
+    :func:`~novafabric.interop.otlp_export.export_capsule`.
 
     Raises:
         OtlpExportError: an experiment id that is missing, malformed or also
@@ -60,4 +67,6 @@ def export_to_mlflow(
     if any(name.lower() == _EXPERIMENT_HEADER for name in given):
         raise OtlpExportError(f"pass experiment_id, not the {_EXPERIMENT_HEADER} header")
     given[_EXPERIMENT_HEADER] = experiment_id
-    return export_capsule(capsule_dir, endpoint, headers=given, timeout_s=timeout_s)
+    return export_capsule(
+        capsule_dir, endpoint, headers=given, timeout_s=timeout_s, encoding=encoding
+    )

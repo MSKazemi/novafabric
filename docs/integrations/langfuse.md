@@ -82,6 +82,24 @@ The third column is what Langfuse says, read on the same day in its
 The exporter needs none of the SDKs. Langfuse releases often: 4.105.0 came out on the day of our test
 and was not tried.
 
+## Protobuf instead of JSON (experimental)
+
+Some receivers take binary OTLP only. Pass `encoding="protobuf"` to `export_capsule`,
+`deliver_capsule`, `ExportQueue` or `export_to_mlflow` to send the same request as
+`application/x-protobuf`:
+
+```python
+export_capsule(capsule, endpoint, headers=headers, encoding="protobuf")
+```
+
+It needs the `otlp` extra (`pip install 'novafabric[otlp]'`); without it the call raises
+`OtlpExportError` before anything is read or sent. What is sent and what is refused do not change.
+The 4 MiB limit counts the bytes of the chosen form. A 200 whose content type is not
+`application/x-protobuf` is `unconfirmed`, because an accepted protobuf reply can be empty.
+
+This form is tested against a local fake receiver only, not against any product. JSON stays the
+default.
+
 ## Retry, queue and receipt
 
 `novafabric.interop.otlp_delivery` sends the same request under the same refusals, retries it and

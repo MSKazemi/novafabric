@@ -604,9 +604,11 @@ A span whose time the capsule does not record, or records in a form OTLP cannot 
 without it, and `result.untimed_spans` counts those spans. That count is fixture-tested only; how
 MLflow shows such a span was not checked.
 
-- The server must accept OTLP/HTTP **JSON**. In MLflow's source as read on 2026-12-23, 3.19.0 does
-  and 3.6.0 accepts protobuf only, so it answers `rejected` (HTTP 400). Which release in between
-  added JSON was not checked. MLflow also needs a SQL backend store for OTLP traces.
+- The request is OTLP/HTTP **JSON** by default. In MLflow's source as read on 2026-12-23, 3.19.0
+  accepts it and 3.6.0 accepts protobuf only, so it answers `rejected` (HTTP 400). Which release in
+  between added JSON was not checked. For such a server, `encoding="protobuf"`
+  ([details](langfuse.md#protobuf-instead-of-json-experimental)) is meant to work; it was not run
+  against any MLflow version. MLflow also needs a SQL backend store for OTLP traces.
 - MLflow 3.19.0 does not report partial success: it accepts or fails the whole request. A receiver
   that does report it gives `status="partial"` with `rejected_spans`.
 - MLflow 3.19.0 stores a trace that is sent twice once, because the ids are the same. NovaFabric
