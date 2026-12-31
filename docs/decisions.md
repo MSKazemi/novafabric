@@ -126,7 +126,7 @@ process](governance/rfc-process.md), not an ADR. RFCs are public and live in
 | `ADR-0091` | eBPF agentless capture tier for non-Python and black-box agents | proposed | 2026-06-12 |
 | `ADR-0092` | Warm capture daemon (prefork resident emitter) | accepted | 2026-06-14 |
 | `ADR-0093` | Energy-Anchored Action Receipts | accepted | 2026-06-19 |
-| `ADR-0094` | Adversary-Anchored Accountability Ledger + Deterministic Replay Attestation | accepted | 2026-06-19 |
+| `ADR-0094` | Adversary-Anchored Accountability Ledger + replay determinism attestation | accepted | 2026-06-19 |
 | `ADR-0095` | Evidence-Grounded Safety-Case Compiler + Court-Admissible Evidence Binding | accepted | 2026-06-19 |
 | `ADR-0096` | Standard outer envelopes — DSSE / in-toto / SLSA / CloudEvents wrapping for NovaFabric evidence | accepted | 2026-07-01 |
 | `ADR-0097` | Verifiable, witness-cosigned transparency log for capsules, evidence and policy decisions | accepted | 2026-07-01 |
