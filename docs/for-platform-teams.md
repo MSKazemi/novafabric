@@ -84,15 +84,18 @@ What is **not** claimed:
 ## Operating it
 
 - [Operator guide](operator-guide.md) — deployment, configuration, backups.
-- [SLO catalog](slo.md) — the service levels the server mode is written against.
+- [SLO catalog](slo.md) — the published performance numbers, each marked gated, measured
+  or target.
 - [Support policy](support-policy.md) — version support windows and what "supported"
   means for a v0.x project.
 - [Benchmarks](benchmarks.md) — capture overhead, measured, with the command and
   hardware stated so you can reproduce it rather than trust it.
 
-**Failure posture:** by design, a NovaFabric component failing must not block your
-workload. If capture breaks, your job still runs. Verify this yourself — it is the
-single most important property for anyone putting this in a production path.
+**Failure posture:** by design, a NovaFabric component failing should not block your
+workload. There is one known exception: when the capsule directory cannot be created or
+written at start (a full disk, a read-only mount, no permission), `nova capture` exits with
+an error and does not run your command. Verify the failure cases you care about yourself —
+it is the single most important property for anyone putting this in a production path.
 
 ---
 
