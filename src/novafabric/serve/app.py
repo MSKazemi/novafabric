@@ -12933,7 +12933,8 @@ def create_app(
             "function": "wrap_agent",
             "framework": "AutoGen / pyautogen",
             "extra": None,
-            "package": "pyautogen",
+            # The distribution that ships `import autogen` (see the adapter).
+            "package": "autogen",
             "dists": ("pyautogen", "ag2", "autogen"),
         },
         {
