@@ -328,8 +328,8 @@ You will see one JSON record per LLM call, following the
 This record is what `nova replay` uses to mock the call (Step 6), and what
 `nova diff` aligns when comparing two runs (Step 7). Sampling parameters such as
 `temperature`, `top_p`, and `seed` are captured when the call sets them (this example
-sets only `max_tokens`), because the `exact` check looks for them. That check reports
-whether a byte-exact re-run would be possible and re-runs nothing.
+sets only `max_tokens`). Of these three, the `exact` check reads only `seed`. That check
+reports whether a byte-exact re-run would be possible and re-runs nothing.
 
 ### What NovaFabric captures automatically
 
