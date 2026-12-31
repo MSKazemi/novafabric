@@ -468,7 +468,7 @@ def _revoke_all_roles(
 
 
 def _block_refused_name(
-    request: Request, name: str, actor: str, *, db_path: Path | None
+    request: Request, name: str, actor: str, *, external_id: str | None, db_path: Path | None
 ) -> None:
     """De-provision *name*, which no user may be created under, before the create is refused.
 
@@ -479,7 +479,7 @@ def _block_refused_name(
         name, actor, oidc_configured=_oidc_configured(request), db_path=db_path
     )
     _remove_memberships(name, actor, db_path=db_path)
-    scim_store.block_user_name(name, db_path=db_path)
+    scim_store.block_user_name(name, external_id=external_id, db_path=db_path)
     scim_store.append_audit_event(
         actor=actor,
         operation="user.deactivate",
@@ -702,7 +702,9 @@ async def create_user(request: Request, actor: _Actor, db_path: DbPath) -> JSONR
             _refuse_new_user_name(name)
         except _ScimError:
             if not fields["active"]:
-                _block_refused_name(request, name, actor, db_path=db_path)
+                _block_refused_name(
+                    request, name, actor, external_id=fields["external_id"], db_path=db_path
+                )
             raise
     if not fields["active"] and not taken:
         # The new row refuses the credentials of this subject, who can have roles already:

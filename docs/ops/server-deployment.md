@@ -973,19 +973,26 @@ refused with a `400`.
 - It also removes **all** of the subject's workspace and organization
   memberships, each audited as `revoke_membership`. Reactivation does not put
   them back; grant them again. (**Experimental.**)
-- De-provisioning matches an OIDC token when its `sub` equals the SCIM `userName`;
-  users deactivated before memberships were removed this way keep their old
+- De-provisioning matches an OIDC token when its `sub` equals the SCIM `userName`,
+  or, for a `sub` that is no stored `userName`, the SCIM `externalId` (below).
+  Users deactivated before memberships were removed this way keep their old
   memberships until you remove them.
 - `active: false` also makes every OIDC token whose `sub` is that `userName`,
   every offline token (`nova server issue-token`) and every API key (`nova server
   api-key create`) whose subject or owner is that `userName` fail with `401`,
   including credentials minted with their own roles, which never read
-  `role_assignments`. The `sub` match is exact: if your IdP puts a value in
-  `sub` that differs from the SCIM `userName`, the server cannot link the two,
-  so disable the account at the IdP as well. Re-activating the user
+  `role_assignments`. Re-activating the user
   (`active: true`) makes them valid again until they expire; revoke them with
   `nova server revoke-token` or `nova server api-key revoke` if they should
   stay dead.
+- Some identity providers put another value than the `userName` in `sub`. An
+  OIDC token whose `sub` is no stored `userName` is also refused when every user
+  with that `externalId` is deactivated or deleted; an active user with the same
+  `externalId` lets it through. Both matches are exact. Have the IdP send the
+  value it puts in `sub` as `externalId`; a `PUT` without `externalId` clears it
+  and the link with it. If `sub` is neither value, the server cannot link the
+  two, so disable the account at the IdP as well. A user deleted before this
+  match existed left no `externalId` behind. (**Experimental.**)
 - A hard `DELETE` blocks the subject the same way: it leaves a tombstone row
   (table `scim_user_tombstones`, created with the other SCIM tables), so the
   deleted `userName`'s OIDC tokens, offline tokens and API keys keep failing with `401`.
