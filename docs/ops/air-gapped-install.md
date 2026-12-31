@@ -23,9 +23,11 @@ and all have documented offline modes or honest "not usable offline" answers
   update checks, no license keys, no seat/entitlement checks, no feature
   kill-switches, no phone-home — ever. This is an accepted ADR, not a
   default you must disable.
-- Every feature in the repository is usable in full, offline, under the
-  project license. Where a feature is withheld (e.g. SAML assertion
-  consumption returns 501), the gate is a dependency-*license* question
+- Every feature is under the project license, with no key or entitlement
+  check. A feature whose job is to talk to another service (a timestamp
+  authority, a cloud KMS, a webhook, Rekor) needs that service to be
+  reachable. Where a feature is withheld (e.g. SAML assertion consumption
+  returns 501), the gate is a dependency-*license* question
   (ADR-0024/ADR-0138 §D5), never an entitlement check.
 - Self-tracing ([ADR-0182](../decisions.md)
   D5) is opt-in, default OFF, and can only target the deployment's **own**
