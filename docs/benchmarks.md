@@ -1,7 +1,8 @@
 # Benchmarks
 
-Every number here is reproducible with a command on this page. **If you cannot
-re-run it, treat it as marketing, not measurement** — including these.
+Each section gives the command that re-runs its figures, or says that there is none.
+**If you cannot re-run a number, treat it as marketing, not measurement** — including
+these.
 
 Except where a section says otherwise, the figures below were measured on one machine on
 **2026-08-05** with NovaFabric **0.100.1**. They are *not* a promise about your hardware;
@@ -41,14 +42,18 @@ on a shared runner no longer decide its p95):
 ceiling — the gate is deliberately loose because it must also pass on a shared
 CI runner, and a gate that flakes gets ignored.
 
-**Read this honestly.** This is the *fixed* cost of a capture: process setup,
-hook installation, environment lock, redaction scan, and capsule write. It is
-essentially constant, so it shrinks against a longer workload: 168.8 ms is under
-half a percent of a 40-second agent run. It is measured inside a running Python
-process, so it is **not** the cost of the `nova capture` command. That was
+**Read this honestly.** This is the cost of capturing a run that records almost
+nothing: process setup, hook installation, environment lock, redaction scan, and
+capsule write. It does not grow with how long the workload runs, so it shrinks
+against a longer one: 168.8 ms is under half a percent of a 40-second agent run.
+What a run records does add to it, because the scan and the digests read the
+records and files (see [Redacting a run of tiny values](#redacting-a-run-of-tiny-values)).
+It is measured inside a running Python process, so it is **not** the cost of the
+`nova capture` command. That was
 [2.3 to 2.7 seconds](#openai-compatible-and-gemini-sdk-calls-experimental) in the
 measurement below, or 6 to 7 percent of the same 40 seconds. For a workload that
-finishes in 10 ms, either one dominates. **NovaFabric is not built for capturing 10 ms workloads.**
+finishes in 10 ms, either one dominates. **NovaFabric is not built for capturing
+10 ms workloads.**
 
 ### OpenAI-compatible and Gemini SDK calls (experimental)
 
@@ -219,9 +224,11 @@ p99 ≥ 200 ms tail alarm** (see [`slo.md`](slo.md)). The p99 used to be the gat
 shared CI runners it is decided by scheduler stalls (3 of 55 runs carried a >200 ms
 sample while their medians stayed under 10 ms), so it now warns instead of failing.
 
-This is an ECDSA P-256 DSSE signature over a Merkle root, so it is dominated by hashing the capsule
-rather than by the signature itself — expect it to scale with capsule size, not
-with the number of files.
+Each round times `NovaSeal.seal()` on a three-field manifest: one ECDSA P-256 DSSE
+signature and one append to the Merkle log in SQLite, with no timestamp. It reads no
+capsule file. Capture hashes the files when it writes their digests, before the seal,
+and that part grows with their size. A timestamp authority or a remote key adds
+network calls, which this does not measure.
 
 ## 3. Query engine — the measurement that changed a default
 
@@ -295,9 +302,11 @@ cd novafabric
 uv sync --all-extras
 
 make benchmark                  # seal latency, 100 rounds
-uv run pytest tests/bench/test_capture_overhead_gate.py   # capture overhead, 30 runs
+uv run pytest tests/bench/test_capture_overhead_gate.py \
+  --benchmark-json=capture.json  # capture overhead, 60 runs
 ```
 
-Both write a `--benchmark-json` artifact you can diff against these figures. If
+Both write a JSON artifact you can diff against these figures (`make benchmark`
+writes `.benchmark-results/seal_latency.json`). If
 your numbers differ substantially and your hardware is comparable,
 [that is a bug report we want](https://github.com/MSKazemi/novafabric/issues/new?template=bug_report.yml).
