@@ -9381,6 +9381,8 @@ Options:
 - `--out PATH` — also save a local copy of the manifest. That copy has no blobs beside it: verify it
   with `--dest <the export destination>`.
 - `--public-key-out PATH` — save the signer's public key PEM for recipients.
+  A `--out` or `--public-key-out` file that cannot be written is named on stderr after the
+  summary and the exit code is `1`; the batch is at the destination by then (works today).
 
 Verify offline (no NovaFabric service; extends `nova verify`):
 

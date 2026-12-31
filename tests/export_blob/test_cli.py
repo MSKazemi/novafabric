@@ -330,3 +330,39 @@ def test_a_folder_that_cannot_be_read_is_named(capsule_root: Path, tmp_path: Pat
     assert manifest["extensions"]["dev.novafabric.left_out"] == [  # type: ignore[index]
         {"directory": "run-closed", "reason": "cannot be read"}
     ]
+
+
+def test_a_local_copy_that_cannot_be_written_is_named(
+    capsule_root: Path, tmp_path: Path
+) -> None:
+    capsule = make_capsule(capsule_root, "run-a")
+    priv, _pub = _keys(tmp_path)
+    dest = tmp_path / "out"
+    folder = tmp_path / "a-folder"
+    folder.mkdir()
+    plain = tmp_path / "a-file"
+    plain.write_text("x")
+
+    result = runner.invoke(
+        app,
+        [
+            "export-blob",
+            "--dest",
+            str(dest),
+            "-c",
+            str(capsule),
+            "--key",
+            str(priv),
+            "--out",
+            str(folder),
+            "--public-key-out",
+            str(plain / "pub.pem"),
+        ],
+    )
+
+    assert isinstance(result.exception, SystemExit), result.exception
+    assert result.exit_code == 1, result.output
+    assert "Exported 1 capsule(s)" in result.output
+    assert "not written: --out" in result.output
+    assert "not written: --public-key-out" in result.output
+    assert (dest / MANIFEST_FILENAME).is_file()
