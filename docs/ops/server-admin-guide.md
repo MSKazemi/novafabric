@@ -819,9 +819,10 @@ Operating notes:
   cannot be redelivered (`409 not_redeliverable`, nothing is sent). A dead endpoint
   never delays or fails ingest (bounded queue, drop-with-audit on overflow).
   Scheduled retries are in-memory (P1) and are not resumed after a restart.
-  A shutdown ends the waiting rows `failed`, so redeliver them. A process that
-  was killed leaves them `pending`/`retrying`; redelivery accepts those once
-  they are more than an hour overdue.
+  A shutdown ends `failed` the rows waiting and the ones being sent, so redeliver
+  them. A process that was killed leaves them `pending`/`retrying`; redelivery
+  accepts those once they are more than an hour overdue. A process refuses one it
+  still holds itself; with several workers, another worker may still hold it.
   Up to four webhooks are sent to at once, each one delivery at a time, so one slow
   endpoint delays its own deliveries and not the others'. Each webhook has at most
   `queue_max` deliveries waiting for their first attempt and `queue_max` waiting for

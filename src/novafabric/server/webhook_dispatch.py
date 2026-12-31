@@ -22,9 +22,9 @@ Hard invariants, inherited from ADR-0137 D4:
 - A webhook disabled after an event was queued gets no further POSTs; its open
   rows end ``failed`` and can be redelivered once it is enabled again.
 - Scheduled retries live in dispatcher memory (P1 restart semantics) and are not
-  auto-resumed on startup. A shutdown ends its waiting rows ``failed``, so they
-  can be redelivered; a row a killed process left ``pending``/``retrying`` can be
-  once it is :data:`STALE_AFTER_S` overdue.
+  auto-resumed on startup. A shutdown ends ``failed`` the rows waiting and the
+  ones being sent, so they can be redelivered; a row a killed process left
+  ``pending``/``retrying`` can be once it is :data:`STALE_AFTER_S` overdue.
 - One slow endpoint holds one sender; the other webhooks' deliveries go on.
 - Each webhook has at most ``queue_max`` deliveries waiting for their first
   attempt and ``queue_max`` for a retry. Past that its row ends ``failed``
@@ -46,7 +46,7 @@ import sqlite3
 import threading
 import time
 from collections import OrderedDict
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta, timezone
 from functools import partial
@@ -176,14 +176,20 @@ class WebhookDispatcher:
         self._audit_log_path = audit_log_path
         self._backend = wrapping_backend
         self._queue: queue.Queue[Any] = queue.Queue(maxsize=self._config.queue_max)
-        self._attempts: list[_Attempt] = []  # heap, guarded by _lock
-        self._in_flight: set[str] = set()  # hooks with a POST running, guarded by _lock
+        # One heap per webhook, so a busy webhook's backlog is not walked to find
+        # another's next attempt. Guarded by _lock.
+        self._attempts: dict[str, list[_Attempt]] = {}
+        # hook_id -> delivery_id of the POST running, guarded by _lock
+        self._in_flight: dict[str, str] = {}
         self._stopping = False  # guarded by _lock: nothing is sent or retried once set
         self._lock = threading.Lock()
         self._seq = itertools.count()
         self._thread: threading.Thread | None = None
+        self._count_lock = threading.Lock()  # enqueue_event runs on request threads
         self._dropped = 0
         self._last_overflow_audit = float("-inf")
+        self._backlogged = 0  # worker thread only, like the dict below
+        self._last_backlog_audit: dict[str, float] = {}
         # (event_type, subject_ref) -> monotonic time of last delivery match.
         self._dedup: OrderedDict[tuple[str, str], float] = OrderedDict()
 
@@ -224,12 +230,33 @@ class WebhookDispatcher:
         with self._lock:
             if self._in_flight:
                 return True
-            return bool(self._attempts) and self._attempts[0].due <= time.monotonic()
+            now = time.monotonic()
+            return any(heap[0].due <= now for heap in self._attempts.values())
+
+    def _queued(self) -> Iterator[_Attempt]:
+        """Every attempt not yet started. Holds _lock."""
+        return itertools.chain.from_iterable(self._attempts.values())
+
+    def _push(self, attempt: _Attempt) -> None:
+        """Queue *attempt* for its webhook. Holds _lock."""
+        heapq.heappush(self._attempts.setdefault(attempt.hook_id, []), attempt)
+
+    def _holds(self, delivery_id: str) -> bool:
+        """True while this process still means to send the delivery, or is sending it."""
+        with self._lock:
+            return delivery_id in self._in_flight.values() or any(
+                attempt.delivery_id == delivery_id for attempt in self._queued()
+            )
 
     def _fail_waiting(self, *, drain_queue: bool) -> None:
-        """End what this process will not send: nothing resumes it after a restart."""
+        """End what this process has not finished: nothing resumes it after a restart.
+
+        A POST that outlived the time limit is ended too; if its sender still gets an
+        answer, that outcome is written over this one.
+        """
         with self._lock:
-            waiting = [attempt.delivery_id for attempt in self._attempts]
+            waiting = [attempt.delivery_id for attempt in self._queued()]
+            sending = [each for each in self._in_flight.values() if each not in waiting]
             self._attempts.clear()
         unmatched = 0
         # Only of a worker that has ended: a running one still needs its stop marker.
@@ -246,21 +273,25 @@ class WebhookDispatcher:
                 resource_id="shutdown",
                 details={"reason": "server stopped", "dropped_total": unmatched},
             )
-        if not waiting:
+        self._fail_open(waiting, "the server stopped before delivery")
+        self._fail_open(sending, "the server stopped while this delivery was being sent")
+
+    def _fail_open(self, delivery_ids: list[str], error: str) -> None:
+        if not delivery_ids:
             return
         try:
             _with_retries(
                 partial(
                     store.fail_open_deliveries,
-                    waiting,
-                    error="the server stopped before delivery",
+                    delivery_ids,
+                    error=error,
                     db_path=self._db_path,
                 )
             )
         except Exception as exc:  # noqa: BLE001 -- a shutdown goes on
             logger.warning(
-                "webhook: %d waiting deliveries could not be marked failed (%s)",
-                len(waiting),
+                "webhook: %d open deliveries could not be marked failed (%s)",
+                len(delivery_ids),
                 type(exc).__name__,
             )
 
@@ -271,7 +302,7 @@ class WebhookDispatcher:
 
     def pending_attempts(self) -> int:
         with self._lock:
-            return len(self._attempts)
+            return sum(len(heap) for heap in self._attempts.values())
 
     # -- request-path API (never blocks, never raises) ---------------------
 
@@ -349,9 +380,10 @@ class WebhookDispatcher:
 
         Allowed only on terminal ``failed`` (or ``dropped``-with-payload) rows
         (spec), or on a ``pending``/``retrying`` row left behind by a process
-        that was killed; the stored payload is re-posted on the same row and
-        ``redelivery_of`` records the manual redelivery. A payload the log could
-        not hold whole is refused: it would reach the receiver as cut JSON.
+        that was killed, never one this process still holds; the stored payload is
+        re-posted on the same row and ``redelivery_of`` records the manual
+        redelivery. A payload the log could not hold whole is refused: it would
+        reach the receiver as cut JSON.
         """
         row = store.get_delivery(delivery_id, db_path=self._db_path)
         if row["hook_id"] != hook_id:
@@ -359,7 +391,9 @@ class WebhookDispatcher:
                 f"delivery '{delivery_id}' does not belong to webhook '{hook_id}'"
             )
         closed = row["status"] in ("failed", "dropped")
-        if not (closed or self._left_behind(row)) or not row["payload"]:
+        # A long backlog makes a row overdue while it still waits here: not left behind.
+        left = self._left_behind(row) and not self._holds(delivery_id)
+        if not (closed or left) or not row["payload"]:
             raise store.NotRedeliverableError(
                 f"delivery '{delivery_id}' is {row['status']!r}; only terminal "
                 f"'failed' (or 'dropped' with a stored payload) rows, and open rows "
@@ -431,7 +465,7 @@ class WebhookDispatcher:
                 attempt, wait = self._pop_ready()
                 if attempt is None:
                     return wait
-                self._in_flight.add(attempt.hook_id)
+                self._in_flight[attempt.hook_id] = attempt.delivery_id
             sender = threading.Thread(
                 target=self._send_one,
                 args=(attempt,),
@@ -443,28 +477,26 @@ class WebhookDispatcher:
             except RuntimeError as exc:  # no thread to be had: try again later
                 logger.warning("webhook sender could not start: %s", exc)
                 with self._lock:
-                    self._in_flight.discard(attempt.hook_id)
-                    heapq.heappush(self._attempts, attempt)
+                    self._in_flight.pop(attempt.hook_id, None)
+                    self._push(attempt)
                 return 0.2
 
     def _pop_ready(self) -> tuple[_Attempt | None, float]:
         """The oldest due attempt of an idle webhook, or how long to wait. Holds _lock."""
+        heads = [
+            heap[0] for hook_id, heap in self._attempts.items() if hook_id not in self._in_flight
+        ]
+        if not heads:
+            return None, 0.2
+        first = min(heads)
         now = time.monotonic()
-        held: list[_Attempt] = []
-        found: _Attempt | None = None
-        wait = 0.2
-        while self._attempts:
-            if self._attempts[0].due > now:
-                wait = min(self._attempts[0].due - now, wait)
-                break
-            attempt = heapq.heappop(self._attempts)
-            if attempt.hook_id not in self._in_flight:
-                found = attempt
-                break
-            held.append(attempt)
-        for attempt in held:
-            heapq.heappush(self._attempts, attempt)
-        return found, wait
+        if first.due > now:
+            return None, min(first.due - now, 0.2)
+        heap = self._attempts[first.hook_id]
+        heapq.heappop(heap)
+        if not heap:
+            del self._attempts[first.hook_id]
+        return first, 0.2
 
     def _send_one(self, attempt: _Attempt) -> None:
         try:
@@ -477,15 +509,15 @@ class WebhookDispatcher:
             )
         finally:
             with self._lock:
-                self._in_flight.discard(attempt.hook_id)
+                self._in_flight.pop(attempt.hook_id, None)
             self._dispatch_due()  # not left to the worker's next look
 
     def _waiting(self, hook_id: str, *, retries: bool) -> int:
         """Attempts of *hook_id* not yet started: retries, or first attempts. Holds _lock."""
         return sum(
             1
-            for attempt in self._attempts
-            if attempt.hook_id == hook_id and (attempt.chain_attempt > 0) == retries
+            for attempt in self._attempts.get(hook_id, ())
+            if (attempt.chain_attempt > 0) == retries
         )
 
     def _process_event(self, task: _EventTask) -> None:
@@ -539,7 +571,7 @@ class WebhookDispatcher:
                 self._record_lost_event(event_type, event_id, hook_id, exc)
                 continue
             if backlogged:
-                self._on_overflow(event_type, event_id)
+                self._on_backlog(hook_id, event_type, event_id)
                 self._end_unsent(delivery_id)
                 continue
             self._schedule_chain(
@@ -641,7 +673,7 @@ class WebhookDispatcher:
             chain_start=now,
         )
         with self._lock:
-            heapq.heappush(self._attempts, attempt)
+            self._push(attempt)
 
     def _attempt(self, attempt: _Attempt) -> None:
         try:
@@ -764,7 +796,7 @@ class WebhookDispatcher:
                         self._waiting(attempt.hook_id, retries=True) >= self._config.queue_max
                     )
                     if not (stopping or full):
-                        heapq.heappush(self._attempts, retry)
+                        self._push(retry)
                 if stopping:
                     error = f"the server stopped before a retry: {result.error}"
                 elif full:
@@ -790,16 +822,25 @@ class WebhookDispatcher:
                 db_path=self._db_path,
             )
         )
+        if status == "retrying":
+            # A shutdown between the push and the write above ended the row, and
+            # the write opened it again with no attempt behind it.
+            with self._lock:
+                stopped = self._stopping
+            if stopped:
+                self._fail_open([attempt.delivery_id], "the server stopped before a retry")
 
     # -- overflow + audit --------------------------------------------------
 
     def _on_overflow(self, event_type: str, event_id: str) -> None:
         """Drop with audit: one ``webhook.queue.overflow`` entry per window."""
-        self._dropped += 1
-        now = time.monotonic()
-        if now - self._last_overflow_audit < self._config.overflow_audit_window_s:
-            return
-        self._last_overflow_audit = now
+        with self._count_lock:
+            self._dropped += 1
+            dropped = self._dropped
+            now = time.monotonic()
+            if now - self._last_overflow_audit < self._config.overflow_audit_window_s:
+                return
+            self._last_overflow_audit = now
         self._audit(
             "webhook.queue.overflow",
             actor="webhook-dispatcher",
@@ -807,7 +848,32 @@ class WebhookDispatcher:
             details={
                 "event_type": event_type,
                 "queue_max": self._config.queue_max,
-                "dropped_total": self._dropped,
+                "dropped_total": dropped,
+            },
+        )
+
+    def _on_backlog(self, hook_id: str, event_type: str, event_id: str) -> None:
+        """Audit a delivery closed because its webhook's backlog is full.
+
+        Its own window, per webhook: one slow endpoint must not use up the entry
+        that says an event was dropped for every webhook. Worker thread only.
+        """
+        self._backlogged += 1
+        now = time.monotonic()
+        last = self._last_backlog_audit.get(hook_id, float("-inf"))
+        if now - last < self._config.overflow_audit_window_s:
+            return
+        self._last_backlog_audit[hook_id] = now
+        self._audit(
+            "webhook.queue.overflow",
+            actor="webhook-dispatcher",
+            resource_id=event_id,
+            details={
+                "hook_id": hook_id,
+                "reason": "backlog full",
+                "event_type": event_type,
+                "queue_max": self._config.queue_max,
+                "closed_total": self._backlogged,
             },
         )
 
