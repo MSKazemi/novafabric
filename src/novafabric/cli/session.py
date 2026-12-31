@@ -57,6 +57,8 @@ from novafabric.session import (
 
 session_app = typer.Typer(no_args_is_help=True)
 console = Console(emoji=False)
+# Errors go to stderr, so that ``--json`` output on stdout stays parseable.
+err_console = Console(emoji=False, stderr=True)
 
 _SESSION_DIR_HELP = (
     "Root directory holding session manifests. Defaults to "
@@ -176,7 +178,7 @@ def add_cmd(
     capsule_dir = capsule_ref_path(capsule, default_capsule_dir())
     if not capsule_dir.is_dir():
         looked_up = f", and no {capsule_dir}" if capsule_dir != Path(capsule) else ""
-        console.print(
+        err_console.print(
             f"[red]Capsule not found:[/red] {escape(capsule)} (not a directory{escape(looked_up)})"
         )
         raise typer.Exit(code=1)
@@ -188,7 +190,7 @@ def add_cmd(
             )
             save_session(manifest, root=session_dir)
     except SessionError as exc:
-        console.print(f"[red]Session error:[/red] {escape(str(exc))}")
+        err_console.print(f"[red]Session error:[/red] {escape(str(exc))}")
         raise typer.Exit(code=1) from exc
     console.print(
         f"[green]✓[/green] Added run {escape(member.run_id)} to session {escape(session_id)} "
@@ -277,7 +279,7 @@ def reindex_cmd(
     try:
         report = rebuild_index(root=session_dir)
     except SessionError as exc:
-        console.print(f"[red]Session index error:[/red] {escape(str(exc))}")
+        err_console.print(f"[red]Session index error:[/red] {escape(str(exc))}")
         raise typer.Exit(code=1) from exc
     if json_output:
         emit_json(report.model_dump_json())
@@ -349,7 +351,7 @@ def export_cmd(
             allow_unsafe_skips=allow_unsafe_skips,
         )
     except SessionError as exc:
-        console.print(f"[red]Session bundle error:[/red] {escape(str(exc))}")
+        err_console.print(f"[red]Session bundle error:[/red] {escape(str(exc))}")
         raise typer.Exit(code=1) from exc
     if json_output:
         emit_json(report.model_dump_json())
@@ -422,7 +424,7 @@ def import_cmd(
     try:
         result = import_session_bundle(bundle, root=session_dir)
     except SessionError as exc:
-        console.print(f"[red]Session import error:[/red] {escape(str(exc))}")
+        err_console.print(f"[red]Session import error:[/red] {escape(str(exc))}")
         raise typer.Exit(code=1) from exc
     console.print(
         f"[green]✓[/green] Imported session {escape(result.session_id)} "
@@ -462,7 +464,7 @@ def show_cmd(
     try:
         manifest = load_session(session_id, root=session_dir)
     except SessionError as exc:
-        console.print(f"[red]Session error:[/red] {escape(str(exc))}")
+        err_console.print(f"[red]Session error:[/red] {escape(str(exc))}")
         raise typer.Exit(code=1) from exc
 
     if capsule_dir is None:
@@ -745,7 +747,7 @@ def replay_cmd(
         capsule_dir = default_capsule_dir()
     pins = _parse_turn_modes(turn_mode or [])
     if require_faithful and any(m != "mocked" for m in (mode.value, *pins.values())):
-        console.print("[red]--require-faithful only applies to --mode mocked[/red]")
+        err_console.print("[red]--require-faithful only applies to --mode mocked[/red]")
         raise typer.Exit(code=1)
     base = output_dir or default_replays_dir()
     try:
@@ -776,7 +778,7 @@ def replay_cmd(
             turn_modes=pins,
         )
     except SessionError as exc:
-        console.print(f"[red]Session replay error:[/red] {escape(str(exc))}")
+        err_console.print(f"[red]Session replay error:[/red] {escape(str(exc))}")
         raise typer.Exit(code=1) from exc
 
     result_path = write_session_replay_result(result, base / f"session-replay-{new_ulid()}")

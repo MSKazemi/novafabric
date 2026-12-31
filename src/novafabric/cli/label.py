@@ -56,6 +56,8 @@ from novafabric._command_line import nova_command
 from novafabric.cli._markup import safe as escape
 
 console = Console(emoji=False)
+# Errors go to stderr, so that ``--json`` output on stdout stays parseable.
+err_console = Console(emoji=False, stderr=True)
 
 label_app = typer.Typer(
     name="label",
@@ -85,7 +87,7 @@ def _exit_for_signer_error(exc: Exception) -> typer.Exit:
     """Print a maker-checker trust failure and map it to the ``nova promote`` exit code."""
     from novafabric.registry.signers import SignerVerificationError  # noqa: PLC0415
 
-    console.print(f"[red]{escape(str(exc))}[/red]", soft_wrap=True)
+    err_console.print(f"[red]{escape(str(exc))}[/red]", soft_wrap=True)
     if isinstance(exc, SignerVerificationError) and exc.party == "approver":
         return typer.Exit(code=EXIT_APPROVAL_SIGNATURE)
     if isinstance(exc, SignerVerificationError) and exc.party == "proposer":
@@ -184,7 +186,7 @@ def label_set_cmd(
             reason=reason,
         )
     except (LabelError, ValueError) as exc:
-        console.print(f"[red]{escape(str(exc))}[/red]")
+        err_console.print(f"[red]{escape(str(exc))}[/red]")
         raise typer.Exit(code=1) from None
 
     if json_output:
@@ -232,7 +234,7 @@ def label_get_cmd(
     try:
         record = get_label(asset_name, label, asset_type=asset_type)
     except (LabelError, ValueError) as exc:
-        console.print(f"[red]{escape(str(exc))}[/red]")
+        err_console.print(f"[red]{escape(str(exc))}[/red]")
         raise typer.Exit(code=1) from None
 
     if json_output:
@@ -319,7 +321,7 @@ def label_history_cmd(
     try:
         records = label_history(asset_name, label)
     except (LabelError, ValueError) as exc:
-        console.print(f"[red]{escape(str(exc))}[/red]")
+        err_console.print(f"[red]{escape(str(exc))}[/red]")
         raise typer.Exit(code=1) from None
 
     if json_output:
@@ -464,10 +466,10 @@ def label_protect_cmd(
                 identity=identity or getpass.getuser(),
             )
         except (LabelError, ValueError) as exc:
-            console.print(f"[red]{escape(str(exc))}[/red]", soft_wrap=True)
+            err_console.print(f"[red]{escape(str(exc))}[/red]", soft_wrap=True)
             raise typer.Exit(code=1) from None
         except (SignerVerificationError, KeyNotFoundError) as exc:
-            console.print(
+            err_console.print(
                 f"[red]'{escape(label)}' on '{escape(asset_name)}' is protected: "
                 "removing or weakening the protection is maker-checker (ADR-0114), "
                 "and the proposal could not be signed by a trusted maker.[/red]",
@@ -490,7 +492,7 @@ def label_protect_cmd(
         )
         return
     except (LabelError, ValueError) as exc:
-        console.print(f"[red]{escape(str(exc))}[/red]")
+        err_console.print(f"[red]{escape(str(exc))}[/red]")
         raise typer.Exit(code=1) from None
 
     if json_output:
@@ -564,7 +566,7 @@ def label_propose_move_cmd(
             identity=identity or getpass.getuser(),
         )
     except (LabelError, ValueError) as exc:
-        console.print(f"[red]{escape(str(exc))}[/red]")
+        err_console.print(f"[red]{escape(str(exc))}[/red]")
         raise typer.Exit(code=1) from None
     except (SignerVerificationError, KeyNotFoundError) as exc:
         raise _exit_for_signer_error(exc) from None
@@ -653,7 +655,7 @@ def label_approve_move_cmd(
             )
             return
     except (LabelError, ValueError) as exc:
-        console.print(f"[red]{escape(str(exc))}[/red]", soft_wrap=True)
+        err_console.print(f"[red]{escape(str(exc))}[/red]", soft_wrap=True)
         raise typer.Exit(code=1) from None
     except (SignerVerificationError, KeyNotFoundError) as exc:
         raise _exit_for_signer_error(exc) from None
@@ -667,7 +669,7 @@ def label_approve_move_cmd(
             note=note,
         )
     except (LabelError, ValueError) as exc:
-        console.print(f"[red]{escape(str(exc))}[/red]")
+        err_console.print(f"[red]{escape(str(exc))}[/red]")
         raise typer.Exit(code=1) from None
     except (SignerVerificationError, KeyNotFoundError) as exc:
         raise _exit_for_signer_error(exc) from None
@@ -766,7 +768,7 @@ def label_status_cmd(
     try:
         status = label_status(asset_name, label)
     except (LabelError, ValueError) as exc:
-        console.print(f"[red]{escape(str(exc))}[/red]")
+        err_console.print(f"[red]{escape(str(exc))}[/red]")
         raise typer.Exit(code=1) from None
 
     if json_output:

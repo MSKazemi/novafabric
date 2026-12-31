@@ -399,7 +399,7 @@ def status_cmd(
     try:
         report = build_pii_status(capsule, capsule_dir=capsule_dir)
     except PIIStatusError as exc:
-        console.print(f"[red]✗[/red] {escape(exc)}")
+        err_console.print(f"[red]✗[/red] {escape(exc)}")
         raise typer.Exit(code=1) from exc
 
     if report.capsule_dir:

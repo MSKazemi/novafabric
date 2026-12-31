@@ -119,6 +119,8 @@ from novafabric.storage._retention import (
 )
 
 console = Console(emoji=False)
+# Errors go to stderr, so that ``--json`` output on stdout stays parseable.
+err_console = Console(emoji=False, stderr=True)
 
 app = typer.Typer(
     help=(
@@ -186,7 +188,7 @@ def _resolve_registry_files(
                 if path != canonical_worm:
                     warn_legacy_registry_file(path, canonical_worm, used=True)
     except InvalidRegistryNameError as exc:
-        console.print(f"[red]✗[/red] {escape(exc)}")
+        err_console.print(f"[red]✗[/red] {escape(exc)}")
         raise typer.Exit(code=1) from exc
     except RegistryStateUnreadableError as exc:
         _refuse(f"{POLICY_UNAVAILABLE}: {exc}")
@@ -199,7 +201,7 @@ def _resolve_registry_files(
 
 def _refuse(message: str) -> NoReturn:
     """Print a fail-closed refusal and exit 1 before anything is acted on."""
-    console.print(
+    err_console.print(
         f"[red]✗[/red] {escape(message)}\n"
         "  Nothing was planned or applied. Repair or restore the file "
         "(docs/ops/backup-restore.md, 'Unreadable WORM or retention-policy files').",
@@ -298,7 +300,7 @@ def _read_active_hold_ids(
     try:
         return active_hold_ids(registry, extra_roots=locations)
     except InvalidRegistryNameError as exc:
-        console.print(f"[red]✗[/red] {escape(exc)}")
+        err_console.print(f"[red]✗[/red] {escape(exc)}")
         raise typer.Exit(code=1) from exc
 
 
@@ -521,7 +523,7 @@ def _load_bindings_or_exit(policy: Path) -> list[RetentionBinding]:
         _refuse(f"{POLICY_UNAVAILABLE}: retention policy {policy} cannot be read: {exc}")
     except ValueError as exc:
         # The ValidationError text quotes the file's own values: never Rich markup.
-        console.print(f"[red]✗[/red] {escape(str(exc))}", soft_wrap=True)
+        err_console.print(f"[red]✗[/red] {escape(str(exc))}", soft_wrap=True)
         raise typer.Exit(code=1) from exc
     except (OSError, yaml.YAMLError, RecursionError) as exc:
         _refuse(f"{POLICY_UNAVAILABLE}: retention policy {policy} cannot be read: {exc}")
@@ -533,7 +535,7 @@ def _load_options_or_exit(policy: Path) -> SweepOptions:
     except RetentionPolicyFileError as exc:  # a FIFO, device or oversized entry
         _refuse(f"{POLICY_UNAVAILABLE}: retention policy {policy} cannot be read: {exc}")
     except ValueError as exc:
-        console.print(f"[red]✗[/red] {escape(str(exc))}", soft_wrap=True)
+        err_console.print(f"[red]✗[/red] {escape(str(exc))}", soft_wrap=True)
         raise typer.Exit(code=1) from exc
     except (OSError, yaml.YAMLError, RecursionError) as exc:
         _refuse(f"{POLICY_UNAVAILABLE}: retention policy {policy} cannot be read: {exc}")
@@ -751,7 +753,7 @@ def _build_plan(
         try:
             wanted = RetentionAction(action_filter)
         except ValueError as exc:
-            console.print(
+            err_console.print(
                 f"[red]✗[/red] unknown action {escape(repr(action_filter))}; "
                 "expected expire-metadata | purge | crypto-shred"
             )
@@ -1094,7 +1096,7 @@ def apply_cmd(
                 retention_months_from_env() if needs_shred else DEFAULT_RETENTION_MONTHS
             )
         except ValueError as exc:
-            console.print(f"[red]✗[/red] {escape(str(exc))}")
+            err_console.print(f"[red]✗[/red] {escape(str(exc))}")
             raise typer.Exit(code=1) from exc
     if needs_shred:  # before the question: the answer may destroy a key
         typer.echo(
@@ -1109,7 +1111,7 @@ def apply_cmd(
             "Run with --dry-run to preview."
         )
         if not typer.confirm(f"Apply {due_count} retention action(s)?"):
-            console.print("[red]Aborted:[/red] no action taken.")
+            err_console.print("[red]Aborted:[/red] no action taken.")
             raise typer.Exit(code=1)
 
     dek_store: DEKStore | None = None
@@ -1441,7 +1443,7 @@ def explain_cmd(
     items = enumerate_capsules(resolved_dir)
     item = next((i for i in items if i.item_id == capsule_id), None)
     if item is None:
-        console.print(
+        err_console.print(
             f"[red]✗[/red] capsule {escape(repr(capsule_id))} not found in {escape(resolved_dir)}"
         )
         raise typer.Exit(code=1)

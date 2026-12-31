@@ -58,6 +58,8 @@ from novafabric.eval.annotation_queue import (
 from novafabric.eval.score_config import ScoreConfigViolation
 
 console = Console(emoji=False)
+# Errors go to stderr, so that ``--json`` output on stdout stays parseable.
+err_console = Console(emoji=False, stderr=True)
 
 annotate_app = typer.Typer(
     name="annotate",
@@ -85,7 +87,7 @@ def _default_identity() -> str:
 
 
 def _fail(exc: Exception) -> NoReturn:
-    console.print(f"[red]{safe(exc)}[/red]")
+    err_console.print(f"[red]{safe(exc)}[/red]")
     raise typer.Exit(code=1) from exc
 
 

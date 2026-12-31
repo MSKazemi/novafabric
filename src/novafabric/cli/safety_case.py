@@ -62,7 +62,7 @@ def _resolve_capsule(ref: str) -> Path:
     candidate = Path(ref)
     if candidate.is_dir() and (candidate / "capsule.yaml").exists():
         return candidate
-    console.print(f"[red]Not a valid capsule directory: {safe(ref)}[/red]")
+    err_console.print(f"[red]Not a valid capsule directory: {safe(ref)}[/red]")
     raise typer.Exit(code=1)
 
 
@@ -73,12 +73,12 @@ def _load_case(case_file: Path) -> SafetyCase:
     the read forever); an unreadable or non-UTF-8 file is a named error.
     """
     if not case_file.exists():
-        console.print(
+        err_console.print(
             f"[red]Safety-case file not found: {escape(str(case_file))}[/red]", soft_wrap=True
         )
         raise typer.Exit(code=1)
     if not case_file.is_file():
-        console.print(
+        err_console.print(
             f"[red]Safety-case path is not a regular file: {escape(str(case_file))}[/red]",
             soft_wrap=True,
         )
@@ -87,22 +87,22 @@ def _load_case(case_file: Path) -> SafetyCase:
         data = json.loads(case_file.read_text(encoding="utf-8"))
     except (OSError, UnicodeDecodeError) as exc:
         reason = exc.strerror if isinstance(exc, OSError) else "not UTF-8 text"
-        console.print(
+        err_console.print(
             f"[red]Cannot read safety-case file {escape(str(case_file))}:[/red] "
             f"{escape(reason or type(exc).__name__)}",
             soft_wrap=True,
         )
         raise typer.Exit(code=1) from exc
     except RecursionError as exc:
-        console.print("[red]Malformed safety-case JSON:[/red] nested too deeply")
+        err_console.print("[red]Malformed safety-case JSON:[/red] nested too deeply")
         raise typer.Exit(code=1) from exc
     except json.JSONDecodeError as exc:
-        console.print(f"[red]Malformed safety-case JSON:[/red] {safe(exc)}")
+        err_console.print(f"[red]Malformed safety-case JSON:[/red] {safe(exc)}")
         raise typer.Exit(code=1) from exc
     try:
         return SafetyCase.model_validate(data)
     except ValueError as exc:
-        console.print(f"[red]Invalid safety case:[/red] {safe(exc)}")
+        err_console.print(f"[red]Invalid safety case:[/red] {safe(exc)}")
         raise typer.Exit(code=1) from exc
 
 
@@ -151,15 +151,15 @@ def build_cmd(
     try:
         keys = [read_regular_bytes(path) for path in replay_pubkey or []]
     except OSError as exc:
-        console.print(f"[red]Failed to read --replay-pubkey:[/red] {safe(exc)}", soft_wrap=True)
+        err_console.print(f"[red]Failed to read --replay-pubkey:[/red] {safe(exc)}", soft_wrap=True)
         raise typer.Exit(code=1) from exc
     try:
         case = SafetyCaseCompiler(replay_public_keys=keys).build(capsule_dir, template)
     except TemplateError as exc:
-        console.print(f"[red]Template error:[/red] {safe(exc)}")
+        err_console.print(f"[red]Template error:[/red] {safe(exc)}")
         raise typer.Exit(code=1) from exc
     except NotACapsuleError as exc:
-        console.print(f"[red]Not a capsule:[/red] {safe(exc)}")
+        err_console.print(f"[red]Not a capsule:[/red] {safe(exc)}")
         raise typer.Exit(code=1) from exc
     payload = json.dumps(case.to_record(), indent=2)
     if output:
@@ -260,7 +260,7 @@ def export_cmd(
       nova safety-case export safety-case.json --format json -o case.json
     """
     if stored and fmt is not ExportFormat.json:
-        console.print("[red]--stored applies to --format json only.[/red]")
+        err_console.print("[red]--stored applies to --format json only.[/red]")
         raise typer.Exit(code=2)
     case = _load_case(case_file)
     stale = unchecked_replay_claims(case)
