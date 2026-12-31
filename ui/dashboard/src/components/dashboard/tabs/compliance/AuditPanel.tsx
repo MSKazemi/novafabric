@@ -47,6 +47,8 @@ export default function AuditPanel({ runIds }: { runIds: string[] }) {
   const missingControls = typeof report?.missing_controls === 'number' ? report.missing_controls as number : null;
   const statusMeaning = typeof report?.status_meaning === 'string' ? report.status_meaning : null;
   const coverages = Array.isArray(report?.coverages) ? report!.coverages as Array<Record<string, unknown>> : null;
+  // The engine's `not_applicable`: evidence this version does not capture. Not in the score.
+  const notCaptured = coverages?.filter((c) => c.status === 'not_applicable').length ?? 0;
   // `nova audit report` always covers every capsule; `map` is the one that takes a single run.
   const cliCmd = novaCommand('nova audit map', {
     options: [['--capsule', orPlaceholder(runId.trim(), 'run_id')], ['--profile', profile]],
@@ -138,6 +140,7 @@ export default function AuditPanel({ runIds }: { runIds: string[] }) {
               {coveredControls !== null && <span className="text-[var(--color-status-success)]">{coveredControls} covered</span>}
               {partialControls !== null && partialControls > 0 && <span className="text-[var(--color-status-pending)]">{partialControls} partial</span>}
               {missingControls !== null && missingControls > 0 && <span className="text-[var(--color-status-failure)]">{missingControls} missing</span>}
+              {notCaptured > 0 && <span>{notCaptured} not captured</span>}
               {totalControls !== null && <span>{totalControls} total</span>}
             </div>
           </div>
@@ -154,8 +157,9 @@ export default function AuditPanel({ runIds }: { runIds: string[] }) {
                 const statusColor =
                   status === 'covered' ? 'text-[var(--color-status-success)]'
                   : status === 'partial' ? 'text-[var(--color-status-pending)]'
+                  : status === 'not_applicable' ? 'text-[var(--color-text-faint)]'
                   : 'text-[var(--color-status-failure)]';
-                const icon = status === 'covered' ? '✓' : status === 'partial' ? '◑' : '✗';
+                const icon = status === 'covered' ? '✓' : status === 'partial' ? '◑' : status === 'not_applicable' ? '○' : '✗';
                 return (
                   <div
                     key={i}
@@ -167,6 +171,9 @@ export default function AuditPanel({ runIds }: { runIds: string[] }) {
                         <span className="font-mono text-[var(--color-text-faint)]">{String(cov.control_id)}</span>
                         <span className="text-[var(--color-text-muted)] truncate">{String(cov.control_title)}</span>
                       </div>
+                      {status === 'not_applicable' && (
+                        <p className="text-[var(--color-text-faint)] text-[9px]">Not captured by this version.</p>
+                      )}
                       {Array.isArray(cov.evidence_missing) && (cov.evidence_missing as unknown[]).length > 0 && (
                         <p className="text-[var(--color-status-failure)] text-[9px]">
                           Missing: {(cov.evidence_missing as string[]).join(', ')}
