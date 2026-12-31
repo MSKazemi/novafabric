@@ -218,15 +218,31 @@ def upsert_run(conn: sqlite3.Connection, summary: dict[str, Any]) -> bool:
     return not unusable
 
 
+def _forget_content(conn: sqlite3.Connection, run_id: str) -> None:
+    """Remove the content index rows of a run that left the cache. Fail-open, like the index."""
+    from novafabric.query.content_index import delete_run  # noqa: PLC0415
+
+    try:
+        delete_run(conn, run_id)
+    except Exception as exc:  # noqa: BLE001
+        logger.warning(
+            "runs index: could not clear content index rows of run %s: %s", run_id, exc
+        )
+
+
 def drop_if_capsule_gone(conn: sqlite3.Connection, run_id: str, capsule_dir: Path) -> bool:
     """Undo a row just upserted for a capsule that was deleted meanwhile.
 
     A delete moves the capsule away before it removes the rows. Call this after
     the upsert, while its transaction still holds the write lock.
+
+    The upsert may have replaced the row of an earlier indexing, so the run's content
+    rows go too: with no cache row left, a later prune would not find them.
     """
     if capsule_dir.is_dir():
         return False
     conn.execute("DELETE FROM runs_cache WHERE run_id = ?", (run_id,))
+    _forget_content(conn, run_id)
     return True
 
 
@@ -425,7 +441,6 @@ def index_runs(
     import yaml  # noqa: PLC0415
 
     from novafabric.query.content_index import (  # noqa: PLC0415
-        delete_run,
         maybe_index_capsule,
         note_unreadable_capsule,
     )
@@ -463,14 +478,6 @@ def index_runs(
 
     inserted = 0
     conflicts = 0
-
-    def forget_content(run_id: str) -> None:
-        try:
-            delete_run(conn, run_id)
-        except Exception as exc:  # noqa: BLE001 — fail-open, like the index itself
-            logger.warning(
-                "runs index: could not clear content index rows of run %s: %s", run_id, exc
-            )
 
     def index_one(d: Path) -> None:
         nonlocal inserted, conflicts
@@ -617,7 +624,7 @@ def index_runs(
         for old in stale:
             conn.execute("DELETE FROM runs_cache WHERE run_id = ?", (old,))
             del owners[old]
-            forget_content(old)
+            _forget_content(conn, old)
         # ADR-0204 (experimental): content-index the redacted capsule text.
         # Fail-open — never blocks runs_cache population.
         if moved:
@@ -625,7 +632,7 @@ def index_runs(
             # maybe_index_capsule skips a run whose index state is current, so
             # without this the run's search results would stay the old capsule's
             # text under the new holder's row.
-            forget_content(run_id)
+            _forget_content(conn, run_id)
         if index_content:
             maybe_index_capsule(conn, d, run_id)
 
@@ -1151,15 +1158,6 @@ def prune_orphaned_runs(conn: sqlite3.Connection) -> int:
         # The content index is derived from the same capsule. Left behind, its
         # current state row would make a later capsule with this run_id skip
         # indexing, and search would keep returning the vanished capsule's text.
-        from novafabric.query.content_index import delete_run  # noqa: PLC0415
-
         for run_id in orphans:
-            try:
-                delete_run(conn, run_id)
-            except Exception as exc:  # noqa: BLE001 — fail-open, like the index itself
-                logger.warning(
-                    "runs index: could not clear content index rows of run %s: %s",
-                    run_id,
-                    exc,
-                )
+            _forget_content(conn, run_id)
     return len(orphans)

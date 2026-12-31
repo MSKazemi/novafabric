@@ -123,6 +123,8 @@ def test_a_watcher_that_reads_a_capsule_as_it_is_removed_drops_its_row(
     ensure_runs_cache(conn)
     index_runs(capsule_dir, conn, incremental=False)
     assert count_cached_runs(conn) == 1
+    content_rows = "SELECT COUNT(*) FROM capsule_docs WHERE run_id = 'run-vanishes'"
+    assert conn.execute(content_rows).fetchone()[0] > 0
 
     load = capsule_loader.load_manifest_for_index
 
@@ -138,6 +140,8 @@ def test_a_watcher_that_reads_a_capsule_as_it_is_removed_drops_its_row(
     conn.commit()
 
     assert count_cached_runs(conn) == 0
+    # No cache row is left for a prune to start from: the text goes with the row.
+    assert conn.execute(content_rows).fetchone()[0] == 0
     conn.close()
 
 
