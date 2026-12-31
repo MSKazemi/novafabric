@@ -16,6 +16,7 @@ from pathlib import Path
 
 import pytest
 
+from novafabric.capture import event_recorder
 from novafabric.capture.event_recorder import EventRecorder
 
 
@@ -81,3 +82,22 @@ def test_finalize_health_is_itself_fail_open(tmp_path: Path) -> None:
     rec.record_file_event(operation="read", path="/x")
     # Writing the report to an unwritable target must not raise either.
     rec.finalize_health(_broken_dir(tmp_path))
+
+
+def test_a_health_report_that_cannot_be_written_is_logged(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Without the report the capsule reads as a clean run."""
+    rec = _recorder(_broken_dir(tmp_path))
+    rec.record_file_event(operation="read", path="/x")
+
+    def full_disk(*_args: object, **_kwargs: object) -> None:
+        raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr(event_recorder, "replace_capsule_file", full_disk)
+    caplog.clear()
+    rec.finalize_health(tmp_path)
+
+    (warning,) = [r.getMessage() for r in caplog.records if r.levelno >= logging.WARNING]
+    assert "could not write capture-health.json" in warning
+    assert "OSError" in warning and "file_events.jsonl" in warning

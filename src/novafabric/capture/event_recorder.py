@@ -1142,8 +1142,14 @@ class EventRecorder:
                 (json.dumps(report, indent=2) + "\n").encode("utf-8"),
                 operation="the capture-health report",
             )
-        except Exception:
-            pass  # fail-open
+        except Exception as exc:  # noqa: BLE001 -- fail-open, never silent
+            # The absence of the report reads as a clean run, so say what it would
+            # have held. The type only: a message can quote a path.
+            logger.warning(
+                "capture: could not write capture-health.json for run %s (%s); the capsule "
+                "does not record what was lost: %s",
+                self._run_id, type(exc).__name__, self.drop_counts,
+            )
 
     def _utc_now(self) -> str:
         return datetime.now(timezone.utc).isoformat()
