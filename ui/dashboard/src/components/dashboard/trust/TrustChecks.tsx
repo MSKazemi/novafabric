@@ -13,7 +13,7 @@
  * what the server reported, not an independent proof.
  */
 import { useCopyText } from '../../../lib/useCopyText';
-import { useId, useState } from 'react';
+import { useId } from 'react';
 import { clsx } from 'clsx';
 import type { CapsuleVerifyResult } from '../../../lib/api';
 import CopyButton from '../../ui/CopyButton';
