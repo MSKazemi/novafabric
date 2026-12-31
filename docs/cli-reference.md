@@ -14080,7 +14080,8 @@ Options:
 - `--format TEXT` — output format: `jsonl` (native, zero-mapping-loss), `ocsf`, or `cef` (ArcSight CEF:0 for legacy collectors). Default: `jsonl`
 - `--since TEXT` — inclusive ISO-8601 lower bound (naive timestamps are treated as UTC)
 - `--until TEXT` — exclusive ISO-8601 upper bound (naive timestamps are treated as UTC)
-- `--out PATH` — output file (default: stdout)
+- `--out PATH` — output file (default: stdout). Neither audit log is accepted
+  here, for `export` or `tail`: the command exits `2`
 
 Exit codes: `0` (exported OK), `2` (bad parameters), `3` (chain verification
 failed — the export is still written, so pipelines can alert on the tamper

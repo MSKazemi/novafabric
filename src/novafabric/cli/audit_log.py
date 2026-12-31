@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import base64
 import json
+import os
 import sys
 from collections.abc import Callable
 from datetime import datetime, timezone
@@ -34,6 +35,7 @@ import typer
 from rich.console import Console
 
 from novafabric.cli._markup import safe as escape
+from novafabric.cli._path_arg import require_writable_file
 
 app = typer.Typer(
     name="audit-log",
@@ -144,6 +146,25 @@ def _parse_cli_ts(value: str, flag: str) -> datetime:
     return ts
 
 
+def _refuse_an_audit_log(out: Path) -> None:
+    """Exit 2 when ``--out`` is one of the audit logs.
+
+    Opening it for the output would empty the log, or append the export to it.
+    Both logs are refused: an export of one must not overwrite the other.
+    """
+    from novafabric.audit.siem_export import KNOWN_SOURCES, default_source_path
+
+    for name in sorted(KNOWN_SOURCES):
+        log = default_source_path(name)
+        same = os.path.realpath(out) == os.path.realpath(log)
+        if same or (out.exists() and log.exists() and out.samefile(log)):
+            err_console.print(
+                f"[red]✗[/red] --out is the {name} log ({escape(str(log))}); "
+                "name another file."
+            )
+            raise typer.Exit(code=2)
+
+
 @app.command("export")
 def export_cmd(
     source: Annotated[
@@ -223,6 +244,10 @@ def export_cmd(
 
     since_ts = _parse_cli_ts(since, "--since") if since else None
     until_ts = _parse_cli_ts(until, "--until") if until else None
+
+    if out is not None:
+        _refuse_an_audit_log(out)
+        require_writable_file(out, "--out")
 
     try:
         if out is not None:
@@ -384,6 +409,9 @@ def tail_cmd(
     # Without --follow this is a bounded single pass, so the loop must end
     # after one drain rather than block forever on an idle log.
     stop = None if follow else _once()
+
+    if out is not None:
+        _refuse_an_audit_log(out)
 
     sink: RotatingFileSink | SyslogSink | None = None
     try:
