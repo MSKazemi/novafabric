@@ -881,6 +881,7 @@ export default function LineageTab({
         truncated={truncated}
         filtered={filteredEdges.length !== adaptedEdges.length || nodeSearch.trim() !== '' || edgeTypeFilter !== 'all'}
         onNodeSelect={setSelectedNode}
+        onInvestigate={onInvestigate}
       />
 
       {/* Lineage import panel */}

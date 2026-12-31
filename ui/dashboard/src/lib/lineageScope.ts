@@ -263,6 +263,8 @@ export interface CallRow {
   status: string;
   startedAt: string;
   durationMs: number | null;
+  /** The `?event=` value of this call in the run's Events view; absent when none was given. */
+  eventKey?: string;
 }
 
 function str(v: unknown): string {
@@ -277,6 +279,7 @@ function str(v: unknown): string {
 export function callRows(
   modelCalls: Array<Record<string, unknown>> | undefined,
   toolCalls: Array<Record<string, unknown>> | undefined,
+  eventKeyOf?: (record: Record<string, unknown>) => string | undefined,
 ): CallRow[] {
   const rows: Array<CallRow & { order: number }> = [];
   let order = 0;
@@ -288,6 +291,7 @@ export function callRows(
       status: str(c.status),
       startedAt: str(c.started_at),
       durationMs: typeof c.duration_ms === 'number' ? c.duration_ms : null,
+      eventKey: eventKeyOf?.(c),
       order: order++,
     });
   }
@@ -299,6 +303,7 @@ export function callRows(
       status: str(c.status),
       startedAt: str(c.started_at),
       durationMs: typeof c.duration_ms === 'number' ? c.duration_ms : null,
+      eventKey: eventKeyOf?.(c),
       order: order++,
     });
   }

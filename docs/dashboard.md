@@ -1184,6 +1184,8 @@ two-hop neighbourhood of one run.
 - **Calls are not lineage edges.** The Calls level reads `model-calls.jsonl` and `tool-calls.jsonl` from the run's
   capsule (`GET /api/runs/{run_id}`). It never renders prompts, responses, tool arguments or tool results. Calls
   are a flat list ordered by start time, so this level has a table view only.
+  **Open** on a row goes to that call's event in the run's **Events** view, and the browser **Back** button returns
+  to the call list. The list says when it does not hold every call of the run.
 - **Outline view (keyboard and screen-reader alternative).** At the **Runs & assets** level, **Outline**
   (`lineage_view=outline`) lists the same drawn nodes as a tree. Scoped, the scope focus is the root, open one
   level; unscoped, every drawn node is a root. Opening an item lists its relationships among the drawn edges,

@@ -255,3 +255,30 @@ describe('overview and call levels', () => {
     expect(document.body.textContent).not.toMatch(/TOP SECRET/);
   });
 });
+
+describe('from a call to its recorded event', () => {
+  it('links each call to the same event the Events view keys', async () => {
+    setUrl('lineage_focus=run:r1&lineage_zoom=call');
+    const onInvestigate = vi.fn();
+    renderExplorer(SMALL, { onInvestigate });
+    const link = await screen.findByRole('link', { name: 'Open event of call tc-1' });
+    const href = new URLSearchParams(link.getAttribute('href')!.split('?')[1]);
+    expect([href.get('tab'), href.get('run'), href.get('view'), href.get('event')])
+      .toEqual(['runs', 'r1', 'events', 'tool:tc-1']);
+    fireEvent.click(link);
+    expect(onInvestigate).toHaveBeenCalledWith('events', { runId: 'r1', eventKey: 'tool:tc-1' }, { newEntry: true });
+  });
+
+  it('says when the listed calls are not all of the run', async () => {
+    getRun.mockResolvedValueOnce({
+      run_id: 'r1', capsule_path: '/c/r1', manifest: {}, trace: [], lineage: [], assets: [], inputs: [], outputs: [],
+      model_calls: [], tool_calls: [],
+      page: { offset: 0, limit: 0, totals: { model_calls: 3, tool_calls: 0 } },
+    } as never);
+    setUrl('lineage_focus=run:r1&lineage_zoom=call');
+    renderExplorer(SMALL);
+    expect(await screen.findByTestId('lineage-calls-part')).toHaveTextContent('3 call records are not loaded here');
+    expect(document.body.textContent).not.toContain('records no model or tool calls');
+  });
+});
+
