@@ -66,6 +66,7 @@ from novafabric.capture.hooks._ollama import RESPONSE_NOT_RECORDED_EXT
 from novafabric.capture.hooks._otel_genai import (
     build_record_envelope,
     extract_request_attributes,
+    request_snapshot,
     safe_response_size,
 )
 from novafabric.capture.hooks._sdk_streams import CaptureBinding, _StreamState
@@ -140,7 +141,9 @@ def _extract_body(kwargs: dict[str, Any]) -> dict[str, Any]:
     falls back to an empty dict, same as the other wire-level hooks.
     """
     if "json" in kwargs and isinstance(kwargs["json"], dict):
-        return dict(kwargs["json"])
+        # Copied all the way down: a streamed call is recorded when its read ends, and a
+        # chat loop appends the reply to the list it sent while reading it.
+        return request_snapshot(kwargs["json"])
     raw = kwargs.get("data")
     if isinstance(raw, (bytes, str)):
         try:
