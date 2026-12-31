@@ -24,13 +24,15 @@ import {
   CAPABILITY_SINCE,
   DASHBOARD_API_CONTRACT,
   FLAG_HINTS,
+  capabilityLabel,
   diagnoseContract,
   parseContract,
   resetServerVersionCache,
   shouldNotify,
   type VersionProbe,
 } from '@/lib/versionContract';
-import { AboutVersions, VersionNotice } from '@/components/dashboard/VersionDiagnostics';
+import { AboutVersions, VersionNotice, explain } from '@/components/dashboard/VersionDiagnostics';
+import { capabilityState } from '@/lib/featureGate';
 import KeyboardHelp from '@/components/ui/KeyboardHelp';
 
 const ALL = Object.keys(CAPABILITY_LABELS);
@@ -162,6 +164,26 @@ describe('diagnoseContract', () => {
     expect(less.missing).toEqual(['holds']);
     // And a server of this contract cannot be excused.
     expect(diagnoseContract(ok({ capabilities: named })).missing).toHaveLength(6);
+  });
+
+  it('a server from before contract 1.9 has no console read, whatever it can name', () => {
+    // The first release that mounts one speaks contract 1.9. Asking an older server
+    // anyway was answered with HTTP 405 when the eval view opened.
+    const named = ALWAYS.filter((c) => !newerThan17(c));
+    const flags = ['topology', 'topology_live'];
+    const d = diagnoseContract(ok({ api_contract: '1.7', flag_dependent: flags, capabilities: named }));
+    for (const c of ['console_read_eval_score_config_list', 'console_read_trust_path_verify']) {
+      expect(capabilityState(d, c).state, c).toBe('not-served');
+    }
+    // A write named in contract 1.9 is older than its name: still offered.
+    expect(capabilityState(d, 'admin_tokens').state).toBe('unknown');
+    const { works } = explain(d);
+    expect(works).toContain('It has no console read operations');
+    expect(works).not.toContain(capabilityLabel('console_read_eval_score_config_list'));
+    expect(works).toContain(capabilityLabel('admin_tokens'));
+    // A 1.9 server cannot name the 1.11 check, and may serve it.
+    const later = diagnoseContract(ok({ api_contract: '1.9', flag_dependent: flags }));
+    expect(capabilityState(later, 'console_read_trust_path_verify').state).toBe('unknown');
   });
 
   it('a v0.124.0 server is not said to lack the checks named in contract 1.10', () => {

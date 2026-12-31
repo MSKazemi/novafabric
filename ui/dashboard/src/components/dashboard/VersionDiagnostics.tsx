@@ -13,6 +13,7 @@ import {
   DASHBOARD_BUILD_DIGEST,
   FLAG_HINTS,
   capabilityLabel,
+  lacksConsoleRead,
   shouldNotify,
   useContractDiagnosis,
   type ContractDiagnosis,
@@ -43,8 +44,12 @@ const dashboard = (d: ContractDiagnosis) =>
 
 /** What an older server cannot say about itself, or nothing. */
 function notReported(d: ContractDiagnosis): string {
-  if (d.unreported.length === 0) return '';
-  return ` This server is too old to report whether it serves: ${labels(d.unreported)}. Those are still offered here, and the server answers them itself.`;
+  const open = d.unreported.filter((c) => !lacksConsoleRead(c, d.serverContract));
+  const reads = open.length < d.unreported.length
+    ? ' It has no console read operations, so those are not offered.'
+    : '';
+  if (open.length === 0) return reads;
+  return `${reads} This server is too old to report whether it serves: ${labels(open)}. Those are still offered here, and the server answers them itself.`;
 }
 
 /** The three plain-language lines for a diagnosis that needs a notice. */

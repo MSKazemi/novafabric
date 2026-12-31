@@ -44,6 +44,7 @@ import {
   PROBE_RETRY_DELAYS_MS,
   capabilityLabel,
   contractOlder,
+  lacksConsoleRead,
   diagnoseContract,
   loadServerVersion,
   peekServerVersion,
@@ -78,8 +79,10 @@ export function capabilityState(
   // without /api/version. Neither is evidence a route is missing.
   if (!d || d.status === 'unknown' || d.status === 'unreported') return { state: 'unknown' };
   if (d.served.includes(capability)) return { state: 'available' };
-  // Absent from the list: evidence only if the server's contract knows the name.
-  if (!since || contractOlder(d.serverContract, since) !== false) return { state: 'unknown' };
+  // Absent from the list: evidence only if the server's contract knows the name, or if
+  // no server that old has the route.
+  const none = lacksConsoleRead(capability, d.serverContract);
+  if (!none && (!since || contractOlder(d.serverContract, since) !== false)) return { state: 'unknown' };
   if (d.notEnabled.includes(capability)) {
     return { state: 'not-enabled', flag: ENABLE_FLAG[capability] ?? null };
   }

@@ -2207,15 +2207,17 @@ published, so its name reaches no user.
 
 ### Compatibility matrix *(experimental)*
 
-What the dashboard does for each pairing, and the test that pins the row. The tests exercise the
-comparison logic and the server's answers; no test runs an older or newer dashboard build against a
-real server of another release, so none of these rows is a promise about a pairing across releases.
+What the dashboard does for each pairing, and the test that pins the row. These tests exercise the
+comparison logic and the server's answers. One browser check runs real builds of two releases, this
+checkout and 0.122.0, in both directions; it is run by hand, not in CI
+([Two releases together](developer-guide.md#two-releases-together)). None of these rows is a promise
+about a pairing across releases.
 The supported deployment is the bundled one: the dashboard and the server come from the same wheel.
 
 | Pairing | What the dashboard does | Pinned by |
 |---|---|---|
 | Same wheel (contract and capabilities equal) | Compatible, no notice | `diagnoseContract` "a matching server is compatible and gets no notice" |
-| This dashboard, older server (fewer capabilities, or a lower contract minor) | Names what differs and what still works; a view whose capability is absent shows "not available here" and makes no call | "a missing capability makes the server older and names it", "a lower minor contract is older even with every capability" |
+| This dashboard, older server (fewer capabilities, or a lower contract minor) | Names what differs and what still works; a view whose capability is absent shows "not available here" and makes no call. A server from before contract 1.9 has no console read operation, so none is asked of it | "a missing capability makes the server older and names it", "a lower minor contract is older even with every capability", "a server from before contract 1.9 has no console read, whatever it can name" |
 | Older dashboard, newer server (a higher minor, or a capability this build does not know) | Says the server is newer; nothing is blocked | "a higher minor contract or an unknown capability is newer" |
 | Different contract major | Says it is incompatible; nothing is blocked | "a different major contract is incompatible" |
 | Server without `GET /api/version` (404) | Unreported: an upgrade hint, every view behaves as before and calls its own route | "a server without /api/version is unreported, and noticed" |
