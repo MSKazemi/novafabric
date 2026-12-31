@@ -193,7 +193,9 @@ function Bar({
   const edge = untimed && 'border border-dashed border-[var(--color-text)]';
 
   const leftPct = totalMs > 0 ? (offset / totalMs) * 100 : 0;
-  const widthPct = totalMs > 0 ? Math.max((durationMs / totalMs) * 100, 0) : 0;
+  // The lane's width is the span of the timed calls: an untimed call cannot be measured
+  // against it, and a long one would cover the timed bars. It gets the minimum width.
+  const widthPct = !untimed && totalMs > 0 ? Math.max((durationMs / totalMs) * 100, 0) : 0;
   const minWidthPct = (MIN_BAR_PX / containerWidth) * 100;
   const finalWidthPct = Math.max(widthPct, minWidthPct);
 

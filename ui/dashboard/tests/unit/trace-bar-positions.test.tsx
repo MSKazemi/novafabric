@@ -46,4 +46,12 @@ describe('swimlane positions', () => {
     expect(screen.getByTitle(/send — .*start time not recorded/).className).toContain('border-dashed');
     expect(screen.getByTitle(/read — /).className).not.toContain('border-dashed');
   });
+
+  it('does not let a long call with no start cover the timed bars', () => {
+    render(<AgentSwimlane modelCalls={[]} toolCalls={[
+      { tool_call_id: 'T1', tool_name: 'read', started_at: at(0), duration_ms: 10, status: 'success' },
+      { tool_call_id: 'T2', tool_name: 'send', duration_ms: 5000, status: 'success' },
+    ]} />);
+    expect(Number.parseFloat(screen.getByTitle(/send — /).style.width)).toBeLessThan(100);
+  });
 });
