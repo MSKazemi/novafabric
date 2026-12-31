@@ -351,9 +351,17 @@ class S3CapsuleStore:
                 if self._require_lock:
                     self._require_locked(key)
             self._commit(run_id, commit)
+        except CapsuleAlreadyStoredError:
+            # A retry would be answered "already stored", so nothing reuses these.
+            logger.warning(
+                "capsule_store_publish_lost run_id=%r: another upload committed it first; "
+                "files its commit does not name may be left under %sblobs/%s/",
+                run_id, self._prefix, run_id,
+            )
+            raise
         except CapsuleStoreError:
-            # Not deleted: every upload of this run id writes the same keys, so another
-            # one, perhaps running now, may name them in its commit.
+            # Not deleted: a blob's key carries the file's SHA-256, so another upload of
+            # the same files, perhaps running now, may name it in its commit.
             logger.warning(
                 "capsule_store_publish_failed run_id=%r: files may be left under "
                 "%sblobs/%s/; a retry of the upload reuses them",

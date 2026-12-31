@@ -1268,10 +1268,12 @@ What changes with `backend: s3`:
 
 An upload writes its files first and its commit object last. If it stops in between, the files
 stay under `<prefix>/blobs/<run_id>/` without a commit. They are never served. No `nova` command
-lists or removes them (**planned**). The server does not delete them when an upload fails: every
-upload of a run id writes the same keys, so another upload, such as a client's retry, may name them
-in its commit. A failed upload logs `capsule_store_publish_failed` with the folder. This script lists them; it only reads, with the same
-credentials as the server, and needs list access only:
+lists or removes them (**planned**). The server does not delete them when an upload fails: a file's
+key carries its SHA-256, so another upload of the same files, such as a client's retry, may name
+them in its commit. A failed upload logs `capsule_store_publish_failed` with the folder, and one
+that lost to another upload of the same run id logs `capsule_store_publish_lost`. This script lists
+the runs that have no commit; it only reads, with the same credentials as the server, and needs
+list access only:
 
 ```python
 from datetime import datetime, timedelta, timezone

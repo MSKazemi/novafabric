@@ -277,6 +277,25 @@ def test_a_failed_publish_says_where_files_may_be_left_and_deletes_none(
     assert f"nova/blobs/{run_id}/" in caplog.text
 
 
+def test_an_upload_that_loses_to_another_does_not_promise_a_retry(
+    tmp_path: Path, bucket: FakeS3, store: S3CapsuleStore, caplog: pytest.LogCaptureFixture
+) -> None:
+    staged = _staged(tmp_path)
+    run_id = _run_id(staged)
+
+    def another_commits_first(op: str, key: str) -> None:
+        if op == "put" and "/commits/" in key:
+            bucket.objects.setdefault(key, b"{}")
+
+    bucket.fail = another_commits_first
+
+    with pytest.raises(CapsuleAlreadyStoredError):
+        store.publish(staged, run_id)
+
+    assert "capsule_store_publish_lost" in caplog.text
+    assert "capsule_store_publish_failed" not in caplog.text
+
+
 def test_an_unreachable_store_is_never_reported_as_an_absent_capsule(
     tmp_path: Path, bucket: FakeS3, store: S3CapsuleStore
 ) -> None:
