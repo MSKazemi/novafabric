@@ -18,6 +18,7 @@
  */
 import { useEffect, useState } from 'react';
 import { api } from './api';
+import { currentSignIn } from './signOutMemory';
 
 /** One row of `/api/doctor` → `extras`. */
 export interface ExtraRow {
@@ -106,6 +107,8 @@ export const EXTRAS_MAX_AGE_MS = 30_000;
 
 let extrasCache: Promise<ExtraRow[] | null> | null = null;
 let extrasFetchedAt = 0;
+// The sign-in the report was read in: the next one may be to another server.
+let extrasSignIn = 0;
 
 /**
  * The server's extras report, shared by every panel. Reused while younger
@@ -113,9 +116,10 @@ let extrasFetchedAt = 0;
  * `null` (→ `unknown`) and clears the cache so a later call retries.
  */
 export function loadExtras(maxAgeMs = Number.POSITIVE_INFINITY): Promise<ExtraRow[] | null> {
-  if (extrasCache && Date.now() - extrasFetchedAt > maxAgeMs) extrasCache = null;
+  if (extrasSignIn !== currentSignIn() || Date.now() - extrasFetchedAt > maxAgeMs) extrasCache = null;
   if (!extrasCache) {
     extrasFetchedAt = Date.now();
+    extrasSignIn = currentSignIn();
     // Called inside .then so a synchronous throw (no doctor route on a stub
     // api, a malformed base URL) also lands in .catch and maps to `unknown`.
     extrasCache = Promise.resolve()
