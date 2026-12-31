@@ -1178,6 +1178,24 @@ def mark_delivery(
         conn.close()
 
 
+def fail_open_deliveries(
+    delivery_ids: list[str], *, error: str, db_path: Path | None = None
+) -> None:
+    """End the still-open rows among *delivery_ids* ``failed``, in one transaction."""
+    conn = _get_conn(db_path)
+    try:
+        now_iso = _now().isoformat()
+        conn.executemany(
+            "UPDATE webhook_deliveries SET status = 'failed', last_error = ?,"
+            " next_attempt_at = NULL, updated_at = ?"
+            " WHERE delivery_id = ? AND status IN ('pending', 'retrying')",
+            [(_truncate_error(error), now_iso, each) for each in delivery_ids],
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+
 def get_delivery(
     delivery_id: str, *, db_path: Path | None = None
 ) -> dict[str, Any]:

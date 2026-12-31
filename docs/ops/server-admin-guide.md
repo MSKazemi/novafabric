@@ -725,7 +725,7 @@ delivery through the ADR-0137 sink core.
 # ~/.config/novafabric/server.yaml
 webhooks:
   enabled: true                  # default false — off ⇒ no dispatch worker at all
-  queue_max: 1000                # bounded dispatch queue (overflow = drop-with-audit)
+  queue_max: 1000                # queued events (overflow = drop-with-audit) and waiting retries
   max_attempts: 5                # POSTs per delivery chain (1–10); backoff 0s/30s/2m/10m/1h
   timeout_s: 5.0                 # per-POST timeout
   delivery_retention_days: 30    # delivery-log age cap
@@ -804,8 +804,11 @@ Operating notes:
   `GET /v0/webhooks/{id}/deliveries`; recover with
   `POST /v0/webhooks/{id}/deliveries/{delivery_id}/redeliver`. A dead endpoint
   never delays or fails ingest (bounded queue, drop-with-audit on overflow).
-  Scheduled retries are in-memory (P1): rows left `pending`/`retrying` across
-  a restart are not auto-resumed — redeliver them manually.
+  Scheduled retries are in-memory (P1) and are not resumed after a restart.
+  A shutdown ends the waiting rows `failed`, so redeliver them. A process that
+  was killed leaves them `pending`/`retrying`; redelivery accepts those once
+  they are more than an hour overdue. At most `queue_max` deliveries wait for a
+  retry: while that many do, a further failure ends `failed` without one.
 - **Audit:** every lifecycle change, test ping and manual redelivery (each
   under the requesting principal), delivery attempt, and queue overflow
   appends to the hash-chained audit log (and flows to SIEM export as

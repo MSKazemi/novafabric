@@ -20,9 +20,12 @@ Hard invariants, inherited from ADR-0137 D4:
   webhook still goes to the others, and the loss is audited.
 - A webhook disabled after an event was queued gets no further POSTs; its open
   rows end ``failed`` and can be redelivered once it is enabled again.
-- Scheduled retries live in dispatcher memory (P1 restart semantics): rows
-  left ``pending``/``retrying`` at process exit stay visible in the delivery
-  log and are manually redeliverable, but are not auto-resumed on startup.
+- Scheduled retries live in dispatcher memory (P1 restart semantics) and are not
+  auto-resumed on startup. A shutdown ends its waiting rows ``failed``, so they
+  can be redelivered; a row a killed process left ``pending``/``retrying`` can be
+  once it is :data:`STALE_AFTER_S` overdue.
+- At most ``queue_max`` deliveries wait for a retry. A further failure ends its
+  row ``failed`` instead of growing the dispatcher's memory.
 
 The 5-attempt backoff schedule (``0s/30s/2m/10m/1h``) is spec-normative in
 shape; only the total attempt count is configurable (1-10). The schedule is
@@ -42,6 +45,7 @@ import time
 from collections import OrderedDict
 from collections.abc import Callable
 from dataclasses import dataclass, field, replace
+from datetime import datetime, timedelta, timezone
 from functools import partial
 from pathlib import Path
 from typing import Any, TypeVar
@@ -62,6 +66,9 @@ DEFAULT_SCHEDULE_S: tuple[float, ...] = (0.0, 30.0, 120.0, 600.0, 3600.0)
 #: Tries (and the pause between them) for one delivery-log read or write.
 STORE_TRIES = 3
 STORE_RETRY_PAUSE_S = 0.1
+
+#: An open row this far past its due time belongs to no running chain.
+STALE_AFTER_S = 3600.0
 
 #: At most one overflow audit entry per this window (seconds).
 OVERFLOW_AUDIT_WINDOW_S = 60.0
@@ -180,7 +187,47 @@ class WebhookDispatcher:
                 self._queue.queue.appendleft(_STOP)
                 self._queue.not_empty.notify()
         self._thread.join(timeout=timeout)
+        finished = not self._thread.is_alive()
         self._thread = None
+        self._fail_waiting(drain_queue=finished)
+
+    def _fail_waiting(self, *, drain_queue: bool) -> None:
+        """End what this process will not send: nothing resumes it after a restart."""
+        with self._lock:
+            waiting = [attempt.delivery_id for attempt in self._attempts]
+            self._attempts.clear()
+        unmatched = 0
+        # Only of a worker that has ended: a running one still needs its stop marker.
+        while drain_queue:
+            try:
+                unmatched += self._queue.get_nowait() is not _STOP
+            except queue.Empty:
+                break
+        if unmatched:
+            logger.warning("webhook: %d events were not sent at shutdown", unmatched)
+            self._audit(
+                "webhook.queue.overflow",
+                actor="webhook-dispatcher",
+                resource_id="shutdown",
+                details={"reason": "server stopped", "dropped_total": unmatched},
+            )
+        if not waiting:
+            return
+        try:
+            _with_retries(
+                partial(
+                    store.fail_open_deliveries,
+                    waiting,
+                    error="the server stopped before delivery",
+                    db_path=self._db_path,
+                )
+            )
+        except Exception as exc:  # noqa: BLE001 -- a shutdown goes on
+            logger.warning(
+                "webhook: %d waiting deliveries could not be marked failed (%s)",
+                len(waiting),
+                type(exc).__name__,
+            )
 
     @property
     def dropped_count(self) -> int:
@@ -266,7 +313,8 @@ class WebhookDispatcher:
         """Re-enqueue a stored terminal-failed delivery as a fresh attempt chain.
 
         Allowed only on terminal ``failed`` (or ``dropped``-with-payload) rows
-        (spec); the stored payload is re-posted on the same row and
+        (spec), or on a ``pending``/``retrying`` row left behind by a process
+        that was killed; the stored payload is re-posted on the same row and
         ``redelivery_of`` records the manual redelivery.
         """
         row = store.get_delivery(delivery_id, db_path=self._db_path)
@@ -274,11 +322,12 @@ class WebhookDispatcher:
             raise store.UnknownDeliveryError(
                 f"delivery '{delivery_id}' does not belong to webhook '{hook_id}'"
             )
-        if row["status"] not in ("failed", "dropped") or not row["payload"]:
+        closed = row["status"] in ("failed", "dropped")
+        if not (closed or self._left_behind(row)) or not row["payload"]:
             raise store.NotRedeliverableError(
                 f"delivery '{delivery_id}' is {row['status']!r}; only terminal "
-                f"'failed' (or 'dropped' with a stored payload) rows can be "
-                f"redelivered"
+                f"'failed' (or 'dropped' with a stored payload) rows, and open rows "
+                f"more than an hour overdue, can be redelivered"
             )
         store.mark_delivery(
             delivery_id,
@@ -300,6 +349,17 @@ class WebhookDispatcher:
             event_type=row["event_type"],
             body=row["payload"].encode("utf-8"),
         )
+
+    @staticmethod
+    def _left_behind(row: dict[str, Any]) -> bool:
+        """True for an open row too long overdue to belong to a running chain."""
+        if row["status"] not in ("pending", "retrying"):
+            return False
+        try:
+            due = datetime.fromisoformat(row["next_attempt_at"] or row["updated_at"])
+            return (datetime.now(timezone.utc) - due).total_seconds() > STALE_AFTER_S
+        except (TypeError, ValueError):
+            return False
 
     # -- worker ------------------------------------------------------------
 
@@ -577,7 +637,18 @@ class WebhookDispatcher:
         status, error, next_at, retry = "delivered", None, None, None
         if not result.ok:
             status, error = "failed", result.error
-            if chain_attempt < self._config.max_attempts:
+            if chain_attempt >= self._config.max_attempts:
+                pass
+            elif self.pending_attempts() >= self._config.queue_max:
+                error = (
+                    f"not retried, {self._config.queue_max} deliveries already wait: "
+                    f"{result.error}"
+                )
+                logger.warning(
+                    "webhook delivery not retried (delivery=%s): too many are waiting",
+                    attempt.delivery_id,
+                )
+            else:
                 due = attempt.chain_start + self._config.delay_for(chain_attempt)
                 status = "retrying"
                 next_at = self._iso_in(max(due - time.monotonic(), 0.0))
@@ -665,12 +736,8 @@ class WebhookDispatcher:
 
     @staticmethod
     def _iso_now() -> str:
-        from datetime import datetime, timezone
-
         return datetime.now(timezone.utc).isoformat()
 
     @staticmethod
     def _iso_in(seconds: float) -> str:
-        from datetime import datetime, timedelta, timezone
-
         return (datetime.now(timezone.utc) + timedelta(seconds=seconds)).isoformat()

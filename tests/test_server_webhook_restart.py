@@ -1,0 +1,102 @@
+"""Webhook deliveries across a shutdown, and the bound on waiting retries."""
+
+from __future__ import annotations
+
+import time
+from collections.abc import Callable
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+
+import pytest
+
+from novafabric.events.model import EventType, LifecycleEvent, Subject, SubjectKind
+from novafabric.server import webhooks as store
+from novafabric.server.webhook_dispatch import DispatchConfig, WebhookDispatcher
+
+#: Nothing listens on port 1: every attempt fails at once.
+_DEAD = "http://127.0.0.1:1/hook"
+
+
+def _wait_for(predicate: Callable[[], bool], timeout: float = 30.0) -> bool:
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if predicate():
+            return True
+        time.sleep(0.02)
+    return False
+
+
+def _event(ref: str) -> LifecycleEvent:
+    return LifecycleEvent(
+        type=EventType.CAPSULE_CREATED,
+        subject=Subject(kind=SubjectKind.CAPSULE, ref=ref),
+    )
+
+
+def _setup(tmp_path: Path, **config: object) -> tuple[str, WebhookDispatcher]:
+    db = tmp_path / "r.db"
+    _, record = store.create_webhook(
+        _DEAD, actor="test", db_path=db, audit_log_path=tmp_path / "a.jsonl"
+    )
+    dispatcher = WebhookDispatcher(
+        db_path=db,
+        audit_log_path=tmp_path / "a.jsonl",
+        config=DispatchConfig(schedule_s=(0.0, 600.0), **config),  # type: ignore[arg-type]
+    )
+    return record["hook_id"], dispatcher
+
+
+def _statuses(tmp_path: Path, hook_id: str) -> list[str]:
+    rows = store.list_deliveries(hook_id, db_path=tmp_path / "r.db")
+    return sorted(row["status"] for row in rows)
+
+
+def test_a_shutdown_leaves_waiting_deliveries_redeliverable(tmp_path: Path) -> None:
+    hook_id, dispatcher = _setup(tmp_path)
+    dispatcher.start()
+    dispatcher.enqueue_event(_event("run-1"))
+    assert _wait_for(lambda: _statuses(tmp_path, hook_id) == ["retrying"])
+
+    dispatcher.stop()
+
+    (row,) = store.list_deliveries(hook_id, db_path=tmp_path / "r.db")
+    assert row["status"] == "failed"
+    assert "stopped" in row["last_error"]
+    dispatcher.redeliver(hook_id, row["delivery_id"])
+
+
+def test_only_so_many_deliveries_wait_for_a_retry(tmp_path: Path) -> None:
+    hook_id, dispatcher = _setup(tmp_path, queue_max=2)
+    dispatcher.start()
+    try:
+        for number in range(4):
+            dispatcher.enqueue_event(_event(f"run-{number}"))
+            assert _wait_for(
+                lambda n=number: len(_statuses(tmp_path, hook_id)) == n + 1
+                and "pending" not in _statuses(tmp_path, hook_id)
+            )
+        assert _statuses(tmp_path, hook_id) == ["failed", "failed", "retrying", "retrying"]
+        assert dispatcher.pending_attempts() == 2
+    finally:
+        dispatcher.stop()
+
+
+@pytest.mark.parametrize("status", ["pending", "retrying"])
+def test_a_row_a_killed_process_left_can_be_redelivered(tmp_path: Path, status: str) -> None:
+    hook_id, dispatcher = _setup(tmp_path)
+
+    def left(hours: float) -> str:
+        due = datetime.now(timezone.utc) - timedelta(hours=hours)
+        return store.insert_delivery(
+            hook_id,
+            event_id="e",
+            event_type="capsule.created",
+            payload="{}",
+            status=status,
+            next_attempt_at=due.isoformat(),
+            db_path=tmp_path / "r.db",
+        )
+
+    with pytest.raises(store.NotRedeliverableError):
+        dispatcher.redeliver(hook_id, left(0.5))  # its chain may still be running
+    dispatcher.redeliver(hook_id, left(2))
