@@ -17,6 +17,9 @@ Design constraints (see ADR-0083):
   (or absent) node returns an empty result, the cache-miss signal for the caller to
   fall back to the durable store. :meth:`HotLineageIndex.is_complete_for` says which
   case an empty result is. The cache never returns a truncated answer as if whole.
+  The mark outlives the node: an id that lost upstream edges is incomplete again when
+  a later edge names it. At most ``max_nodes`` such ids are remembered; past that,
+  every node that enters the index counts as incomplete until the next rebuild.
 
 Stdlib only (``collections.OrderedDict``) — Tier-A per ADR-0024.
 """
@@ -66,6 +69,10 @@ class HotLineageIndex:
     _out: dict[str, set[str]] = field(default_factory=dict)
     # nodes that lost at least one upstream edge to an eviction (cleared on rebuild).
     _incomplete: set[str] = field(default_factory=set)
+    # ids evicted while they had upstream edges, or had lost some (at most max_nodes).
+    _lost: set[str] = field(default_factory=set)
+    # set when _lost overflowed: any id that enters may have lost edges.
+    _forgot_losses: bool = False
 
     # --- introspection ---------------------------------------------------
 
@@ -104,6 +111,8 @@ class HotLineageIndex:
             targets = self._out.get(_src)
             if targets is not None:
                 targets.discard(node_id)
+        if removed or node_id in self._incomplete:
+            self._remember_loss(node_id)
         self._incomplete.discard(node_id)
         # Edges FROM the evicted node leave their targets with a missing source:
         # those targets keep their other edges but can no longer answer completely.
@@ -118,10 +127,21 @@ class HotLineageIndex:
                 if tgt in self._nodes:
                     self._incomplete.add(tgt)
 
+    def _remember_loss(self, node_id: str) -> None:
+        if self._forgot_losses:
+            return
+        self._lost.add(node_id)
+        if len(self._lost) > self.max_nodes:
+            self._lost.clear()
+            self._forgot_losses = True
+
     def _register_node(
         self, node_id: str, kind: str, ref: str, payload: str
     ) -> None:
         if node_id not in self._nodes:
+            if self._forgot_losses or node_id in self._lost:
+                self._lost.discard(node_id)
+                self._incomplete.add(node_id)
             self._nodes[node_id] = _NodeRecord(node_id, kind, ref, payload)
             self._by_ref[ref] = node_id
             self._by_kind_ref[(kind, ref)] = node_id
@@ -171,6 +191,8 @@ class HotLineageIndex:
         self._by_kind_ref.clear()
         self._out.clear()
         self._incomplete.clear()
+        self._lost.clear()
+        self._forgot_losses = False
         self._edge_count = 0
 
         conn = store._conn  # read-only access to the durable connection
@@ -214,6 +236,8 @@ class HotLineageIndex:
 
     def _walk(self, start: str, depth: int, edge_type: str | None) -> set[str] | None:
         """Backward BFS from *start*; ``None`` if it touches an absent/incomplete node."""
+        # An endpoint can be evicted by the very edge that names it, so a source
+        # reached over an edge is checked too.
         if start not in self._nodes:
             return None
         reached: set[str] = set()
@@ -228,6 +252,8 @@ class HotLineageIndex:
                 for source_id, etype in self._reverse.get(node, []):
                     if edge_type is not None and etype != edge_type:
                         continue
+                    if source_id not in self._nodes:
+                        return None
                     if source_id not in reached:
                         reached.add(source_id)
                         next_frontier.append(source_id)
@@ -276,9 +302,7 @@ class HotLineageIndex:
         # Sorted: a set's iteration order varies with the hash seed, and the touch order
         # decides which node the next eviction takes, so the cache must not depend on it.
         for node_id in sorted(reached):
-            rec = self._nodes.get(node_id)
-            if rec is None:
-                continue
+            rec = self._nodes[node_id]
             self._touch(node_id)
             rows.append({
                 "node_id": rec.node_id,
