@@ -39,7 +39,7 @@ The rows marked 0.124.0 need NovaFabric 0.124.0 or later. The published release 
 | [Name the registered model version](mlflow-registry.md) a run used, in the capsule or in a signed statement (`record_registered_model`, `attest_model_version`) | experimental | 0.124.0 | 3.19.0 |
 | [Compare a run with a capsule](../cli-reference.md#nova-evidence-experimental-v0500-adr-0087) (`nova evidence completeness --coverage --mlflow-run`, `compare_run`). Only `compare_run` was run against MLflow; the `nova` options were tested with a stand-in client | experimental | 0.124.0 | 3.19.0 |
 | [Proof card](proof-card.md): a summary of one offline verification, which you log on a run with your own client (`build_proof_card`) | experimental | 0.124.0 | 3.19.0 |
-| [From a failing trace to a replayed fix](../../examples/mlflow-trace-to-fix/README.md): an example with made-up data, not a function. Its `run.py` simulates MLflow; the live check runs its agents, checks and handoff | experimental | 0.124.0 | 3.19.0 |
+| [From a failing trace to a replayed fix](../../examples/mlflow-trace-to-fix/README.md): an example with made-up data, not a function. Its `run.py` simulates MLflow; the live check runs its agents, checks and handoff. The handoff (`handoff.py`) needs 0.129.0 | experimental | 0.124.0 | 3.19.0 |
 | A `nova` command to link, publish, import or export, or an `mlflow` extra of the `novafabric` package | not available | — | — |
 
 NovaFabric sends no metrics, parameters, models or artifacts to MLflow and writes no feedback back.
