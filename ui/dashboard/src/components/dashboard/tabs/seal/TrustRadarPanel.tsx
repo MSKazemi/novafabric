@@ -73,17 +73,17 @@ function TrustRadarPanelBody({ runIds }: { runIds: string[] }) {
       capBadge="ADR-0173"
       subtitle="Which trust guarantees this capsule can actually evidence. An unverifiable guarantee reads n/a — never fail."
       cli="nova trust-radar --capsule CAPSULE_DIR"
-      form={
+      form={(submit) => (
         <SuggestInput
           aria-label="Run ID for the trust radar"
           value={runId}
           onChange={setRunId}
           suggestions={runIds}
-          onEnter={ask}
+          onEnter={submit}
           placeholder="capsule run_id"
           className={`${FIELD_EDGE} w-full text-xs rounded bg-[var(--color-bg-sunken)] px-2.5 py-1.5 font-mono focus:outline-none`}
         />
-      }
+      )}
       onSubmit={ask}
       submitLabel="Plot radar"
       submitDisabled={!runId.trim()}

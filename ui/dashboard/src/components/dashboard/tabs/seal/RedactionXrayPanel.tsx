@@ -132,17 +132,17 @@ function RedactionXrayPanelBody({ runIds }: { runIds: string[] }) {
       capBadge="ADR-0174"
       subtitle="Field-protection overlay. Paths and states only — a field value is never returned by this API."
       cli="nova redaction-xray --capsule CAPSULE_DIR"
-      form={
+      form={(submit) => (
         <SuggestInput
           aria-label="Run ID for the redaction X-ray"
           value={runId}
           onChange={setRunId}
           suggestions={runIds}
-          onEnter={ask}
+          onEnter={submit}
           placeholder="capsule run_id"
           className={`${FIELD_EDGE} w-full text-xs rounded bg-[var(--color-bg-sunken)] px-2.5 py-1.5 font-mono focus:outline-none`}
         />
-      }
+      )}
       onSubmit={ask}
       submitLabel="Scan fields"
       submitDisabled={!runId.trim()}

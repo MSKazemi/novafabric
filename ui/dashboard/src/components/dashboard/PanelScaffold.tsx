@@ -21,8 +21,11 @@ export interface PanelScaffoldProps {
   capBadge?: string;
   /** CLI-equivalent command, rendered as a mono `$ …` preview line. */
   cli?: string;
-  /** Form controls rendered above the submit button. */
-  form?: ReactNode;
+  /**
+   * Form controls rendered above the submit button. As a function it is given `submit`,
+   * for a field whose Enter key does what the button does.
+   */
+  form?: ReactNode | ((submit: () => void) => ReactNode);
   onSubmit?: () => void;
   submitLabel?: string;
   submitDisabled?: boolean;
@@ -47,6 +50,11 @@ export default function PanelScaffold({
   children,
 }: PanelScaffoldProps) {
   const { ref, pressed } = useStartAnnouncement(pending ?? false);
+  const submit = () => {
+    if (!onSubmit || submitDisabled || pending) return;
+    pressed();
+    onSubmit();
+  };
   return (
     <Card
       title={title}
@@ -54,12 +62,12 @@ export default function PanelScaffold({
     >
       <div id={`panel-${id}`} className="space-y-3">
         {subtitle && <p className="text-[10px] text-[var(--color-text-faint)]">{subtitle}</p>}
-        {form}
+        {typeof form === 'function' ? form(submit) : form}
         {onSubmit && (
           <Button
             ref={ref}
             variant="primary"
-            onClick={() => { pressed(); onSubmit(); }}
+            onClick={submit}
             pending={pending}
             disabled={submitDisabled}
           >

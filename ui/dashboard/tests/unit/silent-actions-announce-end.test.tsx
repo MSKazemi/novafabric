@@ -329,6 +329,25 @@ it('announces the redaction X-ray', async () => {
   await heard('Redaction X-ray: no scan metadata for this capsule.');
 });
 
+it.each<[string, ReactElement, string, string]>([
+  ['trust radar', <TrustRadarPanel runIds={[]} />, 'Run ID for the trust radar', 'Plot radar: in progress.'],
+  ['redaction X-ray', <RedactionXrayPanel runIds={[]} />, 'Run ID for the redaction X-ray', 'Scan fields: in progress.'],
+])('announces that the %s started from the Enter key, once', async (_name, panel, field, announcement) => {
+  const calls = vi.fn(() => new Promise(() => {}));
+  answers.set('getRunTrustRadar', calls);
+  answers.set('getRunRedactionXray', calls);
+  await show(panel);
+  const input = screen.getByLabelText(field, { selector: 'input' });
+  await act(async () => { fireEvent.keyDown(input, { key: 'Enter' }); });
+  expect(calls).not.toHaveBeenCalled();
+  fill(field, 'run_a');
+  await act(async () => { fireEvent.keyDown(input, { key: 'Enter' }); });
+  await heard(announcement);
+  // Enter while it runs starts nothing more, as the busy button does not.
+  await act(async () => { fireEvent.keyDown(input, { key: 'Enter' }); });
+  expect(calls).toHaveBeenCalledTimes(1);
+});
+
 describe('storage operations card', () => {
   it.each([
     [{ ok: true, result: {} }, 'Storage validation: passed.'],
