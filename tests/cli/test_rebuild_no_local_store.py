@@ -68,6 +68,8 @@ def test_require_durable_source() -> None:
         require_durable_source(InMemoryWormAdapter())
     except RebuildSourceError as exc:
         assert "in-memory" in str(exc)
+        # azure_blob and gcs have no bucket setting, so the advice must not name them.
+        assert "s3|minio|ceph_rgw" in str(exc) and "azure" not in str(exc)
     else:  # pragma: no cover - the assertion below reports it
         raise AssertionError("an in-memory adapter must be refused")
     require_durable_source(MagicMock())  # any real/mocked backend passes
