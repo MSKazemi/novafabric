@@ -33,6 +33,14 @@ def _record(call_id: str) -> dict[str, Any]:
         "gen_ai.system": "openai",
         "gen_ai.request.model": _REQUEST["model"],
         "gen_ai.request.messages": _REQUEST["messages"],
+        # Without a recorded choice a call is not replayable and takes no place in the queue.
+        "gen_ai.response.choices": [
+            {
+                "index": 0,
+                "message": {"role": "assistant", "content": call_id},
+                "finish_reason": "stop",
+            }
+        ],
     }
 
 
