@@ -212,11 +212,14 @@ def test_mapped_tasks_and_retries_keep_their_own_capsule(tmp_path: Path) -> None
 
 # In two pieces, so that no secret scanner reads this file as a leak.
 _FAKE = "ghp" + "_" + "a1B2" * 9
+_FAKE_APP = "ghs" + "_12345_" + "eyJ" + "a1B2" * 4 + "." + "c3D4" * 4 + "." + "e5F6" * 4
+_FAKE_LANGSMITH = [f"lsv2_{kind}" + "_" + "a1B2" * 8 for kind in ("pt", "sk", "tr")]
 
 
 @pytest.mark.parametrize("run_id", [
     f"rerun {_FAKE}", "sk" + "-" + "a1B2" * 8, "AKIA" + "Z7" * 8,
     "token=abc", "api_key: abc", "postgres://u:" + "pw@db/x", "Bearer " + "abc",
+    f"rerun {_FAKE_APP}", *_FAKE_LANGSMITH,
 ])
 def test_a_secret_like_run_id_never_reaches_an_event(tmp_path: Path, run_id: str) -> None:
     attempt = evidence.Attempt("d", run_id, "run", -1, 1)

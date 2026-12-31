@@ -58,6 +58,10 @@ _SECRET_LIKE = re.compile(
     r"|\beyJ[\w-]{8,}\.[\w-]{8,}\."
     r"|(?<![a-z0-9])(?:sk-|glpat-|xox[abeprs]-|AIza)(?=[\w-]*\d)[\w-]{16,}"
     r"|(?<![a-z0-9])(?:gh[pousr]_|github_pat_|hf_)[a-z0-9]{20,}"
+    # A GitHub installation token may be the app id and a JSON Web Token, which the two
+    # shapes above do not reach: "_" ends the first and stops the word boundary of the second.
+    r"|(?<![a-z0-9])ghs_[0-9]+_eyJ[\w-]{8,}"
+    r"|(?<![a-z0-9])lsv2_(?:pt|sk|tr)_[a-z0-9_]{20,}"
     r"|(?<![a-z0-9])(?:AKIA|ASIA)[A-Z0-9]{16}(?![a-z0-9])",
     re.IGNORECASE,
 )
