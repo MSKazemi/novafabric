@@ -451,8 +451,9 @@ minor at a time (**works today** as a release gate). Skipping minors is outside 
 
 1. Read the release notes for each version you will cross ([`docs/releases/`](../releases/), section
    "Behaviour changes and upgrade notes"), and work through the upgrade guide's
-   [list for this release](upgrade-guide.md#this-release-before-during-after-going-back). From v0.127.0
-   that list is enough. From v0.126.0, add [v0.126.0 to v0.127.0](upgrade-guide.md#from-v01260-to-v01270).
+   [list for this release](upgrade-guide.md#this-release-before-during-after-going-back). From v0.128.0
+   that list is enough. From v0.127.0, add [v0.127.0 to v0.128.0](upgrade-guide.md#from-v01270-to-v01280).
+   From v0.126.0, also add [v0.126.0 to v0.127.0](upgrade-guide.md#from-v01260-to-v01270).
    From v0.125.0, also add [v0.125.0 to v0.126.0](upgrade-guide.md#from-v01250-to-v01260). From v0.124.0,
    also add [v0.124.0 to v0.125.0](upgrade-guide.md#from-v01240-to-v01250). From v0.122.0 or older, also add
    [v0.122.0 to v0.124.0](upgrade-guide.md#from-v01220-to-v01240) and
@@ -570,10 +571,10 @@ First moves for any incident ([Incident runbook](incident-runbook.md)):
 | Runs on disk but missing from the dashboard | restart `nova serve` (it adds new and changed capsules to its runs index) | [Incident runbook](incident-runbook.md) §5 |
 | Disk full under the home | free space with retention, not by hand-deleting capsules | [Incident runbook](incident-runbook.md) §4 |
 | `nova hold` exits 1, or the dashboard API answers 503, when you place or release a hold | the audit log cannot be written: check the disk and the permissions of the file | [Upgrade guide](upgrade-guide.md#from-v01240-to-v01250) |
-| Placing a hold failed partway | run `nova hold list` before you place it again: the hold can be in effect | [Upgrade guide](upgrade-guide.md#this-release-before-during-after-going-back) |
+| Placing a hold failed partway | run `nova hold list` before you place it again: the hold can be in effect | [Upgrade guide](upgrade-guide.md#from-v01270-to-v01280) |
 | `nova redact` exits 2 at its time limit | nothing was rewritten, so treat the run as not redacted; pass `--time-limit SECONDS` | [CLI reference](../cli-reference.md) |
 | After an upgrade to v0.126.0 or v0.127.0, a replay gate reads `not_compared` (exit 4 with `--require-faithful`) | masked output under the new rules: capture the recorded run again | [Replay modes](../architecture/replay-modes.md#masked-values) |
-| After an upgrade to v0.128.0, an export exits 1 (HTTP 409) | the capsule has no clean redaction proof: for an unsealed capsule with none, `nova redact <capsule>` writes one | [Upgrade guide](upgrade-guide.md#this-release-before-during-after-going-back) |
+| After an upgrade to v0.128.0, an export exits 1 (HTTP 409) | the capsule has no clean redaction proof: for an unsealed capsule with none, `nova redact <capsule>` writes one | [Upgrade guide](upgrade-guide.md#from-v01270-to-v01280) |
 | After an upgrade to v0.128.0, `nova seal verify` exits 10 on a never-sealed capsule | an evidence file differs from the manifest: find out whether an earlier release's command rewrote it, and treat it as an integrity incident if none did | [Upgrade guide](upgrade-guide.md#capsules-that-an-earlier-releases-commands-rewrote-v01280) |
 | A restore reports a failed step | it exits 1 and its per-step receipts name the step | [Backup & restore runbook](backup-restore.md) |
 

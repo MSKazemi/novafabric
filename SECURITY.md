@@ -91,6 +91,23 @@ and the channel/LTS structure that takes effect at the v1.0 freeze — lives in
 
 ## Security fixes by release
 
+### 0.129.0
+
+- The secret scan reads UTF-16 text that has no byte-order mark, so its values are masked. The CHANGELOG entry
+  states which forms it still does not read.
+- A named secret such as `password:` or `api_key =` is masked when up to 64 spaces or tabs align it (rule pack
+  0.15.10). Capsules written before are not changed: check them and rotate the value.
+- The Ray Serve and Ray Train adapters redact a long value before they cut it, so a key lying across the cut is not
+  stored in part (experimental).
+- A linked project views directory is no longer written to or deleted from.
+- The Kubernetes runner refuses an option it does not know, so a misspelt hardening option no longer runs the Job
+  without it; `security_profile=restricted` is new (experimental).
+- Pod messages and `kubectl` errors quoted by the Kubernetes runner are masked like other client output
+  (experimental).
+- `nova incident handover` refuses more telephone formats (experimental).
+- A `record.tool` call that was denied by `hold=` and whose arguments a decorator completes is now recorded.
+- Details: the CHANGELOG `[0.129.0]` section and the [release note](docs/releases/v0.129.0.md).
+
 ### 0.128.0
 
 - Every export that copies capsule files checks the redaction proof; the waiver over `nova serve` needs `operate`.

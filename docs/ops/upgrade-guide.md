@@ -16,34 +16,14 @@ when you need to go back. Labels follow the
 
 ---
 
-## Next release: v0.128.0 to v0.129.0
-
-**Status: planned** — v0.129.0 is not released. These are the steps for the changes made since v0.128.0. No database
-migration is new. The dashboard API contract becomes 1.13.
-
-| Do this before the upgrade | Check |
-|---|---|
-| Take a backup with the **old** release. | `nova backup create -o pre-upgrade.tar.gz` (server mode: add `--profile pg`) exits 0 |
-| **Kubernetes runner** (experimental): an option name it does not know now fails the run before anything is submitted (exit 127). It was ignored before. | compare the `--runner-option` names of your invocations with the table in the [operator guide](../operator-guide.md#34-kubernetes-kubernetesrunner) |
-| **Replay gates outside Linux** (experimental), macOS among them: a mocked replay of a workload that loads a compiled module outside the standard library and a short list of known ones (`numpy`, `pyarrow`), or opens a library by a path outside the system's directories, now reads `network_observation_coverage: partial` there, so `--require-faithful` exits 4. | run those gates on Linux, or stop requiring a faithful result for that workload on the other system ([details](../architecture/replay-modes.md#unlisted-compiled-libraries)) |
-| **A linked `.novafabric` or `.novafabric/views` directory** in a project: saving and removing views now refuses it. A link at `~/.novafabric` still works. | name the target with `--views-dir` or `NOVAFABRIC_VIEWS_DIR` |
-| **Programs that read the MLflow comparison** (experimental): its `schema_version` is now `0.3.0` and it has new fields. | a program that refuses unknown fields or versions needs updating |
-| **Programs that read the run-history CSV** (`GET /api/reports/run-history?format=csv`): it has a new last column, `capture_gaps` (experimental), after `seal_invalid`. | a program that expects a fixed set of columns needs updating |
-| **`nova diff` gates over imported records** (OTLP ingest and the trace importers): a provider, model, request or reply that a source did not report is no longer treated as equal. With no other difference, `nova diff --assert-no-regressions` now exits 2 (cannot compare), not 0. | run the gate on two imports of your own; report the missing field at the source if it must pass |
-| **Programs that match a content search answer**: the server now stops the database query after 10 seconds and answers 504. | monitoring of 504 answers on `GET /api/runs/search` |
-
-**Going back** to v0.128.0: it does not read MLflow score receipts of `schema_version` `0.2.0`, which this release
-writes (experimental).
-
----
-
 ## This release: before, during, after, going back
 
 **Status: works today** for the upgrade itself; a feature marked experimental elsewhere stays experimental. This release
-is v0.128.0 and the one before it is v0.127.0. From v0.127.0 this list is enough. From v0.126.0, also work through
-[From v0.126.0 to v0.127.0](#from-v01260-to-v01270). From v0.125.0, also work through that list and
-[From v0.125.0 to v0.126.0](#from-v01250-to-v01260). From v0.124.0, also work through those two and
-[From v0.124.0 to v0.125.0](#from-v01240-to-v01250). From v0.122.0 or older, also work through those three,
+is v0.129.0 and the one before it is v0.128.0. From v0.128.0 this list is enough. From v0.127.0, also work through
+[From v0.127.0 to v0.128.0](#from-v01270-to-v01280). From v0.126.0, also work through that list and
+[From v0.126.0 to v0.127.0](#from-v01260-to-v01270). From v0.125.0, also work through those two and
+[From v0.125.0 to v0.126.0](#from-v01250-to-v01260). From v0.124.0, also work through those three and
+[From v0.124.0 to v0.125.0](#from-v01240-to-v01250). From v0.122.0 or older, also work through those four,
 [From v0.122.0 to v0.124.0](#from-v01220-to-v01240) and
 [From v0.122.0](#from-v01220-before-during-after-going-back), which has the steps of that upgrade and its database
 migration.
@@ -64,6 +44,7 @@ number:
 | v0.126.0 | 1.10 |
 | v0.127.0 | 1.11 |
 | v0.128.0 | 1.12 |
+| v0.129.0 | 1.13 |
 
 No `nova` command prints the contract; `GET /api/version` returns it as `api_contract`. The contract
 says what the dashboard can expect of this API. It does not promise that a dashboard of one release
@@ -71,6 +52,68 @@ works with a server of another, and it does not change the Run Capsule or Eviden
 See [Version diagnostics](../dashboard.md#version-diagnostics-and-about-this-console-experimental--issues-263-283-first-slice).
 
 ### Before
+
+| Do this | Check |
+|---|---|
+| Take a backup with the **old** release. | `nova backup create -o pre-upgrade.tar.gz` (server mode: add `--profile pg`) exits 0 |
+| **Kubernetes runner** (experimental): an option name it does not know now fails the run before anything is submitted (exit 127). It was ignored before. | compare the `--runner-option` names of your invocations with the table in the [operator guide](../operator-guide.md#34-kubernetes-kubernetesrunner) |
+| **Gates on `nova diff --cycles --assert-no-regressions`** (experimental): a run whose capsule names no system is now listed as unknown, so the gate exits 2, not 0, also when nothing else differs. A run that names another system than the cycle has its bundle refused. | capture the runs of the next cycle with `nova capture --system-id <system_id of the cycle file>` ([how](../assessment-cycle-diff.md)) |
+| **A capsule with `system_id`** (experimental) is refused by `nova validate` of v0.128.0 and earlier. | upgrade every host that validates capsules before you start to set `--system-id` or `NOVAFABRIC_SYSTEM_ID` |
+| **`nova diff` gates over imported records** (OTLP ingest and the trace importers): a provider, model, request or reply that a source did not report is no longer treated as equal. With no other difference, `nova diff --assert-no-regressions` now exits 2 (cannot compare), not 0. | run the gate on two imports of your own; report the missing field at the source if it must pass |
+| **Replay gates outside Linux** (experimental), macOS among them: a mocked replay of a workload that loads a compiled module outside the standard library and a short list of known ones, or opens a library by a path outside the system's directories, now reads `network_observation_coverage: partial` there, so `--require-faithful` exits 4. | run those gates on Linux, or stop requiring a faithful result for that workload on the other system ([details](../architecture/replay-modes.md#unlisted-compiled-libraries)) |
+| **Replay gates of MCP workloads** (experimental): `--require-faithful` can now exit 4 when two MCP servers of one name that report different versions are connected to in another order than at capture, and when records without a connection number (an earlier release, or `nova mcp-proxy`) come from two sessions to one server name that are open at once with different results. | give different MCP servers different names; capture the run again with this release |
+| **A linked `.novafabric` or `.novafabric/views` directory** in a project: saving and removing views now refuses it. A link at `~/.novafabric` still works. | name the target with `--views-dir` or `NOVAFABRIC_VIEWS_DIR` |
+| **Programs that read the MLflow comparison** (experimental): its `schema_version` is now `0.3.0` and it has new fields. | a program that refuses unknown fields or versions needs updating |
+| **Programs that read reports**: the run-history, executive-summary and cost-burn reports have a `capture_gaps` column where a run has such a gap (experimental). The streamed run-history CSV (`GET /api/reports/run-history?format=csv`) always has it, last, after `seal_invalid`. | a program that expects a fixed set of columns needs updating |
+| **Programs that call the content search**: the server now stops the database query after 10 seconds and answers 504, with no partial result. | monitoring of 504 answers on `GET /api/runs/search` |
+
+### During
+
+Stop every server, capture, proxy and retention sweep, install the new release, start one server, check `/readyz`
+and reload open dashboard pages. No database migration is new. The dashboard API contract is now 1.13. The package
+now allows Typer 0.30.
+
+### After
+
+| What is different | Check |
+|---|---|
+| **A secret after `password:`, `api_key =` and the like is now masked when up to 64 spaces or tabs align it** (rule pack 0.15.10). Capsules written before are not changed. A replay cannot reproduce the argument digests of an earlier rule pack and says so. | if a config, log or output of an earlier run aligns such columns, check that capsule and rotate the value |
+| The secret scan reads UTF-16 text that has no byte-order mark. Capsules written before are not changed, and [some forms stay unread](../releases/v0.129.0.md#known-issues). | check earlier capsules that may hold such text |
+| `nova incident handover` (experimental) refuses more telephone formats, among them a bare run of 7 to 15 digits written after a telephone word, also as a JSON value. | run your handover once; remove the number it names |
+| `nova capture --runner lsf` (experimental) creates the job's error log, and marks the capsule incomplete when that file is not there after the job. | a site that removes or cannot keep `-e` files will see the mark |
+| **Kubernetes runner** (experimental): a command that the image cannot start is recorded as not started (exit 127), not as a workload that exited 128. A status that was never read, a Job with no pod, a refused pod lookup and output of one of several pods are now told apart. `capsule.yaml` says `in_pod_capsule_sync: damaged` when the copy back holds an unreadable record. | jobs that match on exit 128 or on the old messages |
+| A `record.tool` function that is not `async` but returns a coroutine or a future is recorded when that has been awaited or has finished, not as `success` at once. A call that a decorator completes, which was not recorded, is now recorded. Replay does not serve these records. A coroutine that is never awaited leaves no record. | replay gates of such tools |
+| `nova export html` has an Origin column in its score table and marks imported scores. | programs that parse the HTML |
+| `nova export-adverse-action` and `nova export-cat` report `partial` for a model call whose record lacks the model (adverse action: also the request or the reply). A replay attestation names the responding model `unknown` when the record names none. | jobs that require `complete` |
+| `nova drift collect` counts an imported call that reports no model or usage as a call, not as zero calls. The query index is rebuilt on first use, so that run takes longer. | compare the counts with your expectations |
+| A second upload of one capsule to `nova server` while the first is still being stored answers 409 ("already exists"), not 500 (experimental). | upload clients handle 409 as for any stored run id |
+| When a legal-hold lock cannot be taken, the answer of placing or releasing a hold, deleting or redacting a run and erasing a data subject names the lock file, relative to the data folder, and what to change. A delete that fails on such a lock answers 503 (507 when the volume is full) and removes nothing. | clients retry after the named cause is repaired; do not remove lock files |
+| `nova redact` and the dashboard's redact action keep the media references of a capsule true. A capsule that an earlier rescan left with a stale SHA-256 is **not** repaired. | `nova validate` on redacted capsules with media |
+| **Console** (experimental): at most 50,000 records of each kind of one run are held in the Runs view. While the server is unreachable, views show values as unknown, "(last known)" or `stale`, and sidebar counts are removed. The open-incident number of a capped list reads as "at least", for example `3+`. | reload open pages; read the run's files for the rest of a long run |
+
+Then run the general checks in [§8](#8-post-upgrade-verification).
+
+### Going back
+
+No database migration has to be undone. Install v0.128.0 again. These differences remain:
+
+| What to know | Check |
+|---|---|
+| **It ignores `--runner-option security_profile=restricted`**, so a Kubernetes Job runs without that hardening and without an error. | do not rely on the option after going back |
+| Its `nova validate` refuses a capsule that carries `system_id`. | keep this release to validate such capsules |
+| It does not read MLflow score receipts of `schema_version` `0.2.0`, which this release writes (experimental). | keep this release for the drift trigger |
+| `record.external_prompt`, the `model_files=`, `model_revision=` and `image_digest=` options of the Ray Serve decorator, and the Langfuse import do not exist in it. | remove those calls from your code first |
+| It passes `nova diff` gates over fields that nobody reported and over runs of unknown systems, masks fewer forms of a secret, and writes and deletes through a linked views directory. | do not rely on those gates |
+
+---
+
+## From v0.127.0 to v0.128.0
+
+**Status: works today.** The changes of v0.128.0, for an installation that is still on v0.127.0 or older. "This
+release" in it means v0.128.0 and every later one. From v0.126.0 or older, work through it together with the lists
+below.
+
+### Before (to v0.128.0)
 
 `<store>` is your capsule store, `$NOVAFABRIC_HOME/capsules` unless `NOVAFABRIC_CAPSULE_DIR` names another.
 
@@ -87,7 +130,7 @@ See [Version diagnostics](../dashboard.md#version-diagnostics-and-about-this-con
 | Erasure of a data subject (experimental): set `NOVA_PII_PEPPER`, the one the captures used, wherever erasures run, and note where captures wrote capsules outside the capsule store (`nova capture --output-dir`). [Older keys](#erasure-window-v01280) need both. | the pepper is set; the list of other folders |
 | CI gates on `nova diff --assert-no-regressions`: [give every job the key of the baseline](../cli-reference.md#nova-diff-capsule-a-capsule-b) ("Comparing request settings in CI"), and plan to capture the baseline again with the new release. | run the gate once on a known good pair |
 
-### During
+### During (to v0.128.0)
 
 Stop every server, capture, proxy and retention sweep, install the new release, start one server, check `/readyz`
 and reload open dashboard pages. An older process does not take the new delete lock, so do not run both releases
@@ -95,7 +138,7 @@ on one store. There is no database migration to run; `dek.db` gets one table, `d
 new release opens it, and the content-search index gains one column and one small table, which earlier releases
 ignore. The dashboard API contract is now 1.12.
 
-### After
+### After (to v0.128.0)
 
 | What is different | Check |
 |---|---|
@@ -186,7 +229,7 @@ that.
 Do not edit `evidence_digests` by hand to make a capsule pass: an approval would then cover files that
 nothing vouches for.
 
-### Going back
+### Going back (to v0.128.0)
 
 No database migration has to be undone. Install v0.127.0 again. A repaired protection keeps working. These
 differences remain:
