@@ -52,7 +52,7 @@ test('keyboard only: a record opens without a request, and a second press closes
   await expect(record).toContainText('Cannot be applied to the run list: the query groups by model, which the run list cannot show');
   await expect(record).toContainText('No description');
   await expect(record).toContainText('Never updated');
-  await expect(record.getByTestId('saved-view-command')).toHaveText('nova view show cost-by-model');
+  await expect(record.getByTestId('saved-view-command')).toHaveText('nova view show cost-by-model --views-dir /srv/nova/views');
   expect(JSON.parse((await record.getByTestId('saved-view-query').textContent()) ?? '')).toEqual(VIEWS.views[1].query);
   await expect(show).toBeFocused();
   await page.keyboard.press('Enter');

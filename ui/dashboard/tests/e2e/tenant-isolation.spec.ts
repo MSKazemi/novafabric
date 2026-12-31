@@ -83,8 +83,10 @@ async function mockTenants(page: Page, foreign: Foreign) {
       return reply(200, { ok: true, checks: [{ name: 'store', ok: true, detail: mine.command }] });
     }
     const m = /^\/api\/runs\/([^/]+)$/.exec(path);
-    if (m) {
-      const id = decodeURIComponent(m[1]);
+    // Only the two runs are runs: `/api/runs/stream` has the same shape, and answering it
+    // as another tenant's run cleared the list whenever it came after the list had loaded.
+    const id = m ? decodeURIComponent(m[1]) : '';
+    if (id === RUN_A || id === RUN_B) {
       return id === mine.id
         ? reply(200, capsuleOf(id, mine.command))
         : reply(foreign.status, { detail: foreign.detail });
@@ -139,9 +141,11 @@ test('a 403 for tenant B\'s run reads as refused, with no data', async ({ page }
   await mockTenants(page, { status: 403, detail: 'run belongs to another tenant' });
   await openAs(page, TOKEN_A, `tab=runs&run=${RUN_B}`);
 
-  // A 403 is shown as a page-level refusal that clears what was on screen, with the
-  // server's reason; it is never read as an empty or successful result.
-  await expect(page.getByRole('alert')).toContainText('Access refused (run belongs to another tenant)');
+  // A 403 on a run refuses its detail, with the server's reason; it is never read as an
+  // empty or successful result. The list of the session's own runs stays.
+  await expect(page.getByRole('alert')).toContainText('Refused: run detail');
+  await expect(page.getByRole('alert')).toContainText('run belongs to another tenant');
+  await expect(page.getByText('python tenant_a_job.py')).toBeVisible();
   await expectNoTenantB(page);
 });
 
@@ -158,7 +162,7 @@ for (const { view, screen, own } of [
     }, view);
     await mockTenants(page, { status: 403, detail: 'run belongs to another tenant' });
     await openAs(page, TOKEN_A, `tab=runs&run=${RUN_B}`);
-    await expect(page.getByRole('alert')).toContainText('Access refused (run belongs to another tenant)');
+    await expect(page.getByRole('alert')).toContainText('run belongs to another tenant');
     await expectNoTenantB(page);
 
     // Its own first screen holds nothing of tenant B either.

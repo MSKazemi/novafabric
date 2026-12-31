@@ -65,6 +65,8 @@ async function task(page: Page, context: BrowserContext) {
 const VALUES = { capsules: './capsules', baseline: 'run-001', candidate: 'run-002', threshold: '0.2' };
 
 test('keyboard only, before the screen: palette to the command form line', async ({ page, context }) => {
+  // Some 480 key presses, one call to the browser and back each: about a minute on a busy machine.
+  test.slow();
   const t = await task(page, context);
   await t.press('Control+k');
   await t.type('nova drift collect');
