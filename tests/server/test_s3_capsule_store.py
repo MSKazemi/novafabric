@@ -247,6 +247,36 @@ def test_bytes_that_read_back_wrong_are_never_committed(
     assert not any("/commits/" in key for key in bucket.objects)
 
 
+def test_a_capsule_too_large_for_one_commit_is_refused_before_any_upload(
+    tmp_path: Path, bucket: FakeS3, store: S3CapsuleStore, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    staged = _staged(tmp_path)
+    run_id = _run_id(staged)
+    monkeypatch.setattr("novafabric.server.s3_capsule_store._MAX_COMMIT_BYTES", 10)
+
+    with pytest.raises(CapsuleRejectedError, match="too many entries"):
+        store.publish(staged, run_id)
+
+    assert not any("/blobs/" in key for key in bucket.objects)
+    assert staged.is_dir()
+
+
+def test_a_failed_publish_says_where_files_may_be_left_and_deletes_none(
+    tmp_path: Path, bucket: FakeS3, store: S3CapsuleStore, caplog: pytest.LogCaptureFixture
+) -> None:
+    staged = _staged(tmp_path)
+    run_id = _run_id(staged)
+    bucket.fail = (
+        lambda op, key: ConnectionError("down") if op == "put" and "/commits/" in key else None
+    )
+
+    with pytest.raises(CapsuleStoreUnavailableError):
+        store.publish(staged, run_id)
+
+    assert any("/blobs/" in key for key in bucket.objects)
+    assert f"nova/blobs/{run_id}/" in caplog.text
+
+
 def test_an_unreachable_store_is_never_reported_as_an_absent_capsule(
     tmp_path: Path, bucket: FakeS3, store: S3CapsuleStore
 ) -> None:
