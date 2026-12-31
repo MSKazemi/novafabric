@@ -3281,7 +3281,7 @@ sit on: status tints over all three backgrounds, the accent and faint tints over
 | `--color-status-failure` | failure text / on its tint / on a 20 % badge mix | 9.76 / 8.24 / 6.56 | 6.45 / 5.48 / 4.62 |
 | `--color-status-pending` | pending text / on its tint / on a 20 % badge mix | 14.30 / 11.50 / 8.56 | 6.20 / 5.38 / 4.62 |
 | `--color-status-warning` | warning (medium risk, contested); same value as pending | as pending | as pending |
-| `--color-edge-*` (9 tokens) | lineage edge strokes (needs 3:1) | 7.80 | 4.64 |
+| `--color-edge-*` (14 tokens) | lineage edge strokes (needs 3:1) | 7.80 | 4.64 |
 | `--color-border-control` | resting border of text inputs, selects and textareas (needs 3:1; against the field fill and the surfaces a field sits on) | 3.58 | 3.73 |
 | `--color-border` | panel, card, table and divider edges (decorative, **not gated**) | 1.15–1.24 | 1.28–1.42 |
 | `--color-border-strong` | dividers, hover outlines (**not gated**) | 1.32–1.43 | 1.86–2.06 |
