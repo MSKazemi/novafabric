@@ -2461,6 +2461,13 @@ Options:
   checked before the shape verdict, so a shape over partial records is never certified as the
   same (`0`) or reported as a change (`1`).
 
+  What the shape does and does not hold: calls are ordered by `started_at` only among records
+  of the same kind under the same parent span. Without a recorded link between them, a model
+  call made before a tool call and the same call made after it give the **same shape**. Two
+  tool calls that ran concurrently can start in either order, so two runs of the same code can
+  give **different shapes**. `same shape` is therefore not a statement that two runs did their
+  steps in the same order.
+
 Exit codes (capsule and `name@version` asset diffs, [ADR-0303](./decisions.md)):
 
 | Code | Meaning |
