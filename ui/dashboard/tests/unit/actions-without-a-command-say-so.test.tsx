@@ -7,7 +7,8 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 
 vi.mock('@/lib/api', async (orig) => ({
   ...(await orig<typeof import('@/lib/api')>()),
-  api: {},
+  // The preview never answers: the confirmation stays open while it is worked out.
+  api: { previewEvidenceCart: () => new Promise(() => {}) },
 }));
 
 import EvidenceCartPanel from '@/components/dashboard/EvidenceCartPanel';
