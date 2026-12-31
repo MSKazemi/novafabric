@@ -814,7 +814,9 @@ Operating notes:
 - **Delivery contract:** best-effort notification, not evidence transport —
   5 bounded attempts, then the row is terminal `failed` and visible in
   `GET /v0/webhooks/{id}/deliveries`; recover with
-  `POST /v0/webhooks/{id}/deliveries/{delivery_id}/redeliver`. A dead endpoint
+  `POST /v0/webhooks/{id}/deliveries/{delivery_id}/redeliver`. The log keeps only
+  the first 64 KiB of a payload, so a longer one is sent in full the first time and
+  cannot be redelivered (`409 not_redeliverable`, nothing is sent). A dead endpoint
   never delays or fails ingest (bounded queue, drop-with-audit on overflow).
   Scheduled retries are in-memory (P1) and are not resumed after a restart.
   A shutdown ends the waiting rows `failed`, so redeliver them. A process that

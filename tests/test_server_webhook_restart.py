@@ -100,3 +100,24 @@ def test_a_row_a_killed_process_left_can_be_redelivered(tmp_path: Path, status: 
     with pytest.raises(store.NotRedeliverableError):
         dispatcher.redeliver(hook_id, left(0.5))  # its chain may still be running
     dispatcher.redeliver(hook_id, left(2))
+
+
+def test_a_payload_stored_cut_is_not_redelivered(tmp_path: Path) -> None:
+    hook_id, dispatcher = _setup(tmp_path)
+    whole = '{"payload": "' + "x" * store.PAYLOAD_CAP_BYTES + '"}'
+    delivery_id = store.insert_delivery(
+        hook_id,
+        event_id="e",
+        event_type="capsule.created",
+        payload=whole,
+        status="failed",
+        db_path=tmp_path / "r.db",
+    )
+    # A later attempt's error replaces the truncation mark; the refusal holds without it.
+    store.mark_delivery(delivery_id, status="failed", error="HTTP 500", db_path=tmp_path / "r.db")
+
+    with pytest.raises(store.NotRedeliverableError, match="64 KiB"):
+        dispatcher.redeliver(hook_id, delivery_id)
+
+    assert store.get_delivery(delivery_id, db_path=tmp_path / "r.db")["status"] == "failed"
+    assert dispatcher.pending_attempts() == 0

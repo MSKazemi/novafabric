@@ -142,6 +142,19 @@ def _with_retries(operation: Callable[[], _T]) -> _T:
     return operation()
 
 
+def _is_whole_json(payload: str) -> bool:
+    """False for a stored payload cut short: a prefix of a JSON object never parses.
+
+    The ``payload_truncated`` mark on ``last_error`` cannot tell: a later failure
+    writes its own error over it.
+    """
+    try:
+        json.loads(payload)
+    except (ValueError, RecursionError):
+        return False
+    return True
+
+
 class WebhookDispatcher:
     """Bounded-queue, single-worker webhook delivery engine (ADR-0205 D4)."""
 
@@ -315,7 +328,8 @@ class WebhookDispatcher:
         Allowed only on terminal ``failed`` (or ``dropped``-with-payload) rows
         (spec), or on a ``pending``/``retrying`` row left behind by a process
         that was killed; the stored payload is re-posted on the same row and
-        ``redelivery_of`` records the manual redelivery.
+        ``redelivery_of`` records the manual redelivery. A payload the log could
+        not hold whole is refused: it would reach the receiver as cut JSON.
         """
         row = store.get_delivery(delivery_id, db_path=self._db_path)
         if row["hook_id"] != hook_id:
@@ -328,6 +342,12 @@ class WebhookDispatcher:
                 f"delivery '{delivery_id}' is {row['status']!r}; only terminal "
                 f"'failed' (or 'dropped' with a stored payload) rows, and open rows "
                 f"more than an hour overdue, can be redelivered"
+            )
+        if not _is_whole_json(row["payload"]):
+            raise store.NotRedeliverableError(
+                f"delivery '{delivery_id}' cannot be redelivered: its stored payload is not "
+                f"complete JSON. The delivery log keeps only the first "
+                f"{store.PAYLOAD_CAP_BYTES // 1024} KiB of a payload; nothing was sent"
             )
         store.mark_delivery(
             delivery_id,
