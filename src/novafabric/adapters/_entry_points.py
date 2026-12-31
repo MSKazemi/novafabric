@@ -41,12 +41,13 @@ _log = logging.getLogger(__name__)
 Bypass = Callable[[tuple[Any, ...], dict[str, Any]], bool]
 
 
-def set_method(target: Any, name: str, fn: Callable[..., Any]) -> None:
-    """``target.name = fn``, also on an object that refuses non-field attributes."""
+def set_method(target: Any, name: str, value: Any) -> None:
+    """``target.name = value`` (a wrapped method or stream), also on an object that
+    refuses the assignment."""
     try:
-        setattr(target, name, fn)
+        setattr(target, name, value)
     except (AttributeError, TypeError, ValueError):  # pydantic: no such field
-        object.__setattr__(target, name, fn)
+        object.__setattr__(target, name, value)
 
 
 #: On a method :func:`bind_to` made: ``(function, make)``, what a copy needs to re-bind it.
