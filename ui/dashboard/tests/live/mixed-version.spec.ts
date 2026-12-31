@@ -234,11 +234,21 @@ test.describe('one release\'s dashboard with another release\'s server', () => {
       test('saves a view on the server it talks to', async ({ page }) => {
         const api = pair.api();
         await useDashboardOf(page, pair.ui, api);
+        // This dashboard keeps the saved views behind "More filters"; the old one does not.
+        const showSaved = async () => {
+          if (pair.ui() !== current) return;
+          const more = page.getByRole('button', { name: 'More filters' });
+          await expect(more).toBeVisible();
+          // It stays open across a reload, where a second click would close it.
+          if (await more.getAttribute('aria-expanded') !== 'true') await more.click();
+        };
         await open(page, api, 'tab=runs');
+        await showSaved();
         await page.getByPlaceholder(/save current as/i).fill('mixed-version-view');
         await page.getByRole('button', { name: 'Save', exact: true }).click();
         await expect(page.getByRole('button', { name: /mixed-version-view/ }).first()).toBeVisible();
         await page.reload();
+        await showSaved();
         await expect(page.getByRole('button', { name: /mixed-version-view/ }).first()).toBeVisible();
       });
 
