@@ -834,7 +834,7 @@ def _bind_external_prompt(
         # The record is scanned at finalization; the log is not.
         shown = redact_secrets_in_text(requested_ref)
         logger.warning("%s: %r not bound (%s)", caller, shown, type(exc).__name__)
-        line = {
+        line: dict[str, Any] = {
             # Not the URI: a reader splits this as <type>:<name>@<selector>.
             "requested_ref": f"{asset_type}:{name}@{label if asked is None else asked}",
             "registry": registry,
