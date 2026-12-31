@@ -910,6 +910,64 @@ def _(live: Live) -> None:
             expect(used["name"].encode() in data, False, f"the stated prompt is in {path.name}")
 
 
+# -- check: prompts a captured run recorded ----------------------------------------
+
+
+@check("prompt-record", "a captured run records the prompt versions it loaded, by their digests")
+def _(live: Live) -> None:
+    env = {**live.env, "LANGFUSE_BASE_URL": live.url, "LANGFUSE_PUBLIC_KEY": live.public_key,
+           "LANGFUSE_SECRET_KEY": live.secret_key,
+           "NOVA_LIVE_SKILL_FILE": str(live.work / "SKILL.md")}
+    root = live.work / "capsules" / "prompt-record"
+    _run([live.both_nova, "capture", "--output-dir", str(root), "--",
+          live.both_python, str(HERE / "record_prompt.py")], env=env, timeout=180)
+    (manifest,) = root.glob("*/capsule.yaml")
+    capsule = manifest.parent
+
+    def held(name: str, **query: str) -> dict[str, Any]:
+        path = f"/api/public/v2/prompts/{urllib.parse.quote(name, safe='')}"
+        answer = live.api("GET", f"{path}?{urllib.parse.urlencode(query)}")
+        assert isinstance(answer, dict)
+        return answer
+
+    def digest(body: object) -> str:
+        text = body if isinstance(body, str) else json.dumps(
+            body, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+        return "sha256:" + hashlib.sha256(text.encode()).hexdigest()
+
+    lines = [json.loads(line) for line in
+             (capsule / "assets.jsonl").read_text(encoding="utf-8").splitlines()]
+    expect(len(lines), 4, "asset lines: the text prompt, the skill, the chat prompt, the fallback")
+    text_line, skill_line, chat_line, fallback_line = lines
+    stored = held("nova-live/skills/inspect", version="2")
+    for line in (text_line, skill_line):
+        used = line["resolution"]
+        expect((used["resolved_version"], used["resolved_label"]), ("2", "production"),
+               "version and label when the run loaded it")
+        expect(used["resolved_content_hash"], digest(stored["prompt"]),
+               "digest of the text Langfuse holds for that version")
+        expect(line["fetch_source"], "sdk_object", "fetch source")
+    expect(skill_line["skill_check"]["status"], "match", "the skill file against the prompt")
+    expect("skill_check" in text_line, False, "a loaded prompt is not a read skill file")
+    expect(held("nova-live/skills/inspect", label="production")["version"], 3,
+           "the label moved after the run")
+    chat = chat_line["resolution"]
+    expect(chat["resolved_version"], "1", "chat prompt version")
+    api_messages = [{"role": m["role"], "content": m["content"]}
+                    for m in held("nova-live/inspect-chat", version="1")["prompt"]]
+    print(f"NOTE  prompt-record: the chat digest "
+          f"{'equals' if chat['resolved_content_hash'] == digest(api_messages) else 'differs from'}"
+          " that of the role and content of the API's messages", flush=True)
+    expect((fallback_line["resolved_version"], fallback_line["fetch_source"]),
+           ("unknown", "sdk_fallback"), "a fallback is no registry version")
+    for path in capsule.rglob("*"):
+        data = path.read_bytes() if path.is_file() else b""
+        expect([text for text in (b"inspect {{target}}", b"Fallback text.") if text in data], [],
+               f"prompt text in {path.name}")
+    for command in ("verify", "validate"):
+        _run([live.both_nova, command, str(capsule)], env=live.env)
+
+
 # -- check: the observations reader ------------------------------------------------
 
 
@@ -980,6 +1038,59 @@ def _(live: Live) -> None:
                "content or a key in what the reader kept")
     print(f"NOTE  import: the SDK's trace: {len(found['ids'])} observations, run "
           f"{found['status']}, reasons {found['reasons']}", flush=True)
+
+
+# -- check: the correlation receipt ------------------------------------------------
+
+
+@check("correlate", "traces read from Langfuse are correlated with their capsules, and no other")
+def _(live: Live) -> None:
+    env = {**live.env, "LANGFUSE_PUBLIC_KEY": live.public_key,
+           "LANGFUSE_SECRET_KEY": live.secret_key}
+
+    def correlate(trace_id: str, *capsules: Path, **options: object) -> dict[str, Any]:
+        wanted = {"trace_id": trace_id, "capsules": [str(c) for c in capsules], **options}
+        return dict(json.loads(_run(
+            [live.python, str(HERE / "correlate.py"), live.url, json.dumps(wanted)], env=env)))
+
+    def of(report: dict[str, Any], trace_id: str) -> dict[str, Any]:
+        (found,) = [c for c in report["correlations"] if c["trace_id"] == trace_id]
+        return dict(found)
+
+    capsules = {name: live.capsules[name] for name in ("ok", "fail")}
+    before = {str(p): p.read_bytes() for c in capsules.values() for p in c.rglob("*")
+              if p.is_file()}
+    traces = {name: live.spans(name)[0]["traceId"] for name in capsules}
+    for name, capsule in capsules.items():
+        found = of(correlate(traces[name], capsule), traces[name])
+        expect((found["state"], found["basis"], found["observations_missing"],
+                found["observations_unexpected"]), ("linked", "derived_id", 0, 0),
+               f"the exported run {name}")
+        expect(found["observations_seen"], len(live.spans(name)), f"observations of {name}")
+    # Read again it is the same receipt; one page of it is only a part.
+    first = of(correlate(traces["ok"], capsules["ok"]), traces["ok"])
+    expect(of(correlate(traces["ok"], capsules["ok"], page_size=1), traces["ok"]), first,
+           "the receipt of a second read, one observation a page")
+    part = of(correlate(traces["ok"], capsules["ok"], page_size=1, max_pages=1), traces["ok"])
+    expect((part["state"], part["observations_seen"]), ("partial", 1), "a read of one page")
+    # Another run's capsule is not this trace's.
+    report = correlate(traces["ok"], capsules["fail"])
+    expect((of(report, traces["ok"])["state"], of(report, traces["fail"])["state"]),
+           ("orphaned", "pending"), "the trace of one run and the capsule of another")
+    expect({str(p): p.read_bytes() for c in capsules.values() for p in c.rglob("*")
+            if p.is_file()}, before, "files of the capsules")
+
+    # The SDK's trace: its own ids, kept by the import because it was asked to.
+    exports = [str(path) for path in sorted(live.work.glob("sdk-export-*.pb"))]
+    report = correlate(live.sdk_trace_id, imports=exports, into=str(live.work / "correlated"))
+    found = of(report, live.sdk_trace_id)
+    expect(found["source"], live.url, "the server of the sighting")
+    held = len(found["capsules"])
+    expect(held > 0, True, "an imported capsule claims the trace")
+    expect(found["state"], "linked" if held == 1 else "ambiguous", f"with {held} imports of it")
+    expect({c["basis"] for c in found["capsules"]}, {"preserved_id"}, "how they claim it")
+    print(f"NOTE  correlate: the SDK's trace of {found['observations_seen']} observations is "
+          f"{found['state']} with {held} imported capsules", flush=True)
 
 
 # -- check: scores -----------------------------------------------------------------
