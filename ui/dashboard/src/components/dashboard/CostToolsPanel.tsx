@@ -25,11 +25,12 @@ import { novaCommand, placeholder } from '@/lib/shell';
 
 type Tool = 'attribute' | 'fairness' | 'usage-breakdown';
 
-const TOOLS: Array<{ id: Tool; label: string; cli: Parameters<typeof novaCommand>[0]; sample: string }> = [
+const TOOLS: Array<{ id: Tool; label: string; cli: string; line: string; sample: string }> = [
   {
     id: 'attribute',
     label: 'Attribution',
     cli: 'nova cost attribute',
+    line: novaCommand('nova cost attribute', { args: [placeholder('document.json')] }),
     sample: JSON.stringify(
       {
         runs: [
@@ -46,6 +47,7 @@ const TOOLS: Array<{ id: Tool; label: string; cli: Parameters<typeof novaCommand
     id: 'fairness',
     label: 'Fairness',
     cli: 'nova cost fairness',
+    line: novaCommand('nova cost fairness', { args: [placeholder('document.json')] }),
     sample: JSON.stringify(
       { totals: { cost: { 'agent-a': 3.0, 'agent-b': 1.0 } } },
       null,
@@ -56,6 +58,7 @@ const TOOLS: Array<{ id: Tool; label: string; cli: Parameters<typeof novaCommand
     id: 'usage-breakdown',
     label: 'Usage breakdown',
     cli: 'nova cost usage-breakdown',
+    line: novaCommand('nova cost usage-breakdown', { args: [placeholder('document.json')] }),
     sample: JSON.stringify(
       { usage_totals: { input_tokens: 600, output_tokens: 400, cached_tokens: 120 } },
       null,
@@ -205,7 +208,7 @@ export default function CostToolsPanel() {
       </div>
 
       <CliEquivalent
-        command={novaCommand(active.cli, { args: [placeholder('document.json')] })}
+        command={active.line}
         note="save the document to a file first"
       />
       <p className="text-[10px] font-mono text-[var(--color-text-faint)]">
