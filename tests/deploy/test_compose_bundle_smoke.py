@@ -121,7 +121,8 @@ class FakeHost:
         if args[0] == "sudo":
             return smoke.Result(0, "", "")
         if args[:2] == ("sh", "-c") and "pg_dump" in args[2]:
-            target = args[2].rsplit(" > ", 1)[1]
+            assert args[2].startswith("(umask 077; ")  # a database dump is private
+            target = args[2].rsplit(" > ", 1)[1].removesuffix(")")
             assert target in ("pre-upgrade.dump", "post-upgrade.dump")
             (cwd / target).write_bytes(self.dump.encode("latin-1"))
             if target == "pre-upgrade.dump":

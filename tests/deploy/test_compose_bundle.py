@@ -116,6 +116,13 @@ def test_rendered_files_carry_the_version_and_no_template_markers() -> None:
         assert not re.search(r"@[A-Z][A-Z0-9_]*@", text)
 
 
+def test_the_readme_keeps_the_data_directory_and_the_dumps_private() -> None:
+    readme = _files(_build().data)[cbb.README_NAME].decode()
+    assert "printf 'NOVA_DATA_DIR=%s\\n' \"$DATA\" >> .env" in readme
+    dumps = [line.strip() for line in readme.splitlines() if "pg_dump -U" in line]
+    assert dumps and all(line.startswith("(umask 077; ") for line in dumps)
+
+
 def test_sha256sums_matches_every_other_file() -> None:
     files = _files(_build().data)
     lines = files[cbb.SUMS_NAME].decode().splitlines()

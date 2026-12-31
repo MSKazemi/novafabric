@@ -63,6 +63,9 @@ Run these in the unpacked bundle directory.
 DATA="${NOVA_DATA_DIR:-$HOME/novafabric-data}"
 mkdir -p "$DATA/capsules" "$DATA/nova"
 sudo chown -R 1000:1000 "$DATA"   # skip if you are uid 1000 already
+# Keep the choice in .env, so a later run from another shell or with sudo, where
+# HOME may differ, does not start on a new, empty directory.
+grep -q '^NOVA_DATA_DIR=' .env || printf 'NOVA_DATA_DIR=%s\n' "$DATA" >> .env
 
 # 3. Check the host and the configuration without starting anything.
 python3 compose_preflight.py --compose-file compose.yaml
@@ -142,7 +145,7 @@ For TLS, put a reverse proxy on this host in front of `127.0.0.1:4321`; see
    `compose.yaml` sets for the `postgres` service:
 
    ```bash
-   docker compose exec -T postgres sh -c 'pg_dump -U "$POSTGRES_USER" --format=custom "$POSTGRES_DB"' > pre-upgrade.dump
+   (umask 077; docker compose exec -T postgres sh -c 'pg_dump -U "$POSTGRES_USER" --format=custom "$POSTGRES_DB"' > pre-upgrade.dump)
    ```
 2. Unpack the new bundle into its own directory and verify it (step 1).
 3. Copy `.env` from the old bundle directory into the new one (keep mode 0600)
@@ -172,7 +175,7 @@ the backup from step 1 of the upgrade into a fresh PostgreSQL volume. Run these
 in the previous bundle's directory, where `pre-upgrade.dump` is:
 
 ```bash
-docker compose exec -T postgres sh -c 'pg_dump -U "$POSTGRES_USER" --format=custom "$POSTGRES_DB"' > post-upgrade.dump
+(umask 077; docker compose exec -T postgres sh -c 'pg_dump -U "$POSTGRES_USER" --format=custom "$POSTGRES_DB"' > post-upgrade.dump)
 docker compose down
 docker volume rm novafabric_pg-data
 docker compose up -d --wait postgres

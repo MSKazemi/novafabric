@@ -96,13 +96,13 @@ _LATER_TABLE = _MARKER_TABLE + "_later"
 _OPERATOR_FILES = frozenset({".env", "pre-upgrade.dump", "post-upgrade.dump"})
 #: The bundle README's backup and restore commands, verbatim (a test keeps them equal).
 _BACKUP_COMMAND = (
-    "docker compose exec -T postgres sh -c "
-    "'pg_dump -U \"$POSTGRES_USER\" --format=custom \"$POSTGRES_DB\"' > pre-upgrade.dump"
+    "(umask 077; docker compose exec -T postgres sh -c "
+    "'pg_dump -U \"$POSTGRES_USER\" --format=custom \"$POSTGRES_DB\"' > pre-upgrade.dump)"
 )
 #: Kept before the volume holding it is deleted, so a roll-back can be undone.
 _SAVE_COMMAND = (
-    "docker compose exec -T postgres sh -c "
-    "'pg_dump -U \"$POSTGRES_USER\" --format=custom \"$POSTGRES_DB\"' > post-upgrade.dump"
+    "(umask 077; docker compose exec -T postgres sh -c "
+    "'pg_dump -U \"$POSTGRES_USER\" --format=custom \"$POSTGRES_DB\"' > post-upgrade.dump)"
 )
 #: A fresh volume first runs a socket-only server to initialise itself; a healthcheck
 #: over the socket (bundles up to 0.110.0) can pass on it, so wait for TCP.

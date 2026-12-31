@@ -42,9 +42,10 @@ PGUSER="${PGUSER:-nova}"
 #               exposes irreversible operations (ADR-0230).
 #                         (HTTP + token file; front with TLS). Unchanged.
 #   server              — `nova server start`, the multi-user REST API with
-#                         OIDC/RBAC over Postgres. Auth is ON by default; set
-#                         OIDC via NOVAFABRIC_SERVER_* env, else a local bearer
-#                         token is generated. Never runs --insecure-no-auth.
+#                         OIDC/RBAC over Postgres. Auth is ON by default; OIDC
+#                         is set in the oidc: block of a mounted server.yaml (no
+#                         env vars), else a local bearer token is generated.
+#                         Never runs --insecure-no-auth.
 NOVA_MODE="${NOVA_MODE:-dashboard}"
 
 # Any other value is refused before anything runs. It used to fall through to

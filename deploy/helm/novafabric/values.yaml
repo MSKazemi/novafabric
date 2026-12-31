@@ -117,7 +117,7 @@ serve:
 # local-token mode (auth still ON). Do not disable auth here.
 server:
   port: 7433
-  # uvicorn worker processes for horizontal scaling (requires Postgres).
+  # uvicorn worker processes inside the one pod (more than 1 requires Postgres).
   workers: 1
 
 service:

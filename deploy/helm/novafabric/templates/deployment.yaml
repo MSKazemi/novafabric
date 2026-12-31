@@ -91,8 +91,8 @@ spec:
             {{- toYaml .Values.securityContext | nindent 12 }}
           command: ["nova"]
           {{- if eq .Values.mode "server" }}
-          # Multi-user REST API (OIDC/RBAC over Postgres). Auth is ON; OIDC via
-          # NOVAFABRIC_SERVER_* env, else a generated local token. workers>1
+          # Multi-user REST API (OIDC/RBAC over Postgres). Auth is ON; OIDC via the
+          # oidc: block of a mounted server.yaml, else a generated local token. workers>1
           # requires Postgres (enforced by the CLI).
           args:
             - server
