@@ -167,42 +167,114 @@ describe.each(CASES)('%s panel refused with 403', (_label, Panel, button, name) 
   });
 });
 
-/** Files whose busy state is announced by something else, or is not an operation. */
-const SPOKEN_ELSEWHERE = new Set([
-  'diff/runCells.tsx', // a table cell; the Diff view announces the comparison
-  'dashboard/tabs/runs/RunList.tsx', // RunsTab announces the start and the verdict
-  'dashboard/tabs/runs/RunsSavedViewsBar.tsx', // a read, not an action
-  'dashboard/ConnectPanel.tsx', // its own live line
-  'dashboard/EvidenceCartPanel.tsx', // its own status lines
-  'evidence/ConsentCheck.tsx', // the verdict is a status region
-  'evidence/ProvenanceVerify.tsx', // the verdict is a status region
-  'evidence/EvidenceDetail.tsx', // the verdict is a status region and takes focus
-  'evidence/RunEvidence.tsx', // the result is a status region, "Running…" included
-  'evidence/EvidenceViewer.tsx', // showcase page only
-  'ui/CommandPalette.tsx', // its own live line
-  'ui/ConfirmDialog.tsx', // the caller announces its operation
-  'ui/PartNotice.tsx', // the caller's status line says how much is shown
-  'capsule/CapsuleInspector.tsx', // loading a view, not an operation
-  'registry/RegistryBrowser.tsx', // showcase page only
-  'dashboard/tabs/admin/DoctorPanel.tsx', // its own status line
-  'dashboard/tabs/infra/BackupCard.tsx', // reads again by itself: every read announced would repeat
-  'dashboard/tabs/infra/CollectorCard.tsx', // the same
-  'dashboard/tabs/infra/ObjectStoreCard.tsx', // loading a view
-  'dashboard/tabs/registry/ApprovalsDialog.tsx', // the registry toasts the outcome
-  'dashboard/tabs/registry/AssetList.tsx', // the same
-  'dashboard/tabs/registry/SuggestionDraftDialog.tsx', // the same
-  'dashboard/tabs/registry/SuggestionsPanels.tsx', // the same
-]);
+const WAITS = '(?:[Ll]oading|[Bb]usy|[Ss]ubmitting|[Aa]ssigning|[Rr]evoking|[Dd]ownloading|[Vv]erifying|[Rr]unning|[Rr]eleasing|[Ss]aving|[Pp]ending)';
 
-it('every component with a busy button label announces the operation', () => {
-  const root = join(__dirname, '../../src/components');
-  const busy = /(\b(loading|busy|submitting|assigning|revoking|bulkBusy|downloading|verifying|running)\b[^?\n]{0,40}\? ['"`](…|[A-Za-z][A-Za-z-]+ing\b)|<BusyDots\b)/;
-  const files = readdirSync(root, { recursive: true, encoding: 'utf8' }).filter((f) => f.endsWith('.tsx'));
-  const silent = files.filter((f) => {
-    const path = relative(root, join(root, f));
-    const source = readFileSync(join(root, f), 'utf8');
-    return busy.test(source) && !SPOKEN_ELSEWHERE.has(path)
-      && !source.includes('<OperationStatus') && !source.includes('useMutation');
+/**
+ * The busy states of a component whose end nothing in it says, by name. One status line does
+ * not answer for a second state, and a quiet mutation needs its own.
+ */
+function unannounced(source: string): string[] {
+  const names = (expression: string) => (expression.match(/[A-Za-z_]\w*(?:\??\.[A-Za-z_]\w*)*/g) ?? [])
+    .map((n) => n.replaceAll('?', ''))
+    .filter((n) => !['true', 'false', 'null', 'undefined'].includes(n));
+  const said = new Set(
+    [...source.matchAll(/(?:\bbusy=\{|useSpokenEnd\()([^}\n]+?)(?=\}|, |\)\s*;|\)$)/gm)].flatMap((m) => names(m[1])),
+  );
+  // A mutation that toasts its success has said how it ended.
+  const quiet = new Map<string, boolean>();
+  for (const m of source.matchAll(/const (\w+) = useMutation/g)) {
+    let depth = 0;
+    let end = source.indexOf('(', m.index + m[0].length);
+    for (; end < source.length; end += 1) {
+      if (source[end] === '(') depth += 1;
+      else if (source[end] === ')' && (depth -= 1) === 0) break;
+    }
+    quiet.set(m[1], source.slice(m.index, end).includes('silentSuccess'));
+  }
+  const spoken = (state: string) => said.has(state)
+    || (state.endsWith('.pending') && quiet.get(state.split('.')[0]) === false);
+
+  const silent = new Set<string>();
+  for (const [name, isQuiet] of quiet) if (isQuiet && !said.has(`${name}.pending`)) silent.add(`${name}.pending`);
+  // A busy label: `{regLoading ? 'registering…' : 'Register'}`.
+  const label = new RegExp(
+    `(?<![\\w.])(?<!\\? ['"])([\\w.?]*?${WAITS}\\b)(?:\\[[^\\]]*\\])?[^?\\n]{0,30}\\?(?![.?])\\s*(?:['"\`](?!pending\\b)(?:…|[A-Za-z][A-Za-z-]+ing\\b)|<BusyDots\\b)`,
+    'g',
+  );
+  for (const m of source.matchAll(label)) {
+    const state = m[1].replaceAll('?', '');
+    if (!spoken(state)) silent.add(state);
+  }
+  // A spinner that keeps its label: `pending={loading}`.
+  for (const m of source.matchAll(/\bpending=\{([^}]+)\}/g)) {
+    for (const state of names(m[1])) if (!spoken(state)) silent.add(state);
+  }
+  return [...silent].sort();
+}
+
+/** Busy states whose end is said some other way, or that are not an operation: by file and state. */
+const SPOKEN_ELSEWHERE: Record<string, string[]> = {
+  // Generic controls: the component that owns the operation is checked instead.
+  'dashboard/ConfirmDialog.tsx': ['busy'],
+  'dashboard/PanelScaffold.tsx': ['pending'],
+  'ui/ActionButton.tsx': ['pending'],
+  'ui/PartNotice.tsx': ['more.loading'],
+  // A live line of their own, or the page's announcer.
+  'dashboard/ConnectPanel.tsx': ['busy'],
+  'dashboard/EvidenceCartPanel.tsx': ['busy'],
+  'dashboard/tabs/HoldsTab.tsx': ['releasing'],
+  'dashboard/tabs/admin/DoctorPanel.tsx': ['loading'],
+  'dashboard/tabs/admin/TokensPanel.tsx': ['revoking'],
+  'dashboard/tabs/runs/ExplorerPanels.tsx': ['state.busy'], // the result lands in a live region
+  'dashboard/tabs/runs/RunList.tsx': ['vs.loading'], // RunsTab
+  'dashboard/tabs/storage/RetentionSection.tsx': ['explained.kind', 'preview.kind', 'running'],
+  'diff/runCells.tsx': ['run.busy'], // the Diff view announces the comparison
+  'ui/CommandPalette.tsx': ['pending'],
+  'evidence/ConsentCheck.tsx': ['running'],
+  'evidence/EvidenceDetail.tsx': ['running'],
+  'evidence/ProvenanceVerify.tsx': ['running'],
+  'evidence/RunEvidence.tsx': ['busy'],
+  // The toast says how it ended.
+  'dashboard/tabs/registry/SuggestionsPanels.tsx': ['busy'],
+  // The button says that it started; the browser shows the file or the list shows the rows.
+  'dashboard/dashboards/DashboardsView.tsx': ['downloading'],
+  'dashboard/dashboards/WidgetCard.tsx': ['downloading'],
+  'ui/SuggestionsNotice.tsx': ['retrying'],
+  'ui/TruncationNotice.tsx': ['loadingMore'],
+  // Reads that no one presses for, and pages of the public showcase.
+  'dashboard/tabs/infra/BackupCard.tsx': ['loading'],
+  'dashboard/tabs/infra/CollectorCard.tsx': ['loading'],
+  'dashboard/tabs/infra/ObjectStoreCard.tsx': ['loading'],
+  'dashboard/tabs/runs/RunsSavedViewsBar.tsx': ['loading'],
+  'evidence/EvidenceViewer.tsx': ['verifying'],
+  'registry/RegistryBrowser.tsx': ['loading'],
+};
+
+describe('the guard itself', () => {
+  it('does not let one status line answer for a second busy state', () => {
+    const source = `
+      <OperationStatus busy={loading} name="List" />
+      {regLoading ? 'registering…' : 'Register'}
+      {statusLoading ? <BusyDots label="Check" /> : 'Check'}
+      {releasing ? 'releasing…' : 'release'}`;
+    expect(unannounced(source)).toEqual(['regLoading', 'releasing', 'statusLoading']);
   });
-  expect(silent).toEqual([]);
+
+  it('asks a quiet mutation to say how it ended', () => {
+    const quiet = "const scan = useMutation((id) => api.scan(id), { silentSuccess: true });";
+    expect(unannounced(quiet)).toEqual(['scan.pending']);
+    expect(unannounced(`${quiet}\n useSpokenEnd(scan.pending, text);`)).toEqual([]);
+    expect(unannounced("const save = useMutation((id) => api.save(id));\n <Button pending={save.pending} />")).toEqual([]);
+  });
+});
+
+it('every busy state of every component is announced, or says here why not', () => {
+  const root = join(__dirname, '../../src/components');
+  const found: Record<string, string[]> = {};
+  for (const file of readdirSync(root, { recursive: true, encoding: 'utf8' }).filter((f) => f.endsWith('.tsx'))) {
+    const silent = unannounced(readFileSync(join(root, file), 'utf8'));
+    if (silent.length) found[relative(root, join(root, file))] = silent;
+  }
+  // An entry that no longer matches anything is removed, so that it cannot cover a new state.
+  expect(found).toEqual(SPOKEN_ELSEWHERE);
 });
