@@ -1,1 +1,0 @@
-function e(e){return!!e&&e.includes(`set allow_unsafe_skips`)}export{e as t};
