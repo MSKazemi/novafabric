@@ -89,6 +89,16 @@ def test_a_tool_call_cut_to_nothing_is_not_a_call_without_arguments() -> None:
     assert second.function.arguments == {"_unparsed": ""}
 
 
+def test_a_legacy_function_call_cut_to_nothing_is_marked() -> None:
+    acc = OpenAIChatStreamAccumulator()
+    acc.add(chat_chunk(content="abcdefghij"))
+    acc.add(chat_chunk(function_call={"name": "drop", "arguments": '{"all": true}'}))
+
+    call = acc.response().choices[0].message.function_call
+
+    assert call.arguments == {"_unparsed": ""}
+
+
 def test_a_cut_anthropic_reply_keeps_its_start_and_its_stop_reason() -> None:
     acc = AnthropicStreamAccumulator()
     for event in (

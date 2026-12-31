@@ -297,7 +297,10 @@ class OpenAIChatStreamAccumulator:
             if _get(legacy, "name") and not state["function_call"]["name"]:
                 state["function_call"]["name"] = _get(legacy, "name")
             if isinstance(_get(legacy, "arguments"), str):
-                self._budget.keep(state["function_call"]["arguments"], _get(legacy, "arguments"))
+                if not self._budget.keep(
+                    state["function_call"]["arguments"], _get(legacy, "arguments")
+                ):
+                    state["function_call"]["cut"] = True
             if _get(choice, "finish_reason"):
                 state["finish_reason"] = _get(choice, "finish_reason")
         self._fragments.add(strings)
@@ -347,7 +350,7 @@ class OpenAIChatStreamAccumulator:
                     content="".join(state["content"]) if state["content"] else None,
                     tool_calls=calls or None,
                     function_call=types.SimpleNamespace(
-                        name=legacy["name"], arguments="".join(legacy["arguments"])
+                        name=legacy["name"], arguments=_arguments(legacy)
                     ) if legacy["name"] else None,
                     refusal="".join(state["refusal"]) or None,
                 ),
