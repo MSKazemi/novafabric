@@ -139,7 +139,12 @@ export interface ChartModel {
   series: ChartSeries[];
   /** Points with no value — reported beside the chart, not hidden. */
   absent: number;
+  /** Rows that are different groups may read the same, so a chart would merge them. */
+  ambiguous: boolean;
 }
+
+/** What the server writes where it took text out of an answer to a token below `admin`. */
+const MASKED = /\[(?:REDACTED|MASKED|withheld)|\[path\]/;
 
 function label(row: Record<string, unknown>, dims: string[], fallback: number): string {
   if (dims.length === 0) return fallback === 0 ? 'all' : `#${fallback + 1}`;
@@ -165,11 +170,15 @@ export function buildChartModel(
 
   const categories: string[] = [];
   const seriesMap = new Map<string, Map<string, ChartPoint>>();
+  // With series, two masked texts can share a place on the axis without ever colliding.
+  let ambiguous = pivot && data.rows.some((row) => dims.some((d) => MASKED.test(String(row[d] ?? ''))));
   data.rows.forEach((row, i) => {
     const x = label(row, xDims, i);
     if (!categories.includes(x)) categories.push(x);
     const name = pivot ? (isAbsent(row[breakdown!]) ? '(none)' : String(row[breakdown!])) : measure;
     if (!seriesMap.has(name)) seriesMap.set(name, new Map());
+    // A group-by gives each group one row: a second one here is another group.
+    if (seriesMap.get(name)!.has(x)) ambiguous = true;
     seriesMap.get(name)!.set(x, { x, y: toNumber(row[measure]), row });
   });
 
@@ -182,7 +191,7 @@ export function buildChartModel(
       return p ?? { x, y: null, row: {} };
     }),
   }));
-  return { categories, series, absent };
+  return { categories, series, absent, ambiguous };
 }
 
 /** Ordered for reading: top-to-bottom, then left-to-right (DOM order = visual order). */

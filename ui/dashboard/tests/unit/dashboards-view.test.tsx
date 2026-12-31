@@ -182,6 +182,30 @@ describe('dashboards model', () => {
     expect(model.absent).toBe(1);
   });
 
+  it('says a chart would merge groups that read the same', () => {
+    const answer = (rows: Array<Record<string, unknown>>, groupBy: string[]) =>
+      widgetData({ query: { group_by: groupBy }, columns: [...groupBy, 'count()'], derived: [], rows });
+    const two = answer(
+      [
+        { actor: '[MASKED:email]', 'count()': 1 },
+        { actor: '[MASKED:email]', 'count()': 2 },
+      ],
+      ['actor'],
+    );
+    expect(buildChartModel(two, { chart: 'bar' }, 'count()').ambiguous).toBe(true);
+    // Different people in different series, one masked name for both on the axis.
+    const series = answer(
+      [
+        { actor: '[MASKED:email]', status: 'ok', 'count()': 1 },
+        { actor: '[MASKED:email]', status: 'err', 'count()': 2 },
+      ],
+      ['actor', 'status'],
+    );
+    expect(buildChartModel(series, { chart: 'bar', breakdown: 'status' }, 'count()').ambiguous).toBe(true);
+    const one = answer([{ actor: '[MASKED:email]', 'count()': 1 }], ['actor']);
+    expect(buildChartModel(one, { chart: 'bar' }, 'count()').ambiguous).toBe(false);
+  });
+
   it('orders panels top-to-bottom, left-to-right and clamps the span', () => {
     expect(orderedRefs(DETAIL.widgets).map((r) => r.widget)).toEqual(['cost-rate', 'bad', 'gone']);
     expect(spanOf(DETAIL.widgets[0])).toBe(6);

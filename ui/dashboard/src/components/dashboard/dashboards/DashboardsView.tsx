@@ -231,7 +231,7 @@ export default function DashboardsView({ refreshTick: externalTick = 0 }: { refr
       // The stored bytes, verbatim — unknown fields survive an edit (ADR-0235 D6).
       setEditor({ initialText: await (await api.exportDashboardDocument(kind, id)).text() });
     } catch (e) {
-      toast('error', e instanceof Error ? e.message : String(e));
+      toast('error', `Not opened for editing: ${e instanceof Error ? e.message : String(e)}`);
     }
   }
 

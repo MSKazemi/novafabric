@@ -53,6 +53,14 @@ function saveErrorText(e: unknown): string {
   return e instanceof Error ? e.message : String(e);
 }
 
+/**
+ * Below `operate` the server holds back a stored file with masked text: no bytes, no digest,
+ * and `update` even when nothing would change.
+ */
+function withheld(verdict: DashboardValidateResponse): boolean {
+  return verdict.action === 'update' && verdict.existing == null && verdict.current_sha256 == null;
+}
+
 function DiffView({ verdict }: { verdict: DashboardValidateResponse }) {
   const fileName = `${verdict.id}.${verdict.kind}.json`;
   // An update with no stored bytes: the server holds a file too large to send back.
@@ -66,7 +74,9 @@ function DiffView({ verdict }: { verdict: DashboardValidateResponse }) {
   return (
     <section aria-label={`Preview of ${fileName}`} className="space-y-1">
       <p className="text-2xs text-[var(--color-text-faint)]">
-        {unseen
+        {withheld(verdict)
+          ? `The stored ${fileName} is not shown to this token, so there is no comparison. These are the bytes the server would store; whether they differ from the file is not said.`
+          : unseen
           ? `The stored ${fileName} is not shown, so there is no comparison. It will be replaced by exactly these bytes.`
           : verdict.action === 'create'
           ? `New file ${fileName} — exactly these bytes will be stored.`
@@ -378,7 +388,7 @@ export default function DashboardEditor({ initialText = '', onSaved, onClose }: 
               </Badge>
               <span>
                 {accepted.kind} <code className="font-mono">{accepted.id}</code> — {accepted.title} —{' '}
-                {ACTION_LABEL[accepted.action ?? 'update']}
+                {withheld(accepted) ? 'a file with this id exists' : ACTION_LABEL[accepted.action ?? 'update']}
               </span>
             </div>
             {accepted.warnings.map((w) => (
