@@ -72,6 +72,7 @@ def test_concurrent_requests_each_write_a_metadata_only_receipt(
         "request_id": "unknown",
         "configured_model_revision": "unknown",
         "declared_image_digest": "unknown",
+        "declared_role": "unknown",
         "outcome_scope": "handler_return",
         "receipts_lost": 0,
     }
@@ -736,6 +737,22 @@ def test_a_declared_value_of_the_wrong_shape_is_unknown(
     facet = _facet(manifest)
     assert facet["configured_model_revision"] == "unknown"
     assert facet["declared_image_digest"] == "unknown"
+
+
+@pytest.mark.parametrize(
+    ("role", "recorded"),
+    [("ingress", "ingress"), ("model", "model"), ("router", "unknown"), ("Model", "unknown")],
+)
+def test_the_role_a_deployment_declares_is_one_of_two_or_unknown(
+    tmp_path: Path, role: Any, recorded: str
+) -> None:
+    @capture_request("chat", data_dir=tmp_path, role=role)
+    def handle() -> int:
+        return 1
+
+    assert handle() == 1
+    (manifest,) = _manifests(tmp_path)
+    assert _facet(manifest)["declared_role"] == recorded
 
 
 # ── a digest of the model files ──────────────────────────────────────────

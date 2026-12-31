@@ -65,6 +65,21 @@ NovaFabric reads no model files and does not ask the registry, so neither shows 
 answered, and no verified model hash is recorded. A value of another shape is recorded as
 `unknown`, with a warning in the replica's log.
 
+## Saying which deployment is the ingress
+
+An application with an ingress deployment in front of the model deployment has two receipts for
+one request. Let each say which part it is, and give both the same `request_id=`; a join can then
+link the client's call to the two. Not in 0.129.0 or earlier.
+
+```python
+    @capture_request("router", role="ingress", request_id=...)   # takes the client's request
+    ...
+    @capture_request("chat", role="model", request_id=...)       # answers it behind the ingress
+```
+
+The only values are `ingress` and `model`; another one is recorded as `unknown`, with a warning.
+It is recorded as declared, in `declared_role`, and nothing checks it.
+
 ## A digest of the model files
 
 ```python
@@ -101,6 +116,7 @@ recorded.
 | `multiplexed_model_id` | From `serve.get_multiplexed_model_id()` (beta). The caller chooses it, so it is a claim, not proof of which model answered. |
 | `request_id` | What your `request_id=` function returned, otherwise `unknown`. The client can choose it. |
 | `configured_model_revision`, `declared_image_digest` | [What the deployment declared](#declaring-the-model-revision-and-image), otherwise `unknown`. Not checked. Not in 0.128.0 or earlier. |
+| `declared_role` | [`ingress` or `model`](#saying-which-deployment-is-the-ingress) as the deployment declared it, otherwise `unknown`. Not checked. Not in 0.129.0 or earlier. |
 | `model_files_digest`, `model_files_digest_source`, `model_files_not_verified_reason` | Only with [`model_files=`](#a-digest-of-the-model-files): the digest of what the replica process read there (`verified`), or `unknown` and why. Not in 0.128.0 or earlier. |
 | `receipts_lost` | How many requests of this replica process had lost their receipt when this one was written: a full queue, or a receipt that could not be written. A number, from 0. Not in 0.124.0. |
 | `outcome_scope` | What the status speaks about. `handler_return`: how the method ended. `stream_end`: how the stream of a generator method, or of a returned response with an async `body_iterator` such as Starlette's `StreamingResponse`, ended. |
@@ -175,8 +191,8 @@ replica handled that call nor which model answered.
 
 | In the report | Meaning |
 |---|---|
-| `joins`, `outcome: correlated` | One client call and one receipt carry the id. Each keeps its own status: a call can be `error` while the replica recorded `success`. |
-| `joins`, `outcome: ambiguous` | The id is on more than one call or more than one receipt: a retry, two clients, a copied or forged id, or a repeated `run_id` under two ids. Nothing is picked. |
+| `joins`, `outcome: correlated` | One client call carries the id, and either one receipt, or one `ingress` and one `model` receipt of the same application ([declared roles](#saying-which-deployment-is-the-ingress)). Each keeps its own status: a call can be `error` while a replica recorded `success`. |
+| `joins`, `outcome: ambiguous` | Any other case where the id is on several calls or receipts: a retry, two clients, a copied or forged id, or a repeated `run_id` under two ids. Nothing is picked. |
 | `client_calls_without_receipt` | No receipt has the id, or the client's capsule holds no id. A dropped receipt looks the same, so this does not show that the request did not run. |
 | `receipts_without_client_call` | No given client capsule has the id. |
 | `conflicts`, `rejected`, `duplicate_deliveries` | Capsules that were not used, with the reason, and copies counted once. |
@@ -190,9 +206,12 @@ replica handled that call nor which model answered.
   response headers, and `nova capture` records HTTP calls only to URLs in its URL registry
   ([the example](../../examples/ray-serve-capture/README.md) sets one with
   `NOVAFABRIC_URL_REGISTRY`). A call that is not in the capsule is not in the report.
-- **Several decorated deployments** that are given the same id (an ingress deployment and the
-  model deployment behind it) each have a receipt, so the id reads as `ambiguous`. `deployment`
-  in each receipt says which is which. Ray Serve's HTTP proxy itself writes no receipt.
+- **Several decorated deployments** that are given the same id each have a receipt. Without
+  declared roles the id reads as `ambiguous`; so do two `model` deployments that answer one
+  request, and deployments of two applications. `deployment` in each receipt says which is
+  which. Ray Serve's HTTP proxy itself writes no receipt.
+- **A linked pair is still a correlation.** A receipt can be dropped, so an ingress receipt of one
+  attempt and a model receipt of a retry that reused the id can be linked as one.
 - **Model identity.** A call's `requested_model` and `answered_model`, and a receipt's
   `multiplexed_model_id`, `configured_model_revision` and `declared_image_digest`, are what each
   side claimed. A receipt's [`model_files_digest`](#a-digest-of-the-model-files) is of files the
