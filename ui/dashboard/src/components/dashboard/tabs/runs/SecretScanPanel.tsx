@@ -7,6 +7,7 @@ import type { RedactionProof } from '../../../../lib/api';
 import { Loading } from '../../helpers';
 import { useActionAvailability } from '../../../ui/ActionGateNote';
 import { FEATURE_CAPABILITY } from '../../../../lib/featureGate';
+import { disabledReason } from '../../../../lib/capabilityState';
 import { SEVERITY_STYLE, SeverityBadge } from './severity';
 import { SEALED_REDACT_REASON, UNSEALED_REDACT_NOTE } from './SealedRedact';
 import { novaCommand, pathWord } from '../../../../lib/shell';
@@ -53,7 +54,7 @@ export default function SecretScanPanel({
   const redactCommand = novaCommand('nova redact', { args: [pathWord(capsulePath)] });
   const redactOff = redactGate.enabled
     ? undefined
-    : `Not available on this server: ${redactGate.reason} CLI equivalent: ${redactCommand}`;
+    : `${disabledReason(redactGate)} CLI equivalent: ${redactCommand}`;
   if (loading) return <Loading />;
 
   if (error) {

@@ -32,7 +32,7 @@ import SealInvalidBadge from './SealInvalidBadge';
 import SealStatusNotice from '../../../ui/SealStatusNotice';
 import LoadError from '../../../ui/LoadError';
 import { novaCommand } from '../../../../lib/shell';
-import { readFailureText } from '../../../../lib/capabilityState';
+import { disabledReason, readFailureText } from '../../../../lib/capabilityState';
 
 function fmtDuration(ms: number | null | undefined): string {
   if (ms == null) return '—';
@@ -77,9 +77,12 @@ export function CapsuleSummary({
   // Disabled, with the reason and the CLI equivalent, only when /api/version
   // says the evidence routes are not mounted (#283); the server still decides.
   const exportGate = useActionAvailability(FEATURE_CAPABILITY.runEvidenceExport);
-  // Both replays ride on the "runs" route capability: one gate, one note.
+  // A dry-run needs less scope than a forensic replay. Whoever may not dry-run may not
+  // replay either, so the replay's note stands for both.
   const replayGate = useActionAvailability(FEATURE_CAPABILITY.runReplay);
-  const replayOff = replayGate.enabled ? undefined : `Not available on this server: ${replayGate.reason}`;
+  const dryRunGate = useActionAvailability(FEATURE_CAPABILITY.runDryRun);
+  const replayOff = replayGate.enabled ? undefined : disabledReason(replayGate);
+  const dryRunOff = dryRunGate.enabled ? undefined : disabledReason(dryRunGate);
 
   return (
     <section
@@ -111,9 +114,9 @@ export function CapsuleSummary({
           size="sm"
           variant="secondary"
           onClick={() => onAction(run, 'dry-run')}
-          disabled={!replayGate.enabled}
-          title={replayOff}
-          aria-describedby={replayOff ? 'run-replay-unavailable' : undefined}
+          disabled={!dryRunGate.enabled}
+          title={dryRunOff}
+          aria-describedby={dryRunOff ? 'run-replay-unavailable' : undefined}
         >Replay dry-run</Button>
         <Button
           size="sm"
@@ -128,7 +131,7 @@ export function CapsuleSummary({
           variant="secondary"
           onClick={() => onAction(run, 'export')}
           disabled={!exportGate.enabled}
-          title={exportGate.enabled ? undefined : `Not available on this server: ${exportGate.reason}`}
+          title={exportGate.enabled ? undefined : disabledReason(exportGate)}
           aria-describedby={exportGate.enabled ? undefined : 'run-export-unavailable'}
         >Export evidence</Button>
         {link && <CopyButton text={link} label="Copy link" />}

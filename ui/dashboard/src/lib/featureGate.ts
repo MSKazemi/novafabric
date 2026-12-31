@@ -443,6 +443,7 @@ export const FEATURE_CAPABILITY = {
     capability: 'evidence',
     feature: 'Exporting an Evidence Bundle',
     cli: 'nova export-evidence CAPSULE_DIR --output BUNDLE_ZIP --key KEY_PEM',
+    route: 'POST /api/evidence/{run_id}',
   },
   // "Export cart" (POST /api/evidence/cart/export is itself the capability's route).
   // No CLI command exports a cart; the alternative is one bundle per capsule.
@@ -464,15 +465,18 @@ export const FEATURE_CAPABILITY = {
   // POST /api/runs/{run_id}/redact and DELETE /api/runs/{run_id}. nova serve registers
   // them unconditionally in the same app factory as GET /api/runs, the "runs" route,
   // so a server that serves "runs" serves them and one that does not, does not.
-  runReplay: { capability: 'runs', feature: 'Forensic replay', cli: 'nova replay CAPSULE_DIR --mode forensic' },
-  runDryRun: { capability: 'runs', feature: 'Replay dry-run', cli: 'nova replay CAPSULE_DIR --mode forensic --dry-run' },
-  runSemantic: { capability: 'runs', feature: 'Semantic replay analysis', cli: 'nova replay CAPSULE_DIR --mode semantic' },
-  runExact: { capability: 'runs', feature: 'Exact replay eligibility check', cli: 'nova replay CAPSULE_DIR --mode exact' },
-  runRedact: { capability: 'runs', feature: 'Re-scanning and redacting a capsule', cli: 'nova redact CAPSULE_DIR' },
+  // Each needs more than `read`, so each names its route: a sign-in the server
+  // refuses sees the button disabled with the scope it needs.
+  runReplay: { capability: 'runs', feature: 'Forensic replay', cli: 'nova replay CAPSULE_DIR --mode forensic', route: 'POST /api/runs/{run_id}/replay/forensic' },
+  runDryRun: { capability: 'runs', feature: 'Replay dry-run', cli: 'nova replay CAPSULE_DIR --mode forensic --dry-run', route: 'POST /api/runs/{run_id}/replay/dry-run' },
+  runSemantic: { capability: 'runs', feature: 'Semantic replay analysis', cli: 'nova replay CAPSULE_DIR --mode semantic', route: 'POST /api/runs/{run_id}/replay/semantic' },
+  runExact: { capability: 'runs', feature: 'Exact replay eligibility check', cli: 'nova replay CAPSULE_DIR --mode exact', route: 'POST /api/runs/{run_id}/replay/exact' },
+  runRedact: { capability: 'runs', feature: 'Re-scanning and redacting a capsule', cli: 'nova redact CAPSULE_DIR', route: 'POST /api/runs/{run_id}/redact' },
   runDelete: {
     capability: 'runs',
     feature: 'Deleting a capsule',
     cli: 'nova capsule delete CAPSULE_ID --registry REGISTRY',
+    route: 'DELETE /api/runs/{run_id}',
   },
   // Mutating actions with their own capability name (contract 1.9). A CLI
   // equivalent is named only where one does the same job: serve session tokens

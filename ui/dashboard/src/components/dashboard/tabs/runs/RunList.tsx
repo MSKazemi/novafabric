@@ -18,7 +18,7 @@ import { callGapReason, runCallsText } from './captureGaps';
 import EmptyState from '../../../ui/EmptyState';
 import TruncationNotice from '../../../ui/TruncationNotice';
 import { useActionAvailability } from '../../../ui/ActionGateNote';
-import type { ActionAvailability } from '../../../../lib/capabilityState';
+import { disabledReason, type ActionAvailability } from '../../../../lib/capabilityState';
 import { RUN_ACTION_GATE } from './actionMeta';
 import { writeResumeItem } from '../HomeTab';
 import type { RunAction, RunCostEntry, ValidationState } from './types';
@@ -86,7 +86,7 @@ function ValidationErrorBadge({ errors }: { errors: string[] }) {
 /** A run action's title: its purpose, or why it is disabled and the CLI equivalent. */
 function gateTitle(gate: ActionAvailability, purpose: string): string {
   if (gate.enabled) return gate.status === 'stale' ? `${purpose} (${gate.reason})` : purpose;
-  return `Not available on this server: ${gate.reason}${gate.cli ? ` CLI equivalent: ${gate.cli}` : ''}`;
+  return `${disabledReason(gate)}${gate.cli ? ` CLI equivalent: ${gate.cli}` : ''}`;
 }
 
 export default function RunList({
