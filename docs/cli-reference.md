@@ -9870,6 +9870,11 @@ overwritten. This is the only command that creates a key for the maker-checker p
 including the checker of `nova annotate confirm`. A
 new key is **not trusted** until it is added to the trust list.
 
+Two names can map to one key file (`a@b` and `a_at_b`, or `a/b` and `a_b`). The name a key
+is made for is written beside it (`<identity>.identity`), and another name for the same file
+is refused (exit 1). A key made before this has no record; then only a name spelled with
+`_at_` is refused.
+
 ```bash
 nova promote keygen --identity alice
 # Key for 'alice' created: …/keyring/alice.pem (fingerprint 1a2b3c4d5e6f7a8b)

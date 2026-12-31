@@ -52,6 +52,41 @@ def _key_path(identity: str) -> Path:
     return keyring_dir() / f"{safe}.pem"
 
 
+def _record_path(key_path: Path) -> Path:
+    """Where the name a key was created for is written, beside the key."""
+    return key_path.with_suffix(".identity")
+
+
+def _check_name(identity: str, key_path: Path) -> None:
+    """Refuse *identity* when the key file it maps to belongs to another name.
+
+    Two names can map to one file (``a@b`` and ``a_at_b``). A key made before names were
+    recorded has no record; then a name spelled with ``_at_`` is refused, because the file
+    reads as the ``@`` name's.
+
+    Raises:
+        KeyNameCollisionError: the file is, or reads as, another name's key.
+    """
+    record = _record_path(key_path)
+    try:
+        owner = read_regular_bytes(record).decode("utf-8", "replace").strip()
+    except FileNotFoundError:
+        if "_at_" not in identity:
+            return
+        raise KeyNameCollisionError(
+            f"the key file for {identity!r} is {key_path}, which is also the file of the "
+            "name spelled with '@', and it does not record which name it was made for. "
+            f"If it is the key of {identity!r}, write that name into {record}"
+        ) from None
+    except (NotRegularFileError, FileTooLargeError) as exc:
+        raise KeyUnusableError(f"the key name record {record} cannot be read") from exc
+    if owner != identity:
+        raise KeyNameCollisionError(
+            f"the key file for {identity!r} is {key_path}, which belongs to the name "
+            f"{owner!r}. Use another name"
+        )
+
+
 def _fingerprint(public_key: Ed25519PublicKey) -> str:
     raw = public_key.public_bytes(serialization.Encoding.Raw, serialization.PublicFormat.Raw)
     return hashlib.sha256(raw).hexdigest()[:16]
@@ -63,6 +98,10 @@ class KeyNotFoundError(FileNotFoundError):
 
 class KeyUnusableError(ValueError):
     """A keyring key file is there, but it is not a private key that can be loaded."""
+
+
+class KeyNameCollisionError(KeyUnusableError):
+    """The key file a name maps to is the key of a different name."""
 
 
 def key_path_for(identity: str) -> Path:
@@ -95,6 +134,7 @@ def ensure_keypair(
     ident = identity or _default_identity()
     path = _key_path(ident)
     if path.exists():
+        _check_name(ident, path)
         private_key = _load_key(path)
     elif not create:
         keygen = nova_command("nova promote keygen", options=[("--identity", ident)])
@@ -119,7 +159,11 @@ def ensure_keypair(
             # overwrite each other's key (the loser reads the winner's).
             write_private_file(path, pem, exclusive=True)
         except FileExistsError:
+            _check_name(ident, path)
             private_key = _load_key(path)
+        else:
+            # Replaces a record left by an earlier key of this file.
+            write_private_file(_record_path(path), ident.encode("utf-8", "surrogateescape"))
     fp = _fingerprint(private_key.public_key())
     return private_key, fp
 

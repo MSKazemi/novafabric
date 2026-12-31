@@ -34,6 +34,7 @@ from novafabric.registry.signers import (
 )
 from novafabric.spec.models import AssetStatus, AssetType
 from novafabric.trust.keyring import (
+    KeyNameCollisionError,
     KeyNotFoundError,
     ensure_keypair,
     key_path_for,
@@ -360,7 +361,11 @@ def promote_keygen_cmd(
     """
     path = key_path_for(identity)
     existed = path.exists()
-    private_key, key_fp = ensure_keypair(identity, create=True)
+    try:
+        private_key, key_fp = ensure_keypair(identity, create=True)
+    except KeyNameCollisionError as exc:
+        console.print(f"[red]{escape(str(exc))}[/red]", soft_wrap=True)
+        raise typer.Exit(code=1) from None
     state = "already exists (unchanged)" if existed else "created"
     console.print(
         escape(f"Key for {identity!r} {state}: {path} (fingerprint {key_fp})"), soft_wrap=True
