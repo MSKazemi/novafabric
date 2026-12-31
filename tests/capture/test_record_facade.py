@@ -9,6 +9,7 @@ no-op overhead micro-benchmark.
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
 import sqlite3
@@ -913,3 +914,38 @@ def test_email_in_a_prompt_reference_needs_the_email_masker(
     MaskingPipeline([masker]).run(capsule_dir, RUN_ID)
     (line,) = _read_stream(capsule_dir, "assets.jsonl")
     assert line["requested_ref"] == "prompt:[MASKED:email]@1"
+
+
+class TestAsyncRetriever:
+    """An async retriever is recorded when it is awaited, not when it is called."""
+
+    def test_a_retrieval_that_fails_on_await_is_not_completed(
+        self, live_recorder: EventRecorder, capsule_dir: Path
+    ) -> None:
+        async def retrieve(query: str) -> list[str]:
+            raise TimeoutError(query)
+
+        search = record.wrap_retriever(retrieve, vector_store="qdrant")
+        pending = search("q")
+        events = _read_stream(capsule_dir, "vector_retrievals.jsonl")
+        assert [e["event_type"] for e in events] == ["VectorRetrievalStarted"]
+
+        with pytest.raises(TimeoutError):
+            asyncio.run(pending)
+        events = _read_stream(capsule_dir, "vector_retrievals.jsonl")
+        assert [e["event_type"] for e in events] == [
+            "VectorRetrievalStarted",
+            "VectorRetrievalFailed",
+        ]
+
+    def test_the_count_is_of_the_awaited_result(
+        self, live_recorder: EventRecorder, capsule_dir: Path
+    ) -> None:
+        async def retrieve(query: str) -> list[str]:
+            return [query, "hit"]
+
+        search = record.wrap_retriever(retrieve, vector_store="qdrant")
+        assert asyncio.run(search("q")) == ["q", "hit"]
+        completed = _read_stream(capsule_dir, "vector_retrievals.jsonl")[-1]
+        assert completed["event_type"] == "VectorRetrievalCompleted"
+        assert completed["returned_count"] == 2

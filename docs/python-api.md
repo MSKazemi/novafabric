@@ -514,7 +514,7 @@ the capsule, and `lineage.jsonl` gets a `consumed` edge to the version.
 
 ### `record.wrap_retriever(fn, *, vector_store, collection=None, operation="query")`
 
-Wraps any sync callable retriever; emits `VectorRetrievalStarted` before the
+Wraps a callable retriever; emits `VectorRetrievalStarted` before the
 call, `…Completed` (with `returned_count`, `duration_ms`) on return,
 `…Failed` (with `error`) on exception — then re-raises. `error` always holds
 the exception type; its message is added only at `forensic`/`air_gapped`
@@ -533,7 +533,8 @@ retrieve.forward = record.wrap_retriever(retrieve.forward,
                                          vector_store="chroma")
 ```
 
-An async variant is future design. Default-path wirings that call this API
+An async retriever (`retriever.ainvoke`) is recorded when its coroutine is awaited. A retriever
+that returns another awaitable, or an async generator, leaves only `…Started`. Default-path wirings that call this API
 automatically (OpenAI Agents guardrail spans, LangGraph state transitions)
 are documented in the capture tutorial; file/memory/evaluator/reranker
 events have **no auto-capture** — they record only when you call the façade.
