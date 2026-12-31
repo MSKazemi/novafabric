@@ -2262,9 +2262,8 @@ artifact version. Those that the server reports are in the `identity` block of `
 ([API reference](api-reference.md#the-identity-block-of-get-apiversion)). The `0.1.0` in
 `ui/dashboard/package.json` is the version of a private, unpublished npm package and is shown nowhere.
 
-The evidence layer is versioned apart from all of these. An Evidence Bundle's manifest carries its own
-format version in `schema_version`, `0.1.0` in every bundle written today, and the schemas packed in the
-bundle are listed with theirs. The console shows neither; `manifest.json` inside the bundle does.
+The evidence layer is versioned apart from all of these: an Evidence Bundle's `manifest.json` also lists
+the schemas packed in the bundle with their versions, which the console does not show either.
 
 The dashboard line also shows the **frontend build digest** *(experimental)*. It shows the first 12
 hex digits; hovering shows the full value. The digest is a sha256 over the inputs the bundle was built
