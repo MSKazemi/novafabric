@@ -8,13 +8,16 @@ so the route said "no entries" about a store that held them.
 from __future__ import annotations
 
 import ast
+import asyncio
 import hashlib
 import threading
 import time
-from collections.abc import Iterator
+from collections.abc import AsyncIterator, Iterator
+from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 from urllib.parse import unquote, urlsplit
 
@@ -468,6 +471,8 @@ class _DrippingStore(ThreadingHTTPServer):
         self.slow_part = "body"
         #: Set: what is still dripping is hung up on.
         self.stopped = threading.Event()
+        #: Set: the slow part has been asked for and is now dripping.
+        self.stalled = threading.Event()
 
 
 class _DrippingHandler(BaseHTTPRequestHandler):
@@ -512,6 +517,7 @@ class _DrippingHandler(BaseHTTPRequestHandler):
             self.close_connection = True
 
     def _drip(self, data: bytes) -> None:
+        self.server.stalled.set()
         for byte in data:  # several hundred bytes: far longer than any limit here
             self.wfile.write(bytes([byte]))
             self.wfile.flush()
@@ -621,6 +627,37 @@ def test_a_damaged_record_that_came_late_is_not_called_a_timeout(
     assert "timed_out" not in answer
 
 
+def _end_the_time_at_the_stall(
+    monkeypatch: pytest.MonkeyPatch, store: _DrippingStore
+) -> list[float]:
+    """Make the time of the whole read run out when the slow part is asked for, not by the clock.
+
+    What is read before it is then read however slow the machine is. Returns the times the
+    view asked for.
+    """
+    asked: list[float] = []
+
+    @asynccontextmanager
+    async def timeout(seconds: float) -> AsyncIterator[None]:
+        asked.append(seconds)
+        async with asyncio.timeout(None) as limit:
+
+            async def run_out() -> None:
+                while not store.stalled.is_set():
+                    await asyncio.sleep(0.01)
+                limit.reschedule(asyncio.get_running_loop().time())
+
+            watcher = asyncio.create_task(run_out())
+            try:
+                yield
+            finally:
+                watcher.cancel()
+
+    view_asyncio = SimpleNamespace(timeout=timeout, to_thread=asyncio.to_thread)
+    monkeypatch.setattr(object_store_view, "asyncio", view_asyncio)
+    return asked
+
+
 @pytest.mark.parametrize(("part", "shown"), [("headers", ["fast"]), ("listing", [])])
 def test_the_whole_read_is_answered_by_its_time(
     tmp_path: Path,
@@ -630,25 +667,29 @@ def test_the_whole_read_is_answered_by_its_time(
     shown: list[str],
 ) -> None:
     dripping.slow_part = part
-    monkeypatch.setattr(object_store_view, "CHAIN_READ_SECONDS", 1.0)
+    # Out of reach: the read's own checks must not end it, only the time of the answer.
+    monkeypatch.setattr(object_store_view, "CHAIN_LISTING_SECONDS", 600.0)
+    monkeypatch.setattr(object_store_view, "CHAIN_READ_SECONDS", 600.0)
     monkeypatch.setattr("novafabric.serve.app.MAX_CHAIN_READS", 1)
+    asked = _end_the_time_at_the_stall(monkeypatch, dripping)
     app = create_app(token=TOKEN, capsule_dir=tmp_path / "runs", db_path=tmp_path / "r.db")
 
     with TestClient(app) as live:  # one event loop, so a thread can outlive its request
         try:
-            started = time.monotonic()
+            # What is slow takes over 20 s to arrive: an answer that waited for it has
+            # both runs and no ``timed_out``.
             answer = _chain(live, limit=100)
 
-            # What is slow takes over 20 s to arrive; the slack is for a loaded runner.
-            assert time.monotonic() - started < 10, "the answer waited for the store"
-            assert answer["timed_out"] is True
+            assert answer.get("timed_out") is True, "the answer waited for the store"
             assert [e["run_id"] for e in answer["entries"]] == shown
+            assert asked == [600.0 + object_store_view.CHAIN_ANSWER_GRACE_SECONDS]
             # The thread is still at the store, so its place is not free.
             busy = live.get("/api/storage/manifest-chain", headers=AUTH)
             assert busy.status_code == 429, busy.text
         finally:
             dripping.stopped.set()
         dripping.slow_part = "none"
+        dripping.stalled.clear()
         until = time.monotonic() + 20
         while live.get("/api/storage/manifest-chain", headers=AUTH).status_code == 429:
             assert time.monotonic() < until, "the place was never given back"
