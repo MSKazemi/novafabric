@@ -676,3 +676,110 @@ def test_mocked_replay_asks_nothing_and_never_runs_the_body(
     finally:
         record._set_tool_handler(previous)
     assert asked == [] and ran == []
+
+
+@pytest.mark.parametrize("stop", [KeyboardInterrupt, SystemExit, asyncio.CancelledError])
+def test_an_interrupted_body_still_leaves_a_record(stop: type[BaseException]) -> None:
+    ran: list[bool] = []
+
+    @record.tool
+    def send() -> None:
+        ran.append(True)
+        raise stop
+
+    with _capturing() as records, pytest.raises(stop):
+        send()
+
+    assert ran == [True]
+    [rec] = records
+    jsonschema.validate(rec, _SCHEMA)
+    assert rec["status"] == "error"
+    assert rec["error"]["type"] == stop.__name__
+    assert "cancelled or interrupted" in _not_servable_reason(rec)
+
+
+def test_a_cancelled_async_call_still_leaves_a_record() -> None:
+    @record.tool
+    async def send() -> None:
+        await asyncio.sleep(60)
+
+    async def scenario() -> None:
+        task = asyncio.ensure_future(send())
+        await asyncio.sleep(0)
+        task.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await task
+
+    with _capturing() as records:
+        asyncio.run(scenario())
+
+    [rec] = records
+    assert "cancelled or interrupted" in _not_servable_reason(rec)
+
+
+@pytest.mark.parametrize("stop", [KeyboardInterrupt, SystemExit])
+def test_an_interrupted_returned_coroutine_still_leaves_a_record(
+    stop: type[BaseException],
+) -> None:
+    @record.tool
+    @_plain
+    async def send() -> None:
+        raise stop
+
+    with _capturing() as records:
+        coroutine = send()
+        with pytest.raises(stop):
+            asyncio.run(coroutine)
+
+    [rec] = records
+    jsonschema.validate(rec, _SCHEMA)
+    assert rec["error"]["type"] == stop.__name__
+    assert "cancelled or interrupted" in _not_servable_reason(rec)
+
+
+def test_a_call_cancelled_while_held_leaves_no_record() -> None:
+    release = threading.Event()
+    ran: list[int] = []
+
+    def slow(_request: _hold.HoldRequest) -> bool:
+        release.wait(10)
+        return True
+
+    @record.tool(hold=slow)
+    async def send(amount: int) -> None:
+        ran.append(amount)
+
+    async def scenario() -> None:
+        task = asyncio.ensure_future(send(1))
+        await asyncio.sleep(0.05)
+        task.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await task
+
+    with _capturing() as records:
+        try:
+            asyncio.run(scenario())
+        finally:
+            release.set()
+
+    assert ran == [] and records == []
+
+
+def test_the_record_holds_the_arguments_the_call_was_made_with(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def tool(items: list[int]) -> int:
+        items.append(99)
+        return len(items)
+
+    wrapped = record.tool(tool)
+    with _capturing() as records:
+        wrapped([1, 2])
+    monkeypatch.setenv("NOVA_CAPTURE_LEVEL", "forensic")
+    with _capturing() as forensic:
+        wrapped([1, 2])
+
+    [digested], [kept] = records, forensic
+    assert kept["arguments"] == {"items": [1, 2]}
+    expected = codec.redacted_arguments_digest({"items": [1, 2]})
+    assert digested["extensions"][codec.ARGUMENTS_DIGEST_EXT] == expected

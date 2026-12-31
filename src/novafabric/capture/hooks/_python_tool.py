@@ -21,6 +21,8 @@ from __future__ import annotations
 import asyncio
 import concurrent.futures
 import contextvars
+import copy
+import dataclasses
 import functools
 import inspect
 import time
@@ -75,6 +77,12 @@ UNWATCHED_REASON = "the function returned an awaitable object, so how the call e
 #: A returned coroutine, task or future was cancelled. The function had already run.
 CANCELLED_REASON = (
     "what the function returned was cancelled, so how the call ended is unknown"
+)
+
+#: The call ended in a ``BaseException`` that is not an ``Exception``.
+INTERRUPTED_REASON = (
+    "the call was cancelled or interrupted before it ended, so how much of it ran "
+    "is unknown"
 )
 
 #: Why a record is not servable when payload capture was off.
@@ -174,8 +182,8 @@ class PythonToolHook:
         except Exception as exc:
             self._finish(pending, pending.close(), error=exc, verdict=_verdict(fn))
             raise
-        except BaseException:
-            pending.close()
+        except BaseException as exc:
+            self._interrupted_call(pending, pending.close(), exc, fn)
             raise
         return self._settle(pending, pending.close(), value, _verdict(fn))
 
@@ -192,8 +200,8 @@ class PythonToolHook:
         except Exception as exc:
             self._finish(pending, pending.close(), error=exc, verdict=_verdict(fn))
             raise
-        except BaseException:
-            pending.close()
+        except BaseException as exc:
+            self._interrupted_call(pending, pending.close(), exc, fn)
             raise
         return self._settle(pending, pending.close(), value, _verdict(fn))
 
@@ -252,8 +260,8 @@ class PythonToolHook:
                     self._finish, pending, pending.close(), error=exc, verdict=verdict
                 )
                 raise
-            except BaseException:
-                pending.close()
+            except BaseException as exc:
+                context.run(self._interrupted, pending, pending.close(), exc, verdict)
                 raise
             context.run(
                 self._finish, pending, pending.close(), value=value, verdict=verdict
@@ -261,6 +269,28 @@ class PythonToolHook:
             return value
         finally:
             done()
+
+    # ── a call that did not end on its own ──────────────────────────────────
+
+    def _interrupted_call(
+        self, pending: _Pending, nested: int, error: BaseException,
+        fn: Callable[..., Any],
+    ) -> None:
+        verdict = _verdict(fn)
+        # Interrupted while still held: the body never started, so nothing to record.
+        if verdict is None and isinstance(getattr(fn, "__self__", None), Gate):
+            return
+        self._interrupted(pending, nested, error, verdict)
+
+    def _interrupted(
+        self, pending: _Pending, nested: int, error: BaseException,
+        verdict: Verdict | None,
+    ) -> None:
+        """A cancellation or an interrupt ended a body that had started."""
+        if isinstance(error, GeneratorExit):
+            return  # an unfinished coroutine being closed, not how a call ended
+        pending.later = INTERRUPTED_REASON
+        self._finish(pending, nested, error=error, verdict=verdict)
 
     def _finish_future(
         self, pending: _Pending, verdict: Verdict | None, done: Callable[[], bool],
@@ -301,6 +331,15 @@ class PythonToolHook:
             call = codec.CanonicalCall(arguments=None, not_canonical=UNBOUND_REASON)
         except Exception:  # noqa: BLE001 -- capture must never block the workload
             call = codec.CanonicalCall(arguments=None, not_canonical="arguments could not be bound")
+        if call.arguments is not None:
+            # A list or dict argument is the caller's own object, and the record is
+            # written after the body, which may change it: keep what it was called with.
+            try:
+                call = dataclasses.replace(call, arguments=copy.deepcopy(call.arguments))
+            except Exception:  # noqa: BLE001 -- capture must never block the workload
+                call = codec.CanonicalCall(
+                    arguments=None, not_canonical="arguments could not be copied"
+                )
         try:
             return _Pending(spec, call, bound=bound)
         except Exception as exc:  # noqa: BLE001 -- counted, never raised into the workload
