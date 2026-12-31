@@ -429,6 +429,11 @@ class LSFRunner:
         # 5. Read stdout/stderr from the log files LSF wrote.
         # LSF appends %J (job ID) to the log filenames.
         log_metadata: dict[str, Any] = {}
+        keyword, reason = (None, "")
+        if last_state in _LSF_TERMINAL_STATES - _LSF_SUCCESS_STATES:
+            keyword, reason = self._exit_reason(job_id)
+        # Asked before the logs are read: such a job has no `-e` file to lose.
+        never_started = last_state == "EXIT" and keyword in _LSF_NOT_KILLS
         if last_state in _LSF_TERMINAL_STATES:
             _mask_job_report(
                 output_dir / f"stdout.{job_id}.log", secrets, poll_interval, log_metadata
@@ -436,6 +441,7 @@ class LSFRunner:
             stdout_bytes, stderr_bytes = read_finished_logs(
                 output_dir / f"stdout.{job_id}.log", output_dir / f"stderr.{job_id}.log",
                 poll_interval=poll_interval, metadata=log_metadata,
+                require_stderr=not never_started,
             )
             stdout_bytes = _masked_report(stdout_bytes, secrets)
         else:
@@ -484,10 +490,7 @@ class LSFRunner:
 
         workload_exit = 0 if last_state in _LSF_SUCCESS_STATES else self._exit_code(job_id)
 
-        keyword, reason = (
-            (None, "") if last_state in _LSF_SUCCESS_STATES else self._exit_reason(job_id)
-        )
-        if last_state == "EXIT" and keyword in _LSF_NOT_KILLS:
+        if never_started:
             # The job script never ran, so it left no marker of its own.
             return RunnerJobResult(
                 exit_code=NOT_RUN_EXIT,
