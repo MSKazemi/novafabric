@@ -84,6 +84,26 @@ def test_release_and_licence_match_citation_and_pyproject(publiccode: dict[str, 
     assert publiccode["legal"]["license"] == project["license"]["text"] == citation["license"]
 
 
+#: Keys whose values the specification fixes
+#: (https://yml.publiccode.tools/schema.core.html).
+_ALLOWED: dict[str, frozenset[str]] = {
+    "developmentStatus": frozenset(
+        {"concept", "development", "beta", "stable", "obsolete"}
+    ),
+    "softwareType": frozenset({
+        "standalone/mobile", "standalone/iot", "standalone/desktop", "standalone/web",
+        "standalone/backend", "standalone/other", "addon", "library", "configurationFiles",
+    }),
+}
+_MAINTENANCE_TYPES = frozenset({"internal", "contract", "community", "none"})
+
+
+def test_fixed_values_are_the_specifications(publiccode: dict[str, Any]) -> None:
+    for key, allowed in _ALLOWED.items():
+        assert publiccode[key] in allowed, key
+    assert publiccode["maintenance"]["type"] in _MAINTENANCE_TYPES
+
+
 def test_logo_exists_in_the_repository(publiccode: dict[str, Any]) -> None:
     assert (REPO / publiccode["logo"]).is_file()
 
