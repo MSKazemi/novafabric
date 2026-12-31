@@ -125,6 +125,11 @@ A capsule with no imported log is exported from its own run (experimental), here
 
 A scored span is a further sample of its own, without usage.
 
+Each score carries `metadata["dev.novafabric.source"]` (experimental). A score imported from another
+tool, such as MLflow feedback, also carries `metadata["dev.novafabric.imported"]: true`: its source is
+that tool's word, and `human` does not show that a person gave it. The export notes count the imported
+human scores. An aggregate given back to the Inspect log it came from keeps its source entry as it was.
+
 **Unknown usage is never written as 0.** Inspect's usage record cannot say "not reported", so a model
 with a call whose tokens are unknown has no `model_usage` entry. It is named with its call counts in
 the sample's `metadata["dev.novafabric.unknown_usage"]`, and `eval.metadata["dev.novafabric.token_usage"]`

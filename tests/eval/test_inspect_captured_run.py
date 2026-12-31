@@ -251,3 +251,55 @@ def test_a_capsule_holding_an_imported_log_exports_the_log_not_its_own_run(
         ]
     assert (header["status"], header["eval"]["model"]) == ("success", "x")
     assert header["eval"]["metadata"]["dev.novafabric.token_usage"] == "not-exported"
+
+
+def _feedback(name: str, value: bool | float | str, kind: ScoreValueType, **extra: Any) -> Score:
+    """A score as the MLflow feedback import writes it: a claimed human, with a reference."""
+    given: dict[str, Any] = {
+        "source": ScoreSource.HUMAN,
+        "evaluator_id": "mlflow:human:hmac-sha256:k:0",
+        "external_ref": f"mlflow:tr-1/{name}",
+        **extra,
+    }
+    return Score(
+        subject=_DIGEST,
+        subject_kind="capsule",
+        name=name,
+        value=value,
+        value_type=kind,
+        eval_card_digest=_DIGEST,
+        **given,
+    )
+
+
+def test_an_imported_score_is_not_exported_as_a_plain_human_one(tmp_path: Path) -> None:
+    capsule = _capsule(tmp_path / "run", [_call()])
+    for score in (
+        _feedback("helpful", True, ScoreValueType.BOOLEAN),
+        _feedback("rating", 0.5, ScoreValueType.NUMERIC),
+        _feedback("tone", "curt", ScoreValueType.CATEGORICAL),
+        _score("exact", 1.0, ScoreValueType.NUMERIC),
+    ):
+        append_score(capsule / SCORES_FILENAME, score)
+
+    log = export_inspect_log(capsule)
+
+    (sample,) = log["samples"]
+    entries = {entry["name"]: entry for entry in log["results"]["scores"]}
+    for name in ("helpful", "rating", "tone"):
+        for marks in (sample["scores"][name]["metadata"], entries[name]["metadata"]):
+            assert marks["dev.novafabric.imported"] is True
+            assert marks["dev.novafabric.source"] == "human"
+    assert entries["tone"]["metadata"]["dev.novafabric.value"] == "curt"
+    for marks in (sample["scores"]["exact"]["metadata"], entries["exact"]["metadata"]):
+        assert marks["dev.novafabric.source"] == "code"
+        assert "dev.novafabric.imported" not in marks
+    notes = "\n".join(log["eval"]["metadata"]["dev.novafabric.export_notes"])
+    assert "3 human score(s) were imported from another tool" in notes
+
+
+def test_native_scores_add_no_note_about_imports(tmp_path: Path) -> None:
+    capsule = _capsule(tmp_path / "run", [_call()])
+    append_score(capsule / SCORES_FILENAME, _score("exact", 1.0, ScoreValueType.NUMERIC))
+    notes = export_inspect_log(capsule)["eval"]["metadata"]["dev.novafabric.export_notes"]
+    assert not any("imported" in note for note in notes)
