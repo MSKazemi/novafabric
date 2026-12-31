@@ -46,8 +46,13 @@ function capsuleVerdict(r: CapsuleVerifyResult): string {
   if (r.sealed === false) return say(r.tampered || r.inconsistent ? ' failed' : ': no seal, so nothing was verified');
   if (r.configured === false && r.signature_ok === undefined) return say(': sealed, but not verifiable here');
   if (!r.valid) return say(' failed');
-  if (r.sealer_log === 'unverifiable-other-version') return say(" passed, but the sealer's log is not verified");
-  return say(r.timestamp_trust === 'unanchored' ? ' passed, but the timestamp is not anchored' : ' passed');
+  const gaps = [
+    r.sealer_log === 'unverifiable-other-version' ? "the sealer's log is not verified" : null,
+    r.timestamp_ok === null ? 'the timestamp was not checked'
+      : r.timestamp_trust === 'unanchored' ? 'the timestamp is not anchored' : null,
+    logInclusionOk(r) === null ? 'the Merkle log inclusion was not checked' : null,
+  ].filter(Boolean);
+  return say(gaps.length ? ` passed, but ${gaps.join(' and ')}` : ' passed');
 }
 
 export default function CapsuleVerifyPanel({ runIds }: { runIds: string[] }) {

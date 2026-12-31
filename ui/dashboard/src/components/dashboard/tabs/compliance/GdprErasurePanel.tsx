@@ -101,7 +101,7 @@ export default function GdprErasurePanel({ runIds }: { runIds: string[] }) {
         </span>
       </div>
 
-      <OperationStatus busy={submitting} name="Erasure" done={result ? (!result.erased ? `Erasure: not erased yet, the request is ${result.state}.` : result.not_erased?.length || result.unreadable_keys || result.key_text_may_remain ? 'Erasure: finished, but not everything was erased.' : 'Erasure: finished.') : null} />
+      <OperationStatus busy={submitting} name="Erasure" done={result ? (!result.erased ? `Erasure: not erased yet, the request is ${result.state}.` : result.not_erased?.length || result.unreadable_keys || result.key_text_may_remain || result.key_copies_may_remain ? 'Erasure: finished, but not everything was erased.' : 'Erasure: finished.') : null} />
       {err && (
         <ErrorBox size="compact" message={err} />
       )}

@@ -82,3 +82,12 @@ export function assureVerdict(report: AssureReportBody): AssureVerdict {
   if (skipped >= total) return verdict('Nothing assessed', 'muted');
   return verdict(`PASS · ${total - skipped} of ${total} assessed`, 'warning');
 }
+
+/** A `nova assure` report in one sentence, for a status line: the headline, and any FAIL under it. */
+export function assureSpoken(report: AssureReportBody): string {
+  if (!report.overall_status) return 'Assurance checks: no verdict.';
+  const failed = [assureIntegrity(report), assureCompleteness(report)]
+    .filter((line) => line?.tone === 'failure')
+    .map((line) => line?.text);
+  return `Assurance checks: ${[assureVerdict(report).label, ...failed].join('. ')}.`;
+}

@@ -1,7 +1,7 @@
 import { useState, useCallback } from 'react';
 import { clsx } from 'clsx';
 import { api } from '../../../../lib/api';
-import { ASSURE_TONE_COLOR, assureCompleteness, assureIntegrity, assureVerdict } from '../../../../lib/assureVerdict';
+import { ASSURE_TONE_COLOR, assureCompleteness, assureIntegrity, assureSpoken, assureVerdict } from '../../../../lib/assureVerdict';
 import { SuggestInput } from '../../../ui/SuggestInput';
 import { FIELD_EDGE } from '../../../../lib/fieldClass';
 import { ErrorBox } from '../../helpers';
@@ -50,6 +50,9 @@ export default function AssurancePanel({ runIds }: { runIds: string[] }) {
   const verdict = result?.overall_status ? assureVerdict(result) : null;
   const integrity = result ? assureIntegrity(result) : null;
   const completeness = result ? assureCompleteness(result) : null;
+  const spoken = !result ? null
+    : result.ok === false ? `Assurance checks: not run. ${result.error ?? result.reason ?? 'Capsule not found'}.`
+    : assureSpoken(result);
 
   const statusIcon = (s: string) => {
     switch (s) {
@@ -96,7 +99,7 @@ export default function AssurancePanel({ runIds }: { runIds: string[] }) {
       >
         {loading ? <BusyDots label="Run Assurance Checks" /> : 'Run Assurance Checks'}
       </button>
-      <OperationStatus busy={loading} name="Assurance checks" done={result != null && result.ok !== false} />
+      <OperationStatus busy={loading} name="Assurance checks" done={spoken} />
       {err && current && (
         <ErrorBox size="compact" message={err} />
       )}

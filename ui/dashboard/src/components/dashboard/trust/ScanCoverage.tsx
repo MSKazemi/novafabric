@@ -20,6 +20,27 @@ export function scanIsPartial(data: Coverage): boolean {
   );
 }
 
+type Verdict = Coverage & {
+  findings_count?: { total?: number };
+  findings?: unknown[];
+  fail_on?: string | null;
+  triggered?: boolean;
+  triggered_count?: number;
+};
+
+/** The verdict of a secret scan in one sentence, for a status line: a FAIL says so. */
+export function scanSpoken(data: Verdict): string {
+  if (data.triggered && data.triggered_count === 0) {
+    return 'Secret scan: FAIL, the seal does not vouch for everything it read.';
+  }
+  const total = data.findings_count?.total ?? data.findings?.length ?? 0;
+  const found = total === 0 ? 'no findings' : `${total} finding${total === 1 ? '' : 's'}`;
+  const head = data.triggered ? 'FAIL, ' : data.fail_on ? 'PASS, ' : '';
+  const over = data.triggered ? `, ${data.triggered_count} at or above ${data.fail_on}` : '';
+  const partial = scanIsPartial(data) ? ', but the seal does not cover everything' : '';
+  return `Secret scan: ${head}${found}${over}${partial}.`;
+}
+
 const listed = (files: string[]) => `(${files.length}): ${files.slice(0, 10).join(', ')}`;
 
 /** What a secret scan has to say about files and proofs the seal does not cover. */

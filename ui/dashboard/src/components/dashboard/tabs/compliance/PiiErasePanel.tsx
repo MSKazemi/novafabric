@@ -20,7 +20,7 @@ export default function PiiErasePanel({ runIds }: { runIds: string[] }) {
   const [retentionMonths, setRetentionMonths] = useState<number | undefined>(undefined);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [noDek, setNoDek] = useState(false);
+  const [noDek, setNoDek] = useState<{ note?: string } | null>(null);
   const [result, setResult] = useState<Awaited<ReturnType<typeof api.piiErase>> | null>(null);
   const [mruSubjects, pushSubject] = useLocalMru('nova-pii-subjects');
   const gate = useActionAvailability(FEATURE_CAPABILITY.piiErase);
@@ -37,12 +37,12 @@ export default function PiiErasePanel({ runIds }: { runIds: string[] }) {
     setConfirming(null);
     setLoading(true);
     setError(null);
-    setNoDek(false);
+    setNoDek(null);
     setResult(null);
     api.piiErase(id, [], retentionMonths)
       .then(r => {
         if (!r.ok && r.error === 'no DEK found') {
-          setNoDek(true);
+          setNoDek({ note: r.note });
         } else {
           pushSubject(id);
           setResult(r);
@@ -57,6 +57,14 @@ export default function PiiErasePanel({ runIds }: { runIds: string[] }) {
   const copiesLeft = result?.key_copies_may_remain ?? 0;
   const wholly = !!result?.erased && !result.not_erased?.length && !keysLeft && !textLeft && !copiesLeft;
   const receipt = result?.receipt as Record<string, unknown> | undefined;
+  // The status line says what the card says: a deferred or partial erasure is not "finished".
+  const spoken = noDek
+    ? `Erasure: no key is registered for this subject, so nothing was erased.${noDek.note ? ` ${noDek.note}` : ''}`
+    : !result?.ok ? null
+    : !result.erased ? 'Erasure: deferred, nothing is erased yet.'
+    : result.not_erased?.length ? 'Erasure: the key is destroyed, but the erasure is partial.'
+    : wholly ? 'Erasure: finished.'
+    : 'Erasure: the key is destroyed, but the erasure may be partial.';
 
   return (
     <section className="rounded-lg border border-[var(--color-border)] bg-[var(--color-bg-raised)] p-4 space-y-4">
@@ -108,7 +116,7 @@ export default function PiiErasePanel({ runIds }: { runIds: string[] }) {
         >
           {loading ? 'Erasing…' : 'Erase DEK…'}
         </button>
-        <OperationStatus busy={loading} name="Erasure" done={result != null && !error} />
+        <OperationStatus busy={loading} name="Erasure" done={spoken} />
       </div>
       <ActionGateNote availability={gate} />
 
@@ -137,6 +145,7 @@ export default function PiiErasePanel({ runIds }: { runIds: string[] }) {
       {noDek && (
         <div className="text-xs text-[var(--color-status-warning)] bg-[color-mix(in_oklab,var(--color-status-warning)_8%,transparent)] border border-[color-mix(in_oklab,var(--color-status-warning)_25%,transparent)] rounded px-3 py-2">
           No DEK registered for this subject (subject may not have encrypted PII or was already erased)
+          {noDek.note && <p className="mt-1">{noDek.note}</p>}
         </div>
       )}
 
