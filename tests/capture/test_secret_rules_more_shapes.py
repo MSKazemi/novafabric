@@ -102,3 +102,110 @@ def test_an_earlier_pack_is_compared_without_these_rules() -> None:
             "cookie-header"} <= newer
     value = _KEYS["npm-token"]
     assert redact_json_strings({"cmd": value}, pack="0.15.10") == {"cmd": value}
+
+
+# --- a password given to a command, and names no earlier rule reads ---
+
+_PW = "S3cret" + "Pw0rdX"
+_B64 = "dXNlcjpw" + "YXNzd29yZA=="
+
+
+@pytest.mark.parametrize(
+    "rule, before, secret, after",
+    [
+        ("curl-user-password", "curl -u alice:", _PW, " https://h.example/"),
+        ("curl-user-password", "curl -sSu alice:", _PW, ""),
+        ("curl-user-password", "curl -ualice:", _PW, ""),
+        ("curl-user-password", "curl --proxy-user bob:", _PW, " x"),
+        ("curl-user-password", 'curl -H "A: b; c" "https://h/?a=1&b=2" -u "alice:', _PW, '"'),
+        ("curl-user-password", "curl https://h \\\n  -u alice:", _PW, ""),
+        ("curl-user-password", '["curl", "-u", "alice:', _PW, '"]'),
+        ("mysql-password", "mysql -h db -u root -p", _PW, " mydb"),
+        ("mysql-password", "mysqldump -p'", _PW, "' db > x"),
+        ("mysql-password", "mariadb-dump -uroot -p", _PW, ""),
+        ("pgpass-line", "localhost:5432:mydb:alice:", _PW, ""),
+        ("pgpass-line", "*:*:x:y:z\n*:6432:*:alice:", _PW, "\n"),
+        ("env-secret-value", "DB_PASS=", _PW, ""),
+        ("env-secret-value", "export SMTP_PASS='", _PW, "'"),
+        ("env-secret-value", "MYSQL_PWD=", _PW, ""),
+        ("env-secret-value", "APP_SIGNING_KEY=", _A[:40], ""),
+        ("env-secret-value", "AccountKey=", _A + "==", ";EndpointSuffix=x"),
+        ("docker-auth", '{"auths": {"r.example": {"auth": "', _B64, '"}}}'),
+        ("docker-auth", '{"identitytoken": "', _A[:40], '"}'),
+        ("npmrc-auth", "//registry.example/:_auth=", _B64, ""),
+        ("npmrc-auth", "//registry.example/:_authToken=", _A[:36], ""),
+    ],
+)
+def test_a_password_or_named_credential_is_masked(
+    rule: str, before: str, secret: str, after: str
+) -> None:
+    text = before + secret + after
+    assert redact_secrets_in_text(text) == f"{before}[REDACTED:{rule}]{after}"
+    assert secret not in redact_secrets_in_text(json.dumps({"m": text}))
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        # curl-user-password
+        "docker run -u 1000:1000 img",
+        "curl https://h/ && docker run -u 1000:1000 img",
+        "curl -u $USER:$PASS https://h/",
+        'curl -u "alice:${PASS}" x',
+        "curl -u alice https://h/",
+        "curl --user-agent x:y",
+        "curl https://h | sort -u a:bcd",
+        "git push -u origin:main",
+        # mysql-password
+        "mysql -h db -u root -p mydb",
+        "docker run -p3306:3306 mysql",
+        "docker run mysql:8 -p3306:3306",
+        "mysql -u root -p$PW db",
+        "mysql db && ssh -p2222 h",
+        "python -m tool -psecretvalue",
+        # pgpass-line
+        "main.py:1234:5:E501:too-long",
+        "std.py:5432:12:E501: line too long",
+        "a:b:c:d:e",
+        "localhost:8080:x:y:zzzz",
+        # env-secret-value
+        "PWD=/home/alice/project",
+        "BYPASS=abc123def",
+        "FIRST_PASS=true",
+        "TEST_PASS=123456",
+        "DB_PASS=${DB_PASS}",
+        "DB_PASS=$(cat /run/secrets/x)",
+        "DB_PASS=/run/secrets/db1",
+        "DB_PASS=vault:kv/db1",
+        "DB_PWD=os.environ['X']",
+        "db_pass = read_password()",
+        "Set DB_PASS environment variable",
+        "SIGNING_KEY=release-key",
+        "AccountKey=<your-key>",
+        # docker-auth
+        '{"auth": "oauth2"}',
+        '{"auth": "ClientCredential"}',
+        '{"authorization_endpoint": "https://h/a1"}',
+        # npmrc-auth
+        "self._auth = HTTPBasicAuth(user, pw)",
+        "_authToken = this.token1234567",
+        "_auth=${NPM_AUTH}",
+        "_authToken = undefined",
+    ],
+)
+def test_a_look_alike_is_not_taken_for_a_credential(text: str) -> None:
+    assert redact_secrets_in_text(text) == text
+
+
+def test_a_named_credential_in_a_structure_is_masked() -> None:
+    held = {"DB_PASS": _PW, "auth": _B64, "_authToken": _A[:36], "AccountKey": _A + "=="}
+    out = redact_json_strings(held)
+    assert not any(value in json.dumps(out) for value in held.values())
+
+
+def test_a_binary_file_is_not_dropped_for_a_name_alone() -> None:
+    from novafabric.capture.secrets import _DROP_RULES
+
+    names = {str(rule["id"]) for rule in _DROP_RULES}
+    assert not names & {"env-secret-value", "docker-auth", "npmrc-auth"}
+    assert {"curl-user-password", "mysql-password", "pgpass-line"} <= names
