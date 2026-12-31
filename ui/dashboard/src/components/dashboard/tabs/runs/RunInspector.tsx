@@ -45,6 +45,8 @@ import LoadError from '../../../ui/LoadError';
 import { shortId } from '../../../../lib/shortId';
 import EmptyState from '../../../ui/EmptyState';
 import OperationStatus from '@/components/ui/OperationStatus';
+import CliEquivalent from '../../../ui/CliEquivalent';
+import { novaCommand, pathWord } from '../../../../lib/shell';
 
 export interface SecretsState {
   runId: string;
@@ -248,7 +250,7 @@ export default function RunInspector({
 
             if (capsuleType === 'parent' && workerRunIds && workerRunIds.length > 0) {
               return (
-                <ValidateDistributedBlock runId={capsule.run_id} workerCount={workerRunIds.length} runs={runs ?? []} workerRunIds={workerRunIds} onJump={(r) => { const found = runs?.find(x => x.run_id === r); if (found) onSelect(found); }} />
+                <ValidateDistributedBlock runId={capsule.run_id} capsulePath={capsule.capsule_path} workerCount={workerRunIds.length} runs={runs ?? []} workerRunIds={workerRunIds} onJump={(r) => { const found = runs?.find(x => x.run_id === r); if (found) onSelect(found); }} />
               );
             }
 
@@ -487,12 +489,14 @@ function AppliedBoundary({ mode, status }: { mode: string; status: string }) {
 
 function ValidateDistributedBlock({
   runId,
+  capsulePath,
   workerCount,
   runs,
   workerRunIds,
   onJump,
 }: {
   runId: string;
+  capsulePath: string;
   workerCount: number;
   runs: RunSummary[];
   workerRunIds: string[];
@@ -577,9 +581,7 @@ function ValidateDistributedBlock({
         </div>
       )}
 
-      <p className="text-2xs font-mono text-[var(--color-text-faint)]">
-        CLI: <code>nova run validate-distributed {'<capsule-dir>'}</code>
-      </p>
+      <CliEquivalent command={novaCommand('nova run validate-distributed', { args: [pathWord(capsulePath)] })} />
     </div>
   );
 }

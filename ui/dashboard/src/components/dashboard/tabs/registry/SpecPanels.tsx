@@ -6,7 +6,9 @@ import { useState } from 'react';
 import { clsx } from 'clsx';
 import { api } from '../../../../lib/api';
 import { FIELD_EDGE } from '../../../../lib/fieldClass';
+import { saveNote, specFile } from '../../../../lib/savedFile';
 import { novaCommand } from '../../../../lib/shell';
+import CliEquivalent from '../../../ui/CliEquivalent';
 import OperationStatus from '@/components/ui/OperationStatus';
 
 // ValidateSpecPanel — mirrors `nova validate <spec.yaml>`
@@ -14,6 +16,8 @@ export function ValidateSpecPanel({ onFlash }: { onFlash: (tone: 'success' | 'er
   const [specYaml, setSpecYaml] = useState('');
   const [busy, setBusy] = useState(false);
   const [result, setResult] = useState<{ ok: boolean; valid: boolean; errors: string[]; note: string } | null>(null);
+
+  const file = specFile(specYaml);
 
   const handleValidate = async () => {
     if (!specYaml.trim()) { onFlash('error', 'Paste a YAML spec first'); return; }
@@ -36,9 +40,6 @@ export function ValidateSpecPanel({ onFlash }: { onFlash: (tone: 'success' | 'er
       <div className="flex items-center justify-between">
         <div>
           <h3 className="text-xs font-semibold text-[var(--color-text)]">Validate spec</h3>
-          <p className="text-[10px] text-[var(--color-text-faint)] mt-0.5">
-            CLI equivalent: <code className="font-mono">nova validate &lt;spec.yaml&gt;</code>
-          </p>
         </div>
       </div>
       <label className="block">
@@ -58,6 +59,7 @@ export function ValidateSpecPanel({ onFlash }: { onFlash: (tone: 'success' | 'er
       >
         {busy ? 'Validating…' : 'Validate'}
       </button>
+      <CliEquivalent command={novaCommand('nova validate', { args: [file] })} note={saveNote('the YAML', file)} />
       <OperationStatus busy={busy} name="Spec validation" done={result ? (result.valid ? 'The spec is valid.' : 'The spec is invalid.') : null} />
       {result && (
         <div className={clsx(

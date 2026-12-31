@@ -11,6 +11,9 @@ import type { RegistrationSuggestion } from '../../../../lib/api';
 import ActionGateNote, { useActionAvailability } from '../../../ui/ActionGateNote';
 import { FEATURE_CAPABILITY } from '../../../../lib/featureGate';
 import EmptyState from '../../../ui/EmptyState';
+import { saveNote, specFile } from '../../../../lib/savedFile';
+import { novaCommand } from '../../../../lib/shell';
+import CliEquivalent from '../../../ui/CliEquivalent';
 
 // C-2 — Compact banner shown when there are unregistered detections alongside existing assets.
 export function SuggestionsBanner({
@@ -151,6 +154,7 @@ export function SuggestRegisterPanel({
   onRefresh: () => void;
 }) {
   const [registering, setRegistering] = useState<string | null>(null);
+  const [shownCli, setShownCli] = useState<string | null>(null);
   const [flash, setFlash] = useState<{ name: string; ok: boolean; reason?: string } | null>(null);
   const flashTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const gate = useActionAvailability(FEATURE_CAPABILITY.assetRegisterSuggested);
@@ -217,8 +221,9 @@ export function SuggestRegisterPanel({
           {suggestions.map((s) => {
             const key = `${s.asset_type}:${s.detected_name}`;
             const busy = registering === key;
+            const file = specFile(s.draft_spec_yaml);
             return (
-              <div key={key} className="flex items-center gap-2 rounded border border-[var(--color-border)] bg-[var(--color-bg-sunken)] px-2.5 py-1.5">
+              <div key={key} className="flex flex-wrap items-center gap-2 rounded border border-[var(--color-border)] bg-[var(--color-bg-sunken)] px-2.5 py-1.5">
                 <div className="flex-1 min-w-0 space-y-px">
                   <div className="flex items-center gap-1.5">
                     <span className="text-2xs uppercase tracking-wider text-[var(--color-text-faint)] font-mono">{s.asset_type}</span>
@@ -235,6 +240,12 @@ export function SuggestRegisterPanel({
                   </div>
                 </div>
                 <button
+                  type="button"
+                  aria-expanded={shownCli === key}
+                  onClick={() => setShownCli(shownCli === key ? null : key)}
+                  className="min-h-6 shrink-0 text-[10px] text-[var(--color-text-faint)] underline hover:text-[var(--color-text)]"
+                >In a terminal</button>
+                <button
                   onClick={() => void doRegister(s)}
                   disabled={busy || !gate.enabled}
                   className={clsx(
@@ -246,6 +257,12 @@ export function SuggestRegisterPanel({
                 >
                   {busy ? '…' : 'Register'}
                 </button>
+                {shownCli === key && (
+                  <div className="w-full space-y-1">
+                    <pre className="max-h-32 overflow-auto rounded border border-[var(--color-border)] px-2 py-1 text-[10px] font-mono text-[var(--color-text-muted)]">{s.draft_spec_yaml}</pre>
+                    <CliEquivalent command={novaCommand('nova register', { args: [file] })} note={saveNote('the spec above', file)} />
+                  </div>
+                )}
               </div>
             );
           })}

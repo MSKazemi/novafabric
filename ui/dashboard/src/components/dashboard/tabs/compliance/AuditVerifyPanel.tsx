@@ -9,6 +9,9 @@ import { useState } from 'react';
 import { clsx } from 'clsx';
 import { api } from '../../../../lib/api';
 import { useMutation } from '../../../../lib/useMutation';
+import { auditReportFile, saveNote } from '../../../../lib/savedFile';
+import { novaCommand } from '../../../../lib/shell';
+import CliEquivalent from '../../../ui/CliEquivalent';
 import PanelScaffold from '../../PanelScaffold';
 import { FIELD_EDGE } from '../../../../lib/fieldClass';
 import OperationStatus from '@/components/ui/OperationStatus';
@@ -26,6 +29,7 @@ export default function AuditVerifyPanel() {
     { silentSuccess: true, silentError: true },
   );
   const result = asked.matches ? verify.result : null;
+  const file = auditReportFile(reportJson);
 
   return (
     <PanelScaffold
@@ -36,7 +40,6 @@ export default function AuditVerifyPanel() {
           Validate an AuditReport JSON against the schema — <code className="font-mono">nova audit verify</code>
         </>
       }
-      cli="nova audit verify audit-report.json"
       form={
         <textarea
           aria-label="AuditReport JSON"
@@ -53,6 +56,7 @@ export default function AuditVerifyPanel() {
       pending={verify.pending}
       error={verify.error}
     >
+      <CliEquivalent command={novaCommand('nova audit verify', { args: [file] })} note={saveNote('the report', file)} />
       <OperationStatus busy={verify.pending} name="Audit report check" done={result ? (result.valid ? 'Audit report check: the report is well-formed.' : 'Audit report check: the report is malformed.') : null} />
       {result && (
         <div className="space-y-1.5">

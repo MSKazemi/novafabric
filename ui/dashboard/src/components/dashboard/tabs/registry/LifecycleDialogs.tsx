@@ -12,6 +12,7 @@ import { validTargetsFor } from './lifecycle';
 import { FIELD_EDGE } from '../../../../lib/fieldClass';
 import { LoadFailedNotice } from '../../../ui/SuggestionsNotice';
 import LoadError from '../../../ui/LoadError';
+import { saveNote, specFile } from '../../../../lib/savedFile';
 import { novaCommand } from '../../../../lib/shell';
 import { ErrorBox } from '../../helpers';
 import EmptyState from '../../../ui/EmptyState';
@@ -40,15 +41,17 @@ export function RegisterDialog({
   onConfirm: () => void;
   onCancel: () => void;
 }) {
+  const file = specFile(yaml);
   return (
     <ConfirmDialog
       open={open}
       title="Register a new asset"
       description="Register a model, prompt, tool, dataset, agent, or evaluation suite from a YAML spec. The asset starts in `development` and must pass eval before promotion."
-      cliEquivalent="nova register <spec.yaml>"
+      cliEquivalent={novaCommand('nova register', { args: [file] })}
       size="lg"
       details={
         <div className="space-y-3">
+          <p className="text-[10px] text-[var(--color-text-faint)]">For the command line, {saveNote('the YAML', file)}.</p>
           <LoadFailedNotice
             what="suggestions from recent runs"
             effect="Whether any asset was detected is unknown; you can still paste a spec."

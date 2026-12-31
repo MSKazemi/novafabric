@@ -12,6 +12,10 @@ vi.mock('@/lib/api', async (orig) => ({
   api: new Proxy({}, { get: () => () => new Promise(() => {}) }),
 }));
 
+import AuditVerifyPanel from '@/components/dashboard/tabs/compliance/AuditVerifyPanel';
+import SuggestionDraftDialog from '@/components/dashboard/tabs/registry/SuggestionDraftDialog';
+import { ValidateSpecPanel } from '@/components/dashboard/tabs/registry/SpecPanels';
+import { SuggestRegisterPanel } from '@/components/dashboard/tabs/registry/SuggestionsPanels';
 import CostToolsPanel from '@/components/dashboard/CostToolsPanel';
 import EvalTab from '@/components/dashboard/tabs/EvalTab';
 import PolicyTab from '@/components/dashboard/tabs/PolicyTab';
@@ -114,5 +118,38 @@ describe('the command line beside a control', () => {
   it('a single policy check has no command, and says so', () => {
     render(<PolicyTab />);
     expect(screen.getByText(/No CLI command evaluates one request the way this form does\./)).toBeTruthy();
+  });
+
+  it('spec validation and audit verify name a file after the pasted text', () => {
+    render(<ValidateSpecPanel onFlash={() => {}} />);
+    expect(line('nova validate')).toBe('nova validate spec.yaml');
+    type('YAML spec', 'name: my-agent');
+    expect(line('nova validate')).toBe('nova validate my-agent.yaml');
+    expect(screen.getByText(/save the YAML as my-agent\.yaml first/)).toBeTruthy();
+    cleanup();
+
+    render(<AuditVerifyPanel />);
+    type('AuditReport JSON', '{"report_id": "01J0REPORT"}');
+    expect(line('nova audit verify')).toBe('nova audit verify 01J0REPORT.json');
+  });
+
+  const suggestion = {
+    asset_type: 'agent', detected_name: 'bot', draft_spec_yaml: 'name: bot', warnings: [],
+    detected_version: null, call_count: 1, confidence: 1,
+  } as unknown as Parameters<typeof SuggestionDraftDialog>[0]['suggestion'];
+
+  it('the draft dialog names the file after the edited spec', () => {
+    render(<SuggestionDraftDialog suggestion={suggestion} busy={false} onRegister={() => {}} onClose={() => {}} />);
+    expect(line('nova register')).toBe('nova register bot.yaml');
+    type('YAML spec', 'name: renamed');
+    expect(line('nova register')).toBe('nova register renamed.yaml');
+  });
+
+  it('a detected asset shows its spec and command on a press, not only on hover', () => {
+    render(<SuggestRegisterPanel suggestions={[suggestion]} error={null} onRefresh={() => {}} />);
+    expect(screen.queryByText('name: bot')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'In a terminal' }));
+    expect(screen.getByText('name: bot')).toBeTruthy();
+    expect(line('nova register')).toBe('nova register bot.yaml');
   });
 });
