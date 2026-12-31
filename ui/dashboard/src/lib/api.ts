@@ -3029,6 +3029,8 @@ export const api = {
         created_at?: string;
         status?: string;
         logging_event_type?: string[];
+        /** Event types the capsule only hints at; not counted. Absent on an older server. */
+        unverified_event_types?: Array<{ event_type: string; basis: string }>;
         not_examined?: string[];
         manifest_error?: string;
         /** Why the capture stopped part way. Absent on a whole capture and on an older server. */

@@ -8,6 +8,12 @@ import { FIELD_EDGE } from '../../../../lib/fieldClass';
 import { ErrorBox } from '../../helpers';
 import OperationStatus from '@/components/ui/OperationStatus';
 
+// Why an event type is only hinted at. A basis this page does not know is shown as sent.
+const UNVERIFIED_BASIS: Record<string, string> = {
+  stated_by_sender: 'stated by the sender, not observed by NovaFabric',
+  tool_name: 'only the name of a tool suggests it',
+};
+
 export default function EuAiActExportPanel() {
   const [fromDate, setFromDate] = useState('');
   const [toDate, setToDate] = useState('');
@@ -20,6 +26,7 @@ export default function EuAiActExportPanel() {
       created_at?: string;
       status?: string;
       logging_event_type?: string[];
+      unverified_event_types?: Array<{ event_type: string; basis: string }>;
       not_examined?: string[];
       manifest_error?: string;
       capture_incomplete?: string;
@@ -164,6 +171,11 @@ export default function EuAiActExportPanel() {
                       </td>
                       <td className="py-1 text-[var(--color-text-faint)]">
                         {rec.logging_event_type?.join(', ')}
+                        {rec.unverified_event_types?.map(hint => (
+                          <div key={`${hint.event_type}:${hint.basis}`} className="text-[var(--color-status-warning)]">
+                            not counted: {hint.event_type} ({UNVERIFIED_BASIS[hint.basis] ?? hint.basis})
+                          </div>
+                        ))}
                         {[rec.capture_incomplete, rec.manifest_error, ...(rec.not_examined ?? [])].filter(Boolean).map(note => (
                           <div key={note} className="text-[var(--color-status-failure)]">{note}</div>
                         ))}

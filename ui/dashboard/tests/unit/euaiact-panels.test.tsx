@@ -139,6 +139,20 @@ describe('EuAiActExportPanel gaps in the export', () => {
     );
   });
 
+  it('shows what the capsule only hints at apart from the counted event types', async () => {
+    await runExport({
+      records: [{
+        run_id: 'run-a', status: 'success', logging_event_type: ['output_record'],
+        unverified_event_types: [
+          { event_type: 'human_review_event', basis: 'stated_by_sender' },
+          { event_type: 'human_review_event', basis: 'tool_name' },
+        ],
+      }],
+    });
+    expect(text()).toContain('not counted: human_review_event (stated by the sender, not observed by NovaFabric)');
+    expect(text()).toContain('not counted: human_review_event (only the name of a tool suggests it)');
+  });
+
   it('shows nothing extra when an older server sends neither field', async () => {
     await runExport({});
     expect(screen.queryByText('incomplete capture')).toBeNull();
