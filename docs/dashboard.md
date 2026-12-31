@@ -1759,6 +1759,12 @@ Stop with `Ctrl+C`. The session token is **not** rotated per start: it persists 
 token is accepted after a restart. Browser sessions are not kept, from a link or from a pasted token: paste the token
 again, or open a new link (`nova serve --new-link`). Delete the file to rotate it (`serve/auth.py`).
 
+**After an upgrade or a rollback.** Restart `nova serve`, sign in again and reload any page that was
+left open: it still runs the previous build and may ask for a file that is no longer installed.
+`nova serve` sends the HTML pages with `Cache-Control: no-cache`, so the browser asks for them again
+and you do not need to clear its cache. Interface settings and saved views stay in the browser
+(see **What the browser forgets** under [Security model](#security-model)).
+
 **Compressed dashboard files (experimental).** `nova serve` sends the dashboard's own `.js` and `.css`
 files gzip-compressed to a browser that accepts it; on the built files this is under a third of the
 size. A request for a range of a file is answered from the file as it is. Nothing else is compressed,
