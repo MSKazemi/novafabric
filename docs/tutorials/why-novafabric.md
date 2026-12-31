@@ -245,8 +245,8 @@ record_asset_consumption(
 ```
 
 The lineage graph is a SQLite cache derived from each capsule's `lineage.jsonl`, with
-mechanical edge types (`consumed`, `produced_by`, `replayed_from`) and two confidence
-levels (`observed` at runtime vs. `inferred` from structure). Query the blast radius —
+mechanical edge types (`consumed`, `produced_by`, `replayed_from`) and three confidence
+levels (`observed` at runtime, `inferred` from structure, `declared` from what the capsule states). Query the blast radius —
 every run downstream of the bad file:
 
 ```bash

@@ -360,13 +360,10 @@ OLLAMA_HOST=http://localhost:9900 python your_agent.py
 nova mcp-proxy -- python mcp_server.py
 ```
 
-Both proxies record into `--capsule-dir` if given, else `$NOVAFABRIC_CAPSULE_DIR`,
-else a fresh `./.novafabric/runs/<ulid>/` under the current directory (the start-up
-line prints the path). Note the different meaning: for the proxies
-`NOVAFABRIC_CAPSULE_DIR` names the capsule itself, while for `nova capture` it names
-the store that holds one capsule per run. If your shell exports it as a capture-store
-override, pass `--capsule-dir` to the proxy explicitly, or its records land in the
-store's root directory.
+Both proxies record into `--capsule-dir` if given. Without it, a proxy started inside a
+`nova capture` run records into that run's capsule; a `NOVAFABRIC_CAPSULE_DIR` you export
+yourself is read as the capture store, and the proxy makes a new capsule under it; with
+neither, it makes one under `./.novafabric/runs/<ulid>/` (the start-up line prints the path).
 
 **In-process** — for notebooks or embedded agents:
 
@@ -572,8 +569,12 @@ merkle_db: ~/.novafabric/novaseal-merkle.db
 ```bash
 nova capture python my_agent.py
 nova verify "${NOVAFABRIC_HOME:-$HOME/.novafabric}/capsules/01HXAY7M5JZ8R7K4P9DPBYK2WX/"
-# signature_ok=True, timestamp_ok=True, log_integrity_ok=True, ..., identity_trust=self-asserted
-# (timestamp_ok=None when no tsa_url is configured: no trusted time, still valid)
+# ✓ Signature (DSSE ECDSA P-256): OK
+# ✓ Merkle log inclusion: OK
+# ✓ Manifest binding (capsule.yaml == signed payload): OK
+# ✓ Evidence binding (per-file sha256): OK
+# Signer identity: SELF-ASSERTED local key (identity_trust=self-asserted)
+# (without a tsa_url the Timestamp line reads NOT PRESENT: no trusted time, still valid)
 ```
 
 > **Dashboard shortcut:** Open the dashboard's **Seal** tab and use the **Capsule

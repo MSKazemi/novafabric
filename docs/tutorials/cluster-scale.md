@@ -26,7 +26,7 @@ Today's setup works for one team on one cluster:
 - its run list and lineage graph live in SQLite, also with `--backend postgres`
   ([what is stored where](../ops/server-deployment.md#scenario-2--postgres-opt-in))
 
-At 1,000,000 concurrent agents this breaks in three places:
+At 1,000,000 concurrent agents this breaks in four places:
 
 | Problem | What breaks |
 |---|---|
