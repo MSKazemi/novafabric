@@ -184,7 +184,9 @@ $C run --rm --no-deps -T -v ~/novafabric-backups:/backup:ro --entrypoint nova no
 $C start nova
 ```
 
-The container runs as uid 1000, which must be able to read the set (mode 0600). Up to
+The container runs as uid 1000, which must be able to read the set (mode 0600). On a host where
+your account is not uid 1000, the data directory is not yours: put `sudo` before `mv`, which
+keeps the file owned by uid 1000. Up to
 v0.122.0 this restore fails: see the next paragraph.
 
 **Client and server versions (works today).** Restore with a `pg_restore` whose major
