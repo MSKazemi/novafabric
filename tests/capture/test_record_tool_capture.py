@@ -10,7 +10,9 @@ fixtures under ``tests/fixtures/tool-calls/``.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import dataclasses
+import gc
 import json
 import sys
 import time
@@ -21,6 +23,7 @@ from typing import Any
 import jsonschema
 import pytest
 
+from novafabric.adapters._capsule import AdapterCapture, begin_capture
 from novafabric.capture import _tool_codec as codec
 from novafabric.capture import record
 from novafabric.capture.capsule import CapsuleWriter
@@ -606,3 +609,99 @@ def test_an_exception_that_cannot_be_printed_is_still_recorded(sink: _ListWriter
     (rec,) = sink.records
     assert rec["status"] == "error"
     assert rec["error"]["message"] == "(unprintable Unprintable)"
+
+
+# --------------------------------------------------------------------------- #
+# A plain function that returns a coroutine
+# --------------------------------------------------------------------------- #
+
+
+def _missing_tool_calls(capsule_dir: Path) -> int:
+    health = capsule_dir / "capture-health.json"
+    if not health.exists():
+        return 0
+    report = json.loads(health.read_text(encoding="utf-8"))
+    return int(report.get("unattributed_events", {}).get("tool-calls.jsonl", 0))
+
+
+@pytest.mark.parametrize("awaited_later", [False, True])
+def test_a_coroutine_still_to_be_awaited_when_the_capture_ends_is_counted_missing(
+    tmp_path: Path, awaited_later: bool
+) -> None:
+    @record.tool
+    def send() -> Any:
+        return asyncio.sleep(0, result=7)
+
+    capture = begin_capture(framework="smolagents", run_name="r", data_dir=tmp_path)
+    assert isinstance(capture, AdapterCapture)
+    coroutine = send()
+    capture.finish()
+
+    if awaited_later:
+        assert asyncio.run(coroutine) == 7  # too late for the capsule, not for the caller
+    else:
+        coroutine.close()
+
+    assert _missing_tool_calls(capture.cap_dir) == 1
+
+
+def test_an_awaited_coroutine_is_not_counted_missing(tmp_path: Path) -> None:
+    @record.tool
+    def send() -> Any:
+        return asyncio.sleep(0, result=7)
+
+    capture = begin_capture(framework="smolagents", run_name="r", data_dir=tmp_path)
+    assert isinstance(capture, AdapterCapture)
+    assert asyncio.run(send()) == 7
+    capture.finish()
+
+    assert _missing_tool_calls(capture.cap_dir) == 0
+    [line] = (capture.cap_dir / "tool-calls.jsonl").read_text(encoding="utf-8").splitlines()
+    assert json.loads(line)["status"] == "success"
+
+
+def test_a_returned_coroutine_that_is_cancelled_leaves_a_record(sink: _ListWriter) -> None:
+    ran: list[bool] = []
+
+    @record.tool
+    def send() -> Any:
+        ran.append(True)  # the request has left; the coroutine only waits for the reply
+        return asyncio.sleep(60)
+
+    async def scenario() -> None:
+        with contextlib.suppress(asyncio.TimeoutError):
+            await asyncio.wait_for(send(), 0.01)
+
+    asyncio.run(scenario())
+
+    assert ran == [True]
+    [rec] = sink.records
+    assert rec["status"] == "error"
+    assert rec["error"]["type"] == "CancelledError"
+    assert "was cancelled" in rec["extensions"][codec.NOT_SERVABLE_REASON_EXT]
+
+
+def test_an_exception_nobody_took_is_still_reported_by_asyncio(sink: _ListWriter) -> None:
+    reports: list[str] = []
+
+    async def body() -> None:
+        raise ValueError("no")
+
+    @record.tool
+    def fire_and_forget() -> Any:
+        return asyncio.ensure_future(body())
+
+    async def scenario() -> None:
+        asyncio.get_running_loop().set_exception_handler(
+            lambda _loop, context: reports.append(context["message"])
+        )
+        fire_and_forget()
+        for _ in range(3):
+            await asyncio.sleep(0)
+        gc.collect()
+
+    asyncio.run(scenario())
+
+    [rec] = sink.records
+    assert rec["status"] == "error"
+    assert reports == ["Task exception was never retrieved"]
