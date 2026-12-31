@@ -20,7 +20,7 @@ These manifests do not run as written today
 
 **The gateway collector has no authentication.** Its OTLP receivers on 4317 and 4318 accept
 whatever any client that reaches them sends, over plain text, and what arrives goes on into
-the pipeline that signs it. `networkpolicy-gateway-collector.yaml` admits pods of the
+the pipeline meant to sign it. `networkpolicy-gateway-collector.yaml` admits pods of the
 `novafabric` namespace only, and works only if the cluster's CNI plugin implements
 NetworkPolicy. Add a peer there for a sender elsewhere, and do not expose the Service outside
 the cluster.

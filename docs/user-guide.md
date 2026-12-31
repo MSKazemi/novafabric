@@ -566,7 +566,7 @@ says something about the importing step, not about the agent.
 - the agentic run a span states (experimental): `agenticrun.uid`, `name`, `namespace` and `phase`,
   in the call's `extensions["io.novafabric.agentic_run"]`, and the uids in
   `metadata.otlp.agentic_run_uids`. An `agenticrun.approval.completed` span event that says
-  `Approved` or `Denied` becomes a record in `human_approvals.jsonl`, with the approver the sender
+  `Approved` or `Denied`, on a span with no `gen_ai.*` attribute, becomes a record in `human_approvals.jsonl`, with the approver the sender
   named (`not-stated` without one) and `stated_by: otlp-sender`. NovaFabric did not see anyone
   approve, so this record is no evidence of human oversight: the Annex IV export, the CAT audit trail
   and the completeness counts show it apart and count it in nothing.

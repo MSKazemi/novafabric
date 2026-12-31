@@ -519,7 +519,7 @@ attached to `-p` of a `mysql` or `mariadb` command, when the command's name stan
 characters before it; the password of a `.pgpass` entry that names port 5432, 5433, 6432, 6543 or
 `*`; the value of an upper-case `…_PASS`, `…_PWD` or `…SIGNING_KEY` variable and of
 `AccountKey=` or `SharedAccessKey=`; the `auth`, `identitytoken` and `registrytoken` of a Docker
-configuration; and an npmrc `_auth` or `_authToken`; NovaFabric's own API keys and webhook secrets; the password in a
+configuration when the value is plain base64 of 16 characters or more; and an npmrc `_auth` or `_authToken`; NovaFabric's own API keys and webhook secrets; the password in a
 `scheme://user:password@host` URL (only the password is replaced, and the proof's
 `match_hash` for it is keyed, so it is not a plain SHA-256 of the password), and from pack
 0.12.1 (works today) a PostgreSQL, MySQL or MariaDB URL password that holds an unencoded
@@ -715,7 +715,7 @@ as the name of a Kubernetes object in `secret.secretName` or a time in `token.ex
   key name (rules `password-field`, `credential-field` and `api-key-field`, above); one after another arrow (`password → …`, `~>`,
   `-->`), after `->` without quotes and without a space beside it, or after the name of a PHP property with its
   visibility (`["password":protected]=>`, `[password:protected] => …`); one after a name of a place
-  in a list (`next_token`, `page_token`, `continuation_token`); and one after any other name (`DB_PASS=…`, `pwd=…`);
+  in a list (`next_token`, `page_token`, `continuation_token`); and one after any other name (`db_pass=…`, `pwd=…`);
 - a value after a name in brackets with a plain `=` (`[password] = …`), or after a colon with a space before it and no
   quotes (`password : …`);
 - a value after a name when that name follows the value of another name with nothing between the two

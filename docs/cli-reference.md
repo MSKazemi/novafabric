@@ -5734,7 +5734,8 @@ when `wire_capture` (under `metadata`, or under `tags` for a framework adapter) 
 no capture hook was active (`unavailable`, `not-reported`, `none-active`,
 `skipped-concurrent` or `unknown`) or that the capture may have a gap (`scoped-truncated`),
 and says whether calls were recorded all the same, and when a pod's capsule did not come
-back whole (`metadata.in_pod_capsule_sync`). Otherwise it is empty,
+back whole (`metadata.in_pod_capsule_sync`), and when `capture-health.json` could not be written
+(`metadata.capture_health_not_written`). Otherwise it is empty,
 which means nothing is stated, not that nothing was missed. The report is not signed
 (`--coverage` with `--key` exits 2), and it queries no other platform unless you
 add `--mlflow-run`.
@@ -14301,7 +14302,7 @@ create`, for example) also exit `1`.
 | `NOVA_NATS_CONSUMER` | `nova-evidence-consumer` | NATS durable consumer name for Evidence Fabric consumer (v0.29.0) |
 | `NOVA_NATS_MAX_DELIVER` | `10` | Deliveries of one event before the Evidence Fabric consumer dead-letters a failed ingest (`max_deliver_reached`) and terminates its redelivery; a positive integer, anything else fails the constructor. Set as `max_deliver` on a consumer it creates; an existing durable consumer is left unchanged and the bound is applied client-side (new in v0.111.0) |
 | `NOVA_CLICKHOUSE_URL` | — | ClickHouse HTTP URL for `ClickHouseAccumulator` (Evidence Fabric Tier 2); e.g. `http://clickhouse:8123`. Requires `pip install novafabric[clickhouse]`. Also enables `nova cost report` (v0.29.0) |
-| `NOVA_CLICKHOUSE_DB` | `nova` | ClickHouse database name used by `ClickHouseAccumulator`. `nova cost report` takes user, password and database from `NOVA_CLICKHOUSE_URL`. |
+| `NOVA_CLICKHOUSE_DB` | `nova` | ClickHouse database name used by `ClickHouseAccumulator`. `nova cost report` takes user and password from `NOVA_CLICKHOUSE_URL`; its tables are always in the `nova` database. |
 | `NOVA_CLICKHOUSE_USER` | `default` | ClickHouse username for Evidence Fabric Tier 2 connection. |
 | `NOVA_CLICKHOUSE_PASSWORD` | `` | ClickHouse password for Evidence Fabric Tier 2 connection. |
 | `NOVA_COLLECTOR_TOKEN` | — | Token the Python cluster collector (`collector_app`, `POST /capsule`) requires in the `X-Nova-Token` header from every caller, loopback included; compared in constant time. **Unset = local mode:** only a loopback caller with a `localhost`/`127.0.0.1`/`[::1]` `Host` header and no proxy header (`Forwarded`, `X-Forwarded-For`, `X-Real-IP`) is served, everyone else gets `403`, and a warning is logged at startup. Set it before the collector is reachable from a network. |
@@ -18229,7 +18230,7 @@ with a content-digest key, a keyed digest of the session id. The record holds no
 `runtimeUserId`, `accountId` or session id. An error message from AWS can name an account or
 a resource; like any run's error message it goes into `capsule.yaml` at the `forensic` and
 `air_gapped` levels. Request and response bodies are kept at the
-`forensic` capture level; otherwise each is a keyed digest of the body with secrets masked.
+`forensic` and `air_gapped` capture levels; otherwise each is a keyed digest of the body with secrets masked.
 A body over 1 MiB, one that is not UTF-8, or a request given as a file object is not kept
 (`request_omitted` / `response_omitted`); a body over 64 KiB has no digest.
 

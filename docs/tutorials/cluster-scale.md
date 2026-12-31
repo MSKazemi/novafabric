@@ -10,7 +10,9 @@
 > object-storage tier is a library that no shipped command or route writes to, and the Go
 > spool forwarder publishes unsigned events that no NovaFabric component batch-signs
 > (both experimental). The pipeline drawn here is the intended architecture, not a
-> deployable one. Cross-cluster **federation** and cross-org identity are not designed.
+> deployable one. Cross-cluster **federation** of capsules and of the lineage store is future
+> design; cross-site lineage query and cross-organisation trust paths exist only as experimental
+> pieces.
 > The maintainers' internal design notes are not published; the status table below is the
 > public summary.
 
@@ -300,8 +302,8 @@ access to the issuer.
 | Rack/node-level collector daemon | forwarder only, experimental: the Go spool forwarder publishes unsigned events and is built from source. 295K events/s (p99 4.7 ms) was measured for the signing processor alone, in an in-process test, in one run of 2026-05-10 that has not been repeated (a target in the [SLO catalog](../slo.md)), and no binary can run that processor ([collector reference](../collector-reference.md)). Plus the Python `collector_app/` receiver (v0.29.0) |
 | Graph traversal indexes for lineage at scale | ✓ shipped experimental — all four at-scale backends (KuzuDB v0.14.8/Phase 6, Postgres recursive-CTE v0.68.0, Apache AGE v0.69.0, JanusGraph v0.70.0), all testcontainers-verified; zero remaining stub backends |
 | Short-lived agent credentials (offline-verifiable, scoped per-agent-namespace) | — needs design + build. (A related but narrower piece exists: `nova server` issues Ed25519 offline service-account tokens for CI, not per-agent scoped compute-node identity at 1M scale.) |
-| Multi-cluster federation | — not yet designed (Phase 6; depends on 2–5 being stable in production, per the maintainers' internal cluster-scale design notes, not published) |
-| Cross-org lineage and identity | — not yet designed |
+| Multi-cluster federation | — not yet designed, apart from an experimental lineage query (Phase 6; depends on 2–5 being stable in production, per the maintainers' internal cluster-scale design notes, not published) |
+| Cross-org lineage and identity | — not yet designed, apart from experimental trust paths |
 
 ---
 
@@ -395,7 +397,7 @@ storage requirements and graph shape than any design document can.
    data — **started** (experimental parts; not an end-to-end pipeline, see the status
    table above)
 3. Design federation based on measured multi-cluster patterns — **still open**
-   (Phase 6; genuinely not yet designed)
+   (Phase 6; only experimental pieces exist)
 
 Building a federation protocol before you know the single-cluster behavior was
 speculation. That's why it was measured first and built second — federation is

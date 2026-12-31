@@ -224,7 +224,7 @@ p99 ≥ 200 ms tail alarm** (see [`slo.md`](slo.md)). The p99 used to be the gat
 shared CI runners it is decided by scheduler stalls (3 of 55 runs carried a >200 ms
 sample while their medians stayed under 10 ms), so it now warns instead of failing.
 
-Each round times `NovaSeal.seal()` on a three-field manifest: one ECDSA P-256 DSSE
+Each round times `NovaSeal.seal()` on a four-field manifest: one ECDSA P-256 DSSE
 signature and one append to the Merkle log in SQLite, with no timestamp. It reads no
 capsule file. Capture hashes the files when it writes their digests, before the seal,
 and that part grows with their size. A timestamp authority or a remote key adds

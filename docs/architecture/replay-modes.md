@@ -1950,7 +1950,7 @@ replay. The named and refused rows apply in the Python processes that load the r
 | A model request on a [served surface](#the-mocked-replay-contract-adr-0300-adr-0304) | answered from the capsule | answered from the capsule |
 | A model request with no recorded answer, to a model-API path or a recorded model host | refused (`--permissive` sends it) | refused (`--permissive` sends it) |
 | A model request replay cannot recognise (another client, path and host) | **live** | **live** |
-| A tool call on an intercepted surface: MCP `call_tool`, `record.tool`, the Google ADK, OpenAI Agents SDK, LangChain and Pydantic AI tool seams | answered or refused | **live**, an MCP tool that is itself an agent included |
+| A tool call on an intercepted surface: MCP `call_tool`, `record.tool`, the Google ADK, OpenAI Agents SDK, LangChain and Pydantic AI tool seams | answered or refused (`--permissive` with a permitting `--allow-*` flag runs an unmatched call **live**) | **live**, an MCP tool that is itself an agent included |
 | A remote agent through the A2A SDK `BaseClient`, a LangGraph `RemoteGraph`, or an operation of a Bedrock `wrap_client` client that runs an agent, a flow or code | refused | refused |
 | Any other MCP request of the Python SDK's `ClientSession`: `initialize`, `send_ping`, `list_tools`, `list_resources`, `list_resource_templates`, `read_resource`, resource subscriptions, `list_prompts`, `get_prompt`, `complete`, `set_logging_level` | **live**, named | **live**, named |
 | A smolagents remote code executor (it runs the served code again); a Ray task, actor, actor method call or job submission | **live**, named | **live**, named |

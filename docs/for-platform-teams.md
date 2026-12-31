@@ -92,7 +92,8 @@ What is **not** claimed:
   hardware stated so you can reproduce it rather than trust it.
 
 **Failure posture:** by design, a NovaFabric component failing should not block your
-workload. There is one known exception: when the capsule directory cannot be created or
+workload. Apart from gates you configure to fail closed, such as a masking pipeline, there
+is one known exception: when the capsule directory cannot be created or
 written at start (a full disk, a read-only mount, no permission), `nova capture` exits with
 an error and does not run your command. Verify the failure cases you care about yourself —
 it is the single most important property for anyone putting this in a production path.

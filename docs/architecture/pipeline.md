@@ -91,9 +91,9 @@ stages in order:
 Steps 5–8 work today. Detection is rule-based (`gitleaks-core-v0`, pack 0.15.11),
 so a secret in a format no rule matches is not found. For example, a bare AWS
 secret access key is matched only when its key name is next to it, and a password
-outside a `user:password@` URL is matched only as the value of a secret flag in a
-recorded command, or directly after a name such as `password=` when it has 8 characters or
-more with a digit and a letter.
+outside a `user:password@` URL is matched only where something marks it: a secret flag in a
+recorded command, a name such as `password=`, a `curl` or `mysql` command, a `.pgpass` line
+or an upper-case `…_PASS` variable, each with its own conditions.
 The full list:
 [what the scanner does not detect](run-capsule.md#what-the-scanner-detects-and-what-it-does-not).
 

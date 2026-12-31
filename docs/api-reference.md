@@ -1627,7 +1627,7 @@ exists, not that the obligation is met
 
 **EU AI Act export** *(works today)*. `POST /api/compliance/euaiact/export` reads each run's record
 files a piece or a line at a time, so large files are examined completely. A server with read limits
-(see above) passes over a line of `tool-calls.jsonl` or `human_approvals.jsonl`, or an
+(see above) passes over a line of `model-calls.jsonl`, `tool-calls.jsonl` or `human_approvals.jsonl`, or an
 `evidence.json`, that is over them: the run's record then carries `not_examined`, naming the file and
 the limit, and its `logging_event_type` or `unverified_event_types` may lack an event type. A run whose `capsule.yaml` is over the manifest limit is
 listed with `manifest_error` and is neither filtered by date nor seal-checked. A value of
