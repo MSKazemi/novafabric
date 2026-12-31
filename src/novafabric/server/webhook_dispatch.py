@@ -188,7 +188,7 @@ class WebhookDispatcher:
         self._count_lock = threading.Lock()  # enqueue_event runs on request threads
         self._dropped = 0
         self._last_overflow_audit = float("-inf")
-        self._backlogged = 0  # worker thread only, like the dict below
+        self._backlogged: dict[str, int] = {}  # worker thread only, like the dict below
         self._last_backlog_audit: dict[str, float] = {}
         # (event_type, subject_ref) -> monotonic time of last delivery match.
         self._dedup: OrderedDict[tuple[str, str], float] = OrderedDict()
@@ -385,6 +385,9 @@ class WebhookDispatcher:
         redelivery. A payload the log could not hold whole is refused: it would
         reach the receiver as cut JSON.
         """
+        # Asked before the row is read: a sender writes the outcome before it lets
+        # go, so a row read after "not held" cannot still be the open one it sends.
+        held = self._holds(delivery_id)
         row = store.get_delivery(delivery_id, db_path=self._db_path)
         if row["hook_id"] != hook_id:
             raise store.UnknownDeliveryError(
@@ -392,7 +395,7 @@ class WebhookDispatcher:
             )
         closed = row["status"] in ("failed", "dropped")
         # A long backlog makes a row overdue while it still waits here: not left behind.
-        left = self._left_behind(row) and not self._holds(delivery_id)
+        left = self._left_behind(row) and not held
         if not (closed or left) or not row["payload"]:
             raise store.NotRedeliverableError(
                 f"delivery '{delivery_id}' is {row['status']!r}; only terminal "
@@ -673,7 +676,11 @@ class WebhookDispatcher:
             chain_start=now,
         )
         with self._lock:
-            self._push(attempt)
+            stopped = self._stopping
+            if not stopped:
+                self._push(attempt)
+        if stopped:  # a worker that outlived stop(): nothing will send this
+            self._fail_open([delivery_id], "the server stopped before delivery")
 
     def _attempt(self, attempt: _Attempt) -> None:
         try:
@@ -858,7 +865,7 @@ class WebhookDispatcher:
         Its own window, per webhook: one slow endpoint must not use up the entry
         that says an event was dropped for every webhook. Worker thread only.
         """
-        self._backlogged += 1
+        closed = self._backlogged[hook_id] = self._backlogged.get(hook_id, 0) + 1
         now = time.monotonic()
         last = self._last_backlog_audit.get(hook_id, float("-inf"))
         if now - last < self._config.overflow_audit_window_s:
@@ -873,7 +880,7 @@ class WebhookDispatcher:
                 "reason": "backlog full",
                 "event_type": event_type,
                 "queue_max": self._config.queue_max,
-                "closed_total": self._backlogged,
+                "closed_total": closed,
             },
         )
 

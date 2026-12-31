@@ -220,6 +220,29 @@ def test_a_shutdown_during_the_retry_write_leaves_no_open_row(
     assert dispatcher.pending_attempts() == 0
 
 
+def test_a_delivery_scheduled_after_the_stop_is_closed(tmp_path: Path) -> None:
+    hook_id, dispatcher = _setup(tmp_path)
+    delivery_id = store.insert_delivery(
+        hook_id,
+        event_id="e",
+        event_type="capsule.created",
+        payload="{}",
+        status="pending",
+        db_path=tmp_path / "r.db",
+    )
+    dispatcher._stopping = True  # as stop() leaves it, with the worker still running
+    dispatcher._schedule_chain(
+        delivery_id=delivery_id,
+        hook_id=hook_id,
+        event_id="e",
+        event_type="capsule.created",
+        body=b"{}",
+    )
+
+    assert _statuses(tmp_path, hook_id) == ["failed"]
+    assert dispatcher.pending_attempts() == 0
+
+
 def test_a_backlog_row_that_cannot_be_closed_does_not_cost_the_next_webhook(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
