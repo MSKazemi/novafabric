@@ -520,6 +520,7 @@ def test_a_failed_install_stops_a_permissive_replay_with_a_deny_override(
             pass
 
     monkeypatch.setattr(_dispatcher, "MockModelDispatcher", _NoModelDispatcher)
+    monkeypatch.setattr(_dispatcher, "block_remote_agent_clients", lambda: None)
     monkeypatch.setattr(_dispatcher.os, "_exit", fake_exit)
     monkeypatch.setenv("NOVAFABRIC_REPLAY_QUEUE_PATH", str(tmp_path / "model.json"))
     monkeypatch.setenv("NOVAFABRIC_REPLAY_TOOL_QUEUE_PATH", str(tmp_path / "tools.json"))

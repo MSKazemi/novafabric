@@ -150,7 +150,10 @@ def test_the_token_is_in_no_file_and_not_in_the_result(stub: Stub, tmp_path: Pat
          "unconfirmed", "INTERNAL_SERVER_ERROR"),
         (200, b'{"errors": [{"message": "no code"}]}', "unconfirmed", None),
     ],
-    ids=["401", "500", "503", "not-json", "no-id", "graphql-error"],
+    ids=[
+        "401", "500", "503", "not-json", "no-id",
+        "graphql-refused", "graphql-internal", "graphql-no-code",
+    ],
 )
 def test_a_failure_is_never_success_and_is_sent_once(
     stub: Stub, tmp_path: Path, status: int, body: bytes, expected: str, code: str | None

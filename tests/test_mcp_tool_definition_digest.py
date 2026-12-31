@@ -697,7 +697,7 @@ def test_a_call_cancelled_while_its_digest_is_awaited_is_recorded(
     async def drive(session: Any) -> None:
         await session.list_tools()
         call = asyncio.create_task(session.call_tool("read", {}))
-        await asyncio.sleep(0.05)
+        await asyncio.sleep(0.01)  # inside the digest wait (_mcp_offer.WAIT_S)
         call.cancel()
         with pytest.raises(asyncio.CancelledError):
             await call
@@ -739,7 +739,7 @@ def _cancel_during_the_digest_wait(
         await session.list_tools()
         call = asyncio.create_task(caller(session, got))
         if cancel:
-            await asyncio.sleep(0.05)
+            await asyncio.sleep(0.01)  # inside the digest wait (_mcp_offer.WAIT_S)
             call.cancel()
             with pytest.raises(asyncio.CancelledError):
                 await call
@@ -780,7 +780,7 @@ def test_a_timeout_that_expires_after_the_answer_leaves_no_cancellation_behind(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     async def caller(session: Any, got: list[Any]) -> None:
-        async with asyncio.timeout(0.05):
+        async with asyncio.timeout(0.01):
             got.append(await session.call_tool("read", {}))
         await asyncio.sleep(0.01)
         got.append("went on")

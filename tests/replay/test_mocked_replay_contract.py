@@ -571,6 +571,8 @@ def test_install_failure_stops_a_strict_replay_before_the_workload_runs(
     monkeypatch.setattr(_dispatcher.os, "_exit", exits.append)
 
     monkeypatch.setenv("NOVAFABRIC_REPLAY_DIVERGENCE_POLICY", "fail")
+    # It runs before the failing install; keep this process's agent clients unpatched.
+    monkeypatch.setattr(_dispatcher, "block_remote_agent_clients", lambda: None)
     _dispatcher.install_from_env()
     assert exits == [_dispatcher.REPLAY_DISPATCHER_UNAVAILABLE_EXIT]
 

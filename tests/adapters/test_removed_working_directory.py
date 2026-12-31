@@ -20,6 +20,7 @@ def test_a_call_with_no_usable_default_store_runs_uncaptured(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.delenv("NOVAFABRIC_HOME", raising=False)
+    monkeypatch.setenv("HOME", str(tmp_path / "user-home"))
     _remove_working_directory(tmp_path, monkeypatch)
 
     cap = begin_capture(framework="dspy", run_name="r", data_dir=None)

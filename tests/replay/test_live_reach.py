@@ -122,7 +122,8 @@ def test_the_replay_loader_installs_the_observer(tmp_path: Path) -> None:
     }
 
     done = subprocess.run(
-        [sys.executable, "-c", script], env=env, capture_output=True, text=True, check=True
+        [sys.executable, "-c", script], env=env, capture_output=True, text=True, check=True,
+        timeout=120,
     )
 
     assert done.stdout.strip().splitlines()[-1] == "noting_async"
