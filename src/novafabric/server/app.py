@@ -71,6 +71,7 @@ from novafabric.server.routes.capsules import router as capsules_router
 from novafabric.server.routes.evidence import router as evidence_router
 from novafabric.server.routes.lineage import router as lineage_router
 from novafabric.server.routes.orgs import router as orgs_router
+from novafabric.server.routes.replays import ReplaysBusyError
 from novafabric.server.routes.replays import router as replays_router
 from novafabric.server.routes.roles import router as roles_router
 from novafabric.server.routes.saml import router as saml_router
@@ -391,6 +392,7 @@ def create_app(config: ServerConfig) -> FastAPI:
     app.add_exception_handler(CapsuleStoreBusyError, capsule_store_busy_handler)
     # Too many reads wait for a turn: the same answer as for the download slots.
     app.add_exception_handler(ManifestReadsBusy, capsule_store_busy_handler)
+    app.add_exception_handler(ReplaysBusyError, capsule_store_busy_handler)
     app.add_exception_handler(
         CapsuleUnreadableError,
         capsule_unreadable_handler,  # type: ignore[arg-type]

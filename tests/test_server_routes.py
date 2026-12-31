@@ -811,6 +811,42 @@ class TestReplays:
         assert started == [replay_id]
         assert replays._jobs().get(orphan.job_id).state.value == "queued"
 
+    def test_more_replays_than_may_run_at_once_are_refused_without_a_job(
+        self, client: TestClient, capsule_dir: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        import threading
+        import time
+
+        from novafabric.server.routes import replays
+
+        release = threading.Event()
+        slots = threading.BoundedSemaphore(1)
+        monkeypatch.setattr(replays, "_run_slots", slots)
+        monkeypatch.setattr(replays, "_run_replay_job", lambda *_a: release.wait(30))
+        run_id = "01REPLAY0000000000000000010"
+        _write_capsule(capsule_dir, run_id)
+        body = {"run_id": run_id, "mode": "forensic"}
+        def wait_for_the_slot() -> None:  # the thread gives it back
+            deadline = time.monotonic() + 30.0
+            while not slots.acquire(blocking=False):
+                assert time.monotonic() < deadline
+                time.sleep(0.01)
+            slots.release()
+
+        try:
+            assert client.post("/v0/replays", json=body).status_code == 202
+            jobs_before = len(replays._jobs().list_jobs(kind=replays._KIND))
+            refused = client.post("/v0/replays", json=body)
+            assert refused.status_code == 503
+            assert refused.json()["error"]["code"] == "server_busy"
+            assert refused.headers["Retry-After"] == "5"
+            assert len(replays._jobs().list_jobs(kind=replays._KIND)) == jobs_before
+        finally:
+            release.set()
+        wait_for_the_slot()
+        assert client.post("/v0/replays", json=body).status_code == 202
+        wait_for_the_slot()  # before the patches are undone
+
     def test_get_not_found(self, client: TestClient) -> None:
         resp = client.get("/v0/replays/no-such-replay-id")
         assert resp.status_code == 404

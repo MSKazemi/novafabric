@@ -79,6 +79,16 @@ _OPERATION = "nova server replay"
 _LEASE_SECONDS = 60.0
 _HEARTBEAT_SECONDS = 10.0
 
+# A running replay is a thread that holds its run in memory, so only this many run at once in
+# one server process. One more is refused before a job exists, and the caller retries.
+_MAX_RUNNING = 16
+_run_slots = threading.BoundedSemaphore(_MAX_RUNNING)
+
+
+class ReplaysBusyError(Exception):
+    """503: as many replays as may run at once are running."""
+
+
 # The event stream reads the job off the event loop (see stream_recheck), in threads of its
 # own so that a stuck read cannot take those of the credential re-check. The time limit is
 # above the jobs database's 30 s busy timeout: a locked database is still reported by SQLite,
@@ -216,31 +226,39 @@ async def schedule_replay(
     # exists, or a retry would schedule it twice.
     full = holds_role(request, _auth, Role.admin)
 
-    replay_id = str(uuid.uuid4())
-    note(replay_id=replay_id)
-    store = _jobs()
-    store.enqueue(
-        _KIND,
-        {"run_id": run_id, "mode": mode, "capsule_dir": str(capsule_path)},
-        max_attempts=1,
-        job_id=replay_id,
-    )
+    if not _run_slots.acquire(blocking=False):
+        raise ReplaysBusyError
+    started = False  # True once a thread owns the slot and will give it back
+    try:
+        replay_id = str(uuid.uuid4())
+        note(replay_id=replay_id)
+        store = _jobs()
+        store.enqueue(
+            _KIND,
+            {"run_id": run_id, "mode": mode, "capsule_dir": str(capsule_path)},
+            max_attempts=1,
+            job_id=replay_id,
+        )
 
-    # Claim immediately and execute in a background thread: the request-scoped
-    # runner keeps the pre-ADR execution model while the state is durable.
-    worker_id = f"replays-{uuid.uuid4().hex[:8]}"
-    # misc-3-03: claim this request's own job, never "the oldest queued replay".
-    claimed = store.claim_job(replay_id, worker_id, lease_seconds=_LEASE_SECONDS)
-    if claimed is not None:
-        # In this request's context, so that the hold of the run goes with the job.
-        threading.Thread(
-            target=copy_context().run,
-            args=(
-                _run_replay_job, replay_id, worker_id, capsule_path, mode,
-                request.app.state.config.secret_paths(),
-            ),
-            daemon=True,
-        ).start()
+        # Claim immediately and execute in a background thread: the request-scoped
+        # runner keeps the pre-ADR execution model while the state is durable.
+        worker_id = f"replays-{uuid.uuid4().hex[:8]}"
+        # misc-3-03: claim this request's own job, never "the oldest queued replay".
+        claimed = store.claim_job(replay_id, worker_id, lease_seconds=_LEASE_SECONDS)
+        if claimed is not None:
+            # In this request's context, so that the hold of the run goes with the job.
+            threading.Thread(
+                target=copy_context().run,
+                args=(
+                    _run_in_slot, replay_id, worker_id, capsule_path, mode,
+                    request.app.state.config.secret_paths(),
+                ),
+                daemon=True,
+            ).start()
+            started = True
+    finally:
+        if not started:
+            _run_slots.release()
 
     return _summary_for(_get_job(replay_id), full=full)
 
@@ -472,6 +490,20 @@ def _run_changed() -> bool:
     except CapsuleRootChangedError:
         return True
     return False
+
+
+def _run_in_slot(
+    replay_id: str,
+    worker_id: str,
+    capsule_path: Path,
+    mode: str,
+    protected: tuple[Path, ...],
+) -> None:
+    """Run the job, then give its slot back."""
+    try:
+        _run_replay_job(replay_id, worker_id, capsule_path, mode, protected)
+    finally:
+        _run_slots.release()
 
 
 def _run_replay_job(
