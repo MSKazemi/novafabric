@@ -539,6 +539,32 @@ def _unread_line_warnings(mode: str, unreadable: dict[str, int]) -> list[EnvWarn
     ]
 
 
+# The modes that answer from the recorded calls. They report a gap and do not refuse:
+# what was recorded can still be inspected and served.
+_CALL_GAP_LIMIT: dict[str, str] = {
+    "forensic": "this inspection covers only the calls the capsule holds",
+    "mocked": "a call that was not captured has no recorded response here",
+}
+
+
+def _call_gap_warnings(mode: str, manifest: dict[str, Any]) -> list[EnvWarning]:
+    """One ``env_warnings`` entry when the capsule says calls may not have been captured."""
+    limit = _CALL_GAP_LIMIT.get(mode)
+    gaps = call_record_gaps(manifest)
+    if limit is None or not gaps:
+        return []
+    said = ", ".join(f"{key}: {word}" for key, word in sorted(gaps.items()))
+    return [
+        EnvWarning(
+            field="capture_gaps",
+            recorded=said,
+            current="",
+            severity="major",
+            message=f"the capsule says calls may be missing ({said}); {limit}",
+        )
+    ]
+
+
 def exact_findings(
     env_lock: dict[str, Any],
     model_calls: list[dict[str, Any]],
@@ -842,6 +868,9 @@ class ReplayEngine:
             )
             if not decision.allow:
                 raise PolicyDeniedError(decision.reason, decision.decision_id)
+
+        # Before the dry run, which must say it too.
+        env_warnings += _call_gap_warnings(self._flags.mode, manifest)
 
         if self._flags.dry_run:
             return self._dry_run(
