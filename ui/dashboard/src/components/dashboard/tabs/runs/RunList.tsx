@@ -9,6 +9,7 @@
  * two action rows), so the tab keeps its own `useVirtualizer` rather than
  * adopting the plain-table `DataTable`.
  */
+import { useCopyText } from '../../../../lib/useCopyText';
 import { useEffect, useState, useRef, type RefObject } from 'react';
 import { useVirtualizer } from '@tanstack/react-virtual';
 import { clsx } from 'clsx';
@@ -113,7 +114,7 @@ export default function RunList({
   inCart,
   revealRef,
 }: RunListProps) {
-  const [copiedId, setCopiedId] = useState<string | null>(null);
+  const clip = useCopyText();
   const listRef = useRef<HTMLDivElement>(null);
   // #283: the per-row export is disabled only when /api/version says the
   // evidence routes are not mounted; the reason is in the title here and in
@@ -328,17 +329,15 @@ export default function RunList({
               </button>
               <button
                 type="button"
-                onClick={() => {
-                  navigator.clipboard.writeText(r.run_id);
-                  setCopiedId(r.run_id);
-                  setTimeout(() => setCopiedId(null), 1500);
-                }}
+                onClick={() => void clip.copy(r.run_id, r.run_id)}
                 title="Copy run ID"
                 aria-label={`Copy run ID ${r.run_id}`}
                 className="absolute top-1.5 right-[4.75rem] opacity-0 group-hover/run:opacity-100 focus-visible:opacity-100 transition-opacity text-[var(--color-text-faint)] hover:text-[var(--color-text)] px-0.5"
               >
-                {copiedId === r.run_id ? (
+                {clip.stateOf(r.run_id) === 'copied' ? (
                   <span className="text-2xs font-mono text-[var(--color-status-success)]">Copied</span>
+                ) : clip.stateOf(r.run_id) === 'failed' ? (
+                  <span className="text-2xs font-mono text-[var(--color-status-failure)]">Copy failed</span>
                 ) : (
                   <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="currentColor" className="w-3 h-3" aria-hidden="true">
                     <path d="M5 3a1 1 0 000 2h6a1 1 0 100-2H5z"/>

@@ -1,3 +1,4 @@
+import { useCopyText } from '../../../lib/useCopyText';
 import { useCallback, useEffect, useMemo, useRef, useState, useId } from 'react';
 import { api, type AnalyticsBucket, type AnalyticsSummary, type QueryPanelResult } from '../../../lib/api';
 import { isRefusal } from '../../../lib/freshness';
@@ -332,7 +333,8 @@ function QueryPanelBody() {
   const [waiting, setWaiting] = useState<string | null>(null);
   const shown = useRef(true);
   useEffect(() => { shown.current = true; return () => { shown.current = false; }; }, []);
-  const [copied, setCopied] = useState(false);
+  const clip = useCopyText();
+  const copyState = clip.stateOf();
 
   const run = useCallback(async () => {
     setLoading(true);
@@ -365,14 +367,8 @@ function QueryPanelBody() {
 
   const copyCli = useCallback(() => {
     if (!result) return;
-    navigator.clipboard
-      .writeText(result.cli_equivalent)
-      .then(() => {
-        setCopied(true);
-        setTimeout(() => setCopied(false), 1500);
-      })
-      .catch(() => {});
-  }, [result]);
+    void clip.copy(result.cli_equivalent);
+  }, [result, clip.copy]);
 
   return (
     <div className="space-y-3 rounded border border-[var(--color-border)] bg-[var(--color-bg-raised)] p-3">
@@ -408,10 +404,11 @@ function QueryPanelBody() {
             className="rounded border border-[var(--color-border)] px-2 py-1 text-[10px] font-mono text-[var(--color-text-muted)] hover:border-[var(--color-border-strong)]"
             title={result.cli_equivalent}
           >
-            {copied ? 'copied ✓' : `copy as CLI`}
+            {copyState === 'copied' ? 'copied ✓' : copyState === 'failed' ? 'copy failed' : `copy as CLI`}
           </button>
         )}
       </div>
+      <span className="sr-only" aria-live="polite">{clip.message}</span>
       {waiting && <p role="status" className="text-[11px] text-[var(--color-text-muted)]">{waiting}</p>}
       <OperationStatus busy={loading} name="Query" done={result != null} />
       {error && <LoadError what="the query result" error={error} />}

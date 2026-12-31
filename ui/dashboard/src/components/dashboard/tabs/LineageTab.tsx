@@ -1,3 +1,4 @@
+import { useCopyText } from '../../../lib/useCopyText';
 import { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { api } from '../../../lib/api';
 import type { AssetSummary, LineageEdgePayload, LineageRecord, TimeTravelEdge, OpenLineageExportResult } from '../../../lib/api';
@@ -448,9 +449,8 @@ export function OpenLineageExportPanel({ runIds }: { runIds: string[] }) {
   const [loading, setLoading] = useState(false);
   const [result, setResult] = useState<OpenLineageExportResult | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [copied, setCopied] = useState(false);
-  const copiedTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  useEffect(() => () => { if (copiedTimerRef.current) clearTimeout(copiedTimerRef.current); }, []);
+  const clip = useCopyText();
+  const copyState = clip.stateOf();
 
   const emit = useCallback(async () => {
     const id = runId.trim();
@@ -470,10 +470,7 @@ export function OpenLineageExportPanel({ runIds }: { runIds: string[] }) {
 
   const copyJson = () => {
     if (!result) return;
-    navigator.clipboard.writeText(JSON.stringify(result.events, null, 2)).catch(() => {});
-    if (copiedTimerRef.current) clearTimeout(copiedTimerRef.current);
-    setCopied(true);
-    copiedTimerRef.current = setTimeout(() => setCopied(false), 1500);
+    void clip.copy(JSON.stringify(result.events, null, 2));
   };
 
   const inputClass =
@@ -553,10 +550,11 @@ export function OpenLineageExportPanel({ runIds }: { runIds: string[] }) {
                 onClick={copyJson}
                 className="text-[10px] font-mono px-2 py-px rounded border border-current hover:underline"
               >
-                {copied ? 'copied!' : 'copy JSON'}
+                {copyState === 'copied' ? 'copied!' : copyState === 'failed' ? 'copy failed' : 'copy JSON'}
               </button>
             )}
           </div>
+          <span className="sr-only" aria-live="polite">{clip.message}</span>
           {!!result.skipped_lines && (
             <p className="text-xs text-[var(--color-status-pending)]">
               {result.skipped_lines} line{result.skipped_lines === 1 ? '' : 's'} of lineage.jsonl could not be read and{' '}

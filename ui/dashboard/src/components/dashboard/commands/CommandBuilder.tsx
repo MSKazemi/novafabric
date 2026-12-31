@@ -1,3 +1,4 @@
+import { useCopyText } from '../../../lib/useCopyText';
 import { useState, useCallback, useId, useMemo, useRef, Fragment } from 'react';
 import { clsx } from 'clsx';
 import { commandParts, commandLineError, JOURNEY_LABELS, type CommandDef, type CommandField, type Journey } from './commandRegistry';
@@ -56,7 +57,9 @@ function CommandForm({
   served?: CapabilityState['state'];
 }) {
   const [typed, setValues] = useState<Record<string, string>>(() => initialValues(cmd));
-  const [copied, setCopied] = useState(false);
+  const clip = useCopyText();
+  const copyState = clip.stateOf();
+  const copied = copyState === 'copied';
   // Where the server can run the command, its line must print what Run shows: the
   // switches that make the terminal print that JSON are set, and shown as set.
   const set = operation && served === 'available' ? operation.sameAsCli : NOTHING_SET;
@@ -91,15 +94,7 @@ function CommandForm({
   const missing = parts.flatMap((p) => (p.missing ? [p.missing.label] : []));
   const blockedId = useId();
 
-  const handleCopy = useCallback(async () => {
-    try {
-      await navigator.clipboard.writeText(preview);
-      setCopied(true);
-      setTimeout(() => setCopied(false), 1800);
-    } catch {
-      /* clipboard denied */
-    }
-  }, [preview]);
+  const handleCopy = useCallback(() => clip.copy(preview), [preview, clip.copy]);
 
   const setField = useCallback((key: string, val: string) => {
     setValues((prev) => ({ ...prev, [key]: val }));
@@ -152,10 +147,11 @@ function CommandForm({
               : 'border-[var(--color-border)] text-[var(--color-text-muted)] hover:text-[var(--color-text)] hover:border-[var(--color-accent)]',
           )}
         >
-          {copied ? '✓ Copied' : '⎘ Copy'}
+          {copied ? '✓ Copied' : copyState === 'failed' ? 'Copy failed' : '⎘ Copy'}
         </button>
       </div>
 
+      <span className="sr-only" aria-live="polite">{clip.message}</span>
       {missing.length > 0 && (
         <p id={blockedId} data-testid="copy-blocked" className="text-xs text-[var(--color-state-partial)] leading-relaxed">
           Copy is off until you fill in: {inWords(missing)}.
