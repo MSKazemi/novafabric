@@ -17,6 +17,8 @@ import AuditRecordLost, { auditRecordLost } from './AuditRecordLost';
 // held request has only its receipt.
 const UNAUDITED_ERASURE = 'The audit record of this erasure was not written. Do not repeat the erasure: the server keeps a note and writes the record at the next erasure or nova retention apply.';
 const UNAUDITED_REQUEST = 'The audit record of this request was not written. Its receipt is the only record: keep it.';
+// A held erasure is refused: there is an error text and no receipt to keep.
+const UNAUDITED_REFUSED = 'The audit record of this refused request was not written, and nothing was erased. The server log names the lost record.';
 
 // ---------- PII DEK crypto-shredding panel (nova pii erase — ADR-0069) ----------
 
@@ -58,7 +60,7 @@ export default function PiiErasePanel({ runIds }: { runIds: string[] }) {
         }
       })
       .catch(e => {
-        if (auditRecordLost(e)) setUnaudited(UNAUDITED_REQUEST);
+        if (auditRecordLost(e)) setUnaudited(UNAUDITED_REFUSED);
         setError(e.message ?? String(e));
       })
       .finally(() => setLoading(false));

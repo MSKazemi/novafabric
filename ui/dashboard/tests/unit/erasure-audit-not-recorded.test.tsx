@@ -49,8 +49,10 @@ describe('erasure with DEK crypto-shredding', () => {
   it('warns when the refusal of a held erasure has no audit record', async () => {
     calls.piiErase.mockRejectedValue(HELD);
     run();
-    await waitFor(() => expect(warned()).toContain('The audit record of this request was not written'));
+    await waitFor(() => expect(warned()).toContain('The audit record of this refused request was not written, and nothing was erased'));
     expect(warned()).toContain('a legal hold keeps the key');
+    // A refusal shows no receipt, so the warning names none.
+    expect(warned()).not.toContain('receipt');
   });
 
   it('says nothing of the audit log when the record was written', async () => {
@@ -73,9 +75,18 @@ describe('GDPR erasure request', () => {
     await waitFor(() => expect(warned()).toContain('The audit record of this request was not written. Do not repeat it'));
   });
 
-  it('warns for a refused request too', async () => {
+  it('warns for a held request, which is in the queue', async () => {
     calls.erasureRequest.mockRejectedValue(HELD);
     run();
-    await waitFor(() => expect(warned()).toContain('The audit record of this request was not written'));
+    await waitFor(() => expect(warned()).toContain('the request is in the queue below'));
+  });
+
+  it('does not say a request was queued where the server cannot shred keys', async () => {
+    calls.erasureRequest.mockRejectedValue(new ServeApiError(409, 'crypto shredding is unavailable', undefined, {
+      error: 'crypto_shred_unavailable', audit_recorded: false,
+    }));
+    run();
+    await waitFor(() => expect(warned()).toContain('The audit record of this refused request was not written. Nothing was queued or erased'));
+    expect(warned()).not.toContain('queue below');
   });
 });
