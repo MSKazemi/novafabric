@@ -6575,6 +6575,11 @@ nova evidence sample-index --population runs.txt --size 2 --seed s1 \
   --key signing_key.pem --output sample-index.json
 ```
 
+Each `--bundle` is checked against the operator's evidence trust list, as
+[incident handover](#nova-incident-handover-experimental) does: with a list, a bundle signed by another key is
+refused and `signer_trust` is `anchored`; without one it is `unanchored` and the command warns.
+`signer_trust` is the exporter's statement; `verify-sample` pins its own keys.
+
 With no `--bundle`, the output names the sampled runs as having none. Export a bundle for
 each with `nova export-evidence`, then run the command again with one `--bundle` per file.
 `--select <run-id>` (repeatable) chooses by hand instead of `--size` and `--seed`.

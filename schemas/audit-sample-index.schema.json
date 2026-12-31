@@ -111,10 +111,14 @@
         "run_id": {"$ref": "#/$defs/RunId"},
         "bundle": {"oneOf": [{"type": "null"}, {"$ref": "#/$defs/FileName"}]},
         "sha256": {"oneOf": [{"type": "null"}, {"$ref": "#/$defs/Sha256"}]},
-        "recorded": {"oneOf": [{"type": "null"}, {"$ref": "#/$defs/Recorded"}]}
+        "recorded": {"oneOf": [{"type": "null"}, {"$ref": "#/$defs/Recorded"}]},
+        "signer_trust": {
+          "description": "Whether the bundle's signer was in the exporter's evidence trust list when the index was built. Absent from older indexes and from a sample with no bundle. The signer's claim: `verify-sample` pins its own keys.",
+          "enum": ["anchored", "unanchored"]
+        }
       },
       "if": {"properties": {"bundle": {"type": "null"}}},
-      "then": {"properties": {"sha256": {"type": "null"}, "recorded": {"type": "null"}}},
+      "then": {"properties": {"sha256": {"type": "null"}, "recorded": {"type": "null"}, "signer_trust": false}},
       "else": {"properties": {"sha256": {"type": "string"}}}
     },
     "Recorded": {

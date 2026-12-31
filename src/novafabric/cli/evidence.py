@@ -1060,7 +1060,9 @@ def evidence_sample_index_cmd(
 
     Writes a DSSE envelope holding every listed run ID, the sample, and each sampled
     bundle's SHA-256. A sampled run with no bundle is
-    listed without one. Every bundle must verify and hold a sampled run. For each run with
+    listed without one. Every bundle must verify and hold a sampled run; when an evidence
+    trust list is configured, its signer must be in it, and ``signer_trust`` records the
+    result. For each run with
     a bundle the index repeats when it started and finished, how it was captured and at
     which capture level, as its signed capsule records them. It is supporting
     evidence only: no AIUC accreditation or endorsement.
@@ -1094,7 +1096,14 @@ def evidence_sample_index_cmd(
     except (OSError, ValueError) as exc:  # SampleIndexError is a ValueError
         console.print(f"[red]Error:[/red] {safe(exc)}", soft_wrap=True)
         raise typer.Exit(code=1) from exc
-    counts = decode_predicate(envelope)["counts"]
+    predicate = decode_predicate(envelope)
+    counts = predicate["counts"]
+    if any(s.get("signer_trust") == "unanchored" for s in predicate["samples"]):
+        typer.echo(
+            "Warning: no evidence trust list, so nothing checked who signed the bundles: "
+            "the index says unanchored.",
+            err=True,
+        )
     console.print(
         f"Wrote signed sample index: {int(counts['selected'])} of "
         f"{int(counts['population'])} runs, {int(counts['without_bundle'])} without a "

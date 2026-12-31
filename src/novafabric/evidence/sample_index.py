@@ -22,7 +22,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from enum import Enum
 from pathlib import Path
-from typing import Any, Final
+from typing import Any, BinaryIO, Final
 
 import yaml
 
@@ -34,6 +34,7 @@ from novafabric.evidence.bundle_verify import (
     DEFAULT_MAX_UNCOMPRESSED_BYTES,
     BundleArchiveError,
     BundleVerification,
+    TrustedKeysError,
     read_member,
     verify_bundle_archive,
 )
@@ -116,22 +117,22 @@ def select_seeded(population: Sequence[str], *, size: int, seed: str) -> list[st
     return ranked[:size]
 
 
-def _digest(path: Path) -> str:
+def _digest(handle: BinaryIO) -> str:
     digest = hashlib.sha256()
-    with path.open("rb") as handle:
-        while chunk := handle.read(1 << 20):
-            digest.update(chunk)
+    while chunk := handle.read(1 << 20):
+        digest.update(chunk)
     return digest.hexdigest()
 
 
 def _verify_bundle(
-    path: Path, keys: Sequence[bytes]
+    handle: BinaryIO, keys: Sequence[bytes]
 ) -> tuple[BundleVerification, dict[str, dict[str, str]]]:
     """The verdict on a bundle, and each signed run's :func:`_recorded` fields.
 
-    The fields are empty when the bundle does not verify: nothing in it is then signed text.
+    Give the handle the digest was taken from, so both see the same file. The fields are
+    empty when the bundle does not verify: nothing in it is then signed text.
     """
-    with zipfile.ZipFile(path) as zf:
+    with zipfile.ZipFile(handle) as zf:
         outcome = verify_bundle_archive(
             zf,
             trusted_public_pems=keys,
@@ -209,8 +210,12 @@ def build_sample_index(
     Give either *size* and *seed*, or *selected*. A sampled run no bundle covers is
     listed without one; it is never replaced by another run.
 
+    Each bundle's signer is checked against the operator's evidence trust list, and
+    ``signer_trust`` records the result.
+
     Raises:
-        SampleIndexError: the input is ambiguous, or a bundle does not verify.
+        SampleIndexError: the input is ambiguous, a bundle does not verify or is signed by a
+            key outside the trust list, or the configured trust list cannot be used.
     """
     if not population or (dup := _repeated(population)):
         raise SampleIndexError(
@@ -235,14 +240,27 @@ def build_sample_index(
     if dup := _repeated([p.name for p in bundles]):
         raise SampleIndexError(f"two bundles are named {dup[0]}")
 
+    # Here, as the incident handover does: importing the CLI does not load the serve package.
+    from novafabric.serve.evidence_verify import evidence_trust_anchors  # noqa: PLC0415
+
+    try:
+        anchors = evidence_trust_anchors()
+    except TrustedKeysError as exc:
+        raise SampleIndexError(str(exc)) from exc
+
     by_run: dict[str, dict[str, Any]] = {}
     recorded: dict[str, dict[str, str]] = {}
     for path in bundles:
         try:
-            digest = _digest(path)
-            outcome, fields = _verify_bundle(path, ())
+            with path.open("rb") as handle:
+                digest = _digest(handle)
+                outcome, fields = _verify_bundle(handle, anchors)
         except _UNREADABLE as exc:
             raise SampleIndexError(f"{path.name} is not a readable Evidence Bundle") from exc
+        if outcome.signatures.signer_not_trusted:
+            raise SampleIndexError(
+                f"{path.name} is signed by a key that is not in the evidence trust list"
+            )
         if not outcome.ok:
             raise SampleIndexError(
                 f"{path.name} does not verify; "
@@ -254,7 +272,11 @@ def build_sample_index(
         for run_id in held:
             if run_id in by_run:
                 raise SampleIndexError(f"two bundles hold run {run_id}")
-            by_run[run_id] = {"bundle": path.name, "sha256": digest}
+            by_run[run_id] = {
+                "bundle": path.name,
+                "sha256": digest,
+                "signer_trust": outcome.signer_trust,
+            }
             recorded[run_id] = fields[run_id]
 
     samples = [
@@ -343,9 +365,10 @@ def _sample_status(
     if not path.is_file():
         return SampleStatus.MISSING, "bundle file not supplied"
     try:
-        if _digest(path) != entry["sha256"]:
-            return SampleStatus.INVALID_SEAL, "bundle bytes differ from the indexed digest"
-        outcome, fields = _verify_bundle(path, keys)
+        with path.open("rb") as handle:
+            if _digest(handle) != entry["sha256"]:
+                return SampleStatus.INVALID_SEAL, "bundle bytes differ from the indexed digest"
+            outcome, fields = _verify_bundle(handle, keys)
     except _UNREADABLE:
         return SampleStatus.UNVERIFIABLE, "not a readable Evidence Bundle"
     signatures = outcome.signatures
