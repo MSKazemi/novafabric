@@ -697,6 +697,11 @@ code above 128 alone stays `failure`.
 With `--require-replayable` (experimental), a workload that exited `0` but whose
 capsule is not fully replayable exits `4`, after the capsule is written.
 
+When the capsule folder cannot be created (no permission, a full or read-only disk),
+`nova capture` prints `Cannot start capture`, exits `1` and **does not start the command**.
+No capsule is written. Choose another folder with `-o <dir>`, or run the command without
+`nova capture` if it must run without a record.
+
 Because a real program can also exit `127`, the code alone cannot tell the two
 apart, so the never-started case prints an extra line naming the reason:
 
