@@ -518,7 +518,8 @@ the checked target's name are recorded.
   Compare against the exporter's own count if that matters.
 - Any check of record schemas: `nova validate` does not check call records (see "The
   record schemas" below). Calls stay in the order sent.
-- Span events, except for their severity. `metadata.otlp.span_events_not_kept` says how many
+- Span events, except for their severity and an agentic run's approval (below).
+  `metadata.otlp.span_events_not_kept` says how many others
   the spans had, marks and exception events among them. A mark is not read as a verdict, so an
   action that only a mark reports as refused does not change the run's status.
 - Workflow spans (`invoke_workflow`, and any other `invoke_…` operation than `invoke_agent`). Such a
@@ -562,6 +563,14 @@ says something about the importing step, not about the agent.
   `extensions["io.novafabric.mlflow"]`: `trace_id`, and `experiment_id` if a span of that trace states
   one. An id of another form is dropped, not cut. See
   [which trace a capsule came from](integrations/mlflow.md#which-trace-a-capsule-came-from)
+- the agentic run a span states (experimental): `agenticrun.uid`, `name`, `namespace` and `phase`,
+  in the call's `extensions["io.novafabric.agentic_run"]`, and the uids in
+  `metadata.otlp.agentic_run_uids`. An `agenticrun.approval.completed` span event that says
+  `Approved` or `Denied` becomes a record in `human_approvals.jsonl`, with the approver the sender
+  named (`not-stated` without one) and `stated_by: otlp-sender`. Reports that read that file, such
+  as the Annex IV export and the CAT audit trail, count it like any other approval record, although
+  NovaFabric did not see anyone approve. The option's title and the serialised approval object are
+  not kept. Tested with simulated spans, not with an export from a running system
 
 **Derived by NovaFabric from the export** (only as good as the input): `duration_ms`, each
 call's and the run's `status` (see the table below), `metadata.otlp.status_reasons`,
