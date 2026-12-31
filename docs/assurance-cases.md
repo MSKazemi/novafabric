@@ -1,8 +1,10 @@
 # Assurance Cases
 
 An **assurance case** is a machine-checkable argument — in the GSN/SACM/CAE
-tradition — that a system meets a goal, where every claim ultimately rests on
-**sealed capsule evidence referenced by digest**. NovaFabric models the
+tradition — that a system meets a goal, where each claim is meant to rest on
+**capsule evidence named by digest**. NovaFabric does **not** open or verify that
+evidence: a leaf resolves when its digest is in the list the document itself
+supplies, and no capsule, seal or signature is read. NovaFabric models the
 argument graph, checks its structure, tracks whether its evidence is still
 current, maps it onto named standards as *receipts*, and records challenges
 (*defeaters*) — all offline

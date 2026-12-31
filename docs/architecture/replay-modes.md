@@ -2116,10 +2116,15 @@ namespace. `--hermetic-backend auto` (the default) tries bwrap, then Landlock;
 `--hermetic-backend bwrap` or `landlock` tries only that one. The bullets below
 describe the bwrap backend; how Landlock differs follows them:
 
-- **Network:** a private network namespace with only its own loopback. Nothing outside
-  the sandbox is reachable -- host loopback services included (a host Ollama, Postgres
-  or MCP-over-HTTP server); a server the workload starts inside is. DNS fails fast.
-  Served model and tool calls keep working: they are answered in-process, with no socket.
+- **Network:** a private network namespace with only its own loopback. No IPv4, IPv6 or
+  abstract Unix socket connection leaves the sandbox -- host loopback services included
+  (a host Ollama, Postgres or MCP-over-HTTP server); a server the workload starts inside
+  is reachable from inside. DNS fails fast. Served model and tool calls keep working: they
+  are answered in-process, with no socket. **A Unix socket file on a path that stays
+  visible is still reachable** -- under `$HOME` or the working directory, for example a
+  desktop container engine's or an agent's socket (`hermetic.not_enforced:
+  network.unix_visible_paths`). Do not replay an untrusted capsule on an account that has
+  such sockets, or use `--hermetic-backend landlock`, which refuses Unix socket creation.
 - **What it can read:** `nova replay --hermetic` does not limit reads. The command can
   read any file your user can, except what the masks below hide: it is your own command
   on your own files. A server replay is limited to what its program needs (the server's
@@ -2132,8 +2137,8 @@ describe the bwrap backend; how Landlock differs follows them:
   unset it before you run the replay. A server replay passes a fixed list instead (see
   [the server administration guide](../ops/server-admin-guide.md)).
 - **Filesystem:** the host tree is read-only; `/run`, `/tmp`, `/var/tmp` and
-  `$XDG_RUNTIME_DIR` are empty (host Unix sockets such as Docker's and D-Bus's live
-  there). Two places are writable: a private copy of the working directory `nova replay`
+  `$XDG_RUNTIME_DIR` are empty (the usual places of host Unix sockets such as Docker's
+  and D-Bus's; a socket anywhere else stays reachable, see **Network** above). Two places are writable: a private copy of the working directory `nova replay`
   runs in (see [the working directory](#the-working-directory-is-a-private-copy) below)
   and a temporary directory for the replay's own queues and
   event log. The replay result directory is not writable: it is created after the

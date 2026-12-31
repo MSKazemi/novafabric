@@ -309,9 +309,12 @@ nova capture \
 | `extra_volumes` | no | List of `host:container[:opts]` mount strings |
 | `extra_env` | no | Dict of additional env vars for the container. Passed as `docker run -e NAME`, never `-e NAME=VALUE` — see below. A `PYTHONPATH` given here is kept behind the capture hook loader, so it does not turn capture off |
 
-**Security posture:** The DockerRunner never passes `--privileged`, does not
-mount the Docker socket, and does not enable host namespaces (`hostNetwork`,
-`hostPID`, `hostIPC`). These are hard restrictions in the runner code.
+**Security posture:** By default the runner passes no `--privileged`, no host PID or
+IPC namespace and no Docker-socket mount, and it has no option for `--privileged`,
+`--pid` or `--ipc`. It does **not** restrict `runner_options`: `network=host` shares
+the host's network, and `extra_volumes` mounts any host path, the Docker socket
+included. Whoever can set runner options can control the host's Docker daemon, so
+treat them as trusted input when a wrapper or a shared configuration passes them on.
 
 The runner only forwards `NOVAFABRIC_*` environment variables, except those named like a
 credential (`NOVAFABRIC_API_KEY`, a `..._PASSPHRASE`), and any keys

@@ -329,7 +329,11 @@ server never gains an organization it would refuse to restart with.
 
 ## 5. Audit trails
 
-**Status: works today** (local + server).
+**Status:** the hash-chained log works today; server mode and the SCIM, retention,
+ledger and seal-log trails are **experimental**. The chain is unkeyed: it shows
+accidental or partial edits, not a rewrite by someone who can write the file. To detect
+that, anchor the streams with `nova ledger` (experimental) or ship the log to a system
+that account cannot write.
 
 - Hash-chained append-only audit log; domain trails for SCIM
   (`scim_audit_events`), tokens (`token_audit`), SAML (redacted records), and

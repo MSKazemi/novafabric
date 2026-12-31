@@ -3,31 +3,34 @@
 > **Who this is for:** platform architects planning NovaFabric deployments across
 > HPC clusters, AI factories, or large-scale distributed agent systems.
 > 
-> **Status of this document (corrected 2026-07-30):** the single-cluster design
-> (v0.7) is shipped, and — contrary to an earlier draft of this page — the
-> collector hierarchy, hot/cold storage split, and lineage-at-scale tiers below
-> it are **also shipped, as experimental**, not still "design + build." The
-> maintainers' internal cluster-scale design notes (not published) are the
-> actively-maintained version of this material; the status table below is the
-> public summary. What genuinely remains
-> design intent only is cross-cluster **federation** (Phase 6) and full
-> cross-org identity — those are called out explicitly below.
+> **Status of this document (corrected 2026-12-31):** what works today is local capture
+> and a single `nova server`, which keeps capsules on disk (or in the experimental S3
+> capsule store) and its run list and lineage in SQLite, also with `--backend postgres`.
+> The tiers below it exist **in parts that are not connected end to end**: the
+> object-storage tier is a library that no shipped command or route writes to, and the Go
+> spool forwarder publishes unsigned events that no NovaFabric component batch-signs
+> (both experimental). The pipeline drawn here is the intended architecture, not a
+> deployable one. Cross-cluster **federation** and cross-org identity are not designed.
+> The maintainers' internal design notes are not published; the status table below is the
+> public summary.
 
 ---
 
 ## Why the current design doesn't reach 1M agents
 
-v0.7 works for one team on one cluster:
+Today's setup works for one team on one cluster:
 
 - `nova capture` writes capsules to local disk
-- `nova server start --backend postgres` ingests them into Postgres on a single server
-- The lineage graph lives in that Postgres instance
+- a single `nova server` receives uploaded capsules and keeps them on disk (or in the
+  experimental S3 capsule store)
+- its run list and lineage graph live in SQLite, also with `--backend postgres`
+  ([what is stored where](../ops/server-deployment.md#scenario-2--postgres-opt-in))
 
 At 1,000,000 concurrent agents this breaks in three places:
 
 | Problem | What breaks |
 |---|---|
-| **Storage** | 1M agents × ~1,000 events each = 1 billion events per run-cycle. Postgres cannot ingest this. |
+| **Storage** | 1M agents × ~1,000 events each = 1 billion events per run-cycle. One server with a local database cannot ingest this. |
 | **Ingestion** | A single server receiving writes from 1M simultaneous processes becomes a bottleneck that stalls the entire fleet. |
 | **Lineage graph** | Blast-radius queries over billions of edges need a graph store with proper traversal indexes, not `SELECT WHERE` over a Postgres table. |
 | **Identity** | One OIDC server issuing tokens to 1M agents is a single point of failure. Each agent needs a credential verifiable without calling home. |
@@ -63,18 +66,16 @@ Instead:
 
 The agent never waits for any central system. This is already baked into the
 current design — `nova capture` writes locally. The collector hierarchy above
-it is **also built now** (experimental, not yet proven at 1M-agent scale): a
-Go node-collector (`collector/`, Lustre-safe spool + NovaSeal batch signing,
-295K events/sec in one workstation run of 2026-05-10 that has not been repeated, so the
-[SLO catalog](../slo.md) lists it as a target) and a lighter Python FastAPI receiver
-(`collector_app/`, `POST /capsule`) both exist. They do different jobs: the Go
+it **exists in parts** (experimental, not connected end to end, not proven at scale): a
+Go spool forwarder (`collector/`, built from source) and a lighter Python FastAPI
+receiver (`collector_app/`, `POST /capsule`). They do different jobs: the Go
 spool forwarder publishes events over NATS (the event bus) for a hub to
 batch-sign, while `collector_app` accumulates the events it receives into
 DuckDB (in-memory by default) or ClickHouse (when `NOVA_CLICKHOUSE_URL` is set). With
 `NOVA_CLICKHOUSE_URL` set but `clickhouse-connect` missing, the collector refuses to start
 and names the fix (`pip install 'novafabric[clickhouse]'`); it no longer falls back to the
 in-memory store, which lost every event on restart. Neither writes capsules to the object store; that tier (`ObjectCapsuleStore`) is
-a separate library and server component. The hub signing step is **future design**: the
+a separate library with no shipped writer. The hub signing step is **future design**: the
 forwarder's envelopes reach NATS unsigned, and the Go collector binary that carries the
 signing processor cannot run a pipeline yet (see the
 [collector reference](../collector-reference.md)).
@@ -142,6 +143,9 @@ uvicorn --factory novafabric.collector_app:create_collector_app --host 0.0.0.0 -
 
 ## The full architecture
 
+This is the **intended** architecture (future design). The paragraphs above and the
+status table below say which parts exist today.
+
 ```
                    ┌────────────────────────────────┐
                    │        Federation Layer         │
@@ -190,9 +194,11 @@ Responsibility: pull, validate, and forward.
 
 ### Layer 3 — Cluster server (per cluster)
 
-The current `nova server` (v0.7, `--backend postgres`). Responsibilities:
+**Intended** responsibilities (future design). Today `nova server` keeps capsules on
+disk or in the experimental S3 capsule store, and its run list and lineage in SQLite,
+with either `--backend`:
 
-- Stores run metadata (not raw events — those live in object storage)
+- Stores run metadata (not raw events — those would live in object storage)
 - Maintains the lineage graph for this cluster
 - Serves the REST API and dashboard
 - Issues short-lived credentials to agents — **future design** (today: offline Ed25519 CI
@@ -285,13 +291,13 @@ access to the issuer.
 |---|---|
 | Local capture with zero network overhead | ✓ shipped (v0.2) |
 | Portable capsule format (self-contained directory) | ✓ shipped (v0.2) |
-| Single-cluster server with Postgres | ✓ shipped (v0.7) |
+| Single-cluster server | ✓ shipped (v0.7), experimental server mode. `--backend postgres` does not move capsules, the run list or lineage to Postgres |
 | `runs_cache` index — O(1) `/api/runs` at 100K capsules (Scale-S1) | ✓ shipped (v0.32.0) |
 | Background capsule watcher + `nova ingest-capsule` (Scale-S3) | ✓ shipped (v0.36.0) |
 | Postgres partition DDL for 10K-tenant MetadataStore (Scale-S2) | ✓ shipped (v0.32.0) |
 | Content-addressed capsule storage (an identical whole-capsule blob stored once, `cas.py`) | ✓ shipped experimental (Phase 4, v0.14.5) — SHA-256 CAS key `capsules/<tenant>/<sha[0:4]>/<sha>/data.zst`. Prompt-level dedup and `event_id` dedup of collector deliveries are future design |
-| Hot/cold storage split (Postgres metadata + object storage events) | ✓ shipped experimental (Phase 4, `object_capsule_store/`, v0.14.5) |
-| Rack/node-level collector daemon | ✓ shipped experimental (Phase 2, v0.14.3 — Go `collector/`, 295K events/sec p99 4.7ms; plus a lighter Python `collector_app/` FastAPI receiver, v0.29.0) |
+| Hot/cold storage split (Postgres metadata + object storage events) | library only, experimental (`object_capsule_store/`, v0.14.5): no shipped command or server route writes capsules to it |
+| Rack/node-level collector daemon | forwarder only, experimental: the Go spool forwarder publishes unsigned events and is built from source. 295K events/s (p99 4.7 ms) was measured for the signing processor alone, in an in-process test, and no binary can run that processor ([collector reference](../collector-reference.md)). Plus the Python `collector_app/` receiver (v0.29.0) |
 | Graph traversal indexes for lineage at scale | ✓ shipped experimental — all four at-scale backends (KuzuDB v0.14.8/Phase 6, Postgres recursive-CTE v0.68.0, Apache AGE v0.69.0, JanusGraph v0.70.0), all testcontainers-verified; zero remaining stub backends |
 | Short-lived agent credentials (offline-verifiable, scoped per-agent-namespace) | — needs design + build. (A related but narrower piece exists: `nova server` issues Ed25519 offline service-account tokens for CI, not per-agent scoped compute-node identity at 1M scale.) |
 | Multi-cluster federation | — not yet designed (Phase 6; depends on 2–5 being stable in production, per the maintainers' internal cluster-scale design notes, not published) |
@@ -368,10 +374,9 @@ the server already does this in its background stats loop every 2 s.
 
 ## Why we built the single-cluster case first
 
-The collector hierarchy, storage split, and lineage-at-scale tiers described
-above are now built (experimental) — but they were built in this order
-deliberately, and the reasoning still matters for what's genuinely left
-(federation): you need to know what the data actually looks like under load
+Parts of the collector hierarchy, storage split and lineage-at-scale tiers above
+exist (experimental). The order was deliberate, and the reasoning still matters for
+what is left: you need to know what the data actually looks like under load
 before designing a cross-cluster protocol on top of it.
 
 - How large is a typical capsule?
@@ -387,7 +392,8 @@ storage requirements and graph shape than any design document can.
 **The sequence:**
 1. Make one cluster solid and measure it — **done**
 2. Build the collector, storage-split, and lineage-at-scale layers on measured
-   data — **done** (all shipped experimental; see the status table above)
+   data — **started** (experimental parts; not an end-to-end pipeline, see the status
+   table above)
 3. Design federation based on measured multi-cluster patterns — **still open**
    (Phase 6; genuinely not yet designed)
 

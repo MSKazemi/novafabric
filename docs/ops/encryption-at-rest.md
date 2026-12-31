@@ -12,6 +12,11 @@ and bucket encryption. That remains the recommended default. Turn this feature
 on only when you need application-held confidentiality on top — and understand
 the trade first:
 
+> **What it covers today.** This works only for code that writes through the object capsule
+> store library. No shipped command or server route writes capsules to that store, and these
+> variables do **not** encrypt the capsules of `nova server`'s S3 capsule store
+> (`capsule_store.backend: s3`, experimental). Use bucket or disk encryption there.
+
 > **Lose the KEK, lose the evidence.** Envelope encryption trades
 > confidentiality for a key-availability risk. A destroyed or unreachable key
 > makes every encrypted capsule permanently unreadable — inside its WORM
@@ -279,8 +284,9 @@ it yet.
   now surface as `DekUnwrapError`, see `docs/releases/v0.74.0.md`); the human
   sign-off has not happened yet.
 - **Scope is the object capsule store.** The SQLite/Postgres metadata store,
-  the local `~/.novafabric/capsules/` filesystem store, and lineage data are
-  not covered by this feature — use disk/database encryption there.
+  the local `~/.novafabric/capsules/` filesystem store, `nova server`'s S3 capsule
+  store and lineage data are not covered by this feature — use disk, bucket or
+  database encryption there.
 - **Confidentiality, not access control.** Anyone with the KEK file and store
   access can decrypt. Pair with the server's RBAC/tenancy controls.
 

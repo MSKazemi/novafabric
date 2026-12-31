@@ -129,9 +129,11 @@ reported as `env_warnings`. For a third party, export a signed
 | `exact` | You want to know whether the run is *eligible* for a byte-exact re-run — it checks and reports reasons; it does not re-execute | works today |
 | `intervention` | You want to ask "if this one recorded event had been different, would the outcome change?" — substitutes one event from an `InterventionSpec` and re-runs under mocked semantics | experimental |
 
-To block the network and keep writes inside the working directory during a mocked
-replay, add `--hermetic` (experimental, Linux only; it uses `bwrap`, or Landlock + seccomp
-when `bwrap` is unavailable, chosen with `--hermetic-backend`). NovaFabric does
+To block IP networking during a mocked replay, and send its writes to a private copy of
+the working directory that is then discarded, add `--hermetic` (experimental, Linux only;
+it uses `bwrap`, or Landlock + seccomp when `bwrap` is unavailable, chosen with
+`--hermetic-backend`). Under `bwrap` a Unix socket file on a path that stays visible is
+still reachable. NovaFabric does
 **not** claim exact replay of remote LLM calls. A remote model is not deterministic;
 `mocked` replay and the `semantic` check exist precisely because pretending otherwise would be
 dishonest. Full contract: [Replay modes](architecture/replay-modes.md).

@@ -1252,8 +1252,9 @@ nova capture --runner docker \
 ```
 
 Optional options: `network`, `workdir`, `user`, `extra_volumes`, `extra_env`.
-The runner enforces no `--privileged`, no docker-socket mount, no host
-namespace defaults.
+By default the runner passes no `--privileged`, no docker-socket mount and no host
+namespace. It does not restrict the options: `network=host` shares the host network
+and `extra_volumes` mounts any host path, the Docker socket included.
 
 **`kubernetes`.** Runs the workload as a Kubernetes `Job` via `kubectl`. Required
 options: `image`, `namespace`. Optional: `service_account`, `node_selector`,
