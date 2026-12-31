@@ -25,6 +25,8 @@ when you need to go back. Labels follow the
 | Support bundles, `nova serve` records and log lines and SIEM exports mask more (ruleset `v31`, experimental): two more forms of an `sk-` key split by an apostrophe. What was written before is not changed. | make a support bundle again before you share it; a consumer that matches `redaction_ruleset` accepts `adr0187-v31` |
 | **Current LangSmith keys (`lsv2_pt_`, `lsv2_sk_`, `lsv2_tr_`) and GitHub installation tokens of the `ghs_<app id>_<JSON Web Token>` form are now masked** (rule pack 0.15.11, bundle ruleset `v32`). Earlier releases kept such a value readable where no name such as `api_key=` or `Bearer` covered it. Capsules written before are not changed. | search earlier capsules, support bundles and exports for `lsv2_` and `ghs_`; revoke any key you find; a consumer that matches `redaction_ruleset` accepts `adr0187-v32` |
 | **More credential shapes are masked** (same pack and ruleset): npm, PyPI, Databricks, SendGrid, Google OAuth, Vault, age, xAI and `sk-None-` keys, Telegram bot tokens, the secret path of Slack, Discord and Teams webhook URLs, `Authorization: Basic` credentials, `Cookie` headers, `curl` and `mysql` passwords, `.pgpass` lines, `…_PASS`, `…_PWD`, `…SIGNING_KEY` and `AccountKey` values, Docker `auth` and npmrc `_auth` entries. A file in a capsule that is not text and holds one of these values is now dropped, as for the other prefixed keys. | a replay or a comparison of a capsule recorded earlier still uses the rules it was recorded with; search earlier capsules for the prefixes listed and revoke what you find |
+| **`nova diff --media --assert-no-regressions` now gates** (experimental). It exited 0 whatever the media showed; it now exits 1 when a media part differs and 2 when that cannot be established. | a pipeline that passed the flag with `--media` may now fail |
+| **Lineage blast radius** stated its direction the wrong way round for captured lineage. In the console, "What it affects" now asks upstream. The `nova kg blast-radius` flags and default are unchanged: on captured lineage `--upstream` lists what depends on the entity. | check any conclusion drawn from the console panel, and scripts that run the command without `--upstream` |
 
 ## This release: before, during, after, going back
 
@@ -1185,7 +1187,8 @@ says so and exits `1`.
 Exit codes: `0` success; `1` a row-count mismatch after the write, a source row
 that collided with a different row and is not in Postgres, or a
 source table with rows this migration does not carry (above); `2` a
-connection or driver error, a missing source database, or no target DSN
+connection or driver error, a `--source` that is missing, is not a readable
+database or holds no registry table, or no target DSN
 (`--target` or `NOVAFABRIC_POSTGRES_DSN`) on a non-dry run. Full
 walkthrough: [Server Deployment Guide](server-deployment.md). (A separate
 `nova db migrate-to-postgres` subcommand covers the MetadataStore tables.)
