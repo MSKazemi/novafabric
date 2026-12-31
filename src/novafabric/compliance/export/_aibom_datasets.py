@@ -40,8 +40,8 @@ from novafabric.spec.models import AssetType
 
 _ASSETS = "assets.jsonl"
 _LINEAGE = "lineage.jsonl"
-# ``mlflow-prompt`` is what ``record.external_prompt`` writes; the registry has no such type.
-_ASSET_TYPES = frozenset(t.value for t in AssetType) | {"mlflow-prompt"}
+# ``record.external_prompt`` writes the two prompt types; the registry has no such types.
+_ASSET_TYPES = frozenset(t.value for t in AssetType) | {"mlflow-prompt", "langfuse-prompt"}
 _DATASET = AssetType.dataset.value
 TYPE_NOT_RECORDED = "not-recorded"
 #: What the BOM holds in place of data ``--pii-subject`` encrypted or masked.

@@ -644,7 +644,7 @@ record.external_prompt(prompt, requested_ref="prompts:/triage@production")
 The capsule keeps the name, the version of that object, the alias you asked for and a SHA-256 of the
 template, never the template. It is what your application reported; NovaFabric opens no connection to
 MLflow. The fields, limits and refusals are in the
-[Python API](../python-api.md#recordexternal_promptprompt--requested_ref-registrymlflow).
+[Python API](../python-api.md#recordexternal_promptprompt--requested_ref-registrynone).
 
 ## Score provenance receipts
 

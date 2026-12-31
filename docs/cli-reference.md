@@ -2381,8 +2381,8 @@ nova diff my-agent@v1.0 my-agent@v1.1 --output-format json
 
 **Recorded asset versions** *(experimental)*. When the two capsules' `assets.jsonl` differ, the
 report lists each asset (for example a prompt recorded with
-[`record.asset`](python-api.md#recordassetref), or an MLflow prompt recorded with
-[`record.external_prompt`](python-api.md#recordexternal_promptprompt--requested_ref-registrymlflow)) that was added, removed, or recorded at another
+[`record.asset`](python-api.md#recordassetref), or an MLflow or Langfuse prompt recorded with
+[`record.external_prompt`](python-api.md#recordexternal_promptprompt--requested_ref-registrynone)) that was added, removed, or recorded at another
 version or content hash, and counts it as a change, so `--assert-no-regressions` exits 1. The
 `json` report adds `sections.assets`. The label is not compared: a label moved between two runs
 that used the same version is not a change. An asset whose version is `unknown` on either side is
@@ -2399,7 +2399,7 @@ the server gave no name, or when a side is a replay capsule, whose records are c
 run's. `unknown_calls` counts the calls of a listed tool without a digest.
 
 **Skill files** *(experimental)*. When both runs recorded the same asset and checked its file with
-[`record.skill`](python-api.md#recordskillref-path), the report says whether the file differs, also when
+[`record.skill`](python-api.md#recordskillref-path--promptnone), the report says whether the file differs, also when
 the registry version is the same. This is information, as for tool definitions: it changes no count, exit
 code, `has_changes` or `complete`. The `json` report adds `skill_files` with `changed`, `same` and
 `not_known`, and in `statuses` what each run said of its file against its registry. A file is `not_known`,

@@ -266,7 +266,13 @@ Langfuse prompt movie-critic, version 3 (stated by the source, not checked)
   withheld like any other content: those of a `tool` as the arguments and result of the call, the
   others as messages. Model parameters, cost and other usage counts are not
   imported, and spans that only group calls are skipped.
-- A run captured with `nova capture` does not get it: capture does not read Langfuse's objects.
+- A run captured with `nova capture` does not get it by itself: capture does not read
+  Langfuse's objects. Call
+  [`record.external_prompt`](../python-api.md#recordexternal_promptprompt--requested_ref-registrynone)
+  where your code loads the prompt, or
+  [`record.skill`](../python-api.md#recordskillref-path--promptnone) for a skill file held as a
+  prompt (both experimental, not in a release yet). They record the version, a digest of the
+  text, the label asked for and whether the SDK fell back.
 - A name over 256 characters is withheld like message content. A credential in the name is
   redacted by the [usual scan](../user-guide.md#seal-an-otlp-trace-export-as-evidence-experimental).
 
