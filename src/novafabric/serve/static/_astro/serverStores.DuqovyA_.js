@@ -1,0 +1,1 @@
+var e=`<capsule_dir> is the server's capsule directory; these are the default files, unless NOVA_KG_* is set on the server`,t=`<capsule_dir>/.nova/kg/alias.db`,n=`<capsule_dir>/.nova/kg/review_queue.db`,r=`<capsule_dir>/.nova/kg/nova_kg.kuzu`;export{e as i,r as n,n as r,t};

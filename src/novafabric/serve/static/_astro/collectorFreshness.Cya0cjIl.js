@@ -1,1 +1,0 @@
-import{vt as e}from"./ui.tgJOv96E.js";function t(t,n,r=Date.now()){return t===!1?null:t===!0&&n!=null?`Stale — last update ${e(r-n*1e3,r)}. The collector may have stopped; these values are from that update.`:`Unknown — the age of this report cannot be told. The collector may have stopped; these values may be old.`}export{t};
