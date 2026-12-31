@@ -231,8 +231,17 @@ def _ended(record: dict[str, Any]) -> bool:
     return end.tzinfo is not None and _now() >= end
 
 
+class ParentTokenRevoked(ValueError):
+    """The issued token that asked for a child token is no longer accepted."""
+
+
 def issue(
-    label: str, token: str, scope: str = "admin", *, ttl_s: float | None = None
+    label: str,
+    token: str,
+    scope: str = "admin",
+    *,
+    ttl_s: float | None = None,
+    parent_digest: str | None = None,
 ) -> dict[str, Any]:
     """Append a hash-only record for *token* and return it.
 
@@ -245,6 +254,10 @@ def issue(
     byte-identical. An unrecognised value is rejected here, at the one place a
     scope enters the store, rather than being quietly downgraded on every later
     read.
+
+    *parent_digest*, when given, is the :func:`digest` of the issued token that asked for
+    this one: :func:`revoke` of that token revokes this one too. It raises
+    :class:`ParentTokenRevoked` if that token is no longer accepted.
 
     *ttl_s*, when given, is how many seconds the token lives: the record carries
     ``expires_at`` and the store stops finding the token once that time has come.
@@ -288,12 +301,18 @@ def issue(
     }
     if ttl_s is not None:
         record["expires_at"] = (created + timedelta(seconds=ttl_s)).isoformat()
+    if parent_digest is not None:
+        record["parent_digest"] = parent_digest
     path = tokens_path()
     from novafabric.capsule._manifest_write import check_export_directory  # noqa: PLC0415
 
     check_export_directory(path.parent)
     path.parent.mkdir(parents=True, exist_ok=True)
     with locked():
+        # Under the lock: a revocation that ran since the caller was checked must
+        # not leave a child that nothing would revoke.
+        if parent_digest is not None and find_by_digest(parent_digest) is None:
+            raise ParentTokenRevoked("the token that asked for this one was revoked")
         kept, dropped = _split_ended(path)
         if dropped:
             # Something ended: write what is left plus the new record in one atomic replace.
@@ -387,31 +406,68 @@ def find_by_digest(token_digest: str) -> dict[str, Any] | None:
     return None
 
 
+def _digest_of(record: dict[str, Any]) -> str | None:
+    """The digest of *record*'s token; a record from before ADR-0252 holds the token."""
+    stored = record.get("token_digest")
+    if isinstance(stored, str):
+        return stored
+    legacy = record.get("token")
+    return digest(legacy) if isinstance(legacy, str) else None
+
+
+def _with_children(
+    records: list[dict[str, Any] | None], chosen: set[int]
+) -> set[int]:
+    """*chosen*, and every active record a chosen token asked for, however indirectly."""
+    found = set(chosen)
+    newest = set(chosen)
+    while newest:
+        parents = {d for i in newest if (r := records[i]) is not None and (d := _digest_of(r))}
+        newest = {
+            i
+            for i, r in enumerate(records)
+            if i not in found
+            and r is not None
+            and not r.get("revoked")
+            and isinstance(r.get("parent_digest"), str)
+            and r["parent_digest"] in parents
+        }
+        found |= newest
+    return found
+
+
 def _revoke_where(matches: Callable[[dict[str, Any]], bool]) -> int:
     """Mark the records *matches* accepts as revoked; returns how many.
 
-    Every other line is written back byte for byte: one that cannot be read as a record
-    may be evidence of what was written.
+    A token that a revoked one asked for is revoked with it, and counted. Every other
+    line is written back byte for byte: one that cannot be read as a record may be
+    evidence of what was written.
     """
     path = tokens_path()
     with locked():
         if not path.exists():
             return 0
+        rows = list(_read_lines(path))
+        records = [record for _, record in rows]
+        chosen = _with_children(
+            records, {i for i, r in enumerate(records) if r is not None and matches(r)}
+        )
         lines: list[str] = []
-        count = 0
-        for line, record in _read_lines(path):
-            if record is not None and matches(record):
+        for i, (line, record) in enumerate(rows):
+            if i in chosen and record is not None:
                 record["revoked"] = True
                 line = json.dumps(record)
-                count += 1
             lines.append(line)
-        if count:
+        if chosen:
             _write_lines(path, lines)
-    return count
+    return len(chosen)
 
 
 def revoke(fp: str) -> bool:
-    """Mark the record with fingerprint *fp* revoked. False if not found."""
+    """Revoke the token with fingerprint *fp*, and every token it asked for.
+
+    False if there is no such token.
+    """
     return _revoke_where(lambda r: r.get("fingerprint") == fp) > 0
 
 

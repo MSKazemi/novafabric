@@ -2,8 +2,9 @@
 
 ``POST /api/topology/credential`` needs the server token or an ``admin`` token
 (the route scope), so a viewer token cannot mint or renew itself. The token is
-returned once and lives :data:`TOPOLOGY_CREDENTIAL_TTL_S` seconds, or until the browser
-session that asked for it signs out.
+returned once and lives :data:`TOPOLOGY_CREDENTIAL_TTL_S` seconds, until the browser
+session that asked for it signs out, or until the issued token that asked for it is
+revoked.
 
 A router, not an inline route: ``serve/app.py``'s inline-route count is frozen.
 """
@@ -20,6 +21,7 @@ from pydantic import BaseModel
 
 from novafabric.serve import audit, token_store
 from novafabric.serve import refusal_descriptions as about_refusal
+from novafabric.serve.auth import extract_bearer
 from novafabric.serve.browser_session import SESSION_SCOPE_KEY, BrowserSessions
 from novafabric.serve.link_files import TOPOLOGY_VIEWER_LABEL
 from novafabric.serve.mutation_audit import refusal_recorder, withdraw_unrecorded
@@ -59,12 +61,20 @@ def build_topology_credential_router(
     ) -> JSONResponse:
         """Mint a short-lived, read-only token for a topology viewer on another origin."""
         new_token = secrets.token_urlsafe(32)
-        record = token_store.issue(
-            TOPOLOGY_CREDENTIAL_LABEL,
-            new_token,
-            "read",
-            ttl_s=TOPOLOGY_CREDENTIAL_TTL_S,
-        )
+        # An issued token that asks takes its viewer tokens with it when revoked. The
+        # server token is not in the store and cannot be revoked.
+        asked_with = extract_bearer(request.headers.get("authorization"))
+        parent = token_store.find_active(asked_with) if asked_with else None
+        try:
+            record = token_store.issue(
+                TOPOLOGY_CREDENTIAL_LABEL,
+                new_token,
+                "read",
+                ttl_s=TOPOLOGY_CREDENTIAL_TTL_S,
+                parent_digest=token_store.digest(asked_with) if parent and asked_with else None,
+            )
+        except token_store.ParentTokenRevoked:
+            raise HTTPException(status_code=401, detail="missing or invalid token") from None
         session = request.scope.get(SESSION_SCOPE_KEY)
         if session is not None and not sessions.add_viewer_token(
             session, record["token_digest"], TOPOLOGY_CREDENTIAL_TTL_S

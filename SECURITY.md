@@ -655,6 +655,11 @@ recorded in the audit log under that token's fingerprint.
   their next check (15 seconds by default, 30 at most). It does not change the
   server token: if that token leaked, replace it and restart the server.
 - Revoking the issued token behind a session ends its access and its streams.
+  Revoking any issued token also revokes the topology-viewer tokens it asked for,
+  through a session or with a `Bearer` header. Viewer tokens asked for with the
+  server token cannot be traced back to one request; they end at their time limit.
+  A viewer token asked for with a `Bearer` header is not ended by **Disconnect**,
+  which ends what a browser session asked for.
 
 **Records and the sign-in limit**
 
