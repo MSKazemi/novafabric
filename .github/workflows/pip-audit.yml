@@ -85,10 +85,7 @@ jobs:
         # included by default), not just top-level pins (ADR-0186).
         # --no-emit-project: skip novafabric itself — it is what we ship,
         # not what we consume, and pip-audit cannot look it up on PyPI.
-        # --no-hashes: pip-audit resolves via `pip --dry-run`, which may
-        # select a wheel uploaded after uv.lock recorded its hash set and
-        # then fail hash verification; versions are what get audited, and
-        # the hashes still gate real installs via uv.lock itself.
+        # --no-hashes: versions are what get audited; uv.lock's hashes gate real installs.
         run: uv export --frozen --all-extras --no-emit-project --no-hashes -o requirements-audit.txt
 
       - name: Run pip-audit against the locked set
@@ -101,8 +98,15 @@ jobs:
         # Run through uv (`uvx`, already installed above) at an EXACT version:
         # `pipx run pip-audit` took whatever release was newest that day, so the
         # auditor itself was the one unpinned tool in the gate. Bump deliberately.
+        # The sed removes environment markers: pip-audit skips, without saying so, a
+        # pin whose marker is false on this runner (pywin32, tzdata, a backport for an
+        # older Python), so no advisory for it would ever be seen. Two versions of one
+        # package then stop the audit with "duplicate requirements", which is loud.
+        # --disable-pip: audit the pins as written. With pip, --no-deps still installs
+        # each one, and there is nothing to install for another platform.
         run: |
-          uvx --from "pip-audit==2.10.1" pip-audit -r requirements-audit.txt --no-deps \
+          sed -i -E 's/[[:space:]]+;[^\\]*(\\?)$/ \1/' requirements-audit.txt
+          uvx --from "pip-audit==2.10.1" pip-audit -r requirements-audit.txt --no-deps --disable-pip \
             --format json --output pip-audit-report.json \
             || echo "pip-audit reported findings; the gate step decides below"
           test -s pip-audit-report.json
@@ -137,8 +141,10 @@ jobs:
 
       - name: Run pip-audit against the example plugin's locked set
         if: ${{ !cancelled() && steps.scope.outputs.audit != 'false' }}
+        # Markers removed, as for the root lock above.
         run: |
-          uvx --from "pip-audit==2.10.1" pip-audit -r requirements-audit-example-plugin.txt --no-deps \
+          sed -i -E 's/[[:space:]]+;[^\\]*(\\?)$/ \1/' requirements-audit-example-plugin.txt
+          uvx --from "pip-audit==2.10.1" pip-audit -r requirements-audit-example-plugin.txt --no-deps --disable-pip \
             --format json --output pip-audit-report-example-plugin.json \
             || echo "pip-audit reported findings; the gate step decides below"
           test -s pip-audit-report-example-plugin.json
@@ -153,7 +159,9 @@ jobs:
       # The CI-only MCP SDK 2.x client (#244) has its own hash-locked list.
       - name: Run pip-audit against the CI MCP client's locked set
         if: ${{ !cancelled() && steps.scope.outputs.audit != 'false' }}
+        # Markers removed, as for the root lock above; the hash continuations stay.
         run: |
+          sed -i -E 's/[[:space:]]+;[^\\]*(\\?)$/ \1/' .github/tools/mcp-client/requirements.txt
           uvx --from "pip-audit==2.10.1" pip-audit -r .github/tools/mcp-client/requirements.txt \
             --disable-pip --format json --output pip-audit-report-mcp-client.json \
             || echo "pip-audit reported findings; the gate step decides below"
