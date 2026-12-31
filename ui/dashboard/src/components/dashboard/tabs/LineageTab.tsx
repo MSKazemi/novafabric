@@ -421,6 +421,11 @@ export function LineageImportPanel({ runIds }: { runIds: string[] }) {
               </div>
             </div>
           )}
+          {!!result.invalid_runs?.length && (
+            <p role="alert" className="text-xs text-[var(--color-status-failure)] bg-[color-mix(in_oklab,var(--color-status-failure)_8%,transparent)] border border-[color-mix(in_oklab,var(--color-status-failure)_25%,transparent)] rounded px-3 py-2 break-all">
+              Lineage could not be imported from: {result.invalid_runs.join(', ')}.
+            </p>
+          )}
           {!!result.seal_invalid_runs?.length && (
             <p role="alert" className="text-xs text-[var(--color-status-failure)] bg-[color-mix(in_oklab,var(--color-status-failure)_8%,transparent)] border border-[color-mix(in_oklab,var(--color-status-failure)_25%,transparent)] rounded px-3 py-2 break-all">
               Seal does not verify: {result.seal_invalid_runs.join(', ')}. Do not rely on the lineage imported from these runs.

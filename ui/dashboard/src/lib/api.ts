@@ -2996,7 +2996,7 @@ export const api = {
 
   // ---------- v0.27.0: lineage import + eval compare ----------
   lineageImport: (capsule_path: string) =>
-    postJson<{ ok: boolean; capsule_path: string; imported: number; skipped: number; file_count: number; note: string; seal_invalid_runs?: string[]; folders_without_capsule_yaml?: string[]; folders_unreadable?: string[]; folders_with_running_capture?: string[] }>(
+    postJson<{ ok: boolean; capsule_path: string; imported: number; skipped: number; file_count: number; note: string; seal_invalid_runs?: string[]; invalid_runs?: string[]; folders_without_capsule_yaml?: string[]; folders_unreadable?: string[]; folders_with_running_capture?: string[] }>(
       '/api/lineage/import', { capsule_path }
     ),
 

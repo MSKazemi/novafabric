@@ -139,4 +139,14 @@ describe('lineage tab', () => {
     await ask('Import', 'Capsule path or run ID');
     expect(await screen.findByRole('alert')).toHaveTextContent('R7, R8');
   });
+
+  it('names the imported runs whose lineage could not be read', async () => {
+    vi.spyOn(api, 'lineageImport').mockResolvedValue({
+      ok: false, capsule_path: 'R1', imported: 1, skipped: 0, file_count: 2, note: 'done',
+      invalid_runs: ['R9'],
+    });
+    render(<LineageImportPanel runIds={['R1']} />);
+    await ask('Import', 'Capsule path or run ID');
+    expect(await screen.findByRole('alert')).toHaveTextContent('could not be imported from: R9');
+  });
 });
