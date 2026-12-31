@@ -1,0 +1,14 @@
+# The offline MLflow demo (experimental, not run yet).
+#
+#   docker compose -f examples/mlflow-demo/compose.yaml run --rm demo
+#
+# Building downloads the base images and NovaFabric's dependencies. The demo
+# itself gets no network at all. MLflow is simulated, as without Docker.
+services:
+  demo:
+    build:
+      context: ../..
+      dockerfile: examples/mlflow-demo/Dockerfile
+    network_mode: none
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
