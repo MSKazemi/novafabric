@@ -143,6 +143,24 @@ def test_socket_creation_is_limited_to_tcp_and_netlink(
 
 
 @pytest.mark.parametrize("machine", sorted(ll.ARCHES))
+@pytest.mark.parametrize(("family", "kind", "expected"), [
+    (ll.AF_UNIX, ll.SOCK_STREAM, ALLOW),
+    (ll.AF_UNIX, ll.SOCK_STREAM | SOCK_CLOEXEC | SOCK_NONBLOCK, ALLOW),
+    (ll.AF_UNIX, ll.SOCK_SEQPACKET, ALLOW),
+    (ll.AF_UNIX, SOCK_DGRAM, EACCES),
+    (ll.AF_UNIX, SOCK_DGRAM | SOCK_CLOEXEC, EACCES),
+    (ll.AF_UNIX, SOCK_RAW, EACCES),  # the kernel makes it a datagram socket
+    (ll.AF_INET, ll.SOCK_STREAM, EACCES),
+])
+def test_socket_pairs_are_limited_to_connected_unix_pairs(
+    machine: str, family: int, kind: int, expected: int
+) -> None:
+    arch = ll.ARCHES[machine]
+    program = ll.seccomp_program(arch)
+    assert _run_bpf(program, arch.socketpair, arch.audit_arch, (family, kind, 0)) == expected
+
+
+@pytest.mark.parametrize("machine", sorted(ll.ARCHES))
 def test_listen_fastopen_and_io_uring_are_denied_and_the_rest_allowed(machine: str) -> None:
     arch = ll.ARCHES[machine]
     prog = ll.seccomp_program(arch)
@@ -577,10 +595,12 @@ def test_the_self_test_reports_not_enforced_when_nothing_is_confined(tmp_path: P
     """Run unconfined, the preflight's self-test must fail every check: it can tell a
     kernel that does not enforce from one that does."""
     results = ll.self_test(str(tmp_path))
-    for name in ("network.udp", "network.unix", "network.listen", "filesystem.write"):
+    for name in ("network.udp", "network.unix", "network.unix_datagram_pair",
+                 "network.listen", "filesystem.write"):
         assert results[name].startswith("NOT ENFORCED"), (name, results[name])
     assert results["network.tcp"].startswith("NOT ENFORCED")  # refused, not EACCES
     assert results["dev.null"] == "enforced"
+    assert results["unix.stream_pair"] == "enforced"
     assert (tmp_path / "probe").read_text() == "x"
 
 

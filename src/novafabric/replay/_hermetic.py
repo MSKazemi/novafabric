@@ -514,7 +514,7 @@ LANDLOCK_ENFORCED: tuple[tuple[str, str], ...] = (
     ("network.tcp", LANDLOCK),  # bind and connect, every address, loopback included
     ("network.udp", "seccomp"),
     ("network.other_inet", "seccomp"),  # raw, ICMP, SCTP, MPTCP; listen(); TFO; io_uring
-    ("network.unix", "seccomp"),  # socket(AF_UNIX): pathname and abstract
+    ("network.unix", "seccomp"),  # socket(AF_UNIX) and datagram pairs
     ("filesystem.write", LANDLOCK),
     ("processes.ptrace", LANDLOCK),
 )

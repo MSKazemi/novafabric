@@ -2190,7 +2190,8 @@ outputs, replay without `--hermetic`.
 
 **Under Landlock** every TCP connect and bind is denied, loopback included (so a
 server the workload starts inside is not reachable either), and seccomp denies UDP,
-raw, ICMP, SCTP, MPTCP and Unix socket creation, `listen()`, TCP Fast Open sends and
+raw, ICMP, SCTP, MPTCP and Unix socket creation (`socketpair` works only for a connected
+stream or sequential-packet pair, not a datagram pair), `listen()`, TCP Fast Open sends and
 `io_uring_setup`. Writing, creating and removing files outside the copy of the working directory
 and the temporary directory fail. **Metadata changes are not blocked**: the command can
 still change the permissions, ownership, timestamps and extended attributes of any file
