@@ -499,7 +499,9 @@ def _interrupted_once(matrix: Any, monkeypatch: pytest.MonkeyPatch, name: str) -
     def stopped(_seconds: float) -> None:
         raise SystemExit(1)
 
-    monkeypatch.setattr(matrix.time, "sleep", stopped)
+    # The example's own name for the module: patching ``time.sleep`` would stop every thread.
+    clock = types.SimpleNamespace(sleep=stopped, monotonic=time.monotonic)
+    monkeypatch.setattr(matrix, "time", clock)
     task = matrix.capture_task(name, data_dir=matrix.MATRIX / name)(matrix.interrupted)
     context = matrix.new_invocation()
     with pytest.raises(SystemExit):
