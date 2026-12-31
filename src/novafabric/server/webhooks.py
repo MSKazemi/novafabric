@@ -368,11 +368,15 @@ def _blocked_ssrf_addresses(host: str) -> list[str]:
 
 
 def _ssrf_blocked(ip_str: str) -> str | None:
-    """*ip_str* if it is a non-public, non-loopback address; None otherwise.
+    """*ip_str* if a webhook may not be sent to it; None otherwise.
 
-    None also for a string that is not an IP address at all (a DNS name).
+    Refused: every non-public, non-loopback address, and the platform addresses the
+    other outbound callers refuse, some of which are publicly routable. None also for
+    a string that is not an IP address at all (a DNS name).
     """
     import ipaddress
+
+    from novafabric._checked_hosts import is_platform_address
 
     try:
         ip = ipaddress.ip_address(ip_str)
@@ -381,7 +385,8 @@ def _ssrf_blocked(ip_str: str) -> str | None:
     if ip.is_loopback:
         return None
     if (
-        not ip.is_global
+        is_platform_address(ip_str)
+        or not ip.is_global
         or ip.is_private
         or ip.is_link_local
         or ip.is_reserved

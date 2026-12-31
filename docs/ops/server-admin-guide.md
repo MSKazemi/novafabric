@@ -741,7 +741,8 @@ Operating notes:
 - **SSRF guard (v0.98.0, works today).** A webhook URL whose host resolves to a
   private, link-local, reserved, or unspecified address — or to any other
   address that is not globally reachable, such as the shared address space
-  `100.64.0.0/10` (carrier-grade NAT, the Alibaba Cloud metadata service) — is
+  `100.64.0.0/10` (carrier-grade NAT, the Alibaba Cloud metadata service), or to a
+  cloud platform address that is publicly routable (`168.63.129.16`) — is
   **rejected at create/update time** — the server refuses to be used as a probe of your
   internal network. The host is resolved and checked again before **every
   delivery attempt**, so a name that later resolves to an internal address
