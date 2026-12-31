@@ -14,7 +14,8 @@ export default defineConfig({
   outputDir: './test-results/perf',
   timeout: 45 * 60_000,
   // A trace records every frame and request of the page and would be measured with it.
-  use: { trace: 'off' },
+  // A click or a read that waits for something that is not there fails here, not after 45 minutes.
+  use: { trace: 'off', actionTimeout: 2 * 60_000 },
   // `list` prints the report; the `github` reporter of a CI environment does not.
   reporter: 'list',
 });
