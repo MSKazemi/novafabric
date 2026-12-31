@@ -73,6 +73,10 @@ DO UPDATE SET
 """
 
 
+#: The types a lookup asks for. An alias of another type is stored and never found.
+ENTITY_TYPES = ("model", "agent", "tool", "endpoint", "mcp_server")
+
+
 class AliasEntry(BaseModel):
     alias: str
     canonical: str

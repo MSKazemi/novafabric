@@ -1921,7 +1921,7 @@ Verify also hashes again the files listed in that `capsule.yaml`'s `evidence_dig
 |---|---|---|
 | `GET` | `/api/kg/agents/{agent_id}/edges` | Return models, tools, and MCP servers called by an agent (DB-KG-1). |
 | `GET` | `/api/kg/aliases` | List all alias-table entries, optionally filtered by canonical entity id. **413** when more than 10,000 match: filter with `canonical`, or use `nova kg alias list` (works today). |
-| `POST` | `/api/kg/aliases` | Register (upsert) an alias into the Tier-2 alias table. |
+| `POST` | `/api/kg/aliases` | Register (upsert) an alias into the Tier-2 alias table. An `entity_type` other than `model`, `agent`, `tool`, `endpoint` or `mcp_server` answers `ok: false` and stores nothing. |
 | `POST` | `/api/kg/attack-path` | Shortest attack path between two entities — mirrors `nova kg attack-path` (UC2). Dashboard: KG tab → **Analyse a run's lineage**. |
 | `POST` | `/api/kg/blast-radius` | Impact/blast-radius of an entity — mirrors `nova kg blast-radius` (UC3). Dashboard: KG tab → **Analyse a run's lineage**. |
 | `POST` | `/api/kg/detect` | Unsupervised SPKG anomaly scan of a capsule — mirrors `nova kg detect` (ADR-0111). Dashboard: KG tab → **Analyse a run's lineage**. |

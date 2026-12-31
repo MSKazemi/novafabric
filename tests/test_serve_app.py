@@ -1084,6 +1084,22 @@ def test_kg_aliases_register_missing_fields_returns_ok_false(client: TestClient)
     assert "error" in res.json()
 
 
+def test_kg_aliases_register_refuses_a_type_no_lookup_asks_for(
+    client: TestClient, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    db_path = tmp_path / "alias.db"
+    monkeypatch.setenv("NOVA_KG_ALIAS_DB", str(db_path))
+    res = client.post(
+        "/api/kg/aliases",
+        json={"alias": "gpt4", "canonical": "openai/gpt-4", "entity_type": "modle"},
+        headers=AUTH_HEADERS,
+    )
+    assert res.status_code == 200
+    assert res.json()["ok"] is False
+    assert "mcp_server" in res.json()["error"]
+    assert not db_path.exists()
+
+
 # ---------- /v1/kg/query ----------
 
 

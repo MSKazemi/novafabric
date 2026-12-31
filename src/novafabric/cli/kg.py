@@ -42,7 +42,6 @@ logger = logging.getLogger(__name__)
 _DEFAULT_KG_PATH = ".nova/kg/nova_kg.kuzu"
 _DEFAULT_ALIAS_DB_PATH = ".nova/kg/alias.db"
 _DEFAULT_QUEUE_DB_PATH = ".nova/kg/review_queue.db"
-_ENTITY_TYPES = ("model", "agent", "tool", "endpoint", "mcp_server")
 
 _KgPathArg = Annotated[
     str,
@@ -340,6 +339,11 @@ def kg_ingest_cmd(
     require_local_path(path, "--path")
     # ── --all mode ──────────────────────────────────────────────────────────
     if all_capsules:
+        # Ignoring either one ran a bulk ingest the caller had not asked for.
+        if source != "local-dir":
+            raise typer.BadParameter("--all reads capsule directories; it takes no --source")
+        if capsule_dir is not None:
+            raise typer.BadParameter("--all and CAPSULE_DIR are mutually exclusive")
         from rich.progress import Progress, SpinnerColumn, TextColumn  # noqa: PLC0415
 
         from novafabric._paths import default_capsule_dir  # noqa: PLC0415
@@ -808,8 +812,10 @@ def kg_alias_list_cmd(
 
 def _check_entity_type(value: str) -> str:
     """Refuse a type no lookup asks for: the alias would be stored and never found."""
-    if value not in _ENTITY_TYPES:
-        raise typer.BadParameter(f"{value!r} is not one of {', '.join(_ENTITY_TYPES)}")
+    from novafabric.kg.alias_resolver import ENTITY_TYPES  # noqa: PLC0415
+
+    if value not in ENTITY_TYPES:
+        raise typer.BadParameter(f"{value!r} is not one of {', '.join(ENTITY_TYPES)}")
     return value
 
 

@@ -11575,7 +11575,7 @@ def create_app(
         """Register (upsert) an alias into the Tier-2 alias table."""
         from datetime import datetime, timezone
 
-        from novafabric.kg.alias_resolver import AliasEntry, AliasTableResolver
+        from novafabric.kg.alias_resolver import ENTITY_TYPES, AliasEntry, AliasTableResolver
 
         require_types(body, strings=("alias", "canonical", "entity_type", "registered_by"))
         confidence = _number_field(body, "confidence", 1.0, float)
@@ -11584,6 +11584,8 @@ def create_app(
         entity_type_val = str(body.get("entity_type") or "").strip()
         if not alias_val or not canonical_val or not entity_type_val:
             return {"ok": False, "error": "alias, canonical, and entity_type are required"}
+        if entity_type_val not in ENTITY_TYPES:
+            return {"ok": False, "error": f"entity_type must be one of {', '.join(ENTITY_TYPES)}"}
         resolver = AliasTableResolver(db_path=_alias_db_path())
         entry = AliasEntry(
             alias=alias_val,

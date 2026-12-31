@@ -17173,7 +17173,7 @@ nova kg ingest [CAPSULE_DIR] [--all] [--source local-dir|nats] [--capsule-dir DI
 | Argument / Flag | Description |
 |---|---|
 | `CAPSULE_DIR` | Path to a single capsule directory (local-dir mode). Omit when using `--all` or `--source nats`. |
-| `--all` | Scan and ingest **all** subdirectories under `--capsule-dir` (or `$NOVAFABRIC_CAPSULE_DIR` / `$NOVAFABRIC_HOME/capsules`). |
+| `--all` | Scan and ingest **all** subdirectories under `--capsule-dir` (or `$NOVAFABRIC_CAPSULE_DIR` / `$NOVAFABRIC_HOME/capsules`). Takes neither `CAPSULE_DIR` nor `--source nats`; either one exits 2. |
 | `--source local-dir\|nats` | Ingest from capsule files (default) or drain a NATS JetStream subject once and exit. A message that is not a UTF-8 JSON object is logged, counted in a warning line and never redelivered, so it cannot keep the drain from ending. `Ingested N` counts the events that added an edge; the others (run events, unknown types, no usable agent, model, tool or endpoint) are counted on a `Skipped` line of their own, and one whose name cannot be stored as UTF-8 is also logged. Messages are acknowledged only after their batch is written to the graph; if the write fails, the batch is handed back for redelivery after 30 s, the drain stops and the command exits 1. It also exits 1 when `nats-py` is missing or the broker cannot be reached, subscribed to, fetched from or acknowledged (works today). Delivery is at-least-once: if only part of a batch was written, the redelivery counts that part again. |
 | `--capsule-dir DIR` | Base directory to scan when using `--all`. Defaults to `$NOVAFABRIC_CAPSULE_DIR` or `$NOVAFABRIC_HOME/capsules`. |
 | `--path` | KuzuDB path (default: `.nova/kg/nova_kg.kuzu`). |
