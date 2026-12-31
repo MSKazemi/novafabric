@@ -52,8 +52,8 @@ afterEach(cleanup);
 
 describe('the palette opens the screens of the families', () => {
   it.each([
-    ['evidence:media', 'nova provenance verify', 'media'],
-    ['evidence:consent', 'nova consent verify', 'conversation'],
+    ['evidence:media', 'nova provenance verify --capsule CAPSULE_DIR', 'media'],
+    ['evidence:consent', 'nova consent verify --capsule CAPSULE_DIR', 'conversation'],
   ])('%s opens Evidence on its kind, with the run field focused', async (id, cli, kind) => {
     const open = vi.fn();
     const entry = navPaletteCommands(NAV_GROUPS, open).find((c) => c.id === id)!;

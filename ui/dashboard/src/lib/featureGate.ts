@@ -376,13 +376,13 @@ export const FEATURE_CAPABILITY = {
   // Linked from the alert triage panel (#276): Inspect, Events and Integrity all read /api/runs/….
   runExplorer: { capability: 'runs', feature: 'Run Explorer' },
   // "Open incident from this alert" in the alert triage panel (#276).
-  incidentOpen: { capability: 'incidents', feature: 'Opening an incident', cli: 'nova incident open' },
+  incidentOpen: { capability: 'incidents', feature: 'Opening an incident', cli: 'nova incident open --title TITLE --classification CLASS --severity LEVEL --occurred-at TIME' },
   // Writes gated on the connected credential's scope as well as on the capability.
   // `cli` is left out where no command makes the same change.
   incidentCreate: {
     capability: 'incidents',
     feature: 'Opening an incident',
-    cli: 'nova incident open',
+    cli: 'nova incident open --title TITLE --classification CLASS --severity LEVEL --occurred-at TIME',
     route: 'POST /api/incidents',
   },
   incidentTransition: {
@@ -524,7 +524,7 @@ export const FEATURE_CAPABILITY = {
   policySign: {
     capability: 'policy_actions',
     feature: 'Signing a policy',
-    cli: 'nova policy sign --key KEY_PEM --cert CERT_PEM',
+    cli: 'nova policy sign --key KEY_PEM --cert CERT_PEM --proposer-subjects NAMES --approver-subjects NAMES',
     route: 'POST /api/policy/sign',
   },
   costAnalysis: { capability: 'cost_analysis', feature: 'Cost analysis' },

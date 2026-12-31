@@ -80,7 +80,7 @@ export function navPaletteCommands(groups: readonly NavGroup[], open: (tab: Tab)
         label: `${evidence.label} › Media provenance`,
         group: evidence.group,
         keywords: 'provenance manifest binding watermark c2pa nova provenance show verify output',
-        cli: 'nova provenance verify',
+        cli: 'nova provenance verify --capsule CAPSULE_DIR',
         run: () => openRecordsView(open, 'media'),
       },
       {
@@ -88,7 +88,7 @@ export function navPaletteCommands(groups: readonly NavGroup[], open: (tab: Tab)
         label: `${evidence.label} › Consent receipts`,
         group: evidence.group,
         keywords: 'consent receipts subject withdrawn nova consent show verify conversation',
-        cli: 'nova consent verify',
+        cli: 'nova consent verify --capsule CAPSULE_DIR',
         run: () => openRecordsView(open, 'conversation'),
       },
     );
