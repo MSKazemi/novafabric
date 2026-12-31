@@ -19,7 +19,8 @@ from __future__ import annotations
 
 import contextvars
 import json
-from collections.abc import Iterator, Mapping
+import os
+from collections.abc import Callable, Iterator, Mapping
 from pathlib import Path
 from typing import Any
 
@@ -195,6 +196,18 @@ def _refused_in_replay(run: ReplayedRun, operation: str) -> Exception:
     run.finish()
     return error
 
+#: Operations passed through uncaptured that also run an agent, a flow or code on the
+#: service, so a replay refuses them like ``invoke_agent`` and ``invoke_agent_runtime``.
+_ALSO_RUN_ON_THE_SERVICE = frozenset({
+    "invoke_agent_runtime_command",
+    "invoke_browser",
+    "invoke_code_interpreter",
+    "invoke_flow",
+    "invoke_harness",
+    "invoke_inline_agent",
+    "start_flow_execution",
+})
+
 
 class _WrappedBedrockClient:
     """Thin wrapper around a boto3 bedrock-agent-runtime client."""
@@ -243,6 +256,8 @@ class _WrappedBedrockClient:
     def __getattr__(self, name: str) -> Any:
         found = getattr(self._inner, name)
         if name != "invoke_agent_runtime":
+            if name in _ALSO_RUN_ON_THE_SERVICE and os.environ.get("NOVAFABRIC_REPLAY_MODE"):
+                return _refusing(name)
             return found
         from novafabric.adapters._bedrock_agentcore_runtime import invoke_agent_runtime
 
@@ -250,6 +265,15 @@ class _WrappedBedrockClient:
             return invoke_agent_runtime(found, self._data_dir, kwargs)
 
         return captured
+
+
+def _refusing(operation: str) -> Callable[..., Any]:
+    """Stands in for *operation* in a process a replay re-ran."""
+
+    def refused(*_args: Any, **_kwargs: Any) -> Any:
+        raise refuse_deployed_agent_call(operation)
+
+    return refused
 
 
 def wrap_client(client: Any, data_dir: Path | None = None) -> _WrappedBedrockClient:

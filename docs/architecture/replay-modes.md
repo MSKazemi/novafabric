@@ -240,8 +240,9 @@ without a command, and `error.guard` names the guard:
 One capsule kind is refused before any guard, with no `error.guard`: that of an adapter whose
 call reaches a remote agent (`a2a`, `bedrock-agentcore`, `bedrock-agentcore-runtime`). Replay
 cannot serve an agent call, so the re-run would call the agent. In a re-run program these raise
-instead of calling (`unsupported_surface`), under `--permissive` too: the `invoke_agent` and
-`invoke_agent_runtime` of a client from the Bedrock `wrap_client`, every operation of an A2A SDK
+instead of calling (`unsupported_surface`), under `--permissive` too: `invoke_agent`,
+`invoke_agent_runtime` and the other operations of a client from the Bedrock `wrap_client` that
+run an agent, a flow or code, every operation of an A2A SDK
 `BaseClient` (so also a framework's remote agent built on it), and every server request of a
 LangGraph `RemoteGraph`. Not covered: an A2A transport or HTTP client used directly, the
 LangGraph SDK client used directly, a `boto3` client used without `wrap_client`, and fetching an

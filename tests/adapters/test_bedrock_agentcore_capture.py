@@ -302,6 +302,26 @@ def test_under_replay_the_agent_is_not_invoked(
     assert not list(tmp_path.rglob("capsule.yaml"))
 
 
+@pytest.mark.parametrize(
+    "operation",
+    ["invoke_inline_agent", "invoke_flow", "start_flow_execution", "invoke_code_interpreter"],
+)
+def test_under_replay_other_executing_operations_are_refused(
+    operation: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("NOVAFABRIC_REPLAY_MODE", "mocked")
+    monkeypatch.setenv("NOVAFABRIC_REPLAY_EVENTS_PATH", str(tmp_path / "events.jsonl"))
+    inner = MagicMock()
+    client = _WrappedBedrockClient(inner, tmp_path)
+
+    with pytest.raises(ReplayUnsupportedSurfaceError):
+        getattr(client, operation)(sessionId="s1")
+    client.list_sessions()
+
+    getattr(inner, operation).assert_not_called()
+    inner.list_sessions.assert_called_once_with()
+
+
 def test_the_capsule_cannot_be_rerun_by_mocked_replay(tmp_path: Path) -> None:
     list(_invoke(tmp_path, iter(_events()))["completion"])
     _, manifest = _capsule(tmp_path)

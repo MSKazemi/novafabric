@@ -18282,15 +18282,18 @@ covers capsules of both adapters, including ones written by earlier versions tha
 invocation: `nova replay --mode mocked` refuses them (`CapsuleNotReplayable`), and
 `--mode intervention` emits the counterfactual streams without re-running
 (`intervention.downstream_reexecuted: false`). A replay that re-runs another program which uses
-the wrapped client (a `nova capture` capsule, say) makes `invoke_agent()` and
-`invoke_agent_runtime()` raise `ReplayUnsupportedSurfaceError` instead of calling, under
+the wrapped client (a `nova capture` capsule, say) makes `invoke_agent()`,
+`invoke_agent_runtime()`, `invoke_inline_agent()`, `invoke_flow()`, `start_flow_execution()`,
+`invoke_harness()`, `invoke_agent_runtime_command()`, `invoke_code_interpreter()` and
+`invoke_browser()` raise `ReplayUnsupportedSurfaceError` instead of calling, under
 `--permissive` too. Not covered: a `boto3` client used without `wrap_client`, the other
-operations of a wrapped client (`invoke_inline_agent`, `invoke_flow` and the rest, which are
-passed through), and a child process started without the replay's environment variables. Before,
-mocked replay could re-run a Classic capsule and call the deployed agent.
+operations of a wrapped client (`retrieve`, `retrieve_and_generate`, the session and memory
+operations and the rest, which are passed through), and a child process started without the
+replay's environment variables. Before, mocked replay could re-run a Classic capsule and call
+the deployed agent.
 
 All methods other than `invoke_agent` and `invoke_agent_runtime` are delegated to the
-underlying client unchanged.
+underlying client unchanged, except the ones named above in a re-run program.
 
 Top-level alias: `from novafabric.adapters import wrap_bedrock_agentcore`
 
