@@ -3221,7 +3221,8 @@ _ASCII_QUOTE_RE = re.compile(r"""["']""")
 _WRITTEN_QUOTE_RE = re.compile("[\"'\udc91-\udc94]")
 
 
-#: Every name rule reads one of these words. A new name rule must be checked against it.
+#: Every match of a name rule reads one of these words, which a test checks: a new name
+#: rule or alternative that reads another word needs it added here.
 _NAME_ANCHOR_RE = re.compile(r"(?i:pas|sec|tok|api|acc)")
 
 

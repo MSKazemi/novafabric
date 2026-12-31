@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -24,11 +26,64 @@ NAMING = (
 )
 
 
-def test_the_name_rules_are_the_ones_the_skip_was_written_for() -> None:
-    # A new name rule must be checked against `_names_nothing` before it is added here.
-    assert {rule["id"] for rule in secrets_mod._NAME_RULES} == {
-        "password-field", "credential-field", "api-key-field", "named-secret-value",
-    }
+def _every_match_names(pattern: str) -> bool:
+    """True when every match of *pattern* reads one of the words ``_names_nothing`` looks for.
+
+    Walks the parsed pattern one path at a time, keeping for each the last literals read and
+    whether a word was among them. The parser factors a common prefix out of alternatives,
+    so a word can run across a branch. A lookaround takes no text and is passed over.
+    """
+    words = secrets_mod._NAME_ANCHOR_RE
+
+    def walk(items: Any, states: set[tuple[str, bool]]) -> set[tuple[str, bool]]:
+        for op, arg in items:
+            if all(named for _, named in states):
+                break
+            name = str(op)
+            if name == "LITERAL":
+                grown = {((tail + chr(arg))[-3:], named) for tail, named in states}
+                states = {
+                    ("", True) if named or words.search(tail) else (tail, False)
+                    for tail, named in grown
+                }
+            elif name == "SUBPATTERN":
+                states = walk(arg[3], states)
+            elif name == "ATOMIC_GROUP":
+                states = walk(arg, states)
+            elif name == "BRANCH":
+                states = set().union(*(walk(branch, states) for branch in arg[1]))
+            elif name.endswith(("_REPEAT", "_QUANTIFIER")):
+                low, _, sub = arg
+                after = walk(sub, states)
+                states = after if low else states | after
+            elif name not in ("ASSERT", "ASSERT_NOT", "AT"):
+                states = {("", named) for _, named in states}
+        return states
+
+    return all(named for _, named in walk(re._parser.parse(pattern), {("", False)}))
+
+
+@pytest.mark.parametrize("rule", secrets_mod._NAME_RULES, ids=lambda rule: str(rule["id"]))
+def test_every_match_of_a_name_rule_reads_a_word_the_skip_looks_for(
+    rule: dict[str, Any],
+) -> None:
+    # A rule or an alternative that names a value by another word would be skipped.
+    assert _every_match_names(rule["pattern"].pattern)
+
+
+@pytest.mark.parametrize(
+    ("pattern", "names"),
+    [
+        (r"(?i:password|secret)=\S+", True),
+        (r"(?i:api|access)[_-]?key=\S+", True),
+        (r"(?i:password|credential)=\S+", False),
+        (r"(?:client[_-]?(?i:secret)|(?i:passcode|pin))=\S+", False),
+        (r"(?=(?i:pas))\w+=\S+", False),
+        (r"(?:token)?=\S+", False),
+    ],
+)
+def test_the_check_sees_an_alternative_without_such_a_word(pattern: str, names: bool) -> None:
+    assert _every_match_names(pattern) is names
 
 
 @pytest.mark.parametrize("piece", NAMING)
