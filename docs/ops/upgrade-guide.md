@@ -1384,6 +1384,26 @@ Check scripts and dashboards that act on a capsule's `status`.
 
 The [adapter statuses](../cli-reference.md) say what each adapter counts.
 
+### Unreleased — replay, checks and deployments that now answer differently
+
+Check the rows that name something you use. Features marked experimental stay experimental.
+
+| What is different | Check |
+|---|---|
+| **Replay no longer reaches a remote agent** (A2A, LangGraph `RemoteGraph`, Bedrock Agents Classic). Mocked replay refuses an A2A or Bedrock Agents Classic capsule (`CapsuleNotReplayable`), and intervention replay emits their streams without re-running, also for capsules written earlier. A replayed program that calls such a client raises `ReplayUnsupportedSurfaceError`, also under `--permissive`. | pipelines that replay these capsules |
+| **`nova replay --mode exact` refuses a capsule that says calls may be missing** (blocker `calls_not_captured`), also through the MCP `replay_support` tool. | pipelines that expect such a run to be eligible |
+| **A safety case marks a completeness claim `CONTESTED`** when the capsule says records may be missing. | scripts that require `SUPPORTED` |
+| **The EU AI Act export counts `human_review_event` only for a decision NovaFabric recorded** in `human_approvals.jsonl`; the rest is listed in `unverified_event_types`. | compare with reports made by earlier versions |
+| **`nova export-hipaa-proof`** (experimental) counts a redaction toward a Safe Harbor category only when its rule is named for one; credential redactions are listed under `limitations`. | compare with earlier proofs |
+| **`nova evidence sample-index` refuses a bundle whose signer is not on a configured evidence trust list.** | the trust list holds every signer you index |
+| **An Evidence Bundle with a member name that is not a plain relative path no longer verifies.** NovaFabric does not write such names. | bundles other tools packed |
+| **A keyring name whose key file belongs to another name is refused** (`a_at_b` and `a@b`). | key names that differ only in that way |
+| **SCIM de-provisioning also matches `externalId`** (experimental): an OIDC token whose `sub` is no stored `userName` is refused when every user with that `externalId` is deactivated or deleted. | your identity provider's `externalId` values |
+| **A webhook URL that points at a cloud platform service address is refused**, also when the address is publicly routable. | configured webhook targets |
+| **Kubernetes runner** (experimental): the workload pod gets no service account token unless you name an account. | a workload that calls the Kubernetes API passes `--runner-option service_account=...` |
+| **The Helm chart refuses `replicaCount` above 1.** | set `replicaCount: 1` before you upgrade |
+| **The planned collector manifests in `deploy/k8s` admit their own namespace only.** | clients that send from another namespace |
+
 ### v0.122.0 — broader redaction and stricter evidence checks
 
 Read the [release note](../releases/v0.122.0.md#behaviour-changes-and-upgrade-notes)

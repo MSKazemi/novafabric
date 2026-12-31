@@ -6024,7 +6024,8 @@ ships inside the bundle, so on its own a pass proves the bundle is internally co
 not who signed it: pass `--public-key` to pin the signer. Without it the output says
 `signer not pinned`. Malformed or hostile manifests, envelopes and statements are reported
 as failures, never raised. A ZIP holding two members with the same name fails: tools disagree
-on which of the two they read. So does a manifest `subject.run_id` that differs from the
+on which of the two they read. So does a member name that is not a plain relative path (an
+empty, `.` or `..` part, or a leading `/`): unpacking it can write it over another member. So does a manifest `subject.run_id` that differs from the
 `run_id` the run statement signs (the manifest is only a label), and so does any run the
 manifest claims that no verified run statement signs: a fabricated `subject` entry, a repeated
 one, a `capsule_path_in_bundle` pointing at another run's copy, a top-level `run_id` that is
