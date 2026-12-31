@@ -11,6 +11,7 @@ import { RESUME_KEY } from '../../../lib/signOutMemory';
 import { relativeTime } from '../../../lib/time';
 import { usePolling } from '../../../lib/usePolling';
 import type { Tab } from '../Sidebar';
+import { ALL_TABS } from '../../../lib/tabRegistry';
 import { FEATURE_CAPABILITY, isUnavailable, unavailableProps, useCapabilityStale, useCapabilityState } from '../../../lib/featureGate';
 import FeatureUnavailable from '../../ui/FeatureUnavailable';
 import CaptureGapNotice, { type CaptureGapCounts } from '../../ui/CaptureGapNotice';
@@ -57,10 +58,21 @@ interface HomeCounts {
 
 // ── localStorage helpers ──────────────────────────────────────────────
 
+/** An entry this console can show and open. */
+function isResumeItem(value: unknown): value is ResumeItem {
+  if (typeof value !== 'object' || value === null) return false;
+  const { tab, label, meta, icon, ts } = value as Partial<Record<keyof ResumeItem, unknown>>;
+  return (ALL_TABS as readonly unknown[]).includes(tab)
+    && [label, meta, icon].every((text) => typeof text === 'string')
+    && (ts === undefined || typeof ts === 'string');
+}
+
+// Another console version may have written the list (an upgrade, or a rollback):
+// what this one cannot read is left out, never rendered.
 function readResume(): ResumeItem[] {
   try {
-    const raw = localStorage.getItem(RESUME_KEY);
-    return raw ? (JSON.parse(raw) as ResumeItem[]) : [];
+    const stored: unknown = JSON.parse(localStorage.getItem(RESUME_KEY) ?? '[]');
+    return Array.isArray(stored) ? stored.filter(isResumeItem) : [];
   } catch { return []; }
 }
 
