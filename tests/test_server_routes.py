@@ -821,7 +821,7 @@ class TestReplays:
 
         release = threading.Event()
         slots = threading.BoundedSemaphore(1)
-        monkeypatch.setattr(replays, "_run_slots", slots)
+        monkeypatch.setattr(client.app.state, "replay_slots", slots, raising=False)
         monkeypatch.setattr(replays, "_run_replay_job", lambda *_a: release.wait(30))
         run_id = "01REPLAY0000000000000000010"
         _write_capsule(capsule_dir, run_id)
@@ -846,6 +846,21 @@ class TestReplays:
         wait_for_the_slot()
         assert client.post("/v0/replays", json=body).status_code == 202
         wait_for_the_slot()  # before the patches are undone
+
+    def test_the_replay_limit_is_a_server_setting(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from novafabric.server.config import ReplaysConfig, ServerConfig
+
+        assert ReplaysConfig().max_concurrent == 16
+        for refused in (0, 257):
+            with pytest.raises(ValueError):
+                ReplaysConfig(max_concurrent=refused)
+        monkeypatch.setenv("NOVAFABRIC_SERVER_REPLAYS_MAX_CONCURRENT", "3")
+        assert ServerConfig().replays.max_concurrent == 3
+        monkeypatch.setenv("NOVAFABRIC_SERVER_REPLAYS_MAX_CONCURRENT", "0")
+        with pytest.raises(ValueError, match="replays.max_concurrent"):
+            ServerConfig()
 
     def test_get_not_found(self, client: TestClient) -> None:
         resp = client.get("/v0/replays/no-such-replay-id")

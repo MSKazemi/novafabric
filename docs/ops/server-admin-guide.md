@@ -159,6 +159,18 @@ What a binding grants, when a credential's own roles fall short:
   request that fails part way can be sent again. Some of the members it removes may
   already have lost the role while the group still lists them.
 
+### Replays at once
+
+**Status: experimental.** Each running replay holds its run in memory, so one server process runs
+at most `replays.max_concurrent` of them at a time. While that many are running, `POST /v0/replays`
+answers `503 server_busy` with `Retry-After` and creates no job. With several workers, each has its
+own limit.
+
+```yaml
+replays:
+  max_concurrent: 16   # 1-256; env NOVAFABRIC_SERVER_REPLAYS_MAX_CONCURRENT
+```
+
 ### Replays that run the capsule's command
 
 **Status: experimental.** A `mocked` replay runs the command recorded in the

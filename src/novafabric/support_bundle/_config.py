@@ -193,7 +193,7 @@ CONFIG_FIELDS: Final[dict[str, Any]] = {
         "ledger_retention_months": _number,
     },
     "api_keys": {"enforce_workspace_binding": _flag},
-    "replays": {"allow_mocked": _flag},
+    "replays": {"allow_mocked": _flag, "max_concurrent": _number},
     "pagination": {"legacy_offset_cursors": _flag},
     "webhooks": {
         "enabled": _flag,

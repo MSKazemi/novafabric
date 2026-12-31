@@ -79,11 +79,6 @@ _OPERATION = "nova server replay"
 _LEASE_SECONDS = 60.0
 _HEARTBEAT_SECONDS = 10.0
 
-# A running replay is a thread that holds its run in memory, so only this many run at once in
-# one server process. One more is refused before a job exists, and the caller retries.
-_MAX_RUNNING = 16
-_run_slots = threading.BoundedSemaphore(_MAX_RUNNING)
-
 
 class ReplaysBusyError(Exception):
     """503: as many replays as may run at once are running."""
@@ -159,6 +154,19 @@ def _get_job(replay_id: str) -> Job:
     return job
 
 
+def _run_slots(request: Request) -> threading.BoundedSemaphore:
+    """One slot per replay that may run at once (``replays.max_concurrent``), per app.
+
+    Created on first use. Only the event loop calls this and nothing awaits inside, so
+    two requests cannot each create one.
+    """
+    slots: threading.BoundedSemaphore | None = getattr(request.app.state, "replay_slots", None)
+    if slots is None:
+        slots = threading.BoundedSemaphore(request.app.state.config.replays.max_concurrent)
+        request.app.state.replay_slots = slots
+    return slots
+
+
 def _require_server_execution(request: Request, auth: AuthContext) -> None:
     """Gate the one mode that runs the capsule's recorded command on this host."""
     if not request.app.state.config.replays.allow_mocked:
@@ -226,7 +234,8 @@ async def schedule_replay(
     # exists, or a retry would schedule it twice.
     full = holds_role(request, _auth, Role.admin)
 
-    if not _run_slots.acquire(blocking=False):
+    slots = _run_slots(request)
+    if not slots.acquire(blocking=False):
         raise ReplaysBusyError
     started = False  # True once a thread owns the slot and will give it back
     try:
@@ -250,7 +259,7 @@ async def schedule_replay(
             threading.Thread(
                 target=copy_context().run,
                 args=(
-                    _run_in_slot, replay_id, worker_id, capsule_path, mode,
+                    _run_in_slot, slots, replay_id, worker_id, capsule_path, mode,
                     request.app.state.config.secret_paths(),
                 ),
                 daemon=True,
@@ -258,7 +267,7 @@ async def schedule_replay(
             started = True
     finally:
         if not started:
-            _run_slots.release()
+            slots.release()
 
     return _summary_for(_get_job(replay_id), full=full)
 
@@ -493,6 +502,7 @@ def _run_changed() -> bool:
 
 
 def _run_in_slot(
+    slots: threading.BoundedSemaphore,
     replay_id: str,
     worker_id: str,
     capsule_path: Path,
@@ -503,7 +513,7 @@ def _run_in_slot(
     try:
         _run_replay_job(replay_id, worker_id, capsule_path, mode, protected)
     finally:
-        _run_slots.release()
+        slots.release()
 
 
 def _run_replay_job(

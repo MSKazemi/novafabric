@@ -282,9 +282,13 @@ class ReplaysConfig(BaseModel):
     capsule on the server host, in a sandbox (bubblewrap) and with a fixed list of
     environment variables. Capsules are uploaded by writers, so it is refused unless
     this is set, and then needs the ``admin`` role. ``forensic`` and ``dry_run`` run nothing.
+
+    ``max_concurrent`` — how many replays one server process runs at once. Each is a thread
+    that holds its run in memory; while this many run, ``POST /v0/replays`` answers 503.
     """
 
     allow_mocked: bool = False
+    max_concurrent: int = Field(default=16, ge=1, le=256)
 
 
 class IngestConfig(BaseModel):
@@ -828,6 +832,8 @@ class ServerConfig(BaseModel):
             )
         if val := os.environ.get("NOVAFABRIC_SERVER_REPLAYS_ALLOW_MOCKED"):
             self.replays.allow_mocked = _env_bool("NOVAFABRIC_SERVER_REPLAYS_ALLOW_MOCKED", val)
+        if val := os.environ.get("NOVAFABRIC_SERVER_REPLAYS_MAX_CONCURRENT"):
+            self.replays.max_concurrent = int(val)
         # ADR-0206 bulk-ops / pagination overrides
         if val := os.environ.get("NOVAFABRIC_SERVER_BULK_MAX_ITEMS"):
             # Route through the model so the 1–1000 bound holds for env too.

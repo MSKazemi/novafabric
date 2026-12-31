@@ -1241,9 +1241,10 @@ A score submission also counts the stored scores of a sealed capsule, which are 
 message names the environment variable to raise (`NOVA_SERVE_MAX_DIFF_BYTES`, for example);
 `nova server` has no option for them. The `nova` command line has no such limit.
 
-**Replays at once on `nova server`** *(experimental)*. One server process runs at most 16 replays at
-a time. While 16 are running, `POST /v0/replays` answers **503** `server_busy` with `Retry-After`, and
-no job is created.
+**Replays at once on `nova server`** *(experimental)*. One server process runs at most
+`replays.max_concurrent` replays at a time (default 16, 1-256;
+`NOVAFABRIC_SERVER_REPLAYS_MAX_CONCURRENT`). While that many are running, `POST /v0/replays` answers
+**503** `server_busy` with `Retry-After`, and no job is created.
 
 **Unknown lineage refs** *(works today)*. `GET /v0/lineage/provenance` and `/blast-radius` take a
 stored ref (`local:my-agent@1.0.0`) or a bare `name@version`, which finds the local asset. They and
