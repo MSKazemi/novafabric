@@ -130,7 +130,7 @@ _ANCHORS = (
     r"|://[^\s/?#\"<>\\]*[:@]|%(?:25)*3[aA](?:%(?:25)*2[fF]|/){2}"
     r"|[A-Za-z0-9]{32}"
     r"|lsv2_|npm_|pypi-|dapi|SG\.|GOCSPX-|ya29\.|hv[sb]\.|AGE-SECRET-KEY|xai-"
-    r"|(?i:basic|cookie)|api\.telegram\.org|hooks\.slack|discord|webhook\.office|outlook\.office"
+    r"|(?i:basic|cookie)|api\.telegram\.org|[0-9]{6}:AA|hooks\.slack|discord|webhook\.office|outlook\.office"
     r"|curl|mysql|mariadb|:(?:5432|5433|6432|6543):|_(?:PASS|PWD)|SIGNING_KEY|AccountKey"
     r"|(?i:auth|token)\\{0,8}[\"']|_auth"
 )

@@ -416,7 +416,14 @@ _AGE_KEY = r"AGE-SECRET-KEY-1[0-9A-Z]{50,}"
 _XAI = r"xai-[A-Za-z0-9]{40,}"
 # A key of an OpenAI account with no project, which `openai-api-key` stops reading at `None`.
 _OPENAI_USERLESS = r"sk-None-[A-Za-z0-9_\-]{20,}"
-_TELEGRAM = r"api\.telegram\.org/(?:file/)?bot([0-9]{5,20}:[A-Za-z0-9_\-]{30,}+)"
+# A bot token is a number, a colon and a secret. In a Telegram Bot API URL any secret counts.
+# On its own it must start with ``AA``, as in the example of
+# https://core.telegram.org/bots/features, which keeps other ``number:text`` pairs.
+_TELEGRAM = (
+    r"((?:(?<=api\.telegram\.org/bot)|(?<=api\.telegram\.org/file/bot))"
+    r"[0-9]{5,20}:[A-Za-z0-9_\-]{30,}+"
+    r"|[0-9]{6,20}:AA[A-Za-z0-9_\-]{30,}+)"
+)
 # An incoming-webhook URL is the credential: whoever has its path can post. The host stays.
 _WEBHOOK_URL = (
     r"(?:hooks\.slack(?:-gov)?\.com/(?:services|workflows|triggers)/"

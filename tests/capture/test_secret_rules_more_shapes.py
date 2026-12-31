@@ -61,6 +61,32 @@ def test_only_the_secret_part_is_replaced(
     assert redact_secrets_in_text(before + secret + after) == f"{before}[REDACTED:{rule}]{after}"
 
 
+_BOT = "123456789:" + "AA" + _A[:32]
+
+
+@pytest.mark.parametrize(
+    "text", ["{}", "token {} end", 'sent "{}"', "bot_id={}", "key: {}\n", "%20{}"]
+)
+def test_a_telegram_token_on_its_own_is_masked(text: str) -> None:
+    line = text.format(_BOT)
+    out = redact_secrets_in_text(line)
+    assert "[REDACTED:telegram-bot-token]" in out and _A[:32] not in out
+    assert _A[:32] not in redact_line(line)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "123456789:" + "Zz" + _A[:32],  # no ``AA``: only a Telegram URL says what it is
+        "12345:" + "AA" + _A[:32],  # too short a number
+        "123456789:" + "AA" + _A[:20],
+        "sha256:" + _HEX * 2,
+    ],
+)
+def test_other_number_and_text_pairs_are_no_telegram_token(text: str) -> None:
+    assert "telegram" not in redact_secrets_in_text(text)
+
+
 def test_a_header_in_a_structure_is_masked() -> None:
     held = {
         "Authorization": "Basic " + "dXNlcjpwYXNz",

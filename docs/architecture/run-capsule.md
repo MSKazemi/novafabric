@@ -510,7 +510,8 @@ the name and the value may be on two lines); GitHub tokens (`ghp_`, `gho_`, `ghu
 `lsv2_pt_`, `lsv2_sk_` or `lsv2_tr_` (older packs know only the `ls__` form); also from pack
 0.15.11 (works today) npm (`npm_`), PyPI (`pypi-`), Databricks (`dapi`), SendGrid (`SG.`), Google
 OAuth (`GOCSPX-`, `ya29.`), Vault (`hvs.`, `hvb.`), age (`AGE-SECRET-KEY-1`), xAI (`xai-`) and
-`sk-None-` keys; the Telegram bot token and the secret path of a Slack, Discord or Microsoft
+`sk-None-` keys; a Telegram bot token, in a Bot API URL or, when its secret starts with `AA`, also
+on its own; the secret path of a Slack, Discord or Microsoft
 Teams webhook URL; the credential of an `Authorization: Basic` header; and the cookies of a
 `Cookie` or `Set-Cookie` header when one of them holds 8 characters or more; also from pack
 0.15.11 (works today) the password given to `curl` (`-u`, `-U`, `--user`, `--proxy-user`) or

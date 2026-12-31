@@ -904,7 +904,9 @@ _VALUE_SECRET_PATTERNS: tuple[tuple[str, str], ...] = (
     (
         "telegram-bot-token",
         r"(?:(?<=api\.telegram\.org/bot)|(?<=api\.telegram\.org/file/bot))"
-        r"[0-9]{5,20}:[A-Za-z0-9_\-]{30,}+",
+        r"[0-9]{5,20}:[A-Za-z0-9_\-]{30,}+"
+        # Also on its own, when the secret starts with ``AA``.
+        r"|[0-9]{6,20}:AA[A-Za-z0-9_\-]{30,}+",
     ),
     # Before `github-token`, which would take a long app id for a whole token.
     (

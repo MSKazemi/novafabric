@@ -30,6 +30,7 @@ describe('more vendor key shapes', () => {
     ['sk-' + 'None-', body.slice(0, 40)],
     ['https://api.telegram.org/bot', `123456789:${body.slice(0, 35)}`],
     ['https://hooks.slack.com/services/', `T000/B000/${body.slice(0, 24)}`],
+    ['123456789:' + 'AA', body.slice(0, 32)],
   ])('hides a value that starts %s', (prefix, rest) => {
     expect(holdsSecret(`failed for ${prefix}${rest}`)).toBe(true);
   });
