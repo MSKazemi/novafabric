@@ -119,7 +119,7 @@ def migrate_to_postgres_cmd(
 
     console.print(
         f"[bold]MetadataStore migration[/bold] "
-        f"[cyan]{escape(source)}[/cyan] → [cyan]{_redact_dsn(target)}[/cyan]"
+        f"[cyan]{escape(source)}[/cyan] → [cyan]{escape(_redact_dsn(target))}[/cyan]"
     )
 
     try:

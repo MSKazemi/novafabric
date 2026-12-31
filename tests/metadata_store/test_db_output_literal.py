@@ -36,6 +36,20 @@ def test_a_source_path_that_looks_like_markup_is_named_as_written(tmp_path: Path
     assert "a[/x]/other.db" in _joined(result.output)
 
 
+def test_a_target_database_name_that_looks_like_markup_is_shown(tmp_path: Path) -> None:
+    pytest.importorskip("psycopg")
+    source = tmp_path / "empty.db"
+    sqlite3.connect(source).close()
+
+    result = CliRunner().invoke(
+        cli.metadata_db_app,
+        ["migrate-to-postgres", "--source", str(source), "--target", "host=h dbname=[/x]"],
+    )
+
+    assert isinstance(result.exception, SystemExit), result.exception
+    assert "h/[/x]" in _joined(result.output)
+
+
 def test_the_install_hint_keeps_the_name_of_the_extra(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
