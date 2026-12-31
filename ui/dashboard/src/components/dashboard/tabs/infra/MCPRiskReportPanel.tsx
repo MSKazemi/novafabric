@@ -1,5 +1,6 @@
 // MCP Risk Report panel (nova mcp risk-report — structured OWASP report).
 // Extracted verbatim from InfraTab.tsx (dashboard-modernization split).
+import { useAskedFor } from '../../../../lib/useAskedFor';
 import { useCallback, useState } from 'react';
 import { clsx } from 'clsx';
 import { api } from '../../../../lib/api';
@@ -10,7 +11,9 @@ import OperationStatus, { BusyDots } from '@/components/ui/OperationStatus';
 
 export default function MCPRiskReportPanel() {
   const [manifestJson, setManifestJson] = useState('{\n  "name": "my-server",\n  "version": "1.0.0",\n  "tools": []\n}');
-  const [result, setResult] = useState<Awaited<ReturnType<typeof api.mcpRiskReport>> | null>(null);
+  const asked = useAskedFor([manifestJson]);
+  const [answer, setResult] = useState<Awaited<ReturnType<typeof api.mcpRiskReport>> | null>(null);
+  const result = asked.matches ? answer : null;
   const [loading, setLoading] = useState(false);
   const [err, setErr] = useState<string | null>(null);
 
@@ -18,6 +21,7 @@ export default function MCPRiskReportPanel() {
     setLoading(true);
     setErr(null);
     setResult(null);
+    asked.remember();
     try {
       const manifest = JSON.parse(manifestJson) as Record<string, unknown>;
       const r = await api.mcpRiskReport(manifest);

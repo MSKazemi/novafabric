@@ -1,3 +1,4 @@
+import { useAskedFor } from '../../../lib/useAskedFor';
 import { useCopyText } from '../../../lib/useCopyText';
 import { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { api } from '../../../lib/api';
@@ -447,7 +448,9 @@ export function LineageImportPanel({ runIds }: { runIds: string[] }) {
 export function OpenLineageExportPanel({ runIds }: { runIds: string[] }) {
   const [runId, setRunId] = useState('');
   const [loading, setLoading] = useState(false);
-  const [result, setResult] = useState<OpenLineageExportResult | null>(null);
+  const asked = useAskedFor([runId.trim()]);
+  const [answer, setResult] = useState<OpenLineageExportResult | null>(null);
+  const result = asked.matches ? answer : null;
   const [error, setError] = useState<string | null>(null);
   const clip = useCopyText();
   const copyState = clip.stateOf();
@@ -458,6 +461,7 @@ export function OpenLineageExportPanel({ runIds }: { runIds: string[] }) {
     setLoading(true);
     setError(null);
     setResult(null);
+    asked.remember();
     try {
       const r = await api.lineageEmitOpenLineage(id);
       setResult(r);

@@ -1,3 +1,4 @@
+import { useAskedFor } from '../../../../lib/useAskedFor';
 import { useState, useCallback } from 'react';
 import { api } from '../../../../lib/api';
 import { SuggestInput } from '../../../ui/SuggestInput';
@@ -15,7 +16,10 @@ export default function SubjectProofPanel() {
   const [subjectId, setSubjectId] = useState('');
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [result, setResult] = useState<Record<string, unknown> | null>(null);
+  // A proof, and the file it is saved to, belong to the subject it was asked for.
+  const asked = useAskedFor([subjectId.trim()]);
+  const [answer, setResult] = useState<Record<string, unknown> | null>(null);
+  const result = asked.matches ? answer : null;
   const [subjectSuggestions, pushSubjectId] = useLocalMru('nova-subject-proof-ids');
 
   const run = useCallback(async () => {
@@ -24,6 +28,7 @@ export default function SubjectProofPanel() {
     setLoading(true);
     setError(null);
     setResult(null);
+    asked.remember();
     try {
       const res = await api.subjectProof(id);
       setResult(res);

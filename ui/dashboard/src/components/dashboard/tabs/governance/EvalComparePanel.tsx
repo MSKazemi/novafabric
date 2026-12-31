@@ -1,5 +1,6 @@
 // Eval regression comparison panel (nova eval compare). Extracted verbatim
 // from GovernanceTab.tsx (dashboard-modernization split).
+import { useAskedFor } from '../../../../lib/useAskedFor';
 import { useCallback, useState } from 'react';
 import { clsx } from 'clsx';
 import { api } from '../../../../lib/api';
@@ -28,7 +29,8 @@ export default function EvalComparePanel() {
   const [minSamples, setMinSamples] = useState('5');
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [result, setResult] = useState<{
+  const asked = useAskedFor([baselineJson, candidateJson, alpha, minSamples]);
+  const [answer, setResult] = useState<{
     ok: boolean;
     suite_id?: string;
     regression_detected?: boolean;
@@ -39,11 +41,14 @@ export default function EvalComparePanel() {
     metrics?: MetricRow[];
   } | null>(null);
 
+  const result = asked.matches ? answer : null;
+
   const run = useCallback(async () => {
     if (!baselineJson.trim() || !candidateJson.trim()) return;
     setLoading(true);
     setError(null);
     setResult(null);
+    asked.remember();
     try {
       const res = await api.evalCompare(
         baselineJson.trim(),

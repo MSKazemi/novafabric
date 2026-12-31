@@ -1,3 +1,4 @@
+import { useAskedFor } from '../../../lib/useAskedFor';
 import { useState, useEffect, useCallback } from 'react';
 import { clsx } from 'clsx';
 import { api, type CaptureLevelInfo, type PolicyInput, type PolicyDecision } from '../../../lib/api';
@@ -540,7 +541,9 @@ export default function PolicyTab() {
 function PolicyTestPanel() {
   const [bundlePath, setBundlePath] = useState('');
   const [loading, setLoading] = useState(false);
-  const [result, setResult] = useState<{ ok: boolean; exit_code?: number; output: string; bundle_path?: string; backend?: string; reason?: string } | null>(null);
+  const asked = useAskedFor([bundlePath]);
+  const [answer, setResult] = useState<{ ok: boolean; exit_code?: number; output: string; bundle_path?: string; backend?: string; reason?: string } | null>(null);
+  const result = asked.matches ? answer : null;
   const [err, setErr] = useState<string | null>(null);
 
   const gate = useActionAvailability(FEATURE_CAPABILITY.policyTest);
@@ -549,6 +552,7 @@ function PolicyTestPanel() {
     setLoading(true);
     setErr(null);
     setResult(null);
+    asked.remember();
     try {
       const r = await api.policyTest(bundlePath.trim() || undefined);
       setResult(r);

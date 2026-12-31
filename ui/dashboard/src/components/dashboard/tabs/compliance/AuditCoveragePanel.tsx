@@ -3,6 +3,7 @@
  * PanelScaffold + useMutation pattern. Same API call and rendered result data
  * as the pre-split bespoke panel; only the chrome comes from the scaffold.
  */
+import { useAskedFor } from '../../../../lib/useAskedFor';
 import { useState } from 'react';
 import { clsx } from 'clsx';
 import { api } from '../../../../lib/api';
@@ -66,15 +67,18 @@ type CoverageResult = {
 export default function AuditCoveragePanel() {
   const [profile, setProfile] = useState<string>(DEFAULT_AUDIT_PROFILE);
   const [threshold, setThreshold] = useState(0.8);
+  const asked = useAskedFor([profile, threshold]);
 
   const coverage = useMutation(
     async (): Promise<CoverageResult> => {
+      asked.remember();
       const r = await api.auditCoverage(profile, threshold);
       return { ...r, coverages: r.coverages as CoverageEntry[] };
     },
     { silentSuccess: true, silentError: true },
   );
-  const result = coverage.result;
+  // A gate verdict belongs to the profile and threshold it was computed for.
+  const result = asked.matches ? coverage.result : null;
   // The verdict is the gate (score and no finding); `threshold_met` is only the fallback
   // for a server that does not send `gate_passed`.
   const gatePassed = result ? (result.gate_passed ?? result.threshold_met) : false;

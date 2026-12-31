@@ -1,3 +1,4 @@
+import { useAskedFor } from '../../../lib/useAskedFor';
 import { useCallback, useEffect, useState } from 'react';
 import { clsx } from 'clsx';
 import { api, type CostAggregate } from '../../../lib/api';
@@ -220,7 +221,10 @@ export default function CostTab() {
 
   const [runId, setRunId] = useState('');
   const [days, setDays] = useState(7);
-  const [report, setReport] = useState<CostReport | null>(null);
+  // The first report is read for no run and seven days.
+  const asked = useAskedFor([runId.trim(), days], ['', 7]);
+  const [answer, setReport] = useState<CostReport | null>(null);
+  const report = asked.matches ? answer : null;
   const [loading, setLoading] = useState(false);
   const [err, setErr] = useState<string | null>(null);
 
@@ -242,6 +246,7 @@ export default function CostTab() {
     setErr(null);
     // A failed run must not leave the previous run's (or window's) cost on screen.
     setReport(null);
+    asked.remember();
     try {
       const r = await api.costReport({ run_id: runId.trim() || undefined, days });
       setReport(r);

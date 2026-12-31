@@ -1,5 +1,6 @@
 // Risk classification from a capsule (ADR-0056) + result display. Extracted
 // verbatim from GovernanceTab.tsx (dashboard-modernization split).
+import { useAskedFor } from '../../../../lib/useAskedFor';
 import { useCallback, useState } from 'react';
 import { clsx } from 'clsx';
 import { api } from '../../../../lib/api';
@@ -115,7 +116,9 @@ export default function ClassifyPanel({ runIds }: { runIds: string[] }) {
   const [vocabulary, setVocabulary] = useState('eu-ai-act/2024.1.0');
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [result, setResult] = useState<ClassifyResult | null>(null);
+  const asked = useAskedFor([runId, vocabulary]);
+  const [answer, setResult] = useState<ClassifyResult | null>(null);
+  const result = asked.matches ? answer : null;
   // The answer's seal status, kept beside the tier it qualifies.
   const [seal, setSeal] = useState<unknown>(null);
 
@@ -125,6 +128,7 @@ export default function ClassifyPanel({ runIds }: { runIds: string[] }) {
     setLoading(true);
     setError(null);
     setResult(null);
+    asked.remember();
     setSeal(null);
     try {
       const res = await api.classifyFromCapsule(id, vocabulary);

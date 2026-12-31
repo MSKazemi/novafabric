@@ -4,6 +4,7 @@
  * as the pre-split bespoke panel; only the chrome comes from the scaffold.
  * A client-side JSON.parse failure surfaces through the same error box.
  */
+import { useAskedFor } from '../../../../lib/useAskedFor';
 import { useState } from 'react';
 import { clsx } from 'clsx';
 import { api } from '../../../../lib/api';
@@ -14,15 +15,17 @@ import OperationStatus from '@/components/ui/OperationStatus';
 
 export default function AuditVerifyPanel() {
   const [reportJson, setReportJson] = useState('');
+  const asked = useAskedFor([reportJson]);
 
   const verify = useMutation(
     async () => {
+      asked.remember();
       const parsed: unknown = JSON.parse(reportJson.trim());
       return api.auditVerify(parsed as Record<string, unknown>);
     },
     { silentSuccess: true, silentError: true },
   );
-  const result = verify.result;
+  const result = asked.matches ? verify.result : null;
 
   return (
     <PanelScaffold

@@ -1,5 +1,6 @@
 // Manual risk classification (nova classify run). Extracted verbatim from
 // GovernanceTab.tsx (dashboard-modernization split).
+import { useAskedFor } from '../../../../lib/useAskedFor';
 import { useCallback, useState } from 'react';
 import { clsx } from 'clsx';
 import { api } from '../../../../lib/api';
@@ -22,13 +23,17 @@ export default function ManualClassifyPanel() {
   const [isGeneralPurpose, setIsGeneralPurpose] = useState(false);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [result, setResult] = useState<Record<string, unknown> | null>(null);
+  const asked = useAskedFor([name, description, useCaseDomain, deploymentContext,
+    usesBiometrics, affectsFundamentalRights, isGeneralPurpose]);
+  const [answer, setResult] = useState<Record<string, unknown> | null>(null);
+  const result = asked.matches ? answer : null;
 
   const run = useCallback(async () => {
     if (!name.trim() || !description.trim()) return;
     setLoading(true);
     setError(null);
     setResult(null);
+    asked.remember();
     try {
       const res = await api.classifyManual({
         name: name.trim(),
