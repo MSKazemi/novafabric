@@ -1,3 +1,6 @@
-### Added
+---
+section: Added
+---
 
-- The dashboard reference has a map from every old tab link and shortcut to the five-area layout, and lists the query parameters each view keeps in the address.
+- **A map from the old console links and shortcuts to the five areas.** The dashboard reference lists
+  every tab link and shortcut, and the query parameters each view keeps in the address.
