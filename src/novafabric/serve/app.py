@@ -234,6 +234,7 @@ from novafabric.serve.lineage_scan import (
     LineageAnswerTooLargeError,
     LineageScan,
 )
+from novafabric.serve.link_files import RESERVED_LABELS
 from novafabric.serve.log_redaction import install_token_redaction
 from novafabric.serve.mutation_audit import (
     UNWRITABLE,
@@ -7877,6 +7878,12 @@ def create_app(
         if not body.confirmed:
             raise HTTPException(
                 status_code=400, detail="confirmation required (set confirmed=true)"
+            )
+        if body.label in RESERVED_LABELS:
+            raise HTTPException(
+                status_code=422,
+                detail=f"the label {body.label} is reserved: "
+                "`nova serve --end-sessions` revokes every token that has it",
             )
         new_token = _secrets.token_urlsafe(32)
         # ADR-0252: the store keeps a digest, not the token, and writes 0600. The

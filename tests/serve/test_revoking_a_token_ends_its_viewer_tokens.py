@@ -102,3 +102,18 @@ def test_the_cascade_reaches_a_token_asked_for_by_a_child(client: TestClient) ->
     assert token_store.revoke(parent["fingerprint"]) is True
     assert token_store.find_active(child) is None
     assert token_store.find_active(grandchild) is None
+
+
+@pytest.mark.parametrize("label", ["dashboard-link", "topology-viewer"])
+def test_a_label_that_ending_all_sessions_revokes_by_cannot_be_issued(
+    client: TestClient, label: str
+) -> None:
+    response = client.post(
+        "/api/admin/tokens",
+        json={"label": label, "confirmed": True},
+        headers={"Authorization": f"Bearer {SERVER_TOKEN}"},
+    )
+
+    assert response.status_code == 422, response.text
+    assert "reserved" in response.json()["detail"]
+    assert token_store.load() == []
