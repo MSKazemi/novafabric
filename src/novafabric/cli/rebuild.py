@@ -105,7 +105,7 @@ def rebuild_metadata_db(
         console.print(
             "[red]Error:[/red] --data-dir is not supported: no object-store backend "
             "reads a local directory. Rebuild from the WORM store that holds the chain "
-            "log (--backend s3|minio|ceph_rgw|azure_blob|gcs).",
+            "log (--backend s3|minio|ceph_rgw).",
             highlight=False,
         )
         raise typer.Exit(code=2)
