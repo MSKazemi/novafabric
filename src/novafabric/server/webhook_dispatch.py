@@ -540,16 +540,7 @@ class WebhookDispatcher:
                 continue
             if backlogged:
                 self._on_overflow(event_type, event_id)
-                _with_retries(
-                    partial(
-                        store.mark_delivery,
-                        delivery_id,
-                        status="failed",
-                        error=f"not sent, {self._config.queue_max} deliveries to this "
-                        "webhook already wait",
-                        db_path=self._db_path,
-                    )
-                )
+                self._end_unsent(delivery_id)
                 continue
             self._schedule_chain(
                 delivery_id=delivery_id,
@@ -557,6 +548,26 @@ class WebhookDispatcher:
                 event_id=event_id,
                 event_type=event_type,
                 body=body,
+            )
+
+    def _end_unsent(self, delivery_id: str) -> None:
+        """Close a new row its webhook's backlog has no room for; it can be redelivered."""
+        try:
+            _with_retries(
+                partial(
+                    store.mark_delivery,
+                    delivery_id,
+                    status="failed",
+                    error=f"not sent, {self._config.queue_max} deliveries to this webhook "
+                    "already wait",
+                    db_path=self._db_path,
+                )
+            )
+        except Exception as exc:  # noqa: BLE001 — the next webhook still gets the event
+            logger.warning(
+                "webhook delivery could not be marked failed (delivery=%s): %s",
+                delivery_id,
+                type(exc).__name__,
             )
 
     def _record_lost_event(
