@@ -50,3 +50,11 @@ describe('AIBOMStatusPanel counts', () => {
     expect(screen.queryByText(/nova export-aibom/)).toBeNull();
   });
 });
+
+describe('AIBOMStatusPanel percentage', () => {
+  it('never rounds a partial coverage up to 100%', async () => {
+    status.mockResolvedValue({ ...BODY, total_capsules: 200, capsules_with_aibom: 199 });
+    render(<AIBOMStatusPanel />);
+    expect(await screen.findByText('99% covered')).toBeTruthy();
+  });
+});
