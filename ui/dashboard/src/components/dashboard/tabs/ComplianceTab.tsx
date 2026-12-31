@@ -5,6 +5,7 @@
  * shared GenericExportPanel); this file only owns the run-id fetch, the
  * ?sub= group navigation, and rendering the active group's panels.
  */
+import { useRetry } from '../../../lib/useRetry';
 import { useEffect, useState, type ComponentType } from 'react';
 import { api } from '../../../lib/api';
 import { useUrlState } from '../../../lib/useUrlState';
@@ -41,7 +42,7 @@ export default function ComplianceTab({ runIds: initialRunIds }: { runIds?: stri
   // the run pickers below would otherwise look complete when they are not.
   const [runListError, setRunListError] = useState<string | null>(null);
   const [runTotal, setRunTotal] = useState<number | null>(null);
-  const [runListTry, setRunListTry] = useState(0);
+  const runList = useRetry();
   useEffect(() => {
     api.listRuns()
       .then((r) => {
@@ -53,8 +54,9 @@ export default function ComplianceTab({ runIds: initialRunIds }: { runIds?: stri
         setFetchedRunIds(r.runs.map((run) => run.run_id));
         setRunTotal(r.has_more && typeof r.total === 'number' ? r.total : null);
       })
-      .catch((e: unknown) => setRunListError(readFailureText(e)));
-  }, [runListTry]);
+      .catch((e: unknown) => setRunListError(readFailureText(e)))
+      .finally(runList.settled);
+  }, [runList.attempt, runList.settled]);
   const ids = [...new Set([...(initialRunIds ?? []), ...fetchedRunIds])];
 
   const [rawSub, setSub] = useUrlState('sub', 'frameworks');
@@ -93,7 +95,8 @@ export default function ComplianceTab({ runIds: initialRunIds }: { runIds?: stri
           what="the run list"
           effect="Run pickers list only the runs already known to this page."
           error={runListError}
-          onRetry={() => setRunListTry((n) => n + 1)}
+          retrying={runList.retrying}
+          onRetry={runList.retry}
         />
         {runListError === null && runTotal !== null && (
           <p className="text-xs text-[var(--color-text-faint)]">

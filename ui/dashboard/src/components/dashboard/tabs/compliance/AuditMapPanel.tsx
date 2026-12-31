@@ -3,6 +3,7 @@ import { api } from '../../../../lib/api';
 import { AUDIT_PROFILE_IDS, DEFAULT_AUDIT_PROFILE } from './auditProfiles';
 import { FIELD_EDGE } from '../../../../lib/fieldClass';
 import { ErrorBox } from '../../helpers';
+import OperationStatus from '@/components/ui/OperationStatus';
 
 // ---------- Audit Control Map panel (nova audit map --profile) ----------
 
@@ -60,6 +61,7 @@ export default function AuditMapPanel() {
           {loading ? 'loading…' : 'Show map'}
         </button>
       </div>
+      <OperationStatus busy={loading} name="Audit map" done={result != null} />
       {err && <ErrorBox size="compact" message={err} />}
       {result && (
         <div className="space-y-2">

@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import errno
 import io
+import threading
 import zipfile
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import AbstractContextManager
 from pathlib import Path
 
@@ -200,3 +202,35 @@ def test_ingest_get_and_list_go_through_the_store(tmp_path: Path, root: Path) ->
     assert client.get("/v0/capsules").status_code == 200
     assert client.get("/v0/capsules", params={"cursor": encode_cursor(0)}).status_code == 200
     assert calls == ["publish", "materialize", "sync_index", "scan_manifests"]
+
+
+def test_two_uploads_of_one_capsule_at_once_answer_201_and_409(
+    tmp_path: Path, root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    app = create_app(ServerConfig(db_path=str(tmp_path / "registry.db"), insecure_no_auth=True))
+    app.dependency_overrides[deps.get_capsule_dir] = lambda: root
+    app.dependency_overrides[deps.get_capsule_store] = lambda: FilesystemCapsuleStore(root)
+    # Neither upload publishes until both have passed the check for a stored run id.
+    both_checked = threading.Barrier(2, timeout=30)
+    fsync_tree = capsule_store.fsync_tree
+
+    def publish_together(staged: Path) -> None:
+        both_checked.wait()
+        fsync_tree(staged)
+
+    monkeypatch.setattr(capsule_store, "fsync_tree", publish_together)
+
+    def upload(owner: str) -> tuple[str, int]:
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w") as zf:
+            zf.writestr("capsule.yaml", f"run_id: run-a\nowner: {owner}\n")
+        files = {"capsule": ("c.zip", buf.getvalue(), "application/zip")}
+        client = TestClient(app, raise_server_exceptions=False)
+        return owner, client.post("/v0/capsules", files=files).status_code
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        answers = dict(pool.map(upload, ["first", "second"]))
+
+    assert sorted(answers.values()) == [201, 409]
+    stored = next(owner for owner, status in answers.items() if status == 201)
+    assert (root / "run-a" / "capsule.yaml").read_text() == f"run_id: run-a\nowner: {stored}\n"

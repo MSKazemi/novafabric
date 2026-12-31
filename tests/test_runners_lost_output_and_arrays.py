@@ -135,3 +135,26 @@ def test_lsf_records_an_error_log_that_never_appears(tmp_path, monkeypatch, scri
         None if script_ran else ["stderr"]
     )
     assert (b"job log not found" in result.stderr) is not script_ran
+
+
+@pytest.mark.parametrize(
+    ("reason", "started"), [("TERM_PRE_EXEC_FAIL", False), ("TERM_MEMLIMIT", True)]
+)
+def test_lsf_expects_no_error_log_of_a_job_it_never_started(tmp_path, monkeypatch, reason, started):
+    monkeypatch.setattr(_poll, "jittered_sleep", lambda _interval: None)
+    capsule = tmp_path / "capsule"
+    runner = LSFRunner(
+        bsub_bin=_stub(tmp_path, "bsub", (
+            f"cat >/dev/null; : > {capsule}/stdout.21.log\n"
+            "echo 'Job <21> is submitted to queue <normal>.'\n"
+        )),
+        bjobs_bin=_stub(tmp_path, "bjobs", (
+            f'case "$*" in *exit_code*) echo 1;; *exit_reason*) echo {reason};; '
+            '*) echo "21 user1 EXIT normal";; esac\n'
+        )),
+        bkill_bin=_stub(tmp_path, "bkill", "exit 0\n"),
+    )
+    result = runner.run(_spec(capsule, poll_interval_s=0.01))
+
+    assert result.runner_metadata.get("incomplete_streams") == (["stderr"] if started else None)
+    assert (b"job log not found" in result.stderr) is started

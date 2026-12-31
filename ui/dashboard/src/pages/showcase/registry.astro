@@ -1,7 +1,7 @@
 ---
 import Layout from '../../components/layout/Layout.astro';
 import ShowcaseBadge from '../../components/layout/ShowcaseBadge.astro';
-import RegistryBrowser from '../../components/registry/RegistryBrowser';
+import ShowcaseRegistry from '../../components/showcase/ShowcaseRegistry';
 import CodeBlock from '../../components/ui/CodeBlock.astro';
 ---
 
@@ -22,7 +22,7 @@ import CodeBlock from '../../components/ui/CodeBlock.astro';
       </p>
     </header>
 
-    <RegistryBrowser client:visible />
+    <ShowcaseRegistry client:visible />
 
     <aside class="mt-8 max-w-3xl rounded-lg border border-[var(--color-border)] bg-[var(--color-bg-raised)] p-5 text-sm text-[var(--color-text-muted)] leading-relaxed">
       <p class="text-[var(--color-text)] font-medium mb-2">The wow moment</p>

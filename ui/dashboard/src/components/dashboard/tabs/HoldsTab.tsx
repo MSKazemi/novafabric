@@ -15,6 +15,9 @@ import { FEATURE_CAPABILITY, mayRead } from '../../../lib/featureGate';
 import { useSuggestions } from '../../../lib/useSuggestions';
 import { readFailureText } from '../../../lib/capabilityState';
 import { isRefusal } from '../../../lib/freshness';
+import { novaCommand } from '../../../lib/shell';
+import OperationStatus from '@/components/ui/OperationStatus';
+import { useToast } from '../../../lib/ToastContext';
 
 function HoldRow({
   hold,
@@ -29,15 +32,24 @@ function HoldRow({
   const [releasing, setReleasing] = useState(false);
   const [confirming, setConfirming] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  // The dialog closes before the request and the row goes after it, so both ends are
+  // said by the page's announcer.
+  const { announce } = useToast();
 
   const handleRelease = async () => {
     setConfirming(false);
     setReleasing(true);
     setError(null);
+    announce(`Release of hold ${hold.hold_id}: in progress.`);
     try {
       const answer = await api.releaseHold(hold.hold_id);
+      announce(answer?.audit_recorded === false
+        ? unrecordedNotice(hold.hold_id, 'released')
+        : `Hold ${hold.hold_id}: released.`);
       onRelease(hold.hold_id, answer?.audit_recorded !== false);
     } catch (e) {
+      // The error box is an alert; the line that said "in progress" is cleared.
+      announce('');
       setError(readFailureText(e));
     } finally {
       setReleasing(false);
@@ -82,10 +94,15 @@ function HoldRow({
           tone="danger"
           confirmLabel="Release hold"
           body={
-            <p>
-              Releasing <code className="font-mono">{hold.hold_id}</code> ({hold.reason}) lets retention and
-              erasure act on the evidence it protects again.
-            </p>
+            <>
+              <p>
+                Releasing <code className="font-mono">{hold.hold_id}</code> ({hold.reason}) lets retention and
+                erasure act on the evidence it protects again.
+              </p>
+              <p>
+                CLI equivalent: <code className="font-mono">{novaCommand('nova hold release', { args: [hold.hold_id] })}</code>
+              </p>
+            </>
           }
           onConfirm={() => void handleRelease()}
           onCancel={() => setConfirming(false)}
@@ -198,6 +215,7 @@ function PlaceHoldForm({
         </button>
       </div>
       <ActionGateNote availability={gate} />
+      <OperationStatus busy={submitting} name="Placing the hold" done={!error} />
       {error && (
         <ErrorBox message={error} />
       )}

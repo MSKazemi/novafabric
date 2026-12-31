@@ -250,14 +250,14 @@ export function ExactResultPane({ result }: { result: ReplayResult }) {
             <span className={clsx('text-lg font-mono font-medium', eligible ? 'text-[var(--color-status-success)]' : 'text-[var(--color-status-failure)]')}>
               {eligible ? '✓ eligible' : '✗ not eligible'}
             </span>
-            <span className="text-xs text-[var(--color-text-faint)] font-mono uppercase tracking-wider">exact replay</span>
+            <span className="text-xs text-[var(--color-text-faint)] font-mono uppercase tracking-wider">exact check</span>
           </div>
           <span className="text-xs text-[var(--color-text-faint)] font-mono">{result.duration_ms} ms</span>
         </div>
         <p className="mt-2 text-xs text-[var(--color-text-muted)]">
           {eligible
-            ? 'This capsule meets all requirements for exact replay: deterministic environment lock and seeded model calls.'
-            : `This capsule cannot be replayed exactly. ${reasons.length} issue${reasons.length === 1 ? '' : 's'} found.`}
+            ? 'This capsule passes the preconditions for an exact re-run: a command to re-run, a deterministic environment lock, a seed on every model call, no tool-schema drift and no unreadable records. Nothing was re-run: a model provider may answer differently, even with a seed.'
+            : `This capsule does not meet the preconditions for an exact re-run. ${reasons.length} issue${reasons.length === 1 ? '' : 's'} found.`}
         </p>
       </div>
 

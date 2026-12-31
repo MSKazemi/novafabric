@@ -67,7 +67,7 @@ export default function MCPRiskReportPanel() {
       >
         {loading ? <BusyDots label="Generate Report" /> : 'Generate Report'}
       </button>
-      <OperationStatus busy={loading} name="MCP risk report" done={result != null} />
+      <OperationStatus busy={loading} name="MCP risk report" done={result ? result.ok || 'MCP risk report failed.' : null} />
       {err && (
         <ErrorBox size="compact" message={err} />
       )}

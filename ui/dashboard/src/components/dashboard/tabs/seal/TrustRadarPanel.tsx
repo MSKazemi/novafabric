@@ -15,6 +15,7 @@ import PanelScaffold from '../../PanelScaffold';
 import CapabilityGate from '../../../ui/CapabilityGate';
 import { FEATURE_CAPABILITY } from '../../../../lib/featureGate';
 import { FIELD_EDGE } from '../../../../lib/fieldClass';
+import { useSpokenEnd } from '@/components/ui/useStartAnnouncement';
 
 const VERDICT_TONE: Record<RadarVerdict, BadgeTone> = {
   attested: 'success',
@@ -57,6 +58,7 @@ function TrustRadarPanelBody({ runIds }: { runIds: string[] }) {
   // The id the result on screen was asked for: hidden once the field names another.
   const [askedFor, setAskedFor] = useState('');
   const result = askedFor === runId.trim() ? radar.result : null;
+  useSpokenEnd(radar.pending, radar.result && !radar.error ? `Trust radar: ${radar.result.verdict}.` : null);
   const ask = () => {
     const id = runId.trim();
     if (!id) return;
@@ -71,17 +73,17 @@ function TrustRadarPanelBody({ runIds }: { runIds: string[] }) {
       capBadge="ADR-0173"
       subtitle="Which trust guarantees this capsule can actually evidence. An unverifiable guarantee reads n/a — never fail."
       cli="nova trust-radar --capsule CAPSULE_DIR"
-      form={
+      form={(submit) => (
         <SuggestInput
           aria-label="Run ID for the trust radar"
           value={runId}
           onChange={setRunId}
           suggestions={runIds}
-          onEnter={ask}
+          onEnter={submit}
           placeholder="capsule run_id"
           className={`${FIELD_EDGE} w-full text-xs rounded bg-[var(--color-bg-sunken)] px-2.5 py-1.5 font-mono focus:outline-none`}
         />
-      }
+      )}
       onSubmit={ask}
       submitLabel="Plot radar"
       submitDisabled={!runId.trim()}

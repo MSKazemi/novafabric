@@ -23,6 +23,7 @@ import { useToast } from '../../../lib/ToastContext';
 import Badge from '../../ui/primitives/Badge';
 import Button from '../../ui/primitives/Button';
 import Icon from '../../ui/primitives/Icon';
+import { useStartAnnouncement } from '../../ui/useStartAnnouncement';
 import EmptyState from '../../ui/EmptyState';
 import { SkeletonRows } from '../../ui/Skeleton';
 import LoadError from '../../ui/LoadError';
@@ -102,6 +103,7 @@ function DashboardDetail({
 }) {
   const { toast } = useToast();
   const [downloading, setDownloading] = useState(false);
+  const { ref: downloadButton, pressed } = useStartAnnouncement(downloading);
   const q = useQuery(() => api.getDashboard(id), [id, refreshTick]);
 
   if (q.loading && !q.data) return <Loading />;
@@ -111,6 +113,7 @@ function DashboardDetail({
   const problems = dashboard.unresolved_widgets.length + dashboard.invalid_widgets.length;
 
   async function download() {
+    pressed();
     setDownloading(true);
     try {
       downloadBlob(await api.exportDashboardDocument('dashboard', id), `${id}.dashboard.json`);
@@ -141,7 +144,7 @@ function DashboardDetail({
               Edit JSON
             </Button>
           )}
-          <Button icon="export" pending={downloading} onClick={download} aria-label={`Download ${dashboard.title} dashboard JSON`}>
+          <Button ref={downloadButton} icon="export" pending={downloading} onClick={download} aria-label={`Download ${dashboard.title} dashboard JSON`}>
             Download JSON
           </Button>
         </div>

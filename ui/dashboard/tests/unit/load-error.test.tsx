@@ -53,7 +53,7 @@ describe('LoadError names what happened', () => {
 
 describe('LoadFailedNotice uses the same words', () => {
   it('does not call a refusal a failed load', () => {
-    render(<LoadFailedNotice what="the run list" effect="Unknown, not none." error={readFailureText(refused)} onRetry={() => {}} />);
+    render(<LoadFailedNotice what="the run list" effect="Unknown, not none." error={readFailureText(refused)} retrying={false} onRetry={() => {}} />);
     expect(screen.getByTestId('load-failed')).toHaveTextContent(/^Refused: the run list \(/);
   });
 });

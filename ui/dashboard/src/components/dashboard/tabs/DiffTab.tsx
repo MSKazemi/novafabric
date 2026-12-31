@@ -4,7 +4,7 @@ import { api } from '../../../lib/api';
 import { askWhenFree } from '../../../lib/askWhenFree';
 import type { RunSummary, FullCapsule } from '../../../lib/api';
 import type { DiffReport } from '../../../lib/fixtures';
-import { DiffSection } from '../../replay/ReplayViewer';
+import { DiffSection } from '../../replay/DiffSection';
 import TraceDiffGraph from '../../diff/TraceDiffGraph';
 import AlignedDiffView from '../../diff/AlignedDiffView';
 import PartNotice from '../../ui/PartNotice';

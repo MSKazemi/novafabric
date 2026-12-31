@@ -9,6 +9,7 @@ import ActionButton from '../../../ui/ActionButton';
 import EmptyState from '../../../ui/EmptyState';
 import LoadError from '../../../ui/LoadError';
 import PartNotice from '../../../ui/PartNotice';
+import { useSpokenEnd } from '@/components/ui/useStartAnnouncement';
 
 const short = (digest: string) => (digest.length > 19 ? `${digest.slice(0, 19)}…` : digest);
 
@@ -137,6 +138,8 @@ export default function OversightRecordsPanel({ runIds }: { runIds: string[] }) 
     setError(null);
     setPending(false);
   };
+
+  useSpokenEnd(pending, read ? 'Oversight records: read.' : null);
 
   const load = async () => {
     clear();

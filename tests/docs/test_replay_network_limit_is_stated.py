@@ -215,9 +215,15 @@ def _loaded_chunks() -> dict[str, str]:
     return chunks
 
 
+# Rendered only by the public demo page, which the wheel does not ship.
+_DEMO_ONLY = "ui/dashboard/src/components/replay/ReplayViewer.tsx"
+
+
 def test_the_chunks_the_page_loads_carry_the_same_text() -> None:
     shipped = " ".join(_loaded_chunks().values())
     for surface, phrases in _DASHBOARD.items():
+        if surface == _DEMO_ONLY:
+            continue
         for phrase in phrases:
             assert phrase in shipped, (
                 f"{surface}: rebuild the bundle (npm run build:dashboard): {phrase}"

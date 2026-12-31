@@ -5,6 +5,7 @@
  */
 import type { RegistrationSuggestion } from '../../../../lib/api';
 import { FIELD_EDGE } from '../../../../lib/fieldClass';
+import OperationStatus from '../../../ui/OperationStatus';
 
 export default function SuggestionDraftDialog({
   suggestion,
@@ -52,6 +53,7 @@ export default function SuggestionDraftDialog({
           />
         </label>
         <div className="flex gap-2 justify-end">
+          <OperationStatus busy={busy} name="Registration" />
           <button
             onClick={onClose}
             className="px-3 py-1.5 rounded border border-[var(--color-border)] text-xs text-[var(--color-text-muted)] hover:text-[var(--color-text)]"

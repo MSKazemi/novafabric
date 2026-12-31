@@ -10,6 +10,7 @@ import { FIELD_EDGE } from '../../../../lib/fieldClass';
 import ActionGateNote, { useActionAvailability } from '../../../ui/ActionGateNote';
 import { FEATURE_CAPABILITY } from '../../../../lib/featureGate';
 import { novaCommand, orPlaceholder } from '../../../../lib/shell';
+import OperationStatus from '@/components/ui/OperationStatus';
 
 export default function BypassSodPanel({ runIds }: { runIds: string[] }) {
   const [capsuleId, setCapsuleId] = useState('');
@@ -179,8 +180,9 @@ export default function BypassSodPanel({ runIds }: { runIds: string[] }) {
       </button>
       <ActionGateNote availability={gate} />
 
+      <OperationStatus busy={loading} name="SoD bypass" done={result != null} />
       {error && (
-        <p className="text-xs text-[var(--color-status-failure)]">Error: {error}</p>
+        <p role="alert" className="text-xs text-[var(--color-status-failure)]">Error: {error}</p>
       )}
 
       {result && (

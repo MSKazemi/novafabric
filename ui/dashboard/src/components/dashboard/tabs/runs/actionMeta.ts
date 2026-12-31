@@ -79,7 +79,7 @@ export function buildActionMeta(actionTarget: { run: RunSummary; action: RunActi
       : actionTarget.action === 'semantic'
       ? `Compute pairwise text similarity across model call responses in this capsule. Reports a similarity score (0–100%). Read-only. ${boundarySentence(REPLAY_BOUNDARIES.semantic)}`
       : actionTarget.action === 'exact'
-      ? `Check whether this capsule meets exact replay requirements: deterministic env.lock and seeded model calls. Read-only. ${boundarySentence(REPLAY_BOUNDARIES.exact)}`
+      ? `Check the preconditions for an exact re-run: a command to re-run, a deterministic environment lock, a seed on every model call, no tool-schema drift and no unreadable records. Nothing is re-run. ${boundarySentence(REPLAY_BOUNDARIES.exact)}`
       : actionTarget.action === 'delete'
       ? `This permanently deletes capsule ${actionTarget.run.run_id} and cannot be undone. Refused while any legal hold is active, a WORM lock or NovaSeal seal protects it, a retention policy prohibits deletion or cannot be read, or it is inside a retention window.`
       : 'Re-run the secret scanner against this capsule and overwrite redaction-proof.json. Existing unsafe_skips are preserved.',

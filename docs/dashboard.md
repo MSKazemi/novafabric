@@ -419,7 +419,9 @@ status:error asset:"my agent"     # terms are ANDed; quote values with spaces
   listed disabled with the reason when it cannot (an `IN` or comparison predicate); it is
   never approximated. If the server routes are unavailable the bar falls back to
   browser-local views and says so. The bar lists, saves and removes the same views as
-  `nova view list`, `save` and `rm`. The small arrow next to a view's name shows what the
+  `nova view list`, `save` and `rm`. `nova view` looks under the directory it is run in, so
+  the commands the bar shows carry `--views-dir` with the server's folder, or `<views_dir>`
+  where your credential is not told the whole path. The small arrow next to a view's name shows what the
   view stores, as `nova view show <id>` prints it (experimental): id, name, description,
   tags, dates, hash and the stored query, and whether the run list can apply the view, with
   the reason when it cannot. It reads the list the bar already has and sends no request. It
@@ -1888,7 +1890,7 @@ The dashboard exposes the **majority** of the read-side and many of the write-si
 | Bulk-promote multiple assets | *(run `nova promote` for each)* | ✅ Registry tab → checkbox column + floating action bar (v0.12.9) | Select one or more assets, click "Promote N" in the floating bar; each is promoted to its next valid status in sequence. Select-all master checkbox in header. Floating bar appears only when ≥ 1 asset is checked. |
 | Forensic replay | `nova replay <capsule> --mode forensic` | ✅ Runs tab → row "REPLAY" button | Read-only inspection, no subprocess, safe. |
 | Semantic replay analysis | `nova replay <capsule> --mode semantic` | ✅ Runs tab → row "SEMANTIC" button (v0.11) | Compute pairwise text similarity across model call responses. Returns `similarity_score` (0–100%) and a gauge. Read-only, no subprocess. |
-| Exact replay eligibility | `nova replay <capsule> --mode exact` | ✅ Runs tab → row "EXACT" button (v0.11) | Check whether the capsule satisfies exact replay requirements: `env.lock.lock_mode=deterministic`, `seed` present on every model call, and every line of the two call streams readable. Returns `exact_eligible` (bool) + blocker list. |
+| Exact replay eligibility | `nova replay <capsule> --mode exact` | ✅ Runs tab → row "EXACT" button (v0.11) | Check the preconditions for a byte-exact re-run: a command to re-run, `env.lock` mode `deterministic`, a `seed` on every model call, no tool-schema drift, and every line of the two call streams readable. Nothing is re-run, and passing does not promise the same output: a model provider may answer differently even with a seed. Returns `exact_eligible` (bool) + blocker list. |
 | Re-scan & redact | `nova redact <capsule>` | ✅ Runs tab → row "REDACT" button | Re-runs `SecretScannerV0` and overwrites `redaction-proof.json`. Disabled for a sealed run; a run whose seal was removed on purpose carries an `unsealed` badge. **Limitation:** strategy overrides and unsafe-skip marking (`--strategy-override`, `--mark-unsafe-skip`, `--rationale`) are CLI-only. |
 | Maintenance recompute (safe) | *(reindex has no direct command; KG/topology mirror `nova kg ingest --all`)* | ✅ Infra tab → **Maintenance** card (v0.64.0, P8-P10) | Three idempotent, lossless, confirm-gated actions: reindex runs cache (`POST /api/admin/reindex-runs` — full INSERT-OR-REPLACE rebuild, an APIRouter module per the ADR-0183 route freeze), re-seed topology (`/api/topology/seed`), rebuild KG (`/api/kg/ingest-all`). None deletes user data. **v0.98.0:** reindex accepts optional `"prune": true` (default false) to drop index rows whose capsule directory no longer exists — dangling entries the additive rebuild cannot clear, which otherwise list in the Runs tab and 404 on every drill-in. Capsules are never touched; only the derived index row is removed. |
 | Compare two asset spec versions | `nova diff <name@v1> <name@v2>` | ✅ Registry tab → "Compare…" (v0.11) | `GET /api/assets/{name}/diff?from_version=&to_version=` — flattened field diff; green `+`, red `−`, yellow `~` table rows. Available on assets with ≥ 2 registered versions. |
@@ -2415,7 +2417,7 @@ These attempts are not recorded, on purpose:
 - A request turned down before its route runs, such as one with no token, with a body that is not JSON, or with fields of the wrong type. Nothing was attempted. A `403` is recorded, as `authz.denied`.
 - A Compliance export of an unknown kind (`404`). It names no export.
 
-**When the log cannot be written.** The calls in the table check the log before they act: when it cannot be opened for appending, the answer is `503` with `the dashboard audit log cannot be written, so nothing was done`. When the write fails only after the action, the answer is the action's own with `audit_recorded: false` added, a refusal keeps its status, and the server log names the action. Do not repeat a call answered that way: it has already run. Some calls differ:
+**When the log cannot be written.** The calls in the table check the log before they act: when it cannot be opened for appending, the answer is `503` with `the dashboard audit log cannot be written, so nothing was done`. When the write fails only after the action, the status does not change and the server log names the action. An answer that reports what was done, or a refusal with a body of its own, has `audit_recorded: false` added. A request refused with only an error message (`{"detail": …}`) carries no such field: there the server log alone says that the record is missing. Do not repeat a call that ran. The console warns about every answer that carries the field, whichever action it was: a warning at the top of the page names the request (method and path) and stays until you dismiss it or reload the page. Some calls differ:
 
 - **Revoking a token or a role** (`revoke_token`, `revoke_role`) goes ahead without the check, so that access can be taken away while the log is broken.
 - **Issuing a token or a viewer credential** (`issue_token`, `issue_topology_credential`) hands nothing out when the record cannot be written: the answer is `503` and the token is withdrawn.
@@ -2426,7 +2428,7 @@ A seal bypass is recorded in the seal's own chained log before it takes effect; 
 
 Not written to this log:
 
-- **Legal holds and PII erasure** are recorded in the hash-chained audit log; `nova audit-log export --source audit` writes it out and checks the chain. A hold is placed or released only when that log takes an entry (otherwise `503`), and an entry lost afterwards is answered with `audit_recorded: false`, which the Holds tab says on screen.
+- **Legal holds and PII erasure** are recorded in the hash-chained audit log; `nova audit-log export --source audit` writes it out and checks the chain. A hold is placed or released only when that log takes an entry (otherwise `503`), and an entry lost afterwards is answered with `audit_recorded: false`. The console warns about it as about any other, and the Holds tab and the two erasure panels also say it beside the action. A held, deferred or failed erasure request erased nothing and is not run again later, so send it again once the hold, the retention period or the error is gone.
 - **Reading and checking** (queries, verify, validate, compare, cost, knowledge graph searches, the audit report) stores nothing. A refused policy check is recorded as `authz.denied`.
 - **The short-lived stream and download tickets**, a sign-out that was refused, and a session that ends by a time limit, a restart or `nova serve --end-sessions`.
 - **OTLP ingest** is a collector's traffic, not a dashboard action. Trace ingest is recorded only when the server is set to store content.
@@ -3101,11 +3103,24 @@ keep working either way.
   confirmation)" or "… (not permitted)", and the triage panel's claimed-run link reads "Open
   in the Run Explorer (not verified): Run *run id*".
 - **Long operations say that they started and how they ended.** Exports, report and proof
-  generation, comparisons, validations, scans, lineage and policy queries, reindexing and
-  migration announce "*<operation>*: in progress." and then "*<operation>*: finished.", or the
-  verdict (a valid or invalid spec, passed or failed policy tests). A failure is spoken by the
-  error box. A busy button that shows only dots keeps its label as its name. Views that read
-  again by themselves announce nothing on each read.
+  generation, comparisons, validations, scans, policy checks, lineage queries, imports and
+  exports, reindexing and migration announce "*<operation>*: in progress." and then either
+  "*<operation>*: finished." or the verdict: for example ALLOW or DENY, a gate that passed or
+  failed, a secret scan that failed, or an erasure that was deferred or is partial. A capsule,
+  Merkle log, Sigstore bundle, seal proposal or audit report is also said to be only partly
+  checked when it is. An answer that reports failure is not announced as finished. A failed
+  request is spoken by its error box or notification.
+  Releasing a hold, revoking a token, reading records, refreshing eval suites and the risk,
+  energy, ledger, safety-case and storage checks say how they ended too. The safety case says how
+  many claims are unsupported, contested or unknown, and a lineage import how many folders it
+  did not import. A report download says when it started. Confirmation dialogs,
+  recording an approval, registering a suggested asset and bulk promotion announce the start,
+  and the notification says how they ended.
+  A button that shows a spinner and keeps its label says "*label*: in progress." when pressed.
+  **Load more** then says how much is shown ("Showing 100 of ~250."), and **Retry** whether
+  what it read was loaded or failed again.
+  A busy button that shows only dots keeps its label as its name. Views that read again by
+  themselves announce nothing on each read.
 - **Triage panel loads are announced.** One polite status region in **Linked runs** says
   "Loading 2 linked runs…" and then "Loaded 1 of 2 linked runs; 1 could not be loaded." The
   per-run lines are not live regions of their own, so nothing is spoken twice.

@@ -8,8 +8,10 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import platform
 import shutil
 import zipfile
+from importlib import metadata
 from pathlib import Path
 from types import ModuleType
 from typing import Any
@@ -92,6 +94,15 @@ def test_one_model_call_and_one_tool_call_match_the_witnesses(
             "tool_calls": {"witnessed": 1, "recorded": 1, "state": "match"},
         }
         assert report["statement"] == {"status": "PASS", "reasons": []}
+
+
+def test_the_report_names_the_versions_it_ran_with(two_runs: list[dict[str, Any]]) -> None:
+    """A recorded run says nothing about another version, so each report states its own."""
+    assert two_runs[0]["versions"] == {
+        "python": platform.python_version(),
+        "novafabric": metadata.version("novafabric"),
+        "openai": metadata.version("openai"),
+    }
 
 
 def test_the_report_names_what_was_not_run(two_runs: list[dict[str, Any]]) -> None:

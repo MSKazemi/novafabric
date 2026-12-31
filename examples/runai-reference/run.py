@@ -17,9 +17,11 @@ import http.server
 import importlib.util
 import json
 import os
+import platform
 import subprocess
 import sys
 import threading
+from importlib import metadata
 from pathlib import Path
 from typing import Any
 
@@ -165,6 +167,10 @@ def run(out: Path) -> dict[str, Any]:
         "capture": checked,
         "statement": {"status": status, "reasons": reasons.split()},
         "not_run": list(NOT_RUN),
+        "versions": {
+            "python": platform.python_version(),
+            **{name: metadata.version(name) for name in ("novafabric", "openai")},
+        },
     }
     (out / "report.json").write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
     return report

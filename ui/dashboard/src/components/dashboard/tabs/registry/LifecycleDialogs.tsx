@@ -22,6 +22,7 @@ export function RegisterDialog({
   setYaml,
   suggestions,
   suggestionsError = null,
+  retryingSuggestions = false,
   onRetrySuggestions = () => {},
   busy,
   onConfirm,
@@ -33,6 +34,7 @@ export function RegisterDialog({
   suggestions: RegistrationSuggestion[];
   /** A failed read of the suggestions: not the same as "none detected". */
   suggestionsError?: string | null;
+  retryingSuggestions?: boolean;
   onRetrySuggestions?: () => void;
   busy: boolean;
   onConfirm: () => void;
@@ -51,6 +53,7 @@ export function RegisterDialog({
             what="suggestions from recent runs"
             effect="Whether any asset was detected is unknown; you can still paste a spec."
             error={suggestionsError}
+            retrying={retryingSuggestions}
             onRetry={onRetrySuggestions}
           />
           {suggestions.length > 0 && (

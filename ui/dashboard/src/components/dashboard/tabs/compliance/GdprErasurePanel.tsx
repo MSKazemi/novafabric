@@ -1,7 +1,7 @@
 import { useState, useCallback } from 'react';
 import { clsx } from 'clsx';
 import NotErasedNotice from '../../../ui/NotErasedNotice';
-import { api, type ErasureStatus } from '../../../../lib/api';
+import { api, ServeApiError, type ErasureStatus } from '../../../../lib/api';
 import { SuggestInput } from '../../../ui/SuggestInput';
 import ConfirmDialog from '../../../ui/ConfirmDialog';
 import { useLocalMru } from './useLocalMru';
@@ -10,6 +10,24 @@ import { FIELD_EDGE } from '../../../../lib/fieldClass';
 import ActionGateNote, { useActionAvailability } from '../../../ui/ActionGateNote';
 import { FEATURE_CAPABILITY } from '../../../../lib/featureGate';
 import { ErrorBox } from '../../helpers';
+import CliEquivalent from '@/components/ui/CliEquivalent';
+import { novaCommand, orPlaceholder } from '../../../../lib/shell';
+import OperationStatus, { BusyDots } from '@/components/ui/OperationStatus';
+import AuditRecordLost, { auditRecordLost } from './AuditRecordLost';
+
+/** What a status check found, in one sentence. */
+function statusSpoken(status: ErasureStatus): string {
+  const n = status.requests.length;
+  const listed = n === 0 ? 'no requests listed' : `${n} request${n === 1 ? '' : 's'} listed`;
+  return `Erasure status: ${listed}${status.unreadable ? `, ${status.unreadable} cannot be read` : ''}.`;
+}
+
+// The dashboard's own record; the request itself stays in the queue below.
+const UNAUDITED = 'The audit record of this request was not written. Do not repeat it: the request is in the queue below and the server log names the lost record.';
+// HELD, DEFERRED and FAILED are final: no later step erases for this request.
+const UNAUDITED_UNERASED = 'The audit record of this request was not written. Nothing was erased, and nothing runs this request again: send it again once what stopped it has passed. The server log names the lost record.';
+// This refusal comes before the request is queued.
+const UNAUDITED_UNQUEUED = 'The audit record of this refused request was not written. Nothing was queued or erased; the server log names the lost record.';
 
 // ---------- DB-ERA-1: GDPR erasure panel (v0.18.0, cap-003) ----------
 
@@ -21,6 +39,7 @@ export default function GdprErasurePanel({ runIds }: { runIds: string[] }) {
   // the subject is named in a confirmation first (review frontend-dashboard-13).
   const [confirming, setConfirming] = useState<string | null>(null);
   const [err, setErr] = useState<string | null>(null);
+  const [unaudited, setUnaudited] = useState<string | null>(null);
   const [result, setResult] = useState<{ state: string; erased: boolean; cap003_enabled: boolean; note: string; not_erased?: string[]; unreadable_keys?: number; key_text_may_remain?: boolean; key_copies_may_remain?: number } | null>(null);
   const [erasureSuggestions, pushErasureSubject] = useLocalMru('nova-erasure-subjects');
   const gate = useActionAvailability(FEATURE_CAPABILITY.erasureRequest);
@@ -50,9 +69,11 @@ export default function GdprErasurePanel({ runIds }: { runIds: string[] }) {
     setSubmitting(true);
     setErr(null);
     setResult(null);
+    setUnaudited(null);
     try {
       // ADR-0210: real execution — confirmed:true, terminal state + receipt hash.
       const r = await api.erasureRequest(id, reason);
+      setUnaudited(!auditRecordLost(r) ? null : r.erased ? UNAUDITED : UNAUDITED_UNERASED);
       setResult({
         state: r.request.state,
         erased: r.erased,
@@ -71,6 +92,9 @@ export default function GdprErasurePanel({ runIds }: { runIds: string[] }) {
       });
       pushErasureSubject(id);
     } catch (e) {
+      const unqueued = e instanceof ServeApiError
+        && (e.body as { error?: unknown } | undefined)?.error === 'crypto_shred_unavailable';
+      setUnaudited(!auditRecordLost(e) ? null : unqueued ? UNAUDITED_UNQUEUED : UNAUDITED_UNERASED);
       setErr((e as Error).message);
     } finally {
       setSubmitting(false);
@@ -98,6 +122,8 @@ export default function GdprErasurePanel({ runIds }: { runIds: string[] }) {
         </span>
       </div>
 
+      <OperationStatus busy={submitting} name="Erasure" done={result ? (!result.erased ? `Erasure: not erased yet, the request is ${result.state}.` : result.not_erased?.length || result.unreadable_keys || result.key_text_may_remain || result.key_copies_may_remain ? 'Erasure: finished, but not everything was erased.' : 'Erasure: finished.') : null} />
+      <AuditRecordLost>{unaudited}</AuditRecordLost>
       {err && (
         <ErrorBox size="compact" message={err} />
       )}
@@ -142,6 +168,10 @@ export default function GdprErasurePanel({ runIds }: { runIds: string[] }) {
       >
         {submitting ? 'erasing…' : 'Erase now…'}
       </button>
+      <CliEquivalent
+        command={novaCommand('nova pii erase', { args: [orPlaceholder(subjectId.trim(), 'subject_id')] })}
+        note="writes no request to the queue below"
+      />
       <ActionGateNote availability={gate} />
 
       {confirming && (
@@ -200,8 +230,9 @@ export default function GdprErasurePanel({ runIds }: { runIds: string[] }) {
                 : 'border-[var(--color-accent)] text-[var(--color-accent)] hover:bg-[var(--color-accent)] hover:text-[var(--color-accent-fg)]',
             )}
           >
-            {statusLoading ? '…' : 'Check Status'}
+            {statusLoading ? <BusyDots label="Check Status" /> : 'Check Status'}
           </button>
+          <OperationStatus busy={statusLoading} name="Erasure status" done={statusResult ? statusSpoken(statusResult) : null} />
         </div>
         {statusResult && (
           <div className="rounded border border-[var(--color-border)] bg-[var(--color-bg-sunken)] px-3 py-2 text-xs font-mono space-y-1">

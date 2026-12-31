@@ -1,14 +1,15 @@
-import { useMemo, useState, useEffect } from 'react';
+import { useMemo, useState, useEffect, type ReactNode } from 'react';
 import EmptyState from '../ui/EmptyState';
 import LoadError from '../ui/LoadError';
 import { clsx } from 'clsx';
-import { registry as fixtureRegistry, type AssetRecord, type EvalResult } from '../../lib/fixtures';
+import type { AssetRecord, EvalResult } from '../../lib/fixtures';
+import { novaCommand, placeholder } from '../../lib/shell';
 
 interface RegistryBrowserProps {
-  /** Asset records to render. Falls back to the showcase fixture. */
-  assets?: AssetRecord[];
-  /** Eval results keyed by `${name}@${version}` matching `EvalResult.asset`. Falls back to fixture. */
-  evalResults?: EvalResult[];
+  /** Asset records to render. */
+  assets: AssetRecord[];
+  /** Eval results keyed by `${name}@${version}` matching `EvalResult.asset`. */
+  evalResults: EvalResult[];
   /** Empty state message when assets is empty. */
   emptyMessage?: string;
   /**
@@ -20,6 +21,8 @@ interface RegistryBrowserProps {
   onSelectionChange?: (name: string, version: string) => void;
   /** An asset to show, asked for from outside (a deep link or the command palette). */
   requested?: { name: string; version: string };
+  /** An asset to open first, with a note shown in its detail. The showcase page uses it. */
+  featured?: { name: string; version: string; note: ReactNode };
 }
 
 const TYPE_ICON: Record<AssetRecord['asset_type'], string> = {
@@ -43,16 +46,14 @@ const TYPE_LABEL: Record<AssetRecord['asset_type'], string> = {
 };
 
 export default function RegistryBrowser({
-  assets: assetsInput,
-  evalResults: evalResultsInput,
+  assets: assetsList,
+  evalResults: evalResultsList,
   emptyMessage = 'No assets registered yet. Try `nova register <spec.yaml>`.',
   detailStatus,
   onSelectionChange,
   requested,
-}: RegistryBrowserProps = {}) {
-  const assetsList = assetsInput ?? fixtureRegistry.assets;
-  const evalResultsList = evalResultsInput ?? fixtureRegistry.eval_results;
-
+  featured,
+}: RegistryBrowserProps) {
   const grouped = useMemo(() => {
     const map = new Map<string, AssetRecord[]>();
     for (const a of assetsList) {
@@ -63,9 +64,11 @@ export default function RegistryBrowser({
     return map;
   }, [assetsList]);
 
+  const featuredName = featured?.name;
+  const featuredVersion = featured?.version;
   const initial = useMemo(
-    () => assetsList.find((a) => a.name === 'code-review-prompt' && a.version === '0.2.0') ?? assetsList[0] ?? null,
-    [assetsList],
+    () => assetsList.find((a) => a.name === featuredName && a.version === featuredVersion) ?? assetsList[0] ?? null,
+    [assetsList, featuredName, featuredVersion],
   );
   const [selected, setSelected] = useState<AssetRecord | null>(initial);
 
@@ -168,7 +171,7 @@ export default function RegistryBrowser({
               <button
                 type="button"
                 disabled
-                title="Promotion runs on the CLI: nova promote '<asset>' --suite <suite>"
+                title={`CLI equivalent: ${novaCommand('nova promote direct', { args: [`${selected.name}@${selected.version}`], options: [['--to', placeholder('status')]] })}`}
                 className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded text-xs font-medium border border-[var(--color-border)] text-[var(--color-text-faint)] cursor-not-allowed"
               >
                 Promote
@@ -252,17 +255,7 @@ export default function RegistryBrowser({
               </ul>
             )}
 
-            {selected.name === 'code-review-prompt' && selected.version === '0.2.0' && (
-              <div className="mt-4 pt-4 border-t border-[var(--color-border)] rounded bg-[color-mix(in_oklab,var(--color-status-pending)_8%,transparent)] p-3">
-                <p className="text-xs text-[var(--color-status-pending)] font-medium">
-                  Why is this still in development?
-                </p>
-                <p className="mt-1 text-xs text-[var(--color-text-muted)] leading-relaxed">
-                  The <code className="text-[var(--color-text)]">edge-case-coverage</code> suite failed
-                  (score 0.62, threshold 0.80). Promotion is blocked until eval passes. v0.1.0 stays in production.
-                </p>
-              </div>
-            )}
+            {selected.name === featuredName && selected.version === featuredVersion && featured?.note}
           </div>
         </div>
       </section>

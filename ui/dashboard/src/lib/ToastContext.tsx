@@ -22,6 +22,8 @@ interface ToastContextValue {
   toast: (tone: ToastTone, text: string) => number;
   /** Dismiss a toast early by id. */
   dismiss: (id: number) => void;
+  /** Say *text* to a screen reader only, politely; an empty string takes it back. */
+  announce: (text: string) => void;
 }
 
 const ToastContext = createContext<ToastContextValue | null>(null);
@@ -44,6 +46,10 @@ const TOAST_MS = 4500;
 
 export function ToastProvider({ children }: { children: ReactNode }) {
   const [toasts, setToasts] = useState<ToastItem[]>([]);
+  const [spoken, setSpoken] = useState({ text: '', n: 0 });
+  // A live region says what is added to it. Each sentence gets a new node, so
+  // one that repeats the last is said again.
+  const announce = useCallback((text: string) => setSpoken((last) => ({ text, n: last.n + 1 })), []);
   const seq = useRef(0);
   const timers = useRef<Map<number, ReturnType<typeof setTimeout>>>(new Map());
   const hovered = useRef<Set<number>>(new Set());
@@ -84,8 +90,11 @@ export function ToastProvider({ children }: { children: ReactNode }) {
   }, [schedule]);
 
   return (
-    <ToastContext.Provider value={{ toast, dismiss }}>
+    <ToastContext.Provider value={{ toast, dismiss, announce }}>
       {children}
+      <div aria-live="polite" className="sr-only" data-testid="announcer">
+        <span key={spoken.n}>{spoken.text}</span>
+      </div>
       {/* Always mounted, so screen readers announce each toast as it is added. */}
       <div
         aria-live="polite"
@@ -117,6 +126,9 @@ export function ToastProvider({ children }: { children: ReactNode }) {
   );
 }
 
+// One object, so an effect that depends on a member does not run on every render.
+const NO_TOASTS: ToastContextValue = { toast: () => 0, dismiss: () => {}, announce: () => {} };
+
 /**
  * Access the toast API. Safe to call outside a provider (no-op fallback) so
  * panels can be rendered in isolation (e.g. Storybook/tests) without crashing.
@@ -124,5 +136,5 @@ export function ToastProvider({ children }: { children: ReactNode }) {
 export function useToast(): ToastContextValue {
   const ctx = useContext(ToastContext);
   if (ctx) return ctx;
-  return { toast: () => 0, dismiss: () => {} };
+  return NO_TOASTS;
 }

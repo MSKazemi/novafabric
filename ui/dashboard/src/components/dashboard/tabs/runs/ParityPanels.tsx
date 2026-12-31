@@ -11,7 +11,7 @@ import type { CapsuleTreeNode } from '../../../../lib/api';
 import { SuggestInput } from '../../../ui/SuggestInput';
 import { SEVERITY_STYLE, SeverityBadge } from './severity';
 import { FIELD_EDGE } from '../../../../lib/fieldClass';
-import ScanCoverage, { scanIsPartial } from '../../trust/ScanCoverage';
+import ScanCoverage, { scanIsPartial, scanSpoken } from '../../trust/ScanCoverage';
 import SkippedLineageNote from './SkippedLineageNote';
 import SealInvalidBadge from './SealInvalidBadge';
 import SealStatusNotice from '../../../ui/SealStatusNotice';
@@ -310,7 +310,7 @@ export function ScanSecretsPanel({ runIds }: { runIds: string[] }) {
         >
           {busy ? 'Scanning…' : 'Scan'}
         </button>
-        <OperationStatus busy={busy} name="Secret scan" done={answer != null} />
+        <OperationStatus busy={busy} name="Secret scan" done={answer ? scanSpoken(answer) : null} />
       </div>
       {err && (
         <LoadError

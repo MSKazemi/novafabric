@@ -4,11 +4,13 @@ import { useCallback, useState } from 'react';
 import { clsx } from 'clsx';
 import { api } from '../../../../lib/api';
 import { SuggestInput } from '../../../ui/SuggestInput';
-import CopyButton from '../../../ui/CopyButton';
+import CliEquivalent from '@/components/ui/CliEquivalent';
+import { SERVER_GRAPH, SERVER_STORE_NOTE } from './serverStores';
 import { inputClass, labelClass, type KGEdge, type MCPServerEdge, type ModelEdge, type ToolEdge } from './shared';
 import { novaCommand, orPlaceholder } from '../../../../lib/shell';
 import { ErrorBox } from '../../helpers';
 import PartNotice from '../../../ui/PartNotice';
+import OperationStatus from '@/components/ui/OperationStatus';
 
 function EdgeTable<T extends KGEdge>({
   title,
@@ -89,7 +91,7 @@ export default function AgentQueryPanel({ runIds }: { runIds: string[] }) {
     }
   }, [agentId]);
 
-  const cliCmd = novaCommand('nova kg query', { args: [orPlaceholder(agentId.trim(), 'agent-id')], options: [['--output', 'text']] });
+  const cliCmd = novaCommand('nova kg query', { args: [orPlaceholder(agentId.trim(), 'agent-id')], options: [['--output', 'text'], ['--path', SERVER_GRAPH]] });
 
   return (
     <section className="rounded-lg border border-[var(--color-border)] bg-[var(--color-bg-raised)] p-4 space-y-4">
@@ -128,6 +130,7 @@ export default function AgentQueryPanel({ runIds }: { runIds: string[] }) {
         {loading ? 'querying…' : 'Query'}
       </button>
 
+      <OperationStatus busy={loading} name="Agent query" done={!error} />
       {error && (
         <ErrorBox size="compact" message={error} />
       )}
@@ -184,15 +187,7 @@ export default function AgentQueryPanel({ runIds }: { runIds: string[] }) {
         </div>
       )}
 
-      <div className="space-y-1">
-        <p className={labelClass}>CLI equivalent</p>
-        <div className="relative rounded border border-[var(--color-border)] bg-[var(--color-bg-sunken)] pl-3 pr-24 py-2">
-          <pre className="text-[10px] font-mono text-[var(--color-text-muted)] whitespace-pre-wrap break-words">{cliCmd}</pre>
-          <div className="absolute top-1.5 right-1.5">
-            <CopyButton text={cliCmd} label="CLI" />
-          </div>
-        </div>
-      </div>
+      <CliEquivalent command={cliCmd} note={SERVER_STORE_NOTE} />
     </section>
   );
 }

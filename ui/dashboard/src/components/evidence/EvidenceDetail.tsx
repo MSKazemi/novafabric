@@ -4,6 +4,8 @@ import { bundleVerdict, refusedAsInvalid } from '../../lib/evidenceVerdict';
 import { downloadEvidenceBundle } from '../../lib/evidenceDownload';
 import type { EvidenceDetail } from '../../lib/api';
 import { ErrorBox } from '../dashboard/helpers';
+import CliEquivalent from '../ui/CliEquivalent';
+import { novaCommand } from '../../lib/shell';
 
 interface VerifyState {
   // The verdict of the server's verifier (POST /api/evidence/{id}/verify) -- the same
@@ -209,6 +211,9 @@ export default function EvidenceDetailPanel({ bundleId, onBack }: Props) {
             </ul>
           )}
           </div>
+
+          {/* The server's folder depends on its environment; the downloaded file's name does not. */}
+          <CliEquivalent command={novaCommand('nova verify', { args: [`evidence-${bundleId}.zip`] })} note="on the downloaded bundle" />
 
           {(verify.status === 'idle' || verify.status === 'running' || verify.status === 'none') && (
             <button

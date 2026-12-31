@@ -6,6 +6,7 @@ import { api } from '../../../../lib/api';
 import { SuggestInput } from '../../../ui/SuggestInput';
 import { FIELD_EDGE } from '../../../../lib/fieldClass';
 import LoadError from '../../../ui/LoadError';
+import OperationStatus from '@/components/ui/OperationStatus';
 
 export default function StorageOpsCard({ runIds }: { runIds: string[] }) {
   const [endpoint, setEndpoint] = useState('');
@@ -97,6 +98,11 @@ export default function StorageOpsCard({ runIds }: { runIds: string[] }) {
         >
           {valLoading ? 'validating…' : 'Validate'}
         </button>
+        <OperationStatus
+          busy={valLoading}
+          name="Storage validation"
+          done={!valResult ? null : valResult.ok ? 'Storage validation: passed.' : `Storage validation: failed. ${valResult.error ?? ''}`.trim()}
+        />
         {valResult && validFor && validCurrent && (
           <div className={clsx(
             'text-[11px] font-mono rounded border px-3 py-2',
@@ -132,6 +138,7 @@ export default function StorageOpsCard({ runIds }: { runIds: string[] }) {
           >
             {inspLoading ? 'inspecting…' : 'Inspect'}
           </button>
+          <OperationStatus busy={inspLoading} name="Storage split inspection" done={inspResult != null} />
         </div>
         {inspErr && inspCurrent && (
           <LoadError what="the capsule in storage" error={inspErr} />

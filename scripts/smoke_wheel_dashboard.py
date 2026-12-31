@@ -8,6 +8,7 @@ extra. It exits 1 unless:
 * the package was installed into that venv;
 * its dashboard files are exactly those of ``serve/static-manifest.json``, which the build wrote;
 * ``nova capture`` works and ``nova serve`` then answers with the installed version;
+* the dashboard's scripts were built for that version ("About this console" shows it);
 * the dashboard and topology pages, and every script, style and font that they or their
   scripts name, are served;
 * the captured run is listed with the server's token, and nothing is listed without one.
@@ -33,7 +34,7 @@ import tempfile
 import time
 import urllib.error
 import urllib.request
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from pathlib import Path
 from urllib.parse import urljoin
 
@@ -77,6 +78,16 @@ def check_pages(fetch: Fetch) -> set[str]:
         waiting += sorted(found - reached)
         reached |= found
     return reached
+
+
+def check_release(scripts: Iterable[bytes], version: str) -> None:
+    """Raise unless a script holds *version* as a whole string, where the build puts it."""
+    literal = re.compile(rb"""(["'`])""" + re.escape(version.encode()) + rb"""\1""")
+    if not any(literal.search(body) for body in scripts):
+        raise SmokeError(
+            f"no script of the dashboard names release {version}: "
+            "it was built for another release"
+        )
 
 
 def check_static_manifest(package_dir: Path) -> None:
@@ -198,7 +209,16 @@ def run_smoke(*, prefix: Path, package_dir: Path, installed_version: str) -> int
             version = _json(_get(base + "/api/health"), "/api/health").get("version")
             if version != installed_version:
                 raise SmokeError(f"the server says {version}, installed is {installed_version}")
-            reached = check_pages(lambda path: _get(base + path))
+            scripts: list[bytes] = []
+
+            def fetch(path: str) -> tuple[int, str, bytes]:
+                answer = _get(base + path)
+                if path.endswith(".js"):
+                    scripts.append(answer[2])
+                return answer
+
+            reached = check_pages(fetch)
+            check_release(scripts, installed_version)
             if _get(base + "/api/runs")[0] != 401:
                 raise SmokeError("/api/runs answered without a token")
             token = (home / ".serve-token").read_text(encoding="utf-8").strip()

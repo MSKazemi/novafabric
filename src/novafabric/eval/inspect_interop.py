@@ -82,6 +82,7 @@ from novafabric.eval.scores import (
     ScoreSource,
     ScoreValueType,
     effective_scores,
+    imported_human_note,
 )
 
 #: Version of the Inspect ↔ NovaFabric score mapping implemented here (spec R2).
@@ -649,6 +650,7 @@ def _export_notes(
     computed: bool,
     numbered: int,
     unlisted: int,
+    imported: list[Score],
 ) -> list[str]:
     """What the exported log leaves out or states without knowing, one line each."""
     notes = [
@@ -657,6 +659,14 @@ def _export_notes(
     ]
     if scored:
         notes.append("scorer answers and explanations are not in the export")
+    humans = sum(s.source is ScoreSource.HUMAN for s in imported)
+    if humans:
+        notes.append(imported_human_note(humans))
+    elif imported:
+        notes.append(
+            f"{len(imported)} score(s) were imported from another tool; their source is "
+            "that tool's word"
+        )
     if computed:
         notes.append(
             "the aggregate metrics over sample scores are computed by NovaFabric, not "
@@ -751,9 +761,11 @@ def _results_entries(capsule_scores: list[Score], kept: object) -> list[dict[str
             if isinstance(source.get("reducer"), str):
                 entry["reducer"] = source["reducer"]
             entry.update({k: source[k] for k in _SAMPLE_COUNTS if type(source.get(k)) is int})
+        if source is None:
+            entry["metadata"] = _origin_marks(s)
         if isinstance(s.value, str):
             # Inspect metrics are numeric; a categorical score is not one.
-            entry["metadata"] = {"dev.novafabric.value": s.value}
+            entry["metadata"] = {**entry.get("metadata", {}), "dev.novafabric.value": s.value}
             entries.append(entry)
             continue
         metric = metric or "value"
@@ -786,6 +798,15 @@ def _captured_run(capsule_dir: Path) -> CapturedRun | None:
     return read_captured_run(capsule_dir)
 
 
+def _origin_marks(score: Score) -> dict[str, Any]:
+    """Who a score says it is from, and that it came from another tool if it did."""
+    marks: dict[str, Any] = {"dev.novafabric.source": score.source.value}
+    if score.imported:
+        # ``source`` is then that tool's word: "human" is not shown to be a person.
+        marks["dev.novafabric.imported"] = True
+    return marks
+
+
 def _sample_scores(scores: list[Score]) -> dict[str, Any]:
     """Inspect scores by name; two scores of one name are both kept (``name~2``)."""
     found: dict[str, Any] = {}
@@ -800,7 +821,7 @@ def _sample_scores(scores: list[Score]) -> dict[str, Any]:
             "metadata": {
                 "dev.novafabric.score_id": s.score_id,
                 "dev.novafabric.subject": s.subject,
-                "dev.novafabric.source": s.source.value,
+                **_origin_marks(s),
                 "dev.novafabric.eval_card_digest": s.eval_card_digest,
             },
         }
@@ -936,6 +957,7 @@ def export_inspect_log(
             computed=bool(span_scores),
             numbered=numbered,
             unlisted=total_samples - len(samples),
+            imported=[s for s in scores if s.external_ref is not None],
         ),
         "dev.novafabric.exporter": "novafabric",
         "dev.novafabric.mapping_version": INSPECT_MAPPING_VERSION,

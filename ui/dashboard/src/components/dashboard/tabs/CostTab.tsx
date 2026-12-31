@@ -11,6 +11,7 @@ import { FIELD_EDGE } from '../../../lib/fieldClass';
 import LoadError from '../../ui/LoadError';
 import { readFailureText } from '../../../lib/capabilityState';
 import PartNotice from '../../ui/PartNotice';
+import OperationStatus from '@/components/ui/OperationStatus';
 
 // DB-COST-1 — Cost report tab (v0.19.0, cap-002 / ADR-0066)
 // Stub-aware: degrades gracefully when NOVA_CLICKHOUSE_URL is unset.
@@ -316,6 +317,7 @@ export default function CostTab() {
           {loading ? 'loading…' : 'Run report'}
         </button>
 
+        <OperationStatus busy={loading} name="Cost report" done={report != null && report.ok !== false} />
         {err && (
           <LoadError what="the cost report" error={err} />
         )}

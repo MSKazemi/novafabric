@@ -11,6 +11,8 @@ import CopyButton from '../../../ui/CopyButton';
 import { fmt, truncate } from './helpers';
 import { FIELD_EDGE } from '../../../../lib/fieldClass';
 import { novaCommand, placeholder } from '../../../../lib/shell';
+import CliEquivalent from '@/components/ui/CliEquivalent';
+import OperationStatus from '@/components/ui/OperationStatus';
 
 interface ProposalCardProps {
   proposal: SealProposalSummary;
@@ -126,6 +128,11 @@ function ProposalCard({ proposal, onVerify, verifying, verifyResult }: ProposalC
           {verifying ? 'verifying…' : 'Verify SoD chain'}
         </button>
 
+        <OperationStatus
+          busy={verifying}
+          name="SoD chain verification"
+          done={verifyResult ? `SoD chain verification: ${verifyResult.bypass_used ? 'bypassed' : verifyResult.passed ? 'passed' : 'failed'}.` : null}
+        />
         {verifyResult && <VerifyResultPanel result={verifyResult} />}
       </div>
     </div>
@@ -282,11 +289,16 @@ export default function ProposalsPanel({ runIds }: { runIds: string[] }) {
         >
           {loading ? 'loading…' : 'Load proposals'}
         </button>
+        <OperationStatus
+          busy={loading}
+          name="Proposals"
+          done={loadedFor ? `Proposals: ${proposals.length === 0 ? 'none' : proposals.length} found.` : null}
+        />
       </div>
 
       {/* Error */}
       {proposalsError && (
-        <p className="text-xs text-[var(--color-status-failure)]">
+        <p role="alert" className="text-xs text-[var(--color-status-failure)]">
           Error: {proposalsError}
         </p>
       )}
@@ -311,6 +323,7 @@ export default function ProposalsPanel({ runIds }: { runIds: string[] }) {
               <span className="text-[var(--color-text)]">{loadedFor}</span>
             </p>
           )}
+          {loadedFor && <CliEquivalent command={novaCommand('nova seal verify', { args: [loadedFor] })} />}
           {proposals.map((proposal) => (
             <ProposalCard
               key={proposal.uuid}

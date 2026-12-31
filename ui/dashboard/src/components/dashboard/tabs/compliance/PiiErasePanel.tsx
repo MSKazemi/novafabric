@@ -11,6 +11,14 @@ import { FEATURE_CAPABILITY } from '../../../../lib/featureGate';
 import { novaCommand } from '../../../../lib/shell';
 import { ErrorBox } from '../../helpers';
 import OperationStatus from '@/components/ui/OperationStatus';
+import AuditRecordLost, { auditRecordLost } from './AuditRecordLost';
+
+// `nova pii erase` keeps a note of a destroyed key and writes its event later; a deferred or
+// held request has only its receipt.
+const UNAUDITED_ERASURE = 'The audit record of this erasure was not written. Do not repeat the erasure: the server keeps a note and writes the record at the next erasure or nova retention apply.';
+const UNAUDITED_REQUEST = 'The audit record of this request was not written. Its receipt is the only record: keep it.';
+// A held erasure is refused: there is an error text and no receipt to keep.
+const UNAUDITED_REFUSED = 'The audit record of this refused request was not written, and nothing was erased. The server log names the lost record.';
 
 // ---------- PII DEK crypto-shredding panel (nova pii erase — ADR-0069) ----------
 
@@ -20,7 +28,8 @@ export default function PiiErasePanel({ runIds }: { runIds: string[] }) {
   const [retentionMonths, setRetentionMonths] = useState<number | undefined>(undefined);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [noDek, setNoDek] = useState(false);
+  const [noDek, setNoDek] = useState<{ note?: string } | null>(null);
+  const [unaudited, setUnaudited] = useState<string | null>(null);
   const [result, setResult] = useState<Awaited<ReturnType<typeof api.piiErase>> | null>(null);
   const [mruSubjects, pushSubject] = useLocalMru('nova-pii-subjects');
   const gate = useActionAvailability(FEATURE_CAPABILITY.piiErase);
@@ -37,18 +46,23 @@ export default function PiiErasePanel({ runIds }: { runIds: string[] }) {
     setConfirming(null);
     setLoading(true);
     setError(null);
-    setNoDek(false);
+    setNoDek(null);
+    setUnaudited(null);
     setResult(null);
     api.piiErase(id, [], retentionMonths)
       .then(r => {
+        if (auditRecordLost(r)) setUnaudited(r.erased ? UNAUDITED_ERASURE : UNAUDITED_REQUEST);
         if (!r.ok && r.error === 'no DEK found') {
-          setNoDek(true);
+          setNoDek({ note: r.note });
         } else {
           pushSubject(id);
           setResult(r);
         }
       })
-      .catch(e => setError(e.message ?? String(e)))
+      .catch(e => {
+        if (auditRecordLost(e)) setUnaudited(UNAUDITED_REFUSED);
+        setError(e.message ?? String(e));
+      })
       .finally(() => setLoading(false));
   }
 
@@ -57,6 +71,14 @@ export default function PiiErasePanel({ runIds }: { runIds: string[] }) {
   const copiesLeft = result?.key_copies_may_remain ?? 0;
   const wholly = !!result?.erased && !result.not_erased?.length && !keysLeft && !textLeft && !copiesLeft;
   const receipt = result?.receipt as Record<string, unknown> | undefined;
+  // The status line says what the card says: a deferred or partial erasure is not "finished".
+  const spoken = noDek
+    ? `Erasure: no key is registered for this subject, so nothing was erased.${noDek.note ? ` ${noDek.note}` : ''}`
+    : !result?.ok ? null
+    : !result.erased ? 'Erasure: deferred, nothing is erased yet.'
+    : result.not_erased?.length ? 'Erasure: the key is destroyed, but the erasure is partial.'
+    : wholly ? 'Erasure: finished.'
+    : 'Erasure: the key is destroyed, but the erasure may be partial.';
 
   return (
     <section className="rounded-lg border border-[var(--color-border)] bg-[var(--color-bg-raised)] p-4 space-y-4">
@@ -108,7 +130,7 @@ export default function PiiErasePanel({ runIds }: { runIds: string[] }) {
         >
           {loading ? 'Erasing…' : 'Erase DEK…'}
         </button>
-        <OperationStatus busy={loading} name="Erasure" done={result != null && !error} />
+        <OperationStatus busy={loading} name="Erasure" done={spoken} />
       </div>
       <ActionGateNote availability={gate} />
 
@@ -130,6 +152,7 @@ export default function PiiErasePanel({ runIds }: { runIds: string[] }) {
         />
       )}
 
+      <AuditRecordLost>{unaudited}</AuditRecordLost>
       {error && (
         <ErrorBox size="compact" message={error} />
       )}
@@ -137,6 +160,7 @@ export default function PiiErasePanel({ runIds }: { runIds: string[] }) {
       {noDek && (
         <div className="text-xs text-[var(--color-status-warning)] bg-[color-mix(in_oklab,var(--color-status-warning)_8%,transparent)] border border-[color-mix(in_oklab,var(--color-status-warning)_25%,transparent)] rounded px-3 py-2">
           No DEK registered for this subject (subject may not have encrypted PII or was already erased)
+          {noDek.note && <p className="mt-1">{noDek.note}</p>}
         </div>
       )}
 

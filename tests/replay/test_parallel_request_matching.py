@@ -164,6 +164,15 @@ def test_parallel_calls_whose_dates_all_moved_are_not_faithful(
     assert "differ only in dates or times" in (check.note or "")
 
 
+def test_one_moved_date_is_enough_where_calls_finished_out_of_order(tmp_path: Path) -> None:
+    """The other call sends its recorded request: nothing says that all dates moved."""
+    events = _events(tmp_path, _SWAPPED, ["revenue for 2027-01-01", "revenue for 2026-12-01"])
+    assert _outcomes(events) == [("time_only", False), ("matched", False)]
+    assert _divergences(events) == []
+    check = _served_identity_check(events)
+    assert check is not None and check.equal is None
+
+
 def test_moved_dates_in_calls_that_finished_in_order_are_not_marked(tmp_path: Path) -> None:
     records = [
         _record("revenue for 2026-12-01", "one", ident="a", start=0, end=2),

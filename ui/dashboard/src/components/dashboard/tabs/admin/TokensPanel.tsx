@@ -8,6 +8,7 @@ import Modal from '../../../ui/primitives/Modal';
 import { FIELD_EDGE } from '../../../../lib/fieldClass';
 import { ErrorBox } from '../../helpers';
 import OperationStatus from '@/components/ui/OperationStatus';
+import { useToast } from '../../../../lib/ToastContext';
 
 export function IssueTokenDialog({
   onClose,
@@ -162,12 +163,15 @@ export function TokenRow({
   const [confirming, setConfirming] = useState(false);
   const [revoking, setRevoking] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  // The dialog says the start. The list is read again afterwards, so the end is said by the page's announcer.
+  const { announce } = useToast();
 
   const handleRevoke = async () => {
     setRevoking(true);
     setError(null);
     try {
       await api.revokeToken(token.fingerprint);
+      announce(`Token ${token.label}: revoked.`);
       onRevoked();
     } catch (e) {
       setError((e as Error).message);

@@ -6,6 +6,7 @@ import { api } from '../../../../lib/api';
 import { SuggestInput } from '../../../ui/SuggestInput';
 import CopyButton from '../../../ui/CopyButton';
 import { FIELD_EDGE } from '../../../../lib/fieldClass';
+import OperationStatus from '@/components/ui/OperationStatus';
 
 interface MerkleLogResult {
   consistent: boolean;
@@ -93,8 +94,9 @@ export default function MerkleLogVerifyPanel({ runIds }: { runIds: string[] }) {
         </div>
       </div>
 
+      <OperationStatus busy={loading} name="Merkle log verification" done={result ? (result.consistent ? 'Merkle log verification: the log is consistent.' : 'Merkle log verification: the log is inconsistent.') : null} />
       {error && (
-        <p className="text-xs text-[var(--color-status-failure)]">Error: {error}</p>
+        <p role="alert" className="text-xs text-[var(--color-status-failure)]">Error: {error}</p>
       )}
 
       {result && (

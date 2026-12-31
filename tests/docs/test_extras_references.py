@@ -191,6 +191,27 @@ def test_no_phantom_extra_references_in_src_docs_web() -> None:
     )
 
 
+def test_uv_extra_flags_in_docs_and_examples_name_real_extras() -> None:
+    """``--extra <name>`` fails in uv unless the name is an optional dependency.
+
+    ``dev`` is a dependency group, which uv installs without a flag.
+    """
+    known_extras = _known_extras()
+    names = tracked_paths(REPO_ROOT, "docs", "examples")
+    offenders: dict[str, set[str]] = {}
+    seen: set[str] = set()
+    for name in names:
+        path = REPO_ROOT / name
+        if path.suffix != ".md" or name.startswith("docs/releases/"):
+            continue
+        used = set(re.findall(r"--extra[ =]([a-z0-9][a-z0-9_-]*)", path.read_text("utf-8")))
+        seen |= used
+        if used - known_extras:
+            offenders[name] = used - known_extras
+    assert seen, "found no `--extra` flag to check; the scan may be broken"
+    assert not offenders, f"`--extra` names no optional dependency: {offenders!r}"
+
+
 def test_evidence_fabric_import_error_hints_name_real_extras() -> None:
     """Every ``pip install novafabric[...]`` hint raised by evidence_fabric's
     lazy-import ``ImportError`` handlers must name a real, resolvable extra.

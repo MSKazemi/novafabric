@@ -28,7 +28,7 @@ The rows marked 0.124.0 need NovaFabric 0.124.0 or later. The published release 
 | [Import human feedback](#importing-human-feedback) as scores (`import_feedback`) | experimental | 0.124.0 | 3.19.0 |
 | [Export a capsule over OTLP](#exporting-a-capsule-over-otlp) (`export_capsule`) | experimental | 0.121.0 | 3.19.0, through the two rows below |
 | Send it to MLflow tracing (`export_to_mlflow`) | experimental | 0.124.0 | 3.19.0 |
-| Retry, queue and receipt for that export (`otlp_delivery`) | experimental | 0.124.0 | 3.19.0 |
+| Retry, queue and receipt for that export (`otlp_delivery`). The queue was not run against MLflow, only its single-capsule delivery | experimental | 0.124.0 | 3.19.0 |
 | [Import MLflow traces over OTLP](#importing-mlflow-traces-over-otlp) into a capsule | experimental | 0.60.0 | 3.19.0 |
 | [Record the prompt version a run loaded](#recording-the-prompt-version-a-run-loaded) (`record.external_prompt`) | experimental | 0.129.0 | 3.19.0 |
 | [Drift trigger over saved score receipts](#drift-trigger-over-saved-receipts) (`evaluate_trigger`) | experimental | 0.129.0 | 3.19.0 |
@@ -37,8 +37,9 @@ The rows marked 0.124.0 need NovaFabric 0.124.0 or later. The published release 
 | [Regression alarm over saved receipts](#regression-alarm-over-saved-receipts) (`score_window`, `window_alarm`) | experimental | 0.124.0 | Not needed |
 | [Receipts beside a Ray Train run](ray-train.md#put-mlflow-beside-the-run) (`reconcile_train_mlflow`) | experimental | 0.129.0 | Not needed |
 | [Name the registered model version](mlflow-registry.md) a run used, in the capsule or in a signed statement (`record_registered_model`, `attest_model_version`) | experimental | 0.124.0 | 3.19.0 |
-| [Compare a run with a capsule](../cli-reference.md#nova-evidence-experimental-v0500-adr-0087) (`nova evidence completeness --coverage --mlflow-run`, `compare_run`) | experimental | 0.124.0 | 3.19.0 |
+| [Compare a run with a capsule](../cli-reference.md#nova-evidence-experimental-v0500-adr-0087) (`nova evidence completeness --coverage --mlflow-run`, `compare_run`). Only `compare_run` was run against MLflow; the `nova` options were tested with a stand-in client | experimental | 0.124.0 | 3.19.0 |
 | [Proof card](proof-card.md): a summary of one offline verification, which you log on a run with your own client (`build_proof_card`) | experimental | 0.124.0 | 3.19.0 |
+| [From a failing trace to a replayed fix](../../examples/mlflow-trace-to-fix/README.md): an example with made-up data, not a function. Its `run.py` simulates MLflow; the live check runs its agents, checks and handoff. The handoff (`handoff.py`) needs 0.129.0 | experimental | 0.124.0 | 3.19.0 |
 | A `nova` command to link, publish, import or export, or an `mlflow` extra of the `novafabric` package | not available | — | — |
 
 NovaFabric sends no metrics, parameters, models or artifacts to MLflow and writes no feedback back.

@@ -9,6 +9,7 @@ import { FIELD_EDGE } from '../../../../lib/fieldClass';
 import UnsealedBadge from '../runs/UnsealedBadge';
 import { CAPSULE_PLACEHOLDER, MISSING_SEAL_WORDS, buildTrustChecks, logInclusionOk, missingSeal } from '../../trust/checks';
 import { novaCommand, pathWord } from '../../../../lib/shell';
+import OperationStatus from '@/components/ui/OperationStatus';
 
 function CheckRow({ id, label, ok, why }: { id: string; label: string; ok: boolean | null | undefined; why?: string }) {
   if (ok === undefined) return null;
@@ -37,6 +38,21 @@ function CheckRow({ id, label, ok, why }: { id: string; label: string; ok: boole
       </span>
     </div>
   );
+}
+
+/** The verdict in one sentence, for the status line: a partial check is not a pass. */
+function capsuleVerdict(r: CapsuleVerifyResult): string {
+  const say = (verdict: string) => `Capsule verification${verdict}.`;
+  if (r.sealed === false) return say(r.tampered || r.inconsistent ? ' failed' : ': no seal, so nothing was verified');
+  if (r.configured === false && r.signature_ok === undefined) return say(': sealed, but not verifiable here');
+  if (!r.valid) return say(' failed');
+  const gaps = [
+    r.sealer_log === 'unverifiable-other-version' ? "the sealer's log is not verified" : null,
+    r.timestamp_ok === null ? 'the timestamp was not checked'
+      : r.timestamp_trust === 'unanchored' ? 'the timestamp is not anchored' : null,
+    logInclusionOk(r) === null ? 'the Merkle log inclusion was not checked' : null,
+  ].filter(Boolean);
+  return say(gaps.length ? ` passed, but ${gaps.join(' and ')}` : ' passed');
 }
 
 export default function CapsuleVerifyPanel({ runIds }: { runIds: string[] }) {
@@ -123,8 +139,9 @@ export default function CapsuleVerifyPanel({ runIds }: { runIds: string[] }) {
         Reproduces these checks offline. Replace {CAPSULE_PLACEHOLDER} with the run’s capsule directory.
       </p>
 
+      <OperationStatus busy={loading} name="Capsule verification" done={result ? capsuleVerdict(result) : null} />
       {error && (
-        <p className="text-xs text-[var(--color-status-failure)]">Error: {error}</p>
+        <p role="alert" className="text-xs text-[var(--color-status-failure)]">Error: {error}</p>
       )}
 
       {result && (

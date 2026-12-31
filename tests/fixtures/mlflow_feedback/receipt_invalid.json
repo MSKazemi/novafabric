@@ -1,0 +1,73 @@
+{
+  "an unknown status": {
+    "schema_version": "0.1.0",
+    "mlflow_trace_id": "tr-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "subject": "sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+    "items": [
+      {
+        "status": "approved",
+        "assessment_id": "a-0",
+        "score_id": "01J00000000000000000000000",
+        "rationale": null,
+        "rationale_digest": "hmac-sha256:0f1e2d3c:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+      }
+    ]
+  },
+  "a field the receipt does not have": {
+    "schema_version": "0.1.0",
+    "mlflow_trace_id": "tr-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "subject": "sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+    "items": [
+      {
+        "status": "imported",
+        "assessment_id": "a-0",
+        "score_id": "01J00000000000000000000000",
+        "rationale": null,
+        "rationale_digest": "hmac-sha256:0f1e2d3c:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+      }
+    ],
+    "consent_state": "granted"
+  },
+  "a field an item does not have": {
+    "schema_version": "0.1.0",
+    "mlflow_trace_id": "tr-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "subject": "sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+    "items": [
+      {
+        "status": "imported",
+        "assessment_id": "a-0",
+        "score_id": "01J00000000000000000000000",
+        "rationale": null,
+        "rationale_digest": "hmac-sha256:0f1e2d3c:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "reviewer": "someone"
+      }
+    ]
+  },
+  "a later receipt version": {
+    "schema_version": "0.2.0",
+    "mlflow_trace_id": "tr-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "subject": "sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+    "items": [
+      {
+        "status": "imported",
+        "assessment_id": "a-0",
+        "score_id": "01J00000000000000000000000",
+        "rationale": null,
+        "rationale_digest": "hmac-sha256:0f1e2d3c:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+      }
+    ]
+  },
+  "no subject": {
+    "schema_version": "0.1.0",
+    "mlflow_trace_id": "tr-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "items": [
+      {
+        "status": "imported",
+        "assessment_id": "a-0",
+        "score_id": "01J00000000000000000000000",
+        "rationale": null,
+        "rationale_digest": "hmac-sha256:0f1e2d3c:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+      }
+    ]
+  }
+}

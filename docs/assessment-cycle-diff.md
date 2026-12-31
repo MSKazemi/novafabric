@@ -26,7 +26,10 @@ Path("q2.json").write_text(json.dumps(signed_q2))
 
 Capture each run with the name your cycle file uses as `system_id`
 (`nova capture --system-id demo-support-agent`, or `NOVAFABRIC_SYSTEM_ID`), so that the
-comparison can check which system a bundle comes from. Then put the Evidence Bundles of each cycle in a directory of their own, and give the public keys you
+comparison can check which system a bundle comes from. Choose a name that does not look like a
+secret: a name that holds 64 lowercase hexadecimal digits in a row is refused at capture, also after
+a prefix such as `model-` (`sha256:<hex>` is accepted). Then put the Evidence Bundles of each cycle in
+a directory of their own, and give the public keys you
 already trust: one for the cycle files and one for the bundles. A key counts only for the use you
 give it for; if one signer signed both, give its key twice.
 

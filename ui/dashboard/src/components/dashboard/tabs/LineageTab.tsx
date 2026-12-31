@@ -311,7 +311,7 @@ export function LineageImportPanel({ runIds }: { runIds: string[] }) {
   const gate = useActionAvailability(FEATURE_CAPABILITY.lineageImport);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [result, setResult] = useState<{ ok: boolean; imported: number; skipped: number; file_count: number; note: string; seal_invalid_runs?: string[] } | null>(null);
+  const [result, setResult] = useState<Awaited<ReturnType<typeof api.lineageImport>> | null>(null);
 
   const run = useCallback(async () => {
     const path = capsulePath.trim();
@@ -329,6 +329,10 @@ export function LineageImportPanel({ runIds }: { runIds: string[] }) {
     }
   }, [capsulePath]);
 
+  // A folder is in one of these lists, and an import can succeed and still leave it out.
+  const leftOut = (result?.folders_without_capsule_yaml?.length ?? 0)
+    + (result?.folders_unreadable?.length ?? 0)
+    + (result?.folders_with_running_capture?.length ?? 0);
   // The server reads a value without a slash as a run id, which the CLI does not take.
   const cliCmd = novaCommand('nova lineage import', {
     args: [pathWord(capsulePath.includes('/') ? capsulePath : '')],
@@ -374,6 +378,14 @@ export function LineageImportPanel({ runIds }: { runIds: string[] }) {
       >
         {loading ? 'importing…' : 'Import'}
       </button>
+      <OperationStatus
+        busy={loading}
+        name="Lineage import"
+        done={!result ? null
+          : !result.ok ? 'Lineage import: failed.'
+          : result.seal_invalid_runs?.length ? 'Lineage import: finished, but not every seal verifies.'
+          : `Lineage import: successful, ${result.imported} imported${leftOut ? `, ${leftOut} folder${leftOut === 1 ? '' : 's'} not imported` : ''}.`}
+      />
       <ActionGateNote availability={gate} />
 
       {error && (
@@ -505,6 +517,13 @@ export function OpenLineageExportPanel({ runIds }: { runIds: string[] }) {
       >
         {loading ? 'building…' : 'Export events'}
       </button>
+      <OperationStatus
+        busy={loading}
+        name="OpenLineage export"
+        done={!result ? null
+          : !result.ok ? `OpenLineage export: failed. ${result.error ?? ''}`.trim()
+          : `OpenLineage export: ${result.event_count} event${result.event_count === 1 ? '' : 's'}${result.skipped_lines ? ', and some lines could not be read' : ''}.`}
+      />
 
       {/* CLI reference */}
       <div className="relative rounded border border-[var(--color-border)] bg-[var(--color-bg-sunken)] pl-3 pr-24 py-2">

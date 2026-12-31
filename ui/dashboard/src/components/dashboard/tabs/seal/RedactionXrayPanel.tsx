@@ -17,6 +17,7 @@ import CapabilityGate from '../../../ui/CapabilityGate';
 import { FEATURE_CAPABILITY } from '../../../../lib/featureGate';
 import { FIELD_EDGE } from '../../../../lib/fieldClass';
 import EmptyState from '../../../ui/EmptyState';
+import { useSpokenEnd } from '@/components/ui/useStartAnnouncement';
 
 const STATE_TONE: Record<FieldState, BadgeTone> = {
   clear: 'neutral',
@@ -108,6 +109,10 @@ function RedactionXrayPanelBody({ runIds }: { runIds: string[] }) {
   // The id the result on screen was asked for: hidden once the field names another.
   const [askedFor, setAskedFor] = useState('');
   const report = askedFor === runId.trim() ? xray.result : null;
+  const fields = xray.result?.fields.length ?? 0;
+  useSpokenEnd(xray.pending, xray.result && !xray.error
+    ? (fields === 0 ? 'Redaction X-ray: no scan metadata for this capsule.' : `Redaction X-ray: ${fields} field${fields === 1 ? '' : 's'}.`)
+    : null);
   const ask = () => {
     const id = runId.trim();
     if (!id) return;
@@ -127,17 +132,17 @@ function RedactionXrayPanelBody({ runIds }: { runIds: string[] }) {
       capBadge="ADR-0174"
       subtitle="Field-protection overlay. Paths and states only — a field value is never returned by this API."
       cli="nova redaction-xray --capsule CAPSULE_DIR"
-      form={
+      form={(submit) => (
         <SuggestInput
           aria-label="Run ID for the redaction X-ray"
           value={runId}
           onChange={setRunId}
           suggestions={runIds}
-          onEnter={ask}
+          onEnter={submit}
           placeholder="capsule run_id"
           className={`${FIELD_EDGE} w-full text-xs rounded bg-[var(--color-bg-sunken)] px-2.5 py-1.5 font-mono focus:outline-none`}
         />
-      }
+      )}
       onSubmit={ask}
       submitLabel="Scan fields"
       submitDisabled={!runId.trim()}

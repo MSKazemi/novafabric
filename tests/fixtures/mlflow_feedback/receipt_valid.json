@@ -1,0 +1,91 @@
+{
+  "schema_version": "0.1.0",
+  "mlflow_trace_id": "tr-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "subject": "sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+  "items": [
+    {
+      "status": "imported",
+      "assessment_id": "a-0",
+      "score_id": "01J00000000000000000000000",
+      "rationale": null,
+      "rationale_digest": "hmac-sha256:0f1e2d3c:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+    },
+    {
+      "status": "already_imported",
+      "assessment_id": "a-1",
+      "score_id": null,
+      "rationale": null,
+      "rationale_digest": null
+    },
+    {
+      "status": "revised",
+      "assessment_id": "a-2",
+      "score_id": "01J00000000000000000000002",
+      "rationale": null,
+      "rationale_digest": null
+    },
+    {
+      "status": "withdrawn",
+      "assessment_id": "a-3",
+      "score_id": "01J00000000000000000000003",
+      "rationale": null,
+      "rationale_digest": null
+    },
+    {
+      "status": "reinstated",
+      "assessment_id": "a-4",
+      "score_id": "01J00000000000000000000004",
+      "rationale": null,
+      "rationale_digest": null
+    },
+    {
+      "status": "conflict",
+      "assessment_id": "a-5",
+      "score_id": null,
+      "rationale": null,
+      "rationale_digest": null
+    },
+    {
+      "status": "rejected",
+      "assessment_id": "a-6",
+      "score_id": null,
+      "rationale": null,
+      "rationale_digest": null
+    },
+    {
+      "status": "digest_unavailable",
+      "assessment_id": "a-7",
+      "score_id": null,
+      "rationale": null,
+      "rationale_digest": null
+    },
+    {
+      "status": "skipped_not_human",
+      "assessment_id": "a-8",
+      "score_id": null,
+      "rationale": null,
+      "rationale_digest": null
+    },
+    {
+      "status": "skipped_unsupported_value",
+      "assessment_id": "a-9",
+      "score_id": null,
+      "rationale": null,
+      "rationale_digest": null
+    },
+    {
+      "status": "skipped_overridden",
+      "assessment_id": "a-10",
+      "score_id": null,
+      "rationale": null,
+      "rationale_digest": null
+    },
+    {
+      "status": "skipped_no_id",
+      "assessment_id": null,
+      "score_id": null,
+      "rationale": null,
+      "rationale_digest": null
+    }
+  ]
+}

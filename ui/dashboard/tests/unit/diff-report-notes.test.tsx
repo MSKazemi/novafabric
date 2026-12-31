@@ -11,7 +11,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 
 import { adaptDiffReport } from '@/components/dashboard/tabs/DiffTab';
 import AlignedDiffView from '@/components/diff/AlignedDiffView';
-import { DiffSection } from '@/components/replay/ReplayViewer';
+import { DiffSection } from '@/components/replay/DiffSection';
 
 afterEach(cleanup);
 

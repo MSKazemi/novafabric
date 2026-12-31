@@ -7,6 +7,7 @@
  * fetches, and composition. Extracted verbatim from the former 1.6K-line
  * monolith — behavior frozen; same default export + props.
  */
+import { useRetry } from '../../../lib/useRetry';
 import { useState, useEffect, useMemo, useCallback } from 'react';
 import { api } from '../../../lib/api';
 import type { AssetSummary, RegistrationSuggestion } from '../../../lib/api';
@@ -107,7 +108,7 @@ export default function RegistryTab({
   // Quick-pick suggestions shown inside the Register dialog
   const [registerSuggestions, setRegisterSuggestions] = useState<RegistrationSuggestion[]>([]);
   const [registerSuggestionsError, setRegisterSuggestionsError] = useState<string | null>(null);
-  const [registerSuggestionsTry, setRegisterSuggestionsTry] = useState(0);
+  const registerRetry = useRetry();
 
   const loadSuggestions = useCallback(() => {
     api.getSuggestions(10)
@@ -141,8 +142,9 @@ export default function RegistryTab({
     setRegisterSuggestionsError(null);
     api.getSuggestions(8)
       .then((r) => setRegisterSuggestions(r.suggestions))
-      .catch((e) => { setRegisterSuggestions([]); setRegisterSuggestionsError((e as Error).message); });
-  }, [registerOpen, registerSuggestionsTry]);
+      .catch((e) => { setRegisterSuggestions([]); setRegisterSuggestionsError((e as Error).message); })
+      .finally(registerRetry.settled);
+  }, [registerOpen, registerRetry.attempt, registerRetry.settled]);
 
   const onSuggestionRegister = useCallback(async (yaml: string) => {
     setSuggestionRegisterBusy(true);
@@ -320,7 +322,8 @@ export default function RegistryTab({
         setYaml={actions.setRegisterYaml}
         suggestions={registerSuggestions}
         suggestionsError={registerSuggestionsError}
-        onRetrySuggestions={() => setRegisterSuggestionsTry((n) => n + 1)}
+        retryingSuggestions={registerRetry.retrying}
+        onRetrySuggestions={registerRetry.retry}
         busy={actions.registerBusy}
         onConfirm={actions.onRegisterConfirm}
         onCancel={() => actions.setRegisterOpen(false)}

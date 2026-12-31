@@ -12,6 +12,7 @@ import { FIELD_EDGE } from '../../../../lib/fieldClass';
 import ActionGateNote, { useActionAvailability } from '../../../ui/ActionGateNote';
 import { FEATURE_CAPABILITY } from '../../../../lib/featureGate';
 import { novaCommand, orPlaceholder } from '../../../../lib/shell';
+import OperationStatus from '@/components/ui/OperationStatus';
 
 export default function SigstoreSignPanel({ runIds }: { runIds: string[] }) {
   const [capsuleId, setCapsuleId] = useState('');
@@ -135,8 +136,9 @@ export default function SigstoreSignPanel({ runIds }: { runIds: string[] }) {
       {/* The server stays authoritative: a 501 after the fact gets the same state. */}
       {notInstalled && !sigstoreMissing && unavailable}
 
+      <OperationStatus busy={loading} name="Sigstore signing" done={result ? result.ok || 'Sigstore signing failed.' : null} />
       {error && (
-        <p className="text-xs text-[var(--color-status-failure)]">Error: {error}</p>
+        <p role="alert" className="text-xs text-[var(--color-status-failure)]">Error: {error}</p>
       )}
 
       {result && (

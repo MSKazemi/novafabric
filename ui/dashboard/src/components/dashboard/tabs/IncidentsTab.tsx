@@ -30,6 +30,7 @@ import { FIELD_EDGE } from '../../../lib/fieldClass';
 import PartNotice from '../../ui/PartNotice';
 import { useOutage } from '../../../lib/useOutage';
 import { openIncidentBadge } from '../incidents/openBadge';
+import { useSpokenEnd } from '@/components/ui/useStartAnnouncement';
 
 const NEXT_STATUS: Record<string, IncidentTarget | null> = { open: 'reported', reported: 'closed', closed: null };
 
@@ -207,6 +208,8 @@ export default function IncidentsTab({ onCountChange, serverReachable = true }: 
     (id: string, fmt: 'aim' | 'nis2') => api.incidentExport(id, fmt),
     { silentSuccess: true },
   );
+  useSpokenEnd(exportInc.pending, exportInc.result?.report && !exportInc.error
+    ? `Incident export (${exportInc.result.format}): the report is shown.` : null);
 
   const columns = useMemo<Column<IncidentView>[]>(() => [
     { key: 'title', header: 'Title', className: 'flex-1', sortValue: (r) => r.title,

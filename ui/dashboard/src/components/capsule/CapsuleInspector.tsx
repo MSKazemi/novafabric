@@ -1,7 +1,6 @@
 import { Component, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
 import { clsx } from 'clsx';
-import { capsules } from '../../lib/fixtures';
 import { durationText, recordedDuration, statedPrompt } from './callFacts';
 import { api } from '../../lib/api';
 import type { RunSummary } from '../../lib/api';
@@ -50,17 +49,16 @@ type FileKey = 'capsule.yaml' | 'trace.jsonl' | 'model-calls.jsonl' | 'tool-call
 interface FileMeta {
   key: FileKey;
   label: string;
-  size: string;
   language: 'yaml' | 'jsonl' | 'json' | 'env';
 }
 
 const FILES: FileMeta[] = [
-  { key: 'capsule.yaml', label: 'capsule.yaml', size: '1.8 KB', language: 'yaml' },
-  { key: 'trace.jsonl', label: 'trace.jsonl', size: '0.6 KB', language: 'jsonl' },
-  { key: 'model-calls.jsonl', label: 'model-calls.jsonl', size: '1.2 KB', language: 'jsonl' },
-  { key: 'tool-calls.jsonl', label: 'tool-calls.jsonl', size: '0.9 KB', language: 'jsonl' },
-  { key: 'env.lock', label: 'env.lock', size: '4.7 KB', language: 'env' },
-  { key: 'redaction-proof.json', label: 'redaction-proof.json', size: '1.9 KB', language: 'json' },
+  { key: 'capsule.yaml', label: 'capsule.yaml', language: 'yaml' },
+  { key: 'trace.jsonl', label: 'trace.jsonl', language: 'jsonl' },
+  { key: 'model-calls.jsonl', label: 'model-calls.jsonl', language: 'jsonl' },
+  { key: 'tool-calls.jsonl', label: 'tool-calls.jsonl', language: 'jsonl' },
+  { key: 'env.lock', label: 'env.lock', language: 'env' },
+  { key: 'redaction-proof.json', label: 'redaction-proof.json', language: 'json' },
 ];
 
 interface IOFileMeta {
@@ -80,9 +78,18 @@ interface CapsuleData {
   outputs?: IOFileMeta[];
 }
 
+/** What the showcase shows for the files the dashboard does not read from a run. */
+export interface CapsuleSample {
+  envLock: string;
+  redactionProof: string;
+  sizes: Record<FileKey, string>;
+}
+
 interface CapsuleInspectorProps {
-  /** Optional capsule to inspect. Falls back to the showcase fixture (RUN_A). */
-  capsuleData?: CapsuleData;
+  /** The capsule to inspect. */
+  capsuleData: CapsuleData;
+  /** Set when the records are the showcase's samples, not a run the server holds. */
+  sample?: CapsuleSample;
   /** When provided, shows a "Compare against…" button. Called with (thisRunId, selectedRunId). */
   onCompareTo?: (a: string, b: string) => void;
 }
@@ -121,7 +128,7 @@ function pickerOutcome(r: RunSummary): keyof typeof OUTCOME_TONE {
   return r.status === 'success' ? 'success' : 'unknown';
 }
 
-export default function CapsuleInspector({ capsuleData, onCompareTo }: CapsuleInspectorProps = {}) {
+export default function CapsuleInspector({ capsuleData, onCompareTo, sample }: CapsuleInspectorProps) {
   const [active, setActive] = useState<FileKey>('capsule.yaml');
   const [hoveredSpan, setHoveredSpan] = useState<string | null>(null);
   const [validation, setValidation] = useState<null | { ok: boolean; durationMs: number; errors?: Array<{ path: string; message: string; keyword: string }> }>(null);
@@ -142,15 +149,10 @@ export default function CapsuleInspector({ capsuleData, onCompareTo }: CapsuleIn
   const pickerRef = useRef<HTMLDivElement>(null);
   const runsLoadedRef = useRef(false);
 
-  const data: CapsuleData = useMemo(() => {
-    if (capsuleData) {
-      return {
-        ...capsuleData,
-        capsuleYaml: capsuleData.capsuleYaml || makeYamlFromManifest(capsuleData.capsule),
-      };
-    }
-    return capsules.RUN_A;
-  }, [capsuleData]);
+  const data: CapsuleData = useMemo(() => ({
+    ...capsuleData,
+    capsuleYaml: capsuleData.capsuleYaml || makeYamlFromManifest(capsuleData.capsule),
+  }), [capsuleData]);
 
   const onValidate = () => {
     const result = validateCapsule(data.capsule);
@@ -164,8 +166,8 @@ export default function CapsuleInspector({ capsuleData, onCompareTo }: CapsuleIn
   const outputFiles = data.outputs ?? [];
 
   const runId = data.runId ?? (data.capsule as { run_id?: string }).run_id ?? '';
-  /** A real run (RunInspector) rather than the showcase fixture. */
-  const isLive = capsuleData !== undefined;
+  /** A real run (RunInspector) rather than the showcase's samples. */
+  const isLive = sample === undefined;
 
   useEffect(() => {
     if (!isLive || active !== 'redaction-proof.json' || !runId) return;
@@ -252,8 +254,8 @@ export default function CapsuleInspector({ capsuleData, onCompareTo }: CapsuleIn
                 )}
               >
                 <span className="font-mono truncate">{f.label}</span>
-                {!isLive && (
-                  <span className="text-[10px] text-[var(--color-text-faint)] shrink-0">{f.size}</span>
+                {sample && (
+                  <span className="text-[10px] text-[var(--color-text-faint)] shrink-0">{sample.sizes[f.key]}</span>
                 )}
               </button>
             </li>
@@ -450,30 +452,8 @@ export default function CapsuleInspector({ capsuleData, onCompareTo }: CapsuleIn
             </p>
           )}
 
-          {active === 'env.lock' && ioFile === null && !isLive && (
-            <pre className="whitespace-pre text-[var(--color-text-muted)]">
-{`# Showcase sample — not a recorded run
-`}
-{`schema_version: 0.1.0
-host:
-  arch: x86_64
-  os: Linux 6.14.0
-  python: 3.12.4
-  cpu_count: 16
-  memory_bytes: 67108864000
-  gpu: null
-runtime:
-  novafabric: 0.6.12
-  openai: 1.55.0
-  anthropic: 0.45.0
-  mcp: 1.2.1
-  pydantic: 2.10.4
-  requests: 2.32.3
-locale:
-  LANG: C.UTF-8
-  TZ: UTC
-captured_at: "2026-04-15T10:00:00+00:00"`}
-            </pre>
+          {active === 'env.lock' && ioFile === null && sample && (
+            <pre className="whitespace-pre text-[var(--color-text-muted)]">{sample.envLock}</pre>
           )}
 
           {active === 'redaction-proof.json' && ioFile === null && isLive && (
@@ -488,26 +468,8 @@ captured_at: "2026-04-15T10:00:00+00:00"`}
                   : <p className="text-[var(--color-text-faint)] text-xs">loading…</p>
           )}
 
-          {active === 'redaction-proof.json' && ioFile === null && !isLive && (
-            <pre className="whitespace-pre text-[var(--color-text-muted)]">
-{`// Showcase sample — not a recorded run
-{
-  "schema_version": "0.1.0",
-  "scanner": "novafabric.redact@0.6.12",
-  "scanned_at": "2026-04-15T10:00:04+00:00",
-  "findings": [],
-  "rules_applied": [
-    "openai.api_key",
-    "anthropic.api_key",
-    "github.token",
-    "aws.access_key",
-    "generic.password",
-    "generic.bearer_token"
-  ],
-  "redaction_strategy": "replace-with-placeholder",
-  "chain_hash": "a3f8c4e9b1d6f2a7c5e8b1d4f9a2c7e0b3d6f9a2c5e8b1d4f7a0c3e6b9d2f5"
-}`}
-            </pre>
+          {active === 'redaction-proof.json' && ioFile === null && sample && (
+            <pre className="whitespace-pre text-[var(--color-text-muted)]">{sample.redactionProof}</pre>
           )}
 
           {ioFile !== null && (

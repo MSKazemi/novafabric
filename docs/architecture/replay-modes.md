@@ -1468,13 +1468,15 @@ another order at replay, also when they differ only in dates. A loop whose dates
 move on by one run is not such a ring, because its newest date is in no record.
 Rings of more than 64 requests are not followed.
 
-**Dates that all moved.** When each sent request differs from every record in dates
-or times only, nothing says which call a reply belongs to. Where requests that are
-the same apart from dates and times were answered differently and finished in another
-order than they were made, the `served_call_identity` check is `null` and the verdict
-is not `faithful`. No divergence is reported and the note stays
-`request changed: time values only`. **Not detected:** calls that finished in the
-order they were made and are made in another order at replay with every date moved.
+**Moved dates.** When a sent request differs from the record at its position in
+dates or times only, nothing may say which call that reply belongs to. Where another
+recorded request that is the same apart from dates and times was answered
+differently, and the two calls finished in another order than they were made, the
+`served_call_identity` check is `null` and the verdict is not `faithful`. One moved
+date is enough; the other calls may send their recorded requests. No divergence is
+reported and the note stays `request changed: time values only`. **Not detected:**
+calls that finished in the order they were made and are made in another order at
+replay, when a moved date leaves no ring of exchanged requests.
 
 Calls that overlap but finish in the order they were made (one after another, a
 stream left open until the next call, a prefetch loop) keep their replies and are
@@ -1487,7 +1489,7 @@ a day later is noted as time values only.
   and differs in more than dates and times, for example parallel calls with different
   prompts that each name the current date: the request check lists the differences but
   does not decide the verdict (without the flag each one is `model_request_mismatch`;
-  for requests that differ only in dates and times, see **Dates that all moved**);
+  for requests that differ only in dates and times, see **Moved dates**);
 - when a moved date makes a request read exactly like the record it is given;
 - between two calls that finished in the order they were made, also when one request is
   exactly the other record's (a hedged request replayed on a later date);

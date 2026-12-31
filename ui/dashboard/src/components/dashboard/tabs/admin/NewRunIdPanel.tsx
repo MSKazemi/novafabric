@@ -7,6 +7,7 @@ import CopyButton from '../../../ui/CopyButton';
 import { Panel, SectionHeading } from './helpers';
 import { shellQuote } from '../../../../lib/shell';
 import { ErrorBox } from '../../helpers';
+import OperationStatus from '@/components/ui/OperationStatus';
 
 export default function NewRunIdPanel() {
   const [runId, setRunId] = useState<string | null>(null);
@@ -58,6 +59,7 @@ export default function NewRunIdPanel() {
             </div>
           )}
         </div>
+        <OperationStatus busy={loading} name="New run id" done={runId != null && !err} />
         {err && <ErrorBox size="compact" message={err} />}
       </div>
     </Panel>

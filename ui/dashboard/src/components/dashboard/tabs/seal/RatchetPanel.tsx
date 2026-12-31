@@ -7,6 +7,9 @@ import { useMutation } from '../../../../lib/useMutation';
 import { FIELD_EDGE } from '../../../../lib/fieldClass';
 import { ActionGateNotes, useActionAvailability } from '../../../ui/ActionGateNote';
 import { FEATURE_CAPABILITY } from '../../../../lib/featureGate';
+import CliEquivalent from '@/components/ui/CliEquivalent';
+import { novaCommand, orPlaceholder } from '@/lib/shell';
+import { useSpokenEnd } from '@/components/ui/useStartAnnouncement';
 
 /** Forward-secure per-node signing key ratchet (ADR-0089). */
 export default function RatchetPanel() {
@@ -18,6 +21,9 @@ export default function RatchetPanel() {
     silentSuccess: true,
     onSuccess: (r) => { setState(r.state ?? null); setEpochs(r.registry_epochs ?? []); },
   });
+  useSpokenEnd(status.pending, status.result && !status.error
+    ? (status.result.state ? `Ratchet status: epoch ${String(status.result.state.epoch ?? 'not recorded')}.` : 'Ratchet status: no state for this node.')
+    : null);
   const init = useMutation((id: string) => api.ratchetInit(id), {
     successMessage: 'Ratchet initialised', onSuccess: (r) => setState(r.state ?? null),
   });
@@ -49,6 +55,8 @@ export default function RatchetPanel() {
           Rotate
         </ActionButton>
       </div>
+      <CliEquivalent command={novaCommand('nova seal ratchet init', { options: [['--node-id', orPlaceholder(id, 'node_id')]] })} />
+      <CliEquivalent command={novaCommand('nova seal ratchet rotate', { options: [['--node-id', orPlaceholder(id, 'node_id')]] })} />
       <ActionGateNotes gates={[initGate, rotateGate]} />
       {state && (
         <div className="rounded border border-[var(--color-border)] bg-[var(--color-bg-sunken)] p-3 text-xs font-mono space-y-1">

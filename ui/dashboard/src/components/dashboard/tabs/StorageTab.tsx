@@ -30,6 +30,7 @@ import { Loading } from '../helpers';
 import EmptyState from '../../ui/EmptyState';
 import { DataStateBadge } from '../triage/StateBadge';
 import { useOutage } from '../../../lib/useOutage';
+import { useSpokenEnd } from '@/components/ui/useStartAnnouncement';
 
 function Stat({ label, value, mark }: { label: string; value: React.ReactNode; mark?: React.ReactNode }) {
   return (
@@ -166,6 +167,8 @@ export default function StorageTab({ serverReachable = true }: { serverReachable
   const rebuild = useMutation(() => api.rebuildMetadataDb(), {
     successMessage: (r) => `Rebuilt — ${r.capsules_found ?? 0} capsules`,
   });
+  useSpokenEnd(validate.pending, validate.result?.ok && !validate.error ? 'WORM setup check: valid.' : null);
+  useSpokenEnd(inspect.pending, inspect.result && !inspect.error ? 'Storage inspection: finished.' : null);
   // A check that passed before an outage says nothing about the setup now.
   const resetValidation = validate.reset;
   useEffect(() => { if (!serverReachable) resetValidation(); }, [serverReachable, resetValidation]);

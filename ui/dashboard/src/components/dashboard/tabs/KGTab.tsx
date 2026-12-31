@@ -45,7 +45,7 @@ export default function KGTab() {
   const runIds = runs.values;
 
   const loadStatus = useCallback(() => {
-    api.kgStatus()
+    return api.kgStatus()
       .then((s) => { setStatus(s); setStatusErr(null); })
       .catch((e) => {
         if (isRefusal(e)) setStatus(null);
@@ -53,8 +53,13 @@ export default function KGTab() {
       });
   }, []);
   useEffect(() => {
-    if (!routeHeld) loadStatus();
+    if (!routeHeld) void loadStatus();
   }, [routeHeld, loadStatus]);
+  const [statusRetrying, setStatusRetrying] = useState(false);
+  const retryStatus = () => {
+    setStatusRetrying(true);
+    void loadStatus().finally(() => setStatusRetrying(false));
+  };
 
   return (
     <div className="space-y-4">
@@ -95,7 +100,8 @@ export default function KGTab() {
             what="the KG store status"
             effect={status ? 'The figures above are from the last successful read and may not be current.' : 'The store status is unknown.'}
             error={statusErr}
-            onRetry={loadStatus}
+            retrying={statusRetrying}
+            onRetry={retryStatus}
           />
           <SuggestionsNotice what="run suggestions" suggestions={runs} />
           <TopologyLayerPanel />

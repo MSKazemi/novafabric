@@ -10,6 +10,8 @@ import LoadError from '../../../ui/LoadError';
 import { FEATURE_CAPABILITY } from '../../../../lib/featureGate';
 import { readFailureText } from '../../../../lib/capabilityState';
 import OperationStatus, { BusyDots } from '@/components/ui/OperationStatus';
+import { novaCommand, orPlaceholder } from '../../../../lib/shell';
+import { SERVER_QUEUE_DB, SERVER_STORE_NOTE } from './serverStores';
 
 export default function EntityQueuePanel() {
   const [loading, setLoading] = useState(false);
@@ -23,7 +25,6 @@ export default function EntityQueuePanel() {
 
   const load = useCallback(async () => {
     setLoading(true);
-    setActionResult(null);
     setLoadError(null);
     try {
       const [statsR, listR] = await Promise.all([api.kgEntityQueueStats(), api.kgEntityQueueList()]);
@@ -70,7 +71,7 @@ export default function EntityQueuePanel() {
           </p>
         </div>
         <button
-          onClick={load}
+          onClick={() => { setActionResult(null); void load(); }}
           disabled={loading}
           className="text-[10px] font-mono px-2 py-1 rounded border border-[var(--color-border)] text-[var(--color-text-muted)] hover:border-[var(--color-accent)] hover:text-[var(--color-accent)] transition-colors"
         >
@@ -86,9 +87,8 @@ export default function EntityQueuePanel() {
           <span className="text-[var(--color-status-failure)]">rejected {stats.rejected}</span>
         </div>
       )}
-      {actionResult && (
-        <p className="text-[10px] font-mono text-[var(--color-text-muted)]">{actionResult}</p>
-      )}
+      {/* Always mounted: a status line that appears with its text is not read by every reader. */}
+      <p role="status" className="text-[10px] font-mono text-[var(--color-text-muted)] empty:sr-only">{actionResult}</p>
       {loadError !== null && <LoadError what="the queue" error={loadError} />}
       {!stats && !loading && loadError === null && (
         <p className="text-xs text-[var(--color-text-faint)]">Click Refresh to load queue.</p>
@@ -115,6 +115,7 @@ export default function EntityQueuePanel() {
                     variant="primary"
                     size="sm"
                     onClick={() => handleApprove(id)}
+                    title={`CLI equivalent: ${novaCommand('nova kg entity-queue approve', { args: [id], options: [['--canonical', orPlaceholder(approveInputs[id]?.trim(), 'canonical')], ['--queue-db', SERVER_QUEUE_DB]] })}\n${SERVER_STORE_NOTE}`}
                     disabled={!gate.enabled}
                     className="font-mono"
                   >Approve</Button>
@@ -122,6 +123,7 @@ export default function EntityQueuePanel() {
                     variant="danger"
                     size="sm"
                     onClick={() => handleReject(id)}
+                    title={`CLI equivalent: ${novaCommand('nova kg entity-queue reject', { args: [id], options: [['--queue-db', SERVER_QUEUE_DB]] })}\n${SERVER_STORE_NOTE}`}
                     disabled={!gate.enabled}
                     className="font-mono"
                   >Reject</Button>

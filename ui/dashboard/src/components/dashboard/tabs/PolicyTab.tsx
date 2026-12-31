@@ -14,6 +14,8 @@ import EmptyState from '../../ui/EmptyState';
 import PartNotice from '../../ui/PartNotice';
 import { readFailureText } from '../../../lib/capabilityState';
 import OperationStatus, { BusyDots } from '@/components/ui/OperationStatus';
+import CliEquivalent from '@/components/ui/CliEquivalent';
+import { novaCommand } from '../../../lib/shell';
 
 // DB-CAP-1 — Capture-level policy panel (v0.18.0, cap-004)
 function CaptureLevelPanel() {
@@ -72,6 +74,11 @@ function CaptureLevelPanel() {
         </span>
       </div>
 
+      <OperationStatus
+        busy={submitting}
+        name="Capture level"
+        done={result ? `Capture level ${result.level}: not set yet. A restart is required, and the command is shown.` : null}
+      />
       {loadErr && <LoadError what="the capture level" error={loadErr} />}
       {err && <ErrorBox message={err} />}
 
@@ -125,6 +132,7 @@ function CaptureLevelPanel() {
           >
             {submitting ? 'validating…' : 'Set'}
           </button>
+          <CliEquivalent command={novaCommand('nova policy capture-level set', { options: [['--level', selected]] })} />
           <ActionGateNote availability={gate} />
 
           {result && result.level === selected && (
@@ -244,6 +252,11 @@ export default function PolicyTab() {
   return (
     <div className="space-y-4">
       <CaptureLevelPanel />
+      <OperationStatus
+        busy={submitting}
+        name="Policy check"
+        done={!decision ? null : opaNotFound ? 'Policy check: not run, the opa program was not found.' : `Policy check: ${decision.allow ? 'ALLOW' : 'DENY'}.`}
+      />
 
       <div className="flex items-center justify-between text-xs">
         <p className="text-[var(--color-text-muted)]">
@@ -914,6 +927,11 @@ function PolicySignPanel() {
       >
         {submitting ? 'signing…' : 'Sign & Store'}
       </button>
+      <OperationStatus
+        busy={submitting}
+        name="Policy signing"
+        done={result ? (result.ok === false ? 'Policy signing failed.' : `Policy signing: stored as version ${result.version}.`) : null}
+      />
       <ActionGateNote availability={signGate} />
       {err && <ErrorBox message={err} />}
       {result && (

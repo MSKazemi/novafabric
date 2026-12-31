@@ -8,6 +8,8 @@ import ActionButton from '../../../ui/ActionButton';
 import ActionGateNote, { useActionAvailability } from '../../../ui/ActionGateNote';
 import { FEATURE_CAPABILITY } from '../../../../lib/featureGate';
 import { ErrorBox } from '../../helpers';
+import CliEquivalent from '@/components/ui/CliEquivalent';
+import { novaCommand, orPlaceholder, placeholder } from '@/lib/shell';
 
 const FIELD = `${FIELD_EDGE} px-2 py-1 text-xs font-mono rounded bg-[var(--color-bg)] text-[var(--color-text)]`;
 const LABEL = 'flex flex-col gap-1 text-[10px] text-[var(--color-text-faint)]';
@@ -120,6 +122,21 @@ export default function SubmitScoreForm() {
           Submit score
         </ActionButton>
       </div>
+      <CliEquivalent command={novaCommand('nova score submit', {
+        options: [
+          ['--capsule', placeholder('capsule_dir')],
+          ['--name', orPlaceholder(form.name, 'name')],
+          ['--value', orPlaceholder(form.value, 'value')],
+          ['--value-type', form.valueType],
+          ['--source', orPlaceholder(form.source, 'source')],
+          ['--evaluator', orPlaceholder(form.evaluatorId, 'evaluator_id')],
+          ['--subject', orPlaceholder(form.subject, 'sha256:digest')],
+          ['--subject-kind', form.subjectKind],
+          ['--eval-card', orPlaceholder(form.evalCard, 'sha256:digest')],
+          form.scoreId.trim() ? ['--score-id', form.scoreId.trim()] : null,
+          form.supersedes.trim() ? ['--supersedes', form.supersedes.trim()] : null,
+        ],
+      })} />
       <ActionGateNote availability={gate} />
       {submit.error && (
         <ErrorBox size="compact" message={submit.error} />

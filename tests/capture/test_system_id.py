@@ -93,6 +93,30 @@ def test_a_bad_environment_value_is_left_out_and_does_not_fall_through_to_an_err
     assert resolve_system_id(sdk_value="from-sdk", environ=env) == "from-sdk"
 
 
+#: A key shape the built-in rules mask: 64 hexadecimal digits.
+SECRET_SHAPED = "0123456789abcdef" * 4
+
+
+def test_a_value_the_capsule_would_store_redacted_is_refused() -> None:
+    for keywords in ({"cli_value": SECRET_SHAPED}, {"sdk_value": SECRET_SHAPED}):
+        with pytest.raises(InvalidSystemIdError) as raised:
+            resolve_system_id(**keywords, environ={})
+        assert "redacted" in str(raised.value)
+        assert SECRET_SHAPED not in str(raised.value)
+    assert resolve_system_id(environ={SYSTEM_ID_ENV_VAR: SECRET_SHAPED}) is None
+    # A digest that says it is one, and a UUID, are kept as they are.
+    for kept in (f"sha256:{SECRET_SHAPED}", "550e8400-e29b-41d4-a716-446655440000"):
+        assert resolve_system_id(cli_value=kept, environ={}) == kept
+
+
+def test_an_ignored_secret_shaped_environment_value_is_not_repeated(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    resolve_system_id(environ={SYSTEM_ID_ENV_VAR: SECRET_SHAPED})
+    assert SYSTEM_ID_ENV_VAR in caplog.text and "redacted" in caplog.text
+    assert SECRET_SHAPED not in caplog.text
+
+
 def _manifests(store: Path) -> list[dict[str, Any]]:
     return [yaml.safe_load(p.read_text()) for p in sorted(store.glob("*/capsule.yaml"))]
 

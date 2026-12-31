@@ -48,7 +48,10 @@ SITE: dict[str, tuple[str, str]] = {
     "/topology/": ("text/html", '<html><script src="/topology/assets/t.js"></script></html>'),
     "/_astro/a.css": ("text/css", "@font-face{src:url(/_astro/f.woff2)}"),
     "/_astro/f.woff2": ("font/woff2", "font"),
-    "/_astro/app.js": ("text/javascript", 'const d=["_astro/lazy.js"];import"./dep.js"'),
+    "/_astro/app.js": (
+        "text/javascript",
+        f'const v="{VERSION}",d=["_astro/lazy.js"];import"./dep.js"',
+    ),
     "/_astro/dep.js": ("text/javascript", "export{}"),
     "/_astro/lazy.js": ("text/javascript", "export{}"),
     "/topology/assets/t.js": ("text/javascript", "1"),
@@ -151,11 +154,20 @@ def test_a_file_the_wheel_lacks_fails(tmp_path: Path, path: str) -> None:
         ({"site": {**SITE, "/_astro/lazy.js": ("text/javascript", "")}}, "/_astro/lazy.js"),
         ({"site": {**SITE, "/dashboard/": ("text/html", "<html></html>")}}, "loads no file"),
         ({"health": {"ok": True, "version": "9.8.6"}}, "9.8.6"),
+        (
+            {"site": {**SITE, "/_astro/app.js": (
+                "text/javascript", 'const v="9.8.6",d=["_astro/lazy.js"];import"./dep.js"'
+            )}},
+            "names release 9.8.7",
+        ),
         ({"runs": {"runs": []}}, "run-1"),
         ({"open": True}, "without a token"),
         ({"exit": 1}, "serve extra is not installed"),
     ],
-    ids=["html-for-script", "empty-file", "no-scripts", "version", "no-run", "open", "no-extra"],
+    ids=[
+        "html-for-script", "empty-file", "no-scripts", "version", "bundle-of-another-release",
+        "no-run", "open", "no-extra",
+    ],
 )
 def test_an_install_that_does_not_work_fails(
     tmp_path: Path, broken: dict[str, Any], says: str

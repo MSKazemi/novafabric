@@ -21,6 +21,7 @@ vi.mock('@/lib/api', () => ({
 }));
 
 import CapsuleInspector from '@/components/capsule/CapsuleInspector';
+import ShowcaseCapsule from '@/components/showcase/ShowcaseCapsule';
 
 const live = {
   capsule: { run_id: '01LIVE00000000000000000001', schema_version: '0.1.0' },
@@ -62,7 +63,7 @@ describe('CapsuleInspector', () => {
   });
 
   it('keeps the sample on the showcase page, labelled as a sample', () => {
-    render(<CapsuleInspector />);
+    render(<ShowcaseCapsule />);
     fireEvent.click(screen.getByRole('button', { name: /env\.lock/ }));
     expect(screen.getByText(/showcase sample/i)).toBeTruthy();
   });

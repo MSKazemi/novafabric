@@ -77,7 +77,9 @@ test.describe('truncation honesty — ADR-0199 (journey 6)', () => {
 
     // Page 2 appended, and the notice retires once nothing is left server-side.
     await expect(page.getByText('python job_4.py')).toBeVisible();
-    await expect(page.getByText(/Showing \d+ of/)).toHaveCount(0);
+    await expect(page.locator('main').getByText(/Showing \d+ of/)).toHaveCount(0);
+    // A screen reader is told how much is shown now.
+    await expect(page.getByTestId('announcer')).toHaveText('Showing 4 of ~4.');
     await expect(page.getByRole('button', { name: 'Load more' })).toHaveCount(0);
   });
 });

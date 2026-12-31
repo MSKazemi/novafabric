@@ -13,6 +13,7 @@ import { useVirtualizer } from '@tanstack/react-virtual';
 import type { AssetSummary } from '../../../../lib/api';
 import EvalSparkline, { type EvalHistoryEntry } from '../../EvalSparkline';
 import TruncationNotice from '../../../ui/TruncationNotice';
+import OperationStatus from '../../../ui/OperationStatus';
 import { loadFailureHeadline } from '../../../../lib/loadFailure';
 import { writeResumeItem } from '../HomeTab';
 import { StatusBadge } from './lifecycle';
@@ -250,7 +251,8 @@ export default function AssetList({
         hint={capped ? 'use `nova list` for the full registry' : undefined}
       />
 
-
+      {/* Outside the bar: the bar goes away with the selection. */}
+      <OperationStatus busy={bulkBusy} name="Bulk promotion" />
       {selectedIds.size > 0 && (
         <div className="fixed bottom-6 left-1/2 -translate-x-1/2 z-50 flex items-center gap-3 rounded-full border border-[var(--color-border)] bg-[var(--color-bg-raised)] px-4 py-2 shadow-lg text-sm">
           <span className="text-[var(--color-text-muted)] text-xs">{selectedIds.size} selected</span>

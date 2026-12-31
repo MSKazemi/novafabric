@@ -3,6 +3,7 @@
 import { useCallback, useState } from 'react';
 import { clsx } from 'clsx';
 import { api, type KgAudit } from '../../../../lib/api';
+import OperationStatus from '@/components/ui/OperationStatus';
 
 const sum = (values: Array<number | undefined>): number | null =>
   values.length === 0 ? null : values.reduce<number>((total, v) => total + (v ?? 0), 0);
@@ -53,6 +54,7 @@ export default function KGAuditPanel() {
       >
         {loading ? 'auditing…' : 'Run Audit'}
       </button>
+      <OperationStatus busy={loading} name="Knowledge graph audit" done={result ? (!result.ok ? 'Knowledge graph audit failed.' : result.store_health === 'ok' || 'Knowledge graph audit: the graph could not be read.') : null} />
       {result && (
         <div className={clsx(
           'rounded px-3 py-2 text-xs font-mono space-y-1',

@@ -9,6 +9,7 @@ import { FIELD_EDGE } from '../../../../lib/fieldClass';
 import ActionGateNote, { useActionAvailability } from '../../../ui/ActionGateNote';
 import { FEATURE_CAPABILITY } from '../../../../lib/featureGate';
 import { ErrorBox } from '../../helpers';
+import OperationStatus from '@/components/ui/OperationStatus';
 
 export default function ManualClassifyPanel() {
   const [name, setName] = useState('');
@@ -172,6 +173,7 @@ export default function ManualClassifyPanel() {
       </button>
       <ActionGateNote availability={gate} />
 
+      <OperationStatus busy={loading} name="Classification" done={result != null} />
       {error && (
         <ErrorBox size="compact" message={error} />
       )}

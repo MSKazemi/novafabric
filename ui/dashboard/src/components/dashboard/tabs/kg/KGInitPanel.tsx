@@ -5,6 +5,7 @@ import { clsx } from 'clsx';
 import { api } from '../../../../lib/api';
 import ActionGateNote, { useActionAvailability } from '../../../ui/ActionGateNote';
 import { FEATURE_CAPABILITY } from '../../../../lib/featureGate';
+import OperationStatus from '@/components/ui/OperationStatus';
 
 export default function KGInitPanel({ onDone }: { onDone: () => void }) {
   const [loading, setLoading] = useState(false);
@@ -49,6 +50,7 @@ export default function KGInitPanel({ onDone }: { onDone: () => void }) {
       </div>
       <ActionGateNote availability={gate} />
 
+      <OperationStatus busy={loading} name="Schema initialisation" done={result ? result.ok || 'Schema initialisation failed.' : null} />
       {result && (
         <div className={clsx(
           'rounded px-3 py-2 text-xs font-mono',

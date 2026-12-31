@@ -7,6 +7,7 @@
  */
 import Button from './primitives/Button';
 import Dialog from './primitives/Dialog';
+import OperationStatus from './OperationStatus';
 
 interface ConfirmDialogProps {
   title: string;
@@ -54,6 +55,8 @@ export default function ConfirmDialog({
           >
             {pending ? 'Working…' : confirmLabel}
           </Button>
+          {/* In the footer, so it is inside the dialog and takes no space in it. */}
+          <OperationStatus busy={pending} name={title.replace(/\?$/, '')} />
         </>
       }
     >

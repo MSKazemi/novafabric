@@ -13,6 +13,7 @@ import { useState, type ReactNode } from 'react';
 import ConfirmDialog from './ConfirmDialog';
 import Button, { type ButtonSize, type ButtonVariant } from './primitives/Button';
 import type { IconName } from './primitives/Icon';
+import { useStartAnnouncement } from './useStartAnnouncement';
 
 interface ActionButtonProps {
   onClick: () => void | Promise<unknown>;
@@ -47,7 +48,10 @@ export default function ActionButton({
 }: ActionButtonProps) {
   const [confirming, setConfirming] = useState(false);
 
+  const { ref, pressed } = useStartAnnouncement(pending);
+
   const fire = () => {
+    pressed();
     setConfirming(false);
     void onClick();
   };
@@ -55,6 +59,7 @@ export default function ActionButton({
   return (
     <>
       <Button
+        ref={ref}
         title={title}
         disabled={disabled}
         pending={pending}

@@ -13,6 +13,7 @@ import { Button } from '../../../ui/primitives';
 import { AUDIT_PROFILE_IDS, DEFAULT_AUDIT_PROFILE } from './auditProfiles';
 import { FIELD_EDGE } from '../../../../lib/fieldClass';
 import { novaCommand } from '../../../../lib/shell';
+import { useSpokenEnd } from '@/components/ui/useStartAnnouncement';
 
 
 export default function AuditBundlePanel() {
@@ -23,6 +24,8 @@ export default function AuditBundlePanel() {
     { silentSuccess: true, silentError: true },
   );
   const result = bundle.result;
+  useSpokenEnd(bundle.pending, result && !bundle.error
+    ? `Audit bundle: generated with a score of ${(result.overall_score * 100).toFixed(1)}%.` : null);
   const command = novaCommand('nova audit bundle', { options: [['--profile', profile], ['--output', 'audit-bundle.zip']] });
 
   const download = useCallback(() => {

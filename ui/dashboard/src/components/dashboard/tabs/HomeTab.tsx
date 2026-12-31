@@ -1,4 +1,5 @@
 import { useState, useEffect, useCallback, useRef } from 'react';
+import { useRetry } from '../../../lib/useRetry';
 import { clsx } from 'clsx';
 import { api, getConnection, signInRefused, type CostAggregate, type RunSummary } from '../../../lib/api';
 import { isRefusal } from '../../../lib/freshness';
@@ -224,32 +225,13 @@ function ActivityRow({ run, onOpen }: { run: RunSummary; onOpen?: (runId: string
 
 // ── System Health Card ────────────────────────────────────────────────
 
-function SystemHealthCard({ health, error, onRetry }: { health: SystemHealth | null; error: string | null; onRetry: () => void }) {
-  if (!health) {
-    return (
-      <div className="rounded-lg border border-[var(--color-border)] bg-[var(--color-bg-raised)] overflow-hidden">
-        <div className="px-4 py-2.5 border-b border-[var(--color-border)]">
-          <h2 className="text-xs font-semibold text-[var(--color-text-muted)]">System Health</h2>
-        </div>
-        <div className="px-4 py-4 text-xs text-[var(--color-text-faint)]">
-          {error === null ? 'Loading…' : (
-            <LoadFailedNotice
-              what="system health"
-              effect="The state of the key store, OPA and NovaSeal is unknown."
-              error={error}
-              onRetry={onRetry}
-            />
-          )}
-        </div>
-      </div>
-    );
-  }
-
-  const hasAmber = !health.opa_available || !health.novaseal_configured;
-  const truncatedPath = health.db_path.length > 40
-    ? `…${health.db_path.slice(-40)}`
-    : health.db_path;
-
+function SystemHealthCard({ health, error, retrying, onRetry }: {
+  health: SystemHealth | null;
+  error: string | null;
+  retrying: boolean;
+  onRetry: () => void;
+}) {
+  const hasAmber = health !== null && (!health.opa_available || !health.novaseal_configured);
   const borderClass = hasAmber
     ? 'border-[color-mix(in_oklab,var(--color-status-pending)_35%,var(--color-border))]'
     : 'border-[var(--color-border)]';
@@ -258,71 +240,91 @@ function SystemHealthCard({ health, error, onRetry }: { health: SystemHealth | n
     <div className={clsx('rounded-lg border bg-[var(--color-bg-raised)] overflow-hidden', borderClass)}>
       <div className="px-4 py-2.5 border-b border-[var(--color-border)] flex items-center justify-between">
         <h2 className="text-xs font-semibold text-[var(--color-text-muted)]">System Health</h2>
-        <span className="text-[10px] font-mono text-[var(--color-text-faint)]">schema {health.schema_version}</span>
+        {health && <span className="text-[10px] font-mono text-[var(--color-text-faint)]">schema {health.schema_version}</span>}
       </div>
-      <div className="px-4 py-3 space-y-2">
-        {/* Backend + DB path row */}
-        <div className="flex items-center gap-3 flex-wrap">
-          <div className="flex items-center gap-1.5">
-            <span className="text-[10px] text-[var(--color-text-faint)]">Backend:</span>
-            <span className="text-[10px] font-mono font-medium text-[var(--color-text)]">{health.backend_type}</span>
-          </div>
-          <div className="flex items-center gap-1.5 min-w-0">
-            <span className="text-[10px] text-[var(--color-text-faint)]">DB:</span>
-            <span className="text-[10px] font-mono text-[var(--color-text-muted)] truncate" title={health.db_path}>{truncatedPath}</span>
-          </div>
-        </div>
-
-        {/* Status row */}
-        <div className="flex flex-wrap gap-3">
-          {/* Key store */}
-          <div className="flex items-center gap-1.5">
-            <span className={clsx(
-              'w-1.5 h-1.5 rounded-full shrink-0',
-              health.keystore_ok ? 'bg-[var(--color-status-success)]' : 'bg-[var(--color-status-failure)]',
-            )} aria-hidden="true" />
-            <span className="text-[10px] text-[var(--color-text-faint)]">
-              Key store: {health.keystore_ok ? 'found' : 'not found'}
-            </span>
-          </div>
-
-          {/* OPA — amber if missing (optional) */}
-          <div className="flex items-center gap-1.5">
-            <span className={clsx(
-              'w-1.5 h-1.5 rounded-full shrink-0',
-              health.opa_available ? 'bg-[var(--color-status-success)]' : 'bg-[var(--color-status-pending)]',
-            )} aria-hidden="true" />
-            <span className={clsx(
-              'text-[10px]',
-              health.opa_available ? 'text-[var(--color-text-faint)]' : 'text-[var(--color-status-pending)]',
-            )}>
-              OPA: {health.opa_available ? 'found' : 'not found'}
-            </span>
-          </div>
-
-          {/* NovaSeal — amber if not configured (optional) */}
-          <div className="flex items-center gap-1.5">
-            <span className={clsx(
-              'w-1.5 h-1.5 rounded-full shrink-0',
-              health.novaseal_configured ? 'bg-[var(--color-status-success)]' : 'bg-[var(--color-status-pending)]',
-            )} aria-hidden="true" />
-            <span className={clsx(
-              'text-[10px]',
-              health.novaseal_configured ? 'text-[var(--color-text-faint)]' : 'text-[var(--color-status-pending)]',
-            )}>
-              NovaSeal: {health.novaseal_configured ? 'configured' : 'not configured'}
-            </span>
-          </div>
-        </div>
-
-        <p className="text-[10px] text-[var(--color-text-faint)]">{HEALTH_LIMIT}</p>
-
-        {/* Hint */}
-        <p className="text-[9px] text-[var(--color-text-faint)] font-mono pt-1">
-          Run <code className="px-1 py-px rounded bg-[var(--color-bg-sunken)] border border-[var(--color-border)]">nova doctor</code> for full diagnostics
-        </p>
+      <div className={health ? 'px-4 py-3 space-y-2' : 'px-4 py-4 text-xs text-[var(--color-text-faint)]'}>
+        {/* Stays in place when the detail arrives, so that it can say how a retry ended. */}
+        <LoadFailedNotice
+          what="system health"
+          effect="The state of the key store, OPA and NovaSeal is unknown."
+          error={health ? null : error}
+          retrying={retrying}
+          onRetry={onRetry}
+        />
+        {health ? <SystemHealthDetail health={health} /> : error === null && 'Loading…'}
       </div>
     </div>
+  );
+}
+
+function SystemHealthDetail({ health }: { health: SystemHealth }) {
+  const truncatedPath = health.db_path.length > 40
+    ? `…${health.db_path.slice(-40)}`
+    : health.db_path;
+
+  return (
+    <>
+      {/* Backend + DB path row */}
+      <div className="flex items-center gap-3 flex-wrap">
+        <div className="flex items-center gap-1.5">
+          <span className="text-[10px] text-[var(--color-text-faint)]">Backend:</span>
+          <span className="text-[10px] font-mono font-medium text-[var(--color-text)]">{health.backend_type}</span>
+        </div>
+        <div className="flex items-center gap-1.5 min-w-0">
+          <span className="text-[10px] text-[var(--color-text-faint)]">DB:</span>
+          <span className="text-[10px] font-mono text-[var(--color-text-muted)] truncate" title={health.db_path}>{truncatedPath}</span>
+        </div>
+      </div>
+
+      {/* Status row */}
+      <div className="flex flex-wrap gap-3">
+        {/* Key store */}
+        <div className="flex items-center gap-1.5">
+          <span className={clsx(
+            'w-1.5 h-1.5 rounded-full shrink-0',
+            health.keystore_ok ? 'bg-[var(--color-status-success)]' : 'bg-[var(--color-status-failure)]',
+          )} aria-hidden="true" />
+          <span className="text-[10px] text-[var(--color-text-faint)]">
+            Key store: {health.keystore_ok ? 'found' : 'not found'}
+          </span>
+        </div>
+
+        {/* OPA — amber if missing (optional) */}
+        <div className="flex items-center gap-1.5">
+          <span className={clsx(
+            'w-1.5 h-1.5 rounded-full shrink-0',
+            health.opa_available ? 'bg-[var(--color-status-success)]' : 'bg-[var(--color-status-pending)]',
+          )} aria-hidden="true" />
+          <span className={clsx(
+            'text-[10px]',
+            health.opa_available ? 'text-[var(--color-text-faint)]' : 'text-[var(--color-status-pending)]',
+          )}>
+            OPA: {health.opa_available ? 'found' : 'not found'}
+          </span>
+        </div>
+
+        {/* NovaSeal — amber if not configured (optional) */}
+        <div className="flex items-center gap-1.5">
+          <span className={clsx(
+            'w-1.5 h-1.5 rounded-full shrink-0',
+            health.novaseal_configured ? 'bg-[var(--color-status-success)]' : 'bg-[var(--color-status-pending)]',
+          )} aria-hidden="true" />
+          <span className={clsx(
+            'text-[10px]',
+            health.novaseal_configured ? 'text-[var(--color-text-faint)]' : 'text-[var(--color-status-pending)]',
+          )}>
+            NovaSeal: {health.novaseal_configured ? 'configured' : 'not configured'}
+          </span>
+        </div>
+      </div>
+
+      <p className="text-[10px] text-[var(--color-text-faint)]">{HEALTH_LIMIT}</p>
+
+      {/* Hint */}
+      <p className="text-[9px] text-[var(--color-text-faint)] font-mono pt-1">
+        Run <code className="px-1 py-px rounded bg-[var(--color-bg-sunken)] border border-[var(--color-border)]">nova doctor</code> for full diagnostics
+      </p>
+    </>
   );
 }
 
@@ -349,9 +351,9 @@ export default function HomeTab({ onNavigate, onOpenRun, serverReachable = true 
   const [evidenceError, setEvidenceError] = useState<string | null>(null);
   const [costError, setCostError] = useState<string | null>(null);
   const [healthError, setHealthError] = useState<string | null>(null);
-  const [evidenceTry, setEvidenceTry] = useState(0);
-  const [costTry, setCostTry] = useState(0);
-  const [healthTry, setHealthTry] = useState(0);
+  const evidenceRead = useRetry();
+  const costRead = useRetry();
+  const healthRead = useRetry();
   const [costSummary, setCostSummary] = useState<{ cost_usd: number | null; calls: number | null; available: boolean; refusal: string | null; costAtLeast: boolean; callsAtLeast: boolean; unchecked: boolean; gaps: CaptureGapCounts } | null>(null);
 
   // The run whose button should have the focus: the one opened before Back, or
@@ -366,9 +368,9 @@ export default function HomeTab({ onNavigate, onOpenRun, serverReachable = true 
   const outage = useOutage(serverReachable, () => {
     void signInRefused().then((refused) => {
       if (refused) return;
-      setHealthTry((n) => n + 1);
-      setEvidenceTry((n) => n + 1);
-      setCostTry((n) => n + 1);
+      healthRead.again();
+      evidenceRead.again();
+      costRead.again();
       void load();
     });
   });
@@ -459,8 +461,9 @@ export default function HomeTab({ onNavigate, onOpenRun, serverReachable = true 
       .catch((e) => {
         if (isRefusal(e)) setEvidenceCount(null);
         setEvidenceError(e instanceof Error ? e.message : String(e));
-      });
-  }, [skipEvidence, evidenceTry]);
+      })
+      .finally(evidenceRead.settled);
+  }, [skipEvidence, evidenceRead.attempt, evidenceRead.settled]);
 
   // 7-day cost summary from ClickHouse (graceful no-op when not configured)
   useEffect(() => {
@@ -490,8 +493,9 @@ export default function HomeTab({ onNavigate, onOpenRun, serverReachable = true 
           });
         }
       })
-      .catch((e) => setCostError(e instanceof Error ? e.message : String(e)));
-  }, [costTry]);
+      .catch((e) => setCostError(e instanceof Error ? e.message : String(e)))
+      .finally(costRead.settled);
+  }, [costRead.attempt, costRead.settled]);
 
   // One-time system health fetch. The detail needs the credential: without it the server
   // answers only `ok` and `version`, and the card stays empty.
@@ -507,8 +511,9 @@ export default function HomeTab({ onNavigate, onOpenRun, serverReachable = true 
           setHealthError('the server answered without the detail');
         }
       })
-      .catch((e) => setHealthError(e instanceof Error ? e.message : String(e)));
-  }, [healthTry]);
+      .catch((e) => setHealthError(e instanceof Error ? e.message : String(e)))
+      .finally(healthRead.settled);
+  }, [healthRead.attempt, healthRead.settled]);
   // What the key store, OPA and NovaSeal were before an outage says nothing about them now.
   useEffect(() => { if (!serverReachable) setSystemHealth(null); }, [serverReachable]);
 
@@ -669,14 +674,16 @@ export default function HomeTab({ onNavigate, onOpenRun, serverReachable = true 
           what="evidence bundle counts"
           effect="How many bundles exist is unknown."
           error={evidenceError}
-          onRetry={() => setEvidenceTry((n) => n + 1)}
+          retrying={evidenceRead.retrying}
+          onRetry={evidenceRead.retry}
         />
       )}
       <LoadFailedNotice
         what="the 7-day cost summary"
         effect="The cost is unknown, not zero."
         error={costError}
-        onRetry={() => setCostTry((n) => n + 1)}
+        retrying={costRead.retrying}
+        onRetry={costRead.retry}
       />
 
       {/* Bottom row: activity + resume */}
@@ -745,7 +752,8 @@ export default function HomeTab({ onNavigate, onOpenRun, serverReachable = true 
       <SystemHealthCard
         health={serverReachable ? systemHealth : null}
         error={serverReachable ? healthError : 'the server cannot be reached'}
-        onRetry={() => setHealthTry((n) => n + 1)}
+        retrying={healthRead.retrying}
+        onRetry={healthRead.retry}
       />
     </div>
   );

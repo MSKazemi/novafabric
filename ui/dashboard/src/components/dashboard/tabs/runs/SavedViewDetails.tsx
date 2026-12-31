@@ -4,12 +4,28 @@
  * absent. The reason a view cannot be applied to the run list is text, not a tooltip.
  */
 import type { ServerSavedView } from '../../../../lib/api';
-import { novaCommand } from '../../../../lib/shell';
+import { novaCommand, pathWord, placeholder, type CommandOption } from '../../../../lib/shell';
 import CopyButton from '../../../ui/CopyButton';
 
+/**
+ * `nova view` reads `./.novafabric/views` of the current directory unless it is told the
+ * folder. The server names it whole to some credentials and by its last part to others,
+ * which does not say where it is.
+ */
+export function viewsDirOption(viewsDir: string): CommandOption {
+  return ['--views-dir', namesFolder(viewsDir) ? pathWord(viewsDir) : placeholder('views_dir')];
+}
+
+const namesFolder = (dir: string) => dir.startsWith('/') || dir.startsWith('~/');
+
+/** What the gap in a command stands for, when the command has one. */
+export function viewsDirNote(viewsDir: string): string | undefined {
+  return namesFolder(viewsDir) ? undefined : "<views_dir> is the server's views folder";
+}
+
 /** The same record in a terminal. */
-export function viewShowCommand(viewId: string): string {
-  return novaCommand('nova view show', { args: [viewId] });
+export function viewShowCommand(viewId: string, viewsDir: string): string {
+  return novaCommand('nova view show', { args: [viewId], options: [viewsDirOption(viewsDir)] });
 }
 
 /**
@@ -27,8 +43,8 @@ function at(iso: string): string {
   return new Date(ms).toISOString().replace('T', ' ').replace(/\.\d+Z$/, ' UTC');
 }
 
-export default function SavedViewDetails({ view, id }: { view: ServerSavedView; id: string }) {
-  const command = viewShowCommand(view.view_id);
+export default function SavedViewDetails({ view, viewsDir, id }: { view: ServerSavedView; viewsDir: string; id: string }) {
+  const command = viewShowCommand(view.view_id, viewsDir);
   const rows: Array<[string, string, boolean?]> = [
     ['Id', view.view_id, true],
     ['Name', view.name],
@@ -82,6 +98,7 @@ export default function SavedViewDetails({ view, id }: { view: ServerSavedView; 
           <p className="text-[var(--color-text-faint)]">
             In a terminal the command also prints the display settings, who created the view and its file.
           </p>
+          {viewsDirNote(viewsDir) && <p className="text-[var(--color-text-faint)]">{viewsDirNote(viewsDir)}.</p>}
         </>
       )}
     </section>

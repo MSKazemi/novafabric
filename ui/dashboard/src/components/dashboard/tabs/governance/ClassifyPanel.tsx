@@ -8,6 +8,7 @@ import CopyButton from '../../../ui/CopyButton';
 import { EU_TIER_CONFIG, NIST_IMPACT_CONFIG, VOCAB_OPTIONS } from './tiers';
 import { FIELD_EDGE } from '../../../../lib/fieldClass';
 import { ErrorBox } from '../../helpers';
+import OperationStatus from '@/components/ui/OperationStatus';
 
 // ── Classification result display ─────────────────────────────────────────────
 
@@ -193,6 +194,7 @@ export default function ClassifyPanel({ runIds }: { runIds: string[] }) {
         {loading ? 'classifying…' : 'Classify'}
       </button>
 
+      <OperationStatus busy={loading} name="Classification" done={result != null} />
       {error && (
         <ErrorBox size="compact" message={error} />
       )}

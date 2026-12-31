@@ -13,14 +13,15 @@ import { useMutation } from '../../../lib/useMutation';
 import { useUrlState } from '../../../lib/useUrlState';
 import TabShell from './TabShell';
 import ResultCard from './ResultCard';
-import ScanCoverage, { scanIsPartial } from '../trust/ScanCoverage';
+import ScanCoverage, { scanIsPartial, scanSpoken } from '../trust/ScanCoverage';
 import ActionButton from '../../ui/ActionButton';
 import LoadError from '../../ui/LoadError';
 import { FIELD_EDGE } from '../../../lib/fieldClass';
-import { ASSURE_TONE_COLOR, assureCompleteness, assureIntegrity, assureVerdict, type AssureReportBody } from '../../../lib/assureVerdict';
+import { ASSURE_TONE_COLOR, assureCompleteness, assureIntegrity, assureVerdict, assureSpoken, type AssureReportBody } from '../../../lib/assureVerdict';
 import { readFailureText } from '../../../lib/capabilityState';
 import { ErrorBox } from '../helpers';
 import EmptyState from '../../ui/EmptyState';
+import { useSpokenEnd } from '@/components/ui/useStartAnnouncement';
 
 function StatusChip({ status }: { status: string }) {
   const s = status.toLowerCase();
@@ -94,6 +95,11 @@ export default function RiskTab({ onNavigate }: { onNavigate?: (t: Tab) => void 
   const scan = useMutation((rid: string) => api.scanSecrets(rid), { silentSuccess: true });
   const diagnose = useMutation((rid: string) => api.diagnose(rid), { silentSuccess: true });
   const classify = useMutation((rid: string) => api.classifyFromCapsule(rid), { silentSuccess: true });
+
+  useSpokenEnd(assure.pending, assure.result && !assure.error ? assureSpoken(assure.result) : null);
+  useSpokenEnd(scan.pending, scan.result && !scan.error ? scanSpoken(scan.result) : null);
+  useSpokenEnd(diagnose.pending, diagnose.result && !diagnose.error ? 'Failure attribution: finished.' : null);
+  useSpokenEnd(classify.pending, classify.result && !classify.error ? 'Risk-tier classification: finished.' : null);
 
   const rid = runId.trim();
   const disabled = !rid;
