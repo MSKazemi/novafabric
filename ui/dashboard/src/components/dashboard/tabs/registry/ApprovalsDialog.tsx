@@ -6,6 +6,7 @@
 import type { AssetSummary } from '../../../../lib/api';
 import type { ApprovalRecord } from './useRegistryActions';
 import LoadError from '../../../ui/LoadError';
+import OperationStatus from '../../../ui/OperationStatus';
 import { FIELD_EDGE } from '../../../../lib/fieldClass';
 import ActionGateNote, { useActionAvailability } from '../../../ui/ActionGateNote';
 import { FEATURE_CAPABILITY } from '../../../../lib/featureGate';
@@ -125,6 +126,7 @@ export default function ApprovalsDialog({
             />
           </label>
           <ActionGateNote availability={gate} />
+          <OperationStatus busy={busy} name="Approval" />
           <div className="flex gap-2 justify-end">
             <button
               onClick={onClose}

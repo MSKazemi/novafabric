@@ -3104,8 +3104,10 @@ keep working either way.
   generation, comparisons, validations, scans, lineage and policy queries, reindexing and
   migration announce "*<operation>*: in progress." and then "*<operation>*: finished.", or the
   verdict (a valid or invalid spec, passed or failed policy tests). A failure is spoken by the
-  error box. A busy button that shows only dots keeps its label as its name. Views that read
-  again by themselves announce nothing on each read.
+  error box. Confirmation dialogs, recording an approval, registering a suggested asset and
+  bulk promotion announce the start in the same way, and the notification says how they ended.
+  A busy button that shows only dots keeps its label as its name. Views that read again by
+  themselves announce nothing on each read.
 - **Triage panel loads are announced.** One polite status region in **Linked runs** says
   "Loading 2 linked runs…" and then "Loaded 1 of 2 linked runs; 1 could not be loaded." The
   per-run lines are not live regions of their own, so nothing is spoken twice.
