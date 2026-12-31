@@ -563,6 +563,8 @@ keyboard tablist (←/→, Home/End):
   never *ok* or *failed* (no timestamp token, or no inclusion proof and no log to check).
   The Seal tab's capsule check reads *NOT CHECKED* the same way and offers
   `nova verify <capsule_dir>`: the command takes the capsule directory, not the run id.
+  A passing check on the Seal tab also says when the signer is self-asserted or only
+  this installation's own seal CA.
   A server that returns checks but no verdict gets *No verdict*. The bundled static
   dashboard picks this up after the next dashboard rebuild.
 - **Lineage** — the run's spool-lineage edges as neighbours in both directions; click one

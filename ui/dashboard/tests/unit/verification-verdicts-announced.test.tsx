@@ -44,9 +44,18 @@ describe('capsule verification', () => {
     [{ sealed: true, configured: false, message: 'no key' }, 'Capsule verification: sealed, but not verifiable here.'],
     [{ ...SEALED, timestamp_ok: null }, 'Capsule verification passed, but the timestamp was not checked.'],
     [{ ...SEALED, log_inclusion: 'not-checked' }, 'Capsule verification passed, but the Merkle log inclusion was not checked.'],
+    [{ ...SEALED, identity_trust: 'self-asserted' }, 'Capsule verification passed, but the signer is self-asserted.'],
+    [{ ...SEALED, identity_trust: 'local-ca-pinned' }, 'Capsule verification passed, but the signer is only the local seal CA.'],
+    [{ ...SEALED, identity_trust: 'ca-anchored' }, 'Capsule verification passed.'],
   ])('announces the verdict of %o', async (answer, verdict) => {
     verifyCapsule(answer);
     await waitFor(() => expect(said()).toContain(verdict));
+  });
+
+  it('shows that a self-asserted signer is not anchored, and calls nothing trusted', async () => {
+    verifyCapsule({ ...SEALED, identity_trust: 'self-asserted' });
+    expect(await screen.findByText(/Signer not anchored/)).toBeTruthy();
+    expect(document.body.textContent).not.toMatch(/\btrusted signer\b|legally compliant/i);
   });
 
   it('announces a refusal as an alert, and no verdict', async () => {
