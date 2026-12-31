@@ -62,6 +62,10 @@ _COUNTED_STREAMS = _EVENT_STREAMS + tuple(sorted(CAPSULE_STREAMS - set(_EVENT_ST
 #: the capture plane's drop report (``EventRecorder.finalize_health``)
 _HEALTH_REPORT = "capture-health.json"
 
+#: what :func:`compute_coverage` reads whole besides ``capsule.yaml``; a server holds
+#: these to its read limits before it asks for coverage.
+COVERAGE_FILES: tuple[str, ...] = (*_COUNTED_STREAMS, _HEALTH_REPORT)
+
 #: record keys probed for an event timestamp. Model and tool-call records use
 #: ``started_at`` / ``finished_at``; every key a record carries counts, so the
 #: window runs from the first start to the last finish.

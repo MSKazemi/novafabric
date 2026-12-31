@@ -78,7 +78,8 @@ print(result.status, result.evidence_id)
 - The host must be in `allowed_hosts`; `http` works for this machine only; redirects and
   proxy environment variables are ignored.
 - The request is sent once, because each call creates a new evidence item. After
-  `unconfirmed`, look in Probo before you send again.
+  `unconfirmed`, look in Probo before you send again. `rejected` means Probo refused
+  the request before it ran; any other error reply is `unconfirmed`.
 - A receipt is written to `receipt_dir` before and after the send. It holds no token.
   It is a local note, not evidence.
 - The file is not signed, and Probo checks no signature. Keep the bundle.

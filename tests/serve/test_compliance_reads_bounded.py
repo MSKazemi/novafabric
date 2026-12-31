@@ -270,3 +270,16 @@ def test_aliases_over_the_row_limit_are_refused_not_cut_short(
 
     table.register(_alias("d", "large"))
     assert _ask(tmp_path, large).status_code == 413
+
+
+def test_the_safety_case_holds_the_streams_it_reads_for_completeness(tmp_path: Path) -> None:
+    cdir = _run(tmp_path)
+    _fill(cdir, "model-calls.jsonl", LIMIT + 1)
+    # Without an assertion the case does not read the streams, so they set no limit.
+    assert _ask(tmp_path, SAFETY_ROUTE, **BYTES).status_code == 200
+
+    (cdir / "completeness.json").write_text("{}", encoding="utf-8")
+    over = _ask(tmp_path, SAFETY_ROUTE, **BYTES)
+    assert over.status_code == 413, over.text
+    assert "model-calls.jsonl" in over.json()["detail"]
+    assert _ask(tmp_path, SAFETY_ROUTE).status_code == 200  # a local server has no limit

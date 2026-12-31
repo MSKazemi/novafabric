@@ -876,7 +876,9 @@ class SafetyCaseCompiler:
         # capture hook, a manifest count the stream does not reach, an import.
         try:
             gaps = _capsule_gaps(capsule_dir, assertion.run_id)
-        except (CapsuleEntryError, yaml.YAMLError):
+        # A manifest of an odd shape (``capture: null``, a drop count that is no
+        # number) leaves the gaps unknown; it does not stop the whole case.
+        except (CapsuleEntryError, yaml.YAMLError, ValueError, TypeError, AttributeError):
             return _Resolved(ev, BackingState.UNKNOWN)
         if gaps:
             return _Resolved(

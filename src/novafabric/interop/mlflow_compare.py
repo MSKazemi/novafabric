@@ -122,6 +122,7 @@ Limit = Literal[
     "capture_truncated",
     "drops_uncertain",
     "import_spans_skipped",
+    "pod_sync_incomplete",
     "import_scope",
     "records_lost",
     "unusable_file",
@@ -292,6 +293,9 @@ def _possible_loss(
         reasons.append("no_capture_hook")
     elif state == "scoped-truncated":
         reasons.append("capture_truncated")
+    sync = metadata.get("in_pod_capsule_sync") if isinstance(metadata, dict) else None
+    if sync in ("failed", "damaged"):
+        reasons.append("pod_sync_incomplete")
     if stream in uncertain:
         reasons.append("drops_uncertain")
     # The count does not say whether a skipped span was a model or tool call.

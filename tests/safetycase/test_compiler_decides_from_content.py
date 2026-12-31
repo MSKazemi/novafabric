@@ -318,3 +318,14 @@ def test_a_verdict_that_only_starts_with_a_passing_word_decides_nothing(
     cap = _capsule(tmp_path)
     _eval(cap, 100, 100, verdict=verdict)  # type: ignore[arg-type]
     assert _resolve(cap, "judge_aggregate").state is BackingState.UNKNOWN
+
+
+@pytest.mark.parametrize(
+    "odd", ["capture: null\n", "capture: [1]\n", "capture:\n  dropped_counts:\n    x: a\n"]
+)
+def test_a_manifest_of_an_odd_shape_leaves_completeness_unknown(tmp_path: Path, odd: str) -> None:
+    cap = _capsule(tmp_path)
+    (cap / "model-calls.jsonl").write_text('{"timestamp": "2026-10-24T00:00:00Z"}\n')
+    (cap / "completeness.json").write_text(compute_completeness(cap, RUN).model_dump_json())
+    (cap / "capsule.yaml").write_text(f"run_id: {RUN}\n{odd}")
+    assert _resolve(cap, "completeness_assertion").state is BackingState.UNKNOWN

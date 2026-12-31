@@ -62,6 +62,11 @@ _MUTATION: Final = (
 )
 _ID: Final = re.compile(r"[A-Za-z0-9_\-=]{1,128}")
 _ERROR_CODE: Final = re.compile(r"[A-Z][A-Z0-9_]{0,39}")
+#: GraphQL error codes of a refusal before the mutation runs. The first two are GraphQL's
+#: own request checks; the others refuse the caller.
+_REFUSED_BEFORE_RUNNING: Final = frozenset(
+    {"GRAPHQL_PARSE_FAILED", "GRAPHQL_VALIDATION_FAILED", "UNAUTHENTICATED", "FORBIDDEN"}
+)
 _CONTENT_TYPE: Final[Mapping[str, str]] = {"json": "application/json", "csv": "text/csv"}
 _MAX_REPLY_BYTES: Final = 64 * 1024
 
@@ -120,7 +125,10 @@ def _read_answer(body: bytes, http_status: int) -> _Reply:
         code = None
     if not (isinstance(code, str) and _ERROR_CODE.fullmatch(code)):
         code = None
-    return _Reply("rejected", http_status, error_code=code)
+    # An error can arrive after the item was stored. "rejected" invites a second send,
+    # so it is said only for a code that means the mutation did not run.
+    status: ProboStatus = "rejected" if code in _REFUSED_BEFORE_RUNNING else "unconfirmed"
+    return _Reply(status, http_status, error_code=code)
 
 
 def _send(
@@ -278,6 +286,11 @@ def upload_to_probo(
         finished_at=datetime.now(timezone.utc).isoformat(),
     )
     note = "nothing was sent" if reply.status == "unreachable" else "the request was sent"
+    if reply.status != "unreachable":
+        # The receipt on disk may still say "sending": the answer must not be lost.
+        note += f", the answer was {reply.status}"
+        if reply.evidence_id:
+            note += f" with evidence id {reply.evidence_id}"
     _write_receipt(path, receipt, note)
     return ProboUploadResult(
         status=reply.status,

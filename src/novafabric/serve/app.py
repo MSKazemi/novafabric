@@ -3665,6 +3665,7 @@ def create_app(
     ) -> dict[str, Any]:
         """Compile an evidence-grounded safety case for a run (ADR-0095)."""
         from novafabric.compliance.export._seal_guard import broken_seal  # noqa: PLC0415
+        from novafabric.evidence.completeness import COVERAGE_FILES  # noqa: PLC0415
         from novafabric.safetycase.compiler import NotACapsuleError, SafetyCaseCompiler
         from novafabric.safetycase.templates import TemplateError
 
@@ -3677,7 +3678,10 @@ def create_app(
                 )
             except PermissionError:
                 results = []  # nothing there can be read: the case says so
+            # With a completeness assertion, the case also reads the capsule's streams.
+            asserted = os.path.lexists(cdir / "completeness.json")
             return [
+                *(COVERAGE_FILES if asserted else ()),
                 "capsule.yaml",
                 "completeness.json",
                 "criterion-bindings.json",

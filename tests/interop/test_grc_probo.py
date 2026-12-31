@@ -145,6 +145,10 @@ def test_the_token_is_in_no_file_and_not_in_the_result(stub: Stub, tmp_path: Pat
         (200, b"not json", "unconfirmed", None),
         (200, b'{"data": {}}', "unconfirmed", None),
         (200, json.dumps(DENIED).encode(), "rejected", "FORBIDDEN"),
+        # An error that says nothing about whether the item was stored.
+        (200, b'{"errors": [{"extensions": {"code": "INTERNAL_SERVER_ERROR"}}]}',
+         "unconfirmed", "INTERNAL_SERVER_ERROR"),
+        (200, b'{"errors": [{"message": "no code"}]}', "unconfirmed", None),
     ],
     ids=["401", "500", "503", "not-json", "no-id", "graphql-error"],
 )

@@ -5749,6 +5749,7 @@ nova evidence completeness <capsule> --coverage \
 |---|---|
 | `no_capture_hook` | No capture hook is known to have been active (`wire_capture`, under `metadata` or `tags`, is `unavailable`, `not-reported`, `none-active`, `skipped-concurrent` or `unknown`) |
 | `capture_truncated` | The stream may have a gap (`wire_capture` is `scoped-truncated`) |
+| `pod_sync_incomplete` | The capsule of a pod did not come back whole (`metadata.in_pod_capsule_sync` is `failed` or `damaged`) |
 | `drops_uncertain` | `capture-health.json` counts a drop on that stream of which capture does not know whether the record was lost (`uncertain_events`) |
 | `import_spans_skipped` | An OTLP import skipped spans (`otlp.spans_skipped` above 0). The count does not say whether any of them was a model or tool call |
 
