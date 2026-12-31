@@ -143,7 +143,7 @@ def migrate_to_postgres_cmd(
         sqlite_conn = sqlite3.connect(source)
         sqlite_conn.row_factory = sqlite3.Row
     except Exception as exc:  # noqa: BLE001
-        console.print(f"[red]Error:[/red] cannot open SQLite source: {exc}")
+        console.print(f"[red]Error:[/red] cannot open SQLite source: {escape(exc)}")
         raise typer.Exit(code=2) from exc
 
     # --- the source must be a MetadataStore database ----------------------
@@ -155,12 +155,12 @@ def migrate_to_postgres_cmd(
             for row in sqlite_conn.execute("SELECT name FROM sqlite_master WHERE type='table'")
         }
     except sqlite3.DatabaseError as exc:
-        console.print(f"[red]Error:[/red] cannot read SQLite source: {exc}")
+        console.print(f"[red]Error:[/red] cannot read SQLite source: {escape(exc)}")
         sqlite_conn.close()
         raise typer.Exit(code=2) from exc
     if not names.intersection(_TABLES):
         console.print(
-            f"[red]Error:[/red] {source} holds no MetadataStore table "
+            f"[red]Error:[/red] {escape(source)} holds no MetadataStore table "
             f"({', '.join(_TABLES)}). Nothing to migrate; the registry database "
             "is migrated with `nova migrate-to-postgres`.",
             highlight=False,
@@ -302,7 +302,7 @@ def migrate_to_postgres_cmd(
             "tables": summary,
         }
         report.write_text(json.dumps(report_data, indent=2))
-        console.print(f"\n[dim]Report written to:[/dim] {report}")
+        console.print(f"\n[dim]Report written to:[/dim] {escape(report)}")
 
     if verification_passed:
         console.print("\n[bold green]PASS[/bold green] — row counts verified.")
@@ -534,7 +534,7 @@ def db_upgrade_cmd(
 
     if not Path(ini_path).exists():
         console.print(
-            f"[red]Error:[/red] alembic.ini not found at {ini_path}"
+            f"[red]Error:[/red] alembic.ini not found at {escape(ini_path)}"
         )
         raise typer.Exit(code=2)
 
@@ -542,7 +542,7 @@ def db_upgrade_cmd(
         f"[bold]Running alembic upgrade {escape(revision)}[/bold] "
         f"(backend=[cyan]{backend}[/cyan])"
     )
-    console.print(f"  config: [dim]{ini_path}[/dim]")
+    console.print(f"  config: [dim]{escape(ini_path)}[/dim]")
 
     # Build env for the subprocess
     env = os.environ.copy()
@@ -558,7 +558,7 @@ def db_upgrade_cmd(
     else:
         db_path = str(_nf_paths.metadata_db_path())
         env[_nf_paths.METADATA_DB_PATH_ENV] = db_path
-        console.print(f"  db_path: [dim]{db_path}[/dim]")
+        console.print(f"  db_path: [dim]{escape(db_path)}[/dim]")
         note = _legacy_db_path_note()
         if note:
             console.print(f"  [yellow]note:[/yellow] {note}", highlight=False)
@@ -572,7 +572,7 @@ def db_upgrade_cmd(
         )
     except FileNotFoundError as exc:
         # B13: never surface a bare FileNotFoundError to the operator.
-        console.print(f"[red]Error:[/red] {_ALEMBIC_MISSING_HINT}")
+        console.print(f"[red]Error:[/red] {escape(_ALEMBIC_MISSING_HINT)}", highlight=False)
         raise typer.Exit(code=2) from exc
 
     if proc.returncode != 0:
@@ -581,7 +581,7 @@ def db_upgrade_cmd(
         )
         raise typer.Exit(code=proc.returncode)
 
-    console.print(f"[bold green]upgrade {revision} complete.[/bold green]")
+    console.print(f"[bold green]upgrade {escape(revision)} complete.[/bold green]")
 
 
 def _require_answering_postgres(dsn: str, variable: str) -> None:
@@ -687,7 +687,7 @@ def _upgrade_registry_track(backend: str, revision: str) -> None:
         f"[bold]Running alembic upgrade {escape(revision)}[/bold] "
         f"(track=[cyan]registry[/cyan], backend=[cyan]{backend}[/cyan])"
     )
-    console.print(f"  target: [dim]{target_desc}[/dim]")
+    console.print(f"  target: [dim]{escape(target_desc)}[/dim]")
 
     try:
         from alembic import command  # noqa: PLC0415
@@ -695,7 +695,7 @@ def _upgrade_registry_track(backend: str, revision: str) -> None:
         cfg = registry_alembic_config(backend, url=url)
         command.upgrade(cfg, revision)
     except RegistryMigrationsUnavailableError as exc:
-        console.print(f"[red]Error:[/red] {exc}")
+        console.print(f"[red]Error:[/red] {escape(exc)}")
         raise typer.Exit(code=2) from exc
     except Exception as exc:  # noqa: BLE001 — alembic/db failure; no DSN echo
         console.print(
@@ -704,7 +704,7 @@ def _upgrade_registry_track(backend: str, revision: str) -> None:
         raise typer.Exit(code=1) from exc
 
     console.print(
-        f"[bold green]upgrade {revision} complete (registry track).[/bold green]"
+        f"[bold green]upgrade {escape(revision)} complete (registry track).[/bold green]"
     )
 
 
@@ -1023,7 +1023,7 @@ def _checksum_sample(
             found = False
             console.print(
                 f"  [red]FAIL[/red] checksum sample miss in {table}: "
-                f"PK={tuple(row)!r} not found in Postgres"
+                f"PK={escape(repr(tuple(row)))} not found in Postgres"
             )
     return found
 
