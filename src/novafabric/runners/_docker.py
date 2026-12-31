@@ -14,11 +14,12 @@ fail to install. We do not pick a default image — that would couple
 NovaFabric to a registry and a maintained base image, which is out
 of scope for v0.6.
 
-Anti-patterns explicitly forbidden by this runner (per ADR-0025
-§Anti-patterns and the project anti-pattern rules):
-  - No privileged containers (``--privileged``).
-  - No host-PID / host-network / host-IPC namespaces by default.
-  - No mounting the docker socket into the container.
+What this runner does on its own (ADR-0025 §Anti-patterns and the project
+anti-pattern rules):
+  - It never passes ``--privileged``, ``--pid`` or ``--ipc``.
+  - No host network and no Docker-socket mount by default. It does not check
+    ``runner_options``: ``network=host`` shares the host's network and
+    ``extra_volumes`` mounts any host path, the Docker socket included.
   - No hardcoded image registries — image must be passed via
     ``runner_options['image']``.
 """
