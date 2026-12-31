@@ -33,7 +33,7 @@ def test_helm_refuses_a_second_replica(count: int, renders: bool) -> None:
     result = subprocess.run(
         ["helm", "template", "t", str(CHART),
          "--set", "postgres.auth.password=chart-test-only", "--set", f"replicaCount={count}"],
-        capture_output=True, text=True, check=False,
+        capture_output=True, text=True, check=False, timeout=60,
     )  # fmt: skip
     assert (result.returncode == 0) is renders, result.stderr
     if not renders:

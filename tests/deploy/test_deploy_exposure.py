@@ -33,7 +33,7 @@ def test_the_graph_server_is_not_open_to_the_whole_cluster_by_default() -> None:
 def _policies(*args: str) -> list[dict[str, Any]]:
     out = subprocess.run(
         ["helm", "template", "jg", str(JANUSGRAPH), *args],
-        capture_output=True, text=True, check=True,
+        capture_output=True, text=True, check=True, timeout=60,
     ).stdout
     return [d for d in yaml.safe_load_all(out) if d and d["kind"] == "NetworkPolicy"]
 

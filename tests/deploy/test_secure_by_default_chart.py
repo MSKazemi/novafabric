@@ -330,6 +330,7 @@ def test_only_an_upgrade_from_an_older_chart_is_refused(
         capture_output=True,
         text=True,
         check=False,
+        timeout=60,
     )
 
     assert (result.returncode == 0) is upgrades, result.stderr

@@ -772,6 +772,8 @@ def test_the_record_holds_the_arguments_the_call_was_made_with(
         items.append(99)
         return len(items)
 
+    # The first capture is at the default level, whatever the shell exports.
+    monkeypatch.delenv("NOVA_CAPTURE_LEVEL", raising=False)
     wrapped = record.tool(tool)
     with _capturing() as records:
         wrapped([1, 2])
