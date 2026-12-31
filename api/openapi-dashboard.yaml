@@ -2154,7 +2154,7 @@ info:
   license:
     name: Apache-2.0
   title: NovaFabric Dashboard API (serve)
-  version: 0.128.0
+  version: 0.129.0
   x-nova-api-contract: '1.13'
   x-nova-capabilities:
     admin_tokens: POST /api/admin/tokens

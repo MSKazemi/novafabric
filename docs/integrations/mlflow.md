@@ -30,12 +30,12 @@ The rows marked 0.124.0 need NovaFabric 0.124.0 or later. The published release 
 | Send it to MLflow tracing (`export_to_mlflow`) | experimental | 0.124.0 | 3.19.0 |
 | Retry, queue and receipt for that export (`otlp_delivery`) | experimental | 0.124.0 | 3.19.0 |
 | [Import MLflow traces over OTLP](#importing-mlflow-traces-over-otlp) into a capsule | experimental | 0.60.0 | 3.19.0 |
-| [Record the prompt version a run loaded](#recording-the-prompt-version-a-run-loaded) (`record.external_prompt`) | experimental | not released yet | 3.19.0 |
-| [Drift trigger over saved score receipts](#drift-trigger-over-saved-receipts) (`evaluate_trigger`) | experimental | not released yet | 3.19.0 |
+| [Record the prompt version a run loaded](#recording-the-prompt-version-a-run-loaded) (`record.external_prompt`) | experimental | 0.129.0 | 3.19.0 |
+| [Drift trigger over saved score receipts](#drift-trigger-over-saved-receipts) (`evaluate_trigger`) | experimental | 0.129.0 | 3.19.0 |
 | [Run lookup](#checking-that-a-run-id-exists): does a run ID exist (`lookup_run`) | experimental | 0.124.0 | 3.19.0 |
 | [Score provenance receipts](#score-provenance-receipts) (`score_receipt`) | experimental | 0.124.0 | 3.19.0 |
 | [Regression alarm over saved receipts](#regression-alarm-over-saved-receipts) (`score_window`, `window_alarm`) | experimental | 0.124.0 | Not needed |
-| [Receipts beside a Ray Train run](ray-train.md#put-mlflow-beside-the-run) (`reconcile_train_mlflow`) | experimental | not released yet | Not needed |
+| [Receipts beside a Ray Train run](ray-train.md#put-mlflow-beside-the-run) (`reconcile_train_mlflow`) | experimental | 0.129.0 | Not needed |
 | [Name the registered model version](mlflow-registry.md) a run used, in the capsule or in a signed statement (`record_registered_model`, `attest_model_version`) | experimental | 0.124.0 | 3.19.0 |
 | [Compare a run with a capsule](../cli-reference.md#nova-evidence-experimental-v0500-adr-0087) (`nova evidence completeness --coverage --mlflow-run`, `compare_run`) | experimental | 0.124.0 | 3.19.0 |
 | [Proof card](proof-card.md): a summary of one offline verification, which you log on a run with your own client (`build_proof_card`) | experimental | 0.124.0 | 3.19.0 |
@@ -627,7 +627,7 @@ model calls. NovaFabric cannot limit that cost.
 
 ## Recording the prompt version a run loaded
 
-**Status: experimental.** Python API only; not released yet. The
+**Status: experimental.** Python API only; new in 0.129.0. The
 [live check](../../integrations/mlflow/README.md) ran it against MLflow 3.19.0.
 
 A run that loads a prompt from the MLflow Prompt Registry leaves nothing in the capsule by itself.
@@ -674,7 +674,7 @@ print(check_score_receipt(receipt, tracking_uri="http://127.0.0.1:5000").state)
 - The check returns `current`, `stale` (changed, missing or added scores) or `unverifiable` (for
   example, another installation's digest key). It never updates the receipt.
 - Each score also keeps the creation and last update time MLflow reports. These receipts have
-  `schema_version` `0.2.0` (not released yet): this version reads `0.1.0` receipts too, which have no
+  `schema_version` `0.2.0` (new in 0.129.0): this version reads `0.1.0` receipts too, which have no
   times, and an older NovaFabric refuses a `0.2.0` receipt.
 - The receipt is unsigned and returned to you, not written anywhere. It does not show that the trace
   and the capsule describe the same execution.
@@ -756,7 +756,7 @@ Limits:
 
 ## Drift trigger over saved receipts
 
-**Status: experimental.** Python API only; there is no `nova` command. Not released yet. The
+**Status: experimental.** Python API only; there is no `nova` command. New in 0.129.0. The
 [live check](../../integrations/mlflow/README.md) ran it against MLflow 3.19.0.
 
 `evaluate_trigger` answers one question from files you already have: should you run the offline

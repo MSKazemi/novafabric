@@ -11,6 +11,386 @@ longer forwards the submitting shell's environment (ADR-0270).
 
 ## [Unreleased]
 
+## [0.129.0] - 2026-12-31
+
+A correctness and security minor release with several behaviour changes; **read the upgrade notes before you
+upgrade.** `nova diff` and mocked replay give fewer passing results where something is unknown, the Kubernetes runner
+refuses options it does not know, the console and reports say when calls were not captured, a capsule can name its
+system (experimental), and the secret scan reads UTF-16 text without a byte-order mark. See
+[the release note](docs/releases/v0.129.0.md).
+
+### Added
+
+- **A capsule can name the system its run belongs to (experimental).** `nova capture --system-id`,
+  `NOVAFABRIC_SYSTEM_ID` or `@agent(system_id=...)` records the optional `system_id` field of
+  `capsule.yaml`. Framework adapter capsules take it from the environment variable. It is never
+  inferred. Releases without the field refuse such a capsule in `nova validate`.
+
+- **Console and reports say when calls were not captured** (experimental): for a run whose capture could not record model or tool calls, the run list and run summary read *calls not captured* (or *may be partial*) instead of a plain 0; `/api/runs`, `/api/runs/search` (not its content scopes) and `/api/runs/{run_id}` carry an optional `capture_gaps` object, and the run-history, executive-summary and cost-burn reports add a column where a run has such a gap (the streamed run-history CSV always has it). Analytics, Cost and the Home cost card say how many runs could not record every call and mark totals as at least, and a run whose manifest could not be checked reads *not checked*.
+
+- **The wheel names its dashboard files.** `novafabric/serve/static-manifest.json` lists every
+  dashboard and topology file with its size and sha256, and CI fails a wheel whose installed files
+  are not exactly those.
+
+- **`--runner kubernetes` accepts `--runner-option security_profile=restricted`** (experimental):
+  non-root, all capabilities dropped, default seccomp profile. Unset, the Job manifest is unchanged.
+
+- **A Langfuse trace can be imported as a Run Capsule (experimental, Python API only).**
+  `novafabric.interop.langfuse_import` reads one trace through the observations API with `GET`
+  requests only, keeps call metadata and no content, and passes it to the OTLP importer. You must
+  name the hosts that may receive the keys (`allowed_hosts`); link-local and cloud metadata
+  addresses are always refused, private network addresses unless you opt in. A read stopped by a
+  page, size or time limit, or by a repeated cursor, makes the capsule `partial` and says why.
+  Tested against offline fixtures and a self-hosted Langfuse 4.104.0, not against Langfuse Cloud
+  ([guide](docs/integrations/langfuse-import.md)).
+
+- **The evidence MCP server now says when a capsule's call counts cannot be trusted** (experimental).
+  `get_capsule_summary` and `diff_capsules` return `capture_gaps`, for example
+  `wire_capture: unavailable` for a `--runner kubernetes` capture, so an agent no longer reads its
+  zero call counts as "no calls were made".
+
+- **Experimental: the MLflow comparison states what each side can and cannot count.**
+  `nova evidence completeness --coverage --mlflow-run` now lists, per source, the capture mode, the
+  count that source states (`null` when it states none) and fixed limit codes, and marks every call
+  count that may be short in `lower_bound`. The MLflow side always does, and the number of executions
+  there is always `null`. States and exit codes are unchanged. The report's `schema_version` is
+  `0.3.0`: a program that refuses unknown fields or versions needs updating.
+
+- **A drift trigger over saved MLflow score receipts (experimental).** `evaluate_trigger` in
+  `novafabric.interop.mlflow_trigger` reads score receipts, their capsules and a pinned baseline,
+  and returns `quiet`, `triggered` or `insufficient_evidence` with its reasons, its coverage, what
+  it checked and what it did not and, when triggered, the checks you may run. It starts nothing: no replay,
+  no background loop, no paid call. Score receipts are now `schema_version` 0.2.0 and keep the
+  creation and last update time MLflow reports for each score; 0.1.0 receipts still load, and an
+  older NovaFabric does not read 0.2.0. There is no CLI command for the trigger yet.
+
+- **Client calls can be joined to Ray Serve receipts (experimental).** The Python function
+  `novafabric.evidence.ray_serve_join.join_serve_evidence` matches the model calls in client
+  capsules with receipts by `X-Request-ID`, counts an SDK call and its HTTP requests once, and
+  marks an id used more than once as ambiguous. The client chooses the id, so a join is a
+  correlation, not proof. See [Ray Serve receipts](docs/integrations/ray-serve.md).
+- **Calls through the `openai` SDK record the reply's `x-request-id`** in the existing optional
+  field `provider_request_id`, when the value is a plain identifier.
+- **A Ray Serve receipt can record the model revision and image digest a deployment declares.**
+  `capture_request` takes optional `model_revision=` and `image_digest=`. They are recorded as
+  declared; no model files are read and nothing is verified.
+
+- **Ray Serve: a digest of the model files, and a source for every joined fact** (experimental).
+  `capture_request(model_files=...)` makes each replica process read the named files off the
+  request path, once when the read succeeds, and record their digest. It does not show which weights answered. The join report
+  now says in `source_trust` where each recorded value came from.
+
+- **Ray Train capsules can link datasets, models and restarts (experimental).**
+  `record_dataset`, `record_model` and `record_restored_checkpoint` keep a reference and a digest,
+  never the content. `aggregate_train_workers` reports `references`, `reference_conflicts`,
+  `restored_from`, `unlinked_restores` and `dropped_entries`
+  ([guide](docs/integrations/ray-train.md)).
+  Userinfo, query and fragment are removed from a `revision` as from a `ref`, also in names
+  without `//`.
+
+- **Ray Train: put MLflow receipts beside a run** (experimental). `reconcile_train_mlflow`
+  matches saved link, publish and score receipts to the worker capsules of a run by their
+  digest, and names model versions that differ between workers. It needs no `mlflow` install and
+  asks no server.
+
+- **Ray Train: name the Tune trial of a run** (experimental). A training worker cannot read it,
+  so the loop passes it to `record_tune_trial`, and it is recorded as `self_reported`. The
+  completeness report lists the trials it saw, and capsules of two trials read `partial`.
+
+- **Experimental: `record.external_prompt` records which MLflow prompt version a run loaded.** Pass the
+  object `mlflow.genai.load_prompt` returned and the URI you asked for; the capsule keeps the name,
+  version, alias and a SHA-256 of the template, never the template. It is what your application
+  reported: no `mlflow` import, no connection and no later lookup. What cannot be bound is recorded as
+  `unknown`, and `nova diff` compares these apart from local prompts of the same name. Checked against
+  one real MLflow (3.19.0).
+
+- **A schema for the signed audit sample index (experimental).**
+  `schemas/audit-sample-index.schema.json` describes the statement that
+  `nova evidence sample-index` signs. The format itself is unchanged.
+
+- **Read-only server commands** (experimental). `nova server workspace list|show`,
+  `nova server service-account list` and `nova server webhook list|deliveries` read a running server
+  over HTTP with `--server`, print a table or `--json`, and change nothing. The server's role rules
+  apply. A workspace-bound key is limited to its workspace only when the server enforces workspace
+  bindings, which is off by default. A token sent over plain HTTP to another machine is warned about.
+
+- **Live Topology lists a cluster's agents and links as tables.** In the Table view each cluster
+  has a **list agents and links** button: agents with type and state, the links between them, and
+  the number of links to each other cluster. It works without WebGL, moves focus to the list, and
+  does not change under the reader while the graph stays live.
+
+- **The trace-to-fix example writes a handoff for a reviewer** (experimental).
+  [`handoff.py`](examples/mlflow-trace-to-fix/handoff.py) puts the trace, the capsules and their
+  digests, the code digests and the check results into `handoff.json` and a draft pull request text,
+  and `--verify` says which of them no longer match the files. Nothing is sent or opened.
+
+### Changed
+
+- **The Admin tab is grouped in the experimental five-area layout.** Its panels stand under Access,
+  Diagnostics and Maintenance, with a link to each at the top. The classic layout is unchanged.
+
+- **Console: the Analytics tiles say what they count (experimental).** A line under them says that
+  they sum the runs index over the chosen days, that *failed* is every recorded status other than
+  success, that the worst daily p95 leaves out runs with no recorded duration, and that the tiles
+  have no drill-down.
+
+- **Console charts:** series are no longer told apart by colour alone. On the Analytics, Reports and Dashboards charts the first series stays solid, further lines have their own dash and point shape, further bars their own hatch, and the legend shows the same mark.
+
+- **Dashboard confirmation dialogs are built on Radix Dialog.** A screen reader now hears what the
+  action does after the dialog's title, and the page behind the dialog is hidden from it. Keyboard
+  behaviour is unchanged.
+
+- **Dependencies: newer releases in the lock file, and Typer 0.30 is allowed.** The `typer`
+  ceiling moves to below 0.31, and the lock moves to newer FastAPI, PyArrow, openai-agents and
+  other releases.
+
+- **`nova diff --cycles` checks which system a bundle comes from (experimental).** A bundle with a
+  run whose capsule names another system than the cycle is refused. A bundle with a run that names
+  none is listed as unknown (`previous_bundle_names_no_system`, `current_bundle_names_no_system`),
+  so `--assert-no-regressions` now exits 2, not 0, for runs captured without a system identifier.
+  Capture them with `nova capture --system-id`.
+
+- `nova incident handover` also refuses a bare run of 7 to 15 digits written after a telephone
+  word, for example `tel:5550104477`, `customer_phone=5550104477` or `"phone" : ["5550104477"]`,
+  also with its quotes escaped. A
+  bare run of digits without such a word still passes, and so does a date such as
+  `mobile 20261230` (experimental).
+
+- **Console: System Health and the framework adapter list say what their marks checked.** A
+  green mark for the key store, OPA or NovaSeal shows that something is present, not that it
+  works, and an installed framework is not a captured run. Both views now say so.
+
+- **Dashboard Home counts open their source (experimental).** A count of failed runs, incomplete captures or pending evals that is above zero now opens Runs or the Registry, and "What these counts mean" under the status bar says what each one counts.
+
+- **An imported model-call record may leave out what its source did not report** (experimental). On a record
+  that carries a non-empty `novafabric.mapping_version`, `model-call.schema.json` no longer requires
+  `started_at`, `finished_at`, `duration_ms`, `gen_ai.system`, `gen_ai.request.model`,
+  `gen_ai.response.model`, `gen_ai.request.messages` or `gen_ai.response.choices`, so records from OTLP trace
+  ingest validate. Every other record needs them as before, and every record that validated before still does.
+  Absent means unknown, never empty or zero. The mark is not proof that a record was imported.
+- **An imported model-call record may carry any operation name** (experimental). On a record with a
+  non-empty `novafabric.mapping_version`, `gen_ai.operation.name` is kept as the source sent it, such as
+  `general`, and passes the schema. Every other record needs one of the listed names, as before.
+
+- **More views say when a score figure rests on imported or disagreeing scores** (experimental). The
+  documents of `nova drift collect --json` and the console's query panel and dashboard widgets carry
+  the note in the optional field `score_caveats`. `nova drift detect` and
+  `nova drift silent-failure` print the note of the document they are given. `nova experiment
+  compare`, its console view and the console score list say how many of the scores were imported
+  human scores.
+
+- **`--runner kubernetes` refuses an option name it does not know.** A misspelt option, such as
+  `security_profil=restricted`, was ignored and the Job ran without the hardening. The run now
+  fails before anything is submitted (`WorkloadNotStarted`, exit code 127) and names the option.
+  Upgrade: check the `--runner-option` names in your Kubernetes invocations against the table in
+  the operator guide, and remove or correct any other name.
+
+- **Console: the Runs view holds no more than 50,000 records of each kind of one run**
+  (experimental). Each "Load more" added up to 10,000 to what the page kept in memory, with no
+  limit. Past 50,000 the view now says so and names the run's files, where the rest is.
+
+- Mocked replay of a capsule whose MCP records hold no connection number (an earlier release, or
+  `nova mcp-proxy`) no longer reports `faithful` when two sessions to servers of one name are open at
+  once and the recorded results differ: it cannot know whose result is whose. Such a replay now ends
+  `not_compared`, and `--require-faithful` exits 4 (experimental). The same
+  applies when only some of the records hold no number.
+
+- **The Ray Serve capture demo keeps no request or response text (experimental).**
+  `examples/ray-serve-capture` passes a project masker to `nova capture` and checks the result.
+  What `nova capture` stores by default is unchanged.
+
+- The documentation now states what a tool record costs at the default capture level: a result
+  over 64 KiB is not scanned and keeps no digest, argument size has no such bound, and the rate
+  depends on the shape of the value. The figure given before (150 µs per KiB) was too low.
+
+### Fixed
+
+- **Console: diagnostics and storage figures say what they are worth** (experimental). The Admin
+  tab's `nova doctor` result shows no green row once the server was unreachable, until it is run
+  again. That result and the WORM setup check now say that they have nothing to open and what was
+  read. Storage marks the collector's figures as stale when its report is old, and "age unknown"
+  when the age cannot be told.
+
+- **Alerts: skipped log lines are said** (experimental). A line of the audit or events log that
+  cannot be parsed may have been an alert. `GET /api/alerts/recent` now counts these lines in
+  `unreadable_lines`, the Alerts tab and the recorded drift alerts read as partial, and the alert
+  digest report says it in its notes. The server
+  logs one warning for each log and read, with the count, not one warning for each line.
+
+- **Console: a refused alert feed closes the open triage panel** (experimental). When a refresh
+  of Alerts is refused (HTTP 403), the rows were cleared but a triage panel opened from one of
+  them stayed, with its subject, run link and incident button.
+
+- **Server: two uploads of one capsule at the same time no longer answer 500** (experimental).
+  A client that sent an upload again while the first was still being stored could get a server
+  error. It is now told that the capsule already exists (409), and the stored capsule is left as
+  it was.
+
+- **A content search on the server now has 10 seconds in the database.** `GET /api/runs/search`
+  with `scope=content` or `all`, and the console read `search`, stop a longer query and answer 504
+  instead of holding a server worker for as long as the query takes. No partial result is shown.
+
+- **`nova diff` no longer reads a field an imported record leaves out as a value** (experimental). This
+  covers records from trace importers, OTLP ingest among them. Two imported records with no reply compared as two empty replies, so `--assert-no-regressions` passed on
+  runs nothing was known about. A provider, model, request or reply that either source did not report is
+  now not compared: the pair says `not reported by the source` and, with no other difference, the gate
+  exits 2 ("cannot compare").
+
+- When a legal-hold lock cannot be taken, the HTTP answer of placing or releasing a hold, deleting or
+  redacting a run and erasing a data subject now names the lock file, the cause and what to change. The
+  file is written relative to the data folder, so no server path is in the answer.
+
+- **Dashboard Home no longer shows old counts as current after a failed refresh.** When a refresh fails, the counts and the run list read "(last known)" and carry no green mark until a request is answered; before, "No failed runs" and "No pending evals" stayed green beside "Registry unreachable".
+
+- **Console: Home no longer shows an earlier health or status as current while the server is
+  unreachable.** The key store, OPA and NovaSeal marks stayed green after the server stopped.
+  System Health now says that their state is unknown, the status line is marked "(last known)"
+  with no green mark, and both are read again when the server is back, with the cost and
+  evidence figures, which are marked the same way.
+
+- `nova export html` marks a score that was imported from another tool, with the source that tool stated, and says how many imported human scores it shows. Before, imported feedback looked like a score recorded here.
+
+- OTLP import: `gen_ai.request.messages` or `gen_ai.response.choices` sent as text, or in a shape the
+  model-call schema does not accept, is no longer written under that name, which made the record fail
+  the schema. The value stays on the record under `otlp.unmapped` as sent, and JSON text of an accepted
+  list is also written as the field. This applies when content is stored (`--content full`).
+
+  An empty `gen_ai.operation.name` no longer makes the record invalid either: it is handled like any
+  other value of a wrong type, and the record names `chat` as it does when a span sends none.
+
+- **Readers of model records no longer fill in what an imported record leaves out** (experimental). A replay
+  attestation reports the responding model as `unknown` instead of naming the requested one. A mocked
+  replay no longer says the model differs from a record that names none; it reports the request as not
+  checked. `nova export-adverse-action` and `nova export-cat` report `partial`, not `complete`, for a model
+  call whose record lacks the model (for adverse action, also the request or the reply). `nova drift collect`
+  counts an imported call that reports no model or usage as a call, not as zero calls; the query index is
+  rebuilt on first use.
+
+- **Console: the open-incident number of a capped list reads as "at least"** (experimental).
+  The list holds the newest incidents only, and their open count was shown beside the view as
+  the total. It now reads for example `3+`, and no number is shown when none of those listed
+  is open.
+
+- **Console: Incidents marks what it read before an outage as stale** (experimental). While the
+  server is unreachable, rows read `stale` in place of `active` or `closed`, an empty list says
+  it is from the last read, and the list is read again when the server is back.
+
+- **Kubernetes runner: a damaged copy back is recorded** (experimental). When the capsule
+  copied back from the pod holds a record that cannot be read, `capsule.yaml` now says
+  `metadata.in_pod_capsule_sync: damaged` and the captured stderr says so. Before, such a
+  run carried no mark of it in the manifest.
+
+- **Kubernetes runner: the workload's container is named when its output, capsule and image
+  are read** (experimental). When a cluster added another container to the pod (a service mesh
+  or a secrets agent), `kubectl logs` and `kubectl cp` named none, and the recorded image digest
+  was that of whichever container was listed first. An added container that cannot start no
+  longer ends the run as if the workload's could not.
+
+- **The Kubernetes runner no longer gives different causes the same answer.** A command the image
+  cannot start is recorded as not started (exit 127), not as a workload that exited 128. A run whose
+  Job status was never read says that completion is not known. A Job that never had a pod says so.
+  A refused pod lookup is reported with its reason, not as a missing pod. Output read from one of
+  several pods is marked incomplete.
+
+- **Pod messages and `kubectl` errors quoted by the Kubernetes runner are masked like the other
+  client output.** The `runner_error` of a run that could not start, or that timed out on an image
+  pull, and `kubectl`'s own error text (in `runner_error`, the run's stderr, the runner metadata and
+  the log) now have `extra_env` values and secret flag values of the command masked before the text
+  is shortened.
+
+- **Console: the Lineage view says that its graph is of the whole run** (experimental). Opened
+  with an event selected, it named that event above a graph of the run, which could read as
+  what the event used or caused. Lineage records no single events, and the view now says so.
+
+- **Console: long operations are announced to screen readers.** An export, a comparison, a
+  validation or a scan changed only its button, sometimes to bare dots, and its result appeared
+  without a word. Each now says that it started and that it ended, and a busy button keeps its
+  name.
+- **Console: smaller screen-reader faults.** The asset registry is one table, so each cell has
+  its column name; an on/off option of a command form has one label, not two; and the Runs
+  aggregate strip is a named group.
+
+- `nova capture --runner lsf` marks the capsule when the job's error log is not there after
+  the job: the job script now creates the `-e` file on the execution host, so a missing one
+  means stderr was lost, not that the job wrote none. Experimental; checked with stand-in
+  `bsub` and `bjobs` commands, not on an LSF cluster.
+
+- Mocked replay no longer reports `faithful` when two MCP servers of one name that report
+  different versions are connected to one after the other in another order than at capture, so
+  that one server's recorded result is served to the other. Such a replay ends `not_compared`,
+  and `--require-faithful` exits 4 (experimental). Servers of one name and one version cannot be
+  told apart this way; give them different names.
+
+- A secret after a name such as `password:` or `api_key =` is now masked when its columns are aligned
+  with up to 64 spaces or tabs, also under a quoted JSON key. Before, more than 4 left the
+  value in the capsule. Rule pack 0.15.10. If a config, a log or an output of an earlier run aligns
+  such columns, check that capsule and rotate the value. A replay cannot reproduce the argument
+  digests of an earlier pack and says so.
+
+- The experimental Ray Serve and Ray Train adapters cut a long value (a model id a caller sent, a
+  checkpoint or dataset reference) to length before the secret rules saw it, so a key lying across
+  the cut could be stored in part. A value that has to be cut is now redacted first.
+
+- A `record.tool` call whose arguments are completed by a decorator under it was not recorded, so
+  a call denied by `hold=` left no trace. It is now recorded, and marked not servable by replay
+  because what the function was really given is not known. When such a call
+  through a decorator ends in `TypeError`, the record says that it is unknown whether the body ran,
+  and a mocked replay reports it as unconsumed. A wrong call of a function that nothing wraps is
+  not recorded, as before.
+- A `record.tool` function that is not `async` but returns a coroutine, an `asyncio` future or a thread-pool future was recorded as
+  `success` before anything had run. It is now recorded when that has been awaited or has finished.
+
+- **`nova redact` keeps stored media references true.** When a rescan rewrote or dropped a media file under
+  `outputs/`, the model-call record and `capsule.yaml` kept the old SHA-256, so `nova validate` failed on the
+  redacted capsule. `nova redact` and the redact action of `nova serve` now move the reference, the `outputs`
+  entry and the `evidence_digests` entry with the file, and the redaction proof records the new name and the
+  digests of the files as they are left. When `evidence_digests` cannot be written, running `nova redact`
+  again lists what the proof accounts for and names any other file, also after more than one attempt that
+  could not write them. A capsule an earlier rescan left in that state is not repaired.
+
+- **Off Linux, compiled code in no list no longer passes as `faithful` (experimental).** Only on Linux
+  can replay read what a loaded library imports. On other systems, macOS among them,
+  `network_observation_coverage` is now `partial` when a replayed Python process loads a compiled module
+  outside the standard library and a short list of known ones, or opens a library with `ctypes` or
+  `cffi` by a path outside the system's library directories or from an installed package not on that
+  list; `--require-faithful` then exits 4. A replay of a pure Python workload can still read `faithful`. On Linux the libraries are also looked at again before `os._exit`. See
+  [compiled libraries in no list](docs/architecture/replay-modes.md#unlisted-compiled-libraries).
+
+- **A large run's parsed detail is released before its answer is sent.** A worker thread could still
+  hold it for a moment after the response had started; now only the serialized bytes leave the thread.
+
+- **A linked views directory that came with a project is no longer written to or deleted from.**
+  `nova view save`, `nova view rm` and the dashboard refuse when `.novafabric` or
+  `.novafabric/views` is a link. If you linked a project's views directory on purpose, name the
+  target with `--views-dir` or `NOVAFABRIC_VIEWS_DIR`. A link at `~/.novafabric` still works.
+
+- **Console: the sidebar drops its counts while the server is unreachable** (experimental).
+  Numbers such as open incidents, read before an outage, stayed beside their views. They are
+  now removed, and read again when the server is back. When the restarted server no longer
+  knows the sign-in, they are not read: the view's next request asks for the token, as before.
+
+- **Console: Storage marks what it read before an outage as stale** (experimental). While the
+  server is unreachable, the view says its figures were read before, drops the result of an
+  earlier "Validate WORM setup", and reads again when the server is back.
+
+- **The topology viewer no longer tells node kinds apart by colour alone.** In the 3D view each kind
+  has its own shape, listed in the header, and the hover label and selection line name the kind. In the
+  graph view, the labels of agents and models say which of the two they are.
+
+- **Live Topology's 3D view no longer tells "live" and "not live" apart by colour alone.** The
+  badge reads **LIVE** or **GO LIVE**, and the connection mark has a name for screen readers.
+
+### Security
+
+- **The secret scan reads UTF-16 text that has no byte-order mark.** A log or text document written that way
+  was read as a binary, so its values were not masked. It is now masked in its own encoding, like UTF-16 with
+  a mark, also when it is cut inside a character, holds half a surrogate pair, or was appended on a new line
+  to a log that starts as plain text. Plain text appended after it is read too. Not covered: without a mark,
+  text whose first 4096 bytes are mostly non-Latin characters, or short output heavy with terminal colour
+  codes; UTF-16 that starts in the middle of a line; a file that goes from UTF-16 to plain text and back to
+  UTF-16, where a value in the plain text or in the UTF-16 after it may stay; files over 64 MiB; and capsules
+  already written.
+
 ## [0.128.0] - 2026-12-30
 
 A correctness and security minor release with several behaviour changes; **read the upgrade notes before you
