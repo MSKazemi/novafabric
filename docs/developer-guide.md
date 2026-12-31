@@ -776,6 +776,24 @@ Every token above has a reader: `tests/unit/design-token-adoption.test.ts` fails
 `text-2xs` is the smallest type size. Views still write `text-[10px]` (the same size), `text-[11px]`,
 `text-[9px]` and `text-[8px]`; do not add more.
 
+#### Who owns the tokens, and how to add one
+
+The tokens belong to the console as a whole, not to a view or a starting view: Developer, Evidence and
+Operations only change the order of the tabs, so all three use the same type, spacing and colours. The
+project's maintainers own the list; a change to it is reviewed like any other code, and one change
+carries all of these:
+
+1. The declaration in `styles/tokens.css`, in `@theme` and, for a colour that differs by theme, in the
+   light blocks too. Prefer an existing token; a view never declares one of its own.
+2. Its row in the table above.
+3. Its pairing, or its entry with a reason in the not-gated list, in
+   `tests/unit/design-token-contrast.test.ts`, and the ratio in the dashboard reference.
+4. A reader in the code: `tests/unit/design-token-adoption.test.ts` fails on a token nothing reads.
+
+```bash
+cd ui/dashboard && npx vitest run tests/unit/design-token-contrast.test.ts tests/unit/design-token-adoption.test.ts
+```
+
 #### State names
 
 Use these names for a state, in code and on screen (`not-verified` is written "not verified"). Components are

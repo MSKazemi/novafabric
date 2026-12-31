@@ -229,3 +229,17 @@
   :root:not([data-theme='dark'])[data-accent="rose"]   { --color-accent: #a71e5b; --color-accent-hover: #961a50; --color-accent-fg: #ffffff; --color-accent-on-tint: var(--color-accent); }
   :root:not([data-theme='dark'])[data-accent="indigo"] { --color-accent: #4f46e5; --color-accent-hover: #4338ca; --color-accent-fg: #ffffff; --color-accent-on-tint: #4338ca; }
 }
+
+/*
+ * The system asks for more contrast (Windows, macOS, GNOME and others): secondary text moves
+ * toward body text and dividers become visible edges. Mixes of the theme's own colours, so one
+ * block serves both themes; `:root:root` outranks the light blocks above.
+ */
+@media (prefers-contrast: more) {
+  :root:root {
+    --color-text-muted: var(--color-text);
+    --color-text-faint: color-mix(in srgb, var(--color-text) 85%, var(--color-bg));
+    --color-border: var(--color-border-control);
+    --color-border-strong: color-mix(in srgb, var(--color-text) 60%, var(--color-bg));
+  }
+}

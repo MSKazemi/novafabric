@@ -3230,7 +3230,12 @@ Risk* and *Low* in the risk panels.
 The colour tokens live in `ui/dashboard/src/styles/tokens.css`. The dashboard ships two themes,
 **dark** (default) and **light** (manual, or the system setting), each with six accent presets in
 the Appearance panel (indigo is the default);
-there is **no high-contrast theme** and only a little `forced-colors` styling (see *Forced colors* below). A unit test
+there is no high-contrast theme to choose, but the console follows the system's *increase contrast*
+setting *(experimental)*, and has a little `forced-colors` styling (see *Forced colors* below). With
+`prefers-contrast: more`, secondary text moves toward the body text (at least 7:1 on every
+background) and panel and table dividers become visible edges (at least 3:1), in both themes and
+all six accents. The values are checked by the unit test; how the screens look with it has not been
+reviewed in a browser. A unit test
 (`tests/unit/design-token-contrast.test.ts`) parses that file and checks every pairing listed in
 its table (the rows below) in both themes and all six accents: **4.5:1** for text (WCAG 2.x SC 1.4.3) and **3:1** for focus
 indicators, form-field borders and lineage edge strokes (SC 1.4.11). A token that is in no pairing and not on the
