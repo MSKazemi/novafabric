@@ -79,5 +79,7 @@ so it says nothing about what capture adds to a workload.
 
 - **A real MLflow server**, with its evaluation, its tracing and `nova serve`:
   [`integrations/mlflow/`](../../integrations/mlflow/README.md) checks the same functions against one.
-- **Performance study**: CPU, memory, p50/p95 latency and bytes, capture disabled against enabled,
-  with pinned fixtures. Not done.
+- **Performance study**: CPU, memory, p50/p95 latency and bytes, capture disabled against enabled.
+  Not done. The script for it,
+  [`scripts/bench_mlflow_demo_capture.py`](../../scripts/bench_mlflow_demo_capture.py), is written
+  and **not yet run**.
