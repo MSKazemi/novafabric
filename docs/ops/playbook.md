@@ -494,8 +494,10 @@ minor at a time (**works today** as a release gate). Skipping minors is outside 
 For this page, a sealed v0.127.0 SQLite home was upgraded this way to v0.128.0 (with the `server`
 extra): `nova db upgrade` exited 0 on both tracks, and the older capsule validated and verified.
 
-Helm: `helm upgrade nova oci://ghcr.io/mskazemi/charts/novafabric --version <new> -f <your values file> --set upgradeAcknowledged=true`, keeping `replicaCount: 1`. The chart stops the old pod first (`Recreate`) and its init container migrates. Every
-`helm upgrade` of this chart needs `upgradeAcknowledged: true`, whatever release you come from
+Helm: `helm upgrade nova oci://ghcr.io/mskazemi/charts/novafabric --version <new> -f <your values file>`, keeping
+`replicaCount: 1`. The chart stops the old pod first (`Recreate`) and its init container migrates. A
+release older than v0.102.0 refuses to upgrade until you set `upgradeAcknowledged: true` (charts up
+to 0.129.0 ask for it on every upgrade)
 ([Server deployment](server-deployment.md) Scenario 5). From chart 0.110.0, the bundled Postgres also
 refuses until `postgres.auth.password` is set to the password the database already has (`nova` for the
 old default; [upgrade guide §6](upgrade-guide.md#6-version-specific-upgrade-notes)). Not run for this

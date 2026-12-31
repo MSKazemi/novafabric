@@ -237,11 +237,21 @@ values file that pins neither key is asked to state its intent once.
 
 `upgradeAcknowledged` exists only to be set once during that upgrade; a fresh
 install is unaffected because a fresh install has no previous behaviour to lose.
+
+An upgrade of a release that already runs chart 0.102.0 or newer is let through:
+the running Deployment's `helm.sh/chart` label says so. Where it cannot be read
+(`helm template`, a client-side dry run) or names an older version (a checkout
+before 0.110.0 packaged as 0.1.0), the upgrade is refused.
 */}}
 {{- define "novafabric.assertUpgradeAcknowledged" -}}
 {{- if and .Release.IsUpgrade (not .Values.upgradeAcknowledged) -}}
 {{- if not (hasKey .Values "modePinnedByOperator") -}}
-{{- fail "\n\nRefusing to upgrade: the chart defaults changed in v0.102.0 (ADR-0230).\n\n  mode:            dashboard  ->  server      (nova server start, with OIDC/RBAC)\n  serve.insecure:  true       ->  false       (no non-loopback plain-HTTP bind)\n\nThe old pair matched none of ADR-0042's supported deployment tiers: it served a\ndashboard capable of irreversible evidence operations over plain HTTP, behind one\nshared token. It was also documented as \"read-only\", which it has not been since v0.8.\n\nIf you relied on the old defaults, restore them explicitly:\n\n  mode: dashboard\n  serve:\n    insecure: true\n    acknowledgeInsecureExposure: i-accept-serving-evidence-over-plain-http\n  upgradeAcknowledged: true\n\nIf you want the new, safer defaults, confirm you have read this:\n\n  upgradeAcknowledged: true\n\nSee CHANGELOG.md and ADR-0230." -}}
+{{- $running := lookup "apps/v1" "Deployment" .Release.Namespace (include "novafabric.fullname" .) -}}
+{{- $label := dig "metadata" "labels" "helm.sh/chart" "" $running -}}
+{{- $version := $label | trimPrefix (printf "%s-" .Chart.Name) | regexFind "^[0-9]+\\.[0-9]+\\.[0-9]+" | default "0.0.0" -}}
+{{- if semverCompare "<0.102.0" $version -}}
+{{- fail "\n\nRefusing to upgrade: the chart defaults changed in v0.102.0 (ADR-0230).\n\n  mode:            dashboard  ->  server      (nova server start, with OIDC/RBAC)\n  serve.insecure:  true       ->  false       (no non-loopback plain-HTTP bind)\n\nThe old pair matched none of ADR-0042's supported deployment tiers: it served a\ndashboard capable of irreversible evidence operations over plain HTTP, behind one\nshared token. It was also documented as \"read-only\", which it has not been since v0.8.\n\nIf you relied on the old defaults, restore them explicitly:\n\n  mode: dashboard\n  serve:\n    insecure: true\n    acknowledgeInsecureExposure: i-accept-serving-evidence-over-plain-http\n  upgradeAcknowledged: true\n\nIf you want the new, safer defaults, confirm you have read this:\n\n  upgradeAcknowledged: true\n\nAlready on chart 0.102.0 or newer? Then the chart could not read the running\nDeployment here; set upgradeAcknowledged: true.\n\nSee CHANGELOG.md and ADR-0230." -}}
+{{- end -}}
 {{- end -}}
 {{- end -}}
 {{- end -}}

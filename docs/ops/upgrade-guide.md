@@ -1303,8 +1303,10 @@ helm upgrade nova deploy/helm/novafabric -f <your values file> \
   --set postgres.auth.password=nova --set upgradeAcknowledged=true
 ```
 
-Every `helm upgrade` of this chart needs `upgradeAcknowledged: true`, here or in your values file.
-Without it the render stops with `Refusing to upgrade`.
+Charts up to 0.129.0 need `upgradeAcknowledged: true` on every `helm upgrade`, here or in your values
+file. A later chart needs it only when the running Deployment is older than chart 0.102.0 or cannot
+be read (`helm template`, a client-side dry run). Without it the render stops with
+`Refusing to upgrade`.
 
 Do not pick a new password here. Postgres applies `POSTGRES_PASSWORD` only when
 it first creates its data directory, so a new value changes the Secret but not

@@ -454,7 +454,7 @@ deployment tiers.
 | *(stock)* | `nova server start`, no `--insecure`. Terminate TLS at the ingress. |
 | `mode: dashboard` | `nova serve`. A pod must bind `0.0.0.0` for its Service and probes, and `nova serve` refuses a non-loopback bind without `--insecure` (exit 2), so **`helm template` refuses to render** `mode: dashboard` unless `serve.insecure: true` and the acknowledgement below are also set — rather than rendering a pod that crash-loops. Terminate TLS at the ingress in front of it. |
 | `serve.insecure: true` | **`helm template` fails** unless `serve.acknowledgeInsecureExposure` is set to `i-accept-serving-evidence-over-plain-http`. |
-| any `helm upgrade` | **fails** until `upgradeAcknowledged: true`; the message carries the exact values that restore the old behaviour. |
+| upgrading from < v0.102.0 | **fails** until `upgradeAcknowledged: true`; the message carries the exact values that restore the old behaviour. Charts up to 0.129.0 fail on every upgrade without it, and so does a render that cannot read the running Deployment (`helm template`, a client-side dry run). |
 
 The dashboard is **not** read-only and has not been since v0.8 — it exposes
 `DELETE /api/runs/{id}`, `POST /api/compliance/pii/erase`, `POST /api/seal/{id}/bypass` and
@@ -511,7 +511,7 @@ gh attestation verify novafabric-<X.Y.Z>-py3-none-any.whl --repo MSKazemi/novafa
 
 The bundled Postgres has no default password from chart v0.110.0 on (the chart refuses to render without
 one; charts up to v0.109.0 defaulted to `nova`). Generate one and keep it: every later
-`helm upgrade` must pass the same value, and `upgradeAcknowledged: true`. Details, including upgrading an install that used the
+`helm upgrade` must pass the same value. Details, including upgrading an install that used the
 old default:
 [chart README, Database password](../../deploy/helm/novafabric/README.md#database-password).
 

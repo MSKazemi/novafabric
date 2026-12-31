@@ -268,5 +268,7 @@ tolerations: []
 affinity: {}
 
 # ADR-0230 D5: set once when upgrading across v0.102.0, after reading the
-# message the chart prints. A fresh install never needs it.
+# message the chart prints. A fresh install never needs it. Neither does a later
+# upgrade, as long as the chart can read the running Deployment; `helm template`
+# and a client-side dry run cannot, and still ask for it.
 upgradeAcknowledged: false

@@ -57,8 +57,10 @@ helm upgrade nova deploy/helm/novafabric -f <your values file> \
   --set postgres.auth.password=nova --set upgradeAcknowledged=true
 ```
 
-Every `helm upgrade` of this chart needs `upgradeAcknowledged: true`, here or in your values file.
-Without it the render stops with `Refusing to upgrade`.
+Charts up to 0.129.0 need `upgradeAcknowledged: true` on every `helm upgrade`, here or in your values
+file. A later chart needs it only when the running Deployment is older than chart 0.102.0 or cannot
+be read (`helm template`, a client-side dry run). Without it the render stops with
+`Refusing to upgrade`.
 
 Postgres applies `POSTGRES_PASSWORD` only when it first creates its data directory. A new value
 in the chart changes the Secret but not the database, and the server can then no longer log in.
@@ -136,8 +138,9 @@ What it does **not** provide, and you must:
   `kubectl rollout restart deploy/<release>-novafabric`; the pod reads it at start). Backup
   commands for the chart, including where the temporary files go:
   [Backup & Restore §1.9](../../../docs/ops/backup-restore.md#19-kubernetes-helm-chart).
-- **Upgrades.** `helm upgrade` refuses until `upgradeAcknowledged: true` is set
-  (ADR-0230 D5; the refusal message lists the values); that is unchanged by this file.
+- **Upgrades.** An upgrade from a chart older than 0.102.0 refuses until `upgradeAcknowledged: true`
+  is set (ADR-0230 D5; the refusal message lists the values, and the database password section says
+  when else the chart asks). This file changes none of that.
 
 ## Google Kubernetes Engine values (experimental, not run on GKE)
 
