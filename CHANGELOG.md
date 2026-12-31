@@ -382,6 +382,11 @@ system (experimental), and the secret scan reads UTF-16 text without a byte-orde
 
 ### Security
 
+- **Build dependencies with known advisories are updated.** The dashboard's lock file takes `ws` 8.23.4
+  (GHSA-25qv-j4h4-x525, GHSA-8862-65x6-997w) and `js-yaml` 5.6.2, and the TypeScript SDK's takes `js-yaml`
+  5.6.2 and 4.3.3 (GHSA-2xrw-5p2q-h55j). They are used to build and test; the Python package does not
+  depend on them.
+
 - **The secret scan reads UTF-16 text that has no byte-order mark.** A log or text document written that way
   was read as a binary, so its values were not masked. It is now masked in its own encoding, like UTF-16 with
   a mark, also when it is cut inside a character, holds half a surrogate pair, or was appended on a new line
