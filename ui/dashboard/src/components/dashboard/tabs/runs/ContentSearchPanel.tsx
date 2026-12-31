@@ -49,7 +49,7 @@ export interface ContentSearchPanelProps {
   onOpenRun: (runId: string) => void;
 }
 
-const STATUSES = ['running', 'success', 'failure', 'error', 'aborted'];
+const STATUSES = ['running', 'success', 'failure', 'partial', 'error', 'aborted'];
 const fieldClass = `${FIELD_EDGE} rounded bg-[var(--color-bg-sunken)] px-2 py-1.5 text-xs text-[var(--color-text)] focus:outline-none focus-within:outline-2 focus-within:outline-offset-2 focus-within:outline-[var(--color-accent)]`;
 const labelClass = 'block text-[11px] font-medium text-[var(--color-text-muted)] mb-1';
 
