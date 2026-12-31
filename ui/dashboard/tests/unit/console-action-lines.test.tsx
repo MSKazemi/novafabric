@@ -4,6 +4,7 @@
  * directory, and a store the CLI would look for in the current folder is named.
  */
 import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import type { ReactNode } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 vi.mock('@/lib/api', async (orig) => ({
@@ -11,6 +12,8 @@ vi.mock('@/lib/api', async (orig) => ({
   // Nothing answers: each line is on screen before anything is asked for.
   api: new Proxy({}, { get: () => () => new Promise(() => {}) }),
 }));
+// The query panel first waits to hear what the server serves; this file is about the lines.
+vi.mock('@/components/ui/CapabilityGate', () => ({ default: ({ children }: { children: ReactNode }) => children }));
 
 import AuditVerifyPanel from '@/components/dashboard/tabs/compliance/AuditVerifyPanel';
 import SuggestionDraftDialog from '@/components/dashboard/tabs/registry/SuggestionDraftDialog';
