@@ -100,4 +100,24 @@ describe('RunsSavedViewsBar', () => {
     expect(JSON.parse(localStorage.getItem('nova.savedViews.runs') ?? '[]')[0].name).toBe('mine');
     expect(screen.getByTestId('local-view')).toHaveTextContent('mine');
   });
+
+  it('names the server\'s views folder in the commands it shows', async () => {
+    listSavedViews.mockResolvedValue({ views_dir: '/srv/views', views: [serverView()], warnings: [] });
+    render(<RunsSavedViewsBar current={current} onApply={() => {}} />);
+    const apply = await screen.findByRole('button', { name: 'errs' });
+    expect(apply.title).toContain('nova view run errs --views-dir /srv/views');
+    expect(screen.getByRole('button', { name: 'Delete view errs' }).title).toContain('nova view rm errs --views-dir /srv/views');
+    fireEvent.change(screen.getByLabelText('Saved view name'), { target: { value: 'slow' } });
+    expect(screen.getByText(/^nova view save/).textContent).toContain('--views-dir /srv/views');
+  });
+
+
+  it('says which folder the gap stands for', async () => {
+    listSavedViews.mockResolvedValue({ views_dir: 'views', views: [serverView()], warnings: [] });
+    render(<RunsSavedViewsBar current={current} onApply={() => {}} />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Show view errs' }));
+    fireEvent.change(screen.getByLabelText('Saved view name'), { target: { value: 'slow' } });
+    expect(screen.getAllByText(/<views_dir> is the server's views folder/)).toHaveLength(2);
+  });
+
 });

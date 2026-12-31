@@ -419,7 +419,9 @@ status:error asset:"my agent"     # terms are ANDed; quote values with spaces
   listed disabled with the reason when it cannot (an `IN` or comparison predicate); it is
   never approximated. If the server routes are unavailable the bar falls back to
   browser-local views and says so. The bar lists, saves and removes the same views as
-  `nova view list`, `save` and `rm`. The small arrow next to a view's name shows what the
+  `nova view list`, `save` and `rm`. `nova view` looks under the directory it is run in, so
+  the commands the bar shows carry `--views-dir` with the server's folder, or `<views_dir>`
+  where your credential is not told the whole path. The small arrow next to a view's name shows what the
   view stores, as `nova view show <id>` prints it (experimental): id, name, description,
   tags, dates, hash and the stored query, and whether the run list can apply the view, with
   the reason when it cannot. It reads the list the bar already has and sends no request. It

@@ -109,15 +109,23 @@ describe('the record of a saved view', () => {
     await bar();
     fireEvent.click(screen.getByRole('button', { name: 'Show view Errors this week' }));
     const record = screen.getByRole('region', { name: 'Saved view Errors this week' });
-    expect(within(record).getByTestId('saved-view-command').textContent).toBe('nova view show errs');
+    expect(within(record).getByTestId('saved-view-command').textContent).toBe('nova view show errs --views-dir /v');
     expect(record.textContent).toContain('display settings');
+    expect(record.textContent).not.toContain("is the server's views folder");
     expect(record.textContent).toContain('file');
   });
 
   it('builds the command line with the id quoted when it needs it', () => {
-    expect(viewShowCommand('errs')).toBe('nova view show errs');
-    expect(viewShowCommand('my view')).toBe("nova view show 'my view'");
-    expect(viewShowCommand('-x')).toBe('nova view show -- -x');
+    expect(viewShowCommand('errs', '/srv/views')).toBe('nova view show errs --views-dir /srv/views');
+    expect(viewShowCommand('my view', '~/nova/views')).toBe("nova view show 'my view' --views-dir ~/nova/views");
+    expect(viewShowCommand('-x', '/v')).toBe('nova view show --views-dir /v -- -x');
+  });
+
+  it('leaves a gap for a views folder the server did not name whole', () => {
+    // A bare name or a relative path does not say which folder it is.
+    for (const dir of ['views', '.novafabric/views', '']) {
+      expect(viewShowCommand('errs', dir)).toBe('nova view show errs --views-dir <views_dir>');
+    }
   });
 
   it('closes the record of a view that was deleted', async () => {

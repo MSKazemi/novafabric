@@ -3,10 +3,16 @@
 import { useCallback, useState } from 'react';
 import { clsx } from 'clsx';
 import { api } from '../../../../lib/api';
-import CopyButton from '../../../ui/CopyButton';
+import CliEquivalent from '@/components/ui/CliEquivalent';
 import ActionGateNote, { useActionAvailability } from '../../../ui/ActionGateNote';
 import { FEATURE_CAPABILITY } from '../../../../lib/featureGate';
 import OperationStatus from '@/components/ui/OperationStatus';
+import { novaCommand, placeholder } from '../../../../lib/shell';
+import { SERVER_GRAPH, SERVER_STORE_NOTE } from './serverStores';
+
+const CLI_COMMAND = novaCommand('nova kg ingest', {
+  options: ['--all', ['--capsule-dir', placeholder('capsule_dir')], ['--path', SERVER_GRAPH]],
+});
 
 export default function KGIngestAllPanel({ onDone }: { onDone: () => void }) {
   const [loading, setLoading] = useState(false);
@@ -33,8 +39,6 @@ export default function KGIngestAllPanel({ onDone }: { onDone: () => void }) {
       setLoading(false);
     }
   }, [onDone]);
-
-  const cliCmd = 'nova kg ingest --all';
 
   return (
     <section className="rounded-lg border border-[var(--color-border)] bg-[var(--color-bg-raised)] p-4 space-y-3">
@@ -83,15 +87,7 @@ export default function KGIngestAllPanel({ onDone }: { onDone: () => void }) {
         </div>
       )}
 
-      <div className="space-y-1">
-        <p className="text-[10px] font-mono uppercase tracking-wider text-[var(--color-text-faint)]">CLI equivalent</p>
-        <div className="relative rounded border border-[var(--color-border)] bg-[var(--color-bg-sunken)] pl-3 pr-24 py-2">
-          <pre className="text-[10px] font-mono text-[var(--color-text-muted)] whitespace-pre-wrap break-words">{cliCmd}</pre>
-          <div className="absolute top-1.5 right-1.5">
-            <CopyButton text={cliCmd} label="CLI" />
-          </div>
-        </div>
-      </div>
+      <CliEquivalent command={CLI_COMMAND} note={SERVER_STORE_NOTE} />
     </section>
   );
 }

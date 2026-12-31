@@ -11,6 +11,7 @@ import { FEATURE_CAPABILITY } from '../../../../lib/featureGate';
 import { readFailureText } from '../../../../lib/capabilityState';
 import OperationStatus, { BusyDots } from '@/components/ui/OperationStatus';
 import { novaCommand, orPlaceholder } from '../../../../lib/shell';
+import { SERVER_QUEUE_DB, SERVER_STORE_NOTE } from './serverStores';
 
 export default function EntityQueuePanel() {
   const [loading, setLoading] = useState(false);
@@ -114,7 +115,7 @@ export default function EntityQueuePanel() {
                     variant="primary"
                     size="sm"
                     onClick={() => handleApprove(id)}
-                    title={`CLI equivalent: ${novaCommand('nova kg entity-queue approve', { args: [id], options: [['--canonical', orPlaceholder(approveInputs[id]?.trim(), 'canonical')]] })}`}
+                    title={`CLI equivalent: ${novaCommand('nova kg entity-queue approve', { args: [id], options: [['--canonical', orPlaceholder(approveInputs[id]?.trim(), 'canonical')], ['--queue-db', SERVER_QUEUE_DB]] })}\n${SERVER_STORE_NOTE}`}
                     disabled={!gate.enabled}
                     className="font-mono"
                   >Approve</Button>
@@ -122,7 +123,7 @@ export default function EntityQueuePanel() {
                     variant="danger"
                     size="sm"
                     onClick={() => handleReject(id)}
-                    title={`CLI equivalent: ${novaCommand('nova kg entity-queue reject', { args: [id] })}`}
+                    title={`CLI equivalent: ${novaCommand('nova kg entity-queue reject', { args: [id], options: [['--queue-db', SERVER_QUEUE_DB]] })}\n${SERVER_STORE_NOTE}`}
                     disabled={!gate.enabled}
                     className="font-mono"
                   >Reject</Button>

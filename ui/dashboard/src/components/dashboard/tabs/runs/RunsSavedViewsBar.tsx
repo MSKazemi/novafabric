@@ -21,7 +21,7 @@ import type { RunSort, StatusFilter } from './types';
 import { FIELD_EDGE } from '../../../../lib/fieldClass';
 import { FEATURE_CAPABILITY } from '../../../../lib/featureGate';
 import { useActionAvailability } from '../../../ui/ActionGateNote';
-import SavedViewDetails, { idWithheld } from './SavedViewDetails';
+import SavedViewDetails, { idWithheld, viewsDirNote, viewsDirOption } from './SavedViewDetails';
 import PartNotice from '../../../ui/PartNotice';
 import CliEquivalent from '@/components/ui/CliEquivalent';
 import { novaCommand, orPlaceholder, placeholder } from '../../../../lib/shell';
@@ -39,7 +39,7 @@ export interface LocalRunsView {
 
 type ServerState =
   | { kind: 'loading' }
-  | { kind: 'ok'; views: ServerSavedView[]; more: string | null }
+  | { kind: 'ok'; views: ServerSavedView[]; viewsDir: string; more: string | null }
   | { kind: 'unavailable'; reason: string };
 
 const pill = 'inline-flex items-stretch rounded border border-[var(--color-border)] overflow-hidden text-[10px]';
@@ -79,6 +79,7 @@ export default function RunsSavedViewsBar({
       .then(r => { if (gateOpen.current) setServer({
         kind: 'ok',
         views: r.views,
+        viewsDir: r.views_dir,
         more: r.truncated ? (r.warnings.at(-1) ?? 'not every saved view is listed') : null,
       }); })
       .catch(e => { if (gateOpen.current) setServer({ kind: 'unavailable', reason: (e as Error).message }); });
@@ -171,7 +172,7 @@ export default function RunsSavedViewsBar({
               onClick={() => applyServer(v)}
               disabled={!v.dashboard}
               title={v.dashboard
-                ? (idWithheld(v) ? `Apply saved view "${v.name}"` : `Apply nova view "${v.view_id}" — ${v.cli_equivalent}`)
+                ? (idWithheld(v) ? `Apply saved view "${v.name}"` : `Apply nova view "${v.view_id}" — ${novaCommand('nova view run', { args: [v.view_id], options: [viewsDirOption(server.viewsDir)] })}`)
                 : (v.dashboard_unavailable_reason ?? 'not expressible in the Runs view')}
               className="min-h-6 px-2 py-0.5 font-mono text-[var(--color-text-muted)] hover:text-[var(--color-text)] hover:bg-[var(--color-bg-sunken)] disabled:opacity-40 disabled:cursor-not-allowed"
             >{v.name}</button>
@@ -187,7 +188,7 @@ export default function RunsSavedViewsBar({
             <button
               type="button"
               onClick={() => removeServer(v)}
-              title={idWithheld(v) ? `Delete view "${v.name}"` : `Delete view "${v.name}". CLI equivalent: ${novaCommand('nova view rm', { args: [v.view_id] })}`}
+              title={idWithheld(v) ? `Delete view "${v.name}"` : `Delete view "${v.name}". CLI equivalent: ${novaCommand('nova view rm', { args: [v.view_id], options: [viewsDirOption(server.viewsDir)] })}`}
               aria-label={`Delete view ${v.name}`}
               className={`${pillControl} text-[var(--color-text-faint)] hover:text-[var(--color-status-failure)]`}
             >×</button>
@@ -246,12 +247,16 @@ export default function RunsSavedViewsBar({
               state.since ? ['--since', state.since] : null,
               state.until ? ['--until', state.until] : null,
               server.views.some(v => v.name === name.trim()) && '--force',
+              viewsDirOption(server.viewsDir),
             ],
           })}
-          note={state.scope === 'node' ? undefined : `the ${state.scope} scope needs --query-file`}
+          note={[
+            state.scope !== 'node' && `the ${state.scope} scope needs --query-file`,
+            viewsDirNote(server.viewsDir),
+          ].filter(Boolean).join('; ') || undefined}
         />
       )}
-      {shown && <SavedViewDetails view={shown} id={detailsId} />}
+      {server.kind === 'ok' && shown && <SavedViewDetails view={shown} viewsDir={server.viewsDir} id={detailsId} />}
       {server.kind === 'ok' && server.more && (
         <PartNotice role="note" testId="saved-views-part" shown="Partial:">{server.more}.</PartNotice>
       )}

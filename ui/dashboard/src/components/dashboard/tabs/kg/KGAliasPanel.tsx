@@ -5,6 +5,7 @@ import { clsx } from 'clsx';
 import { api } from '../../../../lib/api';
 import EmptyState from '../../../ui/EmptyState';
 import { inputClass, labelClass } from './shared';
+import { SERVER_ALIAS_DB, SERVER_STORE_NOTE } from './serverStores';
 import ActionGateNote, { useActionAvailability } from '../../../ui/ActionGateNote';
 import LoadError from '../../../ui/LoadError';
 import { FEATURE_CAPABILITY } from '../../../../lib/featureGate';
@@ -155,8 +156,8 @@ export default function KGAliasPanel() {
         />
         <CliEquivalent command={novaCommand('nova kg alias register', {
           args: [orPlaceholder(regAlias.trim(), 'alias'), orPlaceholder(regCanonical.trim(), 'canonical')],
-          options: [['--type', orPlaceholder(regEntityType.trim(), 'entity_type')]],
-        })} />
+          options: [['--type', orPlaceholder(regEntityType.trim(), 'entity_type')], ['--alias-db', SERVER_ALIAS_DB]],
+        })} note={SERVER_STORE_NOTE} />
         <ActionGateNote availability={gate} />
         {regResult && (
           <p className={clsx(

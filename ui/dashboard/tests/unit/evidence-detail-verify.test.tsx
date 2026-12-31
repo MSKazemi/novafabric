@@ -54,6 +54,13 @@ describe('EvidenceDetail verify', () => {
     await waitFor(() => expect(api.verifyEvidence).toHaveBeenCalledWith('b1'));
   });
 
+  it('gives a terminal command for the file the download saves', async () => {
+    await verifyWith(OK);
+    // Where the server keeps the bundle depends on its environment; the download does not.
+    expect(screen.getByText('nova verify evidence-b1.zip')).toBeTruthy();
+    expect(screen.getByText(/on the downloaded bundle/)).toBeTruthy();
+  });
+
   it('is a check mark only for a fully signed bundle with an anchored signer', async () => {
     await verifyWith(OK);
     expect(await screen.findByText(/operator-trusted key/)).toBeTruthy();
