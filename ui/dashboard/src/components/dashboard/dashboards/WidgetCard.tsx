@@ -428,7 +428,7 @@ export default function WidgetCard({
             ))}
             <UnusableCapsulesNotice block={data.unusable_capsules} />
             {data.cli_equivalent === '[REDACTED]' ? (
-              <p>No command is shown: it holds text that is masked for this token.</p>
+              <p>The command is not shown: it holds text that is masked for this token.</p>
             ) : (
               <p className="font-mono overflow-x-auto whitespace-nowrap">$ {data.cli_equivalent}</p>
             )}
