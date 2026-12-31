@@ -165,6 +165,20 @@ function lintRego(src: string): string | null {
   return null;
 }
 
+/** Reasons the engine gives when it denies because it evaluated nothing (it fails closed). */
+const NOT_EVALUATED_REASONS = [
+  'no policy registered for action',
+  'invalid Rego package name',
+  'opa sandbox unavailable',
+  'opa eval timed out',
+  'opa eval error',
+  'opa response parse error',
+];
+
+function notEvaluated(decision: PolicyDecision): boolean {
+  return !decision.allow && NOT_EVALUATED_REASONS.some((r) => decision.reason.startsWith(r));
+}
+
 const ACTIONS = ['promote', 'replay_mutating', 'evidence_export', 'dataset_license'] as const;
 const RESOURCE_KINDS = ['asset', 'capsule', 'replay'] as const;
 
@@ -255,7 +269,7 @@ export default function PolicyTab() {
       <OperationStatus
         busy={submitting}
         name="Policy check"
-        done={!decision ? null : opaNotFound ? 'Policy check: not run, the opa program was not found.' : `Policy check: ${decision.allow ? 'ALLOW' : 'DENY'}.`}
+        done={!decision ? null : opaNotFound ? 'Policy check: not run, the opa program was not found.' : notEvaluated(decision) ? 'Policy check: not evaluated, treated as a denial.' : `Policy check: ${decision.allow ? 'ALLOW' : 'DENY'}.`}
       />
 
       <div className="flex items-center justify-between text-xs">
@@ -454,7 +468,9 @@ export default function PolicyTab() {
               'px-6 py-5 flex items-center gap-4 border-b border-[var(--color-border)]',
               decision.allow
                 ? 'bg-[color-mix(in_oklab,var(--color-status-success)_10%,var(--color-bg-raised))]'
-                : 'bg-[color-mix(in_oklab,var(--color-status-failure)_10%,var(--color-bg-raised))]',
+                : notEvaluated(decision)
+                  ? 'bg-[var(--color-pending-tint)]'
+                  : 'bg-[color-mix(in_oklab,var(--color-status-failure)_10%,var(--color-bg-raised))]',
             )}
           >
             <span
@@ -462,13 +478,18 @@ export default function PolicyTab() {
                 'text-2xl font-bold font-mono tracking-widest px-4 py-2 rounded',
                 decision.allow
                   ? 'text-[var(--color-status-success)] border border-[color-mix(in_oklab,var(--color-status-success)_40%,transparent)]'
-                  : 'text-[var(--color-status-failure)] border border-[color-mix(in_oklab,var(--color-status-failure)_40%,transparent)]',
+                  : notEvaluated(decision)
+                    ? 'text-[var(--color-status-pending)] border border-[var(--color-status-pending)]'
+                    : 'text-[var(--color-status-failure)] border border-[color-mix(in_oklab,var(--color-status-failure)_40%,transparent)]',
               )}
             >
-              {decision.allow ? 'ALLOW' : 'DENY'}
+              {notEvaluated(decision) ? 'NOT EVALUATED' : decision.allow ? 'ALLOW' : 'DENY'}
             </span>
             {decision.reason && (
               <p className="text-sm text-[var(--color-text-muted)] flex-1">{decision.reason}</p>
+            )}
+            {notEvaluated(decision) && (
+              <p className="text-xs text-[var(--color-text-muted)]">Treated as a denial.</p>
             )}
           </div>
 
@@ -564,7 +585,7 @@ function PolicyTestPanel() {
         >
           {loading ? <BusyDots label="Run tests" /> : 'Run tests'}
         </button>
-        <OperationStatus busy={loading} name="Policy tests" done={result ? (result.backend === 'stub' ? 'Policy tests: opa was not found.' : result.ok ? 'Policy tests passed.' : 'Policy tests failed.') : null} />
+        <OperationStatus busy={loading} name="Policy tests" done={result ? (result.backend === 'stub' ? 'Policy tests: opa was not found.' : result.exit_code === -1 ? 'Policy tests: not run.' : result.ok ? 'Policy tests passed.' : 'Policy tests failed.') : null} />
       </div>
       <ActionGateNote availability={gate} />
       {err && <ErrorBox message={err} />}
@@ -573,13 +594,13 @@ function PolicyTestPanel() {
           <div className="flex items-center gap-2">
             <span className={clsx(
               'text-[9px] font-mono uppercase tracking-wider px-1.5 py-0.5 rounded',
-              result.backend === 'stub'
+              result.backend === 'stub' || result.exit_code === -1
                 ? 'text-[var(--color-status-pending)] bg-[color-mix(in_oklab,var(--color-status-pending)_10%,transparent)]'
                 : result.ok
                   ? 'text-[var(--color-status-success)] bg-[color-mix(in_oklab,var(--color-status-success)_10%,transparent)]'
                   : 'text-[var(--color-status-failure)] bg-[color-mix(in_oklab,var(--color-status-failure)_10%,transparent)]',
             )}>
-              {result.backend === 'stub' ? 'opa not found' : (result.ok ? 'pass' : 'fail')}
+              {result.backend === 'stub' ? 'opa not found' : result.exit_code === -1 ? 'not run' : result.ok ? 'pass' : 'fail'}
             </span>
             {result.exit_code !== undefined && (
               <span className="text-[10px] text-[var(--color-text-faint)] font-mono">exit {result.exit_code}</span>
