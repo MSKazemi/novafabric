@@ -10,7 +10,7 @@ import json
 from datetime import datetime, timezone
 from enum import Enum
 from pathlib import Path
-from typing import TYPE_CHECKING, Annotated, Any, Optional
+from typing import TYPE_CHECKING, Annotated, Any, Optional, get_args
 
 if TYPE_CHECKING:
     from novafabric.evidence.replay_attestation import LedgerRef
@@ -759,6 +759,16 @@ def evidence_bind_custody_cmd(
       nova evidence bind-custody 01HX... --custodian alice@corp --provenance oidc --key ed25519.pem
       nova evidence bind-custody path/to/capsule -o custody.json
     """
+    sources = get_args(Custodian.model_fields["provenance"].annotation)
+    if provenance not in sources:
+        typer.echo(f"error: --provenance must be one of: {', '.join(sources)}.", err=True)
+        raise typer.Exit(code=2)
+    if not custodian_id and (custodian_role or provenance != "operator_declared"):
+        typer.echo(
+            "Note: --role and --provenance describe the custodian; without --custodian "
+            "they are not recorded.",
+            err=True,
+        )
     capsule_dir = _resolve_capsule(capsule)
     require_readable_capsule(capsule_dir, "nova evidence bind-custody", seal_checked=True)
     # Signed or not, the block asserts how the capsule was acquired.
