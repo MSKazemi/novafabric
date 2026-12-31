@@ -36,7 +36,7 @@ export default function InfraTab({ serverReachable = true }: { serverReachable?:
         </p>
         <div className="flex flex-wrap gap-3">
           <span className="flex items-center gap-1.5 text-xs text-[var(--color-text-muted)]">
-            <span className="w-2 h-2 rounded-full bg-[var(--color-status-success)]" />
+            <span className="w-2 h-2 rounded-full bg-[var(--color-accent)]" />
             {withUi} with dashboard UI
           </span>
           <span className="flex items-center gap-1.5 text-xs text-[var(--color-text-muted)]">

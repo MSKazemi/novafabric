@@ -610,7 +610,7 @@ export default function HomeTab({ onNavigate, onOpenRun, serverReachable = true 
             { value: counts?.totalRuns ?? '—', label: lastKnown('total runs', stale) },
             { value: counts?.failedRuns ?? '—', label: lastKnown('failed', stale), tone: (counts?.failedRuns ?? 0) > 0 ? 'failure' : 'normal' },
             // Recorded status `success`, incomplete captures included (see storeIncomplete).
-            { value: counts?.passedRuns ?? '—', label: lastKnown('recorded success', stale), tone: anyIncomplete || stale ? 'normal' : 'success' },
+            { value: counts?.passedRuns ?? '—', label: lastKnown('recorded success', stale), tone: anyIncomplete || stale || !counts?.passedRuns ? 'normal' : 'success' },
             // Only with the server's store-wide count: a count of recent runs is not a total.
             ...(storeIncomplete !== null
               ? [{ value: storeIncomplete, label: lastKnown('incomplete', stale), tone: storeIncomplete > 0 ? 'pending' as const : 'normal' as const }]
@@ -627,7 +627,7 @@ export default function HomeTab({ onNavigate, onOpenRun, serverReachable = true 
           stats={[
             { value: counts?.totalAssets ?? '—', label: lastKnown('assets', stale) },
             { value: counts?.pendingEval ?? '—', label: lastKnown('pending eval', stale), tone: (counts?.pendingEval ?? 0) > 0 ? 'pending' : 'normal' },
-            { value: counts?.productionAssets ?? '—', label: lastKnown('production', stale), tone: stale ? 'normal' : 'success' },
+            { value: counts?.productionAssets ?? '—', label: lastKnown('production', stale) },
           ]}
           cta="Go to Registry"
           onClick={() => onNavigate('registry')}
@@ -639,7 +639,7 @@ export default function HomeTab({ onNavigate, onOpenRun, serverReachable = true 
           description="Walk the provenance chain, verify evidence bundles, export signed reports for compliance."
           stats={[
             { value: evidence !== null ? evidence.total : '—', label: lastKnown('evidence bundles', stale) },
-            { value: evidence !== null ? evidence.verified : '—', label: lastKnown(`verified${newestOnly}`, stale), tone: stale ? 'normal' : 'success' },
+            { value: evidence !== null ? evidence.verified : '—', label: lastKnown(`verified${newestOnly}`, stale), tone: stale || !evidence?.verified ? 'normal' : 'success' },
             // No policy-violation count is served to this page, so none is shown (it read a
             // constant "0 violations" in green — review frontend-dashboard-14). What the
             // page does know is how many bundles are not verified.

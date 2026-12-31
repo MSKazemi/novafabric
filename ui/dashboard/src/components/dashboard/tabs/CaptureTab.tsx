@@ -150,14 +150,14 @@ COPY . .`}</pre>
       {/* What capture records */}
       <Section title="What nova capture records">
         <ul className="space-y-1 text-sm text-[var(--color-text-muted)]">
-          <li className="flex items-start gap-2"><span className="shrink-0 text-[var(--color-status-success)]">✓</span> LLM model calls made through hooked Python libraries (request + response)</li>
-          <li className="flex items-start gap-2"><span className="shrink-0 text-[var(--color-status-success)]">✓</span> MCP tool calls and results</li>
-          <li className="flex items-start gap-2"><span className="shrink-0 text-[var(--color-status-success)]">✓</span> OTel-shaped trace; model calls carry OTel GenAI attributes such as token counts</li>
-          <li className="flex items-start gap-2"><span className="shrink-0 text-[var(--color-status-success)]">✓</span> Environment snapshot (Python version, packages, CPU and memory)</li>
-          <li className="flex items-start gap-2"><span className="shrink-0 text-[var(--color-status-success)]">✓</span> Secret scanning + redaction (redaction-proof.json)</li>
-          <li className="flex items-start gap-2"><span className="shrink-0 text-[var(--color-status-success)]">✓</span> Exit code, stdout and stderr, wall-clock timing</li>
-          <li className="flex items-start gap-2"><span className="shrink-0 text-[var(--color-status-success)]">✓</span> Providers: OpenAI, Anthropic, Bedrock, Ollama + aiohttp / urllib3 wire-level</li>
-          <li className="flex items-start gap-2"><span className="shrink-0 text-[var(--color-status-success)]">✓</span> NovaSeal signature (DSSE + RFC 3161 timestamp) — opt-in via config (ADR-0041)</li>
+          <li className="flex items-start gap-2"><span aria-hidden="true" className="shrink-0 text-[var(--color-text-faint)]">•</span> LLM model calls made through hooked Python libraries (request + response)</li>
+          <li className="flex items-start gap-2"><span aria-hidden="true" className="shrink-0 text-[var(--color-text-faint)]">•</span> MCP tool calls and results</li>
+          <li className="flex items-start gap-2"><span aria-hidden="true" className="shrink-0 text-[var(--color-text-faint)]">•</span> OTel-shaped trace; model calls carry OTel GenAI attributes such as token counts</li>
+          <li className="flex items-start gap-2"><span aria-hidden="true" className="shrink-0 text-[var(--color-text-faint)]">•</span> Environment snapshot (Python version, packages, CPU and memory)</li>
+          <li className="flex items-start gap-2"><span aria-hidden="true" className="shrink-0 text-[var(--color-text-faint)]">•</span> Secret scanning + redaction (redaction-proof.json)</li>
+          <li className="flex items-start gap-2"><span aria-hidden="true" className="shrink-0 text-[var(--color-text-faint)]">•</span> Exit code, stdout and stderr, wall-clock timing</li>
+          <li className="flex items-start gap-2"><span aria-hidden="true" className="shrink-0 text-[var(--color-text-faint)]">•</span> Providers: OpenAI, Anthropic, Bedrock, Ollama + aiohttp / urllib3 wire-level</li>
+          <li className="flex items-start gap-2"><span aria-hidden="true" className="shrink-0 text-[var(--color-text-faint)]">•</span> NovaSeal signature (DSSE + RFC 3161 timestamp) — opt-in via config (ADR-0041)</li>
         </ul>
       </Section>
 

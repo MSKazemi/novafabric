@@ -11,7 +11,7 @@ export const BADGE_LABEL: Record<StatusBadge, string> = {
 };
 
 export const BADGE_COLOR: Record<StatusBadge, string> = {
-  ui: 'text-[var(--color-status-success)] bg-[color-mix(in_oklab,var(--color-status-success)_12%,transparent)] border-[color-mix(in_oklab,var(--color-status-success)_30%,transparent)]',
+  ui: 'text-[var(--color-accent-on-tint)] bg-[color-mix(in_oklab,var(--color-accent)_12%,transparent)] border-[color-mix(in_oklab,var(--color-accent)_30%,transparent)]',
   partial: 'text-[var(--color-state-partial)] bg-[color-mix(in_oklab,var(--color-state-partial)_12%,transparent)] border-[color-mix(in_oklab,var(--color-state-partial)_30%,transparent)]',
   placeholder: 'text-[var(--color-text-muted)] border-[var(--color-border-strong)]',
   planned: 'text-[var(--color-text-faint)] bg-[var(--color-bg-sunken)] border-[var(--color-border)]',

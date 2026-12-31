@@ -82,7 +82,7 @@ function ResultView({ result }: { result: Result }) {
         <dt className="text-[var(--color-text-muted)]">total spend</dt>
         <dd className="text-[var(--color-text)] text-right">{d.total_spend}</dd>
         <dt className="text-[var(--color-text-muted)]">productive</dt>
-        <dd className="text-[var(--color-status-success)] text-right">{d.productive_spend}</dd>
+        <dd className="text-[var(--color-text)] text-right">{d.productive_spend}</dd>
         <dt className="text-[var(--color-text-muted)]">wasted</dt>
         <dd className="text-[var(--color-status-failure)] text-right">{d.wasted_spend}</dd>
         <dt className="text-[var(--color-text-muted)]">wasted fraction</dt>
