@@ -29,7 +29,8 @@ the code, the test and the limit behind each one.
 ## What each row claims
 
 "Kind" says what the document is, so that a law is not read as a standard, or a community
-specification as an official one. Links were opened on 2026-12-26.
+specification as an official one. Links were opened on 2026-12-26; the amending Regulation (EU) 2026/1744 was opened on
+2026-12-31.
 
 | # | Edition or profile | Kind | Scope of the claim | Official source |
 |---|---|---|---|---|
@@ -44,7 +45,7 @@ specification as an official one. Links were opened on 2026-12-26.
 | 8b | PROV-O (2013-04-30) | W3C Recommendation | The RDF graph of `nova kg build-provenance`, checked with NovaFabric's own shapes | [PROV-O](https://www.w3.org/TR/2013/REC-prov-o-20130430/) |
 | 9 | MCP revision 2026-07-28; by handshake 2025-11-25, 2025-06-18, 2025-03-26 | open protocol specification | NovaFabric's own vectors, the Server Card and the methods the evidence server implements | [MCP 2026-07-28](https://modelcontextprotocol.io/specification/2026-07-28) |
 | 10a | 17 CFR 240.17a-4; Directive 2014/65/EU Art. 16(6) with Delegated Regulation (EU) 2017/565 Art. 72 | law and binding rules (US, EU) | `nova export-retention`: a report of recorded retention facts. Not a compliance determination | [17 CFR 240.17a-4](https://www.govinfo.gov/link/cfr/17/240?sectionnum=17a-4), [2014/65/EU](https://eur-lex.europa.eu/eli/dir/2014/65/oj), [2017/565](https://eur-lex.europa.eu/eli/reg_del/2017/565/oj) |
-| 10b | Regulation (EU) 2024/1689 (AI Act) | law (EU regulation) | Records and documents built from captured facts. Not a compliance determination | [2024/1689](https://eur-lex.europa.eu/eli/reg/2024/1689/oj) |
+| 10b | Regulation (EU) 2024/1689 (AI Act), as amended by Regulation (EU) 2026/1744 | law (EU regulation) | Records and documents built from captured facts. Not a compliance determination | [2024/1689](https://eur-lex.europa.eu/eli/reg/2024/1689/oj), [2026/1744](https://eur-lex.europa.eu/eli/reg/2026/1744/oj) |
 | 10c | ISO/IEC 42001:2023; NIST AI RMF 1.0 (NIST AI 100-1) | ISO/IEC: international standard, paid text. NIST: voluntary guidance | An evidence list for a control catalogue you supply, and a report mapped from capsule facts. No ISO text is shipped or was read | [ISO/IEC 42001](https://www.iso.org/standard/42001) (the publisher's page refuses automated checks and was not opened), [NIST AI 100-1](https://doi.org/10.6028/NIST.AI.100-1) |
 
 ## Signatures and time: what they do not prove
@@ -157,10 +158,10 @@ so there is no false "verified" to give; its cells name what it does with bad in
 | 5 | `tests/test_cli_run_validate.py::test_validate_capsule_with_invalid_lineage_jsonl_fails` | not applicable: nothing is signed | `tests/test_cli_run_validate.py::test_validate_capsule_dir_missing_file` | `tests/test_cli_validate_schemas.py::test_validate_schemas_unresolved_ref_is_visible_not_fatal` |
 | 6 | No verdict | not applicable | `tests/otel/test_genai_emitter.py::test_missing_files_yield_only_agent_span` | `tests/otel/test_genai_emitter.py::test_success_and_unknown_outcomes_set_no_status` |
 | 7 | No verdict. `tests/test_openlineage_lineage_lines.py::test_a_line_that_cannot_be_read_is_counted_and_the_others_kept` | not applicable | `tests/test_cli_lineage_openlineage.py::test_emit_openlineage_skips_capsule_without_lineage_jsonl` | no test found |
-| 8a | No verdict. `tests/compliance/export/test_prov_json.py::test_unreadable_lines_add_no_relation` | not applicable | `tests/compliance/export/test_prov_json.py::test_missing_capsule_exits_1` | no test found |
+| 8a | No verdict. `tests/compliance/export/test_prov_json.py::TestCapturedEdges::test_unreadable_lines_add_no_relation` | not applicable | `tests/compliance/export/test_prov_json.py::TestExportProvJsonCli::test_missing_capsule_exits_1` | no test found |
 | 8b | `tests/cli/test_kg_build_provenance.py::test_invalid_provenance_exits_1` | not applicable | `tests/kg/test_spkg_provo_mapping.py::test_missing_capsule_run_id_fails_shacl` | `tests/kg/test_spkg_provo_mapping.py::test_unknown_edge_type_falls_back_to_nf_relatedto` |
 | 9 | `tests/cli/test_mcp_conformance_bad_vectors.py::test_malformed_vector_fails` | not applicable | `tests/cli/test_mcp_conformance_bad_vectors.py::test_a_folder_with_no_vectors_is_an_error` | `tests/cli/test_mcp_conformance_bad_vectors.py::test_vector_that_asserts_nothing_fails` |
-| 10 | `tests/docs/test_standards_broken_seal_claims.py::test_refused_with_nothing_written` | `tests/cli/test_export_compliance.py::test_iso42001_unsealed_capsule_stays_distinctly_unsigned` | `tests/test_finance_retention.py::test_timestamp_absent_is_missing_with_reason` | `tests/compliance/export/test_euaiact_art12.py::test_period_of_use_needs_readable_timestamps` |
+| 10 | `tests/docs/test_standards_broken_seal_claims.py::test_refused_with_nothing_written` | `tests/cli/test_export_compliance.py::test_iso42001_unsealed_capsule_stays_distinctly_unsigned` | `tests/test_finance_retention.py::test_timestamp_absent_is_missing_with_reason` | `tests/compliance/export/test_euaiact_art12.py::TestArt12Exporter::test_period_of_use_needs_readable_timestamps` |
 
 ## When to redo this check
 
@@ -184,4 +185,4 @@ This applies to the maintainer who makes the change or the release.
 |---|---|---|---|
 | 1 | 2026-12-08 | `a5aced25` | First ten rows. Later edits to the same version corrected claim wording (2026-12-24) and added the bundle check (2026-12-23) |
 | 2 | 2026-12-26 | `78fd25bcc48` | Editions, kinds, scope and publisher links per row, with row 10 listed as 10a to 10c by kind of instrument; PROV-N found not to follow the grammar, then corrected with a grammar test; rows 3, 5 and 7 match the claim page again; tests run again |
-| 3 | 2026-12-31 | rows not re-run; the pinned commit stays `78fd25bcc48` | A third-party check of the capsule seal envelope, a reproduction outside the repository, and the table of negative tests per row (those tests were run on the day) |
+| 3 | 2026-12-31 | rows not re-run; the pinned commit stays `78fd25bcc48` | A third-party check of the capsule seal envelope, a reproduction outside the repository, the table of negative tests per row (those tests were run on the day), and the AI Act amendment named in row 10b |
