@@ -60,7 +60,8 @@ export function buildGraph(edges: LineageEdgeRecord[], assets: AssetRecord[]): {
       label = ref.slice(0, 10) + '…';
       subLabel = 'run';
     } else if (kind === 'asset') {
-      const [name, version] = ref.split('@');
+      // The store writes `<registry>:<name>@<version>`; the registry list holds the local names.
+      const [name, version] = ref.replace(/^local:/, '').split('@');
       label = name;
       subLabel = version;
       const asset = findAsset(assets, name, version ?? '');
@@ -69,8 +70,9 @@ export function buildGraph(edges: LineageEdgeRecord[], assets: AssetRecord[]): {
         asset_type = asset.asset_type;
       }
     } else if (kind === 'artifact') {
-      const [, path] = ref.split(':');
-      label = path ?? ref;
+      // `artifact:<run id>:<path>`, or `<run id>:<path>`; the path may contain a colon.
+      const rest = ref.replace(/^artifact:/, '');
+      label = rest.slice(rest.indexOf(':') + 1) || ref;
       subLabel = 'artifact';
     }
 
