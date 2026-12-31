@@ -511,8 +511,8 @@ def test_a_rest_that_reads_like_a_secret_name_is_part_of_the_key(
     first: str, word: str, sign: str
 ) -> None:
     """Such a rest was left readable when a sign followed it."""
-    rest = "Zqxv" + word + "Placeholdr"
-    for text in (f"{first}{rest}{sign}", f"{first}Zqxv{word}{sign}Placeholdr"):
+    head = "Zqxvmnp" + word  # over seven letters: a shorter rest after ``'sk-'`` stays
+    for text in (f"{first}{head}Placeholdr{sign}", f"{first}{head}{sign}Placeholdr"):
         for mask in (redact_line, mask_record_text):
             out = mask(f"rejected {text}")
             assert "Zqxv" not in out, f"{mask.__name__}: {out!r}"
