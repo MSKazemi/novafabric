@@ -203,6 +203,15 @@ def test_a_named_credential_in_a_structure_is_masked() -> None:
     assert not any(value in json.dumps(out) for value in held.values())
 
 
+def test_masking_a_pgpass_entry_twice_changes_nothing() -> None:
+    """``*:5432:*:user:…`` once read the marker's own colons as another entry."""
+    for entry in ("*:5432:*:alice:", "*:*:x:y:z\n*:5432:*:alice:"):
+        once = redact_secrets_in_text(entry + _PW)
+        assert once == entry + "[REDACTED:pgpass-line]"
+        assert redact_secrets_in_text(once) == once
+        assert redact_json_strings({"cmd": entry + _PW}) == {"cmd": once}
+
+
 def test_a_binary_file_is_not_dropped_for_a_name_alone() -> None:
     from novafabric.capture.secrets import _DROP_RULES
 

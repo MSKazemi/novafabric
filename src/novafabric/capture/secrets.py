@@ -915,7 +915,7 @@ _SAME_COMMAND = r"[^\n|]{0,512}?(?:\\\r?\n[^\n|]{0,512}?){0,4}?"
 # `curl -u user:password`, `-sSu`, `-U`, `--user`, `--proxy-user`, also as list items written
 # as text (`"-u", "user:password"`). Digits alone are a `uid:gid`, as of `docker run -u`.
 _CURL_PASSWORD = (
-    r"curl(?:\.exe)?(?![A-Za-z0-9_.\-])" + _SAME_COMMAND +
+    r"""curl(?:\.exe)?(?=[\s"'\\])""" + _SAME_COMMAND +
     r"""-(?<=[\s"']-)(?:[A-Za-z]{0,8}?[uU]|-(?:proxy-)?user(?![A-Za-z\-])=?)"""
     r"""(?:[ \t]{0,4}\\{0,8}["'],[ \t]{0,4}\\{0,8}["']|[ \t]{0,4}(?:\\{0,8}["'])?)"""
     r"""[^\s:"'\\\-][^\s:"'\\]{0,127}+:"""
@@ -925,15 +925,16 @@ _CURL_PASSWORD = (
 # database. Digits alone are a port, as in `docker run -p3306:3306`.
 _MYSQL_PASSWORD = (
     r"(?:mysql(?:dump|admin|import|check|show|slap)?|mariadb(?:-dump|-admin|-import|-check)?)"
-    r"(?![A-Za-z0-9_.\-/:])[^\n|;&]{0,512}?(?:\\\r?\n[^\n|;&]{0,512}?){0,4}?"
+    r"""(?=[\s"'\\])[^\n|;&]{0,512}?(?:\\\r?\n[^\n|;&]{0,512}?){0,4}?"""
     r"""-(?<=[\s"']-)p(?:\\{0,8}["'])?(?![$<{\[*])(?!\d{1,5}+(?::\d{1,5}+)?+(?![^\s"'\\]))([^\s"'\\]{3,}+)"""
 )
 # A `.pgpass` entry, `host:port:database:user:password`: five fields, the second one a usual
-# PostgreSQL or pooler port, which a `file:line:column:…` message seldom has.
+# PostgreSQL or pooler port, which a `file:line:column:…` message seldom has. It starts at the
+# colon before the port, so that only colons are tried and not every word of a capsule.
 _PGPASS = (
-    r"""(?:\*|[A-Za-z0-9][A-Za-z0-9._\-]{0,254}+|/[^:\s"'\\]{1,255}+)"""
-    r""":(?:\*|5432|5433|6432|6543)"""
-    r""":[^:\s"'\\]{1,63}+:[^:\s"'\\]{1,63}+:(?![$<{\[*])([^\s:"'\\]{3,}+)(?!:)"""
+    r""":(?<=[A-Za-z0-9._\-*]:)(?:\*|5432|5433|6432|6543)"""
+    # No `[` in the database or user: a marker of this rule must not read as a user name.
+    r""":[^:\s"'\\\[]{1,63}+:[^:\s"'\\\[]{1,63}+:(?![$<{\[*])([^\s:"'\\]{3,}+)(?!:)"""
 )
 # Secret names no rule above reads: `…_PASS` and `…_PWD` (never `PWD`, the directory),
 # `…SIGNING_KEY`, and the `AccountKey` of a connection string. Upper case only, as an
@@ -965,9 +966,10 @@ _DOCKER_AUTH = (
 )
 # `_auth=` and `_authToken=` of an npmrc file.
 _NPMRC_AUTH = (
-    r"(?=_auth)(?<![A-Za-z0-9_.])"
-    r"""(?:_auth(?:Token)?[ \t]{0,4}=[ \t]{0,4}(?:\\{0,8}["'])?"""
-    r"""|\A_auth(?:Token)? (?=[^\s]+\Z))"""
+    r"_auth(?<![A-Za-z0-9_.]_auth)(?:Token)?"
+    r"""(?:[ \t]{0,4}=[ \t]{0,4}(?:\\{0,8}["'])?"""
+    # The name and the value of a structure, read together.
+    r"""|(?:(?<=\A_auth)|(?<=\A_authToken)) (?=[^\s]+\Z))"""
     rf"{_NOT_CODE}(?=[A-Za-z._+/\-]{{0,128}}+[0-9=])"
     r"""([A-Za-z0-9._+/\-]{12,}+={0,2}+)(?![(\[])"""
 )
@@ -1120,7 +1122,7 @@ _RULES: list[dict[str, Any]] = [
     {"id": "mysql-password", "severity": "high", "secret_group": 1,
      "pattern": _prefixed("m(?:ysql|ariadb)", "[A-Za-z0-9_\\-]", _MYSQL_PASSWORD)},
     {"id": "pgpass-line", "severity": "high", "secret_group": 1,
-     "pattern": _guarded(r"[*/A-Za-z0-9]", r"[A-Za-z0-9._\-:/*]", _PGPASS)},
+     "pattern": re.compile(_PGPASS)},
     {"id": "env-secret-value", "severity": "medium", "secret_group": 1,
      "pattern": re.compile(_ENV_SECRET)},
     {"id": "docker-auth", "severity": "high", "secret_group": 1,
