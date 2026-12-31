@@ -612,3 +612,30 @@ def test_the_status_list_names_the_stores_a_completed_erasure_left(
 
     left = _status(client).get("not_erased", [])
     assert ("openlineage-endpoint" in left) is bool(url)
+
+
+def test_below_admin_the_reason_of_a_hold_in_a_receipt_is_cleaned(
+    client: TestClient, nova_home: Path
+) -> None:
+    from novafabric.serve import token_store
+
+    admin = {**HEADERS, "Authorization": f"Bearer {VALID_TOKEN}"}
+    placed = client.post(
+        "/api/holds", headers=admin, json={"registry": "reg1", "reason": "claim of erin@x.example"}
+    )
+    assert placed.status_code == 200, placed.text
+    _seed_dek(nova_home)
+    assert _post(client, {"subject_id": SUBJECT, "confirmed": True}).status_code == 409
+    secret = "issued-read-" + "k" * 20
+    token_store.issue("test-read", secret, "read")
+
+    read = client.get(
+        "/api/compliance/erasure/status",
+        headers={**HEADERS, "Authorization": f"Bearer {secret}"},
+    )
+
+    assert read.status_code == 200, read.text
+    assert "erin@x.example" not in read.text
+    (hold,) = read.json()["requests"][0]["receipt"]["holds"]
+    assert hold["reason"].startswith("claim of ")
+    assert "erin@x.example" in client.get("/api/compliance/erasure/status", headers=admin).text

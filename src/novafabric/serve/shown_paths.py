@@ -124,12 +124,24 @@ def shown_erasure(value: Any, roots: Sequence[Path], *, full: bool) -> Any:
         return value
     shown = {}
     for key, item in value.items():
-        if key in _ERASURE_TEXT and isinstance(item, str):
+        if key == "holds" and isinstance(item, list):
+            shown[key] = [_shown_hold(hold, roots) for hold in item]
+        elif key in _ERASURE_TEXT and isinstance(item, str):
             for root in sorted({os.fspath(r) for r in roots}, key=len, reverse=True):
                 item = shown_text(item, root, full=False)
             shown[key] = shown_record(item, full=False)
         else:
             shown[key] = shown_erasure(item, roots, full=False)
+    return shown
+
+
+def _shown_hold(hold: Any, roots: Sequence[Path]) -> Any:
+    """A hold of a receipt, its reason cleaned as ``GET /api/holds`` cleans it."""
+    from novafabric.serve.reader_text import clean_text  # noqa: PLC0415 - it imports this module
+
+    shown = shown_erasure(hold, roots, full=False)
+    if isinstance(shown, dict) and isinstance(shown.get("reason"), str):
+        shown["reason"] = clean_text(shown["reason"])
     return shown
 
 
