@@ -17,6 +17,8 @@ spec:
         app.kubernetes.io/name: novafabric
         app.kubernetes.io/component: log-collector
     spec:
+      # Fluent Bit never calls the Kubernetes API.
+      automountServiceAccountToken: false
       tolerations:
         # Run on all nodes including control-plane
         - operator: Exists
@@ -24,6 +26,18 @@ spec:
       containers:
         - name: fluent-bit
           image: fluent/fluent-bit:3.0
+          # Spool files are written for their owner only (0600), so Fluent Bit runs
+          # as root and keeps one capability, to read them whoever wrote them.
+          securityContext:
+            runAsUser: 0
+            privileged: false
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+              add: ["DAC_READ_SEARCH"]
+            seccompProfile:
+              type: RuntimeDefault
           env:
             - name: NOVAFABRIC_NODE_ID
               valueFrom:

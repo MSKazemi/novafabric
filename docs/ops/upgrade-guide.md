@@ -1366,6 +1366,13 @@ set.
 server request limits and OTLP content capture also changed; see the release
 note.
 
+### Unreleased — the JanusGraph chart admits connections from its own namespace only
+
+Applies to `deploy/helm/janusgraph`. Gremlin Server asks for no password, so the chart now installs a
+NetworkPolicy. **Before you upgrade**, if a client connects from another namespace, name it in
+`networkPolicy.ingressFrom` ([chart guide](../../deploy/helm/janusgraph/README.md#who-can-connect));
+`networkPolicy.enabled=false` keeps the old behaviour.
+
 ### Unreleased — some adapter runs that read `success` are now `partial` or `failure`
 
 Check scripts and dashboards that act on a capsule's `status`.

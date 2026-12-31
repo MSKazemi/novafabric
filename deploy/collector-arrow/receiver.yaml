@@ -1,6 +1,8 @@
 # Central-side receiver: accepts OTel-Arrow streams (also accepts plain OTLP).
 # Pair with sender.yaml; route the pipeline into your ingestion exporter
 # (e.g. the NovaFabric collector_app / NATS / ClickHouse path).
+# As written this listens on every interface with no TLS and no authentication:
+# whoever can reach port 4317 can send data. Add both before using it outside a lab.
 receivers:
   otelarrow:
     protocols:
