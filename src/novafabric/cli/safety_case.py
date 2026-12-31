@@ -174,6 +174,13 @@ def build_cmd(
         typer.echo(payload)
 
 
+_SELF_HASH_NOTE = (
+    "Note: case_hash is a self-hash, not a signature: whoever edits the case can recompute it. "
+    "Authenticity comes from the capsule seal, which this command does not check "
+    "(`nova verify <capsule>`)."
+)
+
+
 @safety_case_app.command("verify")
 def verify_cmd(
     # readable=False: Typer's Path default makes Click refuse an unreadable
@@ -212,6 +219,8 @@ def verify_cmd(
         console.print(f"[green]✓[/green] {verdict.summary()}")
     else:
         console.print(f"[red]✗[/red] {verdict.summary()}")
+    if not json_out and verdict.case_hash_ok:
+        console.print(_SELF_HASH_NOTE, soft_wrap=True, highlight=False)
     raise typer.Exit(code=verify_exit_code(verdict))
 
 

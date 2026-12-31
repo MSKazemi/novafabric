@@ -19061,8 +19061,10 @@ Re-verify a safety case against the capsule it was built from:
 - **artifacts** — every in-bundle artifact the case cites is re-hashed. The paths come from
   the case file, so each is read without following links and must lie inside the capsule;
   an absolute path, `..` or a link is refused (exit `4`).
-- **`case_hash`** — recomputed over the body (exit `3`). It is an unkeyed digest anyone can
-  recompute, so it detects an edit, not a forgery.
+- **`case_hash`** — recomputed over the body (exit `3`). It is a self-hash, not a signature:
+  anyone can recompute it, so it detects an edit, not a forgery. Authenticity comes from the
+  capsule seal, which this command does not check: run `nova verify <capsule>`. The text output
+  says so when the hash matches.
 - **I1** — no naked claims (an argument strategy alone is not support), no claim stated
   stronger than its weakest child claim, and every `evidence_ids`/`children` entry and
   `top_claim_id` resolves to a node of the right type (exit `5`). The claims argued under a

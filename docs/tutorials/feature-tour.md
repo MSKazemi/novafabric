@@ -1492,6 +1492,7 @@ nova safety-case export /tmp/nova-tour/case.json --format markdown
 
 nova safety-case verify /tmp/nova-tour/case.json --capsule $BASE
 # ✓ safety case OK: artifacts verified, case_hash matches, I1 holds
+# Note: case_hash is a self-hash, not a signature: whoever edits the case can recompute it. …
 
 nova safety-case export /tmp/nova-tour/case.json --format annex-iv --output annex-iv.md
 nova safety-case export /tmp/nova-tour/case.json --format nist-rmf --output nist-rmf.md
