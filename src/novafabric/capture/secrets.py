@@ -148,7 +148,8 @@ PACK_NAME = "gitleaks-core-v0"
 # `langsmith-api-key` (lsv2_pt_, lsv2_sk_, lsv2_tr_; `langsmith-key` reads only the ended
 # ls__ form), `github-app-installation-token` (ghs_<app id>_<JSON Web Token>), more prefixed
 # vendor keys, `telegram-bot-token` and `webhook-url-secret` (the path of a URL),
-# `basic-auth-header` and `cookie-header`.
+# `basic-auth-header`, `cookie-header`, a password given to `curl` or `mysql`, a `.pgpass` line,
+# `env-secret-value` (`…_PASS`, `…_PWD`, `SIGNING_KEY`, `AccountKey`), `docker-auth`, `npmrc-auth`.
 PACK_VERSION = "0.15.11"
 #                        0.4.0: + novafabric-webhook-secret (nvwh_, ADR-0205)
 
@@ -906,6 +907,71 @@ _COOKIE = (
     rf"""({_COOKIE_NAME}=[^;\s"'\\]*+(?:;[ \t]?{_COOKIE_NAME}(?:=[^;\s"'\\]*+)?)*+)"""
 )
 
+# A password given to a command. Only the password is replaced. The word of the command must
+# stand before it on the same line (or a continued one), within 512 characters, so that
+# `-u` and `-p` of other tools are not read. A variable (`$PASS`, `{pw}`, `<pw>`) stays.
+# Single character classes: an alternation tried at each character costs several times more.
+_SAME_COMMAND = r"[^\n|]{0,512}?(?:\\\r?\n[^\n|]{0,512}?){0,4}?"
+# `curl -u user:password`, `-sSu`, `-U`, `--user`, `--proxy-user`, also as list items written
+# as text (`"-u", "user:password"`). Digits alone are a `uid:gid`, as of `docker run -u`.
+_CURL_PASSWORD = (
+    r"curl(?:\.exe)?(?![A-Za-z0-9_.\-])" + _SAME_COMMAND +
+    r"""-(?<=[\s"']-)(?:[A-Za-z]{0,8}?[uU]|-(?:proxy-)?user(?![A-Za-z\-])=?)"""
+    r"""(?:[ \t]{0,4}\\{0,8}["'],[ \t]{0,4}\\{0,8}["']|[ \t]{0,4}(?:\\{0,8}["'])?)"""
+    r"""[^\s:"'\\\-][^\s:"'\\]{0,127}+:"""
+    r"""(?![$<{\[%*])(?!\d{1,10}+(?![^\s"'\\]))([^\s"'\\]{3,}+)"""
+)
+# `mysql -p<password>`: attached only, as `-p name` asks for the password and names a
+# database. Digits alone are a port, as in `docker run -p3306:3306`.
+_MYSQL_PASSWORD = (
+    r"(?:mysql(?:dump|admin|import|check|show|slap)?|mariadb(?:-dump|-admin|-import|-check)?)"
+    r"(?![A-Za-z0-9_.\-/:])[^\n|;&]{0,512}?(?:\\\r?\n[^\n|;&]{0,512}?){0,4}?"
+    r"""-(?<=[\s"']-)p(?:\\{0,8}["'])?(?![$<{\[*])(?!\d{1,5}+(?::\d{1,5}+)?+(?![^\s"'\\]))([^\s"'\\]{3,}+)"""
+)
+# A `.pgpass` entry, `host:port:database:user:password`: five fields, the second one a usual
+# PostgreSQL or pooler port, which a `file:line:column:…` message seldom has.
+_PGPASS = (
+    r"""(?:\*|[A-Za-z0-9][A-Za-z0-9._\-]{0,254}+|/[^:\s"'\\]{1,255}+)"""
+    r""":(?:\*|5432|5433|6432|6543)"""
+    r""":[^:\s"'\\]{1,63}+:[^:\s"'\\]{1,63}+:(?![$<{\[*])([^\s:"'\\]{3,}+)(?!:)"""
+)
+# Secret names no rule above reads: `…_PASS` and `…_PWD` (never `PWD`, the directory),
+# `…SIGNING_KEY`, and the `AccountKey` of a connection string. Upper case only, as an
+# environment variable is written, so that code (`db_pass = read()`) is not read.
+_ENV_SECRET_NAME = (
+    r"(?:(?:[A-Z][A-Z0-9]{0,32}+_){1,4}(?:PASS|PWD)|(?:[A-Z][A-Z0-9]{0,32}+_){0,4}SIGNING_KEY"
+    r"|AccountKey|SharedAccessKey)"
+)
+_ENV_SECRET = (
+    r"(?=[A-Z])" + _not_inside("[A-Za-z0-9_]") +
+    # The second form is a name and its value in a structure, read together.
+    rf"(?:{_ENV_SECRET_NAME}" r"""(?:\\{0,8}["'])?[ \t]{0,4}[=:][ \t]{0,4}(?:\\{0,8}["'])?"""
+    rf"|\A{_ENV_SECRET_NAME} " r"""(?=[^\s]+\Z))"""
+    # Not a flag, a number, a path, a variable, a reference or a call.
+    r"""(?!(?i:true|false|yes|no|none|null|undefined)(?![^\s"'\\,;]))"""
+    # Nor a word in lower case (`release-key`, `changeme`), which is a name of something.
+    r"""(?![a-z_.\-]++(?![^\s"'\\,;]))"""
+    r"""(?!\d+(?![^\s"'\\,;]))(?!(?:vault|env|file|secret|arn|sha256|ssm|op|https?):)"""
+    r"""(?![/.~$<{\[%*])(?![^\s"'\\,;(\[{]{0,128}+[(\[{])"""
+    r"""([^\s"'\\,;]{6,}+)"""
+)
+# The `auth` of a Docker configuration (base64 of `user:password`) and its tokens.
+_DOCKER_AUTH = (
+    r"""(?:"(?:auth|identitytoken|registrytoken)\\{0,8}"[ \t]{0,4}:[ \t]{0,4}\\{0,8}\""""
+    r"""|\A(?:auth|identitytoken|registrytoken) (?=[^\s]+\Z))"""
+    # Base64 has a length in fours; a word such as a method name has no digit, `+`, `/` or `=`.
+    r"(?=[A-Za-z+/]{0,512}+[0-9+/=])"
+    r"""((?:[A-Za-z0-9+/]{4}){4,}+(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?+)(?![A-Za-z0-9+/=_.\-])"""
+)
+# `_auth=` and `_authToken=` of an npmrc file.
+_NPMRC_AUTH = (
+    r"(?=_auth)(?<![A-Za-z0-9_.])"
+    r"""(?:_auth(?:Token)?[ \t]{0,4}=[ \t]{0,4}(?:\\{0,8}["'])?"""
+    r"""|\A_auth(?:Token)? (?=[^\s]+\Z))"""
+    rf"{_NOT_CODE}(?=[A-Za-z._+/\-]{{0,128}}+[0-9=])"
+    r"""([A-Za-z0-9._+/\-]{12,}+={0,2}+)(?![(\[])"""
+)
+
 _SPLIT_APOSTROPHE = r"""(?:\\{0,4}+'(?:\\{0,4}+"'\\{0,4}+")?)"""
 _SPLIT_SK_KEY = (
     r"(?=sk-)(?:" + _not_inside(r"[A-Za-z0-9_\-]") + f"|{_AFTER_ANY_ESCAPE})"
@@ -1049,6 +1115,18 @@ _RULES: list[dict[str, Any]] = [
      "pattern": re.compile(_TELEGRAM)},
     {"id": "webhook-url-secret", "severity": "high", "secret_group": 1,
      "pattern": re.compile(_WEBHOOK_URL)},
+    {"id": "curl-user-password", "severity": "high", "secret_group": 1,
+     "pattern": _prefixed("curl", "[A-Za-z0-9_\\-]", _CURL_PASSWORD)},
+    {"id": "mysql-password", "severity": "high", "secret_group": 1,
+     "pattern": _prefixed("m(?:ysql|ariadb)", "[A-Za-z0-9_\\-]", _MYSQL_PASSWORD)},
+    {"id": "pgpass-line", "severity": "high", "secret_group": 1,
+     "pattern": _guarded(r"[*/A-Za-z0-9]", r"[A-Za-z0-9._\-:/*]", _PGPASS)},
+    {"id": "env-secret-value", "severity": "medium", "secret_group": 1,
+     "pattern": re.compile(_ENV_SECRET)},
+    {"id": "docker-auth", "severity": "high", "secret_group": 1,
+     "pattern": re.compile(_DOCKER_AUTH)},
+    {"id": "npmrc-auth", "severity": "high", "secret_group": 1,
+     "pattern": re.compile(_NPMRC_AUTH)},
     {"id": "url-access-token", "severity": "high", "secret_group": 1,
      "pattern": re.compile(_URL_ACCESS_TOKEN)},
     {"id": "url-credential", "severity": "high", "secret_group": 1,
@@ -1180,7 +1258,8 @@ _RULE_SINCE: dict[str, tuple[int, ...]] = {
          "databricks-token", "sendgrid-api-key", "google-oauth-client-secret",
          "google-oauth-access-token", "vault-token", "age-secret-key", "xai-api-key",
          "openai-userless-key", "basic-auth-header", "cookie-header", "telegram-bot-token",
-         "webhook-url-secret"), (0, 15, 11)),
+         "webhook-url-secret", "curl-user-password", "mysql-password", "pgpass-line",
+         "env-secret-value", "docker-auth", "npmrc-auth"), (0, 15, 11)),
 }
 #: The last pack that changed what an existing rule reads. Leaving out newer rules gives
 #: exactly the rules of this pack and of later ones, and not those of an earlier one.
@@ -1280,7 +1359,8 @@ _EMPTY_HASH = "sha256:" + hashlib.sha256(b"").hexdigest()
 # a false positive only masks a string. The others know a name, not a key.
 _BINARY_EXCLUDED_RULES = frozenset(
     {"cohere-api-key", "together-api-key", "mistral-api-key", "named-secret-value",
-     "password-field", "credential-field", "api-key-field"}
+     "password-field", "credential-field", "api-key-field",
+     "env-secret-value", "docker-auth", "npmrc-auth"}
 )
 # The rules allowed to DROP a file: on binary content, and on a file *name*. A path
 # like `outputs/media/<64-hex>` must never be dropped by the bare-hex Together rule.
@@ -1328,7 +1408,9 @@ def _sha256(data: bytes) -> str:
 _GUESSABLE_RULES = frozenset(
     {"url-password", "url-token-userinfo", "url-credential", "secret-flag-value",
      "named-secret-value", "password-field", "credential-field", "api-key-field",
-     "encoded-url-credential", "encoded-url-password", "basic-auth-header", "cookie-header"}
+     "encoded-url-credential", "encoded-url-password", "basic-auth-header", "cookie-header",
+     "curl-user-password", "mysql-password", "pgpass-line", "env-secret-value", "docker-auth",
+     "npmrc-auth"}
 )
 
 
@@ -3307,7 +3389,8 @@ _NAME_WORD_RES = tuple(
     re.compile(word + rb"""(?=[\\"'\]\s:=_\-\x07\x08\x1b\x91-\x94])""")
     for word in (
         rb"pass(?:word|wd|phrase)", rb"secret(?:[_\-]?key)?", rb"token",
-        rb"api[_ \-]?key", rb"access[_ \-]?key",
+        rb"api[_ \-]?key", rb"access[_ \-]?key", rb"account[_]?key", rb"signing_key",
+        rb"_(?:pass|pwd)", rb"auth(?:token)?",
     )
 )
 #: Terminal codes and line continuations, which can stand inside a name.
@@ -3327,7 +3410,7 @@ _WRITTEN_QUOTE_RE = re.compile("[\"'\udc91-\udc94]")
 
 #: Every match of a name rule reads one of these words, which a test checks: a new name
 #: rule or alternative that reads another word needs it added here.
-_NAME_ANCHOR_RE = re.compile(r"(?i:pas|sec|tok|api|acc)")
+_NAME_ANCHOR_RE = re.compile(r"(?i:pas|sec|tok|api|acc|pwd|sig|aut)")
 
 
 def _names_nothing(piece: str) -> bool:

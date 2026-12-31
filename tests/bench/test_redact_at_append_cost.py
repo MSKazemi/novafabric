@@ -131,6 +131,8 @@ _ANCHORS = (
     r"|[A-Za-z0-9]{32}"
     r"|lsv2_|npm_|pypi-|dapi|SG\.|GOCSPX-|ya29\.|hv[sb]\.|AGE-SECRET-KEY|xai-"
     r"|(?i:basic|cookie)|api\.telegram\.org|hooks\.slack|discord|webhook\.office|outlook\.office"
+    r"|curl|mysql|mariadb|:(?:5432|5433|6432|6543):|_(?:PASS|PWD)|SIGNING_KEY|AccountKey"
+    r"|(?i:auth|token)\\{0,8}[\"']|_auth"
 )
 _NEEDS_THE_PACK = re.compile(_SEQUENCE_STARTERS + "|" + _ANCHORS)
 
@@ -196,6 +198,12 @@ _POSITIVES = {
     "cookie-header": ("Coo" + "kie: sid=Zq7Rt9Lm2Nb4Vc6Xz8Qw1"),
     "telegram-bot-token": ("https://api.telegram.org/" + "bot123456789:Zq7Rt9Lm2Nb4Vc6Xz8Qw1Er3Ty5Ui0OpAs2D"),
     "webhook-url-secret": ("https://hooks.slack.com/" + "services/T000/B000/Zq7Rt9Lm2Nb4Vc6Xz8Qw1"),
+    "curl-user-password": ("cu" + "rl -u alice:Zq7Rt9Lm2Nb4Vc6X"),
+    "mysql-password": ("my" + "sql -u root -pZq7Rt9Lm2Nb4Vc6X"),
+    "pgpass-line": ("localhost:5432:db:alice:" + "Zq7Rt9Lm2Nb4Vc6X"),
+    "env-secret-value": ("DB_" + "PASS=Zq7Rt9Lm2Nb4Vc6X"),
+    "docker-auth": ('{"au' + 'th": "dXNlcjpwYXNzd29yZGFiY2RlZmdo"}'),
+    "npmrc-auth": ("//r.example/:_au" + "th=Zq7Rt9Lm2Nb4Vc6X"),
 }
 
 

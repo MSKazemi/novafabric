@@ -229,6 +229,7 @@ def test_drop_eligible_rules_are_exactly_the_anchored_ones() -> None:
     assert _BINARY_EXCLUDED_RULES == {
         "cohere-api-key", "together-api-key", "mistral-api-key", "named-secret-value",
         "password-field", "credential-field", "api-key-field",
+        "env-secret-value", "docker-auth", "npmrc-auth",
     }
     assert {str(r["id"]) for r in _DROP_RULES} == set(_BY_ID) - _BINARY_EXCLUDED_RULES
 

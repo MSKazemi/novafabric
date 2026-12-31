@@ -96,7 +96,7 @@ def test_proof_pack_has_correct_name(tmp_path: Path) -> None:
     # + split-api-key (pack 0.15.7)
     # + api-key-field (pack 0.15.8)
     # + langsmith-api-key, github-app-installation-token (pack 0.15.11)
-    assert proof["packs"][0]["rules_count"] == 56
+    assert proof["packs"][0]["rules_count"] == 62
 
 
 def test_findings_dont_store_secret(tmp_path: Path) -> None:

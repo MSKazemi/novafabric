@@ -411,6 +411,12 @@ _SAMPLES = {
     "cookie-header": ("Cookie: sid=", ALNUM40[:28]),
     "telegram-bot-token": ("https://api.telegram.org/bot", "123456789:" + ALNUM40[:35]),
     "webhook-url-secret": ("https://hooks.slack.com/services/", "T000/B000/" + ALNUM40[:24]),
+    "curl-user-password": ("curl -u alice:", ALNUM40[:28]),
+    "mysql-password": ("mysql -h db -p", ALNUM40[:28]),
+    "pgpass-line": ("localhost:5432:db:alice:", ALNUM40[:28]),
+    "env-secret-value": ("DB_PASS=", ALNUM40[:28]),
+    "docker-auth": ('{"au' + 'th": "', "dXNlcjpwYXNzd29yZGFiY2RlZmdo"),
+    "npmrc-auth": ("//r.example/:_au" + "th=", ALNUM40[:28]),
 }
 
 # SGR, erase, cursor, two-byte, charset, strings (OSC/DCS), shift-in, 8-bit CSI.
@@ -432,6 +438,7 @@ def test_every_rule_through_every_sequence() -> None:
         tail = "@h/0" if rule_id in ("url-password", "url-token-userinfo") else ""
         tail = "%40h" if rule_id == "encoded-url-password" else tail
         tail = '"}' if rule_id in ("password-field", "credential-field", "api-key-field") else tail
+        tail = '"}' if rule_id == "docker-auth" else tail
         for sequence in _SEQUENCES:
             # A shape-only key is not joined across a cursor movement.
             parted = rule_id in _SHAPE_ONLY and sequence == "\x1b[5C"

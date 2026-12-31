@@ -30,7 +30,7 @@ from novafabric.capture._url_params import (
     flat_name,
     innermost_name,
 )
-from novafabric.capture.secrets import _NAMED_SECRET
+from novafabric.capture.secrets import _NAMED_SECRET, _RULES
 
 #: Version of the redaction ruleset recorded in ``manifest.json``.
 #: v2 adds line-level redaction (:func:`redact_line`) for log members.
@@ -1421,6 +1421,19 @@ def _without_split_key_lines(text: str, mask: Callable[[str], str]) -> str:
     return "".join(shown)
 
 
+#: Ruleset v32: the capture side's own rules for a password given to ``curl`` or ``mysql``,
+#: a ``.pgpass`` line and an npmrc ``_auth``. The line rules above read other spellings.
+_COMMAND_RULES = tuple(
+    rule["pattern"]
+    for rule in _RULES
+    if rule["id"] in ("curl-user-password", "mysql-password", "pgpass-line", "npmrc-auth")
+)
+
+
+def _command_spans(text: str) -> list[tuple[int, int]]:
+    return [m.span(1) for pattern in _COMMAND_RULES for m in pattern.finditer(text)]
+
+
 def redact_line(line: str) -> str:
     """:func:`_redact_line_as_it_stands`, also over *line* as it is read (ruleset v25), and the
     password of an ``auth:`` pair (v27, :func:`_with_auth_pairs`). A line that holds a split
@@ -1509,6 +1522,7 @@ def _redact_line_by_the_rules(line: str) -> str:
     line = _FLAG_VALUE_RE.sub(lambda m: f"{m.group(1)}{m.group(2) or ''}{REDACTED}", line)
     line = _mask_spans(line, _named_spans(line))
     line = _WEBHOOK_URL_RE.sub(lambda m: f"{m.group(1)}{REDACTED}", line)
+    line = _mask_spans(line, _command_spans(line))
     line = _URL_USERINFO_RE.sub(lambda m: f"{m.group(1)}{REDACTED}@", line)
     line = _URL_TOKEN_RE.sub(lambda m: f"{m.group(1)}{REDACTED}@", line)
     line = _JWT_RE.sub(REDACTED, line)
@@ -1592,6 +1606,7 @@ def _record_spans(text: str, cut: bool) -> list[tuple[int, int]]:
     ):
         spans += [(m.end(1), m.end()) for m in after_group.finditer(text)]
     spans += _flag_value_spans(text)
+    spans += _command_spans(text)
     for named in (_RECORD_FLAG_VALUE_RE, _BARE_PASSWORD_RE):
         spans += [m.span(m.lastindex) for m in named.finditer(text) if m.lastindex]
     for before_at in (_URL_USERINFO_RE, _URL_TOKEN_RE):

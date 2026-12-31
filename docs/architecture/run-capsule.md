@@ -491,7 +491,7 @@ a capsule contains no secret: detection is by pattern, so a secret in a format o
 rule knows passes through unchanged and the proof shows zero findings for it. The known
 limits are listed below.
 
-**Detected** by `gitleaks-core-v0` 0.15.11 (56 rules, `capture/secrets.py:_RULES`):
+**Detected** by `gitleaks-core-v0` 0.15.11 (62 rules, `capture/secrets.py:_RULES`):
 API keys with a known prefix for OpenAI, Anthropic, Hugging Face, Replicate,
 LangFuse, LangSmith, Weaviate, Qdrant and Pinecone (`pckey_`/`pcsk_`); from pack 0.11.0
 Groq (`gsk_`) and Perplexity (`pplx-`) keys with 40 or more letters or digits; from pack 0.13.0
@@ -512,7 +512,13 @@ the name and the value may be on two lines); GitHub tokens (`ghp_`, `gho_`, `ghu
 OAuth (`GOCSPX-`, `ya29.`), Vault (`hvs.`, `hvb.`), age (`AGE-SECRET-KEY-1`), xAI (`xai-`) and
 `sk-None-` keys; the Telegram bot token and the secret path of a Slack, Discord or Microsoft
 Teams webhook URL; the credential of an `Authorization: Basic` header; and the cookies of a
-`Cookie` or `Set-Cookie` header when one of them holds 8 characters or more; NovaFabric's own API keys and webhook secrets; the password in a
+`Cookie` or `Set-Cookie` header when one of them holds 8 characters or more; also from pack
+0.15.11 (works today) the password given to `curl` (`-u`, `-U`, `--user`, `--proxy-user`) or
+attached to `-p` of a `mysql` or `mariadb` command, when the command's name stands within 512
+characters before it; the password of a `.pgpass` entry that names port 5432, 5433, 6432, 6543 or
+`*`; the value of an upper-case `…_PASS`, `…_PWD` or `…SIGNING_KEY` variable and of
+`AccountKey=` or `SharedAccessKey=`; the `auth`, `identitytoken` and `registrytoken` of a Docker
+configuration; and an npmrc `_auth` or `_authToken`; NovaFabric's own API keys and webhook secrets; the password in a
 `scheme://user:password@host` URL (only the password is replaced, and the proof's
 `match_hash` for it is keyed, so it is not a plain SHA-256 of the password), and from pack
 0.12.1 (works today) a PostgreSQL, MySQL or MariaDB URL password that holds an unencoded
@@ -653,9 +659,15 @@ as the name of a Kubernetes object in `secret.secretName` or a time in `token.ex
 - `Authorization` schemes other than `Bearer` and `Basic`, a `Basic` credential made of lower-case
   letters only, and a cookie header whose values are all shorter than 8 characters (before pack
   0.15.11: any `Cookie` header and any `Basic` credential);
-- a user and password given to a tool (`curl -u user:pass`, `mysql -p<password>`), the value after
-  `DB_PASS=`, `DB_PWD=`, `SIGNING_KEY=` or `AccountKey=`, a `.pgpass` line, the `auth` entry of a
-  Docker configuration and an npmrc `_auth` line;
+- a password given to a tool other than `curl`, `mysql` and `mariadb` (`sshpass -p`, `psql`,
+  `wget --password x`, …): `-p` and `-u` mean other things to most tools, so no general rule is
+  safe; a `curl` or `mysql` password of digits only (it reads as a `uid:gid` or a port) or of
+  fewer than 3 characters, and one given as separate list items (`["curl", "-u", "user:pass"]`
+  as a structure, not as text);
+- a `.pgpass` entry that names another port: five fields with colons are too common a shape;
+- a `…_PASS`, `…_PWD` or `…SIGNING_KEY` value that is lower-case letters only, digits only, shorter
+  than 6 characters, a path, a variable or a call, and such a name in lower or mixed case
+  (`db_pass = …` is mostly code);
 - a flag and its value in running text (`--token …`): flags are read in the recorded command of a run only;
 - a Cohere, Together or Mistral key, known by its shape alone, directly after a percent escape
   (`%2F<key>`). Encoded URLs hold many ids and digests of the same shape there, so the rule is not applied; a

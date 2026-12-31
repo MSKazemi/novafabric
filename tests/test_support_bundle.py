@@ -409,6 +409,19 @@ def test_value_redaction_covers_every_prefixed_capsule_secret_rule() -> None:
         "https://hooks.slack.com/services/" + "T000/B000/NOTREAL0token1value",
     ):
         assert "NOTREAL" not in redact_line(line), line
+    # Passwords given to a command, a `.pgpass` line and npmrc ``_auth`` are the capture side's
+    # own patterns (v32); the named ones are line rules.
+    covered |= {"curl-user-password", "mysql-password", "pgpass-line", "npmrc-auth",
+                "env-secret-value", "docker-auth"}
+    for line in (
+        "curl -sSu alice:" + "NOTREAL0token1value",
+        "mysql -u root -p" + "NOTREAL0token1value",
+        "localhost:5432:db:alice:" + "NOTREAL0token1value",
+        "//r.example/:_au" + "th=NOTREAL0token1value",
+        "DB_" + "PASS=NOTREAL0token1value",
+        '{"au' + 'th": "' + "NOTREAL0token1value" + '"}',
+    ):
+        assert "NOTREAL" not in redact_line(line), line
     # An ``sk-`` key split by an apostrophe is a line rule of its own (v22).
     covered.add("split-api-key")
     assert "NOTREAL" not in redact_line("sk" + "-ab'" + "NOTREAL0token1value")

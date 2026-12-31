@@ -94,6 +94,8 @@ _NOT_AFTER_A_NAME = {
     "encoded-url-credential", "encoded-url-password", "password-field",
     "credential-field", "api-key-field", "split-bearer-token", "split-api-key",
     "basic-auth-header", "cookie-header", "telegram-bot-token", "webhook-url-secret",
+    "curl-user-password", "mysql-password", "pgpass-line", "env-secret-value", "docker-auth",
+    "npmrc-auth",
 }
 
 
@@ -239,7 +241,8 @@ def test_the_rules_of_an_older_pack() -> None:
         "databricks-token", "sendgrid-api-key", "google-oauth-client-secret",
         "google-oauth-access-token", "vault-token", "age-secret-key", "xai-api-key",
         "openai-userless-key", "basic-auth-header", "cookie-header", "telegram-bot-token",
-        "webhook-url-secret",
+        "webhook-url-secret", "curl-user-password", "mysql-password", "pgpass-line",
+        "env-secret-value", "docker-auth", "npmrc-auth",
     }
     newest = {"credential-field", "split-bearer-token", "split-api-key", "api-key-field"} | latest
     assert rules_newer_than("0.15.10") == latest
