@@ -71,9 +71,9 @@ these instruments.
 
 The rows are different kinds of document. NovaFabric certifies compliance with none of them:
 
-- **Law and binding rules:** EU AI Act (Regulation (EU) 2024/1689), GDPR (Regulation (EU) 2016/679),
-  NIS2 (Directive (EU) 2022/2555), HIPAA, ECOA / Regulation B, SEC 17a-4, MiFID II (Directive
-  2014/65/EU) and SEC Rule 613.
+- **Law and binding rules:** EU AI Act (Regulation (EU) 2024/1689, amended by Regulation (EU)
+  2026/1744), GDPR (Regulation (EU) 2016/679), NIS2 (Directive (EU) 2022/2555), HIPAA, ECOA /
+  Regulation B, SEC 17a-4, MiFID II (Directive 2014/65/EU) and SEC Rule 613.
 - **International standards:** ISO/IEC 42001 and 42005 (paid text; NovaFabric ships none of it).
 - **Guidance and policy, not law or standard:** NIST AI RMF 1.0 (voluntary), FDA PCCP guidance,
   SR 26-2 / SR 11-7 (supervisory guidance) and OMB memoranda (instructions to US federal agencies).

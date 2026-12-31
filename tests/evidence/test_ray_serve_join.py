@@ -434,3 +434,72 @@ def test_model_calls_over_the_size_limit_reject_the_client_capsule(
 
     assert report.joins == []
     assert [r.reason for r in report.rejected] == ["unreadable"]
+
+
+def _handle(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, request_id: str,
+    deployment: str, role: str | None, app: str = "demo",
+) -> None:
+    """One request handled by *deployment* of *app*, which declares *role*."""
+    context = SimpleNamespace(app_name=app, deployment=deployment, replica_tag="r1")
+    monkeypatch.setitem(sys.modules, "ray.serve", SimpleNamespace(
+        get_replica_context=lambda: context, get_multiplexed_model_id=lambda: ""
+    ))
+
+    @capture_request(
+        "chat", data_dir=tmp_path / "receipts", request_id=lambda: request_id, role=role
+    )
+    def answer() -> None:
+        return None
+
+    answer()
+    assert flush(60)
+
+
+def test_one_receipt_of_each_declared_role_is_linked_to_the_call(
+    client: Callable[..., Path], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    capsule = client(("sdk", "r-1"))
+    monkeypatch.setenv("NOVAFABRIC_HOME", str(tmp_path / "replica-home"))
+    _handle(tmp_path, monkeypatch, "r-1", "Router", "ingress")
+    _handle(tmp_path, monkeypatch, "r-1", "Model", "model")
+
+    (join,) = _join(tmp_path, capsule).joins
+
+    assert join.outcome == "correlated"
+    assert {r.declared_role: r.deployment for r in join.receipts} == {
+        "ingress": "Router", "model": "Model"
+    }
+
+
+@pytest.mark.parametrize(
+    "handlers",
+    [
+        [("Router", "ingress"), ("Model", None)],
+        [("Draft", "model"), ("Verify", "model")],
+        [("Router", "ingress"), ("Model", "model"), ("Router", "ingress")],
+        [("Router", "ingress"), ("Model", "model", "another-app")],
+    ],
+    ids=["one-undeclared", "two-models", "handled-twice", "two-apps"],
+)
+def test_receipts_the_roles_cannot_tell_apart_stay_ambiguous(
+    client: Callable[..., Path], tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+    handlers: list[tuple[str, ...]],
+) -> None:
+    capsule = client(("sdk", "r-2"))
+    monkeypatch.setenv("NOVAFABRIC_HOME", str(tmp_path / "replica-home"))
+    for deployment, role, *app in handlers:
+        _handle(tmp_path, monkeypatch, "r-2", deployment, role, *app)
+
+    assert _outcomes(_join(tmp_path, capsule)) == {"r-2": "ambiguous"}
+
+
+def test_declared_roles_do_not_link_two_client_calls(
+    client: Callable[..., Path], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    capsule = client(("httpx", "r-3"), ("httpx", "r-3"))
+    monkeypatch.setenv("NOVAFABRIC_HOME", str(tmp_path / "replica-home"))
+    _handle(tmp_path, monkeypatch, "r-3", "Router", "ingress")
+    _handle(tmp_path, monkeypatch, "r-3", "Model", "model")
+
+    assert _outcomes(_join(tmp_path, capsule)) == {"r-3": "ambiguous"}

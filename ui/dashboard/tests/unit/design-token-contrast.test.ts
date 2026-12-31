@@ -203,6 +203,8 @@ function parseRules(css: string): Rule[] {
 const RULES = parseRules(TOKENS_CSS);
 const LIGHT_MEDIA = '@media (prefers-color-scheme: light)';
 const AUTO_LIGHT = ":root:not([data-theme='dark'])";
+/** The operating system's "more contrast" setting. `:root:root` outranks both light blocks. */
+const MORE_CONTRAST = '@media (prefers-contrast: more)';
 
 function block(media: string, selector: string): Record<string, string> {
   const hits = RULES.filter((r) => r.media === media && r.selector === selector);
@@ -216,6 +218,7 @@ const KNOWN_BLOCKS = new Set<string>([
   '|@theme',
   "|[data-theme='light']",
   `${LIGHT_MEDIA}|${AUTO_LIGHT}`,
+  `${MORE_CONTRAST}|:root:root`,
   ...ACCENTS.flatMap((a) => [
     `|[data-accent='${a}']`,
     `|[data-theme='light'][data-accent='${a}']`,
@@ -537,5 +540,22 @@ describe.each(['dark', 'light'] as const)('%s theme', (theme) => {
         }
       }
     });
+  });
+});
+
+describe('with the system asking for more contrast', () => {
+  const themes = (['dark', 'light'] as const).flatMap((t) => ACCENTS.map((a) => [t, a] as const));
+
+  it.each(themes)('%s %s: every pairing still holds, text reaches 7:1 and dividers 3:1', (theme, accent) => {
+    const vars = { ...themeVars(theme, accent), ...block(MORE_CONTRAST, ':root:root') };
+    expect(PAIRINGS.filter((p) => ratio(p, vars) < p.min).map((p) => p.role)).toEqual([]);
+    for (const s of SURFACES) {
+      for (const fg of ['text', 'text-muted', 'text-faint']) {
+        expect(ratio({ role: `${fg} on ${s}`, fg, bg: s, min: 7 }, vars), `${fg} on ${s}`).toBeGreaterThanOrEqual(7);
+      }
+      for (const fg of ['border', 'border-strong', 'border-control']) {
+        expect(ratio({ role: `${fg} on ${s}`, fg, bg: s, min: NON_TEXT }, vars), `${fg} on ${s}`).toBeGreaterThanOrEqual(NON_TEXT);
+      }
+    }
   });
 });

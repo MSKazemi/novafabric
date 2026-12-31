@@ -22,7 +22,13 @@ import type {
   WidgetDataResponse,
   UnusableCapsules,
 } from './dashboardTypes';
-import type { FilterParseResponse, FilterRunsResponse, FilterSuggestResponse } from './apiTypes.gen';
+import type {
+  FilterParseResponse,
+  FilterRunsResponse,
+  FilterSuggestResponse,
+  VersionAccess,
+  VersionContractResponse,
+} from './apiTypes.gen';
 import type { SigstoreTrust } from '../components/dashboard/tabs/seal/sigstoreTrust';
 import { isCookieSession, queryString, withBearer } from './bearer';
 import { bodyMessage } from './bodyMessage';
@@ -859,26 +865,12 @@ export interface RebuildSource {
 }
 
 /** `GET /api/version` (#263): release, API contract and served capabilities.
- *  Read through lib/versionContract.ts; absent (404) on servers that predate it. */
-export interface ServerVersionInfo {
-  service: string;
-  version: string;
-  build_sha: string;
-  /** Where `build_sha` came from; absent on servers that predate it. `git` is a source
-   *  checkout's commit, not a release build. */
-  build_sha_source?: 'stamp' | 'git' | 'unknown';
-  api_contract: string;
-  capabilities: string[];
-  flag_dependent: string[];
-  /** Which writes this credential may not call; absent on servers that predate it. */
-  access?: ServerAccess;
-}
+ *  Read through lib/versionContract.ts; absent (404) on servers that predate it. A
+ *  `build_sha_source` of `git` is a source checkout's commit, not a release build. */
+export type ServerVersionInfo = VersionContractResponse;
 
 /** `refused`: `"METHOD /path/{template}"` of a mounted write → the scope it needs. */
-export interface ServerAccess {
-  held_scope: string;
-  refused: Record<string, string>;
-}
+export type ServerAccess = VersionAccess;
 
 export async function ping(base: string): Promise<{ ok: boolean; version: string }> {
   return withDeadline(async (signal) => {

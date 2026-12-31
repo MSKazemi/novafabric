@@ -14,6 +14,8 @@
 #   main    a push to main: `scoped` is upgraded to full — main gets no
 #           import-closure guesses; a docs-only change still runs the docs tier
 #   full    a tag push, or a push whose refs are unknown: always the full suite
+# A public push of tags alone is also satisfied by a full pass recorded in the ledger for
+# exactly these files, not only by this worktree's last stamp.
 # CI runs the whole suite on every PR and on main regardless.
 #
 # WHY THIS EXISTS AS A SCRIPT AND NOT ONLY INSIDE THE pre-push HOOK
@@ -55,11 +57,14 @@ cd "$(dirname "$0")/.."
 # enumerate the PRIVATE index (17.9k files incl. design/, papers/, .claude/) and
 # compute a different digest than the public push for one identical tree. That
 # would quietly break the "one tree, one digest, one stamp" invariant above.
+# Both file lists are sorted in the C locale: `sort` follows the caller's locale, and
+# one unchanged tree then had a different digest per shell. A stamp or ledger entry
+# written under a language locale before this is missed once; C and C.UTF-8 ones hold.
 _tree_files() {
   env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE sh -c '
     git ls-files -z
     git ls-files -z --others --exclude-standard
-  ' 2>/dev/null | sort -zu
+  ' 2>/dev/null | LC_ALL=C sort -zu
 }
 
 # `--print-files` exists so the guard in tests/docs can assert what the digest
@@ -132,7 +137,7 @@ _public_files() {
       git --git-dir="$pub" --work-tree=. ls-files -z --others --exclude-standard
     env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE git --git-dir="$pub" ls-files -z \
       | while IFS= read -r -d '' f; do [ -e "$f" ] && printf '%s\0' "$f"; done
-  } 2>/dev/null | sort -zu
+  } 2>/dev/null | LC_ALL=C sort -zu
 }
 # Full passes, keyed by digest, in the PUBLIC gitdir (local; on no remote).
 _ledger_path() {
@@ -182,6 +187,14 @@ if [ -n "$STAMP" ] && [ -f "$STAMP" ]; then
 fi
 if [ "$STAMP_DIGEST" = "$DIGEST" ] && [ "$STAMP_TIER" = "full" ]; then
   echo "test-gate: already GREEN for this exact tree (stamp: full) — nothing to run" >&2
+  exit 0
+fi
+
+# The stamp remembers only this worktree's last run; the ledger remembers every full pass. The
+# push hook sets the variable only for a public push of tags alone, so a push that carries a
+# branch or main is judged as before. Another digest or tier falls through to the normal gate.
+if [ "$REQUIRE" = "full" ] && [ "${NOVA_GATE_PUBLIC_TAG_PUSH:-}" = 1 ] && _ledger_has_full "$DIGEST"; then
+  echo "test-gate: a full pass is recorded for exactly these files — the tag push is satisfied" >&2
   exit 0
 fi
 
@@ -285,7 +298,8 @@ fi
 #
 # Unsetting them makes the suite see the default .git (public), which is what
 # "publicly tracked" means in those guards, and matches how the suite runs everywhere else.
-CLEAN_ENV=(env -u FORCE_COLOR -u COLORTERM -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE)
+CLEAN_ENV=(env -u FORCE_COLOR -u COLORTERM -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE
+           -u NOVA_GATE_PUBLIC_TAG_PUSH)
 
 if [ "$TIER" = "full" ]; then
   echo "test-gate: running make test-fast with $PYTEST_XDIST_AUTO_NUM_WORKERS workers (sized again if it waits for the pool)" >&2

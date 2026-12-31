@@ -115,7 +115,9 @@ from novafabric.capture.secrets import _NAMED_SECRET
 #: English ending such as ``'s``) or the first part is long, and one word of 8 or more that
 #: stands after ``;`` in a quoted value of a token or a key, without a digit. It also replaces
 #: the whole line that holds a split ``sk-`` key, as no rule can tell where the key ends.
-REDACTION_RULESET_VERSION = "v30"
+#: v31 masks a rest of letters after ``'sk-'`` also when ``:``, ``=``, ``>`` or a bracket
+#: follows it, and a rest such as ``s-abcd`` that only starts like an English ending.
+REDACTION_RULESET_VERSION = "v31"
 
 #: Placeholder written in place of any redacted value.
 REDACTED = "[REDACTED]"
@@ -762,28 +764,32 @@ _BEARER_RE = re.compile(
 #: ``\\'``, and a rest that starts with ``-`` or ``_``, or a shorter one that holds a digit.
 #: v30: the first part may be long (the key was split in its middle), and a shorter rest of
 #: letters counts after a first part that ends in a letter or a digit, unless it is what an
-#: English word takes after an apostrophe (``sk-learn's``). ``'sk-'prod`` names a prefix.
+#: English word takes after an apostrophe (``sk-learn's``). v31: such an ending with more after a
+#: ``-`` or ``_`` is part of the key, except after the library names ``sk-learn`` and
+#: ``sk-image``; and a rest of eight letters or more counts whatever follows it, also after a
+#: quoted ``'sk-'``.
 #: The line that holds such a key is replaced whole (:func:`_without_split_key_lines`).
 _APOSTROPHE = r"""(?:\\{0,4}+'(?:"'"')?)"""
 _NO_SECRET_NAME_HERE = (
     r"(?!(?=[A-Za-z0-9_\-]*?(?i:" + _DENY_FRAGMENTS + r"))"
     r"""[A-Za-z0-9_\-]*+[\\"']*+\s*+[=:>\[\]])"""
 )
-#: ``'sk-'environment=prod``: ``sk-`` closed by its own quote, then a word without a digit that
-#: has a value of its own. That is a prefix named in a text, not a key.
-_NOT_A_QUOTED_PREFIX = r"""(?!(?<='sk-)'[A-Za-z_\-]*+[\\"']*+\s*+[=:>\[\]])"""
+#: ``sk-learn's-style``, ``sk-image's-based``: the two library names whose ``'s`` goes on.
+_NOT_A_LIBRARY_ENDING = (
+    r"""(?!(?:(?<=sk-learn')|(?<=sk-image')|(?<=sk-learn\\')|(?<=sk-image\\'))(?i:s)-)"""
+)
 _SPLIT_KEY_MIDDLE = rf"(?:[A-Za-z0-9_\-]{{0,7}}+{_APOSTROPHE}){{0,4}}" + _NO_SECRET_NAME_HERE
 _SPLIT_KEY_RE = re.compile(
     _unjoined("sk-", r"[A-Za-z0-9_\-]")
     + "sk-"
-    + _NOT_A_QUOTED_PREFIX
     + r"[A-Za-z0-9_\-]*+"
     + rf"(?:{_APOSTROPHE}{_SPLIT_KEY_MIDDLE}"
     + r"(?:(?=[_\-]{0,16}+[A-Za-z0-9])[A-Za-z0-9_\-]{8,}+"
     + r"|(?=[A-Za-z_\-]{0,6}+[0-9])[A-Za-z0-9_\-]{1,7}+)"
     + rf"(?:{_APOSTROPHE}{_NO_SECRET_NAME_HERE}[A-Za-z0-9_\-]++)*+"
     + rf"|(?<=[A-Za-z0-9]){_APOSTROPHE}{_SPLIT_KEY_MIDDLE}"
-    + r"(?!(?i:s|t|d|m|ll|re|ve)(?![A-Za-z]))"
+    + r"(?!(?i:s|t|d|m|ll|re|ve)(?![A-Za-z_\-]))"
+    + _NOT_A_LIBRARY_ENDING
     + r"(?=[_\-]{0,6}+[A-Za-z])"
     + r"[A-Za-z_\-]{1,7}+(?![A-Za-z0-9_\-]))"
 )

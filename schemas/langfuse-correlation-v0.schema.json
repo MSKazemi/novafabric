@@ -1,0 +1,53 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://novafabric.ai/schemas/langfuse-correlation-v0.schema.json",
+  "$comment": "schema_version 0.1.0. Experimental, not a frozen format. Describes the model_dump(mode='json') of novafabric.interop.langfuse_correlate.Correlation.",
+  "title": "LangfuseCorrelation",
+  "description": "An unsigned, detached record of which Run Capsules claim one Langfuse trace, and how far what was read of the trace agrees. A link says that ids match. It does not show that the trace is true or whole.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "receipt_id",
+    "state",
+    "source",
+    "project_id",
+    "trace_id",
+    "basis",
+    "capsules",
+    "observations_seen",
+    "observations_missing",
+    "observations_unexpected"
+  ],
+  "properties": {
+    "schema_version": {"const": "0.1.0"},
+    "receipt_id": {
+      "description": "SHA-256 over the other fields as JSON with sorted keys and no spaces.",
+      "$ref": "#/$defs/digest"
+    },
+    "state": {"enum": ["pending", "linked", "partial", "ambiguous", "orphaned"]},
+    "source": {"description": "The server, as the caller named it. null for pending.", "type": ["string", "null"]},
+    "project_id": {"type": ["string", "null"]},
+    "trace_id": {"type": "string", "minLength": 1},
+    "basis": {"description": "How the one claim was made; null without exactly one.", "enum": ["derived_id", "preserved_id", null]},
+    "capsules": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["run_id", "digest", "basis"],
+        "properties": {
+          "run_id": {"type": "string"},
+          "digest": {"$ref": "#/$defs/digest"},
+          "basis": {"enum": ["derived_id", "preserved_id"]}
+        }
+      }
+    },
+    "observations_seen": {"type": "integer", "minimum": 0},
+    "observations_missing": {"type": ["integer", "null"], "minimum": 0},
+    "observations_unexpected": {"type": ["integer", "null"], "minimum": 0}
+  },
+  "$defs": {
+    "digest": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"}
+  }
+}

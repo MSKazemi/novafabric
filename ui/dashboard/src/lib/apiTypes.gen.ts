@@ -39,3 +39,35 @@ export interface FilterSuggestResponse {
   unusable_capsules?: UnusableCapsules;
   values: Array<string>;
 }
+
+export interface VersionAccess {
+  held_scope: string;
+  refused: Record<string, string>;
+}
+
+export interface VersionArtifactSchemas {
+  run_capsule: string;
+}
+
+export interface VersionTopologyProtocols {
+  ads_schema_ids: Array<string>;
+  tdp: Array<string>;
+}
+
+export interface VersionIdentity {
+  artifact_schemas: VersionArtifactSchemas;
+  format_version: 1;
+  topology_protocols?: VersionTopologyProtocols;
+}
+
+export interface VersionContractResponse {
+  access?: VersionAccess;
+  api_contract: string;
+  build_sha: string;
+  build_sha_source?: "stamp" | "git" | "unknown";
+  capabilities: Array<string>;
+  flag_dependent: Array<string>;
+  identity?: VersionIdentity;
+  service: string;
+  version: string;
+}

@@ -83,3 +83,15 @@ def test_the_filter_types_are_not_written_by_hand() -> None:
     start = source.index("export interface FilterRunsResult extends Omit<FilterRunsResponse, 'items'>")
     body = source[start : source.index("\n}", start)].splitlines()[1:]
     assert [line.strip() for line in body] == ["items: RunSummary[];"]
+
+
+def test_the_version_answer_is_typed_from_the_api_file() -> None:
+    generator, document = _generator(), _document()
+    changed = copy.deepcopy(document)
+    changed["components"]["schemas"]["VersionContractResponse"]["properties"]["added"] = {
+        "type": "string"
+    }
+    assert generator.render(changed) != generator.render(document)
+    source = API_TS.read_text(encoding="utf-8")
+    assert "export type ServerVersionInfo = VersionContractResponse;" in source
+    assert "export type ServerAccess = VersionAccess;" in source

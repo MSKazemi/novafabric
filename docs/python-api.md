@@ -400,11 +400,11 @@ written, at every capture level; the asset's content is not.
   `$NOVAFABRIC_HOME/registry.db`). It does not know which text your code then
   sent to the model: it records what the registry resolved when you called it.
 - MCP servers and skills are not registry asset types, so this does not cover
-  them (for a skill's text, see [`record.skill`](#recordskillref-path)). An MCP tool call records the server's name and version when the server sends
+  them (for a skill's text, see [`record.skill`](#recordskillref-path--promptnone)). An MCP tool call records the server's name and version when the server sends
   them, and `"unknown"` otherwise, and a digest of the tool's definition
   ([details](cli-reference.md#nova-mcp-proxy-experimental-v05x)).
 
-### `record.skill(ref, path)`
+### `record.skill(ref, path, *, prompt=None)`
 
 *Experimental; first ships in 0.124.0.*
 
@@ -447,44 +447,69 @@ file, or followed it. Outside capture the call does nothing and returns `None`.
 `nova diff` says when the file differs between two runs, also under the same registry version
 ([details](cli-reference.md#nova-diff-capsule-a-capsule-b)).
 
+**A skill held in Langfuse or MLflow** (not in a release yet): pass the object you loaded,
+and name it as [`record.external_prompt`](#recordexternal_promptprompt--requested_ref-registrynone)
+does. The file is compared with that object's text, not with the local registry.
+
+```python
+prompt = langfuse.get_prompt("skills/inspect", label="production")
+check = record.skill("langfuse-prompt:skills/inspect@production", "SKILL.md", prompt=prompt)
+```
+
+A chat prompt, a fallback and an object that does not match the reference are `unknown`.
+A prompt you only loaded with `record.external_prompt` gets no `skill_check`, so the capsule
+tells a version that was available from a file your code said it was about to read.
+
 [`examples/skill-check`](../examples/skill-check/) is a runnable demo.
 
-### `record.external_prompt(prompt, *, requested_ref, registry="mlflow")`
+### `record.external_prompt(prompt, *, requested_ref, registry=None)`
 
 *Experimental; not in a release yet.*
 
-Records the version of a prompt your code loaded from the MLflow Prompt Registry.
-Call it where you load the prompt, with the object MLflow returned and the URI
-you asked for:
+Records the version of a prompt your code loaded from the MLflow Prompt Registry or from
+Langfuse. Call it where you load the prompt, with the object the SDK returned and what you
+asked for:
 
 ```python
 prompt = mlflow.genai.load_prompt("prompts:/triage@production")
 record.external_prompt(prompt, requested_ref="prompts:/triage@production")
+
+prompt = langfuse.get_prompt("triage", label="production")
+record.external_prompt(prompt, requested_ref="langfuse-prompt:triage@production")
 ```
 
-NovaFabric reads `name`, `version` and `template` from that object. It does not
-import `mlflow`, open a connection or look the alias up: the alias may have moved,
-and a cached object is what your run had. Under `nova capture` it appends one
-`assets.jsonl` line with `registry: "mlflow"` and a
+NovaFabric reads the object's `name`, `version` and text (`template` for MLflow; `prompt`,
+`labels` and `is_fallback` for Langfuse). It imports neither SDK, opens no connection and
+looks nothing up: a label may have moved, and a cached object is what your run had. Under
+`nova capture` it appends one `assets.jsonl` line with
 [`resolved-asset-ref`](../schemas/resolved-asset-ref.schema.json) record of type
-`mlflow-prompt`, and returns that record. Moving the alias later does not change
+`mlflow-prompt` or `langfuse-prompt`, and returns that record. The line's `registry` is
+`mlflow` or `langfuse` unless you pass `registry=`. Moving a label later does not change
 the capsule, and `lineage.jsonl` gets a `consumed` edge to the version.
 
-- **This is what your application reported,** not something NovaFabric saw MLflow
+| Recorded | Where |
+|---|---|
+| Version and content digest | `resolution.resolved_version`, `resolved_content_hash` |
+| The label asked for, when the run asked | `resolution.resolved_label`, `resolved_at` |
+| Where the object came from (Langfuse only) | `fetch_source`: `sdk_object` (the SDK's, from the server or its cache; it does not say which) or `sdk_fallback` |
+| What could not be established | `resolved_version: "unknown"`, with no digest |
+
+- **This is what your application reported,** not something NovaFabric saw the server
   hold. It also does not show that the text reached the model.
-- **The template is not written,** only its SHA-256 (of the text, or of the chat
-  messages as JSON with sorted keys). The digest of a short prompt can be guessed
-  by trying texts. It is not comparable with a local registry `content_hash`, and
-  does not cover model configuration or response format. The MLflow tracking URI
-  is not stored.
-- `requested_ref` is `prompts:/<name>/<version>` or `prompts:/<name>@<alias>`.
-  Any other string is not recorded, and neither is a `registry` that is not a
-  short name (letters, digits, `.`, `_`, `-`) or is `local`. The call returns
-  `None`, and the log does not quote the value.
-- If the object cannot be read, or holds another name or version than the URI
-  names, the line says `resolved_version: "unknown"` and the call returns `None`.
-- [`nova diff`](cli-reference.md#nova-diff-capsule-a-capsule-b) compares these
-  like other recorded assets, apart from a local prompt of the same name.
+- **The text is not written,** only its SHA-256 (of the text, or of the chat messages as
+  JSON with sorted keys). The digest of a short prompt can be guessed by trying texts. It
+  is not comparable with a local registry `content_hash`, and does not cover model
+  configuration or response format. No server address is stored.
+- `requested_ref` is `prompts:/<name>/<version>` or `prompts:/<name>@<alias>` for MLflow,
+  and `langfuse-prompt:<name>@<label-or-version>` for Langfuse, where digits mean a
+  version. A name with `@` or `:` cannot be written. Any other string is not recorded, and
+  neither is a `registry` that is not a short name (letters, digits, `.`, `_`, `-`) or is
+  `local`. The call returns `None`, and the log does not quote the value.
+- If the object cannot be read, is a fallback, or holds another name, version or label
+  than the reference names, the line says `resolved_version: "unknown"` and the call
+  returns `None`.
+- [`nova diff`](cli-reference.md#nova-diff-capsule-a-capsule-b) compares these like other
+  recorded assets, apart from a local prompt of the same name.
 - Outside capture it does nothing. It never raises.
 
 ### `record.wrap_retriever(fn, *, vector_store, collection=None, operation="query")`

@@ -108,6 +108,10 @@ _MLFLOW_PROMPT_URI = re.compile(
     r"prompts:/(?P<name>[^/@:\s]{1,256})"
     r"(?:/(?P<version>[0-9]{1,18})|@(?P<alias>[^/@:\s]{1,256}))"
 )
+#: A prompt of a Langfuse project, by version or by label. Langfuse has no URI of its own.
+_LANGFUSE_PROMPT_REF = re.compile(
+    r"langfuse-prompt:(?P<name>[^@:\x00-\x1f\x7f]{1,256})@(?P<selector>[A-Za-z0-9_.-]{1,64})"
+)
 #: A registry is a short name, never a URI: a URI can hold credentials and host names.
 _REGISTRY_NAME = re.compile(r"[A-Za-z0-9_.-]{1,64}")
 
@@ -731,56 +735,97 @@ def asset(ref: str) -> dict[str, Any] | None:
 
 
 def external_prompt(
-    prompt: Any, *, requested_ref: str, registry: str = "mlflow"
+    prompt: Any, *, requested_ref: str, registry: str | None = None
 ) -> dict[str, Any] | None:
-    """Record the version of a prompt loaded from the MLflow Prompt Registry (experimental).
+    """Record the version of a prompt loaded from MLflow or Langfuse (experimental).
 
     .. code-block:: python
 
         prompt = mlflow.genai.load_prompt("prompts:/triage@production")
         record.external_prompt(prompt, requested_ref="prompts:/triage@production")
 
-    *prompt* is the object the application loaded; its ``name``, ``version`` and
-    ``template`` are read. *requested_ref* is the URI that was asked for,
-    ``prompts:/<name>/<version>`` or ``prompts:/<name>@<alias>``. Nothing is
-    looked up: an alias may have moved, and a cached object is what the run had.
+        prompt = langfuse.get_prompt("triage", label="production")
+        record.external_prompt(prompt, requested_ref="langfuse-prompt:triage@production")
 
-    Appends one ``assets.jsonl`` line of type ``mlflow-prompt`` with the version
-    and a SHA-256 of the template, and returns its ``resolved-asset-ref`` record.
-    This is what the application reports, not a registry lookup. The template is
-    never stored. An object that cannot be read, or that names another prompt or
-    version than the URI, gives a line with ``resolved_version: "unknown"``.
+    *prompt* is the object the application loaded. Its ``name``, ``version`` and text are
+    read: ``template`` for MLflow; ``prompt``, ``labels`` and ``is_fallback`` for Langfuse.
+    *requested_ref* says what was asked for: ``prompts:/<name>/<version>`` or
+    ``prompts:/<name>@<alias>`` for MLflow, ``langfuse-prompt:<name>@<label-or-version>``
+    for Langfuse. Nothing is looked up: a label may have moved, and a cached object is
+    what the run had. *registry* is the name the capsule gets, by default ``mlflow`` or
+    ``langfuse``.
 
-    Returns ``None`` then, outside a capture, and for a *requested_ref* or
-    *registry* that is refused (nothing is recorded). ``mlflow`` is not
-    imported, no connection is opened and nothing is raised.
+    Appends one ``assets.jsonl`` line of type ``mlflow-prompt`` or ``langfuse-prompt`` with
+    the version and a SHA-256 of the text, and returns its ``resolved-asset-ref`` record.
+    This is what the application reports, not a registry lookup. The text is never stored.
+    A Langfuse line says in ``fetch_source`` whether the SDK handed out the object
+    (``sdk_object``, from the server or its cache) or the application's own fallback
+    (``sdk_fallback``). An object that cannot be read, that is a fallback, or that names
+    another prompt, version or label than the reference gives a line with
+    ``resolved_version: "unknown"``.
+
+    Returns ``None`` then, outside a capture, and for a *requested_ref* or *registry* that
+    is refused (nothing is recorded). Neither SDK is imported, no connection is opened and
+    nothing is raised.
     """
     recorder = get_current_recorder()
     if recorder is None:
         return None
-    # Neither value is quoted in a log: a string passed by mistake may be prompt text.
-    uri = _MLFLOW_PROMPT_URI.fullmatch(requested_ref) if isinstance(requested_ref, str) else None
-    if uri is None:
-        logger.warning("record.external_prompt: not an MLflow prompt URI; not recorded")
+    bound = _bind_external_prompt(prompt, requested_ref, registry, "record.external_prompt")
+    if bound is None:
         return None
+    line, resolution, _ = bound
+    recorder.record_asset(line)
+    return resolution
+
+
+def _bind_external_prompt(
+    prompt: Any, requested_ref: str, registry: str | None, caller: str
+) -> tuple[dict[str, Any], dict[str, Any] | None, str | None] | None:
+    """``(assets.jsonl line, resolution, text template)`` of an application's prompt object.
+
+    ``None`` when the reference or the registry name is refused. An object that cannot be
+    bound to the reference still gets a line.
+    """
+    # Neither value is quoted in a log: a string passed by mistake may be prompt text.
+    text = requested_ref if isinstance(requested_ref, str) else ""
+    asked: str | None
+    label: str | None
+    if uri := _MLFLOW_PROMPT_URI.fullmatch(text):
+        source, asset_type = "mlflow", "mlflow-prompt"
+        name, asked, label = uri.group("name", "version", "alias")
+    elif found := _LANGFUSE_PROMPT_REF.fullmatch(text):
+        source, asset_type = "langfuse", "langfuse-prompt"
+        name, selector = found.group("name", "selector")
+        asked, label = (selector, None) if selector.isdigit() else (None, selector)
+    else:
+        logger.warning("%s: not an MLflow or Langfuse prompt reference; not recorded", caller)
+        return None
+    registry = source if registry is None else registry
     if (
         not isinstance(registry, str)
         or not _REGISTRY_NAME.fullmatch(registry)
         or registry == "local"  # NovaFabric's own registry: the lineage nodes would merge
     ):
-        logger.warning("record.external_prompt: not a registry name; not recorded")
+        logger.warning("%s: not a registry name; not recorded", caller)
         return None
-    name, asked, alias = uri.group("name", "version", "alias")
+    extra = {"fetch_source": _fetch_source(prompt)} if source == "langfuse" else {}
     try:
         from novafabric.spec.asset_labels import ResolvedAssetRef  # noqa: PLC0415
 
-        version, digest = _read_prompt(prompt, name, asked)
+        if source == "langfuse":
+            if extra["fetch_source"] != "sdk_object":
+                raise ValueError("the application's fallback is no registry version")
+            if label is not None and label not in list(prompt.labels):
+                raise ValueError("the object does not hold the label asked for")
+        body = prompt.prompt if source == "langfuse" else prompt.template
+        version, digest = _read_prompt(prompt.name, prompt.version, body, name, asked)
         resolution: dict[str, Any] = ResolvedAssetRef(
-            asset_type="mlflow-prompt",
+            asset_type=asset_type,
             asset_name=name,
             requested_ref=requested_ref,
             resolved_via="label" if asked is None else "explicit-version",
-            resolved_label=alias,
+            resolved_label=label,
             resolved_version=version,
             resolved_content_hash=digest,
             resolved_at=datetime.now(timezone.utc).isoformat(),
@@ -788,27 +833,30 @@ def external_prompt(
     except Exception as exc:  # noqa: BLE001 — capture must never block the workload
         # The record is scanned at finalization; the log is not.
         shown = redact_secrets_in_text(requested_ref)
-        logger.warning(
-            "record.external_prompt: %r not bound (%s)", shown, type(exc).__name__
-        )
-        recorder.record_asset(
-            {
-                # Not the URI: a reader splits this as <type>:<name>@<selector>.
-                "requested_ref": f"mlflow-prompt:{name}@{alias if asked is None else asked}",
-                "registry": registry,
-                "resolved_version": "unknown",
-            }
-        )
-        return None
-    recorder.record_asset(
-        {"asset_ref": f"{name}@{version}", "registry": registry, "resolution": resolution}
-    )
-    return resolution
+        logger.warning("%s: %r not bound (%s)", caller, shown, type(exc).__name__)
+        line: dict[str, Any] = {
+            # Not the URI: a reader splits this as <type>:<name>@<selector>.
+            "requested_ref": f"{asset_type}:{name}@{label if asked is None else asked}",
+            "registry": registry,
+            "resolved_version": "unknown",
+        }
+        return {**line, **extra}, None, None
+    line = {"asset_ref": f"{name}@{version}", "registry": registry, "resolution": resolution}
+    return {**line, **extra}, resolution, body if isinstance(body, str) else None
 
 
-def _read_prompt(prompt: Any, name: str, asked: str | None) -> tuple[str, str]:
-    """``(version, template digest)`` of *prompt*, if it is the prompt *name* (at *asked*)."""
-    read_name, number, template = prompt.name, prompt.version, prompt.template
+def _fetch_source(prompt: Any) -> str:
+    """Whether the Langfuse SDK gave out its object or the application's fallback."""
+    try:
+        return "sdk_fallback" if prompt.is_fallback else "sdk_object"
+    except Exception:  # noqa: BLE001 — an object without the attribute is bound no further
+        return "sdk_object"
+
+
+def _read_prompt(
+    read_name: Any, number: Any, template: Any, name: str, asked: str | None
+) -> tuple[str, str]:
+    """``(version, template digest)`` of a prompt, if it is *name* (at version *asked*)."""
     if isinstance(number, bool) or not isinstance(number, (int, str)):
         raise TypeError("version is not a number")
     version = int(number)
@@ -825,7 +873,9 @@ def _read_prompt(prompt: Any, name: str, asked: str | None) -> tuple[str, str]:
     return str(version), "sha256:" + hashlib.sha256(body.encode("utf-8")).hexdigest()
 
 
-def skill(ref: str, path: str | os.PathLike[str]) -> dict[str, str] | None:
+def skill(
+    ref: str, path: str | os.PathLike[str], *, prompt: Any = None
+) -> dict[str, str] | None:
     """Pin the skill file a run loads and say whether the registry agrees (experimental).
 
     *ref* names a text prompt asset holding the skill's text, for example
@@ -837,16 +887,29 @@ def skill(ref: str, path: str | os.PathLike[str]) -> dict[str, str] | None:
     compare against). ``signature`` is always ``none``: registry assets are not
     signed, so ``match`` is not a statement about who wrote the skill.
 
+    For a skill held as a prompt in MLflow or Langfuse, pass the object your code loaded as
+    *prompt* and name it in *ref* as :func:`external_prompt` takes it. The file is then
+    compared with that object's text: the line is an :func:`external_prompt` line with the
+    ``skill_check`` block. A chat prompt, a fallback and an object that does not match
+    *ref* are ``unknown``. A prompt that was only loaded gets no ``skill_check``.
+
     Returns ``None`` outside a capture and for a string that is not a reference.
     Neither the skill text nor its path is recorded, and nothing is raised.
     """
     recorder = get_current_recorder()
     if recorder is None:
         return None
-    resolved = _resolve_for_record(ref, "record.skill")
-    if resolved is None:
-        return None
-    line, _, registry_status, template = resolved
+    registry_status: str | None = None
+    if prompt is None:
+        resolved = _resolve_for_record(ref, "record.skill")
+        if resolved is None:
+            return None
+        line, _, registry_status, template = resolved
+    else:
+        bound = _bind_external_prompt(prompt, ref, None, "record.skill")
+        if bound is None:
+            return None
+        line, _, template = bound
     status, digest, text = _read_skill_file(path)
     if registry_status == "archived":
         status = "revoked"  # withdrawn, whatever the file now says

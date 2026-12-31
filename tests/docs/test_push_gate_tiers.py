@@ -384,7 +384,11 @@ def hook_tree(tmp_path: pathlib.Path) -> pathlib.Path:
     (tmp_path / "scripts" / "hooks").mkdir(parents=True)
     shutil.copy2(HOOK, tmp_path / "scripts" / "hooks" / "pre-push-test-gate.sh")
     stub = tmp_path / "scripts" / "test-gate.sh"
-    stub.write_text('#!/usr/bin/env bash\necho "$NOVA_GATE_REQUIRE" > require.txt\n')
+    stub.write_text(
+        "#!/usr/bin/env bash\n"
+        'echo "$NOVA_GATE_REQUIRE" > require.txt\n'
+        'echo "${NOVA_GATE_PUBLIC_TAG_PUSH:-unset}" > tag-push.txt\n'
+    )
     stub.chmod(0o755)
     return tmp_path
 
@@ -533,3 +537,86 @@ def test_an_executable_bit_change_changes_the_digest(repo_tree: pathlib.Path) ->
     assert len(before) == 64
     (repo_tree / "tool.sh").chmod(0o755)
     assert digest() != before
+
+
+# ── only a public push of tags alone may read the ledger ────────────────────────────
+
+_BRANCH = "refs/heads/task {sha} refs/heads/task {zero}"
+_MAIN = "refs/heads/main {sha} refs/heads/main {zero}"
+_TAG = "refs/tags/v1 {sha} refs/tags/v1 {zero}"
+_TAG2 = "refs/tags/v2 {sha} refs/tags/v2 {zero}"
+_DROP_BRANCH = "(delete) {zero} refs/heads/old {sha}"
+_DROP_TAG = "(delete) {zero} refs/tags/v0 {sha}"
+
+
+def _tag_flag(
+    cwd: pathlib.Path, lines: tuple[str, ...], left_over: str, git_dir: str | None = None
+) -> str:
+    """Run the hook for these ref lines and return what it told the gate.
+
+    ``left_over`` is a value already in the shell; pass the opposite of what you expect, so
+    the answer can only be the hook's own.
+    """
+    history = [f"--git-dir={git_dir}", "--work-tree=."] if git_dir else []
+    sha = _git(cwd, *history, "rev-parse", "HEAD")
+    env = {k: v for k, v in os.environ.items() if not k.startswith(("GIT_", "NOVA_"))}
+    env["NOVA_GATE_PUBLIC_TAG_PUSH"] = left_over
+    if git_dir:
+        env["GIT_DIR"] = git_dir  # as git exports it to a hook
+    proc = subprocess.run(
+        ["bash", "scripts/hooks/pre-push-test-gate.sh"],
+        cwd=cwd,
+        input="".join(f"{line.format(sha=sha, zero=Z)}\n" for line in lines),
+        capture_output=True,
+        text=True,
+        check=False,
+        env=env,
+    )
+    assert proc.returncode == 0, proc.stderr
+    return (cwd / "tag-push.txt").read_text().strip()
+
+
+@pytest.mark.skipif(shutil.which("git") is None, reason="needs git")
+@pytest.mark.parametrize(
+    ("lines", "expected"),
+    [
+        ((_TAG,), "1"),
+        ((_TAG, _TAG2), "1"),
+        ((_DROP_BRANCH, _TAG), "1"),
+        ((_BRANCH,), "0"),
+        ((_MAIN,), "0"),
+        ((_MAIN, _TAG), "0"),
+        ((_TAG, _BRANCH), "0"),
+        ((_DROP_TAG,), "0"),
+        ((), "0"),
+    ],
+)
+def test_the_hook_allows_the_ledger_only_for_tags_alone(
+    repo_tree: pathlib.Path, lines: tuple[str, ...], expected: str
+) -> None:
+    assert _tag_flag(repo_tree, lines, left_over="0" if expected == "1" else "1") == expected
+
+
+@pytest.mark.skipif(shutil.which("git") is None, reason="needs git")
+def test_a_tag_push_from_a_public_worktree_may_read_the_ledger(
+    repo_tree: pathlib.Path, tmp_path_factory: pytest.TempPathFactory
+) -> None:
+    worktree = tmp_path_factory.mktemp("tags") / "wt"
+    _git(repo_tree, "worktree", "add", "-q", "--detach", str(worktree), "main")
+    assert _tag_flag(worktree, (_TAG,), left_over="0") == "1"
+
+
+@pytest.mark.skipif(shutil.which("git") is None, reason="needs git")
+def test_a_tag_push_of_the_private_history_never_reads_the_ledger_this_way(
+    repo_tree: pathlib.Path, tmp_path_factory: pytest.TempPathFactory
+) -> None:
+    private = ("--git-dir=.git-private", "--work-tree=.")
+    _git(repo_tree, *private, "init", "-q", "--template=", "-b", "main")
+    _git(repo_tree, *private, "add", "scripts", "tool.sh")
+    _git(repo_tree, *private, "commit", "-q", "-m", "private")
+    assert _tag_flag(repo_tree, (_TAG,), left_over="1", git_dir=".git-private") == "0"
+
+    worktree = tmp_path_factory.mktemp("private") / "wt"
+    add = ("worktree", "add", "-q", "--detach", str(worktree), "main")
+    _git(repo_tree, "--git-dir=.git-private", *add)
+    assert _tag_flag(worktree, (_TAG,), left_over="1") == "0"

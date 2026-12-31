@@ -5,7 +5,7 @@
  *   name people: they stay in this page's memory, never in web storage, and are gone
  *   on a reload or when the sign-in ends, however it ends.
  * - The resume list, the evidence cart and the last compared pair hold run and asset
- *   names only. Disconnect removes them. A session that merely ran out leaves them,
+ *   names, and the program of a run, never its arguments. Disconnect removes them. A session that merely ran out leaves them,
  *   so that the same person can go on after signing in again.
  *
  * Interface settings and saved views are the user's own and are kept.
@@ -13,15 +13,16 @@
 import { forgetDiffPair } from './diffUrlState';
 import { clearEvidenceCart } from './evidenceCart';
 
-export const RESUME_KEY = 'novafabric.resume-items';
+export const RESUME_KEY = 'novafabric.resume-items.v2';
 
-/** Where earlier versions stored recent inputs. */
+/** Where earlier versions stored recent inputs, and a resume list with command lines. */
 const STORED_INPUT_KEYS = [
   'nova-pii-subjects',
   'nova-erasure-subjects',
   'nova-subject-proof-ids',
   'nova-incident-ids',
   'nova-deployment-ids',
+  'novafabric.resume-items',
 ];
 
 const recentInputs = new Map<string, string[]>();

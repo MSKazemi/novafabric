@@ -221,6 +221,14 @@ export const CAPABILITY_SINCE: Readonly<Record<string, string>> = {
   console_read_trust_path_verify: '1.11',
 };
 
+/**
+ * Whether the server is certain to have no console read. The first release that mounts one
+ * speaks contract 1.9, so for an older server an absent name is no silence about the route.
+ */
+export function lacksConsoleRead(capability: string, serverContract: unknown): boolean {
+  return capability.startsWith('console_read_') && contractOlder(serverContract, '1.9') === true;
+}
+
 /** How to turn on a capability that depends on a `nova serve` flag. */
 export const FLAG_HINTS: Readonly<Record<string, string>> = {
   topology: 'start nova serve with --topology',

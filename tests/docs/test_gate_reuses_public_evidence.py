@@ -228,6 +228,96 @@ def test_a_push_without_evidence_refuses_an_unasked_laptop_full_run(dual) -> Non
     assert "running make test-fast" in asked.stderr
 
 
+# --- A public tag push reads the ledger, not only the worktree's last stamp ---
+
+_TAG_MESSAGE = "the tag push is satisfied"
+
+
+def _gate_tag(
+    cwd: pathlib.Path, require: str = "full", flag: str | None = "1", **extra: str
+) -> subprocess.CompletedProcess[str]:
+    """The gate as the hook runs it for a public push of tags alone (``flag="1"``)."""
+    env = _env() | {"NOVA_GATE_REQUIRE": require, "NOVA_GATE_FROM_PUSH": "1"} | extra
+    if flag is not None:
+        env["NOVA_GATE_PUBLIC_TAG_PUSH"] = flag
+    return subprocess.run(
+        ["bash", str(cwd / "scripts" / "test-gate.sh")],
+        cwd=cwd,
+        capture_output=True,
+        text=True,
+        check=False,
+        env=env,
+    )
+
+
+def _record(dual: dict[str, pathlib.Path], tier: str = "full", digest: str | None = None) -> None:
+    ledger = dual["root"] / ".git" / "nova-gate-evidence"
+    ledger.write_text(f"{digest or _digest(dual['root'])} {tier} abc 2026-12-31T00:00:00Z\n")
+
+
+def _assert_judged_normally(result: subprocess.CompletedProcess[str]) -> None:
+    assert result.returncode == 1, result.stderr
+    assert "no recorded full pass matches" in result.stderr
+    assert _TAG_MESSAGE not in result.stderr
+
+
+def test_a_public_tag_push_reuses_a_recorded_pass_after_another_run_took_the_stamp(dual) -> None:
+    _record(dual)
+    (dual["root"] / ".git" / "nova-test-gate-passed").write_text(f"{'0' * 64} full\n")
+    result = _gate_tag(dual["root"])
+    assert result.returncode == 0, result.stderr
+    assert _TAG_MESSAGE in result.stderr
+    assert "running make test-fast" not in result.stderr
+
+
+def test_a_public_tag_push_without_a_ledger_is_judged_normally(dual) -> None:
+    _assert_judged_normally(_gate_tag(dual["root"]))
+
+
+@pytest.mark.parametrize("tier", ["none", "docs", "scoped"])
+def test_a_public_tag_push_accepts_no_lower_tier(dual, tier: str) -> None:
+    _record(dual, tier=tier)
+    _assert_judged_normally(_gate_tag(dual["root"]))
+
+
+def test_a_public_tag_push_ignores_a_pass_for_other_files(dual) -> None:
+    _record(dual, digest="0" * 64)
+    _assert_judged_normally(_gate_tag(dual["root"]))
+
+
+@pytest.mark.parametrize("change", ["byte", "new file", "executable bit"])
+def test_a_public_tag_push_after_a_change_is_judged_normally(dual, change: str) -> None:
+    _record(dual)
+    target = dual["root"] / "pub.txt"
+    if change == "byte":
+        target.write_text("public!\n")
+    elif change == "new file":
+        (dual["root"] / "scripts" / "new.sh").write_text("#!/bin/sh\n")
+    else:
+        target.chmod(target.stat().st_mode | 0o111)
+    _assert_judged_normally(_gate_tag(dual["root"]))
+
+
+@pytest.mark.parametrize("flag", [None, "0", "", "yes"])
+def test_the_ledger_is_used_only_when_the_hook_says_tags_alone(dual, flag: str | None) -> None:
+    _record(dual)
+    _assert_judged_normally(_gate_tag(dual["root"], flag=flag))
+
+
+@pytest.mark.parametrize("require", ["branch", "main"])
+def test_a_branch_or_main_push_never_takes_the_tag_path(dual, require: str) -> None:
+    # This tree has no selector, so both fall to the full tier and must be refused.
+    _record(dual)
+    _assert_judged_normally(_gate_tag(dual["root"], require=require))
+
+
+def test_the_tag_flag_does_not_reach_the_suite(dual) -> None:
+    (dual["root"] / "Makefile").write_text("test-fast:\n\t@env > seen.env\n")
+    _gate_tag(dual["root"], NOVA_GATE_LAPTOP_FULL="1")
+    seen = (dual["root"] / "seen.env").read_text()
+    assert "NOVA_GATE_PUBLIC_TAG_PUSH" not in seen
+
+
 def test_the_push_hook_marks_its_gate_run() -> None:
     hook = (REPO_ROOT / "scripts" / "hooks" / "pre-push-test-gate.sh").read_text()
     assert "export NOVA_GATE_FROM_PUSH=1" in hook

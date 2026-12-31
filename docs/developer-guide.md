@@ -322,6 +322,12 @@ recorded full pass matches its files, the hook stops and says so: record a pass 
 test-gate`, or the maintainers' CI-parity run on the exact commit), or set
 `NOVA_GATE_LAPTOP_FULL=1` for that push to run the suite inside the hook.
 
+**A tag push can use a recorded full pass** *(works today)*. A push of tags alone, from the public
+repository, is satisfied when the ledger (`nova-gate-evidence` in the git directory) holds a `full`
+entry for exactly the files checked out: the same contents, names and executable bits. It does not
+matter which worktree or machine run recorded it. A push that also carries a branch or `main`, and
+any other difference, is judged as before. The stamp alone still counts for every push.
+
 **The hook refuses untracked files under `src/`, `tests/` and `scripts/`** *(works today)*: the
 tests would read them, but the push does not contain them. Commit, remove or ignore them.
 
@@ -775,6 +781,24 @@ A view that shows one of these states takes its colour from the state token, as 
 Every token above has a reader: `tests/unit/design-token-adoption.test.ts` fails on one that nothing reads.
 `text-2xs` is the smallest type size. Views still write `text-[10px]` (the same size), `text-[11px]`,
 `text-[9px]` and `text-[8px]`; do not add more.
+
+#### Who owns the tokens, and how to add one
+
+The tokens belong to the console as a whole, not to a view or a starting view: Developer, Evidence and
+Operations only change the order of the tabs, so all three use the same type, spacing and colours. The
+project's maintainers own the list; a change to it is reviewed like any other code, and one change
+carries all of these:
+
+1. The declaration in `styles/tokens.css`, in `@theme` and, for a colour that differs by theme, in the
+   light blocks too. Prefer an existing token; a view never declares one of its own.
+2. Its row in the table above.
+3. Its pairing, or its entry with a reason in the not-gated list, in
+   `tests/unit/design-token-contrast.test.ts`, and the ratio in the dashboard reference.
+4. A reader in the code: `tests/unit/design-token-adoption.test.ts` fails on a token nothing reads.
+
+```bash
+cd ui/dashboard && npx vitest run tests/unit/design-token-contrast.test.ts tests/unit/design-token-adoption.test.ts
+```
 
 #### State names
 

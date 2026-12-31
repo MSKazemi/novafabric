@@ -37,7 +37,7 @@ All use one persistent top-level workspace selection and no per-variant service 
 - Evidence: switch between content-intact/unanchored, incomplete and invalid-signature scenarios; select checks and inspect their distinct meanings; navigate the simple provenance graph and its equivalent relationship table; view local verifier command pattern and export checklist.
 - Operations: view synthetic counts and trend, follow a sample alert to a source run or evidence view, inspect example backend capability vocabulary and safety notices.
 - Responsive layout: three-column splits collapse at <=1100px and to a single column at <=760px; mobile panels and selections remain accessible.
-- Accessible basics: button labels, aria-pressed/current on selection, focus-visible outline, Skip to main, accessible relationship table, reduced-motion preference. **Not yet independently audited** with a screen reader/axe/keyboard suite.
+- Accessible basics: button labels, aria-pressed/current on selection, focus-visible outline, Skip to main, accessible relationship table, reduced-motion preference. Checked on 2026-12-31 in Chromium 159 (all pages of the three concepts, dark and light, at 390, 768, 1024 and 1440 px): axe reports no violation, no page scrolls sideways, and Tab reaches every control with a visible focus mark. **Not checked** with a screen reader, and not independently audited.
 
 ## Comparative heuristic rubric (score only after test)
 
@@ -74,7 +74,7 @@ Do not convert design *intent* into measured success without actual participants
 - Replay buttons only change explanatory text and selected recorded example events. They never reproduce execution.
 - `nova verify` is an *illustrative command pattern* and must be generated from real export context in production.
 - Theme and layout may require additional contrast review, especially at low zoom and dark/light variants.
-- Browser/source live screenshots, real server interactions, a11y evaluation, and user tests are **not run**; keep issue #254 open.
+- Real server interactions, screen-reader checks and user tests are **not run**; keep issue #254 open.
 - Prototype should not be added to the wheel, published to the production site or confused with an experimental backend.
 - Historical `?tab=` IDs and shortcuts are preserved in production plans; this standalone prototype deliberately does not emulate all 30 tabs.
 - Any production frontend change follows the approved branch/ADR/release-gate process; UI must not bypass backend security.

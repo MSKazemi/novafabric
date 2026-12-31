@@ -5,7 +5,7 @@ the code, the test and the limit behind each one.
 
 | Pinned to | Value |
 |---|---|
-| Matrix version | 2 ([history](#matrix-history)) |
+| Matrix version | 3 ([history](#matrix-history)) |
 | Check date | 2026-12-26 |
 | Product commit | `78fd25bcc48` (package version `0.123.0` in `pyproject.toml`, never published; the last release on the check date is v0.122.0) |
 | Method | Read the cited source files. Ran the listed tests on a Linux VM. Opened the publishers' pages for the identifiers and links in [What each row claims](#what-each-row-claims). |
@@ -29,7 +29,8 @@ the code, the test and the limit behind each one.
 ## What each row claims
 
 "Kind" says what the document is, so that a law is not read as a standard, or a community
-specification as an official one. Links were opened on 2026-12-26.
+specification as an official one. Links were opened on 2026-12-26; the amending Regulation (EU) 2026/1744 was opened on
+2026-12-31.
 
 | # | Edition or profile | Kind | Scope of the claim | Official source |
 |---|---|---|---|---|
@@ -44,7 +45,7 @@ specification as an official one. Links were opened on 2026-12-26.
 | 8b | PROV-O (2013-04-30) | W3C Recommendation | The RDF graph of `nova kg build-provenance`, checked with NovaFabric's own shapes | [PROV-O](https://www.w3.org/TR/2013/REC-prov-o-20130430/) |
 | 9 | MCP revision 2026-07-28; by handshake 2025-11-25, 2025-06-18, 2025-03-26 | open protocol specification | NovaFabric's own vectors, the Server Card and the methods the evidence server implements | [MCP 2026-07-28](https://modelcontextprotocol.io/specification/2026-07-28) |
 | 10a | 17 CFR 240.17a-4; Directive 2014/65/EU Art. 16(6) with Delegated Regulation (EU) 2017/565 Art. 72 | law and binding rules (US, EU) | `nova export-retention`: a report of recorded retention facts. Not a compliance determination | [17 CFR 240.17a-4](https://www.govinfo.gov/link/cfr/17/240?sectionnum=17a-4), [2014/65/EU](https://eur-lex.europa.eu/eli/dir/2014/65/oj), [2017/565](https://eur-lex.europa.eu/eli/reg_del/2017/565/oj) |
-| 10b | Regulation (EU) 2024/1689 (AI Act) | law (EU regulation) | Records and documents built from captured facts. Not a compliance determination | [2024/1689](https://eur-lex.europa.eu/eli/reg/2024/1689/oj) |
+| 10b | Regulation (EU) 2024/1689 (AI Act), as amended by Regulation (EU) 2026/1744 | law (EU regulation) | Records and documents built from captured facts. Not a compliance determination | [2024/1689](https://eur-lex.europa.eu/eli/reg/2024/1689/oj), [2026/1744](https://eur-lex.europa.eu/eli/reg/2026/1744/oj) |
 | 10c | ISO/IEC 42001:2023; NIST AI RMF 1.0 (NIST AI 100-1) | ISO/IEC: international standard, paid text. NIST: voluntary guidance | An evidence list for a control catalogue you supply, and a report mapped from capsule facts. No ISO text is shipped or was read | [ISO/IEC 42001](https://www.iso.org/standard/42001) (the publisher's page refuses automated checks and was not opened), [NIST AI 100-1](https://doi.org/10.6028/NIST.AI.100-1) |
 
 ## Signatures and time: what they do not prove
@@ -65,7 +66,7 @@ NovaFabric was run against the output in this check.
 
 | # | Claim | Maturity | Module or CLI, and output | Tests run | Independent check | Verdict | Limitation |
 |---|---|---|---|---|---|---|---|
-| 1 | DSSE / in-toto evidence signatures | works today (Evidence Bundles); experimental (capsule seals) | `src/novafabric/evidence/bundle.py` (Ed25519), `src/novafabric/trust/novaseal/envelope.py`; `nova verify`, `nova verify-envelope`. Output: DSSE envelopes in Evidence Bundles and, when sealing is configured, capsule seals | `tests/seal/test_dsse_pae_spec.py`, `tests/envelopes/test_dsse.py`, `tests/envelopes/test_intoto.py`, `tests/envelopes/test_schema_conformance.py`, `tests/cli/test_verify_envelope_cli.py` | Evidence Bundle envelopes (Ed25519): `openssl` and `securesystemslib`, see [the bundle check](#independent-check-of-a-complete-evidence-bundle). Capsule seals: none | `reproduced` | `nova verify-envelope` accepts Ed25519 keys only. No `cosign` or `in-toto` run; acceptance of capsule seals by third-party tools is untested |
+| 1 | DSSE / in-toto evidence signatures | works today (Evidence Bundles); experimental (capsule seals) | `src/novafabric/evidence/bundle.py` (Ed25519), `src/novafabric/trust/novaseal/envelope.py`; `nova verify`, `nova verify-envelope`. Output: DSSE envelopes in Evidence Bundles and, when sealing is configured, capsule seals | `tests/seal/test_dsse_pae_spec.py`, `tests/envelopes/test_dsse.py`, `tests/envelopes/test_intoto.py`, `tests/envelopes/test_schema_conformance.py`, `tests/cli/test_verify_envelope_cli.py`, `tests/evidence/test_bundle_independent_verify.py` | Evidence Bundle envelopes (Ed25519): `openssl` and `securesystemslib`. The capsule seal envelope (ECDSA P-256) of one released bundle: `securesystemslib`, under a CA kept outside the bundle. See [the bundle check](#independent-check-of-a-complete-evidence-bundle) | `reproduced` | `nova verify-envelope` accepts Ed25519 keys only. No `cosign` or `in-toto` run; of the third-party tools only `securesystemslib` read a capsule seal |
 | 2 | RFC 3161 optional timestamp and TSA trust chain | experimental (opt-in with `tsa_url`, part of capsule sealing) | `src/novafabric/trust/novaseal/timestamp.py`, `tsa_token.py`, `tsa_trust.py`; `nova verify --tsa-ca-bundle`. Output: timestamp token beside the seal | `tests/seal/test_tsa_token.py`, `tests/seal/test_tsa_trust_chain.py`, `tests/seal/test_timestamp_trust.py`, `tests/seal/test_cli_verify_tsa.py`, `tests/seal/test_tsa_opt_in.py` | none. One test input is a recorded response from a public TSA (`tests/fixtures/rfc3161/`); no outside verifier was run | `reproduced` | Without a TSA CA bundle the result is reported as unanchored and the time is not trusted. No live TSA was contacted. CRL caching was not checked. Not a qualified timestamp |
 | 3 | RFC 8785 canonicalization | experimental | `src/novafabric/promote/predicates.py`, `verifier.py`; `nova seal propose` / `nova seal approve`. Output: `proposal_digest` in the approval attestation. Not part of this check: `src/novafabric/envelopes/acta.py`, the Ed25519 signature of an [Acta receipt](acta-receipts.md) | `tests/trust/test_canonicalization_invariants.py`, `tests/promote/test_verifier.py` | none. The producer and the tests use the same `jcs` library | `reproduced` | Only these two places use it; other signed or hashed JSON is **not** RFC 8785. `nova promote approve` writes no `proposal_digest`. The claim page was wrong on both points until 2026-12-24 |
 | 4 | Merkle inclusion proofs and legacy roots | experimental | `src/novafabric/trust/novaseal/merkle.py`; `nova merkle-tree <tree.json>`. Output: log entry with `root_version` and inclusion proof | `tests/seal/test_root_versions.py`, `tests/trust/test_merkle_construction_boundary.py`, `tests/test_merkle_view.py` | none. Root v2 is compared with a second NovaFabric implementation (`src/novafabric/evidence/merkle.py`) | `reproduced` | Logs created before root v2 stay v1: odd levels duplicate the last node, so a v1 root does not commit to the tree size and a record without `root_version` is read as v1. `nova merkle-tree` renders the document you give it |
@@ -93,6 +94,21 @@ tools verify a whole bundle?" is **no, only parts of it**.
 | `manifest_hash`, members list, `manifest_core_sha256`, statement subjects | `jq` and `sha256sum` do the hashing, but knowing what to hash is NovaFabric's recipe |
 | No file outside the manifest's list | custom comparison |
 | Capsule root (Merkle tree) | **custom code; no stock tool computes it** |
+| Capsule seal envelope of a released bundle (ECDSA P-256), under a CA kept outside it | `securesystemslib` |
+
+### Reproduced outside the repository
+
+On 2026-12-31 the bundle that the v0.122.0 wheel wrote (`tests/fixtures/golden-bundle/v0.122.0`,
+`bundle.zip` sha256 `3a9bd64018c66ca4…`) was checked in a folder outside the repository, with an
+empty environment and NovaFabric not installed (OpenSSL 3.0.13, Python 3.12.3):
+
+- the two scripts printed on [the stock-tools page](verify-a-bundle-with-stock-tools.md) exited 0,
+  with the seal CA and the timestamp authority CA kept outside the bundle;
+- `securesystemslib` 1.5.1, with its packages installed from pinned hashes (`uv.lock`), verified the
+  four bundle envelopes and the capsule seal envelope, and refused each of them with one payload
+  byte flipped, another payload type, the signatures removed, or another key.
+
+This was run by the project itself. It covers one bundle of one release.
 
 [Check an Evidence Bundle without NovaFabric](verify-a-bundle-with-stock-tools.md) gives a
 recipient copyable commands that also check the capsule seal's signature and file digests, the
@@ -116,7 +132,7 @@ What the result does and does not show:
   recompute them or compare them with the signed entries of the same key, and fail on any other
   field or value. One gap is left: `signed_at` replaced by another UTC time still verifies, and no
   command shows it. The key comparison is not affected.
-- **Not checked by the table's checks:** capsule `.seal/` signatures and transparency-log proofs,
+- **Not checked by the table's checks:** capsule `.seal/` transparency-log proofs,
   RFC 3161 timestamps, capsule-set bundles, energy receipts, bundles from earlier releases, unknown
   schema versions, archive-layout tricks that `nova verify` refuses (only duplicate names and
   truncation are tried), and whether the capture is complete or true. No `cosign` or `in-toto`
@@ -124,6 +140,28 @@ What the result does and does not show:
 - **Not an outside audit.** The test was written in this repository, from the recipe the
   producer ships, and runs where NovaFabric is installed. It does not import the verifier,
   but a flaw in the recipe itself would pass.
+
+## What the negative tests show
+
+A check that reports a false "verified" blocks a release. This table names, per row, a test for
+each way the input can be bad. **Altered** is a changed or invalid input, **absent** is one without
+the signature, seal or token, **missing** is a file or record that is not there, and **unknown** is
+something the check cannot decide. "No verdict" means that the surface reports nothing as verified,
+so there is no false "verified" to give; its cells name what it does with bad input instead.
+
+| # | Altered or invalid | Absent or unsigned | Missing | Unknown |
+|---|---|---|---|---|
+| 1 | `tests/envelopes/test_dsse.py::test_tampered_payload_fails_verification` | `tests/cli/test_verify_envelope_cli.py::test_malformed_envelope_fails_cleanly` (no signatures) | `tests/evidence/test_bundle_independent_verify.py::test_no_file_of_the_golden_bundle_can_be_changed_or_removed` | `tests/evidence/test_bundle_independent_verify.py::test_without_a_pin_the_signer_is_unanchored` |
+| 2 | `tests/seal/test_tsa_trust_chain.py::test_digest_mismatch_fails` | `tests/seal/test_cli_verify_tsa.py::test_missing_token_without_tsa_anchors_stays_soft` | `tests/seal/test_cli_verify_tsa.py::test_missing_token_fails_when_tsa_anchors_given` | `tests/seal/test_timestamp_trust.py::test_human_output_does_not_print_ok_for_an_unanchored_time` |
+| 3 | `tests/promote/test_predicates.py::test_verify_tampered_signature_raises` | `tests/promote/test_predicates.py::test_verify_no_signatures_raises` | `tests/promote/test_verifier.py::test_verify_missing_approval` | `tests/promote/test_verifier.py::test_verify_unknown_policy_version_exits_3` |
+| 4 | `tests/seal/test_root_versions.py::test_v2_invalid_golden_log_entries_fail` | `tests/test_merkle_view.py::test_unsealed_when_no_sealed_root` | `tests/test_merkle_view.py::test_sealed_root_without_leaves_is_refused` | `tests/seal/test_root_versions.py::test_verify_root_without_size_is_refused` |
+| 5 | `tests/test_cli_run_validate.py::test_validate_capsule_with_invalid_lineage_jsonl_fails` | not applicable: nothing is signed | `tests/test_cli_run_validate.py::test_validate_capsule_dir_missing_file` | `tests/test_cli_validate_schemas.py::test_validate_schemas_unresolved_ref_is_visible_not_fatal` |
+| 6 | No verdict | not applicable | `tests/otel/test_genai_emitter.py::test_missing_files_yield_only_agent_span` | `tests/otel/test_genai_emitter.py::test_success_and_unknown_outcomes_set_no_status` |
+| 7 | No verdict. `tests/test_openlineage_lineage_lines.py::test_a_line_that_cannot_be_read_is_counted_and_the_others_kept` | not applicable | `tests/test_cli_lineage_openlineage.py::test_emit_openlineage_skips_capsule_without_lineage_jsonl` | no test found |
+| 8a | No verdict. `tests/compliance/export/test_prov_json.py::TestCapturedEdges::test_unreadable_lines_add_no_relation` | not applicable | `tests/compliance/export/test_prov_json.py::TestExportProvJsonCli::test_missing_capsule_exits_1` | no test found |
+| 8b | `tests/cli/test_kg_build_provenance.py::test_invalid_provenance_exits_1` | not applicable | `tests/kg/test_spkg_provo_mapping.py::test_missing_capsule_run_id_fails_shacl` | `tests/kg/test_spkg_provo_mapping.py::test_unknown_edge_type_falls_back_to_nf_relatedto` |
+| 9 | `tests/cli/test_mcp_conformance_bad_vectors.py::test_malformed_vector_fails` | not applicable | `tests/cli/test_mcp_conformance_bad_vectors.py::test_a_folder_with_no_vectors_is_an_error` | `tests/cli/test_mcp_conformance_bad_vectors.py::test_vector_that_asserts_nothing_fails` |
+| 10 | `tests/docs/test_standards_broken_seal_claims.py::test_refused_with_nothing_written` | `tests/cli/test_export_compliance.py::test_iso42001_unsealed_capsule_stays_distinctly_unsigned` | `tests/test_finance_retention.py::test_timestamp_absent_is_missing_with_reason` | `tests/compliance/export/test_euaiact_art12.py::TestArt12Exporter::test_period_of_use_needs_readable_timestamps` |
 
 ## When to redo this check
 
@@ -147,3 +185,4 @@ This applies to the maintainer who makes the change or the release.
 |---|---|---|---|
 | 1 | 2026-12-08 | `a5aced25` | First ten rows. Later edits to the same version corrected claim wording (2026-12-24) and added the bundle check (2026-12-23) |
 | 2 | 2026-12-26 | `78fd25bcc48` | Editions, kinds, scope and publisher links per row, with row 10 listed as 10a to 10c by kind of instrument; PROV-N found not to follow the grammar, then corrected with a grammar test; rows 3, 5 and 7 match the claim page again; tests run again |
+| 3 | 2026-12-31 | rows not re-run; the pinned commit stays `78fd25bcc48` | A third-party check of the capsule seal envelope, a reproduction outside the repository, the table of negative tests per row (those tests were run on the day), and the AI Act amendment named in row 10b |

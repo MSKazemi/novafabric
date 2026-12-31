@@ -47,6 +47,8 @@ export default defineConfig({
     'dashboard-sidebar.spec.ts',
     // The experimental five-area layout behind its switch: links, focus, both themes at four widths.
     'dashboard-layout.spec.ts',
+    // The same three tasks by keyboard in the classic sidebar and in the five areas.
+    'dashboard-layout-tasks.spec.ts',
     // Starting views: the first screen, the sidebar order, all 30 views by shortcut and palette.
     'dashboard-starting-view.spec.ts',
     'dashboard-onboarding.spec.ts',

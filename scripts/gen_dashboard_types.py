@@ -32,6 +32,11 @@ SCHEMAS = (
     "FilterParseResponse",
     "FilterRunsResponse",
     "FilterSuggestResponse",
+    "VersionAccess",
+    "VersionArtifactSchemas",
+    "VersionTopologyProtocols",
+    "VersionIdentity",
+    "VersionContractResponse",
 )
 _REF = "#/components/schemas/"
 
@@ -54,12 +59,16 @@ def ts_type(schema: Mapping[str, Any]) -> str:
         if kind != "string":
             raise UnsupportedSchema(f"unsupported enum: {dict(schema)!r}")
         return " | ".join(json.dumps(value) for value in schema["enum"])
+    if "const" in schema and kind in _PRIMITIVES:
+        return json.dumps(schema["const"])
     if kind in _PRIMITIVES:
         return _PRIMITIVES[kind]
     if kind == "array":
         return f"Array<{ts_type(schema['items'])}>"
     if kind == "object" and schema.get("additionalProperties") is True:
         return "Record<string, unknown>"
+    if kind == "object" and isinstance(schema.get("additionalProperties"), Mapping):
+        return f"Record<string, {ts_type(schema['additionalProperties'])}>"
     raise UnsupportedSchema(f"unsupported schema: {dict(schema)!r}")
 
 

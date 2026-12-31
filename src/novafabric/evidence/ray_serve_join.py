@@ -9,9 +9,11 @@ The only thing both sides see is the ``X-Request-ID``. **The client can choose i
 correlation, not proof that the replica handled that call, and not evidence of which model
 answered:
 
-* ``correlated`` -- one client call and one receipt carry the id;
-* ``ambiguous`` -- more carry it on either side (a retry that reused it, two clients, a copied or
-  forged id). Nothing is picked from them.
+* ``correlated`` -- one client call carries the id, and either one receipt or one receipt of
+  each role that the deployments of one application declared (an ingress and the model behind
+  it);
+* ``ambiguous`` -- anything else (a retry that reused it, two clients, a copied or forged id, a
+  deployment that declares no role). Nothing is picked from them.
 
 ``source_trust`` says for each recorded fact where its recorder got it, which is not how true it
 is.
@@ -81,6 +83,7 @@ _SOURCE_TRUST: dict[str, SourceTrust] = {
     "receipt.multiplexed_model_id": "client_asserted",
     "receipt.configured_model_revision": "user_code_asserted",
     "receipt.declared_image_digest": "user_code_asserted",
+    "receipt.declared_role": "user_code_asserted",
 }
 
 
@@ -116,6 +119,8 @@ class ServeReceipt(BaseModel):
     #: Both as the deployment declared them; neither was checked against what was loaded.
     configured_model_revision: str | None = None
     declared_image_digest: str | None = None
+    #: Which part of the application the deployment says it is.
+    declared_role: Literal["ingress", "model"] | None = None
     #: Of the model files the replica process read, at a path the deployment named. It is not
     #: shown that these files were loaded.
     model_files_digest: str | None = None
@@ -194,7 +199,7 @@ def join_serve_evidence(
         else:
             joins.append(ServeJoin(
                 request_id=request_id,
-                outcome="correlated" if len(calls) == len(found) == 1 else "ambiguous",
+                outcome=_outcome(calls, found),
                 client_calls=sorted(calls, key=_call_order),
                 receipts=sorted(found, key=lambda r: r.run_id),
             ))
@@ -208,6 +213,22 @@ def join_serve_evidence(
         ),
         duplicate_deliveries=client_repeats + replica_repeats,
     )
+
+
+def _outcome(
+    calls: list[ServeClientCall], found: list[ServeReceipt]
+) -> Literal["correlated", "ambiguous"]:
+    if len(calls) != 1:
+        return "ambiguous"
+    if len(found) == 1:
+        return "correlated"
+    roles, apps = [r.declared_role for r in found], {r.app_name for r in found}
+    one_of_each = None not in roles and len(set(roles)) == len(roles)
+    return "correlated" if one_of_each and len(apps) == 1 and None not in apps else "ambiguous"
+
+
+def _role(value: Any) -> Literal["ingress", "model"] | None:
+    return value if value in ("ingress", "model") else None
 
 
 def _call_order(call: ServeClientCall) -> tuple[str, str]:
@@ -248,6 +269,7 @@ def _read_receipt(
         request_id=_identifier(facet.get("request_id")),
         status=status,
         model_files_digest=_sha256(facet.get("model_files_digest")),
+        declared_role=_role(facet.get("declared_role")),
         **{
             key: _text(facet.get(key))
             for key in (

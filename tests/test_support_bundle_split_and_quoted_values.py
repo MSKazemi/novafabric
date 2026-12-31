@@ -468,8 +468,44 @@ def test_the_manifest_and_the_reference_state_the_delimiter_limit() -> None:
         assert phrase in reference
 
 
+#: Letters only, of both cases and of one; built from pieces like every placeholder here.
+_MIXED = "Zqxv" + "Placeholdr"
+_LOWER = "zqxv" + "placeholdr"
+
+
+@pytest.mark.parametrize("sign", [": rejected", "=1", " = 1", " -> x", "> x", "[0]", "] x"])
+@pytest.mark.parametrize("rest", [_MIXED, _LOWER], ids=["mixed", "lower"])
+def test_letters_after_a_quoted_prefix_are_masked_before_a_sign(rest: str, sign: str) -> None:
+    """``'sk-'`` with a rest of eight letters or more was readable when a sign followed (v31)."""
+    for mask in (redact_line, mask_record_text):
+        out = mask(f"key 'sk-'{rest}{sign}")
+        assert rest not in out, f"{mask.__name__}: {out!r}"
+
+
+@pytest.mark.parametrize("ending", ["s-abcd", "s_abcd", "ll-abcd", "re-Qrst"])
+def test_an_english_ending_followed_by_more_is_part_of_a_split_key(ending: str) -> None:
+    """``sk-ab's-abcd`` stayed, as the ``'s`` of a word does (v31)."""
+    for mask in (redact_line, mask_record_text):
+        out = mask(f"sent sk-ab'{ending} to the server")
+        assert ending not in out, f"{mask.__name__}: {out!r}"
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "sk-learn's-style API",
+        "sk-image's-based filter",
+        "repr 'sk-learn\\'s-style' here",
+        "'sk-'prod: the prefix of production",
+        "'sk-'word = 1",
+    ],
+)
+def test_a_library_name_and_a_short_word_after_a_quoted_prefix_stay(line: str) -> None:
+    _assert_unchanged(line)
+
+
 def test_the_ruleset_version_says_so() -> None:
-    assert REDACTION_RULESET_VERSION == "v30"
+    assert REDACTION_RULESET_VERSION == "v31"
 
 
 @pytest.mark.parametrize(

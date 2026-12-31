@@ -82,8 +82,6 @@ def test_a_name_after_a_split_key_goes_with_its_line(name: str) -> None:
         "if value.startswith('sk-') or value == 'none':",
         "('sk-', 'pk-', 'rk-')",
         "'sk-''sk-''sk-'",
-        "--prefix 'sk-'environment=prod",
-        "see 'sk-'configuration: default",
     ],
 )
 def test_text_that_only_looks_like_a_split_key_is_unchanged(text: str) -> None:

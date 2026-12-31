@@ -46,7 +46,7 @@ import weakref
 from collections.abc import AsyncIterable, AsyncIterator, Callable
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, TypeVar
+from typing import Any, Literal, TypeVar
 
 from novafabric.adapters._capsule import AdapterCapture, _now, resolve_data_dir
 from novafabric.adapters._refs import clean_ref
@@ -74,6 +74,7 @@ _MAX_VALUE = 256
 _REQUEST_ID = re.compile(r"[A-Za-z0-9._:\-]{1,128}")
 _REVISION = re.compile(r"[A-Za-z0-9._:/@+\-]{1,256}")
 _IMAGE_DIGEST = re.compile(r"sha256:[0-9a-f]{64}")
+_ROLE = re.compile(r"ingress|model")
 _HOOK = "adapter-ray_serve"
 LOST_KEY = "receipts_lost"
 _MAX_MODEL_ENTRIES = 1000
@@ -128,6 +129,7 @@ def capture_request(
     request_id: Callable[..., str | None] | None = None,
     model_revision: str | None = None,
     image_digest: str | None = None,
+    role: Literal["ingress", "model"] | None = None,
     model_files: str | os.PathLike[str] | None = None,
     model_files_max_bytes: int = 1 << 30,
 ) -> Callable[[_F], _F]:
@@ -146,6 +148,10 @@ def capture_request(
     (``sha256:`` and 64 hex digits, of the image it is deployed from) are recorded as declared
     values; one of another shape is ``unknown``. Neither says which weights answered.
 
+    *role* says which part of an application the deployment is: ``ingress`` (it takes the
+    client's request) or ``model`` (it answers it behind the ingress). With it, a join can
+    link one client call to the receipts of both. It is recorded as declared.
+
     *model_files* is a file or directory of model files as the replica sees it. Each replica
     process reads it once, in the thread that writes receipts, never on the request path, and
     records its digest (``model_files_digest``, ``verified``). At most
@@ -155,6 +161,7 @@ def capture_request(
     declared = {
         "configured_model_revision": _declared("model_revision", model_revision, _REVISION),
         "declared_image_digest": _declared("image_digest", image_digest, _IMAGE_DIGEST),
+        "declared_role": _declared("role", role, _ROLE),
     }
 
     files = None if model_files is None else (model_files, model_files_max_bytes)

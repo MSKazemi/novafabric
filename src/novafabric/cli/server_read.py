@@ -30,7 +30,8 @@ _BINDING_LIMIT = (
     "server.api_keys.enforce_workspace_binding (off by default)."
 )
 #: A workspace or webhook id. Refusing anything else keeps an id from changing the route.
-_ID_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,127}")
+#: Webhook ids of earlier releases can start with - or _.
+_ID_RE = re.compile(r"[A-Za-z0-9_-][A-Za-z0-9._:-]{0,127}")
 
 
 def _group(name: str, what: str) -> typer.Typer:
@@ -68,7 +69,9 @@ def _failed(message: str) -> typer.Exit:
 
 def _segment(value: str, name: str) -> str:
     if not _ID_RE.fullmatch(value):
-        raise _usage_error(f"{name} is 1-128 characters from A-Z a-z 0-9 . _ : -")
+        raise _usage_error(
+            f"{name} is 1-128 characters from A-Z a-z 0-9 . _ : - and does not start with . or :"
+        )
     return quote(value, safe="")
 
 
@@ -335,7 +338,12 @@ def webhook_list_cmd(
 
 @webhook_app.command("deliveries")
 def webhook_deliveries_cmd(
-    hook_id: Annotated[str, typer.Argument(help="Webhook id (see `webhook list`).")],
+    hook_id: Annotated[
+        str,
+        typer.Argument(
+            help="Webhook id (see `webhook list`). An id that starts with - goes last, after --."
+        ),
+    ],
     server: _ServerOption,
     status: Annotated[
         Optional[str],  # noqa: UP007

@@ -306,6 +306,67 @@ users, so where a tab sits may change. Tab ids, `?tab=` links and `g` shortcuts 
 
 ![The same layout on a phone-width window: the icon rail with the open area's tabs](assets/console/five-areas-390-light.png)
 
+#### Where each old link and shortcut leads
+
+Both layouts read the same address and the same shortcuts, so a bookmark, a shared link and `g` plus
+a letter open the same view in either. No tab id was renamed or removed. A test compares this table
+with the console's list of views.
+
+| Link | Shortcut | View | Area in the five-area layout | Group in the classic layout |
+|---|---|---|---|---|
+| `?tab=home` | `g h` | Home | Overview | Overview |
+| `?tab=analytics` | `g a` | Analytics | Overview | Overview |
+| `?tab=cost` | `g x` | Cost | Overview | Overview |
+| `?tab=dashboards` | `g 4` | Dashboards | Overview | Overview |
+| `?tab=runs` | `g r` | Runs | Investigate | Runs & Debug |
+| `?tab=diff` | `g d` | Diff | Investigate | Runs & Debug |
+| `?tab=capture` | `g t` | Capture | Operations | Runs & Debug |
+| `?tab=registry` | `g g` | Registry | Advanced Tools | Govern & Promote |
+| `?tab=governance` | `g v` | Governance | Evidence & Trust: Govern | Govern & Promote |
+| `?tab=eval` | `g e` | Eval | Investigate | Govern & Promote |
+| `?tab=risk` | `g k` | Risk | Evidence & Trust: Govern | Govern & Promote |
+| `?tab=policy` | `g p` | Policy | Evidence & Trust: Govern | Govern & Promote |
+| `?tab=holds` | `g z` | Holds | Evidence & Trust: Govern | Govern & Promote |
+| `?tab=lineage` | `g l` | Lineage | Investigate | Provenance & Trust |
+| `?tab=kg` | `g n` | KG | Advanced Tools | Provenance & Trust |
+| `?tab=evidence` | `g w` | Evidence | Evidence & Trust: Verify | Provenance & Trust |
+| `?tab=seal` | `g s` | Seal | Evidence & Trust: Verify | Provenance & Trust |
+| `?tab=spine` | `g y` | Spine | Advanced Tools | Provenance & Trust |
+| `?tab=audit` | `g u` | Audit | Evidence & Trust: Verify | Provenance & Trust |
+| `?tab=compliance` | `g c` | Compliance | Evidence & Trust: Govern | Compliance |
+| `?tab=incidents` | `g i` | Incidents | Operations | Compliance |
+| `?tab=schema` | `g m` | Schema | Advanced Tools | Compliance |
+| `?tab=infra` | `g f` | Infra | Operations | Platform |
+| `?tab=storage` | `g b` | Storage | Operations | Platform |
+| `?tab=ops` | `g o` | Ops | Operations | Platform |
+| `?tab=alerts` | `g j` | Alerts | Operations | Platform |
+| `?tab=admin` | `g q` | Admin | Operations | Platform |
+| `?tab=commands` | `g 1` | Commands | Advanced Tools | Platform |
+| `?tab=reports` | `g 2` | Reports | Evidence & Trust: Report | Reports & Export |
+| `?tab=export` | `g 3` | Export | Evidence & Trust: Report | Reports & Export |
+
+#### What travels in the address
+
+The rest of a view's state is in these query parameters. Switching the layout or the starting view
+changes none of them. No parameter carries a token: one found in an address is removed from it.
+
+| Parameter | View | Holds |
+|---|---|---|
+| `tab` | all | the view, as above |
+| `run` | Runs, Evidence, Eval | the chosen run's id |
+| `event`, `view` | Runs | the chosen event and the view of the run (Events, Integrity and the others) |
+| `q`, `status`, `sort`, `since`, `until`, `f`, `scope` | Runs | search text, status, order, date range, filter and filter scope |
+| `sub` | Runs, Diff, Compliance | the chosen part of the view |
+| `session`, `turn` | Runs, sessions | the chosen session and turn |
+| `run_a`, `run_b`, `run_ids` | Diff | the compared runs; ids only |
+| `lineage_focus`, `lineage_depth`, `lineage_zoom`, `lineage_view`, `lineage_kind` | Lineage | the graph's focus, depth, level, form and kind filter |
+| `records` | Evidence | the kind of a run's records |
+| `incident` | Incidents | the chosen incident |
+| `asset` | Registry | the chosen asset |
+| `run_id` | Risk, Spine, Storage | the run a form is filled with |
+| `cmd`, `cmdview`, `cov`, `covfam`, `covq` | Commands | the chosen command, the page's view and the coverage filters |
+| `ticket` | sign-in link | a one-time sign-in ticket, removed from the address when the page reads it |
+
 ### Where the Runs controls are *(experimental)*
 
 The list column keeps its controls short, so that the runs are on screen: at 1280 x 720 and
@@ -2207,15 +2268,17 @@ published, so its name reaches no user.
 
 ### Compatibility matrix *(experimental)*
 
-What the dashboard does for each pairing, and the test that pins the row. The tests exercise the
-comparison logic and the server's answers; no test runs an older or newer dashboard build against a
-real server of another release, so none of these rows is a promise about a pairing across releases.
+What the dashboard does for each pairing, and the test that pins the row. These tests exercise the
+comparison logic and the server's answers. One browser check runs real builds of two releases, this
+checkout and 0.122.0, in both directions; it is run by hand, not in CI
+([Two releases together](developer-guide.md#two-releases-together)). None of these rows is a promise
+about a pairing across releases.
 The supported deployment is the bundled one: the dashboard and the server come from the same wheel.
 
 | Pairing | What the dashboard does | Pinned by |
 |---|---|---|
 | Same wheel (contract and capabilities equal) | Compatible, no notice | `diagnoseContract` "a matching server is compatible and gets no notice" |
-| This dashboard, older server (fewer capabilities, or a lower contract minor) | Names what differs and what still works; a view whose capability is absent shows "not available here" and makes no call | "a missing capability makes the server older and names it", "a lower minor contract is older even with every capability" |
+| This dashboard, older server (fewer capabilities, or a lower contract minor) | Names what differs and what still works; a view whose capability is absent shows "not available here" and makes no call. A server from before contract 1.9 has no console read operation, so none is asked of it | "a missing capability makes the server older and names it", "a lower minor contract is older even with every capability", "a server from before contract 1.9 has no console read, whatever it can name" |
 | Older dashboard, newer server (a higher minor, or a capability this build does not know) | Says the server is newer; nothing is blocked | "a higher minor contract or an unknown capability is newer" |
 | Different contract major | Says it is incompatible; nothing is blocked | "a different major contract is incompatible" |
 | Server without `GET /api/version` (404) | Unreported: an upgrade hint, every view behaves as before and calls its own route | "a server without /api/version is unreported, and noticed" |
@@ -2260,7 +2323,7 @@ A short list, for completeness — the dashboard is not strictly a subset:
 - **What a browser keeps** *(experimental, v0.124.0)*. An answer to a request that carries a token or a session, and names no cache policy of its own, is sent with `Cache-Control: private, no-store`. The polled reads that a browser may keep name the credential headers in `Vary`, so an answer cached for one token or session is not reused for another. **Disconnect** also asks the browser to empty its cache for this server (`Clear-Site-Data: "cache"`), so those kept reads go with the session *(experimental)*. Browsers honour that header over HTTPS and on `127.0.0.1` or `localhost`. Firefox honours it from version 138. A browser may hold that one answer back while it empties a large cache; the dashboard does not wait for it to show the connect form. A sign-in in the same page does wait for it, for five seconds at most, because the same answer removes the session cookie. Another tab, or a page loaded after **Disconnect**, does not wait: if the answer arrives after it signed in, it has to sign in once more. The same holds past the five seconds. A session that runs out, `nova serve --end-sessions`, and a connection that holds its token in memory (a server on another origin) send no such answer. A refused sign-out (403) does not carry the header.
 - **Script and connection policy** *(works today, issue #278)*. Every response except `/api/docs` also carries `default-src 'self'`, `script-src 'self' 'sha256-…'`, `worker-src 'self'`, `connect-src`, `style-src 'self' 'unsafe-inline'`, `img-src 'self' data: blob:` and `font-src 'self' data:`. The `sha256-…` entries are the hashes of the inline scripts in the dashboard HTML being served (Astro's island loader, the theme bootstrap, the `/` redirect). `nova serve` computes them from those files when it starts, so a rebuilt bundle takes effect on the next restart. There is no `'unsafe-inline'` for scripts: an injected `<script>`, an inline event handler (`onclick=…`), a `javascript:` URL or a script from another origin does not run. There is no `'unsafe-eval'` either: the run inspector still validates a capsule in the browser against the JSON Schema, with validators that Ajv compiles when the dashboard is built. Workers load only from the serving origin: the topology view's layout worker comes from `/topology/assets/`, and its 3D text renderer typesets on the main thread. `connect-src` allows the page's own origin and any port on `127.0.0.1` and `localhost` over `http`, `https`, `ws` and `wss`: the connect screen accepts a server URL other than the page's own, and every `nova serve` answers only a loopback `Host`, so that is the whole set the dashboard can reach; the browser refuses a connection to any other host. Styles may be inline (Astro inlines small stylesheets; styles cannot run script), images may be `data:`/`blob:` (the chart PNG export), and fonts are the bundled ones. `/api/docs` is a page without script that links to the OpenAPI document (it replaces the Swagger UI page, which loaded its script from a CDN); it is served with `default-src 'none'; script-src 'none'` and the base directives.
 - **The dashboard link holds no token** *(experimental)*. `nova serve` prints and opens links with a single-use `?ticket=` that expires after 10 minutes. The dashboard removes it from the address bar and exchanges it for an HttpOnly, SameSite=Strict session cookie whose session the server ends after 30 minutes without a request and after 8 hours in any case, and stores no token in the browser, only the page key that the cookie needs beside it. A link that carries the token itself (`?token=`) no longer signs in. Reloads and further tabs use the session; **Disconnect** ends it, with the live streams it has open; revoking an issued token or restarting the server ends it too, and `nova serve --end-sessions` ends every session without a restart. `nova serve --new-link --scope read` (or `operate`) makes a link with less than admin rights. A link works once: `nova serve --new-link` prints another for the running server, or paste the token into the connect form. A token you paste into the connect form is not stored either: the form exchanges it for the same cookie session and keeps only the page key, and a token an earlier version had stored is removed when the dashboard starts. Where there can be no cookie session (the form points at a server on another origin, or that server does not open one) the token is held in the page's memory, so a reload asks for it again. Details: [Browser sessions](api-reference.md#browser-sessions-the-dashboard-link-and-its-cookie).
-- **What the browser forgets** *(experimental)*. **Disconnect** removes what you worked on from the browser: the Home tab's resume list, the evidence cart and the last compared pair. Other tabs on the same server go back to the connect form and forget the same. A session that merely ran out keeps those three on purpose, so that you can go on after signing in again. They hold names and ids only, but the next person at the same browser can read them: on a shared computer, use **Disconnect**. Every view ends an expired session the same way: when the server no longer accepts the sign-in, the dashboard goes back to the connect form. The values suggested by the compliance forms (data-subject, incident and deployment ids) stay in the page's memory: they are never stored, and are gone on a reload or when the sign-in ends. Values that an earlier version stored are removed when the dashboard starts. Interface settings and saved views are kept, and so is the page address, which can name a run.
+- **What the browser forgets** *(experimental)*. **Disconnect** removes what you worked on from the browser: the Home tab's resume list, the evidence cart and the last compared pair. Other tabs on the same server go back to the connect form and forget the same. A session that merely ran out keeps those three on purpose, so that you can go on after signing in again. They hold names and ids only (the resume list also the program name of a run, never its arguments), but the next person at the same browser can read them: on a shared computer, use **Disconnect**. Every view ends an expired session the same way: when the server no longer accepts the sign-in, the dashboard goes back to the connect form. The values suggested by the compliance forms (data-subject, incident and deployment ids) stay in the page's memory: they are never stored, and are gone on a reload or when the sign-in ends. Values that an earlier version stored are removed when the dashboard starts. Interface settings and saved views are kept, and so is the page address, which can name a run.
 - **Share links carry no token** *(in the bundled `nova serve` dashboard since v0.110.0, issue #278)*. The dashboard already removes `?token=` and `?ticket=` from the address bar when it starts. It now does that even if saving the token fails, and also removes `access_token`, these names in capitals, and any of them given as a parameter of the fragment (`#token=`). The run summary's **Copy link** and the evidence cart's `added_from` (which is written into the exported bundle) also remove `token` and `access_token` from the query and the fragment themselves.
 - **Token in a header, not in request URLs** *(in the bundled `nova serve` dashboard since v0.110.0, issue #278)*. Every API request the dashboard makes with `fetch()` sends the token as `Authorization: Bearer …`, or relies on the session cookie, so the token is not part of those request URLs. The `/api/runs/stream` event stream (`EventSource`) cannot set a header, so each connection carries a single-use [stream ticket](api-reference.md#live-streams-tickets-and-token-re-checks). The **Topology** button sends none either, on any origin: the viewer reads the dashboard's stored connection, or asks the dashboard tab for the token and keeps it in memory only (since v0.115.0; see the topology viewer's token handling above). The evidence bundle **Download** buttons send neither: each click mints a single-use ticket with the header (`POST /api/evidence/{bundle_id}/download-ticket`) and then navigates to the download with `?ticket=` (see [Evidence bundles](#download-button)). Since v0.111.0 the server refuses `?token=` on plain HTTP routes, and since v0.117.0 on the live streams too ([API reference](api-reference.md#token-is-refused-on-plain-http-routes)). `ui/dashboard/tests/unit/token-never-in-fetch-url.test.ts` fails if dashboard code puts a token into a URL.
 - **No token in server logs** *(works today, issue #278)*. `nova serve` runs uvicorn with the access log off and at `warning` level, so no request line is logged. As a second layer, a filter on uvicorn's loggers replaces the value of any `…token=` parameter, and of the evidence-download `ticket=`, with `[REDACTED]`, in case those loggers are ever turned up. Parameters named like a secret, a password, an API key or the session page key are redacted the same way, and so is one whose name is percent-encoded or that is encoded inside another value (experimental, since v0.124.0). The start-up panel prints links with a single-use ticket only when stdout is a terminal; where stdout is collected (a container or a systemd journal) it prints neither a ticket nor the token. Read the token from `$NOVAFABRIC_HOME/.serve-token`.
@@ -3167,7 +3230,12 @@ Risk* and *Low* in the risk panels.
 The colour tokens live in `ui/dashboard/src/styles/tokens.css`. The dashboard ships two themes,
 **dark** (default) and **light** (manual, or the system setting), each with six accent presets in
 the Appearance panel (indigo is the default);
-there is **no high-contrast theme** and only a little `forced-colors` styling (see *Forced colors* below). A unit test
+there is no high-contrast theme to choose, but the console follows the system's *increase contrast*
+setting *(experimental)*, and has a little `forced-colors` styling (see *Forced colors* below). With
+`prefers-contrast: more`, secondary text moves toward the body text (at least 7:1 on every
+background) and panel and table dividers become visible edges (at least 3:1), in both themes and
+all six accents. The values are checked by the unit test; how the screens look with it has not been
+reviewed in a browser. A unit test
 (`tests/unit/design-token-contrast.test.ts`) parses that file and checks every pairing listed in
 its table (the rows below) in both themes and all six accents: **4.5:1** for text (WCAG 2.x SC 1.4.3) and **3:1** for focus
 indicators, form-field borders and lineage edge strokes (SC 1.4.11). A token that is in no pairing and not on the
