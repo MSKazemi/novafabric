@@ -118,7 +118,9 @@ from novafabric.capture.secrets import _NAMED_SECRET
 #: v31 masks a rest of letters after ``'sk-'`` also when ``:``, ``=``, ``>`` or a bracket
 #: follows it, and a rest such as ``s-abcd`` that only starts like an English ending.
 #: v32 adds the current LangSmith keys (``lsv2_pt_``, ``lsv2_sk_``, ``lsv2_tr_``) and GitHub
-#: App installation tokens written as ``ghs_<app id>_<JSON Web Token>``.
+#: App installation tokens written as ``ghs_<app id>_<JSON Web Token>``; also the npm,
+#: PyPI, Databricks, SendGrid, Google OAuth, Vault, age, xAI, account-wide OpenAI and
+#: Telegram bot keys.
 REDACTION_RULESET_VERSION = "v32"
 
 #: Placeholder written in place of any redacted value.
@@ -879,6 +881,21 @@ _VALUE_SECRET_PATTERNS: tuple[tuple[str, str], ...] = (
     ("langsmith-api-key", r"lsv2_(?:pt|sk|tr)_[A-Za-z0-9_]{20,}"),
     ("weaviate-api-key", r"wcs_[A-Za-z0-9]{30,50}"),
     ("qdrant-api-key", r"qdrant_[A-Za-z0-9]{30,50}"),
+    ("npm-token", r"npm_[A-Za-z0-9]{36,}"),
+    ("pypi-token", r"pypi-AgE[A-Za-z0-9_\-]{50,}"),
+    ("databricks-token", r"dapi[0-9a-f]{32}(?:-[0-9]{1,2})?(?![A-Za-z0-9])"),
+    ("sendgrid-api-key", r"SG\.[A-Za-z0-9_\-]{16,}+\.[A-Za-z0-9_\-]{32,}+"),
+    ("google-oauth-client-secret", r"GOCSPX-[A-Za-z0-9_\-]{20,}"),
+    ("google-oauth-access-token", r"ya29\.[A-Za-z0-9_\-]{30,}"),
+    ("vault-token", r"hv[sb]\.[A-Za-z0-9_\-]{24,}"),
+    ("age-secret-key", r"AGE-SECRET-KEY-1[0-9A-Z]{50,}"),
+    ("xai-api-key", r"xai-[A-Za-z0-9]{40,}"),
+    ("openai-userless-key", r"sk-None-[A-Za-z0-9_\-]{20,}"),
+    (
+        "telegram-bot-token",
+        r"(?:(?<=api\.telegram\.org/bot)|(?<=api\.telegram\.org/file/bot))"
+        r"[0-9]{5,20}:[A-Za-z0-9_\-]{30,}+",
+    ),
     # Before `github-token`, which would take a long app id for a whole token.
     (
         "github-app-installation-token",

@@ -15,3 +15,22 @@ describe('key shapes a record panel hides', () => {
     expect(holdsSecret(`failed for ${token}`)).toBe(true);
   });
 });
+
+describe('more vendor key shapes', () => {
+  const body = 'Ab3dEf6hIj'.repeat(8);
+  it.each([
+    ['npm_', body.slice(0, 36)],
+    ['pypi-' + 'AgE', body.slice(0, 60)],
+    ['da' + 'pi', '0123456789abcdef'.repeat(2)],
+    ['SG' + '.', `${body.slice(0, 22)}.${body.slice(0, 43)}`],
+    ['GOC' + 'SPX-', body.slice(0, 28)],
+    ['ya29' + '.', body.slice(0, 60)],
+    ['hvs' + '.', body.slice(0, 40)],
+    ['xai' + '-', body],
+    ['sk-' + 'None-', body.slice(0, 40)],
+    ['https://api.telegram.org/bot', `123456789:${body.slice(0, 35)}`],
+    ['https://hooks.slack.com/services/', `T000/B000/${body.slice(0, 24)}`],
+  ])('hides a value that starts %s', (prefix, rest) => {
+    expect(holdsSecret(`failed for ${prefix}${rest}`)).toBe(true);
+  });
+});

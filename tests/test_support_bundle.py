@@ -401,6 +401,14 @@ def test_value_redaction_covers_every_prefixed_capsule_secret_rule() -> None:
     covered.add("api-key-field")
     for line in ('{"api_' + 'key": "NOTREAL0token1value"}', '"api' + 'Key": "NOTREAL0token1value"'):
         assert "NOTREAL" not in redact_line(line), line
+    # The HTTP credential carriers and webhook paths are line rules (v5, v9).
+    covered |= {"basic-auth-header", "cookie-header", "webhook-url-secret"}
+    for line in (
+        "Authorization: Basic " + "NOTREAL0token1value",
+        "Cookie: session=" + "NOTREAL0token1value",
+        "https://hooks.slack.com/services/" + "T000/B000/NOTREAL0token1value",
+    ):
+        assert "NOTREAL" not in redact_line(line), line
     # An ``sk-`` key split by an apostrophe is a line rule of its own (v22).
     covered.add("split-api-key")
     assert "NOTREAL" not in redact_line("sk" + "-ab'" + "NOTREAL0token1value")

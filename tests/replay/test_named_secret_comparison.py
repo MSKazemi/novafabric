@@ -74,6 +74,18 @@ KNOWN = {
     "cohere-api-key": (_BODY + "Qr5sTu8v")[:40],
     "together-api-key": _HEX * 4,
     "mistral-api-key": (_BODY + "Qr5sTu8v")[:32],
+    "langsmith-api-key": "lsv2" + "_pt_" + _BODY,
+    "github-app-installation-token": "ghs" + "_123456_eyJ" + _BODY + "." + _BODY + "." + _BODY,
+    "npm-token": "npm" + "_" + (_BODY + "Qr5sTu8v")[:36],
+    "pypi-token": "pypi-" + "AgE" + _BODY * 2,
+    "databricks-token": "da" + "pi" + _HEX * 2,
+    "sendgrid-api-key": "SG" + "." + _BODY[:22] + "." + (_BODY * 2)[:43],
+    "google-oauth-client-secret": "GOC" + "SPX-" + _BODY[:28],
+    "google-oauth-access-token": "ya29" + "." + _BODY * 2,
+    "vault-token": "hvs" + "." + _BODY,
+    "age-secret-key": "AGE-SECRET-" + "KEY-1" + "QPZRY9X8GF2TVDW0S3JN54KHCE6MUA7L" * 2,
+    "xai-api-key": "xai" + "-" + _BODY * 2,
+    "openai-userless-key": "sk-" + "None-" + _BODY,
 }
 #: Rules whose match needs more than a value: a URL, a header, a PEM block or its own name.
 _NOT_AFTER_A_NAME = {
@@ -81,6 +93,7 @@ _NOT_AFTER_A_NAME = {
     "url-token-userinfo", "aws-secret-access-key", "named-secret-value",
     "encoded-url-credential", "encoded-url-password", "password-field",
     "credential-field", "api-key-field", "split-bearer-token", "split-api-key",
+    "basic-auth-header", "cookie-header", "telegram-bot-token", "webhook-url-secret",
 }
 
 
@@ -221,7 +234,13 @@ def test_the_rules_of_an_older_pack() -> None:
     assert set(_RULE_SINCE) <= {str(r["id"]) for r in _RULES}
     assert rules_newer_than(PACK_VERSION) == frozenset()
     encoded = {"encoded-url-credential", "encoded-url-password"}
-    latest = {"langsmith-api-key", "github-app-installation-token"}
+    latest = {
+        "langsmith-api-key", "github-app-installation-token", "npm-token", "pypi-token",
+        "databricks-token", "sendgrid-api-key", "google-oauth-client-secret",
+        "google-oauth-access-token", "vault-token", "age-secret-key", "xai-api-key",
+        "openai-userless-key", "basic-auth-header", "cookie-header", "telegram-bot-token",
+        "webhook-url-secret",
+    }
     newest = {"credential-field", "split-bearer-token", "split-api-key", "api-key-field"} | latest
     assert rules_newer_than("0.15.10") == latest
     assert rules_newer_than("0.15.7") == {"api-key-field"} | latest

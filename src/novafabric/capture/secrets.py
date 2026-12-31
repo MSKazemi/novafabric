@@ -144,9 +144,11 @@ PACK_NAME = "gitleaks-core-v0"
 #        a prefixed token after a key that was cut off is left to its own rule.
 # 0.15.10: no new rule; a named value and a quoted key's value are read after up to 64 spaces
 # or tabs on each side of the separator, not only 4.
-# 0.15.11: two new rules for formats the older ones did not reach, which stay as they were:
+# 0.15.11: only new rules, for formats the older ones did not reach, which stay as they were:
 # `langsmith-api-key` (lsv2_pt_, lsv2_sk_, lsv2_tr_; `langsmith-key` reads only the ended
-# ls__ form) and `github-app-installation-token` (ghs_<app id>_<JSON Web Token>).
+# ls__ form), `github-app-installation-token` (ghs_<app id>_<JSON Web Token>), more prefixed
+# vendor keys, `telegram-bot-token` and `webhook-url-secret` (the path of a URL),
+# `basic-auth-header` and `cookie-header`.
 PACK_VERSION = "0.15.11"
 #                        0.4.0: + novafabric-webhook-secret (nvwh_, ADR-0205)
 
@@ -401,6 +403,27 @@ _GITLAB = (
 )
 _STRIPE = r"(?:sk|rk)_live_[A-Za-z0-9]{16,}"
 #: What precedes a query or fragment parameter name; ``&amp;`` in HTML and XML.
+_NPM = r"npm_[A-Za-z0-9]{36,}"
+# Every PyPI token is a macaroon for `pypi.org` or `test.pypi.org`, so it starts `pypi-AgE`.
+_PYPI = r"pypi-AgE[A-Za-z0-9_\-]{50,}"
+_DATABRICKS = r"dapi[0-9a-f]{32}(?:-[0-9]{1,2})?(?![A-Za-z0-9])"
+_SENDGRID = r"SG\.[A-Za-z0-9_\-]{16,}+\.[A-Za-z0-9_\-]{32,}+"
+_GOOGLE_CLIENT_SECRET = r"GOCSPX-[A-Za-z0-9_\-]{20,}"
+_GOOGLE_ACCESS_TOKEN = r"ya29\.[A-Za-z0-9_\-]{30,}"
+_VAULT = r"hv[sb]\.[A-Za-z0-9_\-]{24,}"
+_AGE_KEY = r"AGE-SECRET-KEY-1[0-9A-Z]{50,}"
+_XAI = r"xai-[A-Za-z0-9]{40,}"
+# A key of an OpenAI account with no project, which `openai-api-key` stops reading at `None`.
+_OPENAI_USERLESS = r"sk-None-[A-Za-z0-9_\-]{20,}"
+_TELEGRAM = r"api\.telegram\.org/(?:file/)?bot([0-9]{5,20}:[A-Za-z0-9_\-]{30,}+)"
+# An incoming-webhook URL is the credential: whoever has its path can post. The host stays.
+_WEBHOOK_URL = (
+    r"(?:hooks\.slack(?:-gov)?\.com/(?:services|workflows|triggers)/"
+    r"|discord(?:app)?\.com/api/webhooks/"
+    r"|webhook\.office\.com/webhookb2/|outlook\.office(?:365)?\.com/webhook(?:b2)?/)"
+    r"""([^\s"'<>?#\[\\]{16,}+)"""
+)
+
 _URL_PARAM_START = r"(?:[?&#]|\\u0026)(?:amp;)?"
 #: The parameters before a ``;`` some servers read as a separator (``?a=1;key=…``). The
 #: first must be a ``name=value``: ``&quot;key=`` is HTML text, not a query. It holds no
@@ -860,6 +883,29 @@ _SPLIT_BEARER = (
 # more and a digit, as for a split `Bearer` token, and is no name with a value of its own.
 # `'sk-'name=…` names a prefix. The first part is read whole, so a long key split in its
 # middle keeps nothing; no start lies inside it, which keeps the scan linear.
+# `Basic <base64 of user:password>` after an `Authorization` name, or as the whole of a
+# string, as a header's value in a structure is. Prose such as "Basic authentication" has
+# no digit, `+`, `/`, `=` or second capital.
+_BASIC_AUTH = (
+    r"(?=(?i:authorization|basic))"
+    r"(?:(?i:authorization)\\{0,8}[\"']?\s{0,8}[:=,]?\s{0,8}(?:\\{0,8}[\"'])?(?i:basic)[ \t]{1,8}"
+    r"|\A(?i:basic)[ \t]{1,8}(?=[A-Za-z0-9+/]{8,}+={0,2}\Z))"
+    r"(?=[A-Za-z0-9+/][A-Za-z0-9+/]*[0-9+/=A-Z])([A-Za-z0-9+/]{8,}+={0,2})"
+)
+# The cookies of a `Cookie` or `Set-Cookie` header, when one of them holds 8 characters or
+# more. The whole list goes: which of them is the session is not known. A template
+# (`${SID}`, `{sid}`, `<sid>`) and a masked value are left.
+_COOKIE_NAME = r"[A-Za-z0-9_.\-]{1,128}"
+_COOKIE_VALUE = r"""[^;\s"'\\\[\]<{$]"""
+_COOKIE_PAIR = rf"{_COOKIE_NAME}={_COOKIE_VALUE}"
+_COOKIE = (
+    # The word ends there: `cookie_secret=…` and `cookies=…` are names of their own.
+    r"(?=(?i:set-cookie|cookie))(?i:(?:set-)?cookie)(?![A-Za-z0-9_.\-])"
+    r"\\{0,8}[\"']?\s{0,8}[:=]?\s{0,8}(?:\\{0,8}[\"'])?"
+    rf"(?=(?:{_COOKIE_PAIR}{{0,7}};[ \t]?){{0,16}}{_COOKIE_PAIR}{{8}})"
+    rf"""({_COOKIE_NAME}=[^;\s"'\\]*+(?:;[ \t]?{_COOKIE_NAME}(?:=[^;\s"'\\]*+)?)*+)"""
+)
+
 _SPLIT_APOSTROPHE = r"""(?:\\{0,4}+'(?:\\{0,4}+"'\\{0,4}+")?)"""
 _SPLIT_SK_KEY = (
     r"(?=sk-)(?:" + _not_inside(r"[A-Za-z0-9_\-]") + f"|{_AFTER_ANY_ESCAPE})"
@@ -960,10 +1006,49 @@ _RULES: list[dict[str, Any]] = [
      "pattern": _prefixed("gl[a-z]", "[A-Za-z0-9]", _GITLAB)},
     {"id": "stripe-live-key", "severity": "critical",
      "pattern": _prefixed("[sr]k_live_", "[A-Za-z0-9_]", _STRIPE)},
+    # Pack 0.15.11. Vendor keys known by their prefix.
+    {"id": "npm-token", "severity": "critical",
+     "body": re.compile(_NPM),
+     "pattern": _prefixed("npm_", "[A-Za-z0-9_]", _NPM)},
+    {"id": "pypi-token", "severity": "critical",
+     "body": re.compile(_PYPI),
+     "pattern": _prefixed("pypi-AgE", "[A-Za-z0-9_-]", _PYPI)},
+    {"id": "databricks-token", "severity": "critical",
+     "body": re.compile(_DATABRICKS),
+     "pattern": _prefixed("dapi", "[A-Za-z0-9_]", _DATABRICKS)},
+    {"id": "sendgrid-api-key", "severity": "critical",
+     "body": re.compile(_SENDGRID),
+     "pattern": _prefixed("SG\\.", "[A-Za-z0-9_]", _SENDGRID)},
+    {"id": "google-oauth-client-secret", "severity": "critical",
+     "body": re.compile(_GOOGLE_CLIENT_SECRET),
+     "pattern": _prefixed("GOCSPX-", "[A-Za-z0-9_-]", _GOOGLE_CLIENT_SECRET)},
+    {"id": "google-oauth-access-token", "severity": "high",
+     "body": re.compile(_GOOGLE_ACCESS_TOKEN),
+     "pattern": _prefixed("ya29\\.", "[A-Za-z0-9_-]", _GOOGLE_ACCESS_TOKEN)},
+    {"id": "vault-token", "severity": "critical",
+     "body": re.compile(_VAULT),
+     "pattern": _prefixed("hv[sb]\\.", "[A-Za-z0-9_]", _VAULT)},
+    {"id": "age-secret-key", "severity": "critical",
+     "body": re.compile(_AGE_KEY),
+     "pattern": _prefixed("AGE-SECRET-KEY-1", "[A-Za-z0-9]", _AGE_KEY)},
+    {"id": "xai-api-key", "severity": "high",
+     "body": re.compile(_XAI),
+     "pattern": _prefixed("xai-", "[A-Za-z0-9_]", _XAI)},
+    {"id": "openai-userless-key", "severity": "high",
+     "body": re.compile(_OPENAI_USERLESS),
+     "pattern": _prefixed("sk-None-", "[A-Za-z0-9_-]", _OPENAI_USERLESS)},
     {"id": "bearer-token", "severity": "high", "secret_group": 1,
      "pattern": re.compile(_BEARER)},
     {"id": "split-bearer-token", "severity": "high", "secret_group": 1,
      "pattern": re.compile(_SPLIT_BEARER)},
+    {"id": "basic-auth-header", "severity": "critical", "secret_group": 1,
+     "pattern": re.compile(_BASIC_AUTH)},
+    {"id": "cookie-header", "severity": "high", "secret_group": 1,
+     "pattern": re.compile(_COOKIE)},
+    {"id": "telegram-bot-token", "severity": "critical", "secret_group": 1,
+     "pattern": re.compile(_TELEGRAM)},
+    {"id": "webhook-url-secret", "severity": "high", "secret_group": 1,
+     "pattern": re.compile(_WEBHOOK_URL)},
     {"id": "url-access-token", "severity": "high", "secret_group": 1,
      "pattern": re.compile(_URL_ACCESS_TOKEN)},
     {"id": "url-credential", "severity": "high", "secret_group": 1,
@@ -1090,7 +1175,12 @@ _RULE_SINCE: dict[str, tuple[int, ...]] = {
     **dict.fromkeys(("credential-field", "split-bearer-token"), (0, 15, 6)),
     "split-api-key": (0, 15, 7),
     "api-key-field": (0, 15, 8),
-    **dict.fromkeys(("langsmith-api-key", "github-app-installation-token"), (0, 15, 11)),
+    **dict.fromkeys(
+        ("langsmith-api-key", "github-app-installation-token", "npm-token", "pypi-token",
+         "databricks-token", "sendgrid-api-key", "google-oauth-client-secret",
+         "google-oauth-access-token", "vault-token", "age-secret-key", "xai-api-key",
+         "openai-userless-key", "basic-auth-header", "cookie-header", "telegram-bot-token",
+         "webhook-url-secret"), (0, 15, 11)),
 }
 #: The last pack that changed what an existing rule reads. Leaving out newer rules gives
 #: exactly the rules of this pack and of later ones, and not those of an earlier one.
@@ -1238,7 +1328,7 @@ def _sha256(data: bytes) -> str:
 _GUESSABLE_RULES = frozenset(
     {"url-password", "url-token-userinfo", "url-credential", "secret-flag-value",
      "named-secret-value", "password-field", "credential-field", "api-key-field",
-     "encoded-url-credential", "encoded-url-password"}
+     "encoded-url-credential", "encoded-url-password", "basic-auth-header", "cookie-header"}
 )
 
 

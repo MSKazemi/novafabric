@@ -491,7 +491,7 @@ a capsule contains no secret: detection is by pattern, so a secret in a format o
 rule knows passes through unchanged and the proof shows zero findings for it. The known
 limits are listed below.
 
-**Detected** by `gitleaks-core-v0` 0.15.11 (42 rules, `capture/secrets.py:_RULES`):
+**Detected** by `gitleaks-core-v0` 0.15.11 (56 rules, `capture/secrets.py:_RULES`):
 API keys with a known prefix for OpenAI, Anthropic, Hugging Face, Replicate,
 LangFuse, LangSmith, Weaviate, Qdrant and Pinecone (`pckey_`/`pcsk_`); from pack 0.11.0
 Groq (`gsk_`) and Perplexity (`pplx-`) keys with 40 or more letters or digits; from pack 0.13.0
@@ -507,7 +507,12 @@ and from pack 0.12.5 (works today) also `>`, `|`, a backtick and `*`, as in XML
 the name and the value may be on two lines); GitHub tokens (`ghp_`, `gho_`, `ghu_`, `ghs_`, `ghr_`,
 `github_pat_`; from pack 0.15.11 (works today) also an installation token written as
 `ghs_<app id>_<JSON Web Token>`); from pack 0.15.11 (works today) LangSmith keys that start
-`lsv2_pt_`, `lsv2_sk_` or `lsv2_tr_` (older packs know only the `ls__` form); NovaFabric's own API keys and webhook secrets; the password in a
+`lsv2_pt_`, `lsv2_sk_` or `lsv2_tr_` (older packs know only the `ls__` form); also from pack
+0.15.11 (works today) npm (`npm_`), PyPI (`pypi-`), Databricks (`dapi`), SendGrid (`SG.`), Google
+OAuth (`GOCSPX-`, `ya29.`), Vault (`hvs.`, `hvb.`), age (`AGE-SECRET-KEY-1`), xAI (`xai-`) and
+`sk-None-` keys; the Telegram bot token and the secret path of a Slack, Discord or Microsoft
+Teams webhook URL; the credential of an `Authorization: Basic` header; and the cookies of a
+`Cookie` or `Set-Cookie` header when one of them holds 8 characters or more; NovaFabric's own API keys and webhook secrets; the password in a
 `scheme://user:password@host` URL (only the password is replaced, and the proof's
 `match_hash` for it is keyed, so it is not a plain SHA-256 of the password), and from pack
 0.12.1 (works today) a PostgreSQL, MySQL or MariaDB URL password that holds an unencoded
@@ -645,7 +650,12 @@ as the name of a Kubernetes object in `secret.secretName` or a time in `token.ex
 - an `sk-` key that a line break splits, or that an apostrophe splits when what follows has fewer than 8 characters
   or no digit; a key with another prefix (`ghp_`, `hf_`, `AKIA`, …) split by an apostrophe;
 - a `Bearer` token split by an escaped apostrophe (`Bearer ab\'…`, `ab'\''…`);
-- an HTTP `Cookie` header, and `Authorization` schemes other than `Bearer` (such as `Basic`);
+- `Authorization` schemes other than `Bearer` and `Basic`, a `Basic` credential made of lower-case
+  letters only, and a cookie header whose values are all shorter than 8 characters (before pack
+  0.15.11: any `Cookie` header and any `Basic` credential);
+- a user and password given to a tool (`curl -u user:pass`, `mysql -p<password>`), the value after
+  `DB_PASS=`, `DB_PWD=`, `SIGNING_KEY=` or `AccountKey=`, a `.pgpass` line, the `auth` entry of a
+  Docker configuration and an npmrc `_auth` line;
 - a flag and its value in running text (`--token …`): flags are read in the recorded command of a run only;
 - a Cohere, Together or Mistral key, known by its shape alone, directly after a percent escape
   (`%2F<key>`). Encoded URLs hold many ids and digests of the same shape there, so the rule is not applied; a
