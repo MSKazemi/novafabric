@@ -464,7 +464,7 @@ you roll back to. Dump with the admin role, because a role under row-level
 security cannot dump the tenant tables.
 
 ```bash
-docker exec novafabric-pg pg_dump -U postgres --format=custom novafabric > pre-phase6.dump
+(umask 077; docker exec novafabric-pg pg_dump -U postgres --format=custom novafabric > pre-phase6.dump)
 
 # Starting the server applies no migrations — `nova db upgrade` does, as the
 # admin role. Repeat the ownership statements of §1.2 after it.

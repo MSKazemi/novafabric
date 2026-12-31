@@ -283,7 +283,7 @@ deployed it, upgraded to it from the signed v0.127.0 bundle and rolled back
 ([run 52772261401](https://github.com/MSKazemi/novafabric/actions/runs/52772261401), job `compose-smoke`).
 
 **Back up and upgrade the source-tree stack.** Dump PostgreSQL first, and copy the data directory:
-`docker compose -f deploy/docker/docker-compose.yml exec -T postgres sh -c 'pg_dump -U "$POSTGRES_USER" --format=custom "$POSTGRES_DB"' > pre-upgrade.dump`.
+`(umask 077; docker compose -f deploy/docker/docker-compose.yml exec -T postgres sh -c 'pg_dump -U "$POSTGRES_USER" --format=custom "$POSTGRES_DB"' > pre-upgrade.dump)`.
 Stop the stack (`docker compose -f deploy/docker/docker-compose.yml down`), check out the new version,
 run steps 1, 2 and 4 again, and `make dev-up`. Step 1 keeps the secrets you have and adds any the new
 version requires: 0.113.0 requires `NOVA_NATS_PASSWORD` for every profile. If you run the `prod`

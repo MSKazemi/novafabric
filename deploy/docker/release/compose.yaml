@@ -98,20 +98,29 @@ services:
     depends_on:
       postgres:
         condition: service_healthy
-    # The probe follows the listener: HTTPS once native TLS is configured. It asks
-    # itself over loopback, so it does not verify the certificate made for the public name.
+    # The probe follows the listener: HTTPS once native TLS is configured. A `tls:`
+    # block in server.yaml does not show in the variables, so a failed HTTP request is
+    # tried again over HTTPS. It asks itself over loopback, so it does not verify the
+    # certificate made for the public name.
     healthcheck:
       test:
         - CMD-SHELL
-        - >-
-          python -c "import os,ssl,sys,urllib.request;
-          e=os.environ.get;
-          tls=(e('NOVA_TLS_ENABLED','').lower() in ('1','true','yes','on')) if e('NOVA_MODE')=='server'
-          else bool(e('NOVA_TLS_CERT_PATH') and e('NOVA_TLS_KEY_PATH'));
-          url='http://localhost:4321/livez';
-          url=url.replace('http:','https:',1) if tls else url;
-          ctx=ssl._create_unverified_context() if tls else None;
-          sys.exit(0 if urllib.request.urlopen(url,context=ctx).status==200 else 1)"
+        - |-
+          python -c "import os,ssl,sys,urllib.request
+          e=os.environ.get
+          tls=((e('NOVA_TLS_ENABLED','').lower() in ('1','true','yes','on')) if e('NOVA_MODE')=='server'
+              else bool(e('NOVA_TLS_CERT_PATH') and e('NOVA_TLS_KEY_PATH')))
+          url='http://localhost:4321/livez'
+          def ask(scheme):
+              ctx=ssl._create_unverified_context() if scheme=='https' else None
+              return urllib.request.urlopen(url.replace('http:',scheme+':',1),context=ctx).status
+          try:
+              status=ask('https' if tls else 'http')
+          except Exception:
+              if tls:
+                  raise
+              status=ask('https')
+          sys.exit(0 if status==200 else 1)"
       interval: 15s
       timeout: 3s
       retries: 5

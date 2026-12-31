@@ -73,3 +73,30 @@ def test_the_probe_follows_the_listener(
     [(url, context)] = asked
     assert url == f"{scheme}://localhost:4321/livez"
     assert isinstance(context, ssl.SSLContext) is (scheme == "https")
+
+
+@pytest.mark.parametrize("which", sorted(FILES))
+def test_tls_set_only_in_server_yaml_is_still_found(
+    which: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    for name in SETTINGS:
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("NOVA_MODE", "server")
+    asked: list[str] = []
+
+    class Answer:
+        status = 200
+
+    def urlopen(url: str, *, context: Any = None) -> Answer:
+        asked.append(url.partition(":")[0])
+        if url.startswith("http:"):
+            raise ConnectionResetError
+        return Answer()
+
+    monkeypatch.setattr(urllib.request, "urlopen", urlopen)
+
+    with pytest.raises(SystemExit) as ended:
+        exec(compile(_probe_code(FILES[which]), "<healthcheck>", "exec"), {})
+
+    assert ended.value.code == 0
+    assert asked == ["http", "https"]
