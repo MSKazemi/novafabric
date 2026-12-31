@@ -131,6 +131,20 @@ def test_measured_entries_are_within_their_revalidation_window() -> None:
     )
 
 
+#: A measurement is renewed or demoted within about six months (the catalog's rule).
+MAX_MEASUREMENT_AGE_DAYS = 185
+
+
+def test_a_revalidation_date_cannot_be_pushed_without_a_new_measurement() -> None:
+    late = {
+        eid: (entry["revalidate_by"] - entry["measured_on"]).days
+        for eid, entry in load_catalog().items()
+        if entry["status"] == "measured"
+        and (entry["revalidate_by"] - entry["measured_on"]).days > MAX_MEASUREMENT_AGE_DAYS
+    }
+    assert not late, f"revalidate_by more than {MAX_MEASUREMENT_AGE_DAYS} days after: {late}"
+
+
 def test_docs_slo_page_matches_catalog() -> None:
     spec = importlib.util.spec_from_file_location(
         "gen_slo_docs", REPO / "scripts" / "gen_slo_docs.py"

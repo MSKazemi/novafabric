@@ -65,7 +65,8 @@ The agent never waits for any central system. This is already baked into the
 current design — `nova capture` writes locally. The collector hierarchy above
 it is **also built now** (experimental, not yet proven at 1M-agent scale): a
 Go node-collector (`collector/`, Lustre-safe spool + NovaSeal batch signing,
-295K events/sec measured) and a lighter Python FastAPI receiver
+295K events/sec in one workstation run of 2026-05-10 that has not been repeated, so the
+[SLO catalog](../slo.md) lists it as a target) and a lighter Python FastAPI receiver
 (`collector_app/`, `POST /capsule`) both exist. They do different jobs: the Go
 spool forwarder publishes events over NATS (the event bus) for a hub to
 batch-sign, while `collector_app` accumulates the events it receives into

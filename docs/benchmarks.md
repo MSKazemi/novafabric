@@ -82,7 +82,9 @@ control:
   every run. The whole-process time includes starting the `nova` command, installing the
   hooks and writing the capsule; the script does not split it further. It depends on the
   machine: an earlier test on a VM with 8 virtual CPUs found a mean of 4.56 seconds
-  ([SLO catalog](slo.md)).
+  ([SLO catalog](slo.md)). That machine also sealed every capsule with a cloud key and
+  fetched a timestamp, so its figure includes those remote calls; it is not comparable
+  with the rows above.
 - **For the calls, read "about a millisecond or less each", not a speed-up.** The median difference
   per call is 1.0 ms for Gemini and -0.6 ms for the OpenAI-compatible SDK. The negative value
   was there in all 30 pairs, so it is not noise, but it does not mean that capture makes calls

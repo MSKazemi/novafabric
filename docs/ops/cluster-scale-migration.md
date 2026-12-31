@@ -263,7 +263,8 @@ functions are backend-agnostic (`target: AbstractLineageStore`); only the CLI
 wrapper hardcodes SQLite.
 
 Cleared acceptance for the KuzuDB tier (ADR-0053, both now met):
-- blast_radius p99 < 500ms at 10M edges — **measured 45.5ms**, cleared 2026-05-16
+- blast_radius p99 < 500ms at 10M edges — 45.5ms in one workstation run, cleared 2026-05-16.
+  It has not been repeated, so the [SLO catalog](../slo.md) now lists it as a target
 - provenance query at depth 5 returns consistent results vs. SQLite baseline —
   proven by the parity suite (`tests/lineage/test_backends_kuzu.py`)
 
