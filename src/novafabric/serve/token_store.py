@@ -384,6 +384,11 @@ def is_active_digest(token_digest: str) -> bool:
     return find_by_digest(token_digest) is not None
 
 
+def was_issued(token_digest: str) -> bool:
+    """True when the store holds a record of this digest, revoked or expired included."""
+    return any(_digest_of(record) == token_digest for record in load())
+
+
 def find_by_digest(token_digest: str) -> dict[str, Any] | None:
     """Return the non-revoked record whose token has :func:`digest` *token_digest*.
 

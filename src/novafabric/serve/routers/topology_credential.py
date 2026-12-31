@@ -62,16 +62,20 @@ def build_topology_credential_router(
         """Mint a short-lived, read-only token for a topology viewer on another origin."""
         new_token = secrets.token_urlsafe(32)
         # An issued token that asks takes its viewer tokens with it when revoked. The
-        # server token is not in the store and cannot be revoked.
+        # server token is not in the store and cannot be revoked. Revoked records
+        # count: one revoked since the request was accepted must still be named, so
+        # that ``issue`` refuses, not yield a child that nothing would revoke.
         asked_with = extract_bearer(request.headers.get("authorization"))
-        parent = token_store.find_active(asked_with) if asked_with else None
+        parent_digest = token_store.digest(asked_with) if asked_with else None
+        if parent_digest and not token_store.was_issued(parent_digest):
+            parent_digest = None
         try:
             record = token_store.issue(
                 TOPOLOGY_CREDENTIAL_LABEL,
                 new_token,
                 "read",
                 ttl_s=TOPOLOGY_CREDENTIAL_TTL_S,
-                parent_digest=token_store.digest(asked_with) if parent and asked_with else None,
+                parent_digest=parent_digest,
             )
         except token_store.ParentTokenRevoked:
             raise HTTPException(status_code=401, detail="missing or invalid token") from None

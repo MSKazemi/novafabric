@@ -12,6 +12,8 @@ from fastapi.testclient import TestClient  # noqa: E402
 
 from novafabric.serve import token_store  # noqa: E402
 from novafabric.serve.app import create_app  # noqa: E402
+from novafabric.serve.auth import extract_bearer  # noqa: E402
+from novafabric.serve.routers import topology_credential  # noqa: E402
 
 SERVER_TOKEN = "server-token-abcdefghijklmnopqrstuvwxyz"
 PARENT = "issued-admin-token-abcdefghijklmnopqrstuv"
@@ -69,6 +71,25 @@ def test_a_child_cannot_be_issued_for_a_revoked_token(client: TestClient) -> Non
             "viewer", "child-token-abcdefghijklmnopqrstuvwxyz", "read",
             parent_digest=token_store.digest(PARENT),
         )
+
+
+def test_a_revocation_during_the_mint_issues_nothing(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    parent = token_store.issue("ops", PARENT)
+
+    def revoke_then_read(header: str | None) -> str | None:
+        token_store.revoke(parent["fingerprint"])  # after the request was accepted
+        return extract_bearer(header)
+
+    monkeypatch.setattr(topology_credential, "extract_bearer", revoke_then_read)
+
+    response = client.post(
+        "/api/topology/credential", headers={"Authorization": f"Bearer {PARENT}"}
+    )
+
+    assert response.status_code == 401, response.text
+    assert [record["label"] for record in token_store.load()] == ["ops"]
 
 
 def test_the_cascade_reaches_a_token_asked_for_by_a_child(client: TestClient) -> None:
