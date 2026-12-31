@@ -1008,3 +1008,35 @@ def test_cli_rejects_a_bad_sweep(tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     out = tmp_path / "wl"
     assert wl.main(["--out", str(out), "--runs", "1", "--ingest-sweep", "ten"]) == 2
     assert not (out / wl.REPORT_NAME).exists()
+
+
+def test_a_read_back_stopped_by_its_budget_is_incomplete_not_pass(generated: Generated) -> None:
+    """The sweep and the read-back have their own budget; a stop there checked nothing."""
+    done = {"runs": 10, "generated": 10, "stopped_reason": None, "readback_stopped_reason": None}
+    assert wl._unfinished_checks({"stopped_reason": None}, [done]) == []
+    stopped = [
+        wl._unfinished_checks({"stopped_reason": "api read-back time budget reached"}, None),
+        wl._unfinished_checks(None, [{**done, "readback_stopped_reason": "budget"}]),
+        wl._unfinished_checks(None, [{**done, "generated": 3, "stopped_reason": "budget"}]),
+    ]
+    assert all(len(found) == 1 for found in stopped), stopped
+
+
+def test_an_unplanned_capsule_store_fails(
+    generated: Generated, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    g = _clone(generated, tmp_path / "c")
+    _env(monkeypatch, g.out / "home")
+    (g.out / "capsules" / "run-99999").mkdir()
+    result = wl.verify(g.plan, g.out, g.gen.executed)
+    assert "unexpected" in {f["check"] for f in result.failures}
+
+
+def test_an_unreadable_manifest_fails_the_run_and_does_not_crash(
+    generated: Generated, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    g = _clone(generated, tmp_path / "c")
+    _env(monkeypatch, g.out / "home")
+    (_capsule(g, g.gen.executed[0]) / "capsule.yaml").write_bytes(b"a: [\x00")
+    result = wl.verify(g.plan, g.out, g.gen.executed)
+    assert result.counts["partial"] == 1

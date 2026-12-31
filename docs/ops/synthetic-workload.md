@@ -179,7 +179,8 @@ byte-identical**: each generation gets new run ids, timestamps and durations, so
   [What it does not cover](#what-it-does-not-cover); `sealing` only on an unsealed run). A
   `PASS` says nothing about them. The ids are also printed after the verdict line;
 - `command`, `limits`, `capture` (`level` and whether `sealed`), `public_surfaces` (`checked`
-  and the `commands` run), `stopped_reason`, `oracle_stopped_reason` and `not_run`;
+  and the `commands` run), `stopped_reason`, `oracle_stopped_reason`, `unfinished_checks` (a
+  read-back or sweep size that its budget stopped) and `not_run`;
 - `bytes_written` and `timing`: the wall-clock seconds of each `@agent` call (capture plus
   finalisation), with the sample count and nearest-rank p50/p95/p99, and `oracle_s`, the
   wall-clock seconds of the whole check including the CLI read-back. These are informational.
@@ -205,6 +206,8 @@ Both stages are off by default; a run without the flags is unchanged. Status: **
   report's `ingest_sweep.sizes` rows hold the generation seconds (`ingest_s`), `runs_per_s`
   and the read-back seconds. **These times are report-only: nothing compares them with a
   threshold.** The full oracle is not run per size, only the API read-back.
+- A read-back or a sweep size that its budget stops checked nothing past the stop. It is listed
+  in `unfinished_checks` and the verdict is `INCOMPLETE`, never `PASS`.
 
 Not covered by either: authentication beyond the single throwaway bearer token, server mode,
 concurrent clients, the dashboard UI, and any statement about capacity.
