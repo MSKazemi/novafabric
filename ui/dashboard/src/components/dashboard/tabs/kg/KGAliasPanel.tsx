@@ -9,6 +9,7 @@ import ActionGateNote, { useActionAvailability } from '../../../ui/ActionGateNot
 import LoadError from '../../../ui/LoadError';
 import { FEATURE_CAPABILITY } from '../../../../lib/featureGate';
 import { readFailureText } from '../../../../lib/capabilityState';
+import OperationStatus, { BusyDots } from '@/components/ui/OperationStatus';
 
 export default function KGAliasPanel() {
   const [canonical, setCanonical] = useState('');
@@ -91,8 +92,9 @@ export default function KGAliasPanel() {
                 : 'border-[var(--color-accent)] text-[var(--color-accent)] hover:bg-[var(--color-accent)] hover:text-[var(--color-accent-fg)]',
             )}
           >
-            {loading ? '…' : 'List'}
+            {loading ? <BusyDots label="List" /> : 'List'}
           </button>
+          <OperationStatus busy={loading} name="Alias list" done={!listError} />
         </div>
         {listError !== null && <LoadError what="the aliases" error={listError} />}
         {aliases !== null && (

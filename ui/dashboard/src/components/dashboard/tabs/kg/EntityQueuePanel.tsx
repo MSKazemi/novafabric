@@ -9,6 +9,7 @@ import ActionGateNote, { useActionAvailability } from '../../../ui/ActionGateNot
 import LoadError from '../../../ui/LoadError';
 import { FEATURE_CAPABILITY } from '../../../../lib/featureGate';
 import { readFailureText } from '../../../../lib/capabilityState';
+import OperationStatus, { BusyDots } from '@/components/ui/OperationStatus';
 
 export default function EntityQueuePanel() {
   const [loading, setLoading] = useState(false);
@@ -73,8 +74,9 @@ export default function EntityQueuePanel() {
           disabled={loading}
           className="text-[10px] font-mono px-2 py-1 rounded border border-[var(--color-border)] text-[var(--color-text-muted)] hover:border-[var(--color-accent)] hover:text-[var(--color-accent)] transition-colors"
         >
-          {loading ? '…' : 'Refresh'}
+          {loading ? <BusyDots label="Refresh" /> : 'Refresh'}
         </button>
+        <OperationStatus busy={loading} name="Entity queue" done={!loadError} />
       </div>
       <ActionGateNote availability={gate} />
       {stats && (

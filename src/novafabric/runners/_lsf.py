@@ -110,6 +110,9 @@ _LSF_SCRIPT_TEMPLATE = """\
 #BSUB -e {log_dir}/stderr.%J.log
 #BSUB -rn
 {resource_line}
+# LSF need not create the `-e` file of a job that wrote no error. The job does, so
+# that a missing one means lost output.
+[ -z "$LSB_JOBID" ] || touch -- {log_dir_word}/stderr."$LSB_JOBID".log 2>/dev/null || true
 {check_dir}
 {extra_exports}# NovaFabric sitecustomize injection — enables wire-level capture on compute node
 export PYTHONPATH={sitecustomize_dir}${{PYTHONPATH:+":$PYTHONPATH"}}
@@ -294,6 +297,7 @@ class LSFRunner:
             walltime=walltime,
             queue=queue,
             log_dir=str(output_dir),
+            log_dir_word=_shell_quote(str(output_dir)),
             resource_line=resource_line,
             # Body lines are shell: quote every value, as SlurmRunner does.
             sitecustomize_dir=_shell_quote(str(spec.capsule_dir.absolute())),
@@ -429,10 +433,9 @@ class LSFRunner:
             _mask_job_report(
                 output_dir / f"stdout.{job_id}.log", secrets, poll_interval, log_metadata
             )
-            # LSF always writes its job report to -o; -e is not relied on to exist.
             stdout_bytes, stderr_bytes = read_finished_logs(
                 output_dir / f"stdout.{job_id}.log", output_dir / f"stderr.{job_id}.log",
-                poll_interval=poll_interval, metadata=log_metadata, require_stderr=False,
+                poll_interval=poll_interval, metadata=log_metadata,
             )
             stdout_bytes = _masked_report(stdout_bytes, secrets)
         else:
@@ -628,10 +631,11 @@ class LSFRunner:
         _mask_job_report(
             output_dir / f"stdout.{job_id}.log", secrets, poll_interval, metadata
         )
-        # -e is not relied on to exist (below), so only the job report's absence is loss.
         stdout, stderr = self._read_log_files(
             output_dir, job_id, metadata,
-            lost_if_absent=(output_dir / f"stdout.{job_id}.log",),
+            lost_if_absent=(
+                output_dir / f"stdout.{job_id}.log", output_dir / f"stderr.{job_id}.log",
+            ),
         )
         return _masked_report(stdout, secrets), stderr
 

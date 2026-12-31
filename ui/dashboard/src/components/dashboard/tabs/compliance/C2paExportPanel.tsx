@@ -4,6 +4,7 @@ import { SuggestInput } from '../../../ui/SuggestInput';
 import CopyButton from '../../../ui/CopyButton';
 import { FIELD_EDGE } from '../../../../lib/fieldClass';
 import { ErrorBox } from '../../helpers';
+import OperationStatus from '@/components/ui/OperationStatus';
 
 // ---------- C2PA manifest export panel (nova export-c2pa) ----------
 
@@ -69,6 +70,7 @@ export default function C2paExportPanel({ runIds }: { runIds: string[] }) {
         >
           {loading ? 'Exporting…' : 'Export C2PA Manifest'}
         </button>
+        <OperationStatus busy={loading} name="C2PA export" done={result != null} />
       </div>
 
       <label className="flex items-center gap-2 cursor-pointer">

@@ -42,7 +42,7 @@ def postgres_url():
     Skips the test gracefully when Docker is unavailable.
     """
     try:
-        from testcontainers.postgres import PostgresContainer
+        from testcontainers.community.postgres import PostgresContainer
     except ImportError:
         pytest.skip("testcontainers not installed — skipping partition DDL tests")
 

@@ -1,8 +1,9 @@
 import { useState, useEffect, useCallback, useRef } from 'react';
 import { clsx } from 'clsx';
-import { api, getConnection, type CostAggregate, type RunSummary } from '../../../lib/api';
+import { api, getConnection, signInRefused, type CostAggregate, type RunSummary } from '../../../lib/api';
 import { isRefusal } from '../../../lib/freshness';
-import { useAnswerOrder } from '../../../lib/useOutage';
+import { HEALTH_LIMIT } from '../../../lib/metricLimits';
+import { useAnswerOrder, useOutage } from '../../../lib/useOutage';
 import { authedFetch } from '../../../lib/authedFetch';
 import { isValidRunId } from '../../../lib/investigationContext';
 import { RESUME_KEY } from '../../../lib/signOutMemory';
@@ -314,6 +315,8 @@ function SystemHealthCard({ health, error, onRetry }: { health: SystemHealth | n
           </div>
         </div>
 
+        <p className="text-[10px] text-[var(--color-text-faint)]">{HEALTH_LIMIT}</p>
+
         {/* Hint */}
         <p className="text-[9px] text-[var(--color-text-faint)] font-mono pt-1">
           Run <code className="px-1 py-px rounded bg-[var(--color-bg-sunken)] border border-[var(--color-border)]">nova doctor</code> for full diagnostics
@@ -330,10 +333,11 @@ const isStale = (ts: string | undefined) => ts ? Date.now() - new Date(ts).getTi
 
 // ── Main component ────────────────────────────────────────────────────
 
-export default function HomeTab({ onNavigate, onOpenRun }: {
+export default function HomeTab({ onNavigate, onOpenRun, serverReachable = true }: {
   onNavigate: (tab: Tab) => void;
   /** Open exactly this run. Without it the recent rows are plain text. */
   onOpenRun?: (runId: string) => void;
+  serverReachable?: boolean;
 }) {
   const [counts, setCounts] = useState<HomeCounts | null>(null);
   const [recentRuns, setRecentRuns] = useState<RunSummary[]>([]);
@@ -357,6 +361,18 @@ export default function HomeTab({ onNavigate, onOpenRun }: {
   const activityHeadingRef = useRef<HTMLHeadingElement>(null);
 
   const inOrder = useAnswerOrder();
+  // After an outage the server may be a new process that knows no sign-in from before: ask
+  // that first, so a background read is not what ends the sign-in.
+  const outage = useOutage(serverReachable, () => {
+    void signInRefused().then((refused) => {
+      if (refused) return;
+      setHealthTry((n) => n + 1);
+      setEvidenceTry((n) => n + 1);
+      setCostTry((n) => n + 1);
+      void load();
+    });
+  });
+  const { answered } = outage;
   const load = useCallback(async () => {
     const take = inOrder();
     // The error stays until a request is answered: a retry in flight proves nothing.
@@ -367,6 +383,7 @@ export default function HomeTab({ onNavigate, onOpenRun }: {
       ]);
       if (!take()) return;
       setError(null);
+      answered();
       const focused = (document.activeElement as HTMLElement | null)?.dataset.openRun;
       if (focused !== undefined) returnTo.current = focused;
       setCounts({
@@ -391,7 +408,7 @@ export default function HomeTab({ onNavigate, onOpenRun }: {
       }
       setError(e instanceof Error ? e.message : String(e));
     }
-  }, [inOrder]);
+  }, [inOrder, answered]);
 
   // After a list arrives, or cannot be read: give the focus back to that run's
   // button, or to the section heading when the run is no longer listed.
@@ -492,6 +509,8 @@ export default function HomeTab({ onNavigate, onOpenRun }: {
       })
       .catch((e) => setHealthError(e instanceof Error ? e.message : String(e)));
   }, [healthTry]);
+  // What the key store, OPA and NovaSeal were before an outage says nothing about them now.
+  useEffect(() => { if (!serverReachable) setSystemHealth(null); }, [serverReachable]);
 
   const evidence = evidenceAbsent ? null : evidenceCount;
   const newestOnly = evidence !== null && evidence.examined < evidence.total ? ` (newest ${evidence.examined})` : '';
@@ -507,8 +526,8 @@ export default function HomeTab({ onNavigate, onOpenRun }: {
   const serverIncomplete = counts?.incompleteRuns ?? null;
   const storeIncomplete = serverIncomplete === null ? null : Math.max(serverIncomplete, recentIncomplete);
   const anyIncomplete = (storeIncomplete ?? 0) > 0 || recentIncomplete > 0;
-  // The newest request failed and what is on screen is older than it.
-  const stale = error !== null && counts !== null;
+  // The newest request failed, or the server went away, and what is on screen is older than it.
+  const stale = (error !== null || outage.outdated) && counts !== null;
 
   return (
     <div className="space-y-4">
@@ -535,7 +554,7 @@ export default function HomeTab({ onNavigate, onOpenRun }: {
             <StatusPill stale={stale} ok={counts.pendingEval === 0} label={counts.pendingEval === 0 ? 'No pending evals' : `${counts.pendingEval} pending eval`} onOpen={counts.pendingEval ? () => onNavigate('registry') : undefined} />
             {/* Reachability only: the stats call just answered (or, if the latest poll
                 failed, did not). It says nothing about registry integrity. */}
-            <StatusPill ok={!error} label={error ? 'Registry unreachable' : 'Registry reachable'} />
+            <StatusPill ok={!error && serverReachable} label={error || !serverReachable ? 'Registry unreachable' : 'Registry reachable'} />
           </>
         ) : (
           <span className="text-[var(--color-text-faint)]">{error ? 'Status unknown: the server state could not be loaded.' : 'Loading status…'}</span>
@@ -623,13 +642,13 @@ export default function HomeTab({ onNavigate, onOpenRun }: {
             title="Cost & Usage"
             description="LLM token spend, model call counts, and per-run cost breakdown — last 7 days."
             stats={[
-              { value: costSummary.calls == null ? '—' : costSummary.callsAtLeast ? `≥ ${costSummary.calls}` : costSummary.calls, label: 'model calls' },
+              { value: costSummary.calls == null ? '—' : costSummary.callsAtLeast ? `≥ ${costSummary.calls}` : costSummary.calls, label: lastKnown('model calls', stale) },
               {
                 value: costSummary.cost_usd == null ? '—' : `${costSummary.costAtLeast ? '≥ ' : ''}$${costSummary.cost_usd.toFixed(4)}`,
-                label: costSummary.refusal ? `7d spend — ${costSummary.refusal}`
+                label: lastKnown(costSummary.refusal ? `7d spend — ${costSummary.refusal}`
                   : costSummary.costAtLeast ? '7d spend — lower bound'
                   : costSummary.unchecked ? '7d spend — may be partial'
-                  : '7d spend',
+                  : '7d spend', stale),
               },
             ]}
             cta="Go to Cost"
@@ -723,7 +742,11 @@ export default function HomeTab({ onNavigate, onOpenRun }: {
       </div>
 
       {/* System Health card (DD-5) */}
-      <SystemHealthCard health={systemHealth} error={healthError} onRetry={() => setHealthTry((n) => n + 1)} />
+      <SystemHealthCard
+        health={serverReachable ? systemHealth : null}
+        error={serverReachable ? healthError : 'the server cannot be reached'}
+        onRetry={() => setHealthTry((n) => n + 1)}
+      />
     </div>
   );
 }

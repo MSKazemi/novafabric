@@ -32,7 +32,7 @@ from novafabric._lines import split_lines
 from novafabric.capture.record_roles import logical_model_calls
 from novafabric.cost.pricing_catalog import measured_tokens
 from novafabric.eval.score_store import broken_seal_message, score_store, stored_score_keys
-from novafabric.eval.scores import SCORES_FILENAME
+from novafabric.eval.scores import SCORES_FILENAME, ScoreSource, is_imported
 from novafabric.lineage._types import node_ref_from_edge_dict
 from novafabric.registry.runs_cache import run_id_of
 
@@ -147,7 +147,14 @@ def _score_row(record: dict[str, Any]) -> dict[str, Any]:
             number = math.inf
         # NaN/Infinity would make the embedded JSON block invalid.
         numeric = number if math.isfinite(number) else None
-    return {"suite": str(record.get("name", "unknown")), "value": numeric}
+    row: dict[str, Any] = {"suite": str(record.get("name", "unknown")), "value": numeric}
+    if is_imported(record.get("external_ref"), record.get("evaluator_id")):
+        # ``source`` is the other tool's word, so it is never shown without ``imported``.
+        row["imported"] = True
+        source = record.get("source")
+        if isinstance(source, str) and source in {s.value for s in ScoreSource}:
+            row["source"] = source
+    return row
 
 
 def _effective_score_records(records: list[dict[str, Any]]) -> list[dict[str, Any]]:

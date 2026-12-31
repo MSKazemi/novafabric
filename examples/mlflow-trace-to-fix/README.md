@@ -1,4 +1,4 @@
-# From a failing MLflow trace to a replayed fix, offline
+# From a failing MLflow trace to a replayed fix
 
 **Use this when you want to** start from an MLflow trace that somebody marked wrong, replay that run
 with the old and the fixed code, and let someone else check the result offline.

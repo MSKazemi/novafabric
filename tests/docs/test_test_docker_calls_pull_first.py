@@ -89,7 +89,7 @@ def test_every_test_docker_call_goes_through_the_pulling_helpers() -> None:
         'argv = ["docker", "pull", "x:1"]',
         '_docker("run", "-d", "x:1")',
         'oci.docker(*args, "true")',
-        "from testcontainers.postgres import PostgresContainer\nPostgresContainer('x:1').start()",
+        "from testcontainers.community.postgres import PostgresContainer\nPostgresContainer('x:1').start()",
     ],
 )
 def test_the_scan_sees_a_way_around(source: str) -> None:

@@ -318,6 +318,12 @@ so every key a writer adds must be registered in all three schema copies
 `tests/capture/test_event_stream_refs_schema.py` checks the event-stream refs
 against the orchestrator and validates a real capture end to end.
 
+`system_id` (**experimental**) is optional: the name an operator gives the system the run belongs to,
+from `nova capture --system-id`, `NOVAFABRIC_SYSTEM_ID` or the `system_id=` argument of `@agent`
+(`capture/system_id.py`). It is never derived from the machine or the framework, and an importer does
+not set it. It is a declaration: the seal and a bundle signature cover it like the rest of
+`capsule.yaml`, which shows who signed it, not that it is true. Absent means unknown.
+
 ### Which hooks were active (experimental)
 
 `nova capture` cannot see into the workload's interpreter, so each Python process that loads the

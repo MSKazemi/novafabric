@@ -37,6 +37,7 @@ import TimelineView from '../../diff/TimelineView';
 import { isRefusal, refusalText } from '../../../lib/freshness';
 import { classifyRunLookupError } from '../../../lib/investigationContext';
 import { shortId } from '../../../lib/shortId';
+import OperationStatus from '@/components/ui/OperationStatus';
 
 /**
  * What a failed `/api/diff` request is shown as (issue #270). Only the
@@ -709,6 +710,7 @@ function DiffView({ initialIds, onOpenInvestigation }: {
           <button type="submit" disabled={busy || !a || !b} className="px-4 py-2 rounded-md text-sm font-medium bg-[var(--color-accent)] text-[var(--color-accent-fg)] hover:bg-[var(--color-accent-hover)] disabled:opacity-60">
             {busy ? 'Diffing…' : 'Diff'}
           </button>
+          <OperationStatus busy={busy} name="Diff" done={!error} />
         </div>
       </form>
 

@@ -198,14 +198,13 @@ export function SuggestRegisterPanel({
         </button>
       </div>
 
-      {flash && (
-        <p className={clsx(
-          'text-[10px] font-mono',
-          flash.ok ? 'text-[var(--color-status-success)]' : 'text-[var(--color-status-failure)]',
-        )}>
-          {flash.ok ? `✓ registered ${flash.name}` : `✗ failed to register ${flash.name}${flash.reason ? `: ${flash.reason}` : ''}`}
-        </p>
-      )}
+      {/* Always in the page, so a screen reader hears the outcome that appears in it. */}
+      <p role="status" className={clsx(
+        'text-[10px] font-mono empty:sr-only',
+        flash?.ok ? 'text-[var(--color-status-success)]' : 'text-[var(--color-status-failure)]',
+      )}>
+        {flash && (flash.ok ? `✓ registered ${flash.name}` : `✗ failed to register ${flash.name}${flash.reason ? `: ${flash.reason}` : ''}`)}
+      </p>
 
       {error !== null ? (
         <SuggestionsError error={error} />

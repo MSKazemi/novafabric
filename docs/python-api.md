@@ -67,7 +67,7 @@ from novafabric.sdk.agent import agent
 from novafabric.sdk import agent  # the same function, re-exported (`novafabric.sdk.__all__`)
 ```
 
-### `@agent(name, version, capsule_dir=None, deployment_environment=None, variant=None, session_id=None, session_sequence=None) → Callable[[F], F]`
+### `@agent(name, version, capsule_dir=None, deployment_environment=None, variant=None, session_id=None, session_sequence=None, system_id=None) → Callable[[F], F]`
 
 Wraps an agent function with capture hooks. LLM calls made inside the
 function are recorded into a capsule. This is the in-process alternative to
@@ -85,8 +85,9 @@ process, e.g. a single function inside a larger long-lived service.
 | `variant` | `Mapping[str, Any] \| None` | **Experimental (ADR-0116, record-only).** Which A/B experiment/variant an *external* allocator had active: a mapping with `experiment_id`, `variant_id`, `assignment_source` (plus optional `variant_label`, `assigned_at`, `extensions`), copied verbatim into the capsule's optional `variant` block. NovaFabric never assigns variants; an incomplete explicit block raises before the workload runs. `extensions` must be JSON data (a tuple is recorded as a list; an object, set, bytes or NaN raises before the run). `NOVAFABRIC_VARIANT*` env vars take precedence. |
 | `session_id` | `str \| None` | **Experimental (ADR-0122, record-only).** ULID of the session this run is one turn of (create with `nova session new`); recorded as an additive optional back-reference — the `session.json` manifest stays authoritative. `NOVAFABRIC_SESSION_ID` takes precedence. |
 | `session_sequence` | `int \| None` | **Experimental (ADR-0122).** The run's turn number within the session; requires `session_id`. `NOVAFABRIC_SESSION_SEQUENCE` takes precedence. |
+| `system_id` | `str \| None` | **Experimental.** Name of the system the run belongs to, recorded as `system_id` so that [`nova diff --cycles`](assessment-cycle-diff.md) can check it: 1 to 200 characters without control characters. `NOVAFABRIC_SYSTEM_ID` takes precedence. |
 
-All four tagging parameters are optional and additive: leave them unset and the
+All the tagging parameters are optional and additive: leave them unset and the
 capsule is byte-identical to previous releases. Invalid explicit values raise
 **before** the wrapped function runs; ambient env-var values that are invalid
 warn and are ignored rather than blocking the workload.
@@ -235,6 +236,7 @@ other parameter is optional and maps onto a `nova capture` flag.
 | `experiment`, `variant`, `variant_label`, `variant_source`, `variant_assigned_at` | `str \| None` | `None` | `--experiment`, `--variant`, `--variant-label`, `--variant-source`, `--variant-assigned-at` |
 | `session_id` | `str \| None` | `None` | `--session-id` |
 | `session_sequence` | `int \| None` | `None` | `--session-sequence` |
+| `system_id` | `str \| None` | `None` | `--system-id` |
 | `before_seal` | `Callable[[Path], None] \| None` | `None`; called with the capsule directory so a file it adds is scanned and covered by the seal | — |
 
 Pre-flight checks raise **before anything is written to disk**:
@@ -573,9 +575,9 @@ async def lookup_order(order_id: str) -> dict: ...
   customer number — still feeds the digest, and a digest of a low-entropy value can
   be confirmed offline by guessing. **Do not decorate a tool that takes credentials
   or other low-entropy secrets at the default capture level**; pass them through an
-  `ignore=` parameter or leave the function undecorated. Redaction costs roughly
-  150 µs per KiB of argument text per call at that level. MCP `call_tool`
-  arguments are matched the same way since slice 4 (v0.106.0).
+  `ignore=` parameter or leave the function undecorated. MCP `call_tool`
+  arguments are matched the same way since slice 4 (v0.106.0). For what this costs
+  per call, see [the cost at the default capture level](architecture/replay-modes.md#tool-record-cost).
 - **Undeclared functions** are not served, but since slice 4 (v0.106.0,
   experimental) mocked replay compares the result such a function sends
   back to the model (the `role: "tool"` message, or an Anthropic `tool_result`
@@ -641,9 +643,9 @@ not recorded, also when `hold=` denied it: Python refuses such a call before any
 code runs.
 
 A plain function can return something still to be awaited, for example an `async` function under
-a wrapper that is not `async`. A coroutine or an `asyncio` future is then recorded when it has been
-awaited or has finished, and replay does not serve that record. A future that is cancelled is
-recorded as an error with that reason. A coroutine that is never awaited leaves no record. Under capture, reading a failed future's outcome also stops `asyncio` from
+a wrapper that is not `async`. A coroutine, an `asyncio` future or a `concurrent.futures.Future`
+(what `executor.submit` returns) is then recorded when it has been awaited or has finished, and replay
+does not serve that record. A future that is cancelled is recorded as an error with that reason. A coroutine that is never awaited leaves no record. Under capture, reading a failed future's outcome also stops `asyncio` from
 logging that its exception was never retrieved. Any other awaitable is handed back as it is, and
 its record says that how the call ended is unknown.
 

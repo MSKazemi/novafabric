@@ -309,14 +309,13 @@ def read_finished_logs(
     *,
     poll_interval: float,
     metadata: dict[str, Any],
-    require_stderr: bool = True,
 ) -> tuple[bytes, bytes]:
     """:func:`read_log_pair` for a job that left the queue, saying when a log is gone.
 
     A log file that never appears is lost output, not empty output: *metadata* gets
     ``output_capture: incomplete`` and the returned stderr names the file.
     """
-    expected = (stdout_path, stderr_path) if require_stderr else (stdout_path,)
+    expected = (stdout_path, stderr_path)
     for _ in range(LOG_SETTLE_POLLS):
         if all(os.path.lexists(p) for p in expected):
             break

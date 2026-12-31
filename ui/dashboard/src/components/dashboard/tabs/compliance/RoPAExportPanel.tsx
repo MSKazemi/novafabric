@@ -6,6 +6,7 @@ import CopyButton from '../../../ui/CopyButton';
 import { FIELD_EDGE } from '../../../../lib/fieldClass';
 import { novaCommand, placeholder } from '../../../../lib/shell';
 import { ErrorBox } from '../../helpers';
+import OperationStatus from '@/components/ui/OperationStatus';
 
 // ---------- GDPR RoPA export panel (nova export-ropa — cap-007) ----------
 
@@ -87,6 +88,7 @@ export default function RoPAExportPanel({ runIds }: { runIds: string[] }) {
         >
           {loading ? 'Exporting…' : 'Export RoPA'}
         </button>
+        <OperationStatus busy={loading} name="RoPA export" done={result != null} />
       </div>
 
       {error && current && (

@@ -5,6 +5,7 @@ import CopyButton from '../../../ui/CopyButton';
 import { FIELD_EDGE } from '../../../../lib/fieldClass';
 import { novaCommand, placeholder } from '../../../../lib/shell';
 import { ErrorBox } from '../../helpers';
+import OperationStatus from '@/components/ui/OperationStatus';
 
 // ---------- NIST AI RMF report panel (nova export-nist-rmf — cap-009) ----------
 
@@ -69,6 +70,7 @@ export default function NISTRMFExportPanel({ runIds }: { runIds: string[] }) {
         >
           {loading ? 'Generating…' : 'Generate RMF Report'}
         </button>
+        <OperationStatus busy={loading} name="NIST AI RMF report" done={result != null} />
       </div>
 
       <p className="text-[10px] text-[var(--color-text-faint)]">

@@ -29,6 +29,7 @@ from markupsafe import Markup
 
 from novafabric._safe_path import atomic_write_bytes, publish_bytes
 from novafabric.compliance.export._seal_guard import sealed_export
+from novafabric.eval.scores import ScoreSource, imported_human_note
 from novafabric.viewer.view import build_capsule_view
 
 _TEMPLATE = """\
@@ -105,12 +106,16 @@ offline from the capsule; it is <strong>not</strong> a cryptographic verifier an
 <h2>Eval scores{% if "scores.jsonl" not in skipped %} ({{ view.scores | length }}){% endif %}</h2>
 {% if "scores.jsonl" in skipped %}<p class="none">{{ not_read }}</p>
 {% elif view.scores %}<table>
-<tr><th>Suite / metric</th><th>Value</th></tr>
+<tr><th>Suite / metric</th><th>Value</th><th>Origin</th></tr>
 {% for s in view.scores %}<tr>
 <td>{{ s.suite }}</td>
 <td>{{ s.value if s.value is not none else "—" }}</td>
+<td>{% if s.imported %}imported{% if s.source %} ({{ s.source }}){% endif %}
+{%- else %}—{% endif %}</td>
 </tr>
-{% endfor %}</table>{% else %}<p class="none">none recorded</p>{% endif %}
+{% endfor %}</table>
+{%- if imported_note %}<p>{{ imported_note }}.</p>{% endif %}
+{%- else %}<p class="none">none recorded</p>{% endif %}
 
 <h2>Lineage references</h2>
 {% if "lineage.jsonl" in skipped %}<p class="none">{{ not_read }}</p>
@@ -157,8 +162,13 @@ def render_capsule_view_html(view: dict[str, Any], *, skipped: Collection[str] =
     # JSON-escape every "<" (unicode escape u003c) so the embedded payload can
     # never close the <script> block early or introduce markup; it stays valid JSON.
     view_json = json.dumps(view, indent=2, ensure_ascii=False).replace("<", "\\u003c")
+    imported = sum(
+        bool(s.get("imported")) and s.get("source") == ScoreSource.HUMAN.value
+        for s in view.get("scores", [])
+    )
     return template.render(
         view=view,
+        imported_note=imported_human_note(imported) if imported else "",
         page_title=page_title,
         view_json=Markup(view_json),
         skipped=skipped,

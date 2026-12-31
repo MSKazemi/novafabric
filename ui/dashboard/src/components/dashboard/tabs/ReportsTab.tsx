@@ -12,6 +12,7 @@ import { Loading } from '../helpers';
 import LoadError from '../../ui/LoadError';
 import EmptyState from '../../ui/EmptyState';
 import { readFailureText } from '../../../lib/capabilityState';
+import OperationStatus from '@/components/ui/OperationStatus';
 
 interface ReportDef {
   id: string;
@@ -353,6 +354,7 @@ export default function ReportsTab() {
             >
               {loading ? 'Loading…' : 'Run report'}
             </button>
+            <OperationStatus busy={loading} name="Report" done={rows != null && !error} />
           </div>
         </header>
 

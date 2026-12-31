@@ -12,13 +12,13 @@ import { isRefusal } from '../../../../lib/freshness';
 import { readFailureText } from '../../../../lib/capabilityState';
 import { classifyRunLookupError, parseRunParam, runLookupMessage } from '../../../../lib/investigationContext';
 import { runEventsFor } from './eventModel';
-import { AUTO_RECORDS, FIRST_RECORDS, TRACE_RECORDS, addPart, mayBeUnloaded, nextPart, readUpTo } from './runPages';
+import { AUTO_RECORDS, FIRST_RECORDS, MAX_RECORDS, TRACE_RECORDS, addPart, mayBeUnloaded, nextPart, readUpTo } from './runPages';
 
 export interface RunRest {
   loading: boolean;
   /** The part is read to find the linked event. */
   seeking: boolean;
-  /** Records of each list that `onLoad` reads. */
+  /** Records of each list that `onLoad` reads; 0 when the view holds no more. */
   step: number;
   /** Why the next part could not be read; what was read before is still shown. */
   error: string | null;
@@ -116,11 +116,12 @@ export function useRunDetail(runId: string | null, { hold = false, seek = '' }: 
   }, [capsule, next, readRest]);
   // The part about to be asked for counts as loading, so no view calls an event missing in between.
   const loading = rest.loading || next > 0;
-  const step = hold ? TRACE_RECORDS : AUTO_RECORDS;
+  const room = Math.max(0, MAX_RECORDS - ((capsule && readUpTo(capsule)) ?? 0));
+  const step = Math.min(hold ? TRACE_RECORDS : AUTO_RECORDS, room);
   const onLoad = () => {
     if (loading) return;
     if (rest.changed) setAgain(n => n + 1);
-    else if (capsule && current.current) void readRest(capsule, current.current, step);
+    else if (capsule && current.current && step > 0) void readRest(capsule, current.current, step);
   };
   return { capsule, error: mine?.error ?? null, rest: { ...rest, loading, seeking: loading && seeking, step, onLoad } };
 }

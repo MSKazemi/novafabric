@@ -5,6 +5,7 @@ import { ASSURE_TONE_COLOR, assureCompleteness, assureIntegrity, assureVerdict }
 import { SuggestInput } from '../../../ui/SuggestInput';
 import { FIELD_EDGE } from '../../../../lib/fieldClass';
 import { ErrorBox } from '../../helpers';
+import OperationStatus, { BusyDots } from '@/components/ui/OperationStatus';
 
 // ---------- OWASP LLM Assurance panel (nova assure — E-10) ----------
 
@@ -93,8 +94,9 @@ export default function AssurancePanel({ runIds }: { runIds: string[] }) {
         disabled={loading || !runId.trim()}
         className="px-3 py-1.5 text-xs rounded border border-[var(--color-accent)] text-[var(--color-accent-on-tint)] bg-[color-mix(in_oklab,var(--color-accent)_10%,transparent)] hover:bg-[color-mix(in_oklab,var(--color-accent)_20%,transparent)] disabled:opacity-40 disabled:cursor-not-allowed transition-colors"
       >
-        {loading ? '…' : 'Run Assurance Checks'}
+        {loading ? <BusyDots label="Run Assurance Checks" /> : 'Run Assurance Checks'}
       </button>
+      <OperationStatus busy={loading} name="Assurance checks" done={result != null && result.ok !== false} />
       {err && current && (
         <ErrorBox size="compact" message={err} />
       )}

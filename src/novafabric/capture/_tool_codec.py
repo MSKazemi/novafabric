@@ -499,8 +499,9 @@ def encode_result(
             digest=None,
         )
     if not keep_value:
-        # Redaction costs ~150 us per KiB in the workload (the ADR-0009 pack), so
-        # the stand-in digest is bounded: a larger result keeps no digest at all.
+        # Redaction runs in the workload (the ADR-0009 pack), from about 0.4 ms per KiB
+        # of plain prose to about 18 ms per KiB of many short strings, so the stand-in
+        # digest is bounded: a larger result keeps no digest at all.
         digest = _redacted_digest(value, pack) if size <= RESULT_DIGEST_MAX_BYTES else None
         return EncodedResult(result=None, codec=CODEC_NOT_SERVABLE, reason=None, digest=digest)
     return EncodedResult(result={"value": value}, codec=CODEC_JSON, reason=None, digest=None)

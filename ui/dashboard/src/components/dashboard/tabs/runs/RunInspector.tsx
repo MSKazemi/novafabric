@@ -44,6 +44,7 @@ import SealStatusNotice from '../../../ui/SealStatusNotice';
 import LoadError from '../../../ui/LoadError';
 import { shortId } from '../../../../lib/shortId';
 import EmptyState from '../../../ui/EmptyState';
+import OperationStatus from '@/components/ui/OperationStatus';
 
 export interface SecretsState {
   runId: string;
@@ -342,7 +343,7 @@ export default function RunInspector({
                 part={totals ? {
                   totals,
                   // After a change the notice above asks to read the run again.
-                  more: rest && !rest.changed ? { load: rest.onLoad, loading: rest.loading, error: rest.error } : undefined,
+                  more: rest && !rest.changed && rest.step > 0 ? { load: rest.onLoad, loading: rest.loading, error: rest.error } : undefined,
                 } : undefined}
                 sync={onSelectEvent ? {
                   rows: sel.rows,
@@ -532,6 +533,7 @@ function ValidateDistributedBlock({
         >
           {busy ? 'Validating…' : 'Validate distributed run'}
         </button>
+        <OperationStatus busy={busy} name="Distributed run validation" done={result ? (result.ok ? 'The distributed run is valid.' : 'The distributed run did not validate.') : null} />
       </div>
 
       {/* Worker list */}

@@ -20,6 +20,7 @@ import {
 import { FIELD_EDGE } from '../../../lib/fieldClass';
 import { ErrorBox } from '../helpers';
 import LoadError from '../../ui/LoadError';
+import OperationStatus from '@/components/ui/OperationStatus';
 
 export default function GenericExportPanel({ runIds }: { runIds: string[] }) {
   const [kinds, setKinds] = useState<ExportKindSpec[] | null>(null);
@@ -222,6 +223,7 @@ export default function GenericExportPanel({ runIds }: { runIds: string[] }) {
                 >
                   {loading ? 'Exporting…' : 'Run export'}
                 </button>
+                <OperationStatus busy={loading} name="Export" done={result != null} />
                 {missingRequired.length > 0 && (
                   <span className="text-[10px] text-[var(--color-text-faint)]">
                     required: {missingRequired.join(', ')}

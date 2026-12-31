@@ -161,6 +161,10 @@ REVIEWED: dict[str, str] = {
         "DeleteBlockedError: the two codes that name a server file are withheld; the other "
         "sentences name a run, a registry or a hold"
     ),
+    "serve/refusal_text.py::hold_lock_refusal::HoldLockError": (
+        "raised by retention/holds.py alone: its own sentence and the operating system's "
+        "strerror; the file name is written relative to the data folder or alone"
+    ),
     "serve/refusal_text.py::score_refusal::Exception": (
         "an error without a public_message carries a sentence for the caller"
     ),

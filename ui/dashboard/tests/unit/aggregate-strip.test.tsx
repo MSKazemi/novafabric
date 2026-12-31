@@ -28,6 +28,12 @@ const props = { since: '', until: '', filterText: '', statusFilter: 'all', searc
 describe('AggregateStrip', () => {
   beforeEach(() => { analyticsSummary.mockReset(); });
 
+  it('is a named group, so its name may be read out', async () => {
+    analyticsSummary.mockReturnValue(new Promise(() => {}));
+    render(<AggregateStrip {...props} />);
+    expect(await screen.findByRole('group', { name: 'Run aggregates' })).toBe(screen.getByTestId('aggregate-strip'));
+  });
+
   it('draws the computable aggregate and forwards the view state', async () => {
     analyticsSummary.mockResolvedValue({
       buckets: [bucket('2026-07-14', 2, 1, 300, 2), bucket('2026-07-15', 1, 0, 200, 1)],

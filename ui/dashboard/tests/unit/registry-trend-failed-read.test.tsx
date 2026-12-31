@@ -1,5 +1,5 @@
 /** Registry trend column: a failed eval-history read is "unknown", not the blank of a never-evaluated asset. */
-import { act, fireEvent, render, renderHook, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, renderHook, screen, waitFor, within } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const getEvalHistory = vi.fn();
@@ -74,5 +74,12 @@ describe('AssetList trend cell', () => {
   it('adds nothing for an asset that was never evaluated', () => {
     list({ sparklineHistory: { 'a-1': [] } });
     expect(retry()).toBeNull();
+  });
+
+  it('holds the column names and the rows in one table', () => {
+    list({});
+    const table = screen.getByRole('table');
+    expect(within(table).getByRole('columnheader', { name: 'Asset' })).toBeInTheDocument();
+    expect(within(table).getByRole('checkbox', { name: /^Select my-agent/ })).toBeInTheDocument();
   });
 });

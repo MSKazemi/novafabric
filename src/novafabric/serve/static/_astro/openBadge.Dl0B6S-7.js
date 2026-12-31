@@ -1,0 +1,1 @@
+function e(e,t){let n=e.filter(e=>e.status!==`closed`).length;return t===!0?n>0?`${n}+`:void 0:n}export{e as t};

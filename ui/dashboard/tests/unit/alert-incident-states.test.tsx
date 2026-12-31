@@ -253,7 +253,7 @@ describe('Incidents tab states', () => {
   }
 
   /** The list is shown, then two refreshes are in flight: the older one and the newer one. */
-  async function twoRefreshes(onCountChange: (n: number | undefined) => void) {
+  async function twoRefreshes(onCountChange: (n: number | string | undefined) => void) {
     const older = held();
     const newer = held();
     incidentList

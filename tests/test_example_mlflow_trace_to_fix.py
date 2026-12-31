@@ -285,16 +285,35 @@ def test_the_draft_pull_request_text_carries_the_same_references(
     report: dict[str, Any], tmp_path: Path
 ) -> None:
     module = _handoff_module()
-    handoff = _built(report)
+    recorded = Path(report["capsules"]["recorded"])
+    link = json.loads((recorded.parent.parent / "link-receipt.json").read_text("utf-8"))
+    base, head = "a" * 40, "b" * 40
+    handoff = _built(report, base_commit=base, head_commit=head)
 
     text = module.draft_pull_request(handoff)
+    lines = text.splitlines()
 
-    for capsule in handoff["capsules"].values():
-        assert capsule["run_id"] in text and capsule["digest"] in text
-    assert handoff["mlflow"]["trace_id"] in text
+    def digest(name: str) -> str:
+        return "sha256:" + hashlib.sha256((EXAMPLE / name).read_bytes()).hexdigest()
+
+    assert f"- MLflow trace `tr-wrong`, run `{link['mlflow_run_id']}`" in lines
+    assert "- Verdict `refund_is_correct` = `False`, grade `imported_unverified`" in lines
+    for name, capsule in handoff["capsules"].items():
+        assert Path(report["capsules"][name]).name == capsule["run_id"]
+        assert f"- {name}: capsule `{capsule['run_id']}`, `{capsule['digest']}`" in lines
+    assert f"- code before: `agent.py` `{digest('agent.py')}`" in lines
+    assert f"- code after: `agent_fixed.py` `{digest('agent_fixed.py')}`" in lines
+    assert f"- base commit: `{base}`" in lines
+    assert f"- head commit: `{head}`" in lines
+    expectation = "no-second-refund.schema.json"
+    assert f"- expectation: `{expectation}` `{digest(expectation)}`" in lines
     assert "Draft" in text and "a person decides" in text
     assert "iss-" not in text  # none was given, and none is made up
     assert "production is fixed" in text
+
+    named = module.draft_pull_request(_built(report, issue_id="iss-1"))
+    assert "- MLflow issue `iss-1` (not changed by this handoff)" in named.splitlines()
+    assert "base commit" not in named and "head commit" not in named  # none given
 
 
 def test_a_handoff_that_no_longer_matches_the_files_is_noticed(

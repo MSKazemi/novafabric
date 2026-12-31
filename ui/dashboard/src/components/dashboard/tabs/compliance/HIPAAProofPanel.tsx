@@ -6,6 +6,7 @@ import { FIELD_EDGE } from '../../../../lib/fieldClass';
 import SealStatusNotice from '../../../ui/SealStatusNotice';
 import { novaCommand, placeholder } from '../../../../lib/shell';
 import { ErrorBox } from '../../helpers';
+import OperationStatus from '@/components/ui/OperationStatus';
 
 // ---------- HIPAA Safe Harbor proof panel (nova export-hipaa-proof) ----------
 
@@ -69,6 +70,7 @@ export default function HIPAAProofPanel({ runIds }: { runIds: string[] }) {
         >
           {loading ? 'Generating…' : 'Generate Proof'}
         </button>
+        <OperationStatus busy={loading} name="HIPAA proof" done={result != null} />
       </div>
 
       {error && current && (

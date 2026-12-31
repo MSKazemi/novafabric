@@ -17,7 +17,7 @@ import pytest
 from click.testing import Result
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import x25519
-from evidence.test_assessment_cycle import _World
+from evidence.test_assessment_cycle import _bundle, _World
 from typer.testing import CliRunner
 
 from novafabric.cli.main import app
@@ -383,3 +383,26 @@ def test_a_cycle_option_without_cycles_is_a_usage_error(files: _Files, option: s
     result = runner.invoke(app, ["diff", str(files.b1), str(files.b2), option, str(files.key)])
     assert result.exit_code == 2
     assert result.stdout == ""
+
+
+@pytest.mark.parametrize(("system", "code"), [("their-billing-agent", 2), (None, 2)])
+def test_the_gate_does_not_pass_on_a_bundle_of_an_unchecked_system(
+    files: _Files, world: _World, tmp_path: Path, system: str | None, code: int
+) -> None:
+    path, digest, _ = _bundle(tmp_path, "swapped", world.signer, system_id=system)
+    folder = tmp_path / "swapped"
+    folder.mkdir()
+    (folder / path.name).write_bytes(path.read_bytes())
+    files.sign(world.q1(), _same_as_q1(world))
+    old = world.q1(bundles=(digest,))
+    files.q1.write_text(json.dumps(sign_cycle(old, world.signer)))
+
+    gated = files.run("--assert-no-regressions", b1=folder)
+
+    assert gated.exit_code == code, gated.output
+    if system is None:
+        assert f"cycle {digest}: previous_bundle_names_no_system" in gated.stdout
+        assert files.run(b1=folder).exit_code == 0
+    else:
+        _refused(files.run(b1=folder), "holds a run of another system")
+

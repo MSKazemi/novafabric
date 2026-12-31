@@ -12,7 +12,7 @@ export type { Tab };
 interface SidebarProps {
   tab: Tab;
   onTabChange: (t: Tab) => void;
-  counts: Partial<Record<Tab, number>>;
+  counts: Partial<Record<Tab, number | string>>;
   serverInfo: { version: string; base: string } | null;
   /** False once the server stops answering; the connection dot turns red. */
   serverReachable?: boolean;

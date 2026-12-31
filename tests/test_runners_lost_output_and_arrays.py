@@ -110,3 +110,28 @@ def test_relative_capsule_dir_survives_a_change_of_directory(tmp_path, monkeypat
         env={"PATH": "/usr/bin:/bin", "PBS_O_WORKDIR": str(tmp_path)},
     )
     assert done.returncode == 0
+
+
+@pytest.mark.parametrize("script_ran", [False, True])
+def test_lsf_records_an_error_log_that_never_appears(tmp_path, monkeypatch, script_ran):
+    # The job script leaves the `-e` file, so only a job whose file is gone lost it.
+    monkeypatch.setattr(_poll, "jittered_sleep", lambda _interval: None)
+    capsule = tmp_path / "capsule"
+    run = "cat > job.sh; LSB_JOBID=20 bash job.sh >/dev/null; " if script_ran else "cat >/dev/null; "
+    runner = LSFRunner(
+        bsub_bin=_stub(tmp_path, "bsub", (
+            f"cd {tmp_path}; {run}: > {capsule}/stdout.20.log\n"
+            "echo 'Job <20> is submitted to queue <normal>.'\n"
+        )),
+        bjobs_bin=_stub(tmp_path, "bjobs", (
+            'case "$*" in *exit_code*) echo 0;; *) echo "20 user1 DONE normal";; esac\n'
+        )),
+        bkill_bin=_stub(tmp_path, "bkill", "exit 0\n"),
+    )
+    result = runner.run(_spec(capsule, poll_interval_s=0.01))
+
+    assert result.exit_code == 0
+    assert result.runner_metadata.get("incomplete_streams") == (
+        None if script_ran else ["stderr"]
+    )
+    assert (b"job log not found" in result.stderr) is not script_ran

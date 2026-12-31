@@ -56,17 +56,26 @@ def _bundle(
     signer: LocalSigner,
     started: str = "2026-02-01T10:00:00Z",
     finished: str | None = None,
+    system_id: str | None = "demo-support-agent",
+    recorded: dict[str, Any] | None = None,
 ) -> tuple[Path, str, str]:
-    """A signed bundle of one captured run, whose recorded times are the ones given."""
+    """A signed bundle of one captured run, whose recorded times are the ones given.
+
+    *recorded* is written over the capsule's manifest before the bundle signs it.
+    """
     times = iter([started])
     with pytest.MonkeyPatch.context() as clock:
         clock.setattr(orchestrator, "_now", lambda: next(times, finished or started))
         capsule = (
             CaptureOrchestrator(base_dir=root / f"runs-{name}")
-            .run(command=[sys.executable, "-c", "print('hi')"])
+            .run(command=[sys.executable, "-c", "print('hi')"], system_id=system_id)
             .capsule_dir
         )
-    run_id = yaml.safe_load((capsule / "capsule.yaml").read_text())["run_id"]
+    manifest = yaml.safe_load((capsule / "capsule.yaml").read_text())
+    if recorded:
+        manifest.update(recorded)
+        (capsule / "capsule.yaml").write_text(yaml.safe_dump(manifest))
+    run_id = manifest["run_id"]
     path = EvidenceBundleBuilder(capsule, signer, root / f"{name}.zip").build()
     return path, "sha256:" + hashlib.sha256(path.read_bytes()).hexdigest(), run_id
 
@@ -375,9 +384,14 @@ def test_a_bundle_changed_where_nothing_is_signed_is_still_refused(world: _World
         world.diff(world.q1(), world.q2())
 
 
-def test_other_system_and_reversed_order_are_refused(world: _World) -> None:
+def test_other_system_and_reversed_order_are_refused(world: _World, tmp_path: Path) -> None:
+    path, digest, _ = _bundle(
+        tmp_path, "theirs", world.signer, "2026-05-01T10:00:00Z", system_id="other"
+    )
     with pytest.raises(AssessmentCycleError, match="different systems"):
-        world.diff(world.q1(), world.q2(system_id="other"))
+        world.diff(
+            world.q1(), world.q2(system_id="other", bundles=(digest,)), current_bundles=[path]
+        )
     with pytest.raises(AssessmentCycleError, match="does not end after"):
         world.diff(
             world.q1(),
@@ -661,3 +675,64 @@ def test_a_manifest_this_reader_does_not_know_is_refused(
     # Refused, not read without the part it does not know.
     with pytest.raises(AssessmentCycleError, match="current cycle: invalid manifest"):
         world.diff(world.q1(), world.q2(), current=newer)
+
+
+@pytest.mark.parametrize(
+    ("label", "started"),
+    [("previous", "2026-02-01T10:00:00Z"), ("current", "2026-05-01T10:00:00Z")],
+)
+def test_a_bundle_of_another_system_is_refused(
+    world: _World, tmp_path: Path, label: str, started: str
+) -> None:
+    path, digest, _ = _bundle(
+        tmp_path, "theirs", world.signer, started, system_id="their-billing-agent"
+    )
+    cycle = {"previous": world.q1, "current": world.q2}[label](bundles=(digest,))
+    cycles = (cycle, world.q2()) if label == "previous" else (world.q1(), cycle)
+    with pytest.raises(AssessmentCycleError, match=f"{label} cycle: theirs.zip .* another system") as refused:
+        world.diff(*cycles, **{f"{label}_bundles": [path]})
+    # The other system's name is not repeated.
+    assert "billing" not in str(refused.value)
+
+
+@pytest.mark.parametrize("value", [None, 42, "", ["demo-support-agent"], "demo-support-agent "])
+def test_a_signed_value_that_is_not_the_cycles_name_is_refused(
+    world: _World, tmp_path: Path, value: Any
+) -> None:
+    path, digest, _ = _bundle(tmp_path, "odd", world.signer, recorded={"system_id": value})
+    with pytest.raises(AssessmentCycleError, match="another system"):
+        world.diff(world.q1(bundles=(digest,)), world.q2(), previous_bundles=[path])
+
+
+def test_a_bundle_that_names_no_system_is_compared_and_listed(
+    world: _World, tmp_path: Path
+) -> None:
+    path, digest, _ = _bundle(tmp_path, "unnamed", world.signer, system_id=None)
+    old = world.q1(bundles=(digest,), evaluations=None)
+
+    diff = world.diff(old, world.q2(), previous_bundles=[path])
+
+    assert ("cycle", digest, "previous_bundle_names_no_system") in _kinds(diff.uncertainties)
+    assert not any("current_bundle_names" in f.kind for f in diff.uncertainties)
+    assert diff.changes
+
+
+@pytest.mark.parametrize("second", [None, "their-billing-agent"])
+def test_every_run_of_a_bundle_is_checked(
+    world: _World, tmp_path: Path, second: str | None
+) -> None:
+    _bundle(tmp_path, "second", world.signer, system_id=second)
+    capsules = [
+        next(tmp_path.glob(f"runs-{name}/**/capsule.yaml")).parent for name in ("q1", "second")
+    ]
+    path = CapsuleSetBundleBuilder(capsules, world.signer, tmp_path / "both.zip").build()
+    digest = "sha256:" + hashlib.sha256(path.read_bytes()).hexdigest()
+    old = world.q1(bundles=(digest,))
+
+    if second is None:
+        diff = world.diff(old, world.q2(), previous_bundles=[path])
+        assert ("cycle", digest, "previous_bundle_names_no_system") in _kinds(diff.uncertainties)
+    else:
+        with pytest.raises(AssessmentCycleError, match="another system"):
+            world.diff(old, world.q2(), previous_bundles=[path])
+

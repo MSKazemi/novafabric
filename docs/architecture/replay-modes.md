@@ -833,6 +833,20 @@ A recorded exception is raised again as the same class only when it is a builtin
 `Exception` subclass; anything else is `ReplayRecordedToolError`. Results are
 decoded as JSON only — never unpickled or imported by name.
 
+<a id="tool-record-cost"></a>**What a tool record costs at the default capture level**
+(**experimental**; `record.tool` and the tool seams below share this code). Below `forensic`
+the values are not kept. The call's thread masks the arguments and the result with the secret
+rules and keeps a digest of each masked value.
+
+- **Results** are bounded: only a result of up to 64 KiB of canonical JSON is scanned and
+  digested. A larger one keeps no digest.
+- **Arguments** have no such bound, because replay matches a call on their digest. The work
+  grows in proportion to their size.
+- **The rate depends on the shape**, because every string and key is read on its own. Measured
+  on one laptop, one warm process: a plain-text result of 64,000 bytes took 30–110 ms; 1,000
+  small records (60 kB) took about 0.35 s; the slowest shape tried, 16,000 one-character
+  strings (64 kB), about 1.1 s. Arguments of 1 MiB took 1.4–4.2 s.
+
 **Google ADK tools** (ADR-0306 slice 3, **experimental**, since v0.106.0). A workload
 that passes `novafabric.adapters.google_adk.make_tool_plugin()` **first** in its
 ADK `Runner(plugins=[...])` gets a third intercepted surface,
@@ -1019,16 +1033,29 @@ unmatched too. Two limits:
   the call may have been served, made on another connection, holds another result, the
   call is counted the same way. The recorded order, one connection asked repeatedly, and a
   new connection for each call made in the recorded order are not affected. A program that
-  connects in another order than at capture is reported too, also if each call got its own
-  result. A record without the number (an earlier release, or one only `nova mcp-proxy`
+  connects in another order than at capture and then calls in another order than it connected
+  is reported too, also if each call got its own result. A record without the number (an earlier release, or one only `nova mcp-proxy`
   wrote) is counted so when, at the time of the call, another open session goes to a server of
   the same name (or both have none) and a record the call may have been served holds another
   result. The same holds when the served record has a number that is not the live session's and
   one of those records has none. This can also count a call that got its own result, also in a
-  pool of sessions to one server. **Not detected:** records without the number when the sessions are open one after
-  the other and are opened in another order than at capture, servers that swap places while the
-  program connects in the same order, and results that differ only in values masking hides. A capsule recorded before this release behind a gateway that names another
-  server in its call results holds that other name, so those calls are unmatched.
+  pool of sessions to one server.
+- **Another server version** (experimental). When the live session reports another version
+  (`serverInfo.version`) than the served record holds, and a record of the live version that
+  the call may have been served holds another result, the call is counted the same way. This
+  finds servers of one name that are connected to one after the other in another order, if
+  they report different versions.
+- **Not detected:** servers of one name, or of none, that report the same version and are
+  connected to in another order than at capture, each called before the next is connected to
+  (or in the order of connecting); the same when servers swap places behind an unchanged
+  program. Replay then sees the recorded server names, connection numbers, tool names,
+  arguments and call order, so nothing it compares differs from a faithful run, and the
+  result of one server is served to the other. It can be seen only in what the program writes
+  with it (checked as `file_effects`). Give the servers different names to rule this out.
+  Also not detected: records without the number when the sessions are open one after the
+  other and are opened in another order than at capture, and results that differ only in
+  values masking hides. A capsule recorded before this release behind a gateway that names
+  another server in its call results holds that other name, so those calls are unmatched.
 
 **Arguments are compared after secret redaction** (ADR-0306 D12.3; `record.tool`
 since slice 1, MCP since slice 4 — experimental, since v0.106.0). The capsule scanner
@@ -1456,8 +1483,11 @@ a day later is noted as time values only.
 
 **Not detected.** The replay can read `faithful` although replies were swapped:
 
-- when the request is no other record's exact request, for example when every date
-  or time in the parallel requests moved since capture;
+- under `--allow-request-changes`, when the request is no other record's exact request
+  and differs in more than dates and times, for example parallel calls with different
+  prompts that each name the current date: the request check lists the differences but
+  does not decide the verdict (without the flag each one is `model_request_mismatch`;
+  for requests that differ only in dates and times, see **Dates that all moved**);
 - when a moved date makes a request read exactly like the record it is given;
 - between two calls that finished in the order they were made, also when one request is
   exactly the other record's (a hedged request replayed on a later date);

@@ -40,17 +40,21 @@ def janusgraph_endpoint():
     try:
         import gremlin_python  # noqa: F401
         from testcontainers.core.container import DockerContainer
-        from testcontainers.core.waiting_utils import wait_for_logs
+        from testcontainers.core.wait_strategies import LogMessageWaitStrategy
     except ImportError:
         pytest.skip("gremlinpython/testcontainers not installed — skipping JanusGraph tests")
     # Pinned per deploy/IMAGE_PINS.md — keep in sync with the compose/Helm pin.
-    def ready(container: DockerContainer) -> None:
-        wait_for_logs(container, "Channel started at port 8182", timeout=150)
+    def janusgraph() -> DockerContainer:
+        box = DockerContainer("janusgraph/janusgraph:1.1.0").with_exposed_ports(8182)
+        started = LogMessageWaitStrategy("Channel started at port 8182").with_startup_timeout(150)
+        return box.waiting_for(started)
+
+    def ready(_: DockerContainer) -> None:
         time.sleep(3)  # server accepts the port before the graph is fully ready
 
     with started_container(
         "JanusGraph container",
-        lambda: DockerContainer("janusgraph/janusgraph:1.1.0").with_exposed_ports(8182),
+        janusgraph,
         ready,
     ) as container:
         host = container.get_container_host_ip()

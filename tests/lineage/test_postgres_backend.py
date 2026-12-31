@@ -35,7 +35,7 @@ from novafabric.lineage.backends.sqlite import SqliteLineageStore
 @pytest.fixture(scope="module")
 def postgres_dsn():
     try:
-        from testcontainers.postgres import PostgresContainer
+        from testcontainers.community.postgres import PostgresContainer
     except ImportError:
         pytest.skip("testcontainers not installed — skipping Postgres lineage tests")
     with started_container(

@@ -92,6 +92,21 @@ describe('reading a long run in parts', () => {
     expect(screen.queryByTestId('evidence-counts')).toBeNull();
   });
 
+  it('holds no more than the maximum of each list, and then offers no more', async () => {
+    getRun.mockImplementation(async (_id, page) => part(120_000, page));
+    render(<Detail runId="LONG" />);
+    await waitFor(() => expect(held()).toBe('10000'));
+    for (const upTo of [20_000, 30_000, 40_000, 50_000]) {
+      await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Load 10,000 more records of each' })); });
+      expect(held()).toBe(String(upTo));
+    }
+    expect(screen.queryByRole('button', { name: /more records/ })).toBeNull();
+    expect(screen.getByTestId('records-not-loaded')).toHaveTextContent(
+      'This view holds no more than 50,000 records of each list. The rest is in the run’s files: /c/LONG',
+    );
+    expect(getRun.mock.calls.every(([, p]) => p.offset + p.limit <= 50_000)).toBe(true);
+  });
+
   it('asks once for a short run, and takes an answer without page as the whole run', async () => {
     getRun.mockImplementation(async (_id, page) => part(3, page));
     const { unmount } = render(<Detail runId="LONG" />);

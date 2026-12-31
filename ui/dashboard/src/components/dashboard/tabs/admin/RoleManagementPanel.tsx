@@ -6,6 +6,7 @@ import { Panel, RegistryDb, SectionHeading, WriteConfirmDialog } from './helpers
 import { FIELD_EDGE } from '../../../../lib/fieldClass';
 import { novaCommand } from '../../../../lib/shell';
 import { ErrorBox } from '../../helpers';
+import OperationStatus from '@/components/ui/OperationStatus';
 
 const ROLES = ['reader', 'writer', 'admin', 'auditor'] as const;
 type RoleValue = (typeof ROLES)[number];
@@ -137,6 +138,7 @@ export default function RoleManagementPanel({
           >
             {assigning ? 'Assigning…' : 'Assign'}
           </button>
+          <OperationStatus busy={assigning} name="Role assignment" done={!assignErr} />
           {assignMsg && <p className="text-xs text-[var(--color-status-success)] font-mono">{assignMsg}</p>}
           {assignErr && <ErrorBox size="compact" message={assignErr} />}
         </form>
@@ -174,6 +176,7 @@ export default function RoleManagementPanel({
           >
             {revoking ? 'Revoking…' : 'Revoke'}
           </button>
+          <OperationStatus busy={revoking} name="Role revocation" done={!revokeErr} />
           {revokeMsg && <p className="text-xs text-[var(--color-status-success)] font-mono">{revokeMsg}</p>}
           {revokeErr && <ErrorBox size="compact" message={revokeErr} />}
         </form>

@@ -33,7 +33,7 @@ from novafabric.lineage.backends.sqlite import SqliteLineageStore
 @pytest.fixture(scope="module")
 def age_dsn():
     try:
-        from testcontainers.postgres import PostgresContainer
+        from testcontainers.community.postgres import PostgresContainer
     except ImportError:
         pytest.skip("testcontainers not installed — skipping AGE lineage tests")
     with started_container(

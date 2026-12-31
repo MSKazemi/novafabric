@@ -7,6 +7,7 @@ import { novaCommand, orPlaceholder } from '../../../../lib/shell';
 import EmptyState from '../../../ui/EmptyState';
 import PartNotice from '../../../ui/PartNotice';
 import { ErrorBox } from '../../helpers';
+import OperationStatus, { BusyDots } from '@/components/ui/OperationStatus';
 
 // ---------- Subject Proof panel ----------
 
@@ -76,8 +77,9 @@ export default function SubjectProofPanel() {
           disabled={loading || !subjectId.trim()}
           className="px-3 py-1.5 text-xs rounded border border-[var(--color-accent)] text-[var(--color-accent-on-tint)] bg-[color-mix(in_oklab,var(--color-accent)_10%,transparent)] hover:bg-[color-mix(in_oklab,var(--color-accent)_20%,transparent)] disabled:opacity-40 disabled:cursor-not-allowed transition-colors"
         >
-          {loading ? '…' : 'Lookup'}
+          {loading ? <BusyDots label="Lookup" /> : 'Lookup'}
         </button>
+        <OperationStatus busy={loading} name="Subject lookup" done={result != null} />
       </div>
 
       <div className="font-mono text-[10px] text-[var(--color-text-faint)] px-2 py-1 bg-[var(--color-bg-sunken)] rounded border border-[var(--color-border)]">

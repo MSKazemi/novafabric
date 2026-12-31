@@ -29,6 +29,7 @@ function inWords(names: string[]): string {
   return names.length > 1 ? `${names.slice(0, -1).join(', ')} and ${names[names.length - 1]}` : names.join('');
 }
 
+const FIELD_NAME = 'block text-xs font-medium text-[var(--color-text-muted)] mb-1';
 const NOTHING_SET: Readonly<Record<string, string>> = {};
 
 // CommandsTab renders this with key={selected.id} so React remounts on command
@@ -172,6 +173,14 @@ function CommandForm({
           if (field.visibleWhen && values[field.visibleWhen.field] !== field.visibleWhen.value) {
             return null;
           }
+          const fieldName = (
+            <>
+              <span className="font-mono">{field.label}</span>
+              {field.required && (
+                <span className="ml-1.5 text-[var(--color-status-failure)] text-[10px]">required</span>
+              )}
+            </>
+          );
 
           return (
             <div key={field.key}>
@@ -185,12 +194,12 @@ function CommandForm({
                 </div>
               )}
 
-              <label htmlFor={`cmd-field-${field.key}`} className="block text-xs font-medium text-[var(--color-text-muted)] mb-1">
-                <span className="font-mono">{field.label}</span>
-                {field.required && (
-                  <span className="ml-1.5 text-[var(--color-status-failure)] text-[10px]">required</span>
-                )}
-              </label>
+              {/* A checkbox has its own label below; a second one would name it twice. */}
+              {field.type === 'toggle' ? (
+                <span id={`cmd-name-${field.key}`} className={FIELD_NAME}>{fieldName}</span>
+              ) : (
+                <label htmlFor={`cmd-field-${field.key}`} className={FIELD_NAME}>{fieldName}</label>
+              )}
 
               {field.type === 'select' && (
                 <select
@@ -212,13 +221,14 @@ function CommandForm({
                 <label className="flex items-center gap-2 cursor-pointer">
                   <input
                     id={`cmd-field-${field.key}`}
+                    aria-labelledby={`cmd-name-${field.key} cmd-hint-${field.key}`}
                     type="checkbox"
                     disabled={field.key in set}
                     checked={values[field.key] === 'true'}
                     onChange={(e) => setField(field.key, e.target.checked ? 'true' : '')}
                     className="accent-[var(--color-accent)] w-3.5 h-3.5"
                   />
-                  <span className="text-xs text-[var(--color-text-muted)]">
+                  <span id={`cmd-hint-${field.key}`} className="text-xs text-[var(--color-text-muted)]">
                     {field.offFlag ? `On by default. Clear it to write ${field.offFlag}.` : 'Enable'}
                   </span>
                 </label>

@@ -20,6 +20,7 @@ a location.
 
 from __future__ import annotations
 
+import errno
 import logging
 import os
 import sqlite3
@@ -230,7 +231,13 @@ class FilesystemCapsuleStore:
         if dest.exists():
             raise CapsuleAlreadyStoredError(run_id)
         fsync_tree(staged)
-        os.rename(staged, dest)
+        try:
+            os.rename(staged, dest)
+        except OSError as exc:
+            # Another upload of this run published since the check above.
+            if exc.errno not in (errno.ENOTEMPTY, errno.EEXIST):
+                raise
+            raise CapsuleAlreadyStoredError(run_id) from exc
         fsync_dir(dest.parent)
         return dest
 

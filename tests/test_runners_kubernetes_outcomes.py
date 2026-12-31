@@ -152,3 +152,52 @@ def test_the_capsule_does_not_state_an_exit_code_nobody_saw(tmp_path: Path) -> N
     assert manifest["status"] == "aborted"
     assert manifest["error"]["type"] == "OutcomeUnknown"
     assert "placeholder" in manifest["error"]["message"]
+
+
+_GONE = b'Error from server (NotFound): jobs.batch "nova-01run" not found'
+
+
+def _deleting_kubectl(*answers: str) -> tuple[Any, list[list[str]]]:
+    """``get job`` answers in turn with ``running``, ``gone`` or ``succeeded``; the last repeats."""
+    calls: list[list[str]] = []
+    left = list(answers)
+
+    def fake(argv: list[str], **_: Any) -> subprocess.CompletedProcess[bytes]:
+        calls.append(argv)
+        if argv[1:3] == ["get", "job"]:
+            answer = left.pop(0) if len(left) > 1 else left[0]
+            if answer == "gone":
+                return subprocess.CompletedProcess(argv, 1, b"", _GONE)
+            status = {"succeeded": 1} if answer == "succeeded" else {"active": 1}
+            return subprocess.CompletedProcess(argv, 0, json.dumps({"status": status}).encode(), b"")
+        if argv[1:3] == ["get", "pods"]:
+            out = b'{"items": []}' if argv[-1] == "json" else b""
+            return subprocess.CompletedProcess(argv, 0, out, b"")
+        return subprocess.CompletedProcess(argv, 0, b"", b"")
+
+    return fake, calls
+
+
+def test_a_job_deleted_by_someone_else_is_killed_with_an_unknown_exit_code(
+    tmp_path: Path,
+) -> None:
+    fake, calls = _deleting_kubectl("running", "gone")
+
+    result = _run(tmp_path, fake)
+
+    assert result.runner_status == "killed"
+    assert result.exit_code == 1
+    error = result.runner_error or ""
+    assert "was deleted before it was seen to finish" in error
+    assert "exit code is unknown" in error
+    # The wait ends at the second NotFound in a row, not at the run's timeout.
+    assert sum(argv[1:3] == ["get", "job"] for argv in calls) == 3
+
+
+def test_one_not_found_answer_is_not_a_deleted_job(tmp_path: Path) -> None:
+    fake, _ = _deleting_kubectl("running", "gone", "succeeded")
+
+    result = _run(tmp_path, fake)
+
+    assert result.runner_status == "completed"
+    assert "was deleted" not in (result.runner_error or "")

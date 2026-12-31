@@ -568,8 +568,9 @@ or written.
   attempts.
 - **Long runs are read in parts** *(experimental)*. The first 1,000 records of each kind are shown
   at once, and the view reads on up to 10,000 by itself. A longer run says how many of its records
-  are loaded and has a button for the next 10,000. The Trace view stops after the first 1,000 (see
-  [Long traces](#long-traces)). A link to an event that is not loaded yet reads on, up to 50,000
+  are loaded and has a button for the next 10,000. The view holds no more than 50,000 records of
+  each kind; past that it says so and names the run's files. The Trace view stops after the first
+  1,000 (see [Long traces](#long-traces)). A link to an event that is not loaded yet reads on, up to 50,000
   records of each kind, until the event is there. Until all are loaded, a view that finds no
   failed call says that one may be missing, and a linked event that is not there may be in the
   part not loaded. If the run changes meanwhile, the view asks you to read it again instead of
@@ -1194,6 +1195,8 @@ is selected.
   not carry it.
 - **From Runs to Lineage.** Below the run's header, **Lineage graph** opens the Lineage tab scoped
   to that run's node (`?tab=lineage&run=<id>&lineage_focus=run:<id>`), keeping the event.
+  Lineage records runs, assets and files, not single events, so the graph is of the whole run;
+  when an event is selected the bar says so.
 - **From Lineage back.** When the Lineage tab's URL names a run, a bar at the top shows it and
   links back to its **Run** (Inspect), **Events** (only when an event is selected) and
   **Evidence (verification)** views. It also says how many of the *loaded* edges touch that run.
@@ -1431,6 +1434,8 @@ API: `GET /api/alerts/recent` rows carry four additive, nullable fields: `capsul
 | Storage, WORM setup check | the bucket's default Object Lock retention at the moment the button is pressed | no object is read back; no history |
 | Storage and Infra, object store | chunk count and total size of chunk files in the local store folder (NovaFabric does not write them, so a dash is usual; never a count of an S3 bucket's contents) | no per-chunk list. The WORM score, chain head and put p99 are not collected, so neither view has a tile for them (`GET /api/storage/stats` still returns the three keys as `null`). The manifest chain below lists only the newest record of the newest chains |
 | Storage and Infra, collector | the summary an external writer put in the health file | the events behind spool lag, signing p99 and events/sec |
+| Home, System Health marks | a key folder exists, an `opa` program is on the server's `PATH`, a signing profile loads | nothing is signed or evaluated, so a green mark is not a working part |
+| Analytics tiles | sums over the runs index for the chosen days; *failed* is every recorded status other than success; *worst daily p95* is the highest per-day value | the tiles open nothing; the charts and table below show each day. A run with no recorded duration is left out of the percentiles |
 
 The Infra **Backups** card lists the backup sets its count covers, and says when that list is partial. Covered by `tests/unit/metric-limits.test.tsx`.
 
@@ -3095,6 +3100,12 @@ keep working either way.
   see: the replay workspace's start button reads "Run in dashboard: *mode* (asks for
   confirmation)" or "… (not permitted)", and the triage panel's claimed-run link reads "Open
   in the Run Explorer (not verified): Run *run id*".
+- **Long operations say that they started and how they ended.** Exports, report and proof
+  generation, comparisons, validations, scans, lineage and policy queries, reindexing and
+  migration announce "*<operation>*: in progress." and then "*<operation>*: finished.", or the
+  verdict (a valid or invalid spec, passed or failed policy tests). A failure is spoken by the
+  error box. A busy button that shows only dots keeps its label as its name. Views that read
+  again by themselves announce nothing on each read.
 - **Triage panel loads are announced.** One polite status region in **Linked runs** says
   "Loading 2 linked runs…" and then "Loaded 1 of 2 linked runs; 1 could not be loaded." The
   per-run lines are not live regions of their own, so nothing is spoken twice.

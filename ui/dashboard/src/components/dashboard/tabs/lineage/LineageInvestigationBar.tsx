@@ -56,6 +56,12 @@ export default function LineageInvestigationBar({ edges, truncated, onInvestigat
         current="lineage"
         onOpen={onInvestigate}
       />
+      {eventKey && (
+        <p className="text-2xs text-[var(--color-text-faint)]" data-testid="lineage-investigation-event">
+          Lineage records runs, assets and files, not single events: these edges are of the whole run, and
+          show nothing about what the selected event used or caused.
+        </p>
+      )}
       <p className="text-2xs text-[var(--color-text-faint)]" data-testid="lineage-investigation-coverage">
         {touching > 0
           ? `${touching} loaded edge${touching === 1 ? '' : 's'} touch${touching === 1 ? 'es' : ''} this run.`

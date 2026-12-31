@@ -46,6 +46,7 @@ def agent(
     variant: Mapping[str, Any] | None = None,
     session_id: str | None = None,
     session_sequence: int | None = None,
+    system_id: str | None = None,
 ) -> Callable[[F], F]:
     """Capture decorator.
 
@@ -70,10 +71,13 @@ def agent(
     (create one with ``nova session new``). The ``NOVAFABRIC_SESSION_ID`` /
     ``NOVAFABRIC_SESSION_SEQUENCE`` env vars take precedence over these
     arguments. Absent = a standalone run (today's behavior).
+
+    ``system_id`` (experimental) names the system this run belongs to; the
+    ``NOVAFABRIC_SYSTEM_ID`` env var takes precedence over this argument.
     """
     def decorator(fn: F) -> F:
         store = None if capsule_dir is None else Path(capsule_dir)
-        tags = _Tags(deployment_environment, variant, session_id, session_sequence)
+        tags = _Tags(deployment_environment, variant, session_id, session_sequence, system_id)
 
         if inspect.iscoroutinefunction(fn):
             # eval-adapters-query-03: an async agent must be awaited *inside* the
@@ -321,6 +325,7 @@ class _Tags:
     variant: Mapping[str, Any] | None
     session_id: str | None
     session_sequence: int | None
+    system_id: str | None
 
 
 def _outcome(exc: BaseException | None) -> tuple[int, dict[str, Any] | None]:
@@ -557,6 +562,7 @@ def _resolve_tags(tags: _Tags) -> dict[str, Any]:
     """The additive optional manifest fields (absent = unchanged manifest)."""
     from novafabric.capture.deployment_env import resolve_deployment_environment
     from novafabric.capture.session import resolve_session_membership
+    from novafabric.capture.system_id import resolve_system_id
     from novafabric.capture.variant import resolve_variant_attribution
 
     out: dict[str, Any] = {}
@@ -565,6 +571,9 @@ def _resolve_tags(tags: _Tags) -> dict[str, Any]:
     if deployment_env is not None:
         out["deployment_environment"] = deployment_env.value
         out["environment_source"] = deployment_env.source
+    system = resolve_system_id(sdk_value=tags.system_id)
+    if system is not None:
+        out["system_id"] = system
     # ADR-0116: variant attribution, record-only — copied verbatim, never derived.
     variant_attr = resolve_variant_attribution(sdk_values=tags.variant)
     if variant_attr is not None:

@@ -91,10 +91,18 @@ export default function AssetList({
       {/* Lifecycle action table — BL-5: virtual scroll to collapse DOM at 10K rows */}
       {visibleAssets.length > 0 && (
         <div className="relative rounded-lg border border-[var(--color-border)] bg-[var(--color-bg-raised)] overflow-x-auto">
-          {/* Both tables share these widths. On a narrow screen they scroll sideways together. */}
-          <div className="min-w-[800px]">
-          <table className="w-full text-xs" style={{ tableLayout: 'fixed' }}>
-            <thead className="border-b border-[var(--color-border)] bg-[var(--color-bg-sunken)]">
+          {/* One table, so a screen reader knows each cell's column. The column names stay
+              above the rows while they scroll; a narrow screen scrolls both sideways. */}
+          <div
+            ref={tableContainerRef}
+            className="min-w-[800px]"
+            style={{ overflowY: 'auto', maxHeight: 600 }}
+          >
+          <table className="w-full text-xs" style={{ display: 'block' }}>
+            <thead
+              className="border-b border-[var(--color-border)] bg-[var(--color-bg-sunken)]"
+              style={{ display: 'table', width: '100%', tableLayout: 'fixed', position: 'sticky', top: 0, zIndex: 1 }}
+            >
               <tr>
                 <th className="w-8 px-2">
                   <input
@@ -115,12 +123,6 @@ export default function AssetList({
                 <th className="text-right px-4 py-2 text-[10px] uppercase tracking-wider text-[var(--color-text-faint)] font-medium w-80">Actions</th>
               </tr>
             </thead>
-          </table>
-          <div
-            ref={tableContainerRef}
-            style={{ overflowY: 'auto', maxHeight: 600 }}
-          >
-            <table className="w-full text-xs" style={{ tableLayout: 'fixed' }}>
               <tbody style={{ display: 'block', position: 'relative', height: rowVirtualizer.getTotalSize() }}>
                 {rowVirtualizer.getVirtualItems().map(virtualRow => {
                   const a = visibleAssets[virtualRow.index];
@@ -230,8 +232,7 @@ export default function AssetList({
                   );
                 })}
               </tbody>
-            </table>
-          </div>
+          </table>
           </div>
         </div>
       )}

@@ -130,7 +130,7 @@ def postgres_url():
         return
 
     try:
-        from testcontainers.postgres import PostgresContainer
+        from testcontainers.community.postgres import PostgresContainer
     except ImportError:
         pytest.skip("testcontainers not installed — skipping Postgres integration tests")
 

@@ -7,6 +7,7 @@ import type { AssetDiffResult } from '../../../../lib/api';
 import { FIELD_EDGE } from '../../../../lib/fieldClass';
 import { novaCommand } from '../../../../lib/shell';
 import LoadError from '../../../ui/LoadError';
+import OperationStatus from '@/components/ui/OperationStatus';
 
 export default function CompareVersionsDialog({
   assetName,
@@ -88,6 +89,7 @@ export default function CompareVersionsDialog({
         >
           {busy ? 'Comparing…' : 'Compare'}
         </button>
+        <OperationStatus busy={busy} name="Version comparison" done={result != null} />
 
         {/* Error */}
         {error && (

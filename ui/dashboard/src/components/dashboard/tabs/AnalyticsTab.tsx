@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, useId } from 'react'
 import { api, type AnalyticsBucket, type AnalyticsSummary, type QueryPanelResult } from '../../../lib/api';
 import { isRefusal } from '../../../lib/freshness';
 import CapabilityGate from '../../ui/CapabilityGate';
+import { ANALYTICS_LIMIT } from '../../../lib/metricLimits';
 import { FEATURE_CAPABILITY } from '../../../lib/featureGate';
 import { readFailureText } from '../../../lib/capabilityState';
 import { askIndexed, queryFailureText } from '../../../lib/queryFailure';
@@ -526,6 +527,7 @@ export default function AnalyticsTab() {
             <StatTile label="model calls" value={`${atLeast}${data.totals.model_call_count}`} sub={`${atLeast}${data.totals.tool_call_count} tool calls`} />
             <StatTile label="worst daily p95" value={overall?.worstP95 ?? '—'} sub="run duration" />
           </div>
+          <p className="text-[10px] text-[var(--color-text-faint)]">{ANALYTICS_LIMIT}</p>
           {showTable ? (
             <BucketsTable buckets={data.buckets} />
           ) : (

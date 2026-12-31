@@ -19,6 +19,7 @@ import { FEATURE_CAPABILITY, mayRead } from '../../../lib/featureGate';
 import { novaCommand, orPlaceholder, pathWord, placeholder } from '../../../lib/shell';
 import { readFailureText } from '../../../lib/capabilityState';
 import { isRefusal } from '../../../lib/freshness';
+import OperationStatus, { BusyDots } from '@/components/ui/OperationStatus';
 
 const LIMIT_OPTIONS = [
   { label: '50', value: 50 },
@@ -203,8 +204,9 @@ function QueryPanel({ onClose, assets, runIds, edgeTypeFilter }: { onClose: () =
           disabled={isTimeTravelQueryDisabled}
           className="px-3 py-1.5 text-xs rounded border border-[var(--color-accent)] text-[var(--color-accent-on-tint)] bg-[color-mix(in_oklab,var(--color-accent)_10%,transparent)] hover:bg-[color-mix(in_oklab,var(--color-accent)_20%,transparent)] disabled:opacity-40 disabled:cursor-not-allowed transition-colors"
         >
-          {loading ? '…' : 'Query'}
+          {loading ? <BusyDots label="Query" /> : 'Query'}
         </button>
+        <OperationStatus busy={loading} name="Lineage query" done={result != null} />
       </div>
 
       {/* Time-travel: datetime-local input */}
@@ -604,6 +606,7 @@ function ProvJsonExportPanel({ runIds }: { runIds: string[] }) {
         >
           {loading ? 'Exporting…' : 'Export PROV-JSON'}
         </button>
+        <OperationStatus busy={loading} name="PROV-JSON export" done={result != null} />
       </div>
 
       <p className="text-[10px] text-[var(--color-text-faint)]">

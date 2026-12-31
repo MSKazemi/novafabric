@@ -6,6 +6,7 @@ import ActionGateNote, { useActionAvailability } from '../../../ui/ActionGateNot
 import { FEATURE_CAPABILITY } from '../../../../lib/featureGate';
 import { novaCommand, placeholder } from '../../../../lib/shell';
 import { ErrorBox } from '../../helpers';
+import OperationStatus from '@/components/ui/OperationStatus';
 
 // ---------- AIBOM generate panel (nova aibom generate — cap-008) ----------
 
@@ -64,6 +65,7 @@ export default function AibomGeneratePanel({ runIds }: { runIds: string[] }) {
         >
           {loading ? 'Generating…' : 'Generate'}
         </button>
+        <OperationStatus busy={loading} name="AI-SBOM generation" done={result != null} />
       </div>
       <ActionGateNote availability={gate} />
 

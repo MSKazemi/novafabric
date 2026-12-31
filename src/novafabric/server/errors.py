@@ -147,7 +147,15 @@ class StorageWriteError(Exception):
         """The refusal for a ``DeleteFailedError`` that left the capsule as it was."""
         if getattr(exc, "code", None) != "delete_failed":
             return None  # the rollback failed too: that needs an operator, not a retry
-        return cls.of(exc.__cause__, deleting=True)
+        from novafabric.retention.holds import HoldLockError  # noqa: PLC0415
+        from novafabric.serve.refusal_text import hold_lock_refusal  # noqa: PLC0415
+
+        cause = exc.__cause__
+        if isinstance(cause, HoldLockError):  # says which lock file, and what to change
+            refused = cls.of(cause, deleting=True) or cls(full=False, deleting=True)
+            refused.args = (f"Nothing was deleted. {hold_lock_refusal(cause)}",)
+            return refused
+        return cls.of(cause, deleting=True)
 
 
 class PreconditionFailedError(Exception):

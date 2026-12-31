@@ -29,6 +29,7 @@ import { FEATURE_CAPABILITY } from '../../../lib/featureGate';
 import { FIELD_EDGE } from '../../../lib/fieldClass';
 import PartNotice from '../../ui/PartNotice';
 import { useOutage } from '../../../lib/useOutage';
+import { openIncidentBadge } from '../incidents/openBadge';
 
 const NEXT_STATUS: Record<string, IncidentTarget | null> = { open: 'reported', reported: 'closed', closed: null };
 
@@ -37,9 +38,10 @@ function sevColor(sev: string): string {
     : sev === 'medium' ? 'var(--color-status-warning)' : 'var(--color-text-muted)';
 }
 
-/** `onCountChange(undefined)` withdraws the open count: the last read did not establish one. */
+/** `onCountChange(undefined)` withdraws the open count: the last read did not establish one.
+ * A string ("3+") is a lower bound, from a capped list. */
 export default function IncidentsTab({ onCountChange, serverReachable = true }: {
-  onCountChange?: (n: number | undefined) => void;
+  onCountChange?: (n: number | string | undefined) => void;
   serverReachable?: boolean;
 }) {
   const [incidents, setIncidents] = useState<IncidentView[]>([]);
@@ -132,7 +134,7 @@ export default function IncidentsTab({ onCountChange, serverReachable = true }: 
         setTotal(page.truncated === true && typeof page.total === 'number' ? page.total : null);
         setCovers(incidentWindow(list, page, Date.now()));
         setIncomplete(page.truncated !== false);
-        onCountChange?.(list.filter((i) => i.status !== 'closed').length);
+        onCountChange?.(openIncidentBadge(list, page.truncated));
       })
       .catch((e) => {
         if (mine !== attempt.current) return;

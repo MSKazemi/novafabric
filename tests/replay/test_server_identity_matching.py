@@ -544,3 +544,110 @@ def test_captured_sequential_calls_to_two_servers_of_one_name(
     else:
         assert result.exit_code == 0, (result.output, report)
         assert report["fidelity"]["verdict"] == "faithful", report["fidelity"]
+
+
+def _versioned(session: int, version: str, text: str, *, ident: str, at: float) -> Any:
+    record = _on(session, text, ident=ident, at=at)
+    record["mcp"]["server_version"] = version
+    return record
+
+
+@pytest.mark.parametrize(
+    ("recorded", "live", "uncertain"),
+    [
+        # The first connection now goes to the server the second one went to.
+        (("1", "2"), ("2", "1"), True),
+        (("1", "2"), ("1", "2"), False),
+        # Nothing tells the two apart, so a swap looks like the recorded run.
+        (("1", "1"), ("1", "1"), False),
+        # Both servers upgraded since capture: no record holds the live version.
+        (("1", "2"), ("3", "3"), False),
+        # No version to compare, on either side.
+        (("unknown", "2"), ("2", "unknown"), False),
+    ],
+)
+def test_a_connection_that_reports_another_connections_version_is_uncertain(
+    recorded: tuple[str, str], live: tuple[str, str], uncertain: bool
+) -> None:
+    matcher = ToolCallMatcher([
+        _versioned(1, recorded[0], "of one", ident="1", at=0),
+        _versioned(2, recorded[1], "of other", ident="2", at=2),
+    ])
+    for session, version in enumerate(live, start=1):
+        match = matcher.match(None, "status", {}, server="s", session=session, version=version)
+        assert match.answer_uncertain is uncertain
+
+
+def test_another_version_with_the_same_answer_is_not_uncertain() -> None:
+    matcher = ToolCallMatcher([
+        _versioned(1, "1", "same", ident="1", at=0),
+        _versioned(2, "2", "same", ident="2", at=2),
+    ])
+    match = matcher.match(None, "status", {}, server="s", session=1, version="2")
+    assert not match.answer_uncertain
+
+
+_ONE_AFTER_THE_OTHER_AGENT = r'''
+import asyncio, os, sys
+from mcp.server.fastmcp import FastMCP
+from mcp.shared.memory import create_connected_server_and_client_session as connect
+
+
+def server(which):
+    s = FastMCP("twin")
+    s._mcp_server.version = which if sys.argv[1] == "versions" else "1"
+
+    @s.tool()
+    async def status() -> str:
+        return f"status of {which}"
+
+    return s
+
+
+async def main():
+    answers = []
+    for which in ["two", "one"] if os.path.exists("swap") else ["one", "two"]:
+        async with connect(server(which)) as session:
+            answers.append((await session.call_tool("status", {})).content[0].text)
+    print("".join(sorted(answers)))
+
+
+asyncio.run(main())
+'''
+
+
+@pytest.mark.parametrize(
+    ("servers", "swapped", "exit_code"),
+    [
+        ("versions", False, 0),
+        ("versions", True, 4),
+        # A stated limit: the replay sees the same names, numbers and calls as at capture.
+        ("alike", True, 0),
+    ],
+)
+def test_servers_of_one_name_opened_one_after_the_other_in_another_order(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, servers: str, swapped: bool, exit_code: int
+) -> None:
+    pytest.importorskip("mcp")
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.delenv("NOVA_CAPTURE_LEVEL", raising=False)
+    agent = tmp_path / "agent.py"
+    agent.write_text(_ONE_AFTER_THE_OTHER_AGENT)
+    runs, replays = tmp_path / "runs", tmp_path / "replays"
+    captured = _runner.invoke(
+        app, ["capture", "--output-dir", str(runs), sys.executable, str(agent), servers]
+    )
+    assert captured.exit_code == 0, captured.output
+    (capsule,) = [p for p in runs.iterdir() if (p / "capsule.yaml").exists()]
+    if swapped:
+        (tmp_path / "swap").touch()
+
+    result = _runner.invoke(
+        app, ["replay", str(capsule), "-o", str(replays), "--require-faithful"]
+    )
+
+    (made,) = list(replays.iterdir())
+    report = yaml.safe_load((made / "replay_result.yaml").read_text())
+    assert result.exit_code == exit_code, (result.output, report)
+    uncertain = report["replay_contract"].get("tool_calls_answer_uncertain", 0)
+    assert uncertain == (2 if exit_code else 0), report
