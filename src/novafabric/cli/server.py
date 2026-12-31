@@ -1636,7 +1636,12 @@ def api_key_list_cmd(
 
 @api_key_app.command("revoke")
 def api_key_revoke_cmd(
-    key_id: Annotated[str, typer.Argument(help="Public key_id to revoke.")],
+    key_id: Annotated[
+        str,
+        typer.Argument(
+            help="Public key_id to revoke. An id that starts with - goes last, after --."
+        ),
+    ],
     revoked_by: Annotated[
         str,
         typer.Option("--revoked-by", help="Actor recorded in the audit log."),
@@ -1677,7 +1682,12 @@ def api_key_revoke_cmd(
 
 @api_key_app.command("rotate")
 def api_key_rotate_cmd(
-    key_id: Annotated[str, typer.Argument(help="Public key_id to rotate.")],
+    key_id: Annotated[
+        str,
+        typer.Argument(
+            help="Public key_id to rotate. An id that starts with - goes last, after --."
+        ),
+    ],
     overlap_seconds: Annotated[
         Optional[int],  # noqa: UP007
         typer.Option(

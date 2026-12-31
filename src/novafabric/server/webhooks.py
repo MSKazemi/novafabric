@@ -690,6 +690,19 @@ def _row_to_record(row: sqlite3.Row | dict[str, Any]) -> dict[str, Any]:
     return d
 
 
+def _generate_hook_id() -> str:
+    """A ``hook_id`` that is safe to type as a CLI argument.
+
+    ``secrets.token_urlsafe`` also draws ``-``, and Click reads an argument that starts
+    with one as an option. Drawn again until the first character is a letter or digit,
+    as for API key ids (:func:`novafabric.server.api_keys._generate_key_id`).
+    """
+    while True:
+        hook_id = secrets.token_urlsafe(6)
+        if hook_id[:1].isalnum():
+            return hook_id
+
+
 def create_webhook(
     url: str,
     *,
@@ -727,7 +740,7 @@ def create_webhook(
     _make_owner_only(db_path)
     try:
         for _ in range(5):
-            hook_id = secrets.token_urlsafe(6)
+            hook_id = _generate_hook_id()
             ciphertext, kek_ref = _seal_secret(
                 f"{SECRET_PREFIX}{hook_id}_{secret_part}", wrapping_backend
             )

@@ -13295,7 +13295,8 @@ nova server api-key revoke a1b2c3d4
 ```
 
 Arguments:
-- `KEY_ID` (required) — the public key identifier shown by `create` and `list`
+- `KEY_ID` (required) — the public key identifier shown by `create` and `list`. An id that starts
+  with `-` (only earlier releases made one) goes last, after `--`
 
 Options:
 - `--revoked-by TEXT` — actor recorded in the audit log (default: `cli`)
@@ -13329,7 +13330,8 @@ nova server api-key rotate a1b2c3d4 --overlap-seconds 3600
 ```
 
 Arguments:
-- `KEY_ID` (required) — the public key identifier to rotate
+- `KEY_ID` (required) — the public key identifier to rotate. An id that starts with `-` goes last,
+  after `--`
 
 Options:
 - `--overlap-seconds INT` — overlap window in seconds (0 to 3153600000, 100 years) during which BOTH keys
@@ -13381,6 +13383,13 @@ nova server workspace show <ws-id> --server https://nova.example.com --json
 nova server service-account list --server https://nova.example.com
 nova server webhook list --server https://nova.example.com
 nova server webhook deliveries <hook-id> --server https://nova.example.com --status failed --limit 20
+```
+
+New webhook ids start with a letter or digit. An earlier release could give one that starts with `-`,
+which would be read as an option: put it last, after `--`:
+
+```bash
+nova server webhook deliveries --server https://nova.example.com -- <hook-id>
 ```
 
 Options (all five):

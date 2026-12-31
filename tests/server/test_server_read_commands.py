@@ -9,6 +9,8 @@ sees with binding enforcement on.
 from __future__ import annotations
 
 import json
+import secrets
+import sqlite3
 from pathlib import Path
 from typing import Any
 
@@ -17,6 +19,7 @@ import pytest
 pytest.importorskip("fastapi")
 pytest.importorskip("httpx")
 
+import click  # noqa: E402
 import httpx  # noqa: E402
 from fastapi.testclient import TestClient  # noqa: E402
 from typer.testing import CliRunner  # noqa: E402
@@ -380,3 +383,57 @@ def test_a_token_sent_unencrypted_to_another_machine_is_warned_about(
     assert ("unencrypted" in result.stderr) is warned
     assert "t0k3n" not in result.output
     assert json.loads(result.stdout) == {"workspaces": [], "truncated": False}
+
+
+def test_a_new_webhook_id_never_starts_with_a_hyphen(
+    server: _Server, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    drawn = iter(["-a6QDiGt", "c6QDiGtA"])
+    real = secrets.token_urlsafe
+    monkeypatch.setattr(
+        webhooks.secrets, "token_urlsafe", lambda n: next(drawn) if n == 6 else real(n)
+    )
+
+    secret, record = webhooks.create_webhook(
+        "https://hooks.example.com/new", actor="t", allow_internal_targets=True,
+        db_path=server.db,
+    )
+
+    assert record["hook_id"] == "c6QDiGtA"
+    assert secret.startswith("nvwh_c6QDiGtA_")
+
+
+@pytest.mark.parametrize("old_id", ["-a6QDiGt", "_a6QDiGt"])
+def test_an_older_webhook_id_that_starts_with_a_sign_is_read_after_two_dashes(
+    server: _Server, old_id: str
+) -> None:
+    # Earlier releases could give such an id.
+    with sqlite3.connect(server.db) as conn:
+        for table in ("webhooks", "webhook_deliveries"):
+            conn.execute(
+                f"UPDATE {table} SET hook_id = ? WHERE hook_id = ?",  # noqa: S608
+                (old_id, server.hook["ml"]),
+            )
+    token = server.key(["auditor"])
+
+    result = runner.invoke(
+        app,
+        ["server", "webhook", "deliveries", "--server", _BASE, "--token", token,
+         "--", old_id],
+    )
+
+    assert result.exit_code == 0, result.output
+    assert "delivered" in result.output
+
+
+@pytest.mark.parametrize(
+    "command",
+    [["webhook", "deliveries"], ["api-key", "revoke"], ["api-key", "rotate"]],
+    ids=" ".join,
+)
+def test_the_help_says_how_to_pass_an_id_that_starts_with_a_hyphen(command: list[str]) -> None:
+    result = runner.invoke(app, ["server", *command, "--help"])
+
+    # The help can be styled and boxed: compare the words alone.
+    words = click.unstyle(result.output).replace("\u2502", " ").split()
+    assert "starts with - goes last, after --" in " ".join(words)
