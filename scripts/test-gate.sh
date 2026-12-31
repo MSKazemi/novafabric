@@ -14,6 +14,8 @@
 #   main    a push to main: `scoped` is upgraded to full — main gets no
 #           import-closure guesses; a docs-only change still runs the docs tier
 #   full    a tag push, or a push whose refs are unknown: always the full suite
+# A public push of tags alone is also satisfied by a full pass recorded in the ledger for
+# exactly these files, not only by this worktree's last stamp.
 # CI runs the whole suite on every PR and on main regardless.
 #
 # WHY THIS EXISTS AS A SCRIPT AND NOT ONLY INSIDE THE pre-push HOOK
@@ -188,6 +190,14 @@ if [ "$STAMP_DIGEST" = "$DIGEST" ] && [ "$STAMP_TIER" = "full" ]; then
   exit 0
 fi
 
+# The stamp remembers only this worktree's last run; the ledger remembers every full pass. The
+# push hook sets the variable only for a public push of tags alone, so a push that carries a
+# branch or main is judged as before. Another digest or tier falls through to the normal gate.
+if [ "$REQUIRE" = "full" ] && [ "${NOVA_GATE_PUBLIC_TAG_PUSH:-}" = 1 ] && _ledger_has_full "$DIGEST"; then
+  echo "test-gate: a full pass is recorded for exactly these files — the tag push is satisfied" >&2
+  exit 0
+fi
+
 # Without a venv (a fresh worktree) `uv run` creates one; --all-extras, because the
 # suite imports extras that a bare `uv run` leaves out.
 PY=".venv/bin/python"
@@ -288,7 +298,8 @@ fi
 #
 # Unsetting them makes the suite see the default .git (public), which is what
 # "publicly tracked" means in those guards, and matches how the suite runs everywhere else.
-CLEAN_ENV=(env -u FORCE_COLOR -u COLORTERM -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE)
+CLEAN_ENV=(env -u FORCE_COLOR -u COLORTERM -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE
+           -u NOVA_GATE_PUBLIC_TAG_PUSH)
 
 if [ "$TIER" = "full" ]; then
   echo "test-gate: running make test-fast with $PYTEST_XDIST_AUTO_NUM_WORKERS workers (sized again if it waits for the pool)" >&2

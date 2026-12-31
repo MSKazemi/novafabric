@@ -322,6 +322,12 @@ recorded full pass matches its files, the hook stops and says so: record a pass 
 test-gate`, or the maintainers' CI-parity run on the exact commit), or set
 `NOVA_GATE_LAPTOP_FULL=1` for that push to run the suite inside the hook.
 
+**A tag push can use a recorded full pass** *(works today)*. A push of tags alone, from the public
+repository, is satisfied when the ledger (`nova-gate-evidence` in the git directory) holds a `full`
+entry for exactly the files checked out: the same contents, names and executable bits. It does not
+matter which worktree or machine run recorded it. A push that also carries a branch or `main`, and
+any other difference, is judged as before. The stamp alone still counts for every push.
+
 **The hook refuses untracked files under `src/`, `tests/` and `scripts/`** *(works today)*: the
 tests would read them, but the push does not contain them. Commit, remove or ignore them.
 

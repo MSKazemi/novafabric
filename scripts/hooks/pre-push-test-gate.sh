@@ -58,6 +58,23 @@ if [ -n "$REFS" ] && [ -e .git ]; then
     fi
   done <<<"$REFS"
 fi
+# A public push of tags alone may also use a recorded full pass of the same files (see
+# test-gate.sh). Set on every push, so a variable left in a shell cannot widen another one.
+TAG_PUSH=0
+if [ -n "$REFS" ]; then
+  while read -r _lref lsha rref _rsha; do
+    [ -n "$rref" ] || continue
+    case "$lsha" in *[!0]*) ;; *) continue ;; esac
+    case "$rref" in
+      refs/tags/*) TAG_PUSH=1 ;;
+      *) TAG_PUSH=0; break ;;
+    esac
+  done <<<"$REFS"
+fi
+# Only the public history: the private one has its own rule for its public files.
+common=$(git rev-parse --path-format=absolute --git-common-dir 2>/dev/null) || common=""
+[ "$(basename "${common:-unknown}")" = ".git" ] || TAG_PUSH=0
+export NOVA_GATE_PUBLIC_TAG_PUSH="$TAG_PUSH"
 export NOVA_GATE_REQUIRE="$REQUIRE"
 export NOVA_GATE_FROM_PUSH=1  # the gate refuses an unasked long run on this machine
 echo "pre-push: this push accepts gate tier: $REQUIRE" >&2
