@@ -33,6 +33,7 @@ export default function ApiKeysPanel() {
 
   const load = useCallback(async () => {
     setErr(null);
+    setCutFrom(null);
     try {
       const r: ApiKeysResponse = await api.adminApiKeys();
       if (r.keys === null || r.keys === undefined) {

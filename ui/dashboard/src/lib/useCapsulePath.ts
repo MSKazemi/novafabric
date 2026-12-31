@@ -11,7 +11,7 @@ export function useCapsulePath(runId: string | null): string | null {
     Promise.resolve()
       .then(() => api.getRunManifest(runId))
       .then((run) => { if (current && run.capsule_path) setFound({ runId, path: run.capsule_path }); })
-      .catch(() => {});
+      .catch(() => { if (current) setFound(null); });
     return () => { current = false; };
   }, [runId]);
   return found && found.runId === runId ? found.path : null;

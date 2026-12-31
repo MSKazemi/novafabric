@@ -242,6 +242,7 @@ export function useRegistryActions({
       setApprovalsError(null);
     } catch (e) {
       setApprovals([]);
+      setApprovalsCutFrom(null);
       setApprovalsError(`Approval recorded, but the list could not be reloaded: ${(e as Error).message}`);
     } finally { setApproveBusy(false); }
   }, [approvalAsset, approveRole, approveNote, onFlash]);
