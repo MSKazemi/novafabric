@@ -205,6 +205,7 @@ def test_a_real_capture_with_no_calls_records_no_event(tmp_path: Path) -> None:
         "reranker_events.jsonl",
         "vector_retrievals.jsonl",
         "a2a-tasks.jsonl",
+        "agentcore-invocations.jsonl",
         "bedrock-traces.jsonl",
     ],
 )

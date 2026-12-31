@@ -17,7 +17,7 @@ from novafabric.capture._content_projection import NOT_RECORDED_TEXT, WITHHELD_T
 from novafabric.capture._tool_codec import CONTENT_EXT
 
 #: The streams an adapter writes through its run's content policy.
-ADAPTER_STREAMS = ("a2a-tasks.jsonl", "bedrock-traces.jsonl")
+ADAPTER_STREAMS = ("a2a-tasks.jsonl", "agentcore-invocations.jsonl", "bedrock-traces.jsonl")
 
 #: Why two records' content digests cannot be compared.
 NOT_COMPARABLE_OTHER_KEY = "digest from another installation"

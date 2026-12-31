@@ -9586,7 +9586,8 @@ A recorded event is a record in any of these streams: `model-calls.jsonl`, `tool
 `assets.jsonl`, `tool-permission-events.jsonl`, `file_events.jsonl`, `network_events.jsonl`,
 `human_approvals.jsonl`, `state_transitions.jsonl`, `memory_operations.jsonl`,
 `guardrail_events.jsonl`, `evaluator_events.jsonl`, `reranker_events.jsonl`,
-`vector_retrievals.jsonl`, `gateway_receipts.jsonl`, `a2a-tasks.jsonl` and `bedrock-traces.jsonl`, or a span in
+`vector_retrievals.jsonl`, `gateway_receipts.jsonl`, `a2a-tasks.jsonl`, `agentcore-invocations.jsonl`
+and `bedrock-traces.jsonl`, or a span in
 `trace.jsonl`. Energy receipts and samples, `lineage.jsonl`, scores, comments and attestations
 are not events. Nor is a span NovaFabric writes about its own capture or import
 (`novafabric.capture`, `novafabric.otlp_ingest` and its grouping spans,
@@ -18121,6 +18122,52 @@ nova replay <run-id>                 # ADK tool bodies do not run; results come 
 
 ### AWS Bedrock AgentCore adapter (E-7)
 
+Amazon Bedrock has two agent services with separate `boto3` clients. `wrap_client` takes
+either one. AWS now calls the older one
+[Amazon Bedrock Agents Classic](https://docs.aws.amazon.com/bedrock/latest/userguide/agents.html)
+and accepts no new sign-ups for it (page read on 2026-12-31).
+
+#### AgentCore runtime (experimental)
+
+```python
+# Install: pip install 'novafabric[bedrock-agentcore]'
+import json
+import uuid
+
+import boto3
+from novafabric.adapters.bedrock_agentcore import wrap_client
+
+client = wrap_client(boto3.client("bedrock-agentcore", region_name="us-east-1"))
+response = client.invoke_agent_runtime(
+    agentRuntimeArn=agent_arn,  # your runtime's ARN
+    runtimeSessionId=str(uuid.uuid4()),  # 33 to 256 characters
+    payload=json.dumps({"prompt": "hello"}).encode(),
+)
+print(response["response"].read().decode())  # read it: the capsule closes here
+```
+
+`invoke_agent_runtime()` is captured. You get a `StreamingBody` with the same bytes, read
+with `read`, `iter_lines` or `iter_chunks` as before, whatever format your agent uses. One
+record per call goes to `agentcore-invocations.jsonl`: the runtime's name (the end of the
+ARN, so no account id), qualifier, content types, status code, trace id, body sizes and,
+with a content-digest key, a keyed digest of the session id. `runtimeUserId`, `accountId`
+and the session id itself are not recorded. Request and response bodies are kept at the
+`forensic` capture level; otherwise each is a keyed digest of the body with secrets masked.
+A body over 1 MiB, one that is not UTF-8, or a request given as a file object is not kept
+(`request_omitted` / `response_omitted`); a body over 64 KiB has no digest.
+
+The capsule is `success` when you read the body to its end, `failure` when the call or a
+read raises (the error still reaches you) and `partial` when you close or drop the body
+first. NovaFabric does not interpret the body, so an error your agent reports inside a
+successful response does not fail the run. The service response names no model and no token
+usage, so none is recorded: model calls made inside the runtime happen on AWS's side and are
+not captured. Not covered: async clients, direct HTTPS calls (for example with OAuth), and
+the other AgentCore operations, which are passed through uncaptured. Tested with a fake
+client only, not against AWS. The request and response fields are those of
+[`InvokeAgentRuntime`](https://docs.aws.amazon.com/bedrock-agentcore/latest/APIReference/API_InvokeAgentRuntime.html).
+
+#### Bedrock Agents Classic
+
 ```python
 # Install: pip install 'novafabric[bedrock-agentcore]'
 import boto3
@@ -18157,8 +18204,8 @@ reaches you) or when `invoke_agent` itself fails, and `partial` (`metadata.parti
 abandoned`) when you stop reading, close it, or drop it unread.
 `capture_mode` is `sdk-decorator` and `command` is an `@bedrock-agentcore:…` label, so `nova replay --mode mocked` refuses the capsule (`CapsuleNotReplayable`) unless it is re-run only from the process invocation the adapter also records, when every replay guard passes (experimental, ADR-0306 Q7; see *Replaying an adapter capsule* below).
 
-All non-`invoke_agent` methods are delegated transparently to the underlying client
-(`__getattr__` passthrough).
+All methods other than `invoke_agent` and `invoke_agent_runtime` are delegated to the
+underlying client unchanged.
 
 Top-level alias: `from novafabric.adapters import wrap_bedrock_agentcore`
 

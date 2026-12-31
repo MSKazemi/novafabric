@@ -1,6 +1,9 @@
-"""NovaFabric adapter for AWS Bedrock AgentCore.
+"""NovaFabric adapter for AWS Bedrock AgentCore and Bedrock Agents Classic.
 
-Wraps a ``boto3`` ``bedrock-agent-runtime`` client. ``invoke_agent()`` is
+The two services have separate ``boto3`` clients and :func:`wrap_client` takes either.
+On a ``bedrock-agentcore`` client, ``invoke_agent_runtime()`` is captured (experimental,
+see :mod:`novafabric.adapters._bedrock_agentcore_runtime`). The rest of this module is
+about Bedrock Agents Classic, a ``bedrock-agent-runtime`` client: ``invoke_agent()`` is
 intercepted and its ``completion`` EventStream is passed through unchanged while
 each AgentCore trace part (every ``Trace`` kind: orchestration, pre-/post-
 processing, routing, custom orchestration, guardrail, failure) is appended to
@@ -61,7 +64,9 @@ def _canonical(value: Any) -> str:
     return json.dumps(value, sort_keys=True, separators=(",", ":"), default=json_default)
 
 
-def _digest_fields(body: Any) -> dict[str, str]:
+def _digest_fields(
+    body: Any, *, noun: str = "trace", domain: str = _DIGEST_DOMAIN
+) -> dict[str, str]:
     """What stands in for a trace *body* that is not kept.
 
     A keyed digest of the secret-redacted body and the key's id. A plain hash of a short
@@ -70,11 +75,11 @@ def _digest_fields(body: Any) -> dict[str, str]:
     """
     text = _canonical(body)
     if len(text.encode("utf-8", "surrogatepass")) > RESULT_DIGEST_MAX_BYTES:
-        return {"digest_omitted": f"the trace is over the {RESULT_DIGEST_MAX_BYTES}-byte limit"}
+        return {"digest_omitted": f"the {noun} is over the {RESULT_DIGEST_MAX_BYTES}-byte limit"}
     redacted = _canonical(redact_for_digest(json.loads(text)))
     try:
         key = cached_digest_key()
-        digest = keyed_digest(key, redacted, domain=_DIGEST_DOMAIN)
+        digest = keyed_digest(key, redacted, domain=domain)
         return {"digest": f"hmac-sha256:{digest}", "digest_key_id": digest_key_id(key)}
     except Exception as exc:  # noqa: BLE001 -- the record is still written
         return {"digest_omitted": key_failure_reason(exc)}
@@ -224,14 +229,24 @@ class _WrappedBedrockClient:
         return {**response, "completion": guarded}
 
     def __getattr__(self, name: str) -> Any:
-        return getattr(self._inner, name)
+        found = getattr(self._inner, name)
+        if name != "invoke_agent_runtime":
+            return found
+        from novafabric.adapters._bedrock_agentcore_runtime import invoke_agent_runtime
+
+        def captured(**kwargs: Any) -> dict[str, Any]:
+            return invoke_agent_runtime(found, self._data_dir, kwargs)
+
+        return captured
 
 
 def wrap_client(client: Any, data_dir: Path | None = None) -> _WrappedBedrockClient:
-    """Wrap a boto3 ``bedrock-agent-runtime`` client for NovaFabric capture.
+    """Wrap a boto3 Bedrock client for NovaFabric capture.
 
     Args:
-        client: A ``boto3.client('bedrock-agent-runtime')`` instance.
+        client: A ``boto3.client('bedrock-agentcore')`` instance (AgentCore,
+            experimental) or a ``boto3.client('bedrock-agent-runtime')`` instance
+            (Bedrock Agents Classic).
         data_dir: Base directory for capsules.
 
     Returns:

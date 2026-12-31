@@ -89,6 +89,7 @@ _REFERENCE_MAX_CHARS: int = 200
 _EVENT_STREAMS: tuple[str, ...] = (
     *sorted(CAPSULE_STREAMS - {"trace.jsonl"}),
     "a2a-tasks.jsonl",
+    "agentcore-invocations.jsonl",
     "bedrock-traces.jsonl",
 )
 
