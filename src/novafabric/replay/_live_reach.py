@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import functools
 import inspect
+import os
 from collections.abc import Callable
 from typing import Any
 
@@ -61,6 +62,20 @@ class _Reached:
 
 def _named(name: str) -> Callable[[tuple[Any, ...]], str]:
     return lambda _args: name
+
+
+#: (events file, name) pairs :func:`note_live_reach` has written.
+_noted: set[tuple[str, str]] = set()
+
+
+def note_live_reach(what: str) -> None:
+    """For a wrapped client: name *what* once, in a process that a replay re-ran."""
+    from novafabric.replay._contract import ReplayEventLog
+
+    path = os.environ.get("NOVAFABRIC_REPLAY_EVENTS_PATH")
+    if path and (path, what) not in _noted:
+        _noted.add((path, what))
+        ReplayEventLog(path).emit(LIVE_REACH_EVENT, what=what)
 
 
 def observe_live_reach(events: Any) -> None:

@@ -169,6 +169,15 @@ def test_closing_the_completion_closes_the_services_stream(tmp_path: Path) -> No
     assert source.closed
 
 
+def test_closing_before_the_first_read_closes_the_services_stream(tmp_path: Path) -> None:
+    source = _ServiceStream()
+    completion = _invoke(tmp_path, source)["completion"]
+    completion.close()
+    assert source.closed
+    _, manifest = _capsule(tmp_path)
+    assert manifest["status"] == "partial"
+
+
 def test_a_completion_read_to_the_end_leaves_the_services_stream_alone(
     tmp_path: Path,
 ) -> None:
@@ -357,3 +366,23 @@ def test_the_capsule_cannot_be_rerun_by_mocked_replay(tmp_path: Path) -> None:
     assert "deployed agent" in str(not_reexecutable_reason(manifest))
     manifest["facets"] = {"process_invocation": {}}
     assert "deployed agent" in str(not_reexecutable_reason(manifest))
+
+
+def test_under_replay_a_call_that_is_not_refused_is_named_once(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    log = tmp_path / "events.jsonl"
+    monkeypatch.setenv("NOVAFABRIC_REPLAY_MODE", "mocked")
+    monkeypatch.setenv("NOVAFABRIC_REPLAY_EVENTS_PATH", str(log))
+    inner = MagicMock()
+    client = _WrappedBedrockClient(inner, tmp_path)
+
+    client.delete_memory_record(memoryRecordId="r1")
+    client.delete_memory_record(memoryRecordId="r2")
+    client.can_paginate("list_sessions")
+
+    assert inner.delete_memory_record.call_count == 2
+    named = [json.loads(line) for line in log.read_text().splitlines()]
+    assert [(e["event"], e["what"]) for e in named] == [
+        ("live_reach", "Bedrock delete_memory_record"),
+    ]

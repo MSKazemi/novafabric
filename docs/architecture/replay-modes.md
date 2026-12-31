@@ -246,7 +246,8 @@ run an agent, a flow or code, every operation of an A2A SDK
 `BaseClient` (so also a framework's remote agent built on it), and every server request of a
 LangGraph `RemoteGraph`. Not covered: an A2A transport or HTTP client used directly, the
 LangGraph SDK client used directly, a `boto3` client used without `wrap_client`, and fetching an
-A2A Agent Card.
+A2A Agent Card. Also not refused: the other operations of a Bedrock `wrap_client` client, such as
+memory, session and payment operations. They reach the service, and the replay output names each.
 
 In the re-run process the adapters write **no** capsule (the replay writes its own
 replay capsule, ADR-0321); they report each run to the replay. A process that makes
@@ -1953,6 +1954,7 @@ replay. The named and refused rows apply in the Python processes that load the r
 | A remote agent through the A2A SDK `BaseClient`, a LangGraph `RemoteGraph`, or an operation of a Bedrock `wrap_client` client that runs an agent, a flow or code | refused | refused |
 | Any other MCP request of the Python SDK's `ClientSession`: `initialize`, `send_ping`, `list_tools`, `list_resources`, `list_resource_templates`, `read_resource`, resource subscriptions, `list_prompts`, `get_prompt`, `complete`, `set_logging_level` | **live**, named | **live**, named |
 | A smolagents remote code executor (it runs the served code again); a Ray task, actor, actor method call or job submission | **live**, named | **live**, named |
+| An operation of a Bedrock `wrap_client` client that is not refused (retrieval, session, memory and payment operations among them) | **live**, named | **live**, named |
 | Anything else: other tools, HTTP and database clients, files, shell, retrievers and other remote components, an A2A transport or the LangGraph SDK client used directly, `boto3` without `wrap_client` | **live** | **live** |
 
 **Named** means the output has a `[LIVE] reached by the re-run` line and

@@ -21,11 +21,13 @@ import contextvars
 import json
 import os
 from collections.abc import Callable, Iterator, Mapping
+from functools import wraps
 from pathlib import Path
 from typing import Any
 
 from novafabric.adapters._capsule import AdapterCapture, ReplayedRun, begin_capture
 from novafabric.adapters._streaming import (
+    ABANDONED,
     Closer,
     close_when_collected,
     guard_iterator,
@@ -38,6 +40,7 @@ from novafabric.capture.content_digest import cached_digest_key, digest_key_id, 
 from novafabric.capture.hooks._fail_open import note_capture_failure
 from novafabric.capture.record import _payloads_enabled
 from novafabric.replay._deployed_agent import refuse_deployed_agent_call
+from novafabric.replay._live_reach import note_live_reach
 
 _FRAMEWORK = "bedrock-agentcore"
 _TRACES_FILE = "bedrock-traces.jsonl"
@@ -186,16 +189,32 @@ def _recorded(stream: Iterator[Any], cap: AdapterCapture) -> Iterator[Any]:
         yield event
 
 
-def _closing_source(events: Iterator[Any], source: Any) -> Iterator[Any]:
-    """Yield *events*; when the caller stops early, close the service's stream as well,
-    which is what ``close()`` on the unwrapped ``completion`` did."""
-    try:
-        yield from events
-    except GeneratorExit:
-        close = getattr(source, "close", None)
-        if callable(close):
-            close()
-        raise
+class _Completion:
+    """The ``completion`` the caller reads. ``close()`` closes the service's stream too,
+    as on the unwrapped one, also before the first read: a generator that never started
+    runs none of its own code when it is closed."""
+
+    def __init__(self, events: Iterator[Any], source: Any, closer: Closer) -> None:
+        self._events = events
+        self._source = source
+        self._closer = closer
+
+    def __iter__(self) -> Iterator[Any]:
+        return self
+
+    def __next__(self) -> Any:
+        return next(self._events)
+
+    def close(self) -> None:
+        try:
+            close = getattr(self._events, "close", None)
+            if callable(close):
+                close()
+        finally:
+            self._closer.close(partial=ABANDONED)  # nothing when the run already ended
+            close = getattr(self._source, "close", None)
+            if callable(close):
+                close()
 
 
 def _refused_in_replay(run: ReplayedRun, operation: str) -> Exception:
@@ -219,6 +238,22 @@ _ALSO_RUN_ON_THE_SERVICE = frozenset({
     "invoke_inline_agent",
     "start_flow_execution",
 })
+
+
+#: Client methods that send nothing to the service.
+_SENDS_NOTHING = frozenset({"can_paginate", "close", "generate_presigned_url"})
+
+
+def _named_when_called(operation: str, found: Callable[..., Any]) -> Callable[..., Any]:
+    """*found*, named in the replay output when the re-run calls it: it reaches the
+    service, as replay neither serves nor refuses it."""
+
+    @wraps(found)
+    def called(*args: Any, **kwargs: Any) -> Any:
+        note_live_reach(f"Bedrock {operation}")
+        return found(*args, **kwargs)
+
+    return called
 
 
 class _WrappedBedrockClient:
@@ -260,17 +295,21 @@ class _WrappedBedrockClient:
         closer = Closer(cap)
         stream = response.get("completion")
         events: Iterator[Any] = iter(stream if stream is not None else ())
-        events = _closing_source(_judged(_recorded(events, cap), cap), stream)
-        guarded = guard_iterator(events, closer, _in_flight)
-        close_when_collected(guarded, closer)
-        return {**response, "completion": guarded}
+        guarded = guard_iterator(_judged(_recorded(events, cap), cap), closer, _in_flight)
+        completion = _Completion(guarded, stream, closer)
+        close_when_collected(completion, closer)
+        return {**response, "completion": completion}
 
     def __getattr__(self, name: str) -> Any:
         found = getattr(self._inner, name)
         if name != "invoke_agent_runtime":
-            if name in _ALSO_RUN_ON_THE_SERVICE and os.environ.get("NOVAFABRIC_REPLAY_MODE"):
+            if not os.environ.get("NOVAFABRIC_REPLAY_MODE") or not callable(found):
+                return found
+            if name in _ALSO_RUN_ON_THE_SERVICE:
                 return _refusing(name)
-            return found
+            if name.startswith("_") or name in _SENDS_NOTHING:
+                return found
+            return _named_when_called(name, found)
         from novafabric.adapters._bedrock_agentcore_runtime import invoke_agent_runtime
 
         def captured(**kwargs: Any) -> dict[str, Any]:

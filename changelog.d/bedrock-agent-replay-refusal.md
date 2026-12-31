@@ -9,4 +9,6 @@ section: Changed
   a `wrap_client` client that run an agent, a flow or code (`invoke_inline_agent`,
   `invoke_flow`, `start_flow_execution`, `invoke_harness`, `invoke_agent_runtime_command`,
   `invoke_code_interpreter`, `invoke_browser`) raise `ReplayUnsupportedSurfaceError`, also under
-  `--permissive`. A `boto3` client used without `wrap_client` is not covered.
+  `--permissive`. The other operations of a wrapped client, such as memory, session and payment
+  operations, still reach the service, and the replay output names each one. A `boto3` client
+  used without `wrap_client` is not covered.
