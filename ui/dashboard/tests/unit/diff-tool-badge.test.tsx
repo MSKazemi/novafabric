@@ -7,7 +7,7 @@ import { cleanup, render, screen, within } from '@testing-library/react';
 import { afterEach, describe, expect, it } from 'vitest';
 
 import { adaptDiffReport } from '@/components/dashboard/tabs/DiffTab';
-import { DiffSection } from '@/components/replay/ReplayViewer';
+import { DiffSection } from '@/components/replay/DiffSection';
 
 afterEach(cleanup);
 

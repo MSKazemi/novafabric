@@ -1,7 +1,7 @@
 ---
 import Layout from '../../components/layout/Layout.astro';
 import ShowcaseBadge from '../../components/layout/ShowcaseBadge.astro';
-import LineageGraph from '../../components/lineage/LineageGraph';
+import ShowcaseLineage from '../../components/showcase/ShowcaseLineage';
 import CodeBlock from '../../components/ui/CodeBlock.astro';
 ---
 
@@ -24,7 +24,7 @@ import CodeBlock from '../../components/ui/CodeBlock.astro';
       </p>
     </header>
 
-    <LineageGraph client:only="react" />
+    <ShowcaseLineage client:only="react" />
 
     <aside class="mt-6 max-w-3xl rounded-lg border border-[var(--color-border)] bg-[var(--color-bg-raised)] p-5 text-sm text-[var(--color-text-muted)] leading-relaxed">
       <p class="text-[var(--color-text)] font-medium mb-2">The wow moment</p>

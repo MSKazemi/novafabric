@@ -9,7 +9,7 @@
 import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { afterEach, describe, expect, it } from 'vitest';
 
-import { DiffSection } from '@/components/replay/ReplayViewer';
+import { DiffSection } from '@/components/replay/DiffSection';
 import type { DiffReport } from '@/lib/fixtures';
 
 afterEach(cleanup);

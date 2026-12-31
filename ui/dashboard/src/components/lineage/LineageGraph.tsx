@@ -29,18 +29,17 @@ import {
   type LineageNodeData,
   type ToolbarMode,
 } from '../../lib/lineage';
-import { lineageEdges as fixtureEdges, registry as fixtureRegistry } from '../../lib/fixtures';
 import type { AssetRecord, LineageEdgeRecord } from '../../lib/fixtures';
 import LineageNodeRenderer from './LineageNode';
 
 const nodeTypes = { lineage: LineageNodeRenderer };
 
 interface LineageGraphProps {
-  /** Lineage edges to render. Falls back to the showcase fixture when absent. */
-  edges?: LineageEdgeRecord[];
-  /** Asset records used to enrich asset nodes (status, type). Falls back to fixture. */
-  assets?: AssetRecord[];
-  /** Initial selected node id. Defaults to a fixture asset for the showcase; null for live data. */
+  /** Lineage edges to render. */
+  edges: LineageEdgeRecord[];
+  /** Asset records used to enrich asset nodes (status, type). */
+  assets: AssetRecord[];
+  /** Node selected at first; none by default. */
   initialSelectedNodeId?: string | null;
   /** Default toolbar mode. */
   initialMode?: ToolbarMode;
@@ -57,9 +56,7 @@ const TOOLBAR_MODES: { value: ToolbarMode; label: string; help: string }[] = [
   { value: 'replay-chain', label: 'Replay chain', help: 'Follow only replayed_from edges to trace replay ancestry.' },
 ];
 
-const FIXTURE_DEFAULT_SELECTION = 'asset:code-review-prompt@0.1.0';
-
-export default function LineageGraphIsland(props: LineageGraphProps = {}) {
+export default function LineageGraphIsland(props: LineageGraphProps) {
   return (
     <ReactFlowProvider>
       <LineageGraphInner {...props} />
@@ -68,19 +65,14 @@ export default function LineageGraphIsland(props: LineageGraphProps = {}) {
 }
 
 function LineageGraphInner({
-  edges: edgesInput,
-  assets: assetsInput,
+  edges: sourceEdges,
+  assets: sourceAssets,
   initialSelectedNodeId,
   initialMode = 'blast-radius',
   emptyMessage = 'No lineage edges to display. Capture a run that consumes registered assets to build the graph.',
   onNodeSelect,
 }: LineageGraphProps) {
-  const usingFixture = edgesInput === undefined;
-  const sourceEdges = edgesInput ?? fixtureEdges;
-  const sourceAssets = assetsInput ?? fixtureRegistry.assets;
-  const defaultSelection = initialSelectedNodeId !== undefined
-    ? initialSelectedNodeId
-    : (usingFixture ? FIXTURE_DEFAULT_SELECTION : null);
+  const defaultSelection = initialSelectedNodeId ?? null;
 
   const { fitView } = useReactFlow();
 
