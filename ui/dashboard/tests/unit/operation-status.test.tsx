@@ -236,9 +236,10 @@ const SPOKEN_ELSEWHERE: Record<string, string[]> = {
   'evidence/RunEvidence.tsx': ['busy'],
   // The toast says how it ended.
   'dashboard/tabs/registry/SuggestionsPanels.tsx': ['busy'],
-  // The button says that it started; the browser shows the file or the list shows the rows.
+  // The button says that it started; the browser shows the file.
   'dashboard/dashboards/DashboardsView.tsx': ['downloading'],
   'dashboard/dashboards/WidgetCard.tsx': ['downloading'],
+  // The pressed button says the start and the end (useStartAnnouncement).
   'ui/SuggestionsNotice.tsx': ['retrying'],
   'ui/TruncationNotice.tsx': ['loadingMore'],
   // Reads that no one presses for, and pages of the public showcase.

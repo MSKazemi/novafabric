@@ -7,14 +7,17 @@ import { useStartAnnouncement } from './useStartAnnouncement';
  * A failed background read said in one line, with a retry. `effect` says what the
  * reader is missing, so an absent list or figure is not taken for an empty one.
  */
-export function LoadFailedNotice({ what, effect, error, retrying = false, onRetry }: {
+export function LoadFailedNotice({ what, effect, error, retrying, onRetry }: {
   what: string;
   effect: string;
   error: string | null;
-  retrying?: boolean;
+  /** True from the press of Retry until its read ends. */
+  retrying: boolean;
   onRetry: () => void;
 }) {
-  const { ref, pressed } = useStartAnnouncement(retrying);
+  // A read that succeeds takes the notice away without a word, and one that fails again
+  // leaves its text as it was. So this stays mounted and says which.
+  const { ref, pressed } = useStartAnnouncement(retrying, `Retry of ${what}: ${error === null ? 'loaded' : 'failed again'}.`);
   if (error === null) return null;
   return (
     <div

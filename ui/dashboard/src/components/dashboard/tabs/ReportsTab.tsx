@@ -1,4 +1,5 @@
 import { useState, useCallback, useEffect, useRef } from 'react';
+import { useRetry } from '../../../lib/useRetry';
 import { clsx } from 'clsx';
 import { api, type AggregateVerdict } from '../../../lib/api';
 import { isRefusal } from '../../../lib/freshness';
@@ -156,7 +157,7 @@ export default function ReportsTab() {
   const [error, setError] = useState<string | null>(null);
   const [chartSpecs, setChartSpecs] = useState<Record<string, ReportChartSpec | null>>({});
   const [chartsError, setChartsError] = useState<string | null>(null);
-  const [chartsTry, setChartsTry] = useState(0);
+  const charts = useRetry();
   // ADR-0234 D2 — a refused aggregate report is shown as its reason, not as "no data".
   const [verdict, setVerdict] = useState<AggregateVerdict | null>(null);
   const [seals, setSeals] = useState<SealCounts | null>(null);
@@ -180,11 +181,12 @@ export default function ReportsTab() {
         // An older server without /catalog has no charts to show; any other failure is said.
         if (cancelled || (e as { status?: unknown } | null)?.status === 404) return;
         setChartsError(e instanceof Error ? e.message : String(e));
-      });
+      })
+      .finally(charts.settled);
     return () => {
       cancelled = true;
     };
-  }, [chartsTry]);
+  }, [charts.attempt, charts.settled]);
 
   const clearPreview = useCallback(() => {
     setRows(null);
@@ -418,7 +420,8 @@ export default function ReportsTab() {
                 what="the report charts"
                 effect="Whether this report has a chart is unknown; the rows below are complete without it."
                 error={chartsError}
-                onRetry={() => setChartsTry((n) => n + 1)}
+                retrying={charts.retrying}
+                onRetry={charts.retry}
               />
               {chartSpecs[selected.id] && (
                 <ReportChart

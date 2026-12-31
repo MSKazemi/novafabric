@@ -3115,7 +3115,8 @@ keep working either way.
   recording an approval, registering a suggested asset and bulk promotion announce the start,
   and the notification says how they ended.
   A button that shows a spinner and keeps its label says "*label*: in progress." when pressed.
-  For **Load more** and **Retry** that is all that is said: the list shows what was loaded.
+  **Load more** then says how much is shown ("Showing 100 of ~250."), and **Retry** whether
+  what it read was loaded or failed again.
   A busy button that shows only dots keeps its label as its name. Views that read again by
   themselves announce nothing on each read.
 - **Triage panel loads are announced.** One polite status region in **Linked runs** says

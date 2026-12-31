@@ -401,7 +401,7 @@ export const SHARED: Record<string, GalleryStates> = {
   'SuggestionsNotice.tsx': {
     failed: { show: <SuggestionsNotice what="the run ids" suggestions={{ values: [], error: 'HTTP 503', loading: false, retry: noop }} /> },
     retrying: { show: <SuggestionsNotice what="the run ids" suggestions={{ values: [], error: 'HTTP 503', loading: true, retry: noop }} /> },
-    'another read failed': { show: <LoadFailedNotice what="the seal counts" effect="The figure is missing, not zero." error="HTTP 503" onRetry={noop} /> },
+    'another read failed': { show: <LoadFailedNotice what="the seal counts" effect="The figure is missing, not zero." error="HTTP 503" retrying={false} onRetry={noop} /> },
     'nothing failed': { nothing: true, show: <SuggestionsNotice what="the run ids" suggestions={{ values: NAMES, error: null, loading: false, retry: noop }} /> },
   },
   'TruncationNotice.tsx': {

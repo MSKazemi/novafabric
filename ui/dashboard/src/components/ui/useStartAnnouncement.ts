@@ -2,13 +2,14 @@
  * A busy button shows a spinner and keeps its label, so a screen reader hears nothing
  * when it is pressed. Give the button `ref`, call `pressed()` when it is activated: once
  * `pending` turns true, its name is said with "in progress". How the action ended is the
- * toast's or the error box's to say. A button that was not pressed stays silent, so
- * several may share one pending flag.
+ * toast's or the error box's to say, unless the button passes `ended`, which is said when
+ * `pending` turns false. A button that was not pressed stays silent, so several may share
+ * one pending flag.
  */
 import { useCallback, useEffect, useRef } from 'react';
 import { useToast } from '../../lib/ToastContext';
 
-export function useStartAnnouncement(pending: boolean) {
+export function useStartAnnouncement(pending: boolean, ended = '') {
   const { announce } = useToast();
   const ref = useRef<HTMLButtonElement>(null);
   const asked = useRef(false);
@@ -20,10 +21,10 @@ export function useStartAnnouncement(pending: boolean) {
       asked.current = false;
       spoke.current = true;
     } else if (!pending && spoke.current) {
-      announce('');
+      announce(ended);
       spoke.current = false;
     }
-  }, [pending, announce]);
+  }, [pending, ended, announce]);
   const pressed = useCallback(() => { asked.current = true; }, []);
   return { ref, pressed };
 }

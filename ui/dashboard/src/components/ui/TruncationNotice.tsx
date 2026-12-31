@@ -36,7 +36,10 @@ export default function TruncationNotice({
   hint,
   capped = false,
 }: TruncationNoticeProps) {
-  const { ref, pressed } = useStartAnnouncement(loadingMore);
+  // Nothing shown is a list that was taken away, as after a refusal, which its alert says.
+  const { ref, pressed } = useStartAnnouncement(loadingMore, shown > 0
+    ? `Showing ${shown.toLocaleString()}${total != null ? ` of ${approximate ? '~' : ''}${total.toLocaleString()}` : ''}.`
+    : '');
   if (!capped && !hasMore && (total == null || shown >= total)) return null;
 
   const remaining = total != null && total > shown ? (total - shown).toLocaleString() : null;
