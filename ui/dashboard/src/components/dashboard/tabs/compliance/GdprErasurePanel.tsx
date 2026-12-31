@@ -24,6 +24,8 @@ function statusSpoken(status: ErasureStatus): string {
 
 // The dashboard's own record; the request itself stays in the queue below.
 const UNAUDITED = 'The audit record of this request was not written. Do not repeat it: the request is in the queue below and the server log names the lost record.';
+// HELD, DEFERRED and FAILED are final: no later step erases for this request.
+const UNAUDITED_UNERASED = 'The audit record of this request was not written. Nothing was erased, and nothing runs this request again: send it again once what stopped it has passed. The server log names the lost record.';
 // This refusal comes before the request is queued.
 const UNAUDITED_UNQUEUED = 'The audit record of this refused request was not written. Nothing was queued or erased; the server log names the lost record.';
 
@@ -71,7 +73,7 @@ export default function GdprErasurePanel({ runIds }: { runIds: string[] }) {
     try {
       // ADR-0210: real execution — confirmed:true, terminal state + receipt hash.
       const r = await api.erasureRequest(id, reason);
-      setUnaudited(auditRecordLost(r) ? UNAUDITED : null);
+      setUnaudited(!auditRecordLost(r) ? null : r.erased ? UNAUDITED : UNAUDITED_UNERASED);
       setResult({
         state: r.request.state,
         erased: r.erased,
@@ -92,7 +94,7 @@ export default function GdprErasurePanel({ runIds }: { runIds: string[] }) {
     } catch (e) {
       const unqueued = e instanceof ServeApiError
         && (e.body as { error?: unknown } | undefined)?.error === 'crypto_shred_unavailable';
-      setUnaudited(!auditRecordLost(e) ? null : unqueued ? UNAUDITED_UNQUEUED : UNAUDITED);
+      setUnaudited(!auditRecordLost(e) ? null : unqueued ? UNAUDITED_UNQUEUED : UNAUDITED_UNERASED);
       setErr((e as Error).message);
     } finally {
       setSubmitting(false);

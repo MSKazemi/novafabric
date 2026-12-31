@@ -19,6 +19,7 @@ vi.mock('@/lib/api', async (orig) => ({
 import KGAliasPanel from '@/components/dashboard/tabs/kg/KGAliasPanel';
 import EntityQueuePanel from '@/components/dashboard/tabs/kg/EntityQueuePanel';
 import KGIngestAllPanel from '@/components/dashboard/tabs/kg/KGIngestAllPanel';
+import AgentQueryPanel from '@/components/dashboard/tabs/kg/AgentQueryPanel';
 
 const NOTE = /<capsule_dir> is the server's capsule directory/;
 const shown = (start: string) =>
@@ -47,5 +48,17 @@ describe('knowledge-graph commands name the server stores', () => {
     expect(line).toContain("--capsule-dir '<capsule_dir>'");
     expect(line).toContain("--path '<capsule_dir>/.nova/kg/nova_kg.kuzu'");
     expect(screen.getByText(NOTE)).toBeInTheDocument();
+  });
+
+  it('agent query', () => {
+    render(<AgentQueryPanel runIds={[]} />);
+    expect(shown('nova kg query')).toContain("--path '<capsule_dir>/.nova/kg/nova_kg.kuzu'");
+    expect(screen.getByText(NOTE)).toBeInTheDocument();
+  });
+
+  // The server's own NOVA_KG_* variables move the stores, so the path shown is the default.
+  it('says when the server keeps the stores elsewhere', () => {
+    render(<KGIngestAllPanel onDone={() => {}} />);
+    expect(screen.getByText(NOTE).textContent).toContain('unless NOVA_KG_* is set on the server');
   });
 });

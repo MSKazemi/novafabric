@@ -17,7 +17,9 @@ import GdprErasurePanel from '@/components/dashboard/tabs/compliance/GdprErasure
 
 beforeEach(() => { calls.piiErase.mockReset(); calls.erasureRequest.mockReset(); });
 
-const HELD = new ServeApiError(409, 'a legal hold keeps the key', undefined, { ok: false, audit_recorded: false });
+const HELD = new ServeApiError(409, 'a legal hold keeps the key', undefined, {
+  ok: false, error: 'legal_hold_active', audit_recorded: false,
+});
 
 function erase(field: string, open: string, confirm: string) {
   fireEvent.change(screen.getByRole('combobox', { name: field }), { target: { value: 'subject_a' } });
@@ -75,10 +77,24 @@ describe('GDPR erasure request', () => {
     await waitFor(() => expect(warned()).toContain('The audit record of this request was not written. Do not repeat it'));
   });
 
-  it('warns for a held request, which is in the queue', async () => {
-    calls.erasureRequest.mockRejectedValue(HELD);
+  // A HELD, DEFERRED or FAILED request is final: "do not repeat it" would leave the data for good.
+  const sendAgain = 'Nothing was erased, and nothing runs this request again: send it again';
+
+  it.each([
+    ['held', HELD],
+    ['failed', new ServeApiError(500, 'the request failed', undefined, { error: 'erasure_failed', audit_recorded: false })],
+  ])('says to send a %s request again', async (_state, refusal) => {
+    calls.erasureRequest.mockRejectedValue(refusal);
     run();
-    await waitFor(() => expect(warned()).toContain('the request is in the queue below'));
+    await waitFor(() => expect(warned()).toContain(sendAgain));
+    expect(warned()).not.toContain('Do not repeat');
+  });
+
+  it('says to send a deferred request again', async () => {
+    calls.erasureRequest.mockResolvedValue({ request: { state: 'DEFERRED' }, erased: false, cap003_enabled: false, audit_recorded: false });
+    run();
+    await waitFor(() => expect(warned()).toContain(sendAgain));
+    expect(warned()).not.toContain('Do not repeat');
   });
 
   it('does not say a request was queued where the server cannot shred keys', async () => {

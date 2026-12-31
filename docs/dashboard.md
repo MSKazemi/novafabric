@@ -2428,7 +2428,7 @@ A seal bypass is recorded in the seal's own chained log before it takes effect; 
 
 Not written to this log:
 
-- **Legal holds and PII erasure** are recorded in the hash-chained audit log; `nova audit-log export --source audit` writes it out and checks the chain. A hold is placed or released only when that log takes an entry (otherwise `503`), and an entry lost afterwards is answered with `audit_recorded: false`. The console warns about it as about any other, and the Holds tab and the two erasure panels also say it beside the action.
+- **Legal holds and PII erasure** are recorded in the hash-chained audit log; `nova audit-log export --source audit` writes it out and checks the chain. A hold is placed or released only when that log takes an entry (otherwise `503`), and an entry lost afterwards is answered with `audit_recorded: false`. The console warns about it as about any other, and the Holds tab and the two erasure panels also say it beside the action. A held, deferred or failed erasure request erased nothing and is not run again later, so send it again once the hold, the retention period or the error is gone.
 - **Reading and checking** (queries, verify, validate, compare, cost, knowledge graph searches, the audit report) stores nothing. A refused policy check is recorded as `authz.denied`.
 - **The short-lived stream and download tickets**, a sign-out that was refused, and a session that ends by a time limit, a restart or `nova serve --end-sessions`.
 - **OTLP ingest** is a collector's traffic, not a dashboard action. Trace ingest is recorded only when the server is set to store content.
