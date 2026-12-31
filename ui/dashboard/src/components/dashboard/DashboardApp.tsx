@@ -1,4 +1,5 @@
 import { Fragment, useRef, useEffect, useState, useCallback, useMemo, lazy, Suspense } from 'react';
+import AuditRecordBanner from './AuditRecordBanner';
 import { api, getConnection, clearConnection, disconnect, followOtherTabs, ping, validateToken, onAuthChange, setConnection, ServeApiError, signInRefused } from '../../lib/api';
 import { isCookieSession } from '../../lib/bearer';
 import {
@@ -128,6 +129,7 @@ function firstTab(): Tab {
 export default function DashboardApp() {
   return (
     <ToastProvider>
+      <AuditRecordBanner />
       <DashboardInner />
     </ToastProvider>
   );

@@ -74,10 +74,13 @@ describe('a 401 outside lib/api.ts', () => {
   });
 });
 
-/** The files that may call `fetch()` themselves; each one deals with a 401. */
-const DIRECT = ['lib/api.ts', 'lib/authedFetch.ts', 'lib/browserSession.ts'];
-/** `fetch(` that is not a method (`src.fetch(`) or part of a longer name. */
-const FETCH_CALL = /(?<![.\w])(?:(?:window|globalThis|self)\.)?fetch\(/;
+/** Every request goes through one function, which warns about a lost audit record. */
+const DIRECT = ['lib/sendRequest.ts'];
+/** The files that may call `sendRequest()`; each one deals with a 401. */
+const SENDERS = ['lib/api.ts', 'lib/authedFetch.ts', 'lib/browserSession.ts', 'lib/sendRequest.ts'];
+/** `fetch(` that is not a method (`src.fetch(`, `async fetch(`) or part of a longer name. */
+const FETCH_CALL = /(?<![.\w]|async )(?:(?:window|globalThis|self)\.)?fetch\(/;
+const SEND_CALL = /(?<![.\w])sendRequest\(/;
 
 function sources(dir: string): string[] {
   return readdirSync(dir).flatMap((name) => {
@@ -95,18 +98,24 @@ describe('source scan', () => {
     ['src.fetch(null)', false],
     ['authedFetch(url)', false],
     ['prefetch(url)', false],
+    ['async fetch(type) {}', false],
   ])('reads %s as a direct call: %s', (code, direct) => {
     expect(FETCH_CALL.test(code)).toBe(direct);
   });
 
+  const root = join(__dirname, '../../src');
+  const calling = (call: RegExp) => sources(root)
+    .filter((file) => call.test(
+      readFileSync(file, 'utf8').replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, ''),
+    ))
+    .map((file) => relative(root, file).split(sep).join('/'))
+    .sort();
+
   it('finds no other direct fetch()', () => {
-    const root = join(__dirname, '../../src');
-    const found = sources(root)
-      .filter((file) => FETCH_CALL.test(
-        readFileSync(file, 'utf8').replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, ''),
-      ))
-      .map((file) => relative(root, file).split(sep).join('/'))
-      .sort();
-    expect(found, 'use authedFetch() from lib/authedFetch.ts').toEqual(DIRECT);
+    expect(calling(FETCH_CALL), 'use authedFetch() from lib/authedFetch.ts').toEqual(DIRECT);
+  });
+
+  it('finds no other sender', () => {
+    expect(calling(SEND_CALL), 'use authedFetch() from lib/authedFetch.ts').toEqual(SENDERS);
   });
 });

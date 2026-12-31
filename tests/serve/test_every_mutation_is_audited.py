@@ -196,16 +196,21 @@ NOT_RECORDED = {
 _LISTS = (WRITES_ITS_OWN, SIGNS_IN, HASH_CHAINED, NOT_RECORDED)
 
 
-def _mutating(routes: list[Any], prefix: str = "") -> Iterator[tuple[str, Callable[..., Any]]]:
+_MUTATING = frozenset({"POST", "PUT", "PATCH", "DELETE"})
+
+
+def _mutating(
+    routes: list[Any], prefix: str = "", methods: frozenset[str] = _MUTATING
+) -> Iterator[tuple[str, Callable[..., Any]]]:
     for route in routes:
         if hasattr(route, "original_router"):  # FastAPI >= 0.141: a lazy include
             included = getattr(route.include_context, "prefix", "") or ""
-            yield from _mutating(route.original_router.routes, prefix + included)
+            yield from _mutating(route.original_router.routes, prefix + included, methods)
         elif getattr(route, "methods", None):
-            for method in route.methods & {"POST", "PUT", "PATCH", "DELETE"}:
+            for method in route.methods & methods:
                 yield plain_template(f"{method} {prefix}{route.path}"), route.endpoint
         elif getattr(route, "routes", None):
-            yield from _mutating(route.routes, prefix + getattr(route, "path", ""))
+            yield from _mutating(route.routes, prefix + getattr(route, "path", ""), methods)
 
 
 def _routes_of(*apps: FastAPI) -> dict[str, Callable[..., Any]]:
@@ -251,6 +256,26 @@ def test_every_mutating_route_is_recorded_or_says_why_not() -> None:
         if not getattr(routes[name], "__audit_backstop__", False)
     )
     assert not open_, f"a refusal of these routes may go unrecorded: add record_refusal: {open_}"
+
+
+def _can_say_its_record_was_lost(endpoint: Callable[..., Any]) -> bool:
+    if hasattr(endpoint, "__audit_action__") or hasattr(endpoint, "__audit_backstop__"):
+        return True
+    source = inspect.getsource(inspect.unwrap(endpoint))
+    return "audit_recorded" in source or "unrecorded(" in source
+
+
+def test_only_a_route_the_console_reads_can_say_its_record_was_lost() -> None:
+    """The console looks for ``audit_recorded: false`` on every answer except a GET's
+    (``ui/dashboard/src/lib/sendRequest.ts``), so a GET that could say it goes unheard."""
+    with tempfile.TemporaryDirectory() as temporary:
+        home = Path(temporary)
+        app = _serve_app(home, settings_on=True)
+        reads = dict(_mutating(app.router.routes, methods=frozenset({"GET", "HEAD"})))
+        writes = _routes_of(app)
+    assert any(map(_can_say_its_record_was_lost, writes.values())), "the check finds nothing"
+    unheard = sorted(n for n, e in reads.items() if _can_say_its_record_was_lost(e))
+    assert reads and not unheard, f"the console does not warn for: {unheard}"
 
 
 def test_the_dashboard_guide_names_every_recorded_action() -> None:

@@ -5,16 +5,17 @@
  * stays when it refused only this route.
  *
  * Every other status, and a network failure, is the caller's to handle. Only
- * lib/api.ts, lib/browserSession.ts and this file call `fetch()` directly
- * (tests/unit/authed-fetch.test.ts scans for others).
+ * lib/api.ts, lib/browserSession.ts and this file call `sendRequest()`, which
+ * holds the one `fetch()` (tests/unit/authed-fetch.test.ts scans for others).
  */
+import { sendRequest } from './sendRequest';
 import { getConnection, refused401, ServeApiError } from './api';
 import { withBearer } from './bearer';
 
 export async function authedFetch(path: string, init?: RequestInit): Promise<Response> {
   const { token, base } = getConnection();
   if (!token) throw new ServeApiError(401, 'no token configured — connect first');
-  const res = await fetch(`${base}${path}`, withBearer(token, init));
+  const res = await sendRequest(`${base}${path}`, withBearer(token, init));
   if (res.status === 401) throw await refused401(token, base);
   return res;
 }

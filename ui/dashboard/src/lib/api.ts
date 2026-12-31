@@ -12,6 +12,7 @@
  * endpoints land in v0.8 / v0.9.
  */
 
+import { sendRequest } from './sendRequest';
 import type {
   DashboardApplyResponse,
   DashboardDetailResponse,
@@ -609,7 +610,7 @@ const sessionProbes = new Map<string, Promise<boolean>>();
 async function credentialRefused(token: string, base: string): Promise<boolean> {
   try {
     const res = await withDeadline((signal) =>
-      fetch(`${base}${SESSION_PROBE_PATH}`, withBearer(token, { signal })));
+      sendRequest(`${base}${SESSION_PROBE_PATH}`, withBearer(token, { signal })));
     // 404: a server without the probe route cannot be asked, so the first 401 stands.
     return res.status === 401 || res.status === 404;
   } catch {
@@ -668,7 +669,7 @@ async function request<T>(
         .map(([k, v]) => [k, String(v)]),
     ),
   );
-  const res = await fetch(
+  const res = await sendRequest(
     `${base}${path}${queryString(params, path.includes('?') ? '&' : '?')}`,
     withBearer(token, { signal, cache }),
   );
@@ -690,7 +691,7 @@ async function request<T>(
 async function postJson<T>(path: string, body: unknown, signal?: AbortSignal): Promise<T> {
   const { token, base } = getCfg();
   if (!token) throw new ServeApiError(401, 'no token configured — connect first');
-  const res = await fetch(`${base}${path}`, withBearer(token, {
+  const res = await sendRequest(`${base}${path}`, withBearer(token, {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify(body),
@@ -812,7 +813,7 @@ async function postCart<T extends { ok: true }>(
 ): Promise<T | CartExportFailure> {
   const { token, base } = getCfg();
   if (!token) throw new ServeApiError(401, 'no token configured — connect first');
-  const res = await fetch(`${base}/api/evidence/cart/${what}`, withBearer(token, {
+  const res = await sendRequest(`${base}/api/evidence/cart/${what}`, withBearer(token, {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify(body),
@@ -839,7 +840,7 @@ async function deleteRequest<T>(path: string, query: Record<string, string> = {}
   const { token, base } = getCfg();
   if (!token) throw new ServeApiError(401, 'no token configured — connect first');
   const params = new URLSearchParams(query);
-  const res = await fetch(`${base}${path}${queryString(params)}`, withBearer(token, { method: 'DELETE' }));
+  const res = await sendRequest(`${base}${path}${queryString(params)}`, withBearer(token, { method: 'DELETE' }));
   if (res.status === 401) throw await refused401(token, base);
   if (!res.ok) {
     let message = `${res.status} ${res.statusText}`;
@@ -881,7 +882,7 @@ export interface ServerAccess {
 
 export async function ping(base: string): Promise<{ ok: boolean; version: string }> {
   return withDeadline(async (signal) => {
-    const res = await fetch(`${base.replace(/\/$/, '')}/api/health`, { signal });
+    const res = await sendRequest(`${base.replace(/\/$/, '')}/api/health`, { signal });
     if (!res.ok) throw new ServeApiError(res.status, 'health check failed');
     return res.json();
   });
@@ -891,7 +892,7 @@ export async function ping(base: string): Promise<{ ok: boolean; version: string
  *  wrong/stale tokens before the user sees a 401 in some other tab. */
 export async function validateToken(base: string, token: string): Promise<void> {
   await withDeadline(async (signal) => {
-    const res = await fetch(`${base.replace(/\/$/, '')}/api/runs`, withBearer(token, { signal }));
+    const res = await sendRequest(`${base.replace(/\/$/, '')}/api/runs`, withBearer(token, { signal }));
     if (res.status === 401) throw new ServeApiError(401, 'token rejected');
     if (!res.ok) throw new ServeApiError(res.status, `validation failed: ${res.statusText}`);
   }, TOKEN_CHECK_DEADLINE_MS);
@@ -1514,7 +1515,7 @@ export async function probeRunStreamRefusal(
   const cancel = () => abort.abort();
   signal?.addEventListener('abort', cancel);
   try {
-    const res = await fetch(`${base}/api/runs/stream`, withBearer(token, { signal: abort.signal }));
+    const res = await sendRequest(`${base}/api/runs/stream`, withBearer(token, { signal: abort.signal }));
     if (res.status === 401) {
       await refused401(token, base);
       return null;
@@ -2273,7 +2274,7 @@ export const api = {
     const { token, base } = getCfg();
     if (!token) throw new ServeApiError(401, 'no token configured — connect first');
     const prefix = kind === 'dashboard' ? '/api/dashboards' : '/api/dashboard-widgets';
-    const res = await fetch(`${base}${prefix}/${encodeURIComponent(id)}/export`, withBearer(token));
+    const res = await sendRequest(`${base}${prefix}/${encodeURIComponent(id)}/export`, withBearer(token));
     if (res.status === 401) throw await refused401(token, base);
     if (!res.ok) {
       let message = `${res.status} ${res.statusText}`;
@@ -3331,7 +3332,7 @@ export const api = {
       for (const [k, v] of Object.entries(params)) {
         if (v !== undefined && v !== '') sp.set(k, v);
       }
-      const res = await fetch(`${base}/api/reports/${type}?${sp.toString()}`, withBearer(token));
+      const res = await sendRequest(`${base}/api/reports/${type}?${sp.toString()}`, withBearer(token));
       if (res.status === 401) throw await refused401(token, base);
       if (!res.ok) {
         throw new ServeApiError(res.status, `report ${type} failed: ${res.status}`);
@@ -3372,7 +3373,7 @@ export const api = {
       for (const [k, v] of Object.entries(params)) {
         if (v !== undefined && v !== '') sp.set(k, v);
       }
-      const res = await fetch(
+      const res = await sendRequest(
         `${base}/api/reports/${encodeURIComponent(type)}/export?${sp.toString()}`,
         withBearer(token),
       );

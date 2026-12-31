@@ -10,6 +10,7 @@
  * A token pasted into the connect form is exchanged the same way
  * ({@link signInWithToken}), so that it is not stored either.
  */
+import { sendRequest } from './sendRequest';
 import { COOKIE_SESSION, cookieSession, isCookieSession, SESSION_HEADER, withBearer } from './bearer';
 import { CREDENTIAL_PARAMS, shareableHash, shareableSearch } from './shareLink';
 
@@ -80,7 +81,7 @@ function takeCredentials(): { ticket: string | null; hadToken: boolean } {
 /** The page key of the session `init` opened, or `null`. */
 async function openSession(base: string, init: RequestInit): Promise<string | null> {
   try {
-    const res = await fetch(`${base}/api/session`, init);
+    const res = await sendRequest(`${base}/api/session`, init);
     if (!res.ok) return null;
     const body = (await res.json()) as { page_key?: unknown } | null;
     return typeof body?.page_key === 'string' && body.page_key ? body.page_key : null;
@@ -150,7 +151,7 @@ export function endBrowserSession(base: string, token: string): Promise<void> {
 
 async function sendSignOut(base: string, token: string): Promise<void> {
   try {
-    await fetch(`${base}/api/session`, withBearer(token, { method: 'DELETE' }));
+    await sendRequest(`${base}/api/session`, withBearer(token, { method: 'DELETE' }));
   } catch {
     /* the server is not there; nothing to end it on */
   }

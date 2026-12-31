@@ -2415,7 +2415,7 @@ These attempts are not recorded, on purpose:
 - A request turned down before its route runs, such as one with no token, with a body that is not JSON, or with fields of the wrong type. Nothing was attempted. A `403` is recorded, as `authz.denied`.
 - A Compliance export of an unknown kind (`404`). It names no export.
 
-**When the log cannot be written.** The calls in the table check the log before they act: when it cannot be opened for appending, the answer is `503` with `the dashboard audit log cannot be written, so nothing was done`. When the write fails only after the action, the answer is the action's own with `audit_recorded: false` added, a refusal keeps its status, and the server log names the action. Do not repeat a call answered that way: it has already run. Some calls differ:
+**When the log cannot be written.** The calls in the table check the log before they act: when it cannot be opened for appending, the answer is `503` with `the dashboard audit log cannot be written, so nothing was done`. When the write fails only after the action, the answer is the action's own with `audit_recorded: false` added, a refusal keeps its status, and the server log names the action. Do not repeat a call answered that way: it has already run. The console warns about every such answer, whichever action it was: a warning at the top of the page names the request (method and path) and stays until you dismiss it or reload the page. Some calls differ:
 
 - **Revoking a token or a role** (`revoke_token`, `revoke_role`) goes ahead without the check, so that access can be taken away while the log is broken.
 - **Issuing a token or a viewer credential** (`issue_token`, `issue_topology_credential`) hands nothing out when the record cannot be written: the answer is `503` and the token is withdrawn.
@@ -2426,7 +2426,7 @@ A seal bypass is recorded in the seal's own chained log before it takes effect; 
 
 Not written to this log:
 
-- **Legal holds and PII erasure** are recorded in the hash-chained audit log; `nova audit-log export --source audit` writes it out and checks the chain. A hold is placed or released only when that log takes an entry (otherwise `503`), and an entry lost afterwards is answered with `audit_recorded: false`, which the Holds tab and the two erasure panels say on screen.
+- **Legal holds and PII erasure** are recorded in the hash-chained audit log; `nova audit-log export --source audit` writes it out and checks the chain. A hold is placed or released only when that log takes an entry (otherwise `503`), and an entry lost afterwards is answered with `audit_recorded: false`. The console warns about it as about any other, and the Holds tab and the two erasure panels also say it beside the action.
 - **Reading and checking** (queries, verify, validate, compare, cost, knowledge graph searches, the audit report) stores nothing. A refused policy check is recorded as `authz.denied`.
 - **The short-lived stream and download tickets**, a sign-out that was refused, and a session that ends by a time limit, a restart or `nova serve --end-sessions`.
 - **OTLP ingest** is a collector's traffic, not a dashboard action. Trace ingest is recorded only when the server is set to store content.
