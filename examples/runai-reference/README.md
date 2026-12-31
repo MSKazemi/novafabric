@@ -9,7 +9,7 @@ repository checkout. **It has never run on Run:ai**, on OpenShift or in a Kubern
 not a statement of Run:ai support.
 
 ```bash
-uv run --locked --extra dev python examples/runai-reference/run.py /tmp/runai-reference
+uv run --locked python examples/runai-reference/run.py /tmp/runai-reference
 ```
 
 `--locked` runs with the versions the repository pins in `uv.lock`.
