@@ -16,6 +16,14 @@ when you need to go back. Labels follow the
 
 ---
 
+## After v0.129.0: not released yet
+
+**Status: experimental.** These changes are in the source and in no release. A release folds them into the list below.
+
+| What is different | Check |
+|---|---|
+| Support bundles, `nova serve` records and log lines and SIEM exports mask more (ruleset `v31`, experimental): two more forms of an `sk-` key split by an apostrophe. What was written before is not changed. | make a support bundle again before you share it; a consumer that matches `redaction_ruleset` accepts `adr0187-v31` |
+
 ## This release: before, during, after, going back
 
 **Status: works today** for the upgrade itself; a feature marked experimental elsewhere stays experimental. This release
