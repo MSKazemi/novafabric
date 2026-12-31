@@ -22,6 +22,7 @@ import { api, type CartExportFailure, type CartExportOk, type CartPreviewOk } fr
 import { MAX_CART_ITEMS, useEvidenceCart } from '../../lib/evidenceCart';
 import { FEATURE_CAPABILITY } from '../../lib/featureGate';
 import ActionGateNote, { useActionAvailability } from '../ui/ActionGateNote';
+import { NoCliCommand } from '../ui/CliEquivalent';
 
 type Phase =
   | { kind: 'idle' }
@@ -264,6 +265,7 @@ export default function EvidenceCartPanel({ onFlash }: {
             The bundle states it is an <strong>operator-curated subset</strong>, discloses any legal holds,
             and the export is recorded in the hash-chained audit log. Requires an <code>admin</code> credential.
           </p>
+          <NoCliCommand>builds this cart bundle. <code className="font-mono">nova verify</code> checks the file offline.</NoCliCommand>
           {phase.plan === 'loading' && (
             <p role="status" className="text-[var(--color-text-muted)]">Working out what will be signed…</p>
           )}

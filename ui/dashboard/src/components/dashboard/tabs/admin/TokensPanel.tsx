@@ -10,6 +10,10 @@ import { ErrorBox } from '../../helpers';
 import OperationStatus from '@/components/ui/OperationStatus';
 import { useToast } from '../../../../lib/ToastContext';
 
+// The `nova server` token commands make and revoke another kind of token, in another store.
+const NO_ISSUE_COMMAND = 'No CLI command issues a console token.';
+const NO_REVOKE_COMMAND = 'No CLI command revokes a console token.';
+
 export function IssueTokenDialog({
   onClose,
   onIssued,
@@ -142,7 +146,7 @@ export function IssueTokenDialog({
       {confirming && (
         <ConfirmDialog
           title="Issue new token?"
-          message={`This will create a new local session token with label "${label}". The token value will only be shown once.`}
+          message={`This will create a new local session token with label "${label}". The token value will only be shown once. ${NO_ISSUE_COMMAND}`}
           confirmLabel="Issue"
           pending={submitting}
           onConfirm={handleConfirm}
@@ -225,7 +229,7 @@ export function TokenRow({
         // Rendered via inline approach — positioned absolute over the table
         <ConfirmDialog
           title="Revoke token?"
-          message={`This will revoke token "${token.label}" (${token.fingerprint}). It can no longer be used to authenticate. This cannot be undone.`}
+          message={`This will revoke token "${token.label}" (${token.fingerprint}). It can no longer be used to authenticate. This cannot be undone. ${NO_REVOKE_COMMAND}`}
           confirmLabel="Revoke"
           danger
           pending={revoking}
