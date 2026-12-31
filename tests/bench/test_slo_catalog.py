@@ -33,16 +33,6 @@ _REQUIRED_BY_STATUS = {
 #: entry: (document, entry id, the words that state it). Braces are filled from the entry.
 _QUOTES = (
     (
-        "docs/benchmarks.md",
-        "capture.absolute-overhead.mean",
-        "a VM with 8 virtual CPUs found a mean of {value} seconds",
-    ),
-    (
-        "docs/ops/deployment-matrix.md",
-        "capture.absolute-overhead.mean",
-        "| {value} {unit} | 30 repetitions per point on one 8-vCPU cloud VM, {measured_on};",
-    ),
-    (
         "docs/cli-reference.md",
         "query.persistent-index.speedup",
         "(1601 ms → 357 ms) and {value}× at 2,000 ([SLO catalog](slo.md), "

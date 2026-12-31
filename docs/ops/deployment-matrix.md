@@ -146,7 +146,6 @@ holds only under the conditions its source states:
 |---|---|---|---|
 | Fixed cost of one full capture (`python -c pass`), p95 | CI gate: < 2 s | 60 rounds on a shared `ubuntu-24.04` runner, every pull request | `ci.yml` `capture-overhead-gate`; [SLO catalog](../slo.md) |
 | Same capture, median | 168.8 ms | One workstation (i7-13700, 24 threads), NovaFabric 0.100.1, 2026-08-05 | [Benchmarks §1](../benchmarks.md#1-capture-overhead) |
-| Absolute wall-clock overhead of a full capture, mean | 4.56 s | 30 repetitions per point on one 8-vCPU cloud VM, 2026-08-28; each capsule sealed with a cloud key and timestamped, so it includes those remote calls; the VM is a benchmark host, not a tested deployment of any path above | [SLO catalog](../slo.md) (`capture.absolute-overhead.mean`) |
 | `NovaSeal.seal()` latency, median | CI gate: < 50 ms; 6.86 ms measured | Gate: 100 rounds on a shared runner. Measurement: the workstation above | `ci.yml` `seal-latency-gate`; [Benchmarks §2](../benchmarks.md#2-novaseal-signing-latency) |
 | Dashboard API at 100K runs, p95 | Gates of 100–300 ms per endpoint | In-process, SQLite, nightly | `nightly-scale-gates.yml` `dashboard-scale`; [SLO catalog](../slo.md) |
 
