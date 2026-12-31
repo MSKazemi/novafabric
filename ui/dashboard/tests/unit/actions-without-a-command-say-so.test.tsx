@@ -21,10 +21,13 @@ afterEach(() => {
 });
 
 describe('no CLI command', () => {
-  it('maintenance: none for the index and the topology, one for the knowledge graph', () => {
+  it('maintenance: a command for the index and the graph, none for the topology', () => {
     render(<MaintenanceCard />);
-    expect(screen.getByText(/No CLI command rebuilds the run index or re-seeds the topology store/)).toBeTruthy();
-    expect(screen.getByText('nova kg ingest --all')).toBeTruthy();
+    expect(screen.getByText(/No CLI command re-seeds the topology store/)).toBeTruthy();
+    expect(screen.getByText('nova ingest-capsule --all')).toBeTruthy();
+    expect(screen.getByText(
+      "nova kg ingest --all --capsule-dir '<capsule_dir>' --path '<capsule_dir>/.nova/kg/nova_kg.kuzu'",
+    )).toBeTruthy();
   });
 
   it('console tokens, said before issuing and before revoking', () => {

@@ -8,6 +8,12 @@ import { FEATURE_CAPABILITY, isUnavailable, unavailableProps, useCapabilityState
 import FeatureUnavailable from '../../../ui/FeatureUnavailable';
 import { ActionGateNotes, useActionAvailability } from '../../../ui/ActionGateNote';
 import CliEquivalent, { NoCliCommand } from '../../../ui/CliEquivalent';
+import { novaCommand, placeholder } from '../../../../lib/shell';
+import { SERVER_GRAPH, SERVER_STORE_NOTE } from '../kg/serverStores';
+
+const KG_REINGEST = novaCommand('nova kg ingest', {
+  options: ['--all', ['--capsule-dir', placeholder('capsule_dir')], ['--path', SERVER_GRAPH]],
+});
 
 export default function MaintenanceCard() {
   // Each action is idempotent and lossless: reindex rebuilds a cache that is
@@ -78,8 +84,9 @@ export default function MaintenanceCard() {
           {...unavailableProps({ ...FEATURE_CAPABILITY.liveTopology, feature: 'Re-seed topology' }, topology)}
         />
       )}
-      <CliEquivalent command="nova kg ingest --all" note="knowledge graph" />
-      <NoCliCommand>rebuilds the run index or re-seeds the topology store of a running console.</NoCliCommand>
+      <CliEquivalent command="nova ingest-capsule --all" note="run index" />
+      <CliEquivalent command={KG_REINGEST} note={`knowledge graph; ${SERVER_STORE_NOTE}`} />
+      <NoCliCommand>re-seeds the topology store of a running console.</NoCliCommand>
       <ActionGateNotes gates={reseedGate.status === 'not-permitted' ? [reindexGate, reseedGate, kgGate] : [reindexGate, kgGate]} />
       {(reindex.result?.error || reseed.result?.errors?.length) && (
         <p className="text-[10px] font-mono text-[var(--color-status-failure)] break-all">
