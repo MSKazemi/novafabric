@@ -186,7 +186,13 @@ def euaiact_export_cmd(
                 str(rec.get("created_at", "")),
                 str(rec.get("status", ""))
                 + (" (capture_incomplete)" if "capture_incomplete" in rec else ""),
-                ", ".join(rec.get("logging_event_type", [])),
+                ", ".join(
+                    rec.get("logging_event_type", [])
+                    + [
+                        f"unverified {hint['event_type']} ({hint['basis']})"
+                        for hint in rec.get("unverified_event_types", [])
+                    ]
+                ),
             )
         console.print(table)
         console.print(f"[dim]{_retention_line(cfg)}[/dim]")

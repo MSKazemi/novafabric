@@ -9562,11 +9562,16 @@ record starts with `seal_status`, `seal_reason` and `evidence_source: unverifiab
 A record lists `interaction_timestamp` only when `capsule.yaml` has a `created_at` that reads
 as a date or datetime. A record that holds none of the event types has an empty list.
 
-A record lists `human_review_event` only when `tool-calls.jsonl` holds a call to a tool named
-`human`, or whose name has the word `human` and an oversight word (such as `approval`,
-`review`, `input`, `confirm`, `escalate`, `handoff` or `ask`), as in `human_approval`,
-`ask_human` or `HumanReview`. It is read from the tool name alone, not from what the call
-returned.
+A record lists `human_review_event` only when `human_approvals.jsonl` holds an `approved` or
+`rejected` decision that NovaFabric recorded itself. Two weaker things are shown apart, in
+`unverified_event_types`, and are not counted:
+
+| `basis` | What was found |
+|---|---|
+| `tool_name` | A call in `tool-calls.jsonl` to a tool named `human`, or whose name has the word `human` and an oversight word (such as `approval`, `review`, `input`, `confirm`, `escalate`, `handoff` or `ask`), as in `human_approval`, `ask_human` or `HumanReview`. It is inferred from the name alone and does not show that a person saw anything |
+| `stated_by_sender` | A decision that carries `stated_by`, for example one [imported over OTLP](architecture/otlp-ingest.md): the sender says it, NovaFabric did not observe it |
+
+Releases up to and including 0.129.0 listed `human_review_event` from the tool name alone.
 
 Environment:
 - `NOVA_EUAIACT_HIGH_RISK=true` — declares this is a high-risk AI system under EU AI Act Annex III
