@@ -2156,7 +2156,11 @@ def summarize(
         elif kind == LIVE_REACH_EVENT:
             # Read from a file the workload can write: keep it one short string.
             what = ev.get("what")
-            if isinstance(what, str) and what[:120] not in report.live_reach:
+            if (
+                isinstance(what, str)
+                and len(report.live_reach) < MAX_LISTED_LIVE_TOOLS
+                and what[:120] not in report.live_reach
+            ):
                 report.live_reach.append(what[:120])
         elif kind == "side_request_unserved":
             side = (

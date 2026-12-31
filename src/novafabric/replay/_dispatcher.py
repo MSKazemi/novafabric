@@ -3620,6 +3620,10 @@ def install_from_env() -> None:
         or os.environ.get(LIVE_MODEL_CALLS_ENV) == LIVE_MODEL_CALLS_REFUSE
     )
     try:
+        # A remote agent has no recorded answer and a call would run it again, so its
+        # clients refuse, under every divergence policy. First: under ``warn`` the
+        # workload still runs when an install below fails.
+        block_remote_agent_clients()
         model_calls = json.loads(Path(model_path).read_text())
         tool_path = os.environ.get("NOVAFABRIC_REPLAY_TOOL_QUEUE_PATH", "")
         recorded_tools = json.loads(Path(tool_path).read_text()) if tool_path else []
@@ -3648,9 +3652,6 @@ def install_from_env() -> None:
             )
             tool_dispatcher.install()
             surfaces.extend(tool_dispatcher.installed_surfaces)
-        # A remote agent has no recorded answer and a call would run it again, so
-        # its clients refuse, under every divergence policy.
-        block_remote_agent_clients()
         # What is neither served nor refused is named when the re-run reaches it.
         observe_live_reach(events)
         if NetworkObserver(events).install():

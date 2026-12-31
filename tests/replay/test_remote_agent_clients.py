@@ -113,3 +113,21 @@ def test_the_replay_loader_installs_the_refusal(tmp_path: Path) -> None:
     )
 
     assert done.stdout.strip().splitlines()[-1] == "novafabric.replay._deployed_agent"
+
+
+def test_the_clients_are_blocked_when_the_rest_of_the_install_fails(
+    events: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from novafabric.replay import _dispatcher
+
+    queue = tmp_path / "queue.json"
+    queue.write_text("not json")
+    monkeypatch.setenv("NOVAFABRIC_REPLAY_QUEUE_PATH", str(queue))
+    monkeypatch.setenv("NOVAFABRIC_REPLAY_DIVERGENCE_POLICY", "warn")
+    blocked: list[bool] = []
+    monkeypatch.setattr(_dispatcher, "block_remote_agent_clients", lambda: blocked.append(True))
+
+    _dispatcher.install_from_env()
+
+    assert blocked == [True]
+    assert "install_failed" in events.read_text()
