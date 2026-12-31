@@ -7,6 +7,7 @@ import os
 import subprocess
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import MagicMock
 
 import pytest
@@ -62,6 +63,14 @@ def test_a_plain_a2a_client_sends_nothing(events: Path, monkeypatch: pytest.Monk
 
     assert transport.method_calls == []
     assert _surfaces(events) == [("a2a", "A2A send_message")]
+
+
+def test_a_client_without_the_interceptor_step_cannot_be_made(events: Path) -> None:
+    client_class = type("BaseClient", (), {})
+    _deployed_agent._block_a2a_client(SimpleNamespace(BaseClient=client_class))
+
+    with pytest.raises(ReplayUnsupportedSurfaceError):
+        client_class()
 
 
 def test_a_remote_graph_sends_nothing(events: Path, monkeypatch: pytest.MonkeyPatch) -> None:

@@ -75,7 +75,14 @@ def _block_a2a_client(module: Any) -> None:
     async def refused(client: Any, args: Any) -> None:
         raise refuse_deployed_agent_call(f"A2A {args.method}", provider="a2a")
 
-    module.BaseClient._intercept_before = refused
+    # An a2a-sdk before 1.0 has no such place, so its client cannot be made at all.
+    def refused_client(client: Any, *args: Any, **kwargs: Any) -> None:
+        raise refuse_deployed_agent_call("A2A BaseClient", provider="a2a")
+
+    if hasattr(module.BaseClient, "_intercept_before"):
+        module.BaseClient._intercept_before = refused
+    else:
+        module.BaseClient.__init__ = refused_client
 
 
 def _block_remote_graph(module: Any) -> None:
