@@ -201,6 +201,41 @@ def test_the_demo_reads_only_finished_receipts(tmp_path: Path) -> None:
     assert demo.read_receipts(tmp_path, seen) == [one, one | {"request_id": "two"}]
 
 
+def test_the_demo_measures_what_its_receipts_cost(tmp_path: Path) -> None:
+    demo = _load("demo")
+
+    def receipt(name: str, request_id: str, delay_s: float, extra: bytes = b"") -> None:
+        folder = tmp_path / name
+        folder.mkdir()
+        (folder / "trace.jsonl").write_bytes(extra)
+        manifest = folder / "capsule.yaml"
+        manifest.write_text(json.dumps({
+            "status": "success", "finished_at": "2026-01-01T00:00:00.000000Z",
+            "extensions": {demo.FACET: {"request_id": request_id}},
+        }), encoding="utf-8")
+        written = 1767225600.0 + delay_s  # finished_at, in seconds since the epoch
+        os.utime(manifest, (written, written))
+
+    assert demo.receipt_costs(tmp_path) == {"receipts": 0, "unfinished": 0}
+    receipt("a", "one", 0.1, b"x" * 100)
+    receipt("b", "one", 0.3)
+    receipt("c", "after-restart", 0.2)
+    receipt("d", "after-restart", 0.2)
+    receipt("e", "unknown", 2.0)
+    receipt("f", "unknown", 0.2)
+    (tmp_path / "killed").mkdir()
+
+    costs = demo.receipt_costs(tmp_path)
+
+    assert (costs["receipts"], costs["unfinished"]) == (6, 1)
+    assert (costs["delay_ms_p50"], costs["delay_ms_p95"], costs["delay_ms_max"]) == (
+        200.0, 2000.0, 2000.0
+    )
+    # Only "one": the demo repeats "after-restart" itself, and "unknown" is no id.
+    assert costs["ids_with_several_receipts"] == 1
+    assert costs["disk_bytes_p50"] >= costs["bytes_p50"] > 0
+
+
 def test_the_latency_table_compares_medians_of_the_repeats() -> None:
     demo = _load("demo")
     p50 = dict(zip(demo.MODES, ([1.0, 9.0, 2.0], [3.0, 4.0, 3.0], [1.0, 1.0, 1.0]), strict=True))

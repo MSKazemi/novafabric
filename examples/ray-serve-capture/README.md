@@ -148,6 +148,11 @@ p50 and p95 with their range, and how many receipts were kept: expect many to be
 synthetic endpoint, so the figures are not model latency or throughput, and they hold for that
 machine only. The page above has the figures of an earlier run of the receipts.
 
+After the table it prints the requests per second of each mode, and for the receipts on disk their
+size, their delay (from the end of a request to its manifest, on one machine's clock), directories
+left unfinished, and request ids with more than one receipt. These lines were added after the runs
+described above and have not yet run against a real Ray Serve.
+
 From the run of 2026-12-26 described above, 500 requests per repeat:
 
 | Mode | Repeats | p50 ms | p95 ms | p50 against no capture |
