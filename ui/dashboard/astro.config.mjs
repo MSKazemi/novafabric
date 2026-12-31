@@ -6,6 +6,7 @@ import tailwindcss from '@tailwindcss/vite';
 import { ajvStandalone } from './scripts/ajv-standalone.mjs';
 import { commandParity } from './scripts/command-parity.mjs';
 import { frontendDigest } from './scripts/frontend-digest.mjs';
+import { SHARED_CHUNK } from './scripts/shared-chunk.mjs';
 
 // The novafabric release this dashboard is built from (pyproject.toml `version`),
 // shown in the dashboard's "About this console" (#263). It is the wheel version the
@@ -46,7 +47,7 @@ export default defineConfig({
           // The shared components and icons in one chunk: a chunk for each cost about
           // 18 KB of the total bundle budget, most of it compression lost to small files.
           codeSplitting: {
-            groups: [{ name: 'ui', test: /[\\/]node_modules[\\/]lucide-react[\\/]|[\\/]src[\\/]components[\\/]ui[\\/]/ }],
+            groups: [{ name: 'ui', test: /[\\/]node_modules[\\/]lucide-react[\\/]|[\\/]src[\\/]components[\\/]ui[\\/]/ }, SHARED_CHUNK],
           },
         },
       },

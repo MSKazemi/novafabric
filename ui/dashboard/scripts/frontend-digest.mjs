@@ -21,6 +21,7 @@ export const DIGEST_INPUTS = [
   'astro.config.mjs',
   'scripts/ajv-standalone.mjs',
   'scripts/command-parity.mjs',
+  'scripts/shared-chunk.mjs',
   'package.json',
   'package-lock.json',
   'tsconfig.json',
