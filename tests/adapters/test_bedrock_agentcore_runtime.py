@@ -19,6 +19,7 @@ from botocore.response import StreamingBody  # noqa: E402
 
 from novafabric.adapters import _bedrock_agentcore_runtime as runtime  # noqa: E402
 from novafabric.adapters.bedrock_agentcore import _WrappedBedrockClient  # noqa: E402
+from novafabric.replay._errors import ReplayUnsupportedSurfaceError  # noqa: E402
 from novafabric.replay._replayability import not_reexecutable_reason  # noqa: E402
 
 _PROMPT = "my secret plan for Q4"
@@ -257,6 +258,18 @@ def test_a_failed_record_write_does_not_break_the_call(tmp_path: Path) -> None:
 
     _, manifest = _capsule(tmp_path)
     assert manifest["metadata"]["dropped_invocations"] == "1"
+
+
+def test_under_replay_the_deployed_agent_is_not_invoked(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("NOVAFABRIC_REPLAY_MODE", "mocked")
+    monkeypatch.setenv("NOVAFABRIC_REPLAY_EVENTS_PATH", str(tmp_path / "events.jsonl"))
+
+    with pytest.raises(ReplayUnsupportedSurfaceError):
+        _invoke(tmp_path, _response(b"{}"))
+
+    assert not list(tmp_path.rglob("capsule.yaml"))
 
 
 def test_a_classic_agents_client_gains_no_method(tmp_path: Path) -> None:

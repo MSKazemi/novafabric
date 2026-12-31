@@ -226,7 +226,11 @@ any loaded module that marks a harness host. `command` keeps the `@framework:nam
 label and `capture_mode` stays `sdk-decorator`. `mocked` and `intervention` re-run such
 a capsule from that invocation, in the recorded working directory and with stdin
 closed, **only when every guard passes**; otherwise it is refused like any capsule
-without a command, and `error.guard` names the guard:
+without a command, and `error.guard` names the guard. A capsule of a Bedrock agent adapter
+(`bedrock-agentcore`, `bedrock-agentcore-runtime`) is refused before any guard, with no
+`error.guard`: replay cannot serve an agent call, so the re-run would invoke the deployed agent.
+In a re-run program, a client from their `wrap_client` refuses the call
+(`unsupported_surface`), under `--permissive` too:
 
 | Guard (`error.guard`) | Refused when |
 |---|---|

@@ -21,7 +21,11 @@ from typing import Any
 
 from novafabric.adapters._capsule import AdapterCapture, ReplayedRun, begin_capture
 from novafabric.adapters._streaming import ABANDONED, Closer, close_when_collected, record_outcome
-from novafabric.adapters.bedrock_agentcore import _digest_fields, _in_flight
+from novafabric.adapters.bedrock_agentcore import (
+    _digest_fields,
+    _in_flight,
+    _refused_in_replay,
+)
 from novafabric.capture._content_policy import allows_unkeyed_digests
 from novafabric.capture.content_digest import cached_digest_key, keyed_digest
 from novafabric.capture.event_recorder import entered_scope
@@ -83,7 +87,7 @@ def _request_body(payload: Any) -> tuple[_Body | None, str | None]:
 class _Invocation:
     """One call: what :class:`Closer` drives, writing the record before the capsule."""
 
-    def __init__(self, cap: AdapterCapture | ReplayedRun, kwargs: dict[str, Any]) -> None:
+    def __init__(self, cap: AdapterCapture, kwargs: dict[str, Any]) -> None:
         self.cap = cap
         self.response: dict[str, Any] = {}
         #: The response body as the caller reads it; ``None`` until there is one to read.
@@ -108,9 +112,8 @@ class _Invocation:
         self.cap.mark_partial(reason)
 
     def finish(self) -> None:
-        if isinstance(self.cap, AdapterCapture):
-            with self._guarded():
-                self._write(self.cap)
+        with self._guarded():
+            self._write(self.cap)
         self.cap.finish()
 
     @contextlib.contextmanager
@@ -120,8 +123,7 @@ class _Invocation:
             yield
         except Exception as exc:  # noqa: BLE001 -- capture must never block the workload
             note_capture_failure(_FRAMEWORK, _INVOCATIONS_FILE, exc)
-            if isinstance(self.cap, AdapterCapture):
-                self.cap.tags["dropped_invocations"] = "1"
+            self.cap.tags["dropped_invocations"] = "1"
 
     def _write(self, cap: AdapterCapture) -> None:
         keep = _payloads_enabled(cap.writer) or not allows_unkeyed_digests(cap.writer)
@@ -281,12 +283,13 @@ def invoke_agent_runtime(
     if _in_flight.get():
         return method(**kwargs)
     cap = begin_capture(framework=_FRAMEWORK, run_name=_agent_name(kwargs), data_dir=data_dir)
-    if not isinstance(cap, AdapterCapture | ReplayedRun):
+    if isinstance(cap, ReplayedRun):
+        raise _refused_in_replay(cap, "invoke_agent_runtime")
+    if not isinstance(cap, AdapterCapture):
         return method(**kwargs)
-    if isinstance(cap, AdapterCapture):
-        # Mocked replay serves no AgentCore call, so a re-run would invoke the deployed
-        # agent for real. Without the invocation record replay refuses the capsule.
-        cap.invocation = None
+    # Mocked replay serves no AgentCore call, so a re-run would invoke the deployed
+    # agent for real: the capsule records no process invocation to re-run.
+    cap.invocation = None
     run = _Invocation(cap, kwargs)
     cap.tags["agent_runtime"] = _agent_name(kwargs)
     try:

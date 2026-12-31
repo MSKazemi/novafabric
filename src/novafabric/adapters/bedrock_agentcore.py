@@ -36,6 +36,7 @@ from novafabric.capture._tool_codec import RESULT_DIGEST_MAX_BYTES, redact_for_d
 from novafabric.capture.content_digest import cached_digest_key, digest_key_id, keyed_digest
 from novafabric.capture.hooks._fail_open import note_capture_failure
 from novafabric.capture.record import _payloads_enabled
+from novafabric.replay._deployed_agent import refuse_deployed_agent_call
 
 _FRAMEWORK = "bedrock-agentcore"
 _TRACES_FILE = "bedrock-traces.jsonl"
@@ -138,7 +139,7 @@ def _failure_trace(event: Any) -> tuple[BedrockAgentFailureTrace, bool] | None:
     return BedrockAgentFailureTrace(str(reason or "")), bool(part.get("collaboratorName"))
 
 
-def _judged(stream: Iterator[Any], cap: AdapterCapture | ReplayedRun) -> Iterator[Any]:
+def _judged(stream: Iterator[Any], cap: AdapterCapture) -> Iterator[Any]:
     """Yield *stream* unchanged; fail the run when its traces say the agent failed.
 
     A collaborator's failure that an answer ``chunk`` follows was handled by the
@@ -184,6 +185,17 @@ def _recorded(stream: Iterator[Any], cap: AdapterCapture) -> Iterator[Any]:
         yield event
 
 
+def _refused_in_replay(run: ReplayedRun, operation: str) -> Exception:
+    """The error to raise for a deployed-agent call in a replayed process.
+
+    The run is reported to the replay as failed; nothing reaches the service.
+    """
+    error = refuse_deployed_agent_call(operation)
+    run.fail(error)
+    run.finish()
+    return error
+
+
 class _WrappedBedrockClient:
     """Thin wrapper around a boto3 bedrock-agent-runtime client."""
 
@@ -198,16 +210,18 @@ class _WrappedBedrockClient:
         (``success``, or ``failure`` when it reported a ``failureTrace``),
         raising (``failure``, the error still propagates), or closed, abandoned or
         garbage-collected unread (``partial``). The input text is never copied into
-        the manifest.
+        the manifest. In a process that a mocked or intervention replay re-runs, the
+        agent is not invoked: the call raises ``ReplayUnsupportedSurfaceError``.
         """
         if _in_flight.get():
             nested: dict[str, Any] = self._inner.invoke_agent(**kwargs)
             return nested
         agent_id = str(kwargs.get("agentId", "agent"))
         cap = begin_capture(framework=_FRAMEWORK, run_name=agent_id, data_dir=self._data_dir)
-        # An unusable capsule store runs uncaptured. A mocked replay writes no capsule
-        # either, but its run still has to be reported when the call ends.
-        if not isinstance(cap, AdapterCapture | ReplayedRun):
+        if isinstance(cap, ReplayedRun):
+            raise _refused_in_replay(cap, "invoke_agent")
+        # An unusable capsule store runs uncaptured.
+        if not isinstance(cap, AdapterCapture):
             uncaptured: dict[str, Any] = self._inner.invoke_agent(**kwargs)
             return uncaptured
         cap.tags["agent_id"] = str(kwargs.get("agentId", ""))
@@ -221,9 +235,7 @@ class _WrappedBedrockClient:
         closer = Closer(cap)
         stream = response.get("completion")
         events: Iterator[Any] = iter(stream if stream is not None else ())
-        if isinstance(cap, AdapterCapture):
-            events = _recorded(events, cap)
-        events = _judged(events, cap)
+        events = _judged(_recorded(events, cap), cap)
         guarded = guard_iterator(events, closer, _in_flight)
         close_when_collected(guarded, closer)
         return {**response, "completion": guarded}

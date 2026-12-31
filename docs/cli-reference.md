@@ -17852,7 +17852,9 @@ frozen app, directory changed before the run), `long_lived_host` (a notebook ker
 `entry_file_missing`, `entry_changed`, `entry_not_verifiable`. `--dry-run` prints the
 command, working directory and stdin it would use. A server replay, `nova serve` exact replay and the
 dashboard's Replay workspace read no entry file and report a `script` or `module`
-invocation as `entry_not_verifiable`.
+invocation as `entry_not_verifiable`. One exception: a capsule of a Bedrock agent adapter
+(`bedrock-agentcore`, `bedrock-agentcore-runtime`) is refused before any guard, without
+`error.guard`, because a re-run would invoke the deployed agent.
 
 ```bash
 python agent.py fixtures/snippet_a.py          # LangGraph wrap() writes the capsule
@@ -18210,7 +18212,17 @@ trace is missing. The capsule closes when the stream ends:
 agent's failure that an answer `chunk` follows does not count; experimental), `failure` when it raises (e.g. throttling; the exception still
 reaches you) or when `invoke_agent` itself fails, and `partial` (`metadata.partial_reason:
 abandoned`) when you stop reading, close it, or drop it unread.
-`capture_mode` is `sdk-decorator` and `command` is an `@bedrock-agentcore:…` label, so `nova replay --mode mocked` refuses the capsule (`CapsuleNotReplayable`) unless it is re-run only from the process invocation the adapter also records, when every replay guard passes (experimental, ADR-0306 Q7; see *Replaying an adapter capsule* below).
+`capture_mode` is `sdk-decorator` and `command` is an `@bedrock-agentcore:…` label.
+
+**A replay never invokes a deployed agent.** `nova replay --mode mocked` and
+`--mode intervention` refuse these capsules (`CapsuleNotReplayable`), including ones written by
+earlier versions that record a process invocation: nothing in replay can answer an agent call,
+so re-running the process would run the agent, and its action groups, again. A replay that
+re-runs a program which uses the wrapped client (a `nova capture` capsule, say) refuses
+`invoke_agent()` and `invoke_agent_runtime()` with `ReplayUnsupportedSurfaceError` under every
+divergence policy, `--permissive` included. A `boto3` client used without `wrap_client` is not
+covered by this refusal. Before, mocked replay could re-run a Classic capsule and call the
+deployed agent.
 
 All methods other than `invoke_agent` and `invoke_agent_runtime` are delegated to the
 underlying client unchanged.

@@ -7,5 +7,5 @@ section: Added
   `agentcore-invocations.jsonl`, the response body passed through unchanged, bodies kept
   according to the capture level. Mocked and intervention replay refuse
   these capsules, so a replay does not invoke the agent again. Bedrock Agents Classic capture
-  is unchanged. Tested with a
+  is unchanged (its replay is not, see Changed). Tested with a
   fake client only, not against AWS.
