@@ -19,6 +19,7 @@ from novafabric.capture.hooks._otel_genai import (
     build_record_envelope,
     extract_request_attributes,
     record_usage,
+    request_snapshot,
 )
 from novafabric.capture.hooks._sdk_errors import (
     SDK_ERROR_EXT,
@@ -313,6 +314,7 @@ class OpenAIHook:
         # ADR-0305: every wire record written inside the SDK call (one per HTTP
         # attempt, retries included) is transport for this logical call id.
         call_id = new_ulid()
+        sent = request_snapshot(kwargs)  # before the caller can change its lists
         try:
             with sdk_call_scope(call_id):
                 response = original_bound(**kwargs)
@@ -321,7 +323,7 @@ class OpenAIHook:
             # exception, which re-raises unchanged (same object, no chaining).
             with fail_open(_HOOK, MODEL_CALLS_STREAM):
                 self._record_error(started, _now(), int((time.monotonic() - t0) * 1000),
-                                   kwargs, exc, endpoint, surface=surface, call_id=call_id)
+                                   sent, exc, endpoint, surface=surface, call_id=call_id)
             raise
         if kwargs.get("stream") is True and is_sync_stream(response):
             with fail_open(_HOOK, MODEL_CALLS_STREAM):
@@ -329,7 +331,7 @@ class OpenAIHook:
                 return RecordingStream(
                     response, acc,
                     self._on_stream_done(
-                        surface, started, t0, kwargs, endpoint, call_id, acc,
+                        surface, started, t0, sent, endpoint, call_id, acc,
                         _request_id(response),
                     ),
                     CaptureBinding.capture(self.is_live),
@@ -337,7 +339,7 @@ class OpenAIHook:
             return response  # the recording wrapper failed: hand back the raw stream
         with fail_open(_HOOK, MODEL_CALLS_STREAM):
             self._record_for(surface, started, _now(), int((time.monotonic() - t0) * 1000),
-                             kwargs, response, endpoint, call_id=call_id)
+                             sent, response, endpoint, call_id=call_id)
         return response
 
     @tracked(MODEL_CALLS)
@@ -347,13 +349,14 @@ class OpenAIHook:
         started = _now()
         t0 = time.monotonic()
         call_id = new_ulid()
+        sent = request_snapshot(kwargs)  # before the caller can change its lists
         try:
             with sdk_call_scope(call_id):
                 response = await original_bound(**kwargs)
         except BaseException as exc:  # cancelled (CancelledError, a wait_for timeout)
             with fail_open(_HOOK, MODEL_CALLS_STREAM):
                 self._record_error(started, _now(), int((time.monotonic() - t0) * 1000),
-                                   kwargs, exc, endpoint, surface=surface, call_id=call_id)
+                                   sent, exc, endpoint, surface=surface, call_id=call_id)
             raise
         if kwargs.get("stream") is True and is_async_stream(response):
             with fail_open(_HOOK, MODEL_CALLS_STREAM):
@@ -361,7 +364,7 @@ class OpenAIHook:
                 return AsyncRecordingStream(
                     response, acc,
                     self._on_stream_done(
-                        surface, started, t0, kwargs, endpoint, call_id, acc,
+                        surface, started, t0, sent, endpoint, call_id, acc,
                         _request_id(response),
                     ),
                     CaptureBinding.capture(self.is_live),
@@ -369,7 +372,7 @@ class OpenAIHook:
             return response
         with fail_open(_HOOK, MODEL_CALLS_STREAM):
             self._record_for(surface, started, _now(), int((time.monotonic() - t0) * 1000),
-                             kwargs, response, endpoint, call_id=call_id)
+                             sent, response, endpoint, call_id=call_id)
         return response
 
     @staticmethod

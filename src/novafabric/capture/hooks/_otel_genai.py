@@ -137,6 +137,46 @@ def _path_model(url: str, gen_ai_system: str) -> str | None:
     return match.group(1) or match.group(2) if match else None
 
 
+#: A request nests a few levels; a deeper value is kept by reference.
+_SNAPSHOT_DEPTH = 32
+
+
+def request_snapshot(kwargs: dict[str, Any]) -> dict[str, Any]:
+    """*kwargs* with every dict, list and tuple copied: the request as it was sent.
+
+    A streamed call is recorded when its stream ends, and a chat loop appends the
+    reply to the very list it sent while reading it. Recorded from the live
+    containers, the capsule then holds messages the provider never received.
+    Other values -- strings, SDK objects, iterators -- are kept by reference, so
+    nothing the SDK has yet to read is consumed. Never raises: a request that
+    cannot be copied is recorded from *kwargs* itself.
+    """
+    copies: dict[int, Any] = {}
+
+    def copy(value: Any, depth: int) -> Any:
+        if depth >= _SNAPSHOT_DEPTH or not isinstance(value, (dict, list, tuple)):
+            return value
+        if id(value) in copies:  # shared, or a cycle
+            return copies[id(value)]
+        if isinstance(value, tuple):
+            return tuple(copy(item, depth + 1) for item in value)
+        if isinstance(value, list):
+            items: list[Any] = []
+            copies[id(value)] = items
+            items.extend(copy(item, depth + 1) for item in value)
+            return items
+        mapping: dict[Any, Any] = {}
+        copies[id(value)] = mapping
+        for key, item in list(value.items()):
+            mapping[key] = copy(item, depth + 1)
+        return mapping
+
+    try:
+        return {key: copy(value, 0) for key, value in kwargs.items()}
+    except Exception:  # noqa: BLE001 -- the call and its record must still happen
+        return kwargs
+
+
 def _request_messages(value: Any) -> list[Any]:
     """``messages`` as a JSON-safe list.
 
