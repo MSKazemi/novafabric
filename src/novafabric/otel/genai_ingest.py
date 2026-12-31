@@ -235,6 +235,7 @@ ENV_SPLIT_TRACES = "NOVA_OTLP_SPLIT_TRACES"
 #: Most distinct trace ids a request may hold and still be split (ADR-0344). Each
 #: capsule costs one finalization (scan, seal, possibly a timestamp round trip).
 MAX_SPLIT_TRACES = 32
+_W3C_TRACE_ID = re.compile(r"[0-9a-f]{32}")
 
 #: Deepest attribute value accepted. Semantic conventions nest a few levels; the
 #: bound keeps a hostile value from exhausting the interpreter's stack.
@@ -1050,6 +1051,9 @@ class GenAIIngestResult:
     names_withheld: int = 0
     #: distinct trace ids among the spans.
     trace_count: int = 0
+    #: those ids, when every one is a W3C trace id and there are at most
+    #: :data:`MAX_SPLIT_TRACES`; else empty.
+    trace_ids: list[str] = field(default_factory=list)
     #: one entry per record of ``model_calls``; empty on a result built by hand.
     model_call_origins: list[CallOrigin] = field(default_factory=list)
     #: one entry per record of ``tool_calls``; empty on a result built by hand.
@@ -1685,7 +1689,8 @@ def _fold_ids(spans: list[dict[str, Any]]) -> list[dict[str, Any]]:
 
     OTLP/JSON writes an id's bytes as hex, so ``AB`` and ``ab`` are one id.
     Compared as sent, one trace split in two, a parent looked missing and a
-    repeated span went unreported. Ingest compares ids and stores only an MLflow trace's;
+    repeated span went unreported. Ingest compares ids and stores only an MLflow trace's, and
+    trace ids of the W3C shape when asked to;
     :func:`parse_otlp_json` keeps them as sent for readers that record them.
     """
 
@@ -1740,6 +1745,18 @@ def _drop_repeats(spans: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], in
             seen.add((*key, content))
         kept.append(span)
     return kept, len(spans) - len(kept)
+
+
+def _w3c_trace_ids(spans: list[dict[str, Any]]) -> list[str]:
+    """The trace ids of *spans*, to be kept, or none: all of them or not one.
+
+    Only the W3C shape is kept: any other text in ``traceId`` is the sender's own, and a list
+    that left some out would read as the whole list.
+    """
+    found = sorted({span["trace_id"] for span in spans if span["trace_id"].strip("0")})
+    if len(found) > MAX_SPLIT_TRACES or not all(map(_W3C_TRACE_ID.fullmatch, found)):
+        return []
+    return found
 
 
 def _origins(spans: list[dict[str, Any]]) -> tuple[list[CallOrigin], int]:
@@ -1977,6 +1994,7 @@ def _map_spans(
     result.span_events_not_kept = _listed(spans, "events")
     result.span_links_not_kept = _listed(spans, "links")
     origins, result.trace_count = _origins(spans)
+    result.trace_ids = _w3c_trace_ids(spans)
     check = _TraceCheck()
     framework_tools = _framework_tool_spans(spans)
     mlflow_traces = _mlflow_traces(spans, names)
@@ -2439,7 +2457,11 @@ def _origin_spans(
 
 
 def write_ingest_capsule_finalized(
-    result: GenAIIngestResult, base_dir: Path, *, run_id: str | None = None
+    result: GenAIIngestResult,
+    base_dir: Path,
+    *,
+    run_id: str | None = None,
+    keep_trace_ids: bool = False,
 ) -> tuple[Path, FinalizeResult]:
     """Write a :class:`GenAIIngestResult` as a run capsule and finalize it.
 
@@ -2451,6 +2473,10 @@ def write_ingest_capsule_finalized(
     ``nova capture`` runs. The manifest records ``capture_mode: otel-import``
     and ``metadata.capture_level: ingested-otlp`` (honestly lower-fidelity than
     native capture, ADR-0021 §4; unchanged by sealing, THREAT_MODEL I-12).
+
+    The source's trace and span ids are not kept. With *keep_trace_ids* the trace ids, when
+    every one has the W3C shape, are kept in ``metadata.otlp.trace_ids`` so that a later
+    reading of the source can be matched (:mod:`novafabric.interop.langfuse_correlate`).
 
     Never raises from finalization: a failure leaves the capsule — with every
     ingested record — unsealed, and ``metadata.finalization_error`` says why.
@@ -2588,6 +2614,8 @@ def write_ingest_capsule_finalized(
         metadata["otlp.dropped_attribute_keys"] = json.dumps(dropped_keys_listed([result]))
     if result.trace_count > 1:
         metadata["otlp.trace_count"] = str(result.trace_count)
+    if keep_trace_ids and result.trace_ids:
+        metadata["otlp.trace_ids"] = ",".join(result.trace_ids)
     if result.producer_support is not None:
         # The names are the sender's text: JSON, so that no name can pass for two.
         metadata["otlp.producers"] = json.dumps(result.producers, ensure_ascii=False)

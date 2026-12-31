@@ -105,7 +105,9 @@ authority is not supported yet.
 - Provenance in the capsule. It records `capture_mode: otel-import` and names the reader in
   `metadata.otlp.producers` (`novafabric-langfuse-import`; `producer_support` is `unidentified`,
   because a reply does not state the server's version), but not the server, project, trace id or
-  observation ids. Keep those yourself if you need them.
+  observation ids. Keep those yourself if you need them; a trace id of the W3C shape is kept
+  when you write the capsule with `keep_trace_ids=True`
+  ([correlation receipt](langfuse.md#correlation-receipt)).
 
 A seal shows the capsule was not changed after import. It does not show that Langfuse's data was
 true or complete.

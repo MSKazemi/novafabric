@@ -214,7 +214,8 @@ tried. Langfuse does not use `partial` here: one bad span refuses the whole requ
 
 ## How a capsule and a Langfuse trace relate
 
-**Status: experimental.** Nothing joins the two automatically, in either direction.
+**Status: experimental.** Nothing joins the two automatically, in either direction. To check
+which capsules belong to traces you have read, see [the correlation receipt](#correlation-receipt).
 
 - **Exported to Langfuse:** the trace and span ids are computed from the run id, so sending the same
   capsule again gives the same ids. To find the capsule of a trace, read `gen_ai.agent.id` in the
@@ -224,7 +225,8 @@ tried. Langfuse does not use `partial` here: one bad span refuses the whole requ
   [`coexist`](../../integrations/langfuse/README.md#one-run-both-tools) runs such an agent under
   `nova capture`.
 - **Imported from Langfuse's SDK:** the capsule does not keep the Langfuse trace, span or session
-  id. Exported again, it is a new trace with ids of its own.
+  id, unless the code that writes it asks for the trace ids
+  ([below](#correlation-receipt)). Exported again, it is a new trace with ids of its own.
 - **One trace in several requests** is one capsule per request. A later one never changes an earlier
   capsule, sealed or not, so its seal stays valid. A request that holds only spans that group calls
   makes no capsule.
@@ -235,6 +237,53 @@ tried. Langfuse does not use `partial` here: one bad span refuses the whole requ
 
 The [user guide](../user-guide.md#seal-an-otlp-trace-export-as-evidence-experimental) lists what the
 import does with repeated spans, missing parents and mixed traces.
+
+### Correlation receipt
+
+*Experimental; not in a release yet. A Python function; there is no command.*
+
+`correlate_traces` says which of your capsules claim which traces you have read, and how far the
+two agree. It reads capsules, opens no connection and writes nothing; a sealed capsule is not
+touched, and one whose seal does not verify is refused.
+
+```python
+from novafabric.interop.langfuse_correlate import TraceSighting, correlate_traces
+
+# `read` is what read_observations returned; name the server as you like.
+sighting = TraceSighting.of("https://langfuse.internal", read)
+report = correlate_traces(["client-runs/01J..."], [sighting])
+for found in report.correlations:
+    print(found.state, found.trace_id, [c.run_id for c in found.capsules])
+```
+
+| How the capsule was made | What names the trace | What can be counted |
+|---|---|---|
+| `nova capture`, then exported | `derived_id`: the ids the exporter computes from the run id | Which observations are missing or unexpected |
+| Imported over OTLP with `keep_trace_ids=True` | `preserved_id`: the sender's trace id, in `metadata.otlp.trace_ids` | Nothing: the capsule holds no observation ids |
+| Imported without it (the default, also by `nova serve`) | Nothing | The trace reads `orphaned` |
+
+| State | Meaning |
+|---|---|
+| `linked` | One capsule claims the trace and nothing seen speaks against it |
+| `partial` | One capsule claims it; observations are missing, or a read stopped early |
+| `ambiguous` | Several capsules claim the trace id, a preserved id was seen on several servers or projects, or the trace holds observations that the exported run does not. Nothing is picked |
+| `orphaned` | No given capsule claims the trace |
+| `pending` | A capsule claims a trace id that no reading has |
+
+Readings of one trace of one project of one server are put together, so a trace read in batches or
+read twice is one entry, and the same facts give the same `receipt_id`. Sessions, names and times
+are never used to join. A receipt is unsigned and is kept where you put it; its format is
+[`langfuse-correlation-v0.schema.json`](../../schemas/langfuse-correlation-v0.schema.json).
+**A link says that ids match, not that the trace is true or whole:** a sender chooses its ids.
+
+To keep the trace ids of an import you write yourself:
+
+```python
+write_ingest_capsule_finalized(result, runs, keep_trace_ids=True)
+```
+
+Only ids of the W3C shape (32 lower-case hex digits, not all zeros) are kept, at most 32, and
+either all of a capsule's ids or none. Span and observation ids are never kept.
 
 ## Which Langfuse prompt a run used
 
