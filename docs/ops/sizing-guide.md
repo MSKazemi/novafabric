@@ -208,8 +208,9 @@ exist for either server process.** What *is* contractual:
   again. For more, put several traces into one request (a request is one capsule by default), or run separate
   `nova serve` processes, each with its own `NOVAFABRIC_HOME` and capsule directory.
 - **`nova server` (multi-user API, experimental).** A single-writer
-  FastAPI/uvicorn process in front of Postgres; the DB does the heavy
-  lifting. Rate limiting and quotas
+  FastAPI/uvicorn process that keeps capsules on disk and its rows in SQLite, with
+  the Postgres backend too ([what is stored where](server-deployment.md#what-is-stored-where)),
+  so its own host does the work. Rate limiting and quotas
   ([ADR-0179](../decisions.md),
   default **off**) are in-process token buckets with a bounded key map, so
   enabling them adds negligible memory. Quota enforcement, however, derives
