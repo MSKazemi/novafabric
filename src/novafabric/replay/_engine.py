@@ -19,6 +19,7 @@ import yaml
 from novafabric import _bounded_yaml
 from novafabric._capsule_fs import read_required_capsule_member
 from novafabric._capsule_manifest import CapsuleManifestError
+from novafabric._capture_gaps import call_record_gaps
 from novafabric._oneline import printable, visible
 from novafabric._paths import default_replays_dir
 from novafabric._record_limit import check_record_count
@@ -592,6 +593,15 @@ def exact_findings(
         findings.append((
             "schema_drift_not_checked",
             "tool schema drift was not checked: a declared schema was not evaluated",
+        ))
+    # A run whose calls could not all be recorded may hold none to find fault with.
+    gaps = {} if manifest is None else call_record_gaps(manifest)
+    if gaps:
+        named = ", ".join(f"{key}: {word}" for key, word in sorted(gaps.items()))
+        findings.append((
+            "calls_not_captured",
+            f"the capsule says calls may be missing ({named}) — "
+            "exact replay needs every recorded call",
         ))
     # The same for a line nobody could read: it may be a call with no seed.
     if unreadable:

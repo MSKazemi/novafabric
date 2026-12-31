@@ -72,6 +72,11 @@ def capture_gaps(manifest: Any) -> dict[str, str]:
     return gaps
 
 
+def call_record_gaps(manifest: Any) -> dict[str, str]:
+    """:func:`capture_gaps` without the entries that leave the call records whole."""
+    return {key: word for key, word in capture_gaps(manifest).items() if key in _CALL_GAPS}
+
+
 def capsule_capture_gaps(capsule_dir: Path) -> dict[str, str] | None:
     """:func:`capture_gaps` of ``capsule.yaml`` in *capsule_dir*. Never raises.
 
