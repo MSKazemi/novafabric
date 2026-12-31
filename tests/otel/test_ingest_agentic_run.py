@@ -54,7 +54,7 @@ def test_the_approval_reaches_the_capsule(tmp_path: Path) -> None:
         "approved",
         UID,
     )
-    assert record["extensions"][AGENTIC_RUN_EXTENSION_KEY]["stated_by"] == "otlp-sender"
+    assert record["stated_by"] == "otlp-sender"
     assert record["extensions"][AGENTIC_RUN_EXTENSION_KEY]["selected_option"] == 0
     assert "Restart the deployment" not in line
 

@@ -5706,6 +5706,11 @@ given. It then says so on stderr, and the JSON has two more fields, also in the 
 verdict must run `nova verify`. Neither field appears for a sound seal or a capsule never sealed. With
 `--key` nothing is signed over such a seal (exit `2`).
 
+**Stated approvals.** A record of `human_approvals.jsonl` with `stated_by` is what a sender says
+happened (an [OTLP import](user-guide.md) writes `stated_by: otlp-sender`); NovaFabric did not see
+anyone decide. It is in no count: the assertion lists it under `stated_counts` instead of
+`event_counts`, and the coverage report under the stream's `stated` instead of `observed`.
+
 **Coverage report** (`--coverage`, experimental). Prints JSON with
 `capture_mode`, `capture_level` and one entry per stream, each with a `state`:
 
@@ -7457,7 +7462,7 @@ From a capsule alone, only element 13 (the run record) can be `complete`:
 
 The `capsule_derived` or `operator_declared` value of `population_method` says which kind an element is. Element 6 was `capsule_derived` in earlier releases.
 
-**Record files.** A record is a line that holds a score (`scores.jsonl`), a JSON object with `approver_id` and `action` (`human_approvals.jsonl`), or one with a `decision` (the tool-permission files). A file with no such line, or a link, is no evidence. The element's content names each file it counted and how many records it holds. Such an element is `capsule_verified` only when `evidence_digests` in `capsule.yaml` lists a counted file as it is now; otherwise it is `unverifiable`, for example after you add a score to an unsealed capsule with `nova eval offline --emit-score`. Records added after sealing are not counted: a file added to a sealed capsule is not read, and the scores of a sealed capsule that go to the [score store](#score-store-experimental) are outside it.
+**Record files.** A record is a line that holds a score (`scores.jsonl`), a JSON object with `approver_id` and `action` (`human_approvals.jsonl`), or one with a `decision` (the tool-permission files). An approval with `stated_by` (a sender states it; NovaFabric did not observe it) is not such a record: the element says how many there are and counts none. A file with no such line, or a link, is no evidence. The element's content names each file it counted and how many records it holds. Such an element is `capsule_verified` only when `evidence_digests` in `capsule.yaml` lists a counted file as it is now; otherwise it is `unverifiable`, for example after you add a score to an unsealed capsule with `nova eval offline --emit-score`. Records added after sealing are not counted: a file added to a sealed capsule is not read, and the scores of a sealed capsule that go to the [score store](#score-store-experimental) are outside it.
 
 Each element carries an [`evidence_source`](#provenance-marking--evidence_source-adr-0197-experimental) provenance marker (ADR-0197). An element is `capsule_verified` only if the capsule is unsealed or its seal verifies. If a `.seal` is present and fails verification, the document is still written (exit `0`, with a warning): those elements are `unverifiable` with no reference, and `seal_status` and `seal_reason` at the top of the document say why. `annex-iv-document.schema.json` declares both as optional properties (`seal_status` is one of `invalid`, `digest_mismatch`, `not_covered`) and keeps its `$id`; a copy of the schema taken earlier allows no unknown property, so it rejects a document that carries them.
 
@@ -7849,6 +7854,10 @@ mapping is explicit and nothing else is read:
 | `origination` | `capsule.yaml` `created_at` | none recorded at run level |
 | `decision` | `model-calls.jsonl` | response (else request) model ref |
 | `authorization` (optional) | `tool-permission-events.jsonl`, `human_approvals.jsonl` | `authorising_identity` (+ `approval_principal`) / `approver_id` |
+
+An approval with `stated_by` (a sender states it; NovaFabric did not observe it) is listed as a
+`stated_human_approval` event with `actor_kind: stated-approver`. The stage does not count it: the
+row says how many there are in `stated_event_count`, and `event_count` leaves them out.
 | `action` | `tool-calls.jsonl` | `tool_name` (+ `agent_call_id` link) |
 | `disposition` | `capsule.yaml` `finished_at` + `status` | none recorded at run level |
 

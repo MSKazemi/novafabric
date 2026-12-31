@@ -36,6 +36,7 @@ from typing import Any
 
 from novafabric._capsule_fs import CapsuleEntryError
 from novafabric._decode_error import without_document
+from novafabric.capture.events import STATED_BY_KEY, approval_stated_by
 from novafabric.capture.record_roles import logical_model_calls
 from novafabric.compliance.export._seal_guard import (
     CapsuleSealInvalidError,
@@ -256,6 +257,12 @@ def _event(
     def opt(key: str | None) -> str | None:
         return None if key is None else scan.text(record.get(key), where, key, sup)
 
+    event_type, actor_kind, stated_by = spec.event_type, spec.actor_kind, None
+    if spec.name == "human_approvals.jsonl" and approval_stated_by(record) is not None:
+        event_type, actor_kind = "stated_human_approval", "stated-approver"
+        stated_by = scan.text(record.get(STATED_BY_KEY), where, STATED_BY_KEY, sup)
+        # A value withheld as a secret shape must not make the event an observed one.
+        stated_by = stated_by or "[suppressed]"
     actor_key, actor_raw = _first(record, spec.actor_keys)
     ts, ts_utc = _timestamp(record.get(spec.ts_key), f"{where}.{spec.ts_key}")
     ended = None
@@ -263,7 +270,8 @@ def _event(
         ended, _ = _timestamp(record.get(spec.end_key), f"{where}.{spec.end_key}")
     return EventFacts(
         stage=spec.stage,
-        event_type=spec.event_type,
+        event_type=event_type,
+        stated_by=stated_by,
         source_ref=f"{spec.name}#L{lineno}",
         stream_index=stream_index,
         line=lineno,
@@ -272,7 +280,7 @@ def _event(
         timestamp=ts,
         timestamp_utc=ts_utc,
         ended_at=ended,
-        actor_kind=spec.actor_kind,
+        actor_kind=actor_kind,
         actor_ref=scan.text(actor_raw, where, actor_key, sup),
         actor_detail=opt(spec.detail_key),
         approver_ref=opt(spec.approver_key),
@@ -328,6 +336,11 @@ def _read_stream(
         bound=recorded is not None,
         total=total,
         rendered=len(events),
+        stated=(
+            sum(approval_stated_by(r) is not None for _, _, r in parsed)
+            if spec.name == "human_approvals.jsonl"
+            else 0
+        ),
         suppressed_rule_ids=scan.rules,
     )
 

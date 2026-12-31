@@ -567,9 +567,10 @@ says something about the importing step, not about the agent.
   in the call's `extensions["io.novafabric.agentic_run"]`, and the uids in
   `metadata.otlp.agentic_run_uids`. An `agenticrun.approval.completed` span event that says
   `Approved` or `Denied` becomes a record in `human_approvals.jsonl`, with the approver the sender
-  named (`not-stated` without one) and `stated_by: otlp-sender`. Reports that read that file, such
-  as the Annex IV export and the CAT audit trail, count it like any other approval record, although
-  NovaFabric did not see anyone approve. The option's title and the serialised approval object are
+  named (`not-stated` without one) and `stated_by: otlp-sender`. NovaFabric did not see anyone
+  approve, so this record is no evidence of human oversight: the Annex IV export, the CAT audit trail
+  and the completeness counts show it apart and count it in nothing.
+  The option's title and the serialised approval object are
   not kept. Tested with simulated spans, not with an export from a running system
 
 **Derived by NovaFabric from the export** (only as good as the input): `duration_ms`, each

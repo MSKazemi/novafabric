@@ -34,6 +34,7 @@ from novafabric._capsule_fs import (
 )
 from novafabric._capsule_incomplete import health_report_unwritten, incomplete_capsule_kind
 from novafabric._lines import split_lines
+from novafabric.capture.events import approval_stated_by
 from novafabric.capture.streams import CAPSULE_STREAMS
 from novafabric.capture.workload_hooks import WIRE_CAPTURE_HOOKS_KEY
 from novafabric.compliance.capture_coverage import TOOL_PERMISSION_EVENTS_FILE
@@ -104,6 +105,13 @@ class CompletenessAssertion(BaseModel):
             "not in event_counts. Only streams that hold one are listed"
         ),
     )
+    stated_counts: dict[str, int] = Field(
+        default_factory=dict,
+        description=(
+            "Per stream, the records a sender states and NovaFabric did not observe "
+            "(imported approvals), not in event_counts. Only streams that hold one are listed"
+        ),
+    )
     dropped_counts: dict[str, int] = Field(
         default_factory=dict,
         description="Drop counters propagated from the capture plane",
@@ -128,7 +136,10 @@ class StreamCoverage(BaseModel):
 
     stream: str
     state: Literal["observed", "missing", "unsupported", "unknown"]
-    observed: int = Field(description="Readable records in the stream")
+    observed: int = Field(description="Readable records in the stream, stated ones apart")
+    stated: int = Field(
+        default=0, description="Records a sender states and NovaFabric did not observe"
+    )
     missing: int = Field(description="Records shown to be lost; a lower bound")
     expected: int | None = Field(
         default=None, description="The manifest's own count, or None: no denominator"
@@ -281,6 +292,7 @@ def compute_completeness(capsule_dir: Path, run_id: str) -> CompletenessAssertio
     """Compute the assertion from the capsule's actual contents."""
     counts: dict[str, int] = {}
     unreadable: dict[str, int] = {}
+    stated: dict[str, int] = {}
     stamps: list[str] = []
     for stream in _COUNTED_STREAMS:
         # Absent: not counted. Present but unusable (a link, FIFO, directory):
@@ -291,6 +303,9 @@ def compute_completeness(capsule_dir: Path, run_id: str) -> CompletenessAssertio
         )
         if capsule_text is not None:
             counts[stream], lost = _count_records(capsule_text)
+            if apart := _count_stated(stream, capsule_text):
+                stated[stream] = apart
+                counts[stream] -= apart
             if lost:
                 unreadable[stream] = lost
             stamps.extend(_probe_timestamps(capsule_text))
@@ -328,6 +343,7 @@ def compute_completeness(capsule_dir: Path, run_id: str) -> CompletenessAssertio
         run_id=run_id,
         event_counts=counts,
         unreadable_counts=unreadable,
+        stated_counts=stated,
         dropped_counts=dropped,
         capture_level=capture_level,
         time_window=window,
@@ -351,6 +367,20 @@ def _count_records(capsule_text: str) -> tuple[int, int]:
         else:
             unreadable += 1
     return readable, unreadable
+
+
+def _count_stated(stream: str, capsule_text: str) -> int:
+    """The readable records of *stream* that a sender states: only approvals can be."""
+    if stream != "human_approvals.jsonl":
+        return 0
+    stated = 0
+    for line in split_lines(capsule_text):
+        try:
+            record = json.loads(line)
+        except (ValueError, RecursionError):
+            continue
+        stated += approval_stated_by(record) is not None
+    return stated
 
 
 def _recorded_int(value: Any) -> int | None:
@@ -394,6 +424,8 @@ def compute_coverage(capsule_dir: Path, run_id: str) -> CoverageReport:
             capsule_dir / stream, operation="evidence completeness"
         )
         observed, unreadable = _count_records(text or "")
+        apart = _count_stated(stream, text or "")
+        observed -= apart
         field = _MANIFEST_COUNTS.get(stream)
         expected = _recorded_int(manifest.get(field)) if field else None
         # Drops are keyed by file name; the signs may overlap, so take the largest.
@@ -416,6 +448,7 @@ def compute_coverage(capsule_dir: Path, run_id: str) -> CoverageReport:
                 stream=stream,
                 state=state,
                 observed=observed,
+                stated=apart,
                 missing=missing,
                 expected=expected,
             )

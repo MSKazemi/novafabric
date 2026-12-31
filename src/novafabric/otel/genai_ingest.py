@@ -59,7 +59,8 @@ Honesty rules (ADR-0021 §4, ADR-0009):
   call's ``extensions["io.novafabric.agentic_run"]``, and every uid in
   ``metadata.otlp.agentic_run_uids``. An ``agenticrun.approval.completed`` span event
   that says ``Approved`` or ``Denied`` becomes a ``human_approvals.jsonl`` record.
-  Both are the sender's claim; nothing checks them.
+  Both are the sender's claim; nothing checks them, and the record says
+  ``stated_by: otlp-sender``, so no report counts it as an approval.
 - ``success`` is never recorded for a failed or unknown outcome. A call whose span
   failed is ``error``; one whose span has no usable end time or an unrecognised
   status is ``partial`` (model) or ``error`` (tool, whose schema has no
@@ -1546,7 +1547,6 @@ def _approval_record(
         approver = _stated_name(attrs.get("approver.username"), names) or approver_uid
         name = run.get("agenticrun.name") or _stated_name(attrs.get("agenticrun.name"), names)
         extension: dict[str, Any] = {_AGENTIC_RUN_NAMES[key]: run[key] for key in sorted(run)}
-        extension["stated_by"] = "otlp-sender"
         if name is not None:
             extension["name"] = name
         if approver_uid is not None:
@@ -2600,7 +2600,7 @@ def write_ingest_capsule_finalized(
     from novafabric.capture._ulid import new_span_id, new_ulid
     from novafabric.capture.capsule import CapsuleWriter
     from novafabric.capture.env import capture_environment, dump_env_lock, host_info
-    from novafabric.capture.events import GuardrailEvent, HumanApprovalEvent
+    from novafabric.capture.events import STATED_BY_KEY, GuardrailEvent, HumanApprovalEvent
     from novafabric.capture.finalize import finalize_in_process_capsule
     from novafabric.capture.orchestrator import _now
     from novafabric.capture.replay import minimal_replay_policy
@@ -2683,6 +2683,7 @@ def write_ingest_capsule_finalized(
             "human_approvals.jsonl",
             {
                 **approval.model_dump(),
+                STATED_BY_KEY: "otlp-sender",
                 "extensions": approved["extensions"],
                 "novafabric.mapping_version": MAPPING_VERSION,
             },

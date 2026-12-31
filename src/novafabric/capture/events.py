@@ -172,6 +172,20 @@ class HumanApprovalEvent(BaseModel):
     seal_bundle_path: str | None = None  # path to NovaSeal bundle if signed
 
 
+#: Top-level key of an approval record NovaFabric did not observe: who states it.
+STATED_BY_KEY = "stated_by"
+
+
+def approval_stated_by(record: object) -> str | None:
+    """Who states approval *record*, or ``None`` when nothing says it was not observed.
+
+    A stated record is kept and shown, and no report or count treats it as an
+    approval: NovaFabric did not see anyone decide.
+    """
+    value = record.get(STATED_BY_KEY) if isinstance(record, dict) else None
+    return None if value is None else str(value)
+
+
 # ---------------------------------------------------------------------------
 # Extended span taxonomy (gap-011, ADR-0082)
 #

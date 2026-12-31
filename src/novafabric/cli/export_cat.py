@@ -117,9 +117,11 @@ def export_cat_cmd(
     for row in trail.rows:
         why = f"  ({escape('; '.join(row.reasons))})" if row.reasons else ""
         req = "" if row.required else " (optional)"
+        stated = row.stated_event_count
+        apart = f" stated-not-counted={escape(stated)}" if stated else ""
         console.print(
             f"  {_MARK[row.status]} {escape(row.key):<14} {escape(row.status)} "
-            f"events={escape(row.event_count)}{escape(req)}{why}"
+            f"events={escape(row.event_count)}{apart}{escape(req)}{why}"
         )
     for ev in trail.events:
         console.print(
