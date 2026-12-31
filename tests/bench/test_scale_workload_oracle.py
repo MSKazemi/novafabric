@@ -312,6 +312,7 @@ def test_report_is_a_reproducibility_manifest(generated: Generated) -> None:
     assert report["fixture"]["plan_digest"] == generated.plan.digest
     assert report["fixture"]["seed"] == SPEC.seed
     assert report["harness"]["script_sha256"].startswith("sha256:")
+    assert {"git_dirty", "memory_bytes"} <= report["harness"].keys()
     assert report["timing"]["samples"] == len(generated.plan.runs)
     assert report["capture"] == {"level": "standard", "sealed": False}
     assert report["public_surfaces"] == {"checked": False, "commands": []}

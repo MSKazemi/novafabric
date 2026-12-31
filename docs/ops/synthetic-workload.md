@@ -121,6 +121,7 @@ created for that run and lives only inside `--out`.
 | Lineage index | the planned consumed assets | `LineageStore.all_edges()` for the run |
 | Content protection | the payload marker | absent from every capsule file (`capsule.yaml` and `.seal/` included), and from every file under `<out>/home`: the registry database with its WAL files and the audit log. Files are read in 1 MiB chunks, never written; a file over 1 GiB fails the check instead of being skipped, and a scan that did not include `registry.db` fails as vacuous |
 | Seal (`--seal` only) | a seal that verifies and binds this directory | recomputed without NovaSeal code: the DSSE signature under the workload's own certificate (not the one the envelope carries), the signed manifest against `capsule.yaml`, and the signed `evidence_digests` against the files. The Merkle log is not checked here; the `nova verify` read-back below covers it |
+| Nothing extra | the planned runs only | no other capsule store under `capsules/` and no lineage rows of another run (checked when every executed run was looked at) |
 | Whole streams | every record the oracle reads is a complete JSON object | `tool-calls.jsonl`, `model-calls.jsonl`, `file_events.jsonl`, `lineage.jsonl`: a last line without a newline, or a line that is not a JSON object, fails the `jsonl` check (the oracle never crashes on it) |
 
 ### Read-back through the `nova` CLI
@@ -172,8 +173,9 @@ byte-identical**: each generation gets new run ids, timestamps and durations, so
 - `verdict`, `counts`, `failures` (the first 50; `failures_total` is exact) and the `content`
   digests;
 - `fixture`: seed, `plan_digest` and the full spec;
-- `harness`: the script's own sha256, git SHA, NovaFabric version, Python version, OS and
-  architecture, and CPU count. It records no host name and no user paths;
+- `harness`: the script's own sha256, git SHA and whether the tree differs from it
+  (`git_dirty`), NovaFabric version, Python version, OS and architecture, CPU count and physical
+  memory in bytes. It records no host name and no user paths;
 - `not_covered`: what this run did not exercise, as `{id, reason}` entries (`tenants`,
   `server_mode`, `rejected_count`, `capacity` and the others under
   [What it does not cover](#what-it-does-not-cover); `sealing` only on an unsealed run). A

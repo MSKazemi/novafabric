@@ -1480,6 +1480,29 @@ def _git_sha() -> str:
     return sha if out.returncode == 0 and sha else os.environ.get("GITHUB_SHA", "unknown")
 
 
+def _git_dirty() -> bool | None:
+    """Whether the tree measured differs from the commit named; ``None`` when unknown."""
+    try:
+        out = subprocess.run(
+            ["git", "status", "--porcelain"],
+            cwd=Path(__file__).resolve().parent,
+            capture_output=True,
+            text=True,
+            timeout=30,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return bool(out.stdout.strip()) if out.returncode == 0 else None
+
+
+def _memory_bytes() -> int | None:
+    try:
+        return os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES")
+    except (AttributeError, OSError, ValueError):
+        return None
+
+
 def _nova_version() -> str:
     try:
         from importlib.metadata import version
@@ -1550,6 +1573,8 @@ def build_report(
             "python": platform.python_version(),
             "platform": f"{platform.system()} {platform.machine()}",
             "cpu_count": os.cpu_count(),
+            "git_dirty": _git_dirty(),
+            "memory_bytes": _memory_bytes(),
         },
         "command": list(command),
         "limits": asdict(limits),
