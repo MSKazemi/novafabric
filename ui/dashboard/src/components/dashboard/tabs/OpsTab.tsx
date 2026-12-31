@@ -22,6 +22,7 @@ import {
   missingOptionalExtras,
   type MissingExtra,
   type SupportFailureKind,
+  isInformationalCheck,
 } from '../../../lib/supportFailure';
 
 export default function OpsTab({ serverReachable = true }: { serverReachable?: boolean } = {}) {
@@ -63,7 +64,8 @@ export default function OpsTab({ serverReachable = true }: { serverReachable?: b
   useOutage(serverReachable, load);
   const stale = !serverReachable;
 
-  const okCount = checks.filter((c) => c.ok).length;
+  const judged = checks.filter((c) => !isInformationalCheck(c));
+  const okCount = judged.filter((c) => c.ok).length;
   // The Ops tab runs doctor on load, so its handoff never takes focus.
   const supportContext = doctorLoading
     ? null
@@ -105,7 +107,7 @@ export default function OpsTab({ serverReachable = true }: { serverReachable?: b
       {/* Doctor */}
       <section className="space-y-2">
         <h3 className="text-xs font-semibold text-[var(--color-text-muted)] uppercase tracking-wider">
-          Diagnostics {!doctorLoading && !doctorError && !stale && <span className="font-mono text-[var(--color-text-faint)]">{okCount}/{checks.length} ok</span>}
+          Diagnostics {!doctorLoading && !doctorError && !stale && <span className="font-mono text-[var(--color-text-faint)]">{okCount}/{judged.length} ok</span>}
         </h3>
         <p className="text-[11px] text-[var(--color-text-faint)]">
           No drill-down: each row is all the server returns for a check. Daemon status is read now, with no history.
@@ -127,9 +129,9 @@ export default function OpsTab({ serverReachable = true }: { serverReachable?: b
             {checks.map((c) => (
               // The detail wraps under the name on a narrow screen: cut off, it hid why a check failed.
               <div key={c.name} className="flex flex-wrap items-baseline gap-x-3 gap-y-1 px-3 py-2 text-xs">
-                <span style={{ color: stale ? 'var(--color-text-faint)' : c.ok ? 'var(--color-status-success)' : 'var(--color-status-failure)' }}>
-                  <span aria-hidden="true">{c.ok ? '✓' : '✗'}</span>
-                  <span className="sr-only">{stale ? 'was ' : ''}{c.ok ? 'ok' : 'failed'}</span>
+                <span style={{ color: stale || isInformationalCheck(c) ? 'var(--color-text-faint)' : c.ok ? 'var(--color-status-success)' : 'var(--color-status-failure)' }}>
+                  <span aria-hidden="true">{isInformationalCheck(c) ? 'ℹ' : c.ok ? '✓' : '✗'}</span>
+                  <span className="sr-only">{stale ? 'was ' : ''}{isInformationalCheck(c) ? 'information' : c.ok ? 'ok' : 'failed'}</span>
                 </span>
                 <span className="font-mono sm:w-48 break-all">{c.name}</span>
                 <span className="text-[var(--color-text-muted)] min-w-0 flex-1 basis-48 break-words">{c.detail}</span>

@@ -98,3 +98,20 @@ describe('when the daemon status request fails', () => {
     await screen.findByText('Not running');
   });
 });
+
+describe('a check that only states a posture', () => {
+  it('is shown as information and left out of the ok count', async () => {
+    serve({
+      '/api/doctor': json({
+        ok: true,
+        checks: [...REPORT.checks, { name: 'cap003_gdpr_legal_review', ok: true, detail: 'ACTIVE' }],
+      }),
+      '/api/ops/daemon-status': DAEMON_UP,
+    });
+    render(<OpsTab />);
+    await settled();
+    expect(text()).toContain('1/1 ok');
+    expect(text()).toContain('1 of 1 checks ok');
+    expect(screen.getByText('information')).toBeTruthy();
+  });
+});

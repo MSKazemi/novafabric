@@ -63,6 +63,13 @@ export function missingOptionalExtras(rows: ExtraRow[] | null | undefined): Miss
   return out;
 }
 
+/** Checks that only state a posture: the server sends `ok: true` whatever it finds. */
+const INFORMATIONAL_CHECKS: ReadonlySet<string> = new Set(['cap003_gdpr_legal_review']);
+
+export function isInformationalCheck(check: { name: string }): boolean {
+  return INFORMATIONAL_CHECKS.has(check.name);
+}
+
 /**
  * A doctor result in one sentence, for a screen reader: the result replaces the
  * page's content without moving focus when nothing failed. Empty when there is
@@ -70,8 +77,9 @@ export function missingOptionalExtras(rows: ExtraRow[] | null | undefined): Miss
  */
 export function doctorResultText(checks: ReadonlyArray<{ name: string; ok: boolean }> | null): string {
   if (checks === null) return '';
-  const failed = checks.filter((c) => !c.ok).map((c) => c.name);
-  const text = `Diagnostics finished: ${checks.length - failed.length} of ${checks.length} checks ok`;
+  const judged = checks.filter((c) => !isInformationalCheck(c));
+  const failed = judged.filter((c) => !c.ok).map((c) => c.name);
+  const text = `Diagnostics finished: ${judged.length - failed.length} of ${judged.length} checks ok`;
   return failed.length > 0 ? `${text}. Failed: ${failed.join(', ')}.` : `${text}.`;
 }
 

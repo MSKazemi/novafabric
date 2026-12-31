@@ -12,6 +12,7 @@ import {
   missingOptionalExtras,
   type MissingExtra,
   type SupportFailureKind,
+  isInformationalCheck,
 } from '../../../../lib/supportFailure';
 import LoadError from '../../../ui/LoadError';
 import { DOCTOR_LIMIT } from '../../../../lib/metricLimits';
@@ -116,13 +117,13 @@ export default function DoctorPanel({ serverReachable = true }: { serverReachabl
                   <td className="px-3 py-2">
                     <span className={clsx(
                       'text-2xs font-mono uppercase tracking-wider px-1.5 py-0.5 rounded',
-                      outdated
+                      outdated || isInformationalCheck(c)
                         ? 'text-[var(--color-text-faint)] bg-[var(--color-bg-sunken)]'
                         : c.ok
                         ? 'text-[var(--color-status-success)] bg-[color-mix(in_oklab,var(--color-status-success)_10%,transparent)]'
                         : 'text-[var(--color-status-failure)] bg-[color-mix(in_oklab,var(--color-status-failure)_10%,transparent)]',
                     )}>
-                      {c.ok ? 'ok' : 'fail'}
+                      {isInformationalCheck(c) ? 'info' : c.ok ? 'ok' : 'fail'}
                     </span>
                   </td>
                   <td className="px-3 py-2 text-[var(--color-text-muted)] text-[10px] font-mono break-all">{c.detail}</td>
