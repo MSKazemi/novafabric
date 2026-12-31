@@ -6,6 +6,7 @@ import CapabilityGate, { CapabilityPending, TabCapabilityGate } from '../../src/
 import CaptureGapNotice from '../../src/components/ui/CaptureGapNotice';
 import { SeriesPatterns, SeriesPoint, SeriesSwatch, seriesDash, seriesFill } from '../../src/components/ui/chartSeries';
 import ChartCard from '../../src/components/ui/ChartCard';
+import CliEquivalent from '../../src/components/ui/CliEquivalent';
 import CommandPalette, { type Command } from '../../src/components/ui/CommandPalette';
 import ConfirmDialog from '../../src/components/ui/ConfirmDialog';
 import Combobox from '../../src/components/ui/Combobox';
@@ -259,6 +260,13 @@ export const SHARED: Record<string, GalleryStates> = {
     },
     pending: { stage: 260, show: <ConfirmDialog pending title="Rebuild the index?" body="Reads stay available." onConfirm={noop} onCancel={noop} /> },
     'title only': { stage: 260, show: <ConfirmDialog title="Sign out?" onConfirm={noop} onCancel={noop} /> },
+  },
+  'CliEquivalent.tsx': {
+    plain: { show: <CliEquivalent command="nova kg status" /> },
+    'with a note': { show: <CliEquivalent command="nova pii erase <subject_id>" note="writes no request to the queue below" /> },
+    'long command wraps': {
+      show: <CliEquivalent command="nova incident open --title <title> --classification <classification> --severity high --occurred-at <occurred_at>" />,
+    },
   },
   'Combobox.tsx': {
     'open, with a note on a partial list': { stage: 170, act: type('run'), show: <NotedCombobox /> },
