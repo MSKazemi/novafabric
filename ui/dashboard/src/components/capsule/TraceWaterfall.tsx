@@ -94,7 +94,7 @@ interface SpanNode {
   depth: number;
   /** Model/tool call rows only: the event it stands for, when a sync map was given. */
   event?: TraceRowEvent;
-  /** Model/tool call rows only: no usable recorded `started_at` (no bar is drawn). */
+  /** A row other than the root with no usable recorded `started_at` (no bar is drawn). */
   untimed?: boolean;
 }
 
@@ -126,57 +126,26 @@ function buildTree(
   ] as string[];
   const agentColors = buildAgentColors(allAgents);
 
-  // Build tsMap: span_id → ms-from-root using parent_span_id matching
+  // Offsets are from the start of the run: the root span's recorded start, or
+  // the earliest recorded start when the root has none. Only a recorded start
+  // places a bar; a position is never worked out from neighbouring rows.
+  const rootStart = parseTs(spans.find(s => !s.parent_span_id)?.started_at);
   const allTs = [
     ...normModels.map(m => m.startedMs),
     ...normTools.map(t => t.startedMs),
+    ...spans.map(s => parseTs(s.started_at)),
   ].filter(t => t > 0);
-  const t0 = minOf(allTs);
-
-  // Map from span_id to ms offset, using parent_span_id from calls
-  const tsMap = new Map<string, number>();
-
-  // Root always starts at 0
-  const rootSpan = spans.find(s => !s.parent_span_id);
-  if (rootSpan?.span_id) tsMap.set(rootSpan.span_id, 0);
-
-  // Model calls: set their parent span's offset from model call's started_at
-  for (const mc of normModels) {
-    if (mc.parentSpanId && mc.startedMs > 0) {
-      const off = Math.max(0, mc.startedMs - t0);
-      if (!tsMap.has(mc.parentSpanId)) tsMap.set(mc.parentSpanId, off);
-    }
-  }
-  // Tool calls same
-  for (const tc of normTools) {
-    if (tc.parentSpanId && tc.startedMs > 0) {
-      const off = Math.max(0, tc.startedMs - t0);
-      if (!tsMap.has(tc.parentSpanId)) tsMap.set(tc.parentSpanId, off);
-    }
-  }
-
-  // For any span with started_at, use it directly
-  for (const sp of spans) {
-    if (sp.span_id && sp.started_at && t0 > 0) {
-      const ts = parseTs(sp.started_at);
-      if (ts > 0 && !tsMap.has(sp.span_id)) {
-        tsMap.set(sp.span_id, Math.max(0, ts - t0));
-      }
-    }
-  }
+  const t0 = rootStart > 0 ? rootStart : minOf(allTs);
+  // Rows without a recorded start go after the others, in file order.
+  const byStart = (a: SpanNode, b: SpanNode) =>
+    Number(!!a.untimed) - Number(!!b.untimed) || a.startOffset - b.startOffset;
 
   // Build parent→children map + node map
   const childrenMap = new Map<string, SpanNode[]>();
   const nodeMap = new Map<string, SpanNode>();
   let root: SpanNode | null = null;
 
-  const sorted = [...spans].sort((a, b) => {
-    if (!a.parent_span_id) return -1;
-    if (!b.parent_span_id) return 1;
-    return (tsMap.get(a.span_id ?? '') ?? 0) - (tsMap.get(b.span_id ?? '') ?? 0);
-  });
-
-  for (const sp of sorted) {
+  for (const sp of spans) {
     const id = sp.span_id ?? String(Math.random());
     const node: SpanNode = {
       id,
@@ -184,7 +153,8 @@ function buildTree(
       durationMs: sp.duration_ms ?? 0,
       ...durationOf(sp as Record<string, unknown>),
       kind: sp.kind ?? 'internal',
-      startOffset: tsMap.get(id) ?? 0,
+      startOffset: sp.parent_span_id && parseTs(sp.started_at) > 0 ? Math.max(0, parseTs(sp.started_at) - t0) : 0,
+      untimed: !!sp.parent_span_id && !(parseTs(sp.started_at) > 0),
       status: sp.status,
       agent: spanAgentMap.get(id),
       children: [],
@@ -202,22 +172,11 @@ function buildTree(
   function attach(node: SpanNode, depth: number) {
     node.depth = depth;
     node.children = childrenMap.get(node.id) ?? [];
-    node.children.sort((a, b) => a.startOffset - b.startOffset);
+    node.children.sort(byStart);
     for (const c of node.children) attach(c, depth + 1);
   }
   if (root) attach(root, 0);
 
-  // Fill missing offsets for orphaned children using sequential cursor
-  function fillOffsets(node: SpanNode) {
-    let cursor = node.startOffset;
-    for (const c of node.children) {
-      // Only fill if the offset is genuinely unknown (0 and cursor > 0)
-      if (c.startOffset === 0 && cursor > 0) c.startOffset = cursor;
-      cursor = Math.max(cursor, c.startOffset + c.durationMs);
-      fillOffsets(c);
-    }
-  }
-  if (root) fillOffsets(root);
   // A span whose parent is not recorded, or under another root, is in no row.
   const undrawn = Math.max(0, spans.length - visibleRows(root, NONE_COLLAPSED).length);
 
@@ -270,7 +229,7 @@ function buildTree(
     const timed = syntheticChildren.filter(c => !c.untimed);
     const untimedCalls = syntheticChildren.filter(c => c.untimed);
     root.children = [
-      ...[...root.children, ...timed].sort((a, b) => a.startOffset - b.startOffset),
+      ...[...root.children, ...timed].sort(byStart),
       ...untimedCalls,
     ];
     return { root, totalMs: root.durationMs, agentColors, untimed: untimedCalls.length, undrawn };
