@@ -992,7 +992,8 @@ def replay_truncated_paths(events: list[dict[str, Any]]) -> set[str]:
 def replay_written_paths(events: list[dict[str, Any]]) -> tuple[set[str] | None, str | None]:
     """The absolute paths the replayed processes wrote or renamed into place, from
     the replay event log, or ``(None, why they are not known)``: no observer, a
-    process that ended without reporting (``os._exit``), or a cap hit."""
+    process that ended without reporting (``os._exit``), a started program that may
+    not report its writes, or a cap hit."""
     installed: set[Any] = set()
     reported: set[Any] = set()
     paths: set[str] = set()
@@ -1008,6 +1009,11 @@ def replay_written_paths(events: list[dict[str, Any]]) -> tuple[set[str] | None,
             if ev.get("forked"):
                 return None, (
                     "a replayed process forked; what its forked child wrote is not observed"
+                )
+            if ev.get("unobserved_child"):
+                return None, (
+                    "a replayed process started a program that is not shown to report its "
+                    "file writes"
                 )
             reported.add(ev.get("pid"))
             paths.update(p for p in listed if isinstance(p, str))

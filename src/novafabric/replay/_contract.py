@@ -1982,12 +1982,14 @@ def _fold_observer_started(
     process that exec'd a Python program which reported in again. A Python
     grandchild behind an unobserved program (``sh -c python ...``) is observed
     itself -- its connections are counted -- but leaves that program unobserved.
+    So does an ``unannounced`` child (``multiprocessing`` spawn): no
+    ``child_process`` was counted for it, so it sets none off.
     """
     pid, role = ev.get("pid"), ev.get("role")
     if role == "root":
         observed_pids.add(pid)
         return pid if root_pid is None else root_pid
-    if ev.get("ppid") in observed_pids or pid in observed_pids:
+    if (ev.get("ppid") in observed_pids or pid in observed_pids) and not ev.get("unannounced"):
         report.child_processes_network_observed += 1
         if role == "fork":
             fork_instances.add(pid)
