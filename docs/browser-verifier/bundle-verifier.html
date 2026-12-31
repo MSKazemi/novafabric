@@ -291,22 +291,33 @@ source you trust, not from whoever sent you the bundle.</p>
   const NAME = "bundle has a member name that is not a plain relative path" + AGAIN;
   // A warning, not a problem: the same lines nova verify prints.
   const SAME_FILE = "names that can land on one file when unpacked on macOS or Windows";
+  const OUTSIDE_ON_WINDOWS = "names that can be unpacked outside the folder on Windows";
   const MAX_PAIRS = 5;
 
+  function cutLines(found, kind, noun) {
+    if (found.length <= MAX_PAIRS) return found;
+    return [...found.slice(0, MAX_PAIRS), `${kind}: ${found.length - MAX_PAIRS} more ${noun}(s)`];
+  }
+
   function nameWarnings(names) {
-    const seen = new Map(), found = [];
+    const seen = new Map(), pairs = [], outside = [];
     for (const name of names) {
-      const key = name.replace(/\\/g, "/").split("/")
-        .filter((p) => p !== "" && p !== "." && p !== "..").join("/").toLowerCase();
+      const parts = name.replace(/\\/g, "/").split("/");
+      // A plain relative path can only name ".." or a root through a backslash.
+      const plain = !name.includes("\0") && name.replace(/\/$/, "").split("/")
+        .every((p) => p !== "" && p !== "." && p !== "..");
+      if (plain && (parts.includes("..") || name.startsWith("\\"))) {
+        outside.push(`${OUTSIDE_ON_WINDOWS}: ${JSON.stringify(name)}`);
+      }
+      const key = parts.filter((p) => p !== "" && p !== "." && p !== "..")
+        .map((p) => p.normalize("NFC").toUpperCase().toLowerCase().replace(/[. ]+$/, ""))
+        .join("/");
       if (!seen.has(key)) seen.set(key, name);
       else if (seen.get(key) !== name) {
-        found.push(`${SAME_FILE}: ${JSON.stringify(seen.get(key))} and ${JSON.stringify(name)}`);
+        pairs.push(`${SAME_FILE}: ${JSON.stringify(seen.get(key))} and ${JSON.stringify(name)}`);
       }
     }
-    if (found.length > MAX_PAIRS) {
-      found.splice(MAX_PAIRS, found.length, `${SAME_FILE}: ${found.length - MAX_PAIRS} more pair(s)`);
-    }
-    return found;
+    return [...cutLines(pairs, SAME_FILE, "pair"), ...cutLines(outside, OUTSIDE_ON_WINDOWS, "name")];
   }
 
   async function readZip(buf) {

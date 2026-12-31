@@ -442,6 +442,9 @@ def test_dots_inside_a_name_part_are_plain() -> None:
 @pytest.mark.parametrize(("first", "second"), [
     ("run-capsule/outputs/a.txt", "run-capsule/outputs/A.txt"),
     ("run-capsule/outputs/a.txt", "run-capsule\\outputs\\a.txt"),
+    ("run-capsule/outputs/\u00e9.txt", "run-capsule/outputs/e\u0301.txt"),
+    ("run-capsule/outputs/stra\u00dfe", "run-capsule/outputs/STRASSE"),
+    ("run-capsule/outputs/a.txt", "run-capsule/outputs/a.txt. "),
 ])
 def test_names_that_can_land_on_one_file_are_warned_about(first: str, second: str) -> None:
     buffer = io.BytesIO()
@@ -479,3 +482,16 @@ def test_a_bundle_with_colliding_names_still_verifies(tmp_path: Path) -> None:
     assert zip_layout.SAME_FILE in result.output
     report = CliRunner().invoke(app, ["verify", "--json", str(built)])
     assert json.loads(report.output)["name_warnings"] == outcome.name_warnings
+
+
+@pytest.mark.parametrize(
+    "name", ["..\\..\\evil", "run-capsule\\x\\..\\capsule.yaml", "\\evil"]
+)
+def test_a_name_that_leads_out_of_the_folder_on_windows_is_warned_about(name: str) -> None:
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w") as zf:
+        zf.writestr(name, b"x")
+    with zipfile.ZipFile(buffer) as zf:
+        [warning] = zip_layout.name_warnings(zf)
+        assert zip_layout.layout_problems(zf) == []
+    assert warning.startswith(zip_layout.OUTSIDE_ON_WINDOWS)

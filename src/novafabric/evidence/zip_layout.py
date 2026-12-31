@@ -16,6 +16,7 @@ from __future__ import annotations
 import json
 import stat
 import struct
+import unicodedata
 import zipfile
 import zlib
 from typing import IO, Final
@@ -31,6 +32,7 @@ NAME: Final = "bundle has a member name that is not a plain relative path" + _AG
 _SPECIAL_BITS: Final = stat.S_ISUID | stat.S_ISGID | stat.S_ISVTX
 #: A warning, not a problem: a capsule made on Linux may hold such names.
 SAME_FILE: Final = "names that can land on one file when unpacked on macOS or Windows"
+OUTSIDE_ON_WINDOWS: Final = "names that can be unpacked outside the folder on Windows"
 _MAX_PAIRS: Final = 5
 
 _LOCAL: Final = struct.Struct("<4sHHHIIIIHH")
@@ -71,24 +73,38 @@ def layout_problems(zf: zipfile.ZipFile) -> list[str]:
 
 
 def name_warnings(zf: zipfile.ZipFile) -> list[str]:
-    """Pairs of member names that differ only in letter case or in ``\\`` for ``/``.
+    """Names that an unpacking tool on macOS or Windows can take for something else.
 
-    macOS and Windows can unpack each pair onto one file, so the later member replaces the
-    earlier. The browser verifier gives the same lines.
+    Pairs that differ only in letter case, Unicode form, a trailing dot or space, or ``\\``
+    for ``/`` can land on one file, so the later member replaces the earlier. A ``\\`` can
+    also lead out of the folder. The browser verifier gives the same lines.
     """
     seen: dict[str, str] = {}
-    found: list[str] = []
+    pairs: list[str] = []
+    outside: list[str] = []
     for info in zf.infolist():
         name = info.orig_filename
         parts = name.replace("\\", "/").split("/")
-        key = "/".join(p for p in parts if p not in ("", ".", "..")).lower()
-        first = seen.setdefault(key, name)
+        # A plain relative path can only name ``..`` or a root through a backslash.
+        if _plain_name(name) and (".." in parts or name.startswith("\\")):
+            outside.append(f"{OUTSIDE_ON_WINDOWS}: {json.dumps(name, ensure_ascii=False)}")
+        folded = (
+            unicodedata.normalize("NFC", p).upper().lower().rstrip(". ")
+            for p in parts
+            if p not in ("", ".", "..")
+        )
+        first = seen.setdefault("/".join(folded), name)
         if first != name:
             pair = " and ".join(json.dumps(n, ensure_ascii=False) for n in (first, name))
-            found.append(f"{SAME_FILE}: {pair}")
-    if len(found) > _MAX_PAIRS:
-        found[_MAX_PAIRS:] = [f"{SAME_FILE}: {len(found) - _MAX_PAIRS} more pair(s)"]
-    return found
+            pairs.append(f"{SAME_FILE}: {pair}")
+    return [*_cut(pairs, SAME_FILE, "pair"), *_cut(outside, OUTSIDE_ON_WINDOWS, "name")]
+
+
+def _cut(found: list[str], kind: str, noun: str) -> list[str]:
+    """The first lines of *found*, and how many more there are."""
+    if len(found) <= _MAX_PAIRS:
+        return found
+    return [*found[:_MAX_PAIRS], f"{kind}: {len(found) - _MAX_PAIRS} more {noun}(s)"]
 
 
 def _plain_name(name: str) -> bool:
