@@ -389,7 +389,12 @@ api_keys:
   enforce_workspace_binding: true   # env NOVAFABRIC_SERVER_API_KEYS_ENFORCE_WORKSPACE_BINDING
 ```
 
-Off by default. When on, a request authenticated by an API key **with** a
+Off by default, so a key created with `--workspace` is not limited to that
+workspace until you turn it on; an `admin` one administers the whole server.
+`nova server start` and `nova doctor --check-server` warn when unrevoked keys
+name a workspace and the setting is off.
+
+When on, a request authenticated by an API key **with** a
 workspace binding gets `403`:
 
 - `workspace_binding_invalid` — the bound workspace does not exist (or the

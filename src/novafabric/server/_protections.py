@@ -221,9 +221,40 @@ def protection_warnings(
         rotate_overlap_from_env()
     except RotateOverlapError as exc:
         warnings.append(f"{exc}; API keys cannot be rotated until it is corrected")
+    if not config.api_keys.enforce_workspace_binding and (bound := _bound_keys(config.db_path)):
+        warnings.append(
+            f"{bound} API key(s) name a workspace, but api_keys.enforce_workspace_binding is off, "
+            "so none of them is limited to it "
+            "(NOVAFABRIC_SERVER_API_KEYS_ENFORCE_WORKSPACE_BINDING=true)"
+        )
     if files:
         warnings.extend(exposed_secret_files(config))
     return warnings
+
+
+def _bound_keys(db_path: str | None) -> int:
+    """Unrevoked API keys that name a workspace; 0 when the registry cannot say.
+
+    Nothing is written or created.
+    """
+    from novafabric import _paths
+    from novafabric._sqlite_snapshot import read_without_writing
+
+    database = (Path(db_path) if db_path else _paths.registry_db_path()).resolve()
+    if not database.is_file():
+        return 0
+    try:
+        return int(
+            read_without_writing(
+                database,
+                lambda conn: conn.execute(
+                    "SELECT COUNT(*) FROM api_keys"
+                    " WHERE workspace IS NOT NULL AND revoked_at IS NULL"
+                ).fetchone()[0],
+            )
+        )
+    except (sqlite3.Error, OSError):  # no such table, or not readable: the start reports that
+        return 0
 
 
 def check_protections(config: ServerConfig) -> None:

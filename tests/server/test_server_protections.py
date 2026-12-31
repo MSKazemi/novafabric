@@ -275,3 +275,36 @@ def test_the_known_variables_are_the_ones_the_source_reads() -> None:
     }
     assert len(built) == 10
     assert read | built == prot.KNOWN_ENV
+
+
+# -- keys that name a workspace while the binding is off ----------------------
+
+
+def _bound_key_warnings(db: Path, **config: object) -> list[str]:
+    from novafabric.server.config import ServerConfig
+
+    found = prot.protection_warnings(ServerConfig(db_path=str(db), **config), {}, files=False)
+    return [line for line in found if "name a workspace" in line]
+
+
+def test_a_workspace_bound_key_is_named_while_enforcement_is_off(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("NOVAFABRIC_HOME", str(tmp_path / "home"))
+    db = tmp_path / "registry.db"
+    assert _bound_key_warnings(db) == []
+    assert not db.exists()
+
+    api_keys.create_key("unbound", ["reader"], actor="test", db_path=db)
+    assert _bound_key_warnings(db) == []
+
+    _, record = api_keys.create_key(
+        "ci", ["admin"], actor="test", workspace="ml", db_path=db
+    )
+    (warning,) = _bound_key_warnings(db)
+    assert warning.startswith("1 API key(s)")
+    assert "enforce_workspace_binding" in warning
+    assert _bound_key_warnings(db, api_keys={"enforce_workspace_binding": True}) == []
+
+    api_keys.revoke_key(record["key_id"], actor="test", db_path=db)
+    assert _bound_key_warnings(db) == []
