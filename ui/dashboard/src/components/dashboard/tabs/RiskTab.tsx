@@ -14,6 +14,7 @@ import { useUrlState } from '../../../lib/useUrlState';
 import TabShell from './TabShell';
 import ResultCard from './ResultCard';
 import ScanCoverage, { scanIsPartial, scanSpoken } from '../trust/ScanCoverage';
+import SealStatusNotice from '../../ui/SealStatusNotice';
 import ActionButton from '../../ui/ActionButton';
 import LoadError from '../../ui/LoadError';
 import { FIELD_EDGE } from '../../../lib/fieldClass';
@@ -189,6 +190,7 @@ export default function RiskTab({ onNavigate }: { onNavigate?: (t: Tab) => void 
         {/* Diagnose */}
         {diagnose.result && shows('diagnose') && (
           <ResultCard title="Failure attribution" runId={ranFor.diagnose}>
+            <SealStatusNotice source={diagnose.result} />
             {diagnose.result.ok
               ? <pre className="whitespace-pre-wrap font-mono text-[10px] text-[var(--color-text-muted)] max-h-60 overflow-auto">{JSON.stringify(diagnose.result.attribution, null, 2)}</pre>
               : <ErrorBox message={diagnose.result.error ?? 'the server reported a failure (ok: false)'} />}
@@ -198,6 +200,7 @@ export default function RiskTab({ onNavigate }: { onNavigate?: (t: Tab) => void 
         {/* Classify */}
         {classify.result && shows('classify') && (
           <ResultCard title="Risk-tier classification" runId={ranFor.classify}>
+            <SealStatusNotice source={classify.result} />
             <pre className="whitespace-pre-wrap font-mono text-[10px] text-[var(--color-text-muted)] max-h-60 overflow-auto">{JSON.stringify(classify.result.result, null, 2)}</pre>
           </ResultCard>
         )}

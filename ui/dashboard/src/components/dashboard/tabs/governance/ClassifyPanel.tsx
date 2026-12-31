@@ -8,6 +8,7 @@ import CopyButton from '../../../ui/CopyButton';
 import { EU_TIER_CONFIG, NIST_IMPACT_CONFIG, VOCAB_OPTIONS } from './tiers';
 import { FIELD_EDGE } from '../../../../lib/fieldClass';
 import { ErrorBox } from '../../helpers';
+import SealStatusNotice from '../../../ui/SealStatusNotice';
 import OperationStatus from '@/components/ui/OperationStatus';
 
 // ── Classification result display ─────────────────────────────────────────────
@@ -115,6 +116,8 @@ export default function ClassifyPanel({ runIds }: { runIds: string[] }) {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [result, setResult] = useState<ClassifyResult | null>(null);
+  // The answer's seal status, kept beside the tier it qualifies.
+  const [seal, setSeal] = useState<unknown>(null);
 
   const run = useCallback(async () => {
     const id = runId.trim();
@@ -122,9 +125,11 @@ export default function ClassifyPanel({ runIds }: { runIds: string[] }) {
     setLoading(true);
     setError(null);
     setResult(null);
+    setSeal(null);
     try {
       const res = await api.classifyFromCapsule(id, vocabulary);
       setResult(res.result as unknown as ClassifyResult);
+      setSeal(res);
     } catch (e) {
       setError((e as Error).message);
     } finally {
@@ -199,6 +204,7 @@ export default function ClassifyPanel({ runIds }: { runIds: string[] }) {
         <ErrorBox size="compact" message={error} />
       )}
 
+      <SealStatusNotice source={seal} />
       {result && (
         <ClassifyResultPanel result={result} />
       )}

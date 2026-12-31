@@ -19,6 +19,7 @@ import ResultCard from './ResultCard';
 import ActionButton from '../../ui/ActionButton';
 import { FIELD_EDGE } from '../../../lib/fieldClass';
 import LoadError from '../../ui/LoadError';
+import SealStatusNotice from '../../ui/SealStatusNotice';
 import { useSpokenEnd } from '@/components/ui/useStartAnnouncement';
 
 /** Energy receipts listed in the card; the rest are counted, never silently dropped. */
@@ -58,6 +59,11 @@ const BACKING_TONE: Record<SafetyBackingState, string> = {
 
 function StatusChip({ status, tone }: { status: string; tone: string }) {
   return <span className="font-mono text-[10px] uppercase" style={{ color: tone }}>{status}</span>;
+}
+
+/** An answer the server marked because the run's seal does not support what it read. */
+function sealQualified(answer: unknown): boolean {
+  return Boolean((answer as { seal_status?: string } | null | undefined)?.seal_status);
 }
 
 function fmtJoules(j: number | null): string {
@@ -145,6 +151,11 @@ export default function SpineTab({ onNavigate }: { onNavigate?: (t: Tab) => void
         )}
       </div>
 
+      {/* One notice for the two reads of the same run. */}
+      {shows('evidence') && (
+        <SealStatusNotice source={sealQualified(energy.result) ? energy.result : ledger.result} />
+      )}
+
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">
         {/* Energy */}
         {energy.result && shows('evidence') && (
@@ -152,7 +163,7 @@ export default function SpineTab({ onNavigate }: { onNavigate?: (t: Tab) => void
             {energy.result.conservation ? (
               <div className="space-y-0.5 mb-1">
                 <div className="flex items-center gap-3">
-                  <StatusChip status={energy.result.conservation.status} tone={conservationTone(energy.result.conservation.status)} />
+                  <StatusChip status={energy.result.conservation.status} tone={sealQualified(energy.result) ? 'var(--color-text-muted)' : conservationTone(energy.result.conservation.status)} />
                   {energy.result.conservation.divergence_pct !== null && (
                     <span className="text-[10px] text-[var(--color-text-faint)]">
                       divergence {energy.result.conservation.divergence_pct.toFixed(2)}%
@@ -190,7 +201,7 @@ export default function SpineTab({ onNavigate }: { onNavigate?: (t: Tab) => void
                     <tr key={`${r.action_ref.kind}-${r.action_ref.id}-${i}`} className="text-[var(--color-text-muted)]">
                       <td className="pr-2 truncate max-w-[10rem]">{r.action_ref.kind}</td>
                       <td className="pr-2 truncate max-w-[8rem]">{r.measurement_source}</td>
-                      <td className="pr-2" style={{ color: CONFIDENCE_TONE[r.confidence] ?? 'var(--color-text-faint)' }}>{r.confidence}</td>
+                      <td className="pr-2" style={{ color: sealQualified(energy.result) ? 'var(--color-text-muted)' : CONFIDENCE_TONE[r.confidence] ?? 'var(--color-text-faint)' }}>{r.confidence}</td>
                       <td className="text-right tabular-nums">{fmtJoules(r.measured_joules)}</td>
                     </tr>
                   ))}
@@ -241,6 +252,7 @@ export default function SpineTab({ onNavigate }: { onNavigate?: (t: Tab) => void
         {/* Safety-case */}
         {(safety.result || safety.error) && shows('safety') && (
           <ResultCard title="Safety case (ADR-0095)" runId={ranFor.safety}>
+            <SealStatusNotice source={safety.result} />
             {safety.error ? (
               <LoadError what="the safety case" error={safety.error} />
             ) : safety.result ? (
