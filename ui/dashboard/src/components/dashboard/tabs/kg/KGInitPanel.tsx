@@ -6,6 +6,9 @@ import { api } from '../../../../lib/api';
 import ActionGateNote, { useActionAvailability } from '../../../ui/ActionGateNote';
 import { FEATURE_CAPABILITY } from '../../../../lib/featureGate';
 import OperationStatus from '@/components/ui/OperationStatus';
+import CliEquivalent from '@/components/ui/CliEquivalent';
+import { novaCommand } from '@/lib/shell';
+import { SERVER_GRAPH, SERVER_STORE_NOTE } from './serverStores';
 
 export default function KGInitPanel({ onDone }: { onDone: () => void }) {
   const [loading, setLoading] = useState(false);
@@ -49,6 +52,7 @@ export default function KGInitPanel({ onDone }: { onDone: () => void }) {
         </button>
       </div>
       <ActionGateNote availability={gate} />
+      <CliEquivalent command={novaCommand('nova kg init', { options: [['--path', SERVER_GRAPH]] })} note={SERVER_STORE_NOTE} />
 
       <OperationStatus busy={loading} name="Schema initialisation" done={result ? result.ok || 'Schema initialisation failed.' : null} />
       {result && (

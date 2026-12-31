@@ -51,7 +51,7 @@ const ACTIONS: Record<string, Equivalent> = {
   mintEvidenceDownloadTicket: 'part of the download itself: it makes the one-time link',
   createHold: ['nova hold create', `${TABS}HoldsTab.tsx`],
   releaseHold: ['nova hold release', `${TABS}HoldsTab.tsx`],
-  checkPolicy: ['nova policy test', `${TABS}PolicyTab.tsx`],
+  checkPolicy: 'one request checked as the form has it: no command does that (`nova policy test` runs the Rego tests)',
   issueToken: 'an access token of the running `nova serve`: no command issues one',
   revokeToken: 'an access token of the running `nova serve`: no command revokes one',
   sealVerify: ['nova seal verify', `${TABS}seal/ProposalsPanel.tsx`],

@@ -20,10 +20,12 @@ import ActionGateNote, { useActionAvailability } from '../ui/ActionGateNote';
 import { FEATURE_CAPABILITY } from '../../lib/featureGate';
 import { ErrorBox } from './helpers';
 import OperationStatus from '@/components/ui/OperationStatus';
+import CliEquivalent from '@/components/ui/CliEquivalent';
+import { novaCommand, placeholder } from '@/lib/shell';
 
 type Tool = 'attribute' | 'fairness' | 'usage-breakdown';
 
-const TOOLS: Array<{ id: Tool; label: string; cli: string; sample: string }> = [
+const TOOLS: Array<{ id: Tool; label: string; cli: Parameters<typeof novaCommand>[0]; sample: string }> = [
   {
     id: 'attribute',
     label: 'Attribution',
@@ -202,8 +204,12 @@ export default function CostToolsPanel() {
         ))}
       </div>
 
+      <CliEquivalent
+        command={novaCommand(active.cli, { args: [placeholder('document.json')] })}
+        note="save the document to a file first"
+      />
       <p className="text-[10px] font-mono text-[var(--color-text-faint)]">
-        CLI parity: <code>{active.cli}</code> · descriptive analytics only (no cost verdict)
+        Descriptive analytics only (no cost verdict).
       </p>
 
       <textarea

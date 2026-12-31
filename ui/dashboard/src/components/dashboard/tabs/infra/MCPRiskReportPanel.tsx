@@ -8,6 +8,8 @@ import { FIELD_EDGE } from '../../../../lib/fieldClass';
 import { ErrorBox } from '../../helpers';
 import PartNotice from '../../../ui/PartNotice';
 import OperationStatus, { BusyDots } from '@/components/ui/OperationStatus';
+import CliEquivalent from '@/components/ui/CliEquivalent';
+import { novaCommand, placeholder } from '@/lib/shell';
 
 export default function MCPRiskReportPanel() {
   const [manifestJson, setManifestJson] = useState('{\n  "name": "my-server",\n  "version": "1.0.0",\n  "tools": []\n}');
@@ -71,6 +73,7 @@ export default function MCPRiskReportPanel() {
       >
         {loading ? <BusyDots label="Generate Report" /> : 'Generate Report'}
       </button>
+      <CliEquivalent command={novaCommand('nova mcp risk-report', { args: [placeholder('manifest.json')] })} note="save the manifest to a file first" />
       <OperationStatus busy={loading} name="MCP risk report" done={result ? result.ok || 'MCP risk report failed.' : null} />
       {err && (
         <ErrorBox size="compact" message={err} />

@@ -7,6 +7,8 @@ import Badge from '../../../ui/primitives/Badge';
 import { FIELD_EDGE } from '../../../../lib/fieldClass';
 import { ErrorBox } from '../../helpers';
 import OperationStatus from '@/components/ui/OperationStatus';
+import CliEquivalent from '@/components/ui/CliEquivalent';
+import { novaCommand, placeholder } from '@/lib/shell';
 
 // Why an event type is only hinted at. A basis this page does not know is shown as sent.
 const UNVERIFIED_BASIS: Record<string, string> = {
@@ -45,6 +47,14 @@ export default function EuAiActExportPanel() {
 
   const skipped = result?.skipped_directories;
   const skippedUnnamed = skipped ? skipped.count - skipped.names.length : 0;
+
+  const command = novaCommand('nova euaiact export', {
+    options: [
+      fromDate ? ['--from', fromDate] : null,
+      toDate ? ['--to', toDate] : null,
+      ['--capsules-dir', placeholder('capsule_dir')],
+    ],
+  });
 
   function handleExport() {
     setLoading(true);
@@ -103,6 +113,7 @@ export default function EuAiActExportPanel() {
         </button>
         <OperationStatus busy={loading} name="EU AI Act export" done={result != null} />
       </div>
+      <CliEquivalent command={command} />
 
       {error && (
         <ErrorBox size="compact" message={error} />

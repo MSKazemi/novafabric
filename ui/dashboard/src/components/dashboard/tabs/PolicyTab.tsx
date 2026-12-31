@@ -15,7 +15,7 @@ import EmptyState from '../../ui/EmptyState';
 import PartNotice from '../../ui/PartNotice';
 import { readFailureText } from '../../../lib/capabilityState';
 import OperationStatus, { BusyDots } from '@/components/ui/OperationStatus';
-import CliEquivalent from '@/components/ui/CliEquivalent';
+import CliEquivalent, { NoCliCommand } from '@/components/ui/CliEquivalent';
 import { novaCommand } from '../../../lib/shell';
 
 // DB-CAP-1 — Capture-level policy panel (v0.18.0, cap-004)
@@ -439,6 +439,7 @@ export default function PolicyTab() {
             <span className="text-[10px] font-mono text-[var(--color-text-faint)] uppercase tracking-wider">explain</span>
           </label>
         </div>
+        <NoCliCommand>evaluates one request the way this form does.</NoCliCommand>
         <ActionGateNote availability={checkGate} />
       </form>
 

@@ -11,6 +11,8 @@ import ActionGateNote, { useActionAvailability } from '../../../ui/ActionGateNot
 import { FEATURE_CAPABILITY } from '../../../../lib/featureGate';
 import { ErrorBox } from '../../helpers';
 import OperationStatus from '@/components/ui/OperationStatus';
+import CliEquivalent from '@/components/ui/CliEquivalent';
+import { novaCommand, orPlaceholder } from '@/lib/shell';
 
 export default function ManualClassifyPanel() {
   const [name, setName] = useState('');
@@ -51,6 +53,18 @@ export default function ManualClassifyPanel() {
       setLoading(false);
     }
   }, [name, description, useCaseDomain, deploymentContext, usesBiometrics, affectsFundamentalRights, isGeneralPurpose]);
+
+  const command = novaCommand('nova classify run', {
+    options: [
+      ['--name', orPlaceholder(name.trim(), 'name')],
+      ['--domain', orPlaceholder(useCaseDomain.trim(), 'domain')],
+      ['--context', orPlaceholder(deploymentContext.trim(), 'context')],
+      ['--description', orPlaceholder(description.trim(), 'description')],
+      usesBiometrics && '--biometrics',
+      affectsFundamentalRights && '--affects-rights',
+      isGeneralPurpose && '--general-purpose',
+    ],
+  });
 
   const inputClass =
     `${FIELD_EDGE} text-xs rounded bg-[var(--color-bg-sunken)] px-2 py-1.5 font-mono focus:outline-none`;
@@ -177,6 +191,7 @@ export default function ManualClassifyPanel() {
         {loading ? 'classifying…' : 'Classify'}
       </button>
       <ActionGateNote availability={gate} />
+      <CliEquivalent command={command} />
 
       <OperationStatus busy={loading} name="Classification" done={result != null} />
       {error && (
