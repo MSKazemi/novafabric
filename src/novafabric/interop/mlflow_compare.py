@@ -65,6 +65,7 @@ from novafabric.evidence.completeness import (
     _recorded_int,
     compute_coverage,
     recorded_capture_level,
+    recorded_wire_capture,
 )
 from novafabric.interop.mlflow_link import (
     _ID_RE,
@@ -287,8 +288,7 @@ def _possible_loss(
     """Why calls may be missing from *stream*; empty: no sign of it."""
     state = metadata.get("wire_capture") if isinstance(metadata, dict) else None
     reasons: list[Limit] = []
-    # "unknown": the capture could not tell which hook state it had.
-    if isinstance(state, str) and state in _NO_ACTIVE_HOOKS | {"unknown"}:
+    if isinstance(state, str) and state in _NO_ACTIVE_HOOKS:
         reasons.append("no_capture_hook")
     elif state == "scoped-truncated":
         reasons.append("capture_truncated")
@@ -569,7 +569,8 @@ def compare_run(
             )
 
     git = manifest.get("git")
-    ours = _capsule_calls(directory, capsule_run_id, manifest.get("metadata"))
+    _, hook_state = recorded_wire_capture(dict(manifest))
+    ours = _capsule_calls(directory, capsule_run_id, {"wire_capture": hook_state})
     imported = str(manifest.get("capture_mode")) in _IMPORT_MODES
     return RunComparison(
         mlflow_run_id=mlflow_run_id,

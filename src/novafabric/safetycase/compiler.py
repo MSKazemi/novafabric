@@ -154,6 +154,21 @@ def _load_json(capsule_dir: Path, path: Path) -> dict[str, Any] | None:
     return data if isinstance(data, dict) else None
 
 
+def _capsule_gaps(capsule_dir: Path, run_id: str) -> list[str]:
+    """What the capsule itself says is, or may be, missing from its streams."""
+    from novafabric.evidence.completeness import compute_coverage  # noqa: PLC0415
+
+    report = compute_coverage(capsule_dir, run_id)
+    lost = [
+        f"{stream.stream}: {stream.missing} record(s) lost"
+        if stream.missing
+        else f"{stream.stream}: its emitter never started"
+        for stream in report.streams
+        if stream.state == "missing"
+    ]
+    return lost + report.not_captured
+
+
 def _eval_files(capsule_dir: Path) -> list[Path]:
     """Every ``eval-results/*.json`` entry, listed through the held capsule directory.
 
@@ -857,6 +872,18 @@ class SafetyCaseCompiler:
             CompletenessAssertion.model_validate(data, strict=True)
         except ValueError:
             return _Resolved(ev, BackingState.UNKNOWN)
+        # The assertion lists counted drops only. The capsule can show more: no
+        # capture hook, a manifest count the stream does not reach, an import.
+        try:
+            gaps = _capsule_gaps(capsule_dir, assertion.run_id)
+        except (CapsuleEntryError, yaml.YAMLError):
+            return _Resolved(ev, BackingState.UNKNOWN)
+        if gaps:
+            return _Resolved(
+                ev,
+                BackingState.CONTESTED,
+                contest_reason=f"Records may be missing from the log: {'; '.join(gaps)}.",
+            )
         return _Resolved(ev, BackingState.SUPPORTED)
 
     def _resolve_criterion_binding(self, capsule_dir: Path) -> _Resolved | None:

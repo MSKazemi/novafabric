@@ -115,6 +115,31 @@ def test_complete_capture_is_supported(tmp_path: Path) -> None:
     assert _resolve(cap, "completeness_assertion").state is BackingState.SUPPORTED
 
 
+@pytest.mark.parametrize(
+    ("manifest", "expected_in_reason"),
+    [
+        ("metadata:\n  wire_capture: not-reported\n", "metadata.wire_capture: not-reported"),
+        ("tags:\n  wire_capture: unknown\n", "tags.wire_capture: unknown"),
+        ("metadata:\n  in_pod_capsule_sync: failed\n", "in_pod_capsule_sync: failed"),
+        ("model_call_count: 5\n", "model-calls.jsonl: 5 record(s) lost"),
+        ("capture_mode: otel-import\n", "did not export"),
+    ],
+    ids=["no-hook", "adapter-hook", "pod-sync", "short-stream", "import"],
+)
+def test_a_capsule_that_may_have_lost_records_is_not_supported(
+    tmp_path: Path, manifest: str, expected_in_reason: str
+) -> None:
+    cap = _capsule(tmp_path)
+    (cap / "capsule.yaml").write_text(f"run_id: {RUN}\n{manifest}")
+    _write(cap / "completeness.json", {
+        "run_id": RUN, "event_counts": {"trace.jsonl": 3}, "dropped_counts": {},
+        "generated_at": "2026-12-31T00:00:00Z",
+    })
+    resolved = _resolve(cap, "completeness_assertion")
+    assert resolved.state is BackingState.CONTESTED
+    assert expected_in_reason in (resolved.contest_reason or "")
+
+
 def test_a_completeness_file_that_is_not_one_is_unknown(tmp_path: Path) -> None:
     cap = _capsule(tmp_path)
     _write(cap / "completeness.json", {"anything": True})

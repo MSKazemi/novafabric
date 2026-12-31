@@ -169,9 +169,10 @@ _NOT_CAPTURED_BY_OTEL_IMPORT = (
     "network connections the agent opened",
 )
 
-#: ``metadata.wire_capture`` values under which no capture hook watched the workload
+#: ``wire_capture`` values under which no capture hook is known to have watched the
+#: workload. ``unknown``: the capture could not tell which hook state it had.
 _NO_ACTIVE_HOOKS = frozenset(
-    {"unavailable", "not-reported", "none-active", "skipped-concurrent"}
+    {"unavailable", "not-reported", "none-active", "skipped-concurrent", "unknown"}
 )
 
 #: manifest fields that count the records of one stream
@@ -244,6 +245,19 @@ def _health_drops(capsule_dir: Path) -> dict[str, int]:
             reason=reason,
         )
     return drops
+
+
+def recorded_wire_capture(manifest: dict[str, Any]) -> tuple[str, Any]:
+    """``(field, value)`` of the recorded hook state; the value is None when unrecorded.
+
+    Command capture and the SDK write it under ``metadata``; framework adapters
+    write it under ``tags``.
+    """
+    for field in ("metadata", "tags"):
+        block = manifest.get(field)
+        if isinstance(block, dict) and "wire_capture" in block:
+            return f"{field}.wire_capture", block["wire_capture"]
+    return "metadata.wire_capture", None
 
 
 def recorded_capture_level(manifest: dict[str, Any]) -> Any:
@@ -410,14 +424,14 @@ def compute_coverage(capsule_dir: Path, run_id: str) -> CoverageReport:
             }
         )
     not_captured = list(_NOT_CAPTURED_BY_OTEL_IMPORT) if capture_mode == "otel-import" else []
-    wire_capture = metadata.get("wire_capture")
+    field, wire_capture = recorded_wire_capture(manifest)
     gap = None
     if isinstance(wire_capture, str) and wire_capture in _NO_ACTIVE_HOOKS:
         gap = "no capture hook is known to have been active"
     elif wire_capture == "scoped-truncated":
         gap = "the capture may have a gap"
     if gap:
-        gap = f"{gap} (metadata.wire_capture: {wire_capture})"
+        gap = f"{gap} ({field}: {wire_capture})"
         recorded = any(
             s.observed for s in streams if s.stream in ("model-calls.jsonl", "tool-calls.jsonl")
         )
@@ -426,6 +440,12 @@ def compute_coverage(capsule_dir: Path, run_id: str) -> CoverageReport:
             if recorded
             else f"model and tool calls: {gap}, so an empty stream does not mean "
             "that no call was made"
+        )
+    sync = metadata.get("in_pod_capsule_sync")
+    if sync in ("failed", "damaged"):
+        not_captured.append(
+            "model and tool calls: the pod's capsule did not come back whole "
+            f"(metadata.in_pod_capsule_sync: {sync}), so calls may be missing"
         )
     return CoverageReport(
         run_id=run_id,

@@ -5703,9 +5703,11 @@ spans that never reached the importer are not in `seen`. `not_captured` lists wh
 an import cannot show however many spans arrived: calls the agent did not export,
 its process, its machine and environment (`env.lock` describes the importing
 machine), files and network connections. For any other capture it names model and tool calls
-when `metadata.wire_capture` says that no capture hook was active (`unavailable`,
-`not-reported`, `none-active` or `skipped-concurrent`) or that the capture may have a gap
-(`scoped-truncated`), and says whether calls were recorded all the same. Otherwise it is empty,
+when `wire_capture` (under `metadata`, or under `tags` for a framework adapter) says that
+no capture hook was active (`unavailable`, `not-reported`, `none-active`,
+`skipped-concurrent` or `unknown`) or that the capture may have a gap (`scoped-truncated`),
+and says whether calls were recorded all the same, and when a pod's capsule did not come
+back whole (`metadata.in_pod_capsule_sync`). Otherwise it is empty,
 which means nothing is stated, not that nothing was missed. The report is not signed
 (`--coverage` with `--key` exits 2), and it queries no other platform unless you
 add `--mlflow-run`.
@@ -5738,8 +5740,8 @@ nova evidence completeness <capsule> --coverage \
 
 | `reason` of `inconclusive` | What the capsule shows |
 |---|---|
-| `no_capture_hook` | No capture hook is known to have been active (`metadata.wire_capture` is `unavailable`, `not-reported`, `none-active`, `skipped-concurrent` or `unknown`) |
-| `capture_truncated` | The stream may have a gap (`metadata.wire_capture` is `scoped-truncated`) |
+| `no_capture_hook` | No capture hook is known to have been active (`wire_capture`, under `metadata` or `tags`, is `unavailable`, `not-reported`, `none-active`, `skipped-concurrent` or `unknown`) |
+| `capture_truncated` | The stream may have a gap (`wire_capture` is `scoped-truncated`) |
 | `drops_uncertain` | `capture-health.json` counts a drop on that stream of which capture does not know whether the record was lost (`uncertain_events`) |
 | `import_spans_skipped` | An OTLP import skipped spans (`otlp.spans_skipped` above 0). The count does not say whether any of them was a model or tool call |
 
@@ -18914,7 +18916,7 @@ claims are a schema error. Each backing state is decided from the artifact's **c
 | Evidence | SUPPORTED when | otherwise |
 |---|---|---|
 | Eval (`eval-results/*.json`) | the whole Wilson interval is at or above the pass threshold (0.7) and κ, when reported, is ≥ 0.6 | κ < 0.6, a κ that is not a finite number (a string or boolean included), or an interval straddling the threshold → CONTESTED; an interval wholly below it, or a failing consensus verdict (`fail`, `rejected`, `unsafe`, …) → UNSUPPORTED; no interval, or a verdict that is not passing as a whole (`pass`, `passed`, `passing`, `accept`, `accepted`, `safe`; case and trailing punctuation other than `?` aside) → UNKNOWN (a stored interval counts only when both ends are finite and 0 ≤ lo ≤ hi ≤ 1, and never beside `successes`/`sample_size` that are impossible or not integers). Every file counts and the weakest decides; a file that is not a JSON object makes the others at most CONTESTED |
-| Completeness (`completeness.json`) | it is for this run, counts at least one event and reports no dropped events | dropped events, or another run's assertion → CONTESTED (the reason says which); no event counted, a count that is not written as an integer, or not a completeness assertion → UNKNOWN |
+| Completeness (`completeness.json`) | it is for this run, counts at least one event, reports no dropped or unreadable events, and the capsule shows no sign that records may be missing | dropped or unreadable events, another run's assertion, or (experimental) such a sign: no capture hook known to have been active, a manifest call count its stream does not reach, an emitter that never started, a pod capsule that did not come back whole, or an OpenTelemetry import → CONTESTED (the reason says which); no event counted, a count that is not written as an integer, or not a completeness assertion → UNKNOWN |
 | Seal | the capsule's `.seal/` verifies (signature, content binding, capsule id) | a `.seal/` that does not verify → CONTESTED; a file named `seal-bundle.json` or `seal.json` is not a seal |
 | Replay (`attestations/reperformance.json`) | the DSSE signature verifies under a `--replay-pubkey` key, the subject is this capsule's current `capsule.yaml`, and what the claim asks for is shown. A claim of **measured equivalence** (for example `C-annex-iv-13` in the Annex IV template) needs `match` of `semantic-match` with a recorded `mocked` fidelity comparison: every required check present and agreeing, bound to the original and the replay capsule (run ids, `capsule.yaml` SHA-256, scope) (inductive). A claim of **eligibility** only (clymer `C-record-integrity`, `replay_scope: eligibility` in the template) is also met by an attestation whose `replay_mode` is `exact` (`match` `exact` or `not-compared`), which records that the run met the exact-replay preconditions and re-executed nothing (deductive); an `exact` record from another mode, or one naming no mode, is unknown | unsigned or no trusted key, a `match` of `exact` or `not-compared` for an equivalence claim, or a `semantic-match` without a complete bound comparison (including records signed earlier) → UNKNOWN; another capsule state, an empty-input capsule digest, `mismatch`, a `diverged` comparison, a check that differs, or a binding to another run or capsule → CONTESTED |
 
