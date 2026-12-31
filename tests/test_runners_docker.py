@@ -13,6 +13,7 @@ import sys
 import warnings
 from dataclasses import replace
 from pathlib import Path
+from typing import Any
 from unittest.mock import patch
 
 import pytest
@@ -763,3 +764,38 @@ class TestDockerRunnerLiveSmoke:
             f"stderr={result.stderr.decode(errors='replace')}"
         )
         assert b"hello" in result.stdout
+
+
+def test_a_proxy_login_is_not_put_on_the_command_line(monkeypatch: pytest.MonkeyPatch) -> None:
+    proxy = "http://user:" + "NOTREAL0pw" + "@proxy.invalid:3128"
+    seen: dict[str, Any] = {}
+
+    def run(argv: list[str], *, timeout: float, env: dict[str, str]) -> Any:
+        path = argv[argv.index("--env-file") + 1]
+        seen.update(argv=argv, path=path, file=Path(path).read_text(encoding="utf-8"),
+                    mode=os.stat(path).st_mode & 0o777)
+        return "done", {}
+
+    monkeypatch.setattr(_docker, "_run_bounded", run)
+    logins = _docker._proxy_logins({"HTTP_PROXY": proxy, "NO_PROXY": "a@b", "A": "1"}, {})
+    assert logins == {"HTTP_PROXY": proxy}
+
+    _docker._run_with_env_file(
+        ["docker", "run", "--rm", "img"], timeout=1, env={}, private=logins
+    )
+
+    assert "NOTREAL0pw" not in " ".join(seen["argv"])
+    assert seen["argv"][:3] == ["docker", "run", "--env-file"]
+    assert seen["argv"][-1] == "img"
+    assert seen["file"] == f"HTTP_PROXY={proxy}\n"
+    assert seen["mode"] == 0o600
+    assert not Path(seen["path"]).exists()
+
+
+def test_a_proxy_login_the_client_already_has_is_named_only() -> None:
+    proxy = "http://user:" + "NOTREAL0pw" + "@proxy.invalid:3128"
+
+    flags, client_env = _docker.docker_env_args({"HTTPS_PROXY": proxy}, {"HTTPS_PROXY": proxy})
+
+    assert flags == ["-e", "HTTPS_PROXY"]
+    assert client_env["HTTPS_PROXY"] == proxy

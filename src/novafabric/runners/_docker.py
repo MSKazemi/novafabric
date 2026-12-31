@@ -29,6 +29,7 @@ import os
 import re
 import shutil
 import subprocess
+import tempfile
 import time
 import uuid
 from collections.abc import Mapping
@@ -119,8 +120,8 @@ _PODMAN_ERROR_LINE = re.compile(rb"^Error: ", re.MULTILINE)
 #: where its config lives, which binaries ``PATH`` finds, the proxy it dials
 #: through. A container value for one of these cannot ride in the client's
 #: environment without changing what the client does, so it is the one case
-#: still passed as ``-e NAME=VALUE`` (on the command line). None of them is a
-#: place for a credential.
+#: still passed as ``-e NAME=VALUE`` (on the command line). A proxy URL may hold a
+#: login, and that one does not go there (:func:`_proxy_logins`).
 _DOCKER_CLIENT_KEYS = frozenset({
     "PATH", "HOME", "USER", "TMPDIR", "XDG_RUNTIME_DIR", "XDG_CONFIG_HOME",
     "SSH_AUTH_SOCK", "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "ALL_PROXY",
@@ -134,6 +135,43 @@ def _by_name_only(key: str) -> bool:
     if not key or "=" in key or "\x00" in key:
         return False  # not a name the OS accepts in an environment: docker parses it
     return key not in _DOCKER_CLIENT_KEYS and not key.startswith(_DOCKER_CLIENT_PREFIXES)
+
+
+def _proxy_logins(
+    container_env: Mapping[str, str], client_base: Mapping[str, str]
+) -> dict[str, str]:
+    """The proxy variables whose value holds a login that the client does not already have.
+
+    One the client has with the same value is named only (:func:`docker_env_args`). A
+    value with a line break cannot be written to an env file and is not taken.
+    """
+    return {
+        key: value
+        for key, value in container_env.items()
+        if key.lower() in ("http_proxy", "https_proxy", "all_proxy")
+        and "@" in value
+        and "\n" not in value and "\r" not in value
+        and client_base.get(key) != value
+    }
+
+
+def _run_with_env_file(
+    argv: list[str], *, timeout: float, env: dict[str, str], private: Mapping[str, str]
+) -> tuple[subprocess.CompletedProcess[bytes], dict[str, Any]]:
+    """:func:`_run_bounded` for ``docker run``, with *private* values in an env file.
+
+    The file is readable by its owner only and is removed when the client returns.
+    """
+    if not private:
+        return _run_bounded(argv, timeout=timeout, env=env)
+    with tempfile.NamedTemporaryFile(
+        "w", encoding="utf-8", prefix="nova-docker-env-"
+    ) as file:
+        file.write("".join(f"{key}={value}\n" for key, value in private.items()))
+        file.flush()
+        at = argv.index("run") + 1
+        argv = [*argv[:at], "--env-file", file.name, *argv[at:]]
+        return _run_bounded(argv, timeout=timeout, env=env)
 
 
 def docker_env_args(
@@ -152,7 +190,8 @@ def docker_env_args(
 
     Exception: a name in :data:`_DOCKER_CLIENT_KEYS` or starting with one of
     ``_DOCKER_CLIENT_PREFIXES`` (``PATH``, ``HOME``, ``DOCKER_*``, proxies...)
-    steers the client itself, so it keeps the literal ``-e NAME=VALUE`` form.
+    steers the client itself, so it keeps the literal ``-e NAME=VALUE`` form,
+    unless the client already has that very value, which naming then copies.
 
     Args:
         container_env: the variables the container must receive (already
@@ -166,7 +205,7 @@ def docker_env_args(
     flags: list[str] = []
     client_env = dict(client_base)
     for key, value in container_env.items():
-        if _by_name_only(key):
+        if _by_name_only(key) or ("@" in value and client_base.get(key) == value):
             flags.extend(["-e", key])
             client_env[key] = value
         else:
@@ -412,11 +451,13 @@ class DockerRunner:
         # own environment -- never `-e NAME=VALUE`, which put every extra_env
         # secret in argv, readable by any user with `ps` for the container's
         # whole lifetime (docker_env_args).
+        forwarded = forwardable_env(
+            env,
+            also_allow={"PYTHONPATH", "PYTHONDONTWRITEBYTECODE", *extra_env},
+        )
+        logins = _proxy_logins(forwarded, os.environ)
         env_flags, client_env = docker_env_args(
-            forwardable_env(
-                env,
-                also_allow={"PYTHONPATH", "PYTHONDONTWRITEBYTECODE", *extra_env},
-            ),
+            {key: value for key, value in forwarded.items() if key not in logins},
             os.environ,
         )
         argv.extend(env_flags)
@@ -456,7 +497,9 @@ class DockerRunner:
         started_at = int(time.time())
 
         try:
-            proc, truncated = _run_bounded(argv, timeout=timeout, env=client_env)
+            proc, truncated = _run_with_env_file(
+                argv, timeout=timeout, env=client_env, private=logins
+            )
         except (KeyboardInterrupt, SystemExit) as exc:
             # Ctrl-C / a forwarded SIGTERM killed the client, not the container
             # (review capture-runners-03): remove it, then let the orchestrator
@@ -631,7 +674,11 @@ class DockerRunner:
         # ``docker run`` client leaves it running.
         container = f"novafabric-eval-{uuid.uuid4().hex[:12]}"
         argv: list[str] = [self._docker, "run", "--rm", "--name", container, "-v", mount]
-        env_flags, client_env = docker_env_args(env or {}, os.environ)
+        logins = _proxy_logins(env or {}, os.environ)
+        env_flags, client_env = docker_env_args(
+            {key: value for key, value in (env or {}).items() if key not in logins},
+            os.environ,
+        )
         argv.extend(env_flags)
         argv.append(pinned)
         argv.extend(command)
@@ -639,7 +686,9 @@ class DockerRunner:
         timeout = timeout_s if timeout_s is not None else 600.0
 
         try:
-            proc, truncated = _run_bounded(argv, timeout=timeout, env=client_env)
+            proc, truncated = _run_with_env_file(
+                argv, timeout=timeout, env=client_env, private=logins
+            )
         except (KeyboardInterrupt, SystemExit):
             self._remove_container(container, client_env)
             raise
