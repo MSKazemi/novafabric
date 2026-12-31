@@ -42,6 +42,13 @@ describe('Policy check verdict', () => {
     expect(screen.queryByText('DENY')).toBeNull();
   });
 
+  it('drops the verdict when the form it was asked from changes', async () => {
+    await check('eval score below threshold');
+    fireEvent.change(screen.getByLabelText('Subject roles (comma-separated)'), { target: { value: 'admin' } });
+    expect(screen.queryByText('DENY')).toBeNull();
+    expect(screen.queryByText('eval score below threshold')).toBeNull();
+  });
+
   it("a policy's own refusal is still a DENY", async () => {
     await check('eval score below threshold');
     expect(screen.getByText('DENY')).toBeTruthy();

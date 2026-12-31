@@ -35,6 +35,9 @@ describe('a read over a broken seal says so', () => {
     fireEvent.change(screen.getByLabelText('Capsule run ID'), { target: { value: 'run-1' } });
     fireEvent.click(screen.getByRole('button', { name: 'Classify' }));
     expect(await screen.findByText(NOTICE)).toBeTruthy();
+    // The warning is about the run that was asked about, not the one typed since.
+    fireEvent.change(screen.getByLabelText('Capsule run ID'), { target: { value: 'run-2' } });
+    expect(screen.queryByText(NOTICE)).toBeNull();
   });
 
   it('above the forensics timeline, and only then', () => {

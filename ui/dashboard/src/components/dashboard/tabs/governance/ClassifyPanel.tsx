@@ -208,7 +208,7 @@ export default function ClassifyPanel({ runIds }: { runIds: string[] }) {
         <ErrorBox size="compact" message={error} />
       )}
 
-      <SealStatusNotice source={seal} />
+      <SealStatusNotice source={asked.matches ? seal : null} />
       {result && (
         <ClassifyResultPanel result={result} />
       )}

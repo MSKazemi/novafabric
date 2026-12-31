@@ -211,7 +211,11 @@ export default function PolicyTab() {
 
   // Result state
   const [submitting, setSubmitting] = useState(false);
-  const [decision, setDecision] = useState<PolicyDecision | null>(null);
+  const asked = useAskedFor([
+    action, user, roles, resourceKind, resourceRef, evalScore, unsafeSkips, policySource,
+  ]);
+  const [answer, setDecision] = useState<PolicyDecision | null>(null);
+  const decision = asked.matches ? answer : null;
   const [opaNotFound, setOpaNotFound] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [explainMode, setExplainMode] = useState(false);
@@ -223,6 +227,7 @@ export default function PolicyTab() {
     e.preventDefault();
     setSubmitting(true);
     setDecision(null);
+    asked.remember();
     setOpaNotFound(false);
     setError(null);
     setShowTrace(false);
