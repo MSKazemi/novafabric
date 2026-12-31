@@ -13,6 +13,8 @@ import LoadError from '../../ui/LoadError';
 import { readFailureText } from '../../../lib/capabilityState';
 import PartNotice from '../../ui/PartNotice';
 import OperationStatus from '@/components/ui/OperationStatus';
+import CliEquivalent, { NoCliCommand } from '@/components/ui/CliEquivalent';
+import { novaCommand } from '../../../lib/shell';
 
 // DB-COST-1 — Cost report tab (v0.19.0, cap-002 / ADR-0066)
 // Stub-aware: degrades gracefully when NOVA_CLICKHOUSE_URL is unset.
@@ -322,6 +324,9 @@ export default function CostTab() {
           {loading ? 'loading…' : 'Run report'}
         </button>
 
+        {runId.trim()
+          ? <NoCliCommand>reports the cost of one run this way.</NoCliCommand>
+          : <CliEquivalent command={novaCommand('nova cost report', { options: [['--since-days', String(days)]] })} note="needs ClickHouse" />}
         <OperationStatus busy={loading} name="Cost report" done={report != null && report.ok !== false} />
         {err && (
           <LoadError what="the cost report" error={err} />

@@ -16,6 +16,10 @@ import AuditVerifyPanel from '@/components/dashboard/tabs/compliance/AuditVerify
 import SuggestionDraftDialog from '@/components/dashboard/tabs/registry/SuggestionDraftDialog';
 import { ValidateSpecPanel } from '@/components/dashboard/tabs/registry/SpecPanels';
 import { SuggestRegisterPanel } from '@/components/dashboard/tabs/registry/SuggestionsPanels';
+import { CustomQueryPanel } from '@/components/dashboard/tabs/AnalyticsTab';
+import CostTab from '@/components/dashboard/tabs/CostTab';
+import StorageOpsCard from '@/components/dashboard/tabs/infra/StorageOpsCard';
+import TopologyLayerPanel from '@/components/dashboard/tabs/kg/TopologyLayerPanel';
 import CostToolsPanel from '@/components/dashboard/CostToolsPanel';
 import EvalTab from '@/components/dashboard/tabs/EvalTab';
 import PolicyTab from '@/components/dashboard/tabs/PolicyTab';
@@ -151,5 +155,32 @@ describe('the command line beside a control', () => {
     fireEvent.click(screen.getByRole('button', { name: 'In a terminal' }));
     expect(screen.getByText('name: bot')).toBeTruthy();
     expect(line('nova register')).toBe('nova register bot.yaml');
+  });
+
+  it('the custom query has its command before any run', () => {
+    render(<CustomQueryPanel />);
+    expect(line('nova query')).toBe("nova query --query-file query.yaml --capsule-dir <capsule_dir>");
+  });
+
+  it('storage validation and inspection carry their fields', () => {
+    render(<StorageOpsCard runIds={[]} />);
+    expect(line('nova storage validate')).toBe('nova storage validate --bucket nova-capsules');
+    expect(line('nova storage inspect')).toBe('nova storage inspect --run-id <run_id>');
+    type('S3 bucket name', 'audit');
+    type('Run ID to inspect the dual-object split', '01JRUN');
+    expect(line('nova storage validate')).toBe('nova storage validate --bucket audit');
+    expect(line('nova storage inspect')).toBe('nova storage inspect --run-id 01JRUN');
+  });
+
+  it('the cost report has a command for a window, and says there is none for one run', () => {
+    render(<CostTab />);
+    expect(line('nova cost report')).toBe('nova cost report --since-days 7');
+    type('Run ID (optional, empty means all runs)', '01JRUN');
+    expect(screen.getByText(/No CLI command reports the cost of one run this way\./)).toBeTruthy();
+  });
+
+  it('the topology layers have no command, and say so', () => {
+    render(<TopologyLayerPanel />);
+    expect(screen.getByText(/No CLI command lists these topology layers\./)).toBeTruthy();
   });
 });

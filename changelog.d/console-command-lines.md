@@ -11,3 +11,6 @@ section: Changed
   touch screen can reach them. Spec validation, spec registration and audit report verification name
   the file to save the pasted text as, and distributed run validation names the run's capsule
   directory.
+- **The last read actions.** The custom query shows its command before it has run, and storage
+  validation and inspection and the cost report show theirs. Where no CLI command does the same
+  (one run's cost report, the topology layers, the catalog reports), the console says so.

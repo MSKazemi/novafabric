@@ -259,7 +259,7 @@ export function SuggestRegisterPanel({
                 </button>
                 {shownCli === key && (
                   <div className="w-full space-y-1">
-                    <pre className="max-h-32 overflow-auto rounded border border-[var(--color-border)] px-2 py-1 text-[10px] font-mono text-[var(--color-text-muted)]">{s.draft_spec_yaml}</pre>
+                    <pre tabIndex={0} aria-label={`Draft spec for ${s.detected_name}`} className="max-h-32 overflow-auto rounded border border-[var(--color-border)] px-2 py-1 text-[10px] font-mono text-[var(--color-text-muted)]">{s.draft_spec_yaml}</pre>
                     <CliEquivalent command={novaCommand('nova register', { args: [file] })} note={saveNote('the spec above', file)} />
                   </div>
                 )}
