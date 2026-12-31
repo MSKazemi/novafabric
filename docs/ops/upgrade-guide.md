@@ -1400,6 +1400,8 @@ Check the rows that name something you use. Features marked experimental stay ex
 | **A keyring name whose key file belongs to another name is refused** (`a_at_b` and `a@b`). | key names that differ only in that way |
 | **SCIM de-provisioning also matches `externalId`** (experimental): an OIDC token whose `sub` is no stored `userName` is refused when every user with that `externalId` is deactivated or deleted. | your identity provider's `externalId` values |
 | **A webhook URL that points at a cloud platform service address is refused**, also when the address is publicly routable. | configured webhook targets |
+| **`nova server` runs at most 16 replays at once** (`replays.max_concurrent`); while that many run, `POST /v0/replays` answers `503 server_busy` with `Retry-After`. | clients that start many replays retry on 503 |
+| **With the S3 capsule store, a capsule too large for one commit object is refused with 400** before any file is uploaded. | publishers of very large capsules |
 | **Kubernetes runner** (experimental): the workload pod gets no service account token unless you name an account. | a workload that calls the Kubernetes API passes `--runner-option service_account=...` |
 | **The Helm chart refuses `replicaCount` above 1.** | set `replicaCount: 1` before you upgrade |
 | **The planned collector manifests in `deploy/k8s` admit their own namespace only.** | clients that send from another namespace |
