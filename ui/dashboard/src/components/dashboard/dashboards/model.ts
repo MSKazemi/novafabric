@@ -143,9 +143,6 @@ export interface ChartModel {
   ambiguous: boolean;
 }
 
-/** What the server writes where it took text out of an answer to a token below `admin`. */
-const MASKED = /\[(?:REDACTED|MASKED|withheld)|\[path\]/;
-
 function label(row: Record<string, unknown>, dims: string[], fallback: number): string {
   if (dims.length === 0) return fallback === 0 ? 'all' : `#${fallback + 1}`;
   return dims.map((d) => (isAbsent(row[d]) ? '(none)' : String(row[d]))).join(' · ');
@@ -170,8 +167,7 @@ export function buildChartModel(
 
   const categories: string[] = [];
   const seriesMap = new Map<string, Map<string, ChartPoint>>();
-  // With series, two masked texts can share a place on the axis without ever colliding.
-  let ambiguous = pivot && data.rows.some((row) => dims.some((d) => MASKED.test(String(row[d] ?? ''))));
+  let ambiguous = false;
   data.rows.forEach((row, i) => {
     const x = label(row, xDims, i);
     if (!categories.includes(x)) categories.push(x);

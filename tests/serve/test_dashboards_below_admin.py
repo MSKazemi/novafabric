@@ -15,6 +15,7 @@ from fastapi.testclient import TestClient  # noqa: E402
 
 from novafabric.serve import token_store  # noqa: E402
 from novafabric.serve.app import create_app  # noqa: E402
+from novafabric.serve.reader_text import clean_record  # noqa: E402
 
 TOKEN = "server-token-0123456789abcdef"
 HOST = {"host": "127.0.0.1:4321"}
@@ -197,3 +198,26 @@ def test_below_admin_the_reason_of_a_refused_file_is_cleaned(
     assert EMAIL not in listed.text
     assert export.status_code == 422
     assert EMAIL not in export.text
+
+
+def test_values_that_the_cleaning_makes_alike_stay_two_groups() -> None:
+    from novafabric.serve.routers.dashboards import _tell_apart  # noqa: PLC0415
+
+    paths = ["/home/erin/a/run.py", "/home/erin/b/run.py", "/home/erin/a/run.py"]
+    stored = {
+        "query": {"group_by": ["asset", "status"]},
+        "columns": ["asset", "status", "count()"],
+        "rows": [
+            {"asset": path, "status": status, "count()": 1}
+            for path, status in zip(paths, ("ok", "ok", "failed"), strict=True)
+        ],
+    }
+    shown = clean_record(stored)
+    _tell_apart(stored, shown)
+
+    first, other, again = (row["asset"] for row in shown["rows"])
+    assert other == f"{first} (2)"
+    assert again == first
+    assert [row["status"] for row in shown["rows"]] == ["ok", "ok", "failed"]
+    assert "erin" not in str(shown["rows"])
+

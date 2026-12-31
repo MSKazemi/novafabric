@@ -193,15 +193,15 @@ describe('dashboards model', () => {
       ['actor'],
     );
     expect(buildChartModel(two, { chart: 'bar' }, 'count()').ambiguous).toBe(true);
-    // Different people in different series, one masked name for both on the axis.
-    const series = answer(
+    // The server numbers masked values that differ, so these are two places on the axis.
+    const numbered = answer(
       [
-        { actor: '[MASKED:email]', status: 'ok', 'count()': 1 },
-        { actor: '[MASKED:email]', status: 'err', 'count()': 2 },
+        { actor: '[MASKED:email]', 'count()': 1 },
+        { actor: '[MASKED:email] (2)', 'count()': 2 },
       ],
-      ['actor', 'status'],
+      ['actor'],
     );
-    expect(buildChartModel(series, { chart: 'bar', breakdown: 'status' }, 'count()').ambiguous).toBe(true);
+    expect(buildChartModel(numbered, { chart: 'bar' }, 'count()').ambiguous).toBe(false);
     const one = answer([{ actor: '[MASKED:email]', 'count()': 1 }], ['actor']);
     expect(buildChartModel(one, { chart: 'bar' }, 'count()').ambiguous).toBe(false);
   });

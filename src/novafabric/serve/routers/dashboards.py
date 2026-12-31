@@ -181,6 +181,34 @@ async def _for_scope(request: Request, answer: dict[str, Any]) -> dict[str, Any]
     return cleaned
 
 
+def _tell_apart(stored: dict[str, Any], shown: dict[str, Any]) -> None:
+    """Number the group values of *shown* that the cleaning made read the same.
+
+    Two paths can both be shortened to one file name. Their rows are still two groups,
+    and a chart would draw them as one. The number says only that they differ, which
+    the two rows say already. *stored* is the answer before the cleaning.
+    """
+    group_by = stored["query"].get("group_by") or []
+    for column in [group_by] if isinstance(group_by, str) else group_by:
+        if column not in stored["columns"]:
+            continue
+        key = shown["columns"][stored["columns"].index(column)]
+        labels: dict[str, str] = {}  # by the stored value, what is shown for it
+        taken: set[str] = set()
+        for before, row in zip(stored["rows"], shown["rows"], strict=True):
+            value = before.get(column)
+            if not isinstance(value, str):
+                continue
+            if value not in labels:
+                name, number = str(row[key]), 1
+                while name in taken:
+                    number += 1
+                    name = f"{row[key]} ({number})"
+                labels[value] = name
+                taken.add(name)
+            row[key] = labels[value]
+
+
 async def _cleaned_refusal(request: Request, call: Awaitable[_T]) -> _T:
     """*call*, whose 422 can quote a stored value and is cleaned below ``admin``."""
     try:
@@ -787,7 +815,9 @@ def build_dashboards_router(
         answer = await _cleaned_refusal(request, reads.run(request, _run))
         if full_paths(request):
             return answer
-        shown = await _for_scope(request, jsonable_encoder(answer))
+        stored = jsonable_encoder(answer)
+        shown = await _for_scope(request, stored)
+        _tell_apart(stored, shown)
         if shown["cli_equivalent"] != answer["cli_equivalent"]:
             shown["cli_equivalent"] = REDACTED  # a cleaned command selects other runs
         return shown
