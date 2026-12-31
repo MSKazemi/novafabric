@@ -18,6 +18,7 @@ import FreshnessIndicator from '../../src/components/ui/FreshnessIndicator';
 import KeyboardHelp from '../../src/components/ui/KeyboardHelp';
 import LoadError from '../../src/components/ui/LoadError';
 import NotErasedNotice from '../../src/components/ui/NotErasedNotice';
+import OperationStatus, { BusyDots } from '../../src/components/ui/OperationStatus';
 import PartNotice from '../../src/components/ui/PartNotice';
 import PollFreshnessIndicator from '../../src/components/ui/PollFreshnessIndicator';
 import RunName from '../../src/components/ui/RunName';
@@ -327,6 +328,10 @@ export const SHARED: Record<string, GalleryStates> = {
     'left on the disk': { show: <NotErasedNotice what="Capsule run-1 deleted" stores={undefined} residue="run-1.partial" /> },
     'both, can be dismissed': { show: <NotErasedNotice what="Capsule run-1 deleted" stores={['search index']} residue="run-1.partial" onDismiss={noop} /> },
     'nothing left': { nothing: true, show: <NotErasedNotice what="Capsule run-1 deleted" stores={[]} /> },
+  },
+  'OperationStatus.tsx': {
+    'read out, not shown': { show: <OperationStatus busy name="AI-SBOM generation" /> },
+    'dots on a busy button': { show: <Button disabled><BusyDots label="Exporting" /></Button> },
   },
   'PartNotice.tsx': {
     'no more to load': { show: <PartNotice shown="200 of 1,200 calls">are compared.</PartNotice> },

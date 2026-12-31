@@ -29,6 +29,7 @@ function inWords(names: string[]): string {
   return names.length > 1 ? `${names.slice(0, -1).join(', ')} and ${names[names.length - 1]}` : names.join('');
 }
 
+const FIELD_NAME = 'block text-xs font-medium text-[var(--color-text-muted)] mb-1';
 const NOTHING_SET: Readonly<Record<string, string>> = {};
 
 // CommandsTab renders this with key={selected.id} so React remounts on command
@@ -172,7 +173,14 @@ function CommandForm({
           if (field.visibleWhen && values[field.visibleWhen.field] !== field.visibleWhen.value) {
             return null;
           }
-          const FieldName = (field.type === 'toggle' ? 'span' : 'label') as 'label';
+          const fieldName = (
+            <>
+              <span className="font-mono">{field.label}</span>
+              {field.required && (
+                <span className="ml-1.5 text-[var(--color-status-failure)] text-[10px]">required</span>
+              )}
+            </>
+          );
 
           return (
             <div key={field.key}>
@@ -187,15 +195,11 @@ function CommandForm({
               )}
 
               {/* A checkbox has its own label below; a second one would name it twice. */}
-              <FieldName
-                {...(field.type === 'toggle' ? { id: `cmd-name-${field.key}` } : { htmlFor: `cmd-field-${field.key}` })}
-                className="block text-xs font-medium text-[var(--color-text-muted)] mb-1"
-              >
-                <span className="font-mono">{field.label}</span>
-                {field.required && (
-                  <span className="ml-1.5 text-[var(--color-status-failure)] text-[10px]">required</span>
-                )}
-              </FieldName>
+              {field.type === 'toggle' ? (
+                <span id={`cmd-name-${field.key}`} className={FIELD_NAME}>{fieldName}</span>
+              ) : (
+                <label htmlFor={`cmd-field-${field.key}`} className={FIELD_NAME}>{fieldName}</label>
+              )}
 
               {field.type === 'select' && (
                 <select
