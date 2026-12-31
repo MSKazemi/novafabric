@@ -6,3 +6,5 @@ section: Fixed
   selection was moved to `archived`, a final state, with no confirmation. Production and archived
   assets are now left as they were, and the message says how many. The status filter of the
   Registry tab also offers `validated` and `pending_approval`.
+- **Console: an archived asset is no longer offered for promotion.** The server refuses every
+  move out of `archived`.
