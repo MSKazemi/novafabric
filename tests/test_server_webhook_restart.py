@@ -1,10 +1,13 @@
-"""Webhook deliveries across a shutdown, and the bound on waiting retries."""
+"""Webhook deliveries across a shutdown, the backlog bounds, and a slow endpoint."""
 
 from __future__ import annotations
 
+import socket
+import threading
 import time
 from collections.abc import Callable
 from datetime import datetime, timedelta, timezone
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 import pytest
@@ -121,3 +124,54 @@ def test_a_payload_stored_cut_is_not_redelivered(tmp_path: Path) -> None:
 
     assert store.get_delivery(delivery_id, db_path=tmp_path / "r.db")["status"] == "failed"
     assert dispatcher.pending_attempts() == 0
+
+
+class _Ok(BaseHTTPRequestHandler):
+    def do_POST(self) -> None:  # noqa: N802
+        self.rfile.read(int(self.headers["Content-Length"]))
+        self.send_response(200)
+        self.end_headers()
+
+    def log_message(self, *args: object) -> None:
+        return
+
+
+def test_a_slow_endpoint_does_not_hold_up_another_webhook(tmp_path: Path) -> None:
+    db = tmp_path / "r.db"
+    healthy_server = ThreadingHTTPServer(("127.0.0.1", 0), _Ok)
+    threading.Thread(target=healthy_server.serve_forever, daemon=True).start()
+    silent = socket.socket()  # accepts a connection and never answers
+    silent.bind(("127.0.0.1", 0))
+    silent.listen(8)
+
+    def hook(port: int) -> str:
+        _, record = store.create_webhook(
+            f"http://127.0.0.1:{port}/hook",
+            actor="test",
+            db_path=db,
+            audit_log_path=tmp_path / "a.jsonl",
+        )
+        return str(record["hook_id"])
+
+    def statuses(hook_id: str) -> list[str]:
+        return [row["status"] for row in store.list_deliveries(hook_id, db_path=db)]
+
+    slow = hook(silent.getsockname()[1])
+    healthy = hook(healthy_server.server_address[1])
+    dispatcher = WebhookDispatcher(
+        db_path=db,
+        audit_log_path=tmp_path / "a.jsonl",
+        config=DispatchConfig(timeout_s=60.0, max_attempts=1, queue_max=2),
+    )
+    dispatcher.start()
+    try:
+        for number in range(5):
+            dispatcher.enqueue_event(_event(f"run-{number}"))
+            assert _wait_for(lambda n=number: statuses(healthy) == ["delivered"] * (n + 1))
+        # One is being sent, two wait, and the two after them were not queued.
+        assert _wait_for(lambda: sorted(statuses(slow)) == ["failed"] * 2 + ["pending"] * 3)
+    finally:
+        silent.close()
+        dispatcher.stop()
+        healthy_server.shutdown()
+        healthy_server.server_close()
