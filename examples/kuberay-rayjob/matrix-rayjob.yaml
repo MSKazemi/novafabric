@@ -1,0 +1,67 @@
+# The failure matrix (matrix.py): streams, eviction, scale-down and how late receipts are.
+# Status: experimental. Run by scripts/kuberay_rayjob_smoke.sh after faults-rayjob.yaml.
+# It equals rayjob.yaml except for its name, its entrypoint and minReplicas (a test
+# compares them).
+apiVersion: ray.io/v1
+kind: RayJob
+metadata:
+  name: nova-matrix
+  namespace: nova-rayjob
+spec:
+  entrypoint: python /home/ray/nova-rayjob/matrix.py
+  # The operator submits over HTTP: no extra submitter pod to run and to secure.
+  submissionMode: HTTPMode
+  backoffLimit: 0
+  activeDeadlineSeconds: 900
+  # The Ray cluster is deleted after the job. The capsules are on the volume by then.
+  shutdownAfterJobFinishes: true
+  ttlSecondsAfterFinished: 30
+  rayClusterSpec:
+    rayVersion: "2.61.0"
+    headGroupSpec:
+      rayStartParams:
+        num-cpus: "0"  # no task runs on the head: every capsule is written by a worker pod
+      template:
+        spec: &pod
+          serviceAccountName: rayjob-workload
+          automountServiceAccountToken: false
+          enableServiceLinks: false
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 1000
+            runAsGroup: 100
+            fsGroup: 100
+            seccompProfile:
+              type: RuntimeDefault
+          containers:
+            - name: ray
+              image: novafabric-rayjob:local
+              imagePullPolicy: Never  # loaded with `kind load`; never pulled by mistake
+              securityContext:
+                allowPrivilegeEscalation: false
+                capabilities:
+                  drop: [ALL]
+              env:
+                - name: RAY_USAGE_STATS_ENABLED  # Ray sends usage statistics by default
+                  value: "0"
+                - name: NOVAFABRIC_HOME
+                  value: /tmp/novafabric
+              resources:
+                requests: {cpu: 500m, memory: 2Gi}
+                limits: {cpu: "2", memory: 3Gi}
+              volumeMounts:
+                - name: capsules
+                  mountPath: /capsules
+          volumes:
+            - name: capsules
+              persistentVolumeClaim:
+                claimName: capsules
+    workerGroupSpecs:
+      - groupName: workers
+        replicas: 2
+        minReplicas: 1  # the script scales one worker down
+        maxReplicas: 2
+        rayStartParams:
+          num-cpus: "2"
+        template:
+          spec: *pod

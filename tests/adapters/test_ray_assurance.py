@@ -205,3 +205,37 @@ def test_no_replay_mode_runs_a_captured_ray_task_again(
     assert (result.exit_code, reached, effects) == (exit_code, [], ["charged"]), result.output
     assert answer in " ".join(result.output.split())
     assert _stored(tmp_path / "store") == before
+
+
+def test_a_ray_capture_reaches_for_no_network(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The adapters write files only: a collector or server outage cannot lose Ray evidence."""
+    reached: list[str] = []
+
+    def refused(*args: object, **_: object) -> None:
+        reached.append(repr(args))
+        raise OSError("refused by the test")
+
+    for name in ("connect", "connect_ex", "sendto"):
+        monkeypatch.setattr(socket.socket, name, refused)
+    monkeypatch.setattr(socket, "getaddrinfo", refused)
+    # An endpoint somebody configured for other capture paths changes nothing here.
+    monkeypatch.setenv("OTEL_EXPORTER_OTLP_ENDPOINT", "http://collector.invalid:4318")
+
+    @capture_task("task", data_dir=tmp_path)
+    def task() -> int:
+        return 1
+
+    @capture_request("request", data_dir=tmp_path)
+    def request() -> int:
+        return 2
+
+    @capture_train_worker("train", data_dir=tmp_path)
+    def loop() -> int:
+        return 3
+
+    assert (task(nova_context=new_invocation()), request(), loop()) == (1, 2, 3)
+    assert flush(60)
+    assert len(list(tmp_path.glob("*/capsule.yaml"))) == 3
+    assert reached == []

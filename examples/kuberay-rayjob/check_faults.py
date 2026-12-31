@@ -24,6 +24,25 @@ def report_on(runs: Path, expected: list[str]) -> RayAttemptReport:
     return aggregate_ray_attempts(directories, expected_logical_ids=expected)
 
 
+def interrupted_call_problem(report: RayAttemptReport, logical_id: str) -> tuple[str | None, str]:
+    """For one call whose first attempt was stopped: what is wrong, and what that attempt left."""
+    finished = [a for o in report.operations for a in o.attempts]
+    succeeded = [a for a in finished if a.status == "success"]
+    # A worker that gets a SIGTERM first can still finish its capsule, as a failure.
+    failed = [a for a in finished if a.status != "success"]
+    cut = [r for r in report.rejected if r.reason == "incomplete_capture"]
+    left = "an incomplete capsule" if cut else "a failure"
+    if (
+        {o.logical_id for o in report.operations} != {logical_id}
+        or any(r.logical_id != logical_id for r in cut)
+        or (len(succeeded), len(cut) + len(failed), len(report.rejected)) != (1, 1, len(cut))
+        or report.conflicts
+    ):
+        dump = report.model_dump()
+        return f"not one interrupted and one successful attempt of one call: {dump}", left
+    return None, left
+
+
 def check(faults: Path) -> tuple[list[str], list[str]]:
     """What is wrong, and what was observed."""
     operations: dict[str, Any] = json.loads((faults / "expected.json").read_text())["operations"]
@@ -41,18 +60,10 @@ def check(faults: Path) -> tuple[list[str], list[str]]:
         problems.append(f"the report hides the losses: {dump}")
     if report.missing_logical_ids != sorted([ids["read-only"], ids["full"]]):
         problems.append(f"the calls without a capsule are not the expected ones: {dump}")
+    problem, first = interrupted_call_problem(report, ids["killed"])
+    if problem:
+        problems.append(problem)
     finished = [a for o in report.operations for a in o.attempts]
-    succeeded = [a for a in finished if a.status == "success"]
-    # A worker that gets a SIGTERM first can still finish its capsule, as a failure.
-    failed = [a for a in finished if a.status != "success"]
-    cut = [r for r in report.rejected if r.reason == "incomplete_capture"]
-    if (
-        {o.logical_id for o in report.operations} != {ids["killed"]}
-        or any(r.logical_id != ids["killed"] for r in cut)
-        or (len(succeeded), len(cut) + len(failed), len(report.rejected)) != (1, 1, len(cut))
-        or report.conflicts
-    ):
-        problems.append(f"not one interrupted and one successful attempt of one call: {dump}")
     problems += [p for a in finished if (p := validate(faults / "runs" / a.run_id)) is not None]
 
     left = report_on(faults / "full", [ids["full"]])
@@ -71,8 +82,7 @@ def check(faults: Path) -> tuple[list[str], list[str]]:
         "read-only store: the task returned; no capsule, only the expected list shows the call",
         "full store: the task returned; one incomplete capsule, which names its call",
         f"deleted worker pod {pod}: Ray ran the task again on {results['killed']}; the "
-        + ("first attempt is an incomplete capsule" if cut else "first attempt is a failure")
-        + " that names its call",
+        f"first attempt is {first} that names its call",
     ]
     return problems, seen
 
