@@ -421,6 +421,23 @@ def test_a_native_finding_of_a_rule_named_for_an_identifier_counts(
     assert any("1 recorded redaction(s)" in line for line in proof.limitations)
 
 
+def test_a_masker_finding_counts_by_its_pattern(minimal_capsule: Path) -> None:
+    findings = [
+        {"masker_id": "novafabric-email", "pattern_id": "email-address"},
+        {"masker_id": "org-tickets", "pattern_id": "ticket-number"},
+    ]
+    (minimal_capsule / "redaction-proof.json").write_text(
+        json.dumps({"findings": [], "masker_findings": findings})
+    )
+    proof = HIPAASafeHarborExporter(assessment_datetime=_FIXED_DT).build_proof(minimal_capsule)
+
+    by_id = {a.identifier: a for a in proof.identifiers}
+    assert by_id["email_addresses"].status == STATUS_REDACTED
+    assert by_id["email_addresses"].evidence_refs == ["redaction-proof.json:email-address"]
+    assert by_id["other_unique_identifiers"].status == STATUS_NOT_ASSESSABLE
+    assert any("1 recorded redaction(s)" in line for line in proof.limitations)
+
+
 def test_a_clean_native_proof_adds_nothing(minimal_capsule: Path) -> None:
     cap = _with_native_proof(minimal_capsule)
     proof = HIPAASafeHarborExporter(assessment_datetime=_FIXED_DT).build_proof(cap)

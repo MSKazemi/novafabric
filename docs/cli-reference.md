@@ -8843,9 +8843,12 @@ it never states that an identifier is absent: `not_present` (and `present_unreda
 reserved for a scan of the content (**planned**). Releases up to v0.107.0 reported every
 category without redaction evidence as `not_present` — including for a capsule whose
 prompts held a name, an SSN and an email.
-The capture's own `redaction-proof.json` is read too. Its rules find credentials, so a
-redaction counts for a category only when its rule is named for one (such as `email`); the
-others are counted in one line of `limitations` and toward no category, `other unique
+The capture's own `redaction-proof.json` is read too: what its rules found (`findings`) and
+what opt-in
+[maskers](developer-guide.md#writing-a-custom-pii-masker-adr-0135--experimental) masked (`masker_findings`). A redaction counts for a
+category only when its rule or masker pattern is named for one, as the shipped email masker's
+`email-address` is. The built-in rules find credentials, so theirs, like any other unmatched
+name, are counted in one line of `limitations` and toward no category, `other unique
 identifiers` included. A masked API key is not evidence that a patient identifier was masked.
 A redaction-evidence file that is present but cannot be used (a link, a special or over-size
 file, not UTF-8, not JSON, not an object, or a section that is not a list) is listed in the

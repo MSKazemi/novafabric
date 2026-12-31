@@ -195,8 +195,8 @@ EVIDENCE_INCOMPLETE = "incomplete"
 
 #: Added to ``limitations`` when the capture's redaction proof names other rules.
 _UNMAPPED_NOTE = (
-    "{count} recorded redaction(s) are by rules that name no Safe Harbor identifier "
-    "(such as rules for credentials). They count toward no identifier above."
+    "{count} recorded redaction(s) are by rules or maskers that name no Safe Harbor "
+    "identifier (such as rules for credentials). They count toward no identifier above."
 )
 
 #: Read bound per redaction-evidence file; a larger file is reported unreadable.
@@ -589,7 +589,10 @@ class HIPAASafeHarborExporter:
 
         if not isinstance(data, dict):
             return results, "not a JSON object"
-        sections = {key: data.get(key, []) for key in ("redacted_items", "entries", "findings")}
+        sections = {
+            key: data.get(key, [])
+            for key in ("redacted_items", "entries", "findings", "masker_findings")
+        }
         for key, value in sections.items():
             if not isinstance(value, list):
                 return results, f"'{key}' is not a list"
@@ -606,14 +609,17 @@ class HIPAASafeHarborExporter:
             if isinstance(rule_id, str) and rule_id:
                 results.append((rule_id.upper(), f"{rel}:{rule_id}"))
 
-        # Format 3: {"findings": [...]}. An unknown rule is not "any other unique
-        # identifying number": a masked API key says nothing about the individual.
-        for finding in sections["findings"]:
-            rule_id = finding.get("rule_id", "") if isinstance(finding, dict) else ""
-            if isinstance(rule_id, str) and rule_id:
-                entity = rule_id.upper()
-                known = entity if entity in _ENTITY_TYPE_MAP else None
-                results.append((known, f"{rel}:{rule_id}"))
+        # Format 3: the capture's own proof, {"findings": [...]} from its rules and
+        # {"masker_findings": [...]} from opt-in maskers (``email-address``). An unknown
+        # name is not "any other unique identifying number": a masked API key says
+        # nothing about the individual.
+        for section, name_key in (("findings", "rule_id"), ("masker_findings", "pattern_id")):
+            for finding in sections[section]:
+                name = finding.get(name_key, "") if isinstance(finding, dict) else ""
+                if isinstance(name, str) and name:
+                    entity = name.upper().replace("-", "_")
+                    known = entity if entity in _ENTITY_TYPE_MAP else None
+                    results.append((known, f"{rel}:{name}"))
 
         return results, None
 
