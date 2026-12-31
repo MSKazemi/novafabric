@@ -218,8 +218,9 @@ def _print_summary(summary: MigrationSummary) -> None:
         lost = ", ".join(f"{t} ({n} rows)" for t, n in summary.not_landed.items())
         console.print(
             f"[bold red]FAIL[/bold red] — source rows not in Postgres: {lost}. Each "
-            "collided with a different Postgres row on a unique key (for assets, "
-            "the same name and version under another id), so the insert skipped it.",
+            "collided with a different Postgres row, so the insert skipped it: for "
+            "assets, the same name and version under another id; for "
+            "asset_status_history, a row of another registry under the same id.",
             soft_wrap=True,
         )
         _print_mismatch_detail(summary)

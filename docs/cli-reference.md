@@ -12511,6 +12511,9 @@ Postgres; the run names the table (`FAIL — source rows not in Postgres: …`) 
 `1`, even when the target's own rows keep its count at or above the source's. A row
 whose primary key is already in Postgres counts as migrated and is not compared field
 by field: a re-run does not update a row that changed in SQLite since the first run.
+The exception is `asset_status_history`, whose ids each registry numbers from 1: there
+the whole row must be equal, so a second registry migrated into the same database fails
+instead of passing with its history left out.
 
 ---
 

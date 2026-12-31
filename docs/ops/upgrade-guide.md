@@ -1178,7 +1178,12 @@ source table that holds rows, such as label protections, approvals or
 comments, has no Postgres counterpart in this migration: the command lists it
 under `Tables not migrated` and exits `1`, on `--dry-run` too.
 
-Exit codes: `0` success; `1` a row-count mismatch after the write, or a
+Migrate one registry into one Postgres database. A second registry numbers its
+`asset_status_history` rows from 1 as well; those rows cannot land, and the run
+says so and exits `1`.
+
+Exit codes: `0` success; `1` a row-count mismatch after the write, a source row
+that collided with a different row and is not in Postgres, or a
 source table with rows this migration does not carry (above); `2` a
 connection or driver error, a missing source database, or no target DSN
 (`--target` or `NOVAFABRIC_POSTGRES_DSN`) on a non-dry run. Full

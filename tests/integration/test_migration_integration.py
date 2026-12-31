@@ -12,6 +12,7 @@ The test:
 from __future__ import annotations
 
 import os
+import secrets
 import sqlite3
 from pathlib import Path
 
@@ -184,6 +185,41 @@ class TestMigrationIntegration:
         # Both runs must report success
         assert first.exit_code() == 0
         assert second.exit_code() == 0
+
+    def test_a_second_registry_history_is_not_verified(self, tmp_path: Path) -> None:
+        """The row Postgres gives back is compared with the source row, id by id."""
+        assert _POSTGRES_DSN is not None
+
+        from novafabric.storage._migration import run_migration
+
+        # A high random id: the database is shared with the other tests.
+        row_id = 10**12 + secrets.randbelow(10**12)
+        sources = []
+        for who in ("alice", "bob"):
+            source = tmp_path / f"{who}.db"
+            conn = sqlite3.connect(str(source))
+            conn.execute(
+                "CREATE TABLE asset_status_history (id INTEGER PRIMARY KEY, "
+                "asset_name TEXT NOT NULL, version TEXT NOT NULL, from_status TEXT, "
+                "to_status TEXT NOT NULL, changed_at TEXT NOT NULL, "
+                "changed_by TEXT NOT NULL, via TEXT NOT NULL)"
+            )
+            conn.execute(
+                "INSERT INTO asset_status_history VALUES (?,?,?,?,?,?,?,?)",
+                (row_id, "mig-model-a", "1.0", None, "production",
+                 "2026-01-01T00:00:00Z", who, "promote"),
+            )
+            conn.commit()
+            conn.close()
+            sources.append(source)
+        alice, bob = sources
+
+        assert run_migration(alice, _POSTGRES_DSN).exit_code() == 0
+        assert run_migration(alice, _POSTGRES_DSN).exit_code() == 0  # a re-run
+        second = run_migration(bob, _POSTGRES_DSN)
+
+        assert second.not_landed == {"asset_status_history": 1}
+        assert second.exit_code() == 1
 
     def test_migrate_log_file_written(self, tmp_path: Path) -> None:
         """A JSONL log file must be written when log_path is provided."""
