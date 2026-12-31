@@ -60,7 +60,7 @@ export default function LineageNodeRenderer(props: NodeProps<Node<LineageNodeDat
         <div className="min-w-0 flex-1">
           <div className="flex items-center gap-1.5">
             {data.status && (
-              <StatusMark tone={STATUS_TONE[data.status]} label={`Status: ${data.status}`} />
+              <StatusMark tone={STATUS_TONE[data.status]} label={`Status: ${data.recorded_status ?? data.status}`} />
             )}
             <div
               className={clsx(

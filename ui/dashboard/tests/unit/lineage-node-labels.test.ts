@@ -20,6 +20,12 @@ describe('lineage node names', () => {
     expect(node('asset:local:m@1.0.0')).toMatchObject({ label: 'm', subLabel: '1.0.0', status: 'promoted' });
   });
 
+  it('keeps the status the registry recorded', () => {
+    const archived = { ...ASSET, status: 'development', recorded_status: 'archived' } as AssetRecord;
+    const [, asset] = buildGraph([edge('asset:local:m@1.0.0')], [archived]).nodes;
+    expect(asset.data.recorded_status).toBe('archived');
+  });
+
   it('keeps the registry of an asset from elsewhere', () => {
     const data = node('asset:hub:m@1.0.0');
     expect(data.label).toBe('hub:m');

@@ -756,6 +756,7 @@ export default function LineageTab({
     version: a.version,
     asset_type: a.asset_type as AssetRecord['asset_type'],
     status: (a.status === 'production' || a.status === 'promoted' ? 'promoted' : 'development'),
+    recorded_status: a.status,
     description: '',
     spec: {},
   })), [assets]);

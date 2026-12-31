@@ -345,7 +345,7 @@ function NodeDetail({ node, edges }: { node: LineageNode; edges: LineageEdge[] }
               ? 'bg-[color-mix(in_oklab,var(--color-status-success)_5%,transparent)] text-[var(--color-status-success)]'
               : 'bg-[color-mix(in_oklab,var(--color-status-pending)_5%,transparent)] text-[var(--color-status-pending)]',
           )}>
-            {node.data.status}
+            {node.data.recorded_status ?? node.data.status}
           </span>
         )}
       </div>

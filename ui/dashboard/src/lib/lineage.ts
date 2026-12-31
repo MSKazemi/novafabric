@@ -10,6 +10,8 @@ export interface LineageNodeData extends Record<string, unknown> {
   label: string;
   subLabel?: string;
   status?: 'promoted' | 'development' | 'success' | 'failure';
+  /** The asset's lifecycle status as the registry recorded it; `status` only picks the mark. */
+  recorded_status?: string;
   asset_type?: AssetRecord['asset_type'];
 }
 
@@ -54,6 +56,7 @@ export function buildGraph(edges: LineageEdgeRecord[], assets: AssetRecord[]): {
     let label = ref;
     let subLabel: string | undefined;
     let status: LineageNodeData['status'];
+    let recorded_status: string | undefined;
     let asset_type: LineageNodeData['asset_type'];
 
     if (kind === 'run') {
@@ -67,6 +70,7 @@ export function buildGraph(edges: LineageEdgeRecord[], assets: AssetRecord[]): {
       const asset = findAsset(assets, name, version ?? '');
       if (asset) {
         status = asset.status;
+        recorded_status = asset.recorded_status;
         asset_type = asset.asset_type;
       }
     } else if (kind === 'artifact') {
@@ -80,7 +84,7 @@ export function buildGraph(edges: LineageEdgeRecord[], assets: AssetRecord[]): {
       id,
       type: 'lineage',
       position: { x: 0, y: 0 },
-      data: { kind, ref, label, subLabel, status, asset_type },
+      data: { kind, ref, label, subLabel, status, recorded_status, asset_type },
     });
   };
 
