@@ -676,8 +676,8 @@ nova kg build path/to/capsule/
 # 3. Attack-path query (lateral movement):
 nova kg attack-path path/to/capsule/ --from run:attacker --to dataset:aws_credentials
 
-# 4. Blast radius (what a poisoned model touched; --upstream for provenance):
-nova kg blast-radius path/to/capsule/ --entity model:suspect-model
+# 4. Blast radius (what depends on a model; without --upstream: what it depends on):
+nova kg blast-radius path/to/capsule/ --entity asset:local:suspect-model@1 --upstream
 ```
 
 You can also learn "normal" from a corpus of known-good runs and scan a suspect

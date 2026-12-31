@@ -139,15 +139,16 @@ entity spec (anything that is not `kind:ref`) exits `2`, here and in `blast-radi
 
 ### 4. Compute blast radius
 
-See what an entity affected (downstream / impact) or where it came from
-(upstream / provenance):
+See what depends on an entity (impact) or what it depends on (provenance). On
+captured lineage, `--upstream` is the impact query and `--downstream` the
+provenance query:
 
 ```bash
-# What did the poisoned model touch?
-nova kg blast-radius ~/.novafabric/capsules/01HXAY7M --entity model:poisoned-model
+# What depends on the poisoned model?
+nova kg blast-radius ~/.novafabric/capsules/01HXAY7M --entity asset:local:poisoned-model@1 --upstream
 
-# Where did this artifact come from?
-nova kg blast-radius ~/.novafabric/capsules/01HXAY7M --entity artifact:report.md --upstream
+# What does this artifact come from?
+nova kg blast-radius ~/.novafabric/capsules/01HXAY7M --entity artifact:artifact:01HXAY7M:report.md
 ```
 
 `--downstream` is the default. Both print a table of affected entities
@@ -174,7 +175,7 @@ is built per-capsule and scoped to that capsule's lineage.
 - `nova kg detect` — unsupervised, label-free edge-level anomaly ranking with
   ATT&CK mapping (no extra required)
 - `nova kg attack-path` — bounded shortest-path query between two entities
-- `nova kg blast-radius` — downstream (impact) / upstream (provenance) traversal
+- `nova kg blast-radius` — follows edges downstream or upstream (on captured lineage, upstream is impact)
 
 **Future design (no target release in the [roadmap](../ROADMAP.md#security--provenance-knowledge-graph-spkg)):**
 
