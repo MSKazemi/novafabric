@@ -1119,7 +1119,7 @@ Adapters exist for twelve frameworks (the `smolagents` one is new in v0.109.0). 
 | Hugging Face smolagents (experimental, new in v0.109.0) | `wrap_smolagents(agent)` | a `CodeAgent` / `ToolCallingAgent` (`run`); see [Hugging Face](integrations/huggingface.md) |
 | OpenAI Agents SDK | `register_openai_agents()` | registers a trace processor |
 | Google ADK | `make_google_adk_plugin()` | returns a plugin |
-| AWS Bedrock AgentCore | `wrap_bedrock_agentcore(client)` | a boto3 `bedrock-agent-runtime` client (returns a wrapped client) |
+| AWS Bedrock AgentCore | `wrap_bedrock_agentcore(client)` | a boto3 `bedrock-agentcore` client (experimental) or a `bedrock-agent-runtime` client for Bedrock Agents Classic (returns a wrapped client) |
 | A2A SDK | `make_a2a_interceptor()` | returns an interceptor |
 
 The OpenAI Agents SDK, Google ADK and A2A entry points are not wrappers — they hook the framework's own extension point

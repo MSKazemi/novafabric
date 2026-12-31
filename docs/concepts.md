@@ -116,7 +116,8 @@ The manifest schema is closed at the top level (`additionalProperties: false`), 
 `nova validate` rejects a key it does not define. It grows in two ways without a new
 top-level format: optional fields added in a schema release, and two open
 containers — `extensions` for vendor data (keys reverse-DNS-prefixed, for example
-`com.amazonaws.bedrock`, which the Bedrock AgentCore adapter writes) and `facets` for
+`com.amazonaws.bedrock` and
+`com.amazonaws.bedrock_agentcore`, which the Bedrock AgentCore adapter writes) and `facets` for
 NovaFabric-recorded evidence ([below](#evidence-facets-experimental)). Changes so far
 have been additive and optional, so older capsules stay valid; the format is not
 frozen until the v1.0 schema freeze.

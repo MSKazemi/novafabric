@@ -18150,11 +18150,13 @@ print(response["response"].read().decode())  # read it: the capsule closes here
 ```
 
 `invoke_agent_runtime()` is captured. You get a `StreamingBody` with the same bytes, read
-with `read`, `iter_lines` or `iter_chunks` as before, whatever format your agent uses. One
+with `read`, `iter_lines`, `iter_chunks` or a `with` block, whatever format your agent uses. One
 record per call goes to `agentcore-invocations.jsonl`: the runtime's name (the end of the
 ARN, so no account id), qualifier, content types, status code, trace id, body sizes and,
-with a content-digest key, a keyed digest of the session id. `runtimeUserId`, `accountId`
-and the session id itself are not recorded. Request and response bodies are kept at the
+with a content-digest key, a keyed digest of the session id. The record holds no
+`runtimeUserId`, `accountId` or session id. An error message from AWS can name an account or
+a resource; like any run's error message it goes into `capsule.yaml` at the `forensic` and
+`air_gapped` levels. Request and response bodies are kept at the
 `forensic` capture level; otherwise each is a keyed digest of the body with secrets masked.
 A body over 1 MiB, one that is not UTF-8, or a request given as a file object is not kept
 (`request_omitted` / `response_omitted`); a body over 64 KiB has no digest.
@@ -18164,7 +18166,10 @@ read raises (the error still reaches you) and `partial` when you close or drop t
 first. NovaFabric does not interpret the body, so an error your agent reports inside a
 successful response does not fail the run. The service response names no model and no token
 usage, so none is recorded: model calls made inside the runtime happen on AWS's side and are
-not captured. Not covered: async clients, direct HTTPS calls (for example with OAuth), and
+not captured. `nova replay --mode mocked` and `--mode intervention` refuse these capsules:
+replay serves no AgentCore call, so re-running your program would invoke the deployed agent
+for real. A program captured with `nova capture` that calls AgentCore is not covered by this
+refusal; its AgentCore calls run live on replay unless `--hermetic` blocks the network. Not covered: async clients, direct HTTPS calls (for example with OAuth), and
 the other AgentCore operations, which are passed through uncaptured. Tested with a fake
 client only, not against AWS. The request and response fields are those of
 [`InvokeAgentRuntime`](https://docs.aws.amazon.com/bedrock-agentcore/latest/APIReference/API_InvokeAgentRuntime.html).

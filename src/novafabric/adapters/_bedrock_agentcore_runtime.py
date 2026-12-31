@@ -13,8 +13,9 @@ Parameters and response fields are those of the ``bedrock-agentcore`` service mo
 from __future__ import annotations
 
 import contextlib
+import io
 import json
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Any
 
@@ -162,7 +163,12 @@ class _Invocation:
 
 
 class _Tee:
-    """The stream under the caller's ``StreamingBody``: the same bytes, seen once."""
+    """The stream under the caller's ``StreamingBody``: the same bytes, seen once.
+
+    ``with body as stream:`` hands this object to the caller in place of the ``urllib3``
+    response, so every way that response gives out its bytes is here. A name that is
+    not about reading is answered by that response itself.
+    """
 
     def __init__(self, inner: Any, run: _Invocation, closer: Closer, scope: Any) -> None:
         self._inner = inner
@@ -170,13 +176,12 @@ class _Tee:
         self._closer = closer
         self._scope = scope
 
-    def read(self, amt: int | None = None) -> bytes:
-        if amt is not None and amt < 0:
-            amt = None
+    def _pull(self, read: Callable[..., bytes], amt: int | None, *, whole: bool) -> bytes:
+        """One read of the service's body, recorded; *whole* when it asks for all of it."""
         token = _in_flight.set(True)
         try:
             with entered_scope(self._scope):
-                chunk: bytes = self._inner.read() if amt is None else self._inner.read(amt)
+                chunk = read() if amt is None else read(amt)
         except BaseException as exc:
             record_outcome(self._run, exc)
             self._closer.close()
@@ -186,10 +191,55 @@ class _Tee:
         with self._run._guarded():
             if self._run.received is not None:
                 self._run.received.add(chunk)
-        if amt is None or (not chunk and amt > 0):
+        if whole or (not chunk and amt != 0):
             self._run.complete = True
             self._closer.close()
         return chunk
+
+    def read(self, amt: int | None = None) -> bytes:
+        if amt is not None and amt < 0:
+            amt = None
+        return self._pull(self._inner.read, amt, whole=amt is None)
+
+    def read1(self, amt: int | None = None) -> bytes:
+        """What has arrived, without waiting for *amt* bytes."""
+        source = getattr(getattr(self._inner, "_raw_stream", None), "read1", None)
+        if source is None:  # urllib3 1.x has none
+            return self.read(8192 if amt is None else amt)
+        return self._pull(source, amt, whole=False)
+
+    def stream(self, amt: int | None = 65536) -> Iterator[bytes]:
+        while chunk := self.read1(amt):
+            yield chunk
+
+    read_chunked = stream
+
+    def readline(self, limit: int = -1) -> bytes:
+        line = bytearray()
+        while limit < 0 or len(line) < limit:
+            byte = self.read(1)
+            line += byte
+            if byte in (b"", b"\n"):
+                break
+        return bytes(line)
+
+    def __iter__(self) -> Iterator[bytes]:
+        pending = b""
+        for chunk in self.stream():
+            *lines, pending = (pending + chunk).split(b"\n")
+            for line in lines:
+                yield line + b"\n"
+        if pending:
+            yield pending
+
+    def __next__(self) -> bytes:
+        if line := self.readline():
+            return line
+        raise StopIteration
+
+    @property
+    def data(self) -> bytes:
+        return self.read()
 
     def readinto(self, buffer: Any) -> int:
         view = memoryview(buffer).cast("B")
@@ -198,7 +248,7 @@ class _Tee:
         return len(chunk)
 
     def readlines(self) -> list[bytes]:
-        return self.read().splitlines(keepends=True)
+        return io.BytesIO(self.read()).readlines()
 
     def close(self) -> None:
         try:
@@ -208,13 +258,8 @@ class _Tee:
         finally:
             self._closer.close(partial=ABANDONED)
 
-    @property
-    def _fp(self) -> Any:
-        """What ``StreamingBody.set_socket_timeout`` reaches through to find the socket."""
-        return self._inner._raw_stream._fp
-
     def __getattr__(self, name: str) -> Any:
-        return getattr(self._inner, name)
+        return getattr(getattr(self._inner, "_raw_stream", self._inner), name)
 
 
 def _agent_name(kwargs: dict[str, Any]) -> str:
@@ -238,6 +283,10 @@ def invoke_agent_runtime(
     cap = begin_capture(framework=_FRAMEWORK, run_name=_agent_name(kwargs), data_dir=data_dir)
     if not isinstance(cap, AdapterCapture | ReplayedRun):
         return method(**kwargs)
+    if isinstance(cap, AdapterCapture):
+        # Mocked replay serves no AgentCore call, so a re-run would invoke the deployed
+        # agent for real. Without the invocation record replay refuses the capsule.
+        cap.invocation = None
     run = _Invocation(cap, kwargs)
     cap.tags["agent_runtime"] = _agent_name(kwargs)
     try:

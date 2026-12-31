@@ -19,6 +19,7 @@ from botocore.response import StreamingBody  # noqa: E402
 
 from novafabric.adapters import _bedrock_agentcore_runtime as runtime  # noqa: E402
 from novafabric.adapters.bedrock_agentcore import _WrappedBedrockClient  # noqa: E402
+from novafabric.replay._replayability import not_reexecutable_reason  # noqa: E402
 
 _PROMPT = "my secret plan for Q4"
 _ANSWER = "the answer is forty-two"
@@ -92,6 +93,16 @@ def test_the_caller_reads_the_same_bytes_and_the_run_is_captured(tmp_path: Path)
     assert record["status_code"] == 200
 
 
+def test_the_capsule_cannot_be_rerun_by_mocked_replay(tmp_path: Path) -> None:
+    # A re-run would call the deployed agent: nothing in replay serves that call.
+    _, response = _invoke(tmp_path, _response(b"{}"))
+    response["response"].read()
+
+    _, manifest = _capsule(tmp_path)
+    assert "process_invocation" not in (manifest.get("facets") or {})
+    assert not_reexecutable_reason(manifest) is not None
+
+
 def test_the_account_the_user_and_the_session_id_are_not_recorded(tmp_path: Path) -> None:
     _, response = _invoke(tmp_path, _response(b"{}"))
     response["response"].read()
@@ -118,6 +129,30 @@ def test_every_way_of_reading_to_the_end_closes_the_run(tmp_path: Path, read: st
     cap_dir, manifest = _capsule(tmp_path)
     assert manifest["status"] == "success"
     assert _record(cap_dir)["response_bytes"] == len(_LINES)
+
+
+@pytest.mark.parametrize("read", ["lines", "readline", "readlines", "stream", "data"])
+def test_reading_inside_a_with_block_still_works_and_is_recorded(
+    tmp_path: Path, read: str
+) -> None:
+    data = b'data: "a\rb"\n\ndata: "done"\n'
+    _, response = _invoke(tmp_path, _response(data, "text/event-stream"))
+
+    with response["response"] as stream:
+        if read == "lines":
+            assert list(stream) == io.BytesIO(data).readlines()
+        elif read == "readline":
+            assert list(iter(stream.readline, b"")) == io.BytesIO(data).readlines()
+        elif read == "readlines":
+            assert stream.readlines() == io.BytesIO(data).readlines()
+        elif read == "stream":
+            assert b"".join(stream.stream(7)) == data
+        else:
+            assert stream.data == data
+
+    cap_dir, manifest = _capsule(tmp_path)
+    assert manifest["status"] == "success"
+    assert _record(cap_dir)["response_bytes"] == len(data)
 
 
 @pytest.mark.parametrize(
