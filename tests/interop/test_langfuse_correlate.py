@@ -225,6 +225,16 @@ def test_a_read_that_stopped_early_is_partial(tmp_path: Path) -> None:
     assert _only([capsule], [_seen(TRACE, SPANS[0], complete=False)]).state == "partial"
 
 
+def test_a_read_that_stopped_early_is_partial_also_with_every_id_seen(tmp_path: Path) -> None:
+    """The unread pages may hold observations the exported run does not have."""
+    capsule = _native(tmp_path)
+    trace_id, spans = _exported(capsule)
+
+    found = _only([capsule], [_seen(trace_id, *spans, complete=False)])
+
+    assert (found.state, found.observations_missing) == ("partial", 0)
+
+
 @pytest.mark.parametrize("trace_id", ["user@example.com", "0" * 32, "g" * 32, "abc"])
 def test_a_trace_id_that_is_not_one_is_not_kept(tmp_path: Path, trace_id: str) -> None:
     capsule = _imported(tmp_path, SPANS[0], trace_id=trace_id)
