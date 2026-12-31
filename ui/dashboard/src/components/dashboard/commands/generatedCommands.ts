@@ -1344,7 +1344,7 @@ const COMPACT: readonly CompactCommand[] = [
   ["kg blast-radius", "audit", "Impact/blast-radius of an entity across the SPKG (UC3 supply-chain propagation).", [
     ["capsule-dir", "", {"required": true}],
     ["--entity", "Entity as 'kind:ref', e.g. model:gpt-4o.", {"required": true}],
-    ["--upstream", "--downstream (default): what this entity affects (blast radius, UC3). --upstream: what influenced it (provenance).", {"type": "toggle"}],
+    ["--upstream", "--downstream (default) follows lineage edges forward, --upstream backward. On captured lineage, --upstream lists what depends on the entity (its blast radius) and --downstream what it depends on.", {"type": "toggle"}],
     ["--max-depth", "Maximum traversal depth.", {"type": "number", "defaultValue": "6"}],
   ]],
   ["kg build", "audit", "Build the SPKG for a capsule: canonical PROV-O (SHACL-gated) + operational LPG.", [

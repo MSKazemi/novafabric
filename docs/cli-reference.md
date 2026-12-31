@@ -17534,7 +17534,7 @@ nova kg attack-path ~/.novafabric/capsules/01HXAY7M \
 `pip install novafabric[spkg]`). Build the operational graph from a capsule's lineage, then traverse the
 **impact / blast radius** of an entity (UC3 supply-chain propagation). `--downstream` (default) follows edges forward from the entity and `--upstream` follows them
 backward. For captured lineage (see below), `--upstream` is the impact query and `--downstream` the
-provenance query. Prints a Rich table of affected entities (kind, ref).
+provenance query. Prints a Rich table of the entities reached (kind, ref).
 
 ```
 nova kg blast-radius CAPSULE_DIR --entity KIND:REF [--downstream|--upstream] [--max-depth N]

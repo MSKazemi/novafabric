@@ -1532,8 +1532,9 @@ def kg_blast_radius_cmd(
         bool,
         typer.Option(
             "--upstream/--downstream",
-            help="--downstream (default): what this entity affects (blast radius, UC3). "
-            "--upstream: what influenced it (provenance).",
+            help="--downstream (default) follows lineage edges forward, --upstream backward. "
+            "On captured lineage, --upstream lists what depends on the entity (its blast "
+            "radius) and --downstream what it depends on.",
         ),
     ] = False,
     max_depth: Annotated[
@@ -1542,13 +1543,14 @@ def kg_blast_radius_cmd(
 ) -> None:
     """Impact/blast-radius of an entity across the SPKG (UC3 supply-chain propagation).
 
-    ``--downstream`` (default) lists everything reachable *from* the entity — e.g. the runs
-    and artifacts a poisoned model touched. ``--upstream`` lists its provenance.
+    Each edge is followed as recorded. Captured edges point from the dependent side to what
+    it depends on (run -> asset, artifact -> run, replay -> original), so ``--upstream`` lists
+    what a poisoned asset reached, and ``--downstream`` (default) where an artifact comes from.
 
     \b
     Examples:
-      nova kg blast-radius capsule/ --entity model:poisoned-model
-      nova kg blast-radius <run-id> --entity artifact:report.md --upstream
+      nova kg blast-radius capsule/ --entity asset:local:my-model@1 --upstream
+      nova kg blast-radius <run-id> --entity artifact:artifact:<run-id>:report.md
     """
     from novafabric.lineage._types import node_id_for
 
@@ -1576,16 +1578,16 @@ def kg_blast_radius_cmd(
             "(raise --max-depth).",
             err=True,
         )
-    direction = "provenance (upstream)" if upstream else "blast radius (downstream)"
+    direction = "upstream" if upstream else "downstream"
     if not affected:
         console.print(
-            f"[green]✓[/green] No {direction} for {escape(entity)} within {max_depth} hops.",
+            f"[green]✓[/green] Nothing {direction} of {escape(entity)} within {max_depth} hops.",
             highlight=False,
         )
         return
     table = Table(
         title=(
-            f"SPKG {direction} — {escape(entity)} "
+            f"SPKG {direction} of {escape(entity)} "
             f"(≤{max_depth} hops, {len(affected)} entities)"
         )
     )

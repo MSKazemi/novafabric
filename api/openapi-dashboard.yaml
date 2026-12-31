@@ -7639,9 +7639,11 @@ paths:
       description: 'Impact/blast-radius of an entity — mirrors `nova kg blast-radius` (UC3).
 
 
-        Read-only. ``downstream`` (default) lists what the entity affects; ``upstream``
+        Read-only. ``downstream`` (default) follows lineage edges forward, ``upstream``
 
-        lists its provenance. Requires the ``[spkg]`` extra.'
+        backward. On captured lineage ``upstream`` lists what depends on the entity.
+
+        Requires the ``[spkg]`` extra.'
       parameters:
       - in: query
         name: token

@@ -11214,8 +11214,9 @@ def create_app(
     ) -> dict[str, Any]:
         """Impact/blast-radius of an entity — mirrors `nova kg blast-radius` (UC3).
 
-        Read-only. ``downstream`` (default) lists what the entity affects; ``upstream``
-        lists its provenance. Requires the ``[spkg]`` extra.
+        Read-only. ``downstream`` (default) follows lineage edges forward, ``upstream``
+        backward. On captured lineage ``upstream`` lists what depends on the entity.
+        Requires the ``[spkg]`` extra.
         """
         require_types(body, strings=("capsule_path", "entity"), booleans=("upstream",))
         capsule_path_str: str = body.get("capsule_path", "")
