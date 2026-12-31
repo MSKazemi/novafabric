@@ -149,6 +149,34 @@ def test_an_abandoned_stream_is_closed_as_partial(tmp_path: Path) -> None:
     assert manifest["metadata"]["partial_reason"] == "abandoned"
 
 
+class _ServiceStream:
+    """Stands in for botocore's ``EventStream``: iterable, with its own ``close()``."""
+
+    closed = False
+
+    def __iter__(self) -> Iterator[dict[str, Any]]:
+        yield from _events()
+
+    def close(self) -> None:
+        self.closed = True
+
+
+def test_closing_the_completion_closes_the_services_stream(tmp_path: Path) -> None:
+    source = _ServiceStream()
+    completion = _invoke(tmp_path, source)["completion"]
+    next(completion)
+    completion.close()
+    assert source.closed
+
+
+def test_a_completion_read_to_the_end_leaves_the_services_stream_alone(
+    tmp_path: Path,
+) -> None:
+    source = _ServiceStream()
+    assert len(list(_invoke(tmp_path, source)["completion"])) == len(_events())
+    assert not source.closed
+
+
 def test_a_stream_never_read_is_closed_when_dropped(tmp_path: Path) -> None:
     response = _invoke(tmp_path, iter(_events()))
     del response

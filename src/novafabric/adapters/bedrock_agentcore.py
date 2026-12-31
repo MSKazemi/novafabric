@@ -186,6 +186,18 @@ def _recorded(stream: Iterator[Any], cap: AdapterCapture) -> Iterator[Any]:
         yield event
 
 
+def _closing_source(events: Iterator[Any], source: Any) -> Iterator[Any]:
+    """Yield *events*; when the caller stops early, close the service's stream as well,
+    which is what ``close()`` on the unwrapped ``completion`` did."""
+    try:
+        yield from events
+    except GeneratorExit:
+        close = getattr(source, "close", None)
+        if callable(close):
+            close()
+        raise
+
+
 def _refused_in_replay(run: ReplayedRun, operation: str) -> Exception:
     """The error to raise for a deployed-agent call in a replayed process.
 
@@ -248,7 +260,7 @@ class _WrappedBedrockClient:
         closer = Closer(cap)
         stream = response.get("completion")
         events: Iterator[Any] = iter(stream if stream is not None else ())
-        events = _judged(_recorded(events, cap), cap)
+        events = _closing_source(_judged(_recorded(events, cap), cap), stream)
         guarded = guard_iterator(events, closer, _in_flight)
         close_when_collected(guarded, closer)
         return {**response, "completion": guarded}
