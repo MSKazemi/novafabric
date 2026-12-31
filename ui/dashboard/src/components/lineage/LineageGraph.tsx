@@ -140,7 +140,8 @@ function LineageGraphInner({
     setEdges((current) =>
       current.map((e) => {
         const dimmed = mode !== 'all' && edgeIds.size > 0 && !edgeIds.has(e.id);
-        const color = EDGE_TYPE_COLOR[e.data!.edge_type];
+        // A type this build does not know is still drawn, and named.
+        const color = EDGE_TYPE_COLOR[e.data!.edge_type] ?? 'var(--color-edge-contains)';
         return {
           ...e,
           animated: e.id === Array.from(edgeIds)[0] && mode === 'replay-chain',
@@ -156,7 +157,8 @@ function LineageGraphInner({
             width: 16,
             height: 16,
           },
-          label: edgeIds.has(e.id) || mode === 'all' ? EDGE_TYPE_LABEL[e.data!.edge_type] : undefined,
+          label: edgeIds.has(e.id) || mode === 'all'
+            ? (EDGE_TYPE_LABEL[e.data!.edge_type] ?? e.data!.edge_type) : undefined,
           labelStyle: { fill: 'var(--color-text-muted)', fontSize: 10, fontFamily: 'var(--font-mono)' },
           labelBgPadding: [4, 2],
           labelBgBorderRadius: 4,

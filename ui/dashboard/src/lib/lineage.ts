@@ -196,11 +196,17 @@ export const EDGE_TYPE_COLOR: Record<LineageEdgeRecord['edge_type'], string> = {
   contains: 'var(--color-edge-contains)',
   delegated_to: 'var(--color-edge-delegated-to)',
   spawned: 'var(--color-edge-spawned)',
+  depends_on: 'var(--color-edge-depends-on)',
+  migration_source: 'var(--color-edge-migration-source)',
+  member_of_session: 'var(--color-edge-member-of-session)',
+  read_memory: 'var(--color-edge-read-memory)',
+  wrote_memory: 'var(--color-edge-wrote-memory)',
 };
 
 export const EDGE_TYPE_LABEL: Record<LineageEdgeRecord['edge_type'], string> = {
   consumed: 'consumed',
-  produced_by: 'produced',
+  // The arrow runs from the artifact to the run, so the label keeps the recorded name.
+  produced_by: 'produced_by',
   replayed_from: 'replayed_from',
   derived_from: 'derived_from',
   evaluated_by: 'evaluated_by',
@@ -208,4 +214,9 @@ export const EDGE_TYPE_LABEL: Record<LineageEdgeRecord['edge_type'], string> = {
   contains: 'contains',
   delegated_to: 'delegated_to',
   spawned: 'spawned',
+  depends_on: 'depends_on',
+  migration_source: 'migration_source',
+  member_of_session: 'member_of_session',
+  read_memory: 'read_memory',
+  wrote_memory: 'wrote_memory',
 };

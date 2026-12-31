@@ -42,7 +42,8 @@ const ACCENTS = ['indigo', 'green', 'violet', 'cyan', 'amber', 'rose'] as const;
 const STATUSES = ['success', 'failure', 'pending', 'warning'] as const;
 const EDGES = [
   'consumed', 'produced-by', 'replayed-from', 'derived-from', 'evaluated-by',
-  'attested-by', 'contains', 'delegated-to', 'spawned',
+  'attested-by', 'contains', 'delegated-to', 'spawned', 'depends-on', 'migration-source',
+  'member-of-session', 'read-memory', 'wrote-memory',
 ] as const;
 /** What a screen can say about its data, and the colour each name takes. One name per state. */
 const STATES = {

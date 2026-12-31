@@ -33,6 +33,11 @@
   --color-edge-contains: #a8f0ef;
   --color-edge-delegated-to: #f0dfa8;
   --color-edge-spawned: #daf0a8;
+  --color-edge-depends-on: #d0d4dc;
+  --color-edge-migration-source: #f0a8a8;
+  --color-edge-member-of-session: #e8b4f0;
+  --color-edge-read-memory: #8fd8b8;
+  --color-edge-wrote-memory: #ffb86b;
 
   --color-status-success: #c4f0a8;
   --color-status-failure: #f0a8a8;
@@ -158,6 +163,11 @@
   --color-edge-contains: #0e7a7a;
   --color-edge-delegated-to: #7a6200;
   --color-edge-spawned: #4a7a0e;
+  --color-edge-depends-on: #525866;
+  --color-edge-migration-source: #b3261e;
+  --color-edge-member-of-session: #8e2c9e;
+  --color-edge-read-memory: #12715a;
+  --color-edge-wrote-memory: #9a4b00;
 }
 
 @media (prefers-color-scheme: light) {
@@ -192,6 +202,11 @@
     --color-edge-contains: #0e7a7a;
     --color-edge-delegated-to: #7a6200;
     --color-edge-spawned: #4a7a0e;
+    --color-edge-depends-on: #525866;
+    --color-edge-migration-source: #b3261e;
+    --color-edge-member-of-session: #8e2c9e;
+    --color-edge-read-memory: #12715a;
+    --color-edge-wrote-memory: #9a4b00;
   }
 }
 
