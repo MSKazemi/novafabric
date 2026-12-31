@@ -2486,7 +2486,7 @@ These calls write a record, for an attempt that is refused or fails too.
 | Runs | `forensic_replay`, `dry_run_replay`, `semantic_replay`, `exact_replay`, `redact`, `score_submit`, `capsule_delete` (also `_refused`, `_failed`) |
 | Other exports | `export_evidence`, `export_system_card`, `evidence_cart_export`, and `export_<kind>` for the other Compliance exports |
 | Console upload checks *(experimental)* | `console_upload_check`: the operation, and the size and SHA-256 of each file sent, not what the file holds |
-| Dashboard sign-in *(experimental)* | `session.sign_in` (`args.method` is `link` or `token`), `session.sign_out`, `session.refused` (result `denied`), `session.end_all` (`nova serve --end-sessions`, recorded only when it succeeds; `args.revoked_tokens` is a count) |
+| Dashboard sign-in *(experimental)* | `session.sign_in` (`args.method` is `link` or `token`), `session.sign_out`, `session.refused` (result `denied`), `session.new_link` (`nova serve --new-link` without `--scope`; a scoped link is recorded as `issue_token`), `session.end_all` (`nova serve --end-sessions`, recorded only when it succeeds; `args.revoked_tokens` is a count) |
 | Administration | `issue_token`, `revoke_token`, `issue_topology_credential`, `revoke_topology_credential`, `assign_role`, `revoke_role`, `dashboard_apply`, `view_save`, `view_delete`, `incident_open`, `incident_transition`, `erasure_request`, `seal_bypass` |
 
 A refused Compliance export or saved view records the HTTP status in place of the refusal's text, which can quote the request. A viewer token that cannot be revoked at sign-out is recorded as `revoke_topology_credential` with the result `error`.

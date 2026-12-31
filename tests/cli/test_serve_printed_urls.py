@@ -305,6 +305,37 @@ def test_end_sessions_revokes_the_tokens_of_scoped_links_only(
     assert states == {"dashboard-link": True, "ci": False}
 
 
+def test_new_link_with_admin_rights_is_recorded_without_its_ticket(
+    tmp_path: Path, running: int, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    log = tmp_path / "audit.jsonl"
+    monkeypatch.setenv("NOVAFABRIC_DASHBOARD_AUDIT_FILE", str(log))
+
+    result = runner.invoke(app, ["serve", "--new-link", "--port", str(running)])
+
+    assert result.exit_code == 0, result.output
+    (record,) = [json.loads(line) for line in log.read_text().splitlines()]
+    assert record["action"] == "session.new_link"
+    ticket = result.output.split("?ticket=")[1].split()[0]
+    assert ticket not in log.read_text()
+    assert "tok-abc" not in log.read_text()
+
+
+def test_new_link_is_still_printed_when_the_record_cannot_be_written(
+    running: int, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def refuse(**_: object) -> None:
+        raise OSError("disk full")
+
+    monkeypatch.setattr("novafabric.serve.audit.append", refuse)
+
+    result = runner.invoke(app, ["serve", "--new-link", "--port", str(running)])
+
+    assert result.exit_code == 0, result.output
+    assert "?ticket=" in result.output
+    assert "audit record of this link was not written" in " ".join(result.output.split())
+
+
 def test_end_sessions_is_recorded_without_any_token(
     tmp_path: Path, running: int, monkeypatch: pytest.MonkeyPatch
 ) -> None:
