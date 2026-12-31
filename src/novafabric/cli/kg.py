@@ -210,10 +210,10 @@ def kg_status_cmd(
         status = store.get_status()
         health = status.get("store_health", "unknown")
         color = "green" if health == "ok" else "red"
-        console.print(f"[{color}]KG store health:[/{color}] {health}")
-        console.print(f"  db_path:    {status.get('db_path')}")
+        console.print(f"[{escape(color)}]KG store health:[/{escape(color)}] {escape(health)}")
+        console.print(f"  db_path:    {escape(status.get('db_path'))}")
         if "edge_count" in status:
-            console.print(f"  edge_count: {status['edge_count']}")
+            console.print(f"  edge_count: {escape(status['edge_count'])}")
         node_counts = status.get("node_counts", {})
         if node_counts:
             tbl = Table(title="Node counts per layer", show_header=True)
@@ -347,7 +347,7 @@ def kg_ingest_cmd(
         base = capsule_dir_base or default_capsule_dir()
         if not base.is_dir():
             console.print(
-                f"[red]Error:[/red] Capsule base directory not found: {base}",
+                f"[red]Error:[/red] Capsule base directory not found: {escape(base)}",
                 highlight=False,
             )
             raise typer.Exit(1)
@@ -418,10 +418,10 @@ def kg_ingest_cmd(
             say_broken_seal(cdir, run_log=seal_log)
         console.print(
             f"Bulk ingest complete: [cyan]{len(dirs)}[/cyan] capsule(s) scanned · "
-            f"[green]{total_ingested}[/green] events ingested · "
-            f"[green]{total_written}[/green] KG edges written · "
-            f"[yellow]{total_skipped}[/yellow] skipped · "
-            f"[red]{failed}[/red] failed"
+            f"[green]{escape(total_ingested)}[/green] events ingested · "
+            f"[green]{escape(total_written)}[/green] KG edges written · "
+            f"[yellow]{escape(total_skipped)}[/yellow] skipped · "
+            f"[red]{escape(failed)}[/red] failed"
         )
         return
 
@@ -506,8 +506,8 @@ def kg_ingest_cmd(
         except NatsIngestError as exc:
             failure, ingested = str(exc), stored
         console.print(
-            f"Ingested [cyan]{ingested}[/cyan] NATS events → "
-            f"wrote [green]{written}[/green] KG edge updates to {path}"
+            f"Ingested [cyan]{escape(ingested)}[/cyan] NATS events → "
+            f"wrote [green]{escape(written)}[/green] KG edge updates to {escape(path)}"
         )
         if skipped:
             console.print(
@@ -539,7 +539,7 @@ def kg_ingest_cmd(
 
     if not capsule_dir.is_dir():
         console.print(
-            f"[red]Error:[/red] {capsule_dir} is not a directory.",
+            f"[red]Error:[/red] {escape(capsule_dir)} is not a directory.",
             highlight=False,
         )
         raise typer.Exit(1)
@@ -553,7 +553,7 @@ def kg_ingest_cmd(
     # model-calls.jsonl + tool-calls.jsonl (preferred), events.jsonl when neither exists.
     if not capsule_event_files(capsule_dir):
         console.print(
-            f"[red]Error:[/red] No events file found in {capsule_dir} "
+            f"[red]Error:[/red] No events file found in {escape(capsule_dir)} "
             "(expected model-calls.jsonl, tool-calls.jsonl, or events.jsonl).",
             highlight=False,
         )
@@ -572,13 +572,13 @@ def kg_ingest_cmd(
         note_ingested(Path(path), str(capsule_dir.resolve()))
     for name in result.unreadable:
         console.print(
-            f"[yellow]Warning:[/yellow] {name} is a link, FIFO or directory — not read.",
+            f"[yellow]Warning:[/yellow] {escape(name)} is a link, FIFO or directory — not read.",
             highlight=False,
         )
     console.print(
-        f"Ingested [cyan]{result.ingested}[/cyan] events "
-        f"([yellow]{result.skipped}[/yellow] skipped) → "
-        f"wrote [green]{result.written}[/green] KG edges to {path}"
+        f"Ingested [cyan]{escape(result.ingested)}[/cyan] events "
+        f"([yellow]{escape(result.skipped)}[/yellow] skipped) → "
+        f"wrote [green]{escape(result.written)}[/green] KG edges to {escape(path)}"
     )
 
 
@@ -629,21 +629,21 @@ def kg_query_cmd(
             typer.echo(json.dumps(result, indent=2))
         else:
             if models:
-                console.print(f"\n[bold]Models called by {agent_id}:[/bold]")
+                console.print(f"\n[bold]Models called by {escape(agent_id)}:[/bold]")
                 for row in models:
                     console.print(
-                        f"  {row['model_id']}  calls={row['call_count']}  "
+                        f"  {escape(row['model_id'])}  calls={escape(row['call_count'])}  "
                         f"confidence={row['confidence']:.2f}"
                     )
             if tools:
-                console.print(f"\n[bold]Tools used by {agent_id}:[/bold]")
+                console.print(f"\n[bold]Tools used by {escape(agent_id)}:[/bold]")
                 for row in tools:
                     console.print(
-                        f"  {row['tool_id']}  calls={row['call_count']}  "
+                        f"  {escape(row['tool_id'])}  calls={escape(row['call_count'])}  "
                         f"confidence={row['confidence']:.2f}"
                     )
             if mcp_servers:
-                console.print(f"\n[bold]MCP servers reachable from {agent_id}:[/bold]")
+                console.print(f"\n[bold]MCP servers reachable from {escape(agent_id)}:[/bold]")
                 for row in mcp_servers:
                     console.print(
                         f"  {row['server_id']}  calls={row['call_count']}"
@@ -654,7 +654,7 @@ def kg_query_cmd(
                         )
                     )
             if not models and not tools and not mcp_servers:
-                console.print(f"No KG entries found for agent {agent_id!r}")
+                console.print(f"No KG entries found for agent {escape(repr(agent_id))}")
     except Exception as exc:
         console.print(f"[red]Error:[/red] {escape(exc)}", highlight=False, soft_wrap=True)
         raise typer.Exit(1)
@@ -714,18 +714,18 @@ def kg_audit_cmd(
     else:
         health = audit.get("store_health", "unknown")
         color = "green" if health == "ok" else "red"
-        console.print(f"[{color}]KG store health:[/{color}] {health}")
-        console.print(f"  db_path: {audit.get('db_path')}")
+        console.print(f"[{escape(color)}]KG store health:[/{escape(color)}] {escape(health)}")
+        console.print(f"  db_path: {escape(audit.get('db_path'))}")
         if "error" in audit:
             console.print(f"  error: {escape(str(audit['error']))}", soft_wrap=True)
         for key, val in audit.items():
             if key.startswith("node_") or key.startswith("edge_"):
-                console.print(f"  {key}: {val}")
+                console.print(f"  {escape(key)}: {escape(val)}")
         issues = audit.get("issues", [])
         if issues:
             console.print("\n[yellow]Issues detected:[/yellow]")
             for issue in issues:
-                console.print(f"  [yellow]•[/yellow] {issue}")
+                console.print(f"  [yellow]•[/yellow] {escape(issue)}")
         else:
             if health == "ok":
                 console.print("\n[green]No issues detected.[/green]")
@@ -991,8 +991,8 @@ def kg_queue_approve_cmd(
     if not changed:
         _fail_unresolved(item_id)
     console.print(
-        f"[green]Approved:[/green] {item_id} → canonical={canonical!r} "
-        f"(resolved_by={resolved_by!r})"
+        f"[green]Approved:[/green] {escape(item_id)} → canonical={escape(repr(canonical))} "
+        f"(resolved_by={escape(repr(resolved_by))})"
     )
 
 
@@ -1031,7 +1031,7 @@ def kg_queue_reject_cmd(
     if not changed:
         _fail_unresolved(item_id)
     console.print(
-        f"[yellow]Rejected:[/yellow] {item_id} (resolved_by={resolved_by!r})"
+        f"[yellow]Rejected:[/yellow] {escape(item_id)} (resolved_by={escape(repr(resolved_by))})"
     )
 
 
@@ -1070,9 +1070,9 @@ def kg_queue_stats_cmd(
 
     console.print(
         f"[bold]Entity Review Queue Stats[/bold]\n"
-        f"  pending:  [cyan]{s['pending']}[/cyan]\n"
-        f"  approved: [green]{s['approved']}[/green]\n"
-        f"  rejected: [red]{s['rejected']}[/red]"
+        f"  pending:  [cyan]{escape(s['pending'])}[/cyan]\n"
+        f"  approved: [green]{escape(s['approved'])}[/green]\n"
+        f"  rejected: [red]{escape(s['rejected'])}[/red]"
     )
 
 
@@ -1155,7 +1155,7 @@ def kg_build_provenance_cmd(
     except ImportError as exc:
         console.print(
             f"[red]Error:[/red] {escape(exc)} — install the SPKG extra: "
-            f"{rich_install_command('spkg')}",
+            f"{escape(rich_install_command('spkg'))}",
             highlight=False,
         )
         raise typer.Exit(1)
@@ -1168,13 +1168,13 @@ def kg_build_provenance_cmd(
         if not conforms:
             console.print(
                 f"[red]✗[/red] SHACL validation failed for {escape(capsule_dir.name)} "
-                f"({triple_count} triples):",
+                f"({escape(triple_count)} triples):",
                 highlight=False,
             )
             console.print(report, highlight=False, markup=False)
             raise typer.Exit(1)
         console.print(
-            f"[green]✓[/green] SHACL-valid: {triple_count} PROV-O triples "
+            f"[green]✓[/green] SHACL-valid: {escape(triple_count)} PROV-O triples "
             f"from {escape(capsule_dir.name)}"
         )
 
@@ -1249,7 +1249,7 @@ def kg_build_cmd(
     except ImportError as exc:
         console.print(
             f"[red]Error:[/red] {escape(exc)} — install the SPKG extra: "
-            f"{rich_install_command('spkg')}",
+            f"{escape(rich_install_command('spkg'))}",
             highlight=False,
         )
         raise typer.Exit(1)
@@ -1276,8 +1276,9 @@ def kg_build_cmd(
 
     gate = "SHACL-valid" if result.validated else "unvalidated"
     console.print(
-        f"[green]✓[/green] SPKG built from {escape(capsule_dir.name)} ({gate}): "
-        f"{result.triples} PROV-O triples · {result.edges_ingested} LPG edges → {escape(path)}"
+        f"[green]✓[/green] SPKG built from {escape(capsule_dir.name)} ({escape(gate)}): "
+        f"{escape(result.triples)} PROV-O triples · {escape(result.edges_ingested)} LPG edges "
+        f"→ {escape(path)}"
     )
 
 
@@ -1342,7 +1343,7 @@ def kg_detect_cmd(
 
     target_edges = read_lineage_edges(target)
     if not target_edges:
-        console.print(f"[yellow]No lineage edges in {target.name}.[/yellow]")
+        console.print(f"[yellow]No lineage edges in {escape(target.name)}.[/yellow]")
         return
 
     fit_edges: list[dict[str, Any]] = []
@@ -1361,7 +1362,7 @@ def kg_detect_cmd(
         text = json.dumps(findings, indent=2)
         if output is not None:
             output.write_text(text + "\n", encoding="utf-8")
-            console.print(f"[green]✓[/green] {len(findings)} findings written: {output}")
+            console.print(f"[green]✓[/green] {len(findings)} findings written: {escape(output)}")
         else:
             typer.echo(text)
         return
@@ -1448,7 +1449,7 @@ def _spkg_store(edges: list[dict[str, Any]]) -> SpkgGraphStore:
     except ImportError as exc:
         console.print(
             f"[red]Error:[/red] {escape(exc)} — install the SPKG extra: "
-            f"{rich_install_command('spkg')}",
+            f"{escape(rich_install_command('spkg'))}",
             highlight=False,
         )
         raise typer.Exit(1)
@@ -1506,13 +1507,13 @@ def kg_attack_path_cmd(
     if hops is None:
         console.print(
             f"[green]✓[/green] No attack path {escape(from_entity)} → {escape(to_entity)} "
-            f"within {max_depth} hops.",
+            f"within {escape(max_depth)} hops.",
             highlight=False,
         )
     else:
         console.print(
             f"[yellow]⚠ Attack path found:[/yellow] {escape(from_entity)} → {escape(to_entity)} "
-            f"in [bold]{hops}[/bold] hop(s).",
+            f"in [bold]{escape(hops)}[/bold] hop(s).",
             highlight=False,
         )
 
@@ -1581,7 +1582,8 @@ def kg_blast_radius_cmd(
     direction = "upstream" if upstream else "downstream"
     if not affected:
         console.print(
-            f"[green]✓[/green] Nothing {direction} of {escape(entity)} within {max_depth} hops.",
+            f"[green]✓[/green] Nothing {escape(direction)} of {escape(entity)} within "
+            f"{escape(max_depth)} hops.",
             highlight=False,
         )
         return

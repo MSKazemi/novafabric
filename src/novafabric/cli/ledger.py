@@ -439,7 +439,7 @@ def ledger_verify_cmd(
     elif verdict.ok and verify_fn is not None:
         console.print("[green]✓ ledger OK[/green]")
         console.print("  checkpoint signature verified (--pubkey)")
-        console.print(f"  {_MERKLE_INCLUSION_LINES[verdict.merkle_inclusion]}")
+        console.print(f"  {safe(_MERKLE_INCLUSION_LINES[verdict.merkle_inclusion])}")
     elif verdict.ok:
         # Review trust-evidence-10: without the key the check is structural, and a
         # ledger edited then re-anchored with ANY key passes it. Never print an
@@ -449,9 +449,9 @@ def ledger_verify_cmd(
             "  no --pubkey: chains, epoch and anchor are self-consistent, but an edited "
             "ledger re-anchored with any key also passes; verify with the signer's key"
         )
-        console.print(f"  {_MERKLE_INCLUSION_LINES[verdict.merkle_inclusion]}")
+        console.print(f"  {safe(_MERKLE_INCLUSION_LINES[verdict.merkle_inclusion])}")
     else:
-        console.print(f"[red]✗ {verdict.exit.name}[/red] (exit {code})")
+        console.print(f"[red]✗ {safe(verdict.exit.name)}[/red] (exit {safe(code)})")
         for reason in verdict.reasons:
             console.print(f"  - {safe(reason)}")
     note = unanchored_note(verdict)
@@ -519,6 +519,6 @@ def ledger_status_cmd(
 
     for row in rows:
         console.print(
-            f"{safe(row['stream']):<18} seq_high={row['seq_high']:<4} "
-            f"records={row['record_count']:<4} status={row['status']}"
+            f"{safe(row['stream']):<18} seq_high={safe(format(row['seq_high'], '<4'))} "
+            f"records={safe(format(row['record_count'], '<4'))} status={safe(row['status'])}"
         )

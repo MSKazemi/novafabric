@@ -496,7 +496,7 @@ def _print_import_result(r: ImportResult) -> None:
         return
     console.print(
         f"[green]ok[/green] indexed {safe(run_id)}{safe(where)} "
-        f"({r.edges_indexed} edges, {r.nodes_indexed} nodes)",
+        f"({escape(r.edges_indexed)} edges, {escape(r.nodes_indexed)} nodes)",
         soft_wrap=True,
     )
     if r.edges_dropped:
@@ -581,7 +581,7 @@ def export_prov_cmd(
     # Encoded before the file is opened: a failure here leaves the earlier one.
     publish_bytes(out_path, rendered.encode("utf-8"), chosen=bool(output))
     label = "PROV-N" if fmt_norm == "prov-n" else "PROV-JSON"
-    console.print(f"[green]✓[/green] {label} written to {out_path}")
+    console.print(f"[green]✓[/green] {escape(label)} written to {escape(out_path)}")
 
 
 def _refuse_failed_seals(capsule_dirs: list[Path]) -> None:
@@ -757,7 +757,8 @@ def emit_openlineage_cmd(
         delivered += 1
         if target != "-":
             console.print(
-                f"[green]✓[/green] {capsule_dir.name} ({len(events)} events → {escape(shown)})"
+                f"[green]✓[/green] {escape(capsule_dir.name)} ({len(events)} events → "
+                f"{escape(shown)})"
             )
     if incomplete:
         raise typer.Exit(code=1)

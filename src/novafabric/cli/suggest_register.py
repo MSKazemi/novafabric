@@ -205,7 +205,7 @@ def _print_outcomes(outcomes: Counter[Outcome], *, skipped: int | None = None) -
     ]
     if skipped is not None:
         parts.append(f"{skipped} skipped")
-    console.print(f"\nDone. {', '.join(parts)}.")
+    console.print(f"\nDone. {escape(', '.join(parts))}.")
 
 
 def _print_summary_table(suggestions: list[RegistrationSuggestion]) -> None:

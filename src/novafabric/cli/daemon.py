@@ -127,8 +127,8 @@ def start(
     pidfile = run_dir / "capture.pid"
     pidfile.write_text(str(os.getpid()))
     console.print(
-        f"[green]capture daemon listening[/green] {daemon_socket_path()} "
-        f"(max_concurrency={max_concurrency})"
+        f"[green]capture daemon listening[/green] {safe(daemon_socket_path())} "
+        f"(max_concurrency={safe(max_concurrency)})"
     )
     try:
         daemon.serve_forever()
@@ -163,7 +163,7 @@ def stop() -> None:
         raise typer.Exit(0)
     if pid == 0:
         console.print(
-            f"[red]a capture daemon answers on {daemon_socket_path()} but its pid is "
+            f"[red]a capture daemon answers on {safe(daemon_socket_path())} but its pid is "
             "not visible from this PID namespace; stop it where it runs[/red]"
         )
         raise typer.Exit(1)
@@ -173,7 +173,7 @@ def stop() -> None:
         pidfile.unlink(missing_ok=True)
         console.print("capture daemon not running (stale pidfile removed)")
         raise typer.Exit(0) from None
-    console.print(f"sent SIGTERM to capture daemon pid {pid}")
+    console.print(f"sent SIGTERM to capture daemon pid {safe(pid)}")
 
 
 @app.command()
@@ -185,6 +185,6 @@ def status() -> None:
         console.print(f"[yellow]not answering[/yellow] — {safe(daemon_socket_path())}")
         return
     if alive:
-        console.print(f"[green]running[/green] — {daemon_socket_path()}")
+        console.print(f"[green]running[/green] — {safe(daemon_socket_path())}")
     else:
         console.print("[yellow]not running[/yellow]")

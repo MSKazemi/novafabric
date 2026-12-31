@@ -460,22 +460,22 @@ def _validate_tool_schemas(
             raise typer.Exit(code=1) from None
         console.print(
             f"[green]✓[/green] backfilled schema_validation verdicts "
-            f"on {annotated} record(s)"
+            f"on {escape(annotated)} record(s)"
         )
 
     report = validate_capsule_tool_calls(capsule_dir)
-    console.print(f"tool-calls.jsonl: {report.total} records")
+    console.print(f"tool-calls.jsonl: {escape(report.total)} records")
     if report.unparseable:
         # Never silently omitted: these lines were not checked at all.
         console.print(
             f"  [yellow]![/yellow] {safe(report.unparseable)} unparseable line(s), not checked"
         )
     console.print(
-        f"  schema-checked   : {report.checked}   "
-        f"({report.no_schema} had no schema_ref → null)"
+        f"  schema-checked   : {escape(report.checked)}   "
+        f"({escape(report.no_schema)} had no schema_ref → null)"
     )
     console.print(
-        f"  arguments_valid  : {report.arguments_valid}/{report.arguments_checked}"
+        f"  arguments_valid  : {escape(report.arguments_valid)}/{escape(report.arguments_checked)}"
     )
     result_line = f"  result_valid     : {report.result_valid}/{report.result_checked}"
     if report.violations:
@@ -483,7 +483,7 @@ def _validate_tool_schemas(
     console.print(result_line)
     if report.unresolved:
         console.print(
-            f"  [yellow]![/yellow] {report.unresolved} record(s) had an "
+            f"  [yellow]![/yellow] {escape(report.unresolved)} record(s) had an "
             "unresolvable schema_ref (verdict null)"
         )
     if report.not_checked:
@@ -510,8 +510,8 @@ def _validate_tool_schemas(
         else "report-only; exit 0"
     )
     console.print(
-        f"conformance: {report.payloads_valid}/{report.payloads_checked} "
-        f"checked payloads valid ({gate})"
+        f"conformance: {escape(report.payloads_valid)}/{escape(report.payloads_checked)} "
+        f"checked payloads valid ({escape(gate)})"
     )
     # A74: under the gate an unparseable line is a violation. A record the
     # gate could not read must not pass it (A23: never True for the unchecked).
@@ -607,7 +607,7 @@ def validate_cmd(
     # `nova validate CAP --fail-on-schema-violation` never gated (review cli-b-21).
     if not schemas and (fail_on_schema_violation or write):
         flag = "--fail-on-schema-violation" if fail_on_schema_violation else "--write"
-        console.print(f"[red]✗[/red] {flag} applies only with --schemas")
+        console.print(f"[red]✗[/red] {escape(flag)} applies only with --schemas")
         raise typer.Exit(code=2)
 
     if _is_replay_dir(target):
@@ -637,7 +637,7 @@ def validate_cmd(
     try:
         spec = validate_spec(target)
         console.print(
-            f"[green]✓[/green] Valid {spec.asset_type.value} spec: "
+            f"[green]✓[/green] Valid {escape(spec.asset_type.value)} spec: "
             f"{safe(spec.name)}@{safe(spec.version)}"
         )
     except SpecValidationError as exc:

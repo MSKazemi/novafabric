@@ -146,7 +146,7 @@ def policy_explain(
         err_console.print(
             f"[yellow]Audit log {escape(str(path))} is damaged:[/yellow] "
             f"{len(bad_lines)} line(s) are not a valid audit entry "
-            f"(first: line {bad_lines[0]})",
+            f"(first: line {escape(bad_lines[0])})",
             soft_wrap=True,
         )
     match = [
@@ -210,7 +210,7 @@ def policy_sign(
     if not (1 <= bypass_valid_hours <= 168):
         err_console.print(
             f"[red]Error:[/red] --bypass-valid-hours must be between 1 and 168 "
-            f"(got {bypass_valid_hours})"
+            f"(got {escape(bypass_valid_hours)})"
         )
         raise typer.Exit(code=1)
 
@@ -252,11 +252,11 @@ def policy_sign(
     policy_store = PolicyStore(store_path)
     version = policy_store.put(envelope.decode("utf-8"))
 
-    console.print(f"[green]Policy signed and stored:[/green] version {version}")
+    console.print(f"[green]Policy signed and stored:[/green] version {escape(version)}")
     console.print(f"  store: {escape(str(store_path))}", soft_wrap=True)
     console.print(f"  proposers: {escape(str(proposers))}")
     console.print(f"  approvers: {escape(str(approvers))}")
-    console.print(f"  bypass_valid_hours: {bypass_valid_hours}")
+    console.print(f"  bypass_valid_hours: {escape(bypass_valid_hours)}")
 
 
 @app.command("list")

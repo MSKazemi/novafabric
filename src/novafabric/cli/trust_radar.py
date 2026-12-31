@@ -56,7 +56,10 @@ def _render(radar: object, json_out: bool, flags_source: str) -> None:
     for axis in radar.axes:  # type: ignore[attr-defined]
         reach = "n/a" if axis.value is None else f"{axis.value:.2f}"
         mark = _MARK[axis.state.value]
-        console.print(f"  {mark} {axis.label:<20} {reach:>4}  ({axis.state.value})")
+        console.print(
+            f"  {mark} {escape(format(axis.label, '<20'))} {escape(format(reach, '>4'))}  "
+            f"({escape(axis.state.value)})"
+        )
     uncovered = radar.not_covered_by_seal  # type: ignore[attr-defined]
     if uncovered:
         from novafabric.trust.novaseal.capsule_verify import named_files  # noqa: PLC0415

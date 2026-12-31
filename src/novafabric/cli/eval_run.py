@@ -99,7 +99,8 @@ def eval_agent_cmd(
     for suite in result.get("suites", []):
         icon = "✓" if suite["passed"] else "✗"
         console.print(
-            f"  {icon} {escape(str(suite['suite_name']))}: {escape(str(suite.get('reason', '')))}"
+            f"  {escape(icon)} {escape(str(suite['suite_name']))}: "
+            f"{escape(str(suite.get('reason', '')))}"
         )
     if not result.get("suites"):
         console.print("  The asset declares no eval suites (spec.evals): nothing was evaluated.")
@@ -292,7 +293,7 @@ def eval_list_cmd() -> None:
     if not ep_list:
         console.print("[yellow]No eval suite adapters registered.[/yellow]")
         console.print(
-            f"[dim]Entry-point group: {_EP_GROUP}[/dim]"
+            f"[dim]Entry-point group: {escape(_EP_GROUP)}[/dim]"
         )
         raise typer.Exit(code=0)
 
@@ -325,4 +326,4 @@ def eval_list_cmd() -> None:
     if errors:
         console.print("\n[red]Load errors:[/red]")
         for e in errors:
-            console.print(f"  [red]•[/red] {e}")
+            console.print(f"  [red]•[/red] {escape(e)}")

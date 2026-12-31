@@ -656,7 +656,7 @@ def prompt_compose_cmd(
         )
     console.print(table)
     console.print(f"[bold]edges:[/bold] {len(manifest['edges'])}")
-    console.print(f"[bold]max_depth:[/bold] {manifest['max_depth']}")
+    console.print(f"[bold]max_depth:[/bold] {escape(manifest['max_depth'])}")
     console.print(
         f"[bold]assembled_prompt_hash:[/bold] {safe(manifest['assembled_prompt_hash'])}"
     )
@@ -724,7 +724,7 @@ def prompt_tree_cmd(
                 else ""
             )
             console.print(
-                f"{prefix}{connector}{safe(name)}  @{safe(selector_str)} → "
+                f"{escape(prefix)}{escape(connector)}{safe(name)}  @{safe(selector_str)} → "
                 f"v{safe(edge['resolved_version'])}  "
                 f"{safe(_short_hash(edge['resolved_hash']))}…{label_flag}"
             )

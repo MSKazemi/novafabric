@@ -308,7 +308,7 @@ def _print_verification(v: HypothesisVerification) -> None:
         "[bold]Hypothesis verification "
         "(counterfactual, ADR-0101 — experimental)[/bold]"
     )
-    console.print(f"  Verdict: [{style}]{escape(v.verdict.value)}[/{style}]")
+    console.print(f"  Verdict: [{escape(style)}]{escape(v.verdict.value)}[/{escape(style)}]")
     if v.hypothesis is not None:
         console.print(
             f"  Hypothesis: {escape(v.hypothesis['step_id'])} "

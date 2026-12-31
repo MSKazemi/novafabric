@@ -117,6 +117,6 @@ def export_graph_cmd(
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(rendered, encoding="utf-8")
     console.print(
-        f"[green]✓[/green] {fmt.value} export written to {safe(out)} "
+        f"[green]✓[/green] {safe(fmt.value)} export written to {safe(out)} "
         f"({len(nodes)} nodes, {len(edges)} edges)"
     )

@@ -149,12 +149,12 @@ def rebuild_metadata_db(
         for w in report.integrity_warnings[:20]:
             console.print(f"    [yellow]• {safe(w)}[/yellow]")
         if len(report.integrity_warnings) > 20:
-            console.print(f"    … and {len(report.integrity_warnings) - 20} more")
+            console.print(f"    … and {safe(len(report.integrity_warnings) - 20)} more")
     else:
         console.print("  [green]no integrity warnings[/green]")
     if report.failures:
         console.print(
-            f"[red]Incomplete:[/red] {report.failures} chain(s) or commit(s) could not "
+            f"[red]Incomplete:[/red] {safe(report.failures)} chain(s) or commit(s) could not "
             f"be rebuilt; {safe(target_path)} is missing capsules (see the warnings).",
             highlight=False,
             soft_wrap=True,

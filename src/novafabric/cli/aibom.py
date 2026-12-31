@@ -314,8 +314,8 @@ def aibom_generate_cmd(
             )
         console.print(
             f"[green]✓[/green] AI-SBOM generate: "
-            f"{written} written, {skipped} skipped (already present), "
-            f"{sealed} sealed (not written), {failed} failed."
+            f"{safe(written)} written, {safe(skipped)} skipped (already present), "
+            f"{safe(sealed)} sealed (not written), {safe(failed)} failed."
         )
         if linked := _count_linked_capsules(resolved_dir):
             console.print(f"[dim]{safe(linked)} linked capsule(s) not followed.[/dim]")
@@ -343,10 +343,10 @@ def aibom_generate_cmd(
         console.print(f"[red]✗[/red] AI-SBOM generation failed: {safe(exc)}")
         raise typer.Exit(code=1) from exc
     if wrote:
-        console.print(f"[green]✓[/green] AI-SBOM written: {cap / _AIBOM_FILENAME}")
+        console.print(f"[green]✓[/green] AI-SBOM written: {safe(cap / _AIBOM_FILENAME)}")
     else:
         console.print(
-            f"[dim]AI-SBOM already exists at {cap / _AIBOM_FILENAME} "
+            f"[dim]AI-SBOM already exists at {safe(cap / _AIBOM_FILENAME)} "
             "(use --force to regenerate).[/dim]"
         )
 
@@ -504,6 +504,6 @@ def aibom_validate_cmd(
         for err in errors:
             console.print(f"  [red]•[/red] {safe(err)}")
     else:
-        console.print(f"[green]✓[/green] Valid CycloneDX 1.7 AI-BOM: {bom_file}")
+        console.print(f"[green]✓[/green] Valid CycloneDX 1.7 AI-BOM: {safe(bom_file)}")
     if errors:
         raise typer.Exit(code=1)

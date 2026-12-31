@@ -187,7 +187,7 @@ def show(
 
     if actions is None and observations is None and not errors:
         console.print("No computer-use evidence in this capsule.")
-        console.print(f"[dim]{HONESTY_LINE}[/dim]")
+        console.print(f"[dim]{safe(HONESTY_LINE)}[/dim]")
         raise typer.Exit(0)
 
     if actions is not None:
@@ -205,11 +205,11 @@ def show(
                 elif act.typed.text_digest:
                     detail = f" text_digest={safe(act.typed.text_digest[:19])}…"
             console.print(
-                f"  {act.action_seq:>3} {safe(act.kind):<10} "
+                f"  {safe(format(act.action_seq, '>3'))} {safe(act.kind):<10} "
                 f"{safe(act.target_ref or act.url or '—')}{detail}"
             )
         if actions.text_digest_salt:
-            console.print(f"[dim]{KEYSTROKE_RESIDUAL_RISK}[/dim]")
+            console.print(f"[dim]{safe(KEYSTROKE_RESIDUAL_RISK)}[/dim]")
 
     if observations is not None:
         console.print(
@@ -223,10 +223,11 @@ def show(
         )
         for obs in observations.observations:
             console.print(
-                f"  {obs.obs_seq:>3} {safe(obs.kind):<13} {safe(obs.content_hash[:19])}… "
-                f"{obs.byte_size}B blob={'yes' if obs.blob_ref else 'reference-only'}"
+                f"  {safe(format(obs.obs_seq, '>3'))} {safe(obs.kind):<13} "
+                f"{safe(obs.content_hash[:19])}… "
+                f"{safe(obs.byte_size)}B blob={'yes' if obs.blob_ref else 'reference-only'}"
             )
-    console.print(f"[dim]{HONESTY_LINE}[/dim]")
+    console.print(f"[dim]{safe(HONESTY_LINE)}[/dim]")
 
 
 @app.command("verify")
@@ -280,7 +281,7 @@ def verify(
 
     if facet is None:
         console.print("No ui_observations facet to verify.")
-        console.print(f"[dim]{HONESTY_LINE}[/dim]")
+        console.print(f"[dim]{safe(HONESTY_LINE)}[/dim]")
         raise typer.Exit(0)
 
     bad = unresolved_observations(facet, capsule)
@@ -299,5 +300,5 @@ def verify(
             "[dim]All observations are reference-metadata-only — nothing to resolve, "
             "which is the default, not a fault.[/dim]"
         )
-    console.print(f"[dim]{HONESTY_LINE}[/dim]")
+    console.print(f"[dim]{safe(HONESTY_LINE)}[/dim]")
     raise typer.Exit(1 if (strict and bad) else 0)

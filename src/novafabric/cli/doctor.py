@@ -456,10 +456,10 @@ def _print_troubleshooting_pointer(*sections: str) -> None:
     """
     console.print()
     where = f" ({', '.join(repr(s) for s in sections)})" if sections else ""
-    console.print(f"[dim]Troubleshooting:[/dim] {TROUBLESHOOTING_DOC}{where}")
+    console.print(f"[dim]Troubleshooting:[/dim] {escape(TROUBLESHOOTING_DOC)}{escape(where)}")
     online = troubleshooting_url()
     if online:
-        console.print(f"[dim]Online copy:[/dim] {online}", soft_wrap=True)
+        console.print(f"[dim]Online copy:[/dim] {escape(online)}", soft_wrap=True)
     console.print(
         "[dim]Need help from someone else?[/dim] [bold]nova support-bundle[/bold] writes a "
         "redacted diagnostics archive on this computer (nothing is uploaded). "
@@ -514,8 +514,8 @@ def _print_cve_report(snapshot_path: Optional[Path]) -> bool:
     else:
         age = f"{elapsed.days} day{'s' if elapsed.days != 1 else ''} old"
     console.print(
-        f"Snapshot from {_plain(report.source)}, as of {taken.date().isoformat()} "
-        f"({age}). Advisories published after that date are not shown.",
+        f"Snapshot from {_plain(report.source)}, as of {escape(taken.date().isoformat())} "
+        f"({escape(age)}). Advisories published after that date are not shown.",
         soft_wrap=True,
     )
     for package in report.affected:
@@ -539,15 +539,17 @@ def _print_cve_report(snapshot_path: Optional[Path]) -> bool:
         tail = f", and {more} more" if more > 0 else ""
         count = len(report.uncovered)
         console.print(
-            f"[yellow]WARN[/yellow] {count} installed package{'s are' if count != 1 else ' is'} "
-            f"not covered by the snapshot, so not checked: {'; '.join(names)}{tail}",
+            f"[yellow]WARN[/yellow] {escape(count)} installed "
+            f"package{'s are' if count != 1 else ' is'} "
+            f"not covered by the snapshot, so not checked: "
+            f"{escape('; '.join(names))}{escape(tail)}",
             soft_wrap=True,
         )
     if report.affected:
         count = len(report.affected)
         console.print(
-            f"{count} installed package{'s have' if count != 1 else ' has'} advisories "
-            f"in the snapshot; {report.clean} covered package"
+            f"{escape(count)} installed package{'s have' if count != 1 else ' has'} advisories "
+            f"in the snapshot; {escape(report.clean)} covered package"
             f"{'s have' if report.clean != 1 else ' has'} none.",
             soft_wrap=True,
         )
@@ -560,7 +562,8 @@ def _print_cve_report(snapshot_path: Optional[Path]) -> bool:
         )
         return False
     console.print(
-        f"[green]PASS[/green] No advisory in the snapshot affects the {report.clean} covered "
+        f"[green]PASS[/green] No advisory in the snapshot affects the {escape(report.clean)} "
+        f"covered "
         f"package{'s' if report.clean != 1 else ''} installed here.",
         soft_wrap=True,
     )
@@ -693,12 +696,12 @@ def _print_scheduler_report(diagnosis: SchedulerEnvDiagnosis) -> None:
     console.print()
     console.print("[red]Mismatch detected[/red]")
     for issue in diagnosis.issues:
-        console.print(f"  - {issue}")
+        console.print(f"  - {escape(issue)}")
     if diagnosis.remediation:
         console.print()
         console.print("[bold]Remediation[/bold]")
         for hint in diagnosis.remediation:
-            console.print(f"  - {hint}")
+            console.print(f"  - {escape(hint)}")
 
     console.print()
 
@@ -752,16 +755,16 @@ def _print_extras_report() -> None:
         return
 
     console.print(
-        f"  {len(incomplete)} of {len(extras) - 1} extras incomplete. Features that "
+        f"  {len(incomplete)} of {escape(len(extras) - 1)} extras incomplete. Features that "
         f"depend on them will fail at import."
     )
     console.print("  Install one with:")
     for extra in incomplete[:3]:
-        console.print(f"    {rich_install_command(extra)}")
+        console.print(f"    {escape(rich_install_command(extra))}")
     if len(incomplete) > 3:
-        console.print(f"    [dim]… and {len(incomplete) - 3} more listed above[/dim]")
+        console.print(f"    [dim]… and {escape(len(incomplete) - 3)} more listed above[/dim]")
     console.print("  [dim]Developing on the repo? `uv sync --all-extras` installs every one.[/dim]")
-    console.print(f"  [dim]See 'Missing optional extras' in {TROUBLESHOOTING_DOC}.[/dim]")
+    console.print(f"  [dim]See 'Missing optional extras' in {escape(TROUBLESHOOTING_DOC)}.[/dim]")
 
 
 def _legacy_token_count() -> tuple[int | None, str]:
@@ -851,7 +854,7 @@ def _print_legacy_token_report(*, explicit: bool) -> int | None:
     console.print()
     console.print("[bold]Serve tokens[/bold]")
     console.print(
-        f"[red]{count} token record(s) still store the secret in cleartext[/red] "
+        f"[red]{escape(count)} token record(s) still store the secret in cleartext[/red] "
         "(pre-ADR-0252 records; newly issued tokens store only a fingerprint)."
     )
     console.print()

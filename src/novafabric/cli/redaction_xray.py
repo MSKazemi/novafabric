@@ -97,7 +97,7 @@ def redaction_xray_cmd(
         proof = capsule / "redaction-proof.json"
         if not proof.exists():
             err_console.print(
-                f"[red]No redaction-proof.json in {capsule}[/red] — the capsule was "
+                f"[red]No redaction-proof.json in {escape(capsule)}[/red] — the capsule was "
                 "captured without the masking pipeline, so there is no protection "
                 "metadata to X-Ray."
             )
@@ -176,12 +176,13 @@ def redaction_xray_cmd(
         for failure in report.masking_failures:
             console.print(
                 f"  [red]x[/red] {escape(failure.path)}  "
-                f"(reason: {failure.reason}; action: {failure.action_taken})",
+                f"(reason: {escape(failure.reason)}; action: {escape(failure.action_taken)})",
                 soft_wrap=True,
             )
     for field in report.fields:
         console.print(
-            f"  {_MARK.get(field.state.value, '?')} {escape(field.path)}  ({field.state.value})",
+            f"  {_MARK.get(field.state.value, '?')} {escape(field.path)}  "
+            f"({escape(field.state.value)})",
             soft_wrap=True,
         )
 

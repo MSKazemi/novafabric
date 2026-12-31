@@ -98,7 +98,8 @@ def export_control_attestation_cmd(
     s = pack.summary
     console.print(
         "Control attestation (presents governance evidence — does not certify)  "
-        f"evidenced={s['evidenced']} not_evidenced={s['not_evidenced']} declared={s['declared']}"
+        f"evidenced={escape(s['evidenced'])} not_evidenced={escape(s['not_evidenced'])} "
+        f"declared={escape(s['declared'])}"
     )
     for e in pack.entries:
         mark = _MARK.get(e.status.value, "?")

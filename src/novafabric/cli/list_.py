@@ -75,7 +75,7 @@ def list_cmd(
         if not assets:
             console.print(
                 f"[green]No stale assets found[/green] "
-                f"(threshold: {stale_days} days)."
+                f"(threshold: {safe(stale_days)} days)."
             )
             return
 

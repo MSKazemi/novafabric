@@ -303,7 +303,7 @@ def promote_direct_cmd(
 
     tag = " [yellow](forced)[/yellow]" if result["forced_promotion"] else ""
     console.print(
-        f"[green]Promoted[/green] {escape(f'{name}@{version}')} → {result['status']}{tag}"
+        f"[green]Promoted[/green] {escape(f'{name}@{version}')} → {escape(result['status'])}{tag}"
     )
 
     # The registry runs the significance gate only for an unforced agent promotion
@@ -334,7 +334,7 @@ def promote_direct_cmd(
         )
         profile = "SLSA-for-ML " if slsa_ml_profile else ""
         console.print(
-            f"[green]✓[/green] {profile}SLSA provenance written: {escape(str(prov_path))}",
+            f"[green]✓[/green] {escape(profile)}SLSA provenance written: {escape(str(prov_path))}",
             soft_wrap=True,
         )
 
@@ -443,10 +443,10 @@ def promote_propose_cmd(
     )
     approve = nova_command("nova promote approve", asset_ref, options=[("--identity", "APPROVER")])
     console.print(
-        f"[green]Proposal created[/green] {result['proposal_id']}\n"
-        f"  {escape(f'{name}@{version}')} → {result['to_status']}\n"
+        f"[green]Proposal created[/green] {escape(result['proposal_id'])}\n"
+        f"  {escape(f'{name}@{version}')} → {escape(result['to_status'])}\n"
         f"  proposer: {escape(str(result['proposer']))} "
-        f"(key fp: {key_fp}, signature verified)"
+        f"(key fp: {escape(key_fp)}, signature verified)"
         f"{superseded}\n"
         f"  Run [bold]{escape(approve)}[/bold] "
         "as a different bound identity to complete."
@@ -522,8 +522,8 @@ def promote_approve_cmd(
 
     console.print(
         f"[green]Promotion approved and executed[/green] "
-        f"{escape(f'{name}@{version}')} → {result['status']}\n"
-        f"  proposal: {result['proposal_id']}\n"
+        f"{escape(f'{name}@{version}')} → {escape(result['status'])}\n"
+        f"  proposal: {escape(result['proposal_id'])}\n"
         f"  approver: {escape(str(result['approver']))} "
-        f"(key fp: {key_fp}, signatures verified)"
+        f"(key fp: {escape(key_fp)}, signatures verified)"
     )

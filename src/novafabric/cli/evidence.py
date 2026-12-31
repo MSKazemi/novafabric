@@ -378,7 +378,7 @@ def evidence_bind_cmd(
         _write_output(path, json.dumps(doc, indent=2) + "\n", chosen=output is not None)
         console.print(
             f"Wrote {len(bindings)} binding(s) to {safe(path)} "
-            f"({sum(1 for b in bindings if b.binding_status == 'satisfied')} satisfied)"
+            f"({escape(sum(1 for b in bindings if b.binding_status == 'satisfied'))} satisfied)"
         )
         return
     signer = _load_signer(key)

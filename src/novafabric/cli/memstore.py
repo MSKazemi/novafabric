@@ -407,6 +407,9 @@ def provenance_cmd(
                 )
             )
         if chain.unresolved_reads:
-            console.print(f"{chain.unresolved_reads} read(s) resolved to no recorded write.")
+            console.print(
+                f"{escape(chain.unresolved_reads)} read(s) resolved to no recorded "
+                f"write."
+            )
         console.print(IN_MISSION_BOUNDARY)
     raise typer.Exit(1 if failed else 0)

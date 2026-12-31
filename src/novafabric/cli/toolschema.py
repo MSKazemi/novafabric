@@ -87,7 +87,7 @@ def impact(
         head = "[yellow]nothing checked[/yellow]"
     console.print(
         f"Tool-schema impact for {escape(report.tool_id or '(unnamed tool)')} — {head} "
-        f"of {report.checked} checked (evidence, not a gate)"
+        f"of {escape(report.checked)} checked (evidence, not a gate)"
     )
     for b in report.broken_run_ids:
         console.print(f"  {escape(b.run_id)}: {escape(', '.join(b.failing_paths))}", soft_wrap=True)
@@ -151,13 +151,14 @@ def track(
     for label, path in (("--from-schema", from_schema), ("--to-schema", to_schema)):
         if not path.exists():
             err_console.print(
-                f"[red]Schema not found ({label}):[/red] {escape(str(path))}", soft_wrap=True
+                f"[red]Schema not found ({escape(label)}):[/red] "
+                f"{escape(str(path))}", soft_wrap=True
             )
             raise typer.Exit(2)
         try:
             loaded[label] = json.loads(path.read_text())
         except (ValueError, OSError, RecursionError) as exc:
-            err_console.print(f"[red]Could not read {label}:[/red] {escape(str(exc))}")
+            err_console.print(f"[red]Could not read {escape(label)}:[/red] {escape(str(exc))}")
             raise typer.Exit(2) from exc
 
     try:
@@ -183,15 +184,15 @@ def track(
     }[change.change_class]
     console.print(
         f"Tool-schema change — {escape(change.tool_id)}: "
-        f"[{colour}]{change.change_class}[/{colour}]\n"
-        f"  {change.from_schema_digest[:14]}… -> {change.to_schema_digest[:14]}…"
+        f"[{escape(colour)}]{escape(change.change_class)}[/{escape(colour)}]\n"
+        f"  {escape(change.from_schema_digest[:14])}… -> {escape(change.to_schema_digest[:14])}…"
     )
     for entry in change.diff:
         detail = f" ({entry.was} -> {entry.now})" if entry.was or entry.now else ""
         console.print(escape(f"    {entry.op}: {entry.path}{detail}"), soft_wrap=True)
     if change.diff_truncated:
         console.print(
-            f"  [dim]showing {len(change.diff)} of {change.diff_total} difference(s); "
+            f"  [dim]showing {len(change.diff)} of {escape(change.diff_total)} difference(s); "
             "the class is computed over all of them[/dim]"
         )
     if change.reason:
@@ -275,7 +276,7 @@ def deprecations(
     )
     console.print(
         f"  {len(record.dependent_run_ids)} run(s) pinned to it, "
-        f"of {record.capsules_scanned} capsule(s) scanned"
+        f"of {escape(record.capsules_scanned)} capsule(s) scanned"
     )
     for run_id in record.dependent_run_ids:
         console.print(f"    [red]pinned[/red] {escape(run_id)}")
@@ -362,12 +363,12 @@ def conformance(
             print(json.dumps(body, indent=2))
         elif ok:
             console.print(
-                f"[green]Digest matches the supplied value[/green] — {seal.sealed_digest}"
+                f"[green]Digest matches the supplied value[/green] — {escape(seal.sealed_digest)}"
             )
         else:
             console.print(
                 f"[red]Digest MISMATCH[/red]\n  supplied:   {escape(verify)}\n"
-                f"  recomputed: {seal.sealed_digest}"
+                f"  recomputed: {escape(seal.sealed_digest)}"
             )
         raise typer.Exit(0 if ok else 1)
 
@@ -377,10 +378,10 @@ def conformance(
         raise typer.Exit(0)
 
     console.print(
-        f"Output conformance — {capsule.name}\n"
-        f"  {seal.conforming} conforming, {seal.violating} violating, "
-        f"{seal.unchecked} unchecked of {seal.calls} call(s)\n"
-        f"  sealed_digest = {seal.sealed_digest}"
+        f"Output conformance — {escape(capsule.name)}\n"
+        f"  {escape(seal.conforming)} conforming, {escape(seal.violating)} violating, "
+        f"{escape(seal.unchecked)} unchecked of {escape(seal.calls)} call(s)\n"
+        f"  sealed_digest = {escape(seal.sealed_digest)}"
     )
     if seal.unchecked:
         console.print("  [dim]unchecked calls declared no schema; they are not conforming[/dim]")

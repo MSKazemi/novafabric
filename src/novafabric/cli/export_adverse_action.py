@@ -110,8 +110,9 @@ def export_adverse_action_cmd(
     # regime in parens, not "[...]", which rich would parse as markup.
     console.print(
         f"Credit-decision specific-reasons evidence ({escape(pack.regime)})  "
-        f"run: {escape(pack.run_id)}   complete={s['complete']} partial={s['partial']} "
-        f"missing={s['missing']}"
+        f"run: {escape(pack.run_id)}   complete={escape(s['complete'])} "
+        f"partial={escape(s['partial'])} "
+        f"missing={escape(s['missing'])}"
     )
     for row in pack.rows:
         why = f"  ({escape('; '.join(row.reasons))})" if row.reasons else ""

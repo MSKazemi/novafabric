@@ -125,8 +125,9 @@ def ingest_capsule_cmd(
         from novafabric.registry.store import get_connection, init_schema  # noqa: PLC0415
 
         console.print(
-            f"watching [bold]{resolved_dir}[/bold]  "
-            f"[dim]\\[backend: {watcher.backend_name()}, interval: {watcher.interval} s][/dim]"
+            f"watching [bold]{escape(resolved_dir)}[/bold]  "
+            f"[dim]\\[backend: {escape(watcher.backend_name())}, interval: "
+            f"{escape(watcher.interval)} s][/dim]"
         )
         console.print("[dim]Press Ctrl+C to stop.[/dim]\n")
 
@@ -151,8 +152,8 @@ def ingest_capsule_cmd(
                     for _row in _rows:
                         if _row.get("run_id") in _new_ids:
                             console.print(
-                                f"[dim]{_ts}[/dim]  indexed  "
-                                f"run_id=[bold]{_row['run_id']}[/bold]  [new]"
+                                f"[dim]{escape(_ts)}[/dim]  indexed  "
+                                f"run_id=[bold]{escape(_row['run_id'])}[/bold]  [new]"
                             )
                     _prev_ids |= _new_ids
                 time.sleep(watcher.interval)
@@ -163,9 +164,9 @@ def ingest_capsule_cmd(
 
     # ── --all mode ────────────────────────────────────────────────────────
     if all_capsules:
-        console.print(f"scanning [bold]{resolved_dir}[/bold] ...")
+        console.print(f"scanning [bold]{escape(resolved_dir)}[/bold] ...")
         n = watcher.ingest_all()
-        console.print(f"indexed [bold]{n}[/bold] capsule(s)")
+        console.print(f"indexed [bold]{escape(n)}[/bold] capsule(s)")
         return
 
     # ── single ingest ─────────────────────────────────────────────────────
@@ -189,6 +190,6 @@ def ingest_capsule_cmd(
 
     label = r"\[new]" if is_new else r"\[updated]"
     console.print(
-        f"indexed  run_id=[bold]{run_id}[/bold]  "
-        f"capsule={resolved_dir / target}  {label}"
+        f"indexed  run_id=[bold]{escape(run_id)}[/bold]  "
+        f"capsule={escape(resolved_dir / target)}  {escape(label)}"
     )

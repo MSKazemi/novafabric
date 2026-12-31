@@ -161,7 +161,7 @@ def _validate_facet(data: dict[str, Any]) -> PreservationFacet:
 def _render_findings(verification: FormatMigrationVerification) -> None:
     for finding in verification.findings:
         err_console.print(
-            f"  [red]hop {finding.hop_index}[/red] {escape(str(finding.code))}: "
+            f"  [red]hop {escape(finding.hop_index)}[/red] {escape(str(finding.code))}: "
             f"{escape(finding.message)}",
             highlight=False,
         )
@@ -192,7 +192,7 @@ def _check(facet: PreservationFacet, json_out: bool) -> int:
         payload["ok"] = verification.ok
         typer.echo(json.dumps(payload, indent=2, sort_keys=True))
     status = "[green]OK[/green]" if verification.ok else "[red]BROKEN[/red]"
-    err_console.print(f"Format-migration chain {status}: {_summary(verification)}")
+    err_console.print(f"Format-migration chain {status}: {escape(_summary(verification))}")
     _render_findings(verification)
     return EXIT_OK if verification.ok else EXIT_BROKEN
 
@@ -420,5 +420,5 @@ def migrate_format_cmd(
     except _InputError as exc:
         err_console.print(f"[red]Error:[/red] {escape(str(exc))}", highlight=False)
         code = EXIT_USAGE
-    err_console.print(f"[dim]{BOUNDARY_LINE}[/dim]", highlight=False)
+    err_console.print(f"[dim]{escape(BOUNDARY_LINE)}[/dim]", highlight=False)
     raise typer.Exit(code)

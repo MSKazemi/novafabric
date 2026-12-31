@@ -233,8 +233,8 @@ def insurability_cmd(
         )
         raise typer.Exit(0)
 
-    console.print(f"coverage_map_ref: {body['coverage_map_ref']}")
-    console.print(f"signal source: {source}")
+    console.print(f"coverage_map_ref: {escape(body['coverage_map_ref'])}")
+    console.print(f"signal source: {escape(source)}")
     if not body["classifications"]:
         console.print(
             "No recorded risk signals (absent means not recorded — not that the run "
@@ -259,7 +259,7 @@ def insurability_cmd(
             + " [dim](unknown = the declared map does not name the signal; it is not a "
             "finding that the risk is uninsured)[/dim]"
         )
-    console.print(f"[dim]{IN_MISSION_BOUNDARY}[/dim]", soft_wrap=True)
+    console.print(f"[dim]{escape(IN_MISSION_BOUNDARY)}[/dim]", soft_wrap=True)
 
 
 __all__ = ["SIGNAL_SOURCE_CAPSULE", "SIGNAL_SOURCE_DECLARED", "insurability_cmd"]

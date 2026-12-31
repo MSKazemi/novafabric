@@ -178,8 +178,11 @@ def offline_cmd(
         emit_json(score.model_dump_json(exclude_none=True))
     else:
         source = score.source.value
-        console.print(f"{escape(score.name)} = {score.value}  (source={source}, zero-token)")
+        console.print(
+            f"{escape(score.name)} = {escape(score.value)}  (source={escape(source)}, "
+            f"zero-token)"
+        )
 
     if emit_score:
         recorded = escape(append_capsule_score(capsule, score))
-        err_console.print(f"[green]Recorded[/green] {score.score_id} → {recorded}")
+        err_console.print(f"[green]Recorded[/green] {escape(score.score_id)} → {recorded}")

@@ -408,14 +408,15 @@ def _run_significance(
     else:
         bw = diff.baseline.wilson
         cw = diff.candidate.wilson
-        console.print(f"metric: {metric}")
-        console.print(f"baseline:  {diff.baseline.successes}/{diff.baseline.n}  "
+        console.print(f"metric: {safe(metric)}")
+        console.print(f"baseline:  {safe(diff.baseline.successes)}/{safe(diff.baseline.n)}  "
                       f"wilson=[{bw[0]:.3f}, {bw[1]:.3f}]")
-        console.print(f"candidate: {diff.candidate.successes}/{diff.candidate.n}  "
+        console.print(f"candidate: {safe(diff.candidate.successes)}/{safe(diff.candidate.n)}  "
                       f"wilson=[{cw[0]:.3f}, {cw[1]:.3f}]")
         color = "red" if diff.is_regression() else "green"
         console.print(
-            f"SPRT verdict: [{color}]{diff.sprt.verdict.value}[/{color}]  llr={diff.sprt.llr:.2f}"
+            f"SPRT verdict: [{safe(color)}]{safe(diff.sprt.verdict.value)}[/{safe(color)}]  "
+            f"llr={diff.sprt.llr:.2f}"
         )
     code = diff.exit_code()
     if code != 0:
@@ -1083,9 +1084,9 @@ def _run_media_diff(
         if pair.verdict == "identical":
             continue
         detail = f" (hamming {pair.hamming})" if pair.hamming is not None else ""
-        console.print(f"    [{pair.index}] {pair.verdict}{detail}")
+        console.print(f"    [{safe(pair.index)}] {safe(pair.verdict)}{safe(detail)}")
         if pair.perceptual_unavailable:
-            console.print(f"        [dim]{pair.perceptual_unavailable}[/dim]")
+            console.print(f"        [dim]{safe(pair.perceptual_unavailable)}[/dim]")
     _exit_media_gate(gate, output_format)
 
 

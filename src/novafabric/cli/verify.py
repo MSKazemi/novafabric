@@ -968,7 +968,7 @@ def _verify_capsule_dir(
     tsa_check = report.tsa_check
 
     # Print results
-    console.print(f"\n[bold]NovaSeal verification:[/bold] {capsule_dir.name}")
+    console.print(f"\n[bold]NovaSeal verification:[/bold] {escape(capsule_dir.name)}")
     _print_check("Signature (DSSE ECDSA P-256)", result.signature_ok)
     if result.pae_encoding == "legacy-le64":
         # Sealed through v0.102.x over a non-standard PAE: still valid evidence,
@@ -979,7 +979,7 @@ def _verify_capsule_dir(
             "DSSE tooling. Re-seal to obtain a DSSE v1 envelope."
         )
     if result.signing_intent is not None:
-        console.print(f"    Intent: {result.signing_intent.value}")
+        console.print(f"    Intent: {escape(result.signing_intent.value)}")
     if result.timestamp_ok is None:
         # Timestamping is opt-in, so a missing token still verifies — but it is
         # reported as absent (timestamp_ok=None), never as a passed check (ADR-0301).
@@ -1232,10 +1232,11 @@ def _print_identity(result: Any) -> None:
     else:
         colour = "green"
     console.print(
-        f"  [bold]Signer identity:[/bold] [{colour}]{IDENTITY_TRUST_HEADLINES[level]}"
-        f"[/{colour}] (identity_trust={level})"
+        f"  [bold]Signer identity:[/bold] "
+        f"[{escape(colour)}]{escape(IDENTITY_TRUST_HEADLINES[level])}"
+        f"[/{escape(colour)}] (identity_trust={escape(level)})"
     )
-    console.print(f"    {IDENTITY_TRUST_STATEMENTS[level]}")
+    console.print(f"    {escape(IDENTITY_TRUST_STATEMENTS[level])}")
     if result.signer_subject and level == IDENTITY_SELF_ASSERTED:
         if result.local_seal_identity:
             console.print(
@@ -1244,7 +1245,7 @@ def _print_identity(result: Any) -> None:
             )
         else:
             console.print(
-                f"    certificate subject (unverified claim): {result.signer_subject} "
+                f"    certificate subject (unverified claim): {escape(result.signer_subject)} "
                 "— pass --ca-bundle to check it"
             )
 
@@ -1437,7 +1438,7 @@ def _verify_export_manifest_cli(
             soft_wrap=True,
         )
     color = {"VALID": "green", "INCOMPLETE": "yellow", "INVALID": "red"}[report.status.value]
-    console.print(f"\n[{color}]{report.status.value}[/{color}]")
+    console.print(f"\n[{escape(color)}]{escape(report.status.value)}[/{escape(color)}]")
     if report.status is not VerifyStatus.VALID:
         raise typer.Exit(code=1)
     if strict and report.notes:
@@ -1464,7 +1465,7 @@ def _verify_export_manifest_cli(
 def _print_check(label: str, ok: bool) -> None:
     icon = "[green]✓[/green]" if ok else "[red]✗[/red]"
     status = "[green]OK[/green]" if ok else "[red]FAIL[/red]"
-    console.print(f"  {icon} {label}: {status}")
+    console.print(f"  {icon} {escape(label)}: {status}")
 
 
 def _print_timestamp(result: Any) -> None:
@@ -1485,7 +1486,8 @@ def _print_timestamp(result: Any) -> None:
         claimed = result.timestamp_gen_time or "(unknown)"
         tsa = result.tsa_subject or "(unknown)"
         console.print(
-            f"    claims genTime {claimed} from TSA {tsa!r} — unverified: anyone can mint a "
+            f"    claims genTime {escape(claimed)} from TSA {escape(repr(tsa))} — unverified: "
+            f"anyone can mint a "
             "TSA certificate and sign any time. Pass --tsa-ca-bundle (or set tsa_ca_certs) "
             "to anchor it"
         )
@@ -1522,7 +1524,8 @@ def _print_strict(claims: list[str], *, attached: bool = False) -> None:
         if attached:
             covered += " or by the verified post-seal attachment"
         console.print(
-            f"  [green]✓[/green] Strict: every passing claim is anchored and every file {covered}",
+            f"  [green]✓[/green] Strict: every passing claim is anchored and every file "
+            f"{escape(covered)}",
             soft_wrap=attached,
         )
         return
@@ -1648,7 +1651,7 @@ def _verify_sigstore(
         )
         raise typer.Exit(code=3) from exc
 
-    console.print(f"\n[bold]Sigstore verification:[/bold] {dir_name}")
+    console.print(f"\n[bold]Sigstore verification:[/bold] {escape(dir_name)}")
     if result.trust_root_cached:
         console.print(
             "[yellow]Used the cached trust root; a fresh one was not fetched.[/yellow]"
@@ -1660,9 +1663,9 @@ def _verify_sigstore(
     seal_line = flags.seal_line() if flags else "Capsule seal: not checked (no capsule directory)"
     console.print(f"    {escape(seal_line)}", soft_wrap=True)
     if result.identity:
-        console.print(f"    Identity: {result.identity}")
+        console.print(f"    Identity: {escape(result.identity)}")
     if result.rekor_log_index is not None:
-        console.print(f"    Rekor log index: {result.rekor_log_index}")
+        console.print(f"    Rekor log index: {escape(result.rekor_log_index)}")
 
     if result.error:
         console.print()
@@ -1815,7 +1818,7 @@ def _verify_evidence_bundle(
     signed = outcome.signatures
     console.print(f"\nEvidence Bundle verification: {_archive_text(bundle_path.name)}")
     console.print(f"  bundle_id: {_archive_text(outcome.manifest.get('bundle_id', '(none)'))}")
-    console.print(f"  artifacts: {outcome.artifact_count}")
+    console.print(f"  artifacts: {escape(outcome.artifact_count)}")
     _print_check(f"Artifact digests ({outcome.artifact_count} recomputed)", outcome.digests_ok)
     for rel in outcome.modified:
         console.print(f"    [red]✗ modified:[/red] {_archive_text(rel)}")
@@ -1888,8 +1891,8 @@ def _verify_evidence_bundle(
         )
     ok = outcome.ok and tsa_ok and pq_ok
     console.print(
-        f"\nartifacts_ok={outcome.digests_ok}, complete={outcome.complete}, "
-        f"no_extras={outcome.no_extras}"
+        f"\nartifacts_ok={escape(outcome.digests_ok)}, complete={escape(outcome.complete)}, "
+        f"no_extras={escape(outcome.no_extras)}"
     )
     if not ok:
         console.print("[red]Evidence Bundle verification FAILED[/red]")
@@ -2132,7 +2135,7 @@ def _verify_redaction_seal(
         )
         raise typer.Exit(code=2)
 
-    console.print(f"\n[bold]Redaction proof seal:[/bold] {seal_path.name}")
+    console.print(f"\n[bold]Redaction proof seal:[/bold] {escape(seal_path.name)}")
     try:
         from novafabric.trust.novaseal.envelope import (
             EnvelopeError,

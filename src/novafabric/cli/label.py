@@ -203,7 +203,7 @@ def label_set_cmd(
         f"[green]✓[/green] moved {escape(label)}: {escape(str(previous))} → "
         f"{escape(str(record['target_version']))}"
         f"{escape(archived)}  "
-        f"(moved_by={escape(str(record['moved_by']))}, at {record['moved_at']})"
+        f"(moved_by={escape(str(record['moved_by']))}, at {escape(record['moved_at'])})"
     )
 
 
@@ -479,10 +479,10 @@ def label_protect_cmd(
             return
         approve = nova_command("nova label approve-move", asset, label, str(change["change_id"]))
         console.print(
-            f"[yellow]…[/yellow] proposed protection change {change['change_id']} on "
+            f"[yellow]…[/yellow] proposed protection change {escape(change['change_id'])} on "
             f"'{escape(label)}' ({_describe_change(change)}); "
             f"proposed_by={escape(str(change['proposed_by']))}.\n"
-            f"  The label stays protected until {change['base_required_approvals']} "
+            f"  The label stays protected until {escape(change['base_required_approvals'])} "
             "distinct checker(s) approve (maker-checker, ADR-0114): run "
             f"[bold]{escape(approve)}[/bold] "
             "as a different identity.",
@@ -499,7 +499,7 @@ def label_protect_cmd(
     if record["protected"]:
         console.print(
             f"[green]✓[/green] '{escape(label)}' on '{escape(asset_name)}' is now protected "
-            f"(required approvals: {record['required_approvals']}). Moves need "
+            f"(required approvals: {escape(record['required_approvals'])}). Moves need "
             "'nova label propose-move' + 'nova label approve-move' by a "
             "second principal."
         )
@@ -576,7 +576,7 @@ def label_propose_move_cmd(
     archived = _archived_suffix(version_status(asset_name, record["proposed_version"]))
     approve = nova_command("nova label approve-move", asset, label, str(record["move_id"]))
     console.print(
-        f"[green]✓[/green] proposed move {record['move_id']}: "
+        f"[green]✓[/green] proposed move {escape(record['move_id'])}: "
         f"{escape(label)} {escape(str(previous))} → "
         f"{escape(str(record['proposed_version']))}{escape(archived)} "
         f"(proposed_by={escape(str(record['proposed_by']))})\n"

@@ -97,7 +97,7 @@ def _load_events(capsule: Path) -> list[MemoryOperationEvent]:
         # stderr, not stdout: a warning interleaved into `-o json` output
         # makes the payload unparseable for the caller piping it.
         err_console.print(
-            f"[yellow]warning:[/yellow] skipped {skipped} unreadable line(s) in "
+            f"[yellow]warning:[/yellow] skipped {safe(skipped)} unreadable line(s) in "
             f"{safe(MEMORY_EVENTS_FILE)}",
             style="dim",
         )
@@ -209,7 +209,7 @@ def memory_trace(
     console.print(f"[bold]memory:{safe(key)}[/bold]")
     if not writers and not readers:
         console.print(
-            f"  no recorded operations on this key in the {searched} capsule(s) "
+            f"  no recorded operations on this key in the {safe(searched)} capsule(s) "
             "searched",
             style="dim",
         )
@@ -221,7 +221,7 @@ def memory_trace(
     for run_id in readers or ["—"]:
         console.print(f"    {safe(run_id)}")
     console.print(
-        f"  searched {searched} capsule(s); "
-        f"{record['capsules_with_memory_operations']} carried memory operations",
+        f"  searched {safe(searched)} capsule(s); "
+        f"{safe(record['capsules_with_memory_operations'])} carried memory operations",
         style="dim",
     )

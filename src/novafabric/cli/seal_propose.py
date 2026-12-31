@@ -406,13 +406,13 @@ def seal_sign_cmd(
         identity = _extract_identity(bundle_dict)
         rekor_log_index = _extract_rekor_log_index(bundle_dict)
 
-        console.print(f"[green]Sigstore bundle stored:[/green] {bundle_path}")
+        console.print(f"[green]Sigstore bundle stored:[/green] {escape(bundle_path)}")
         _say_trust_flags(manifest_path)
-        console.print(f"  capsule_id:      {effective_capsule_id}")
+        console.print(f"  capsule_id:      {escape(effective_capsule_id)}")
         if identity:
-            console.print(f"  identity:        {identity}")
+            console.print(f"  identity:        {escape(identity)}")
         if rekor_log_index is not None:
-            console.print(f"  rekor_log_index: {rekor_log_index}")
+            console.print(f"  rekor_log_index: {escape(rekor_log_index)}")
         from novafabric.trust.novaseal.sigstore_signer import SIGSTORE_PAYLOAD_FILES
 
         # `nova verify` takes a capsule directory, and reads these files of it.
@@ -540,10 +540,10 @@ def seal_propose_cmd(
     bundle_store = _bundle_store(data_dir)
     proposal_uuid = bundle_store.put_proposal(capsule_id, envelope)
 
-    console.print(f"[green]Proposal created:[/green] {proposal_uuid}")
-    console.print(f"  capsule: {capsule_id}")
+    console.print(f"[green]Proposal created:[/green] {escape(proposal_uuid)}")
+    console.print(f"  capsule: {escape(capsule_id)}")
     console.print(f"  proposer: {_shown(proposer_subject)}")
-    console.print(f"  policy version: {policy_version}")
+    console.print(f"  policy version: {escape(policy_version)}")
     approve = nova_command(
         "nova seal approve",
         proposal_uuid,
@@ -721,11 +721,11 @@ def seal_approve_cmd(
     from novafabric.promote.rekor_client import maybe_publish
     log_uuid = maybe_publish(approval_envelope)
 
-    console.print(f"[green]Approval recorded:[/green] {approval_uuid}")
-    console.print(f"  capsule: {capsule_id}")
+    console.print(f"[green]Approval recorded:[/green] {escape(approval_uuid)}")
+    console.print(f"  capsule: {escape(capsule_id)}")
     console.print(f"  approver: {_shown(approver_subject)}")
     if log_uuid:
-        console.print(f"  rekor log:  {log_uuid}")
+        console.print(f"  rekor log:  {escape(log_uuid)}")
     verify = nova_command(
         "nova seal verify",
         capsule_ref,
@@ -1040,8 +1040,8 @@ def seal_bypass_cmd(
         )
     elif hours > max_hours:
         err_console.print(
-            f"[red]Error:[/red] --duration is {hours}h but the latest promotion policy "
-            f"allows a bypass of at most {max_hours}h; nova seal verify would ignore it. "
+            f"[red]Error:[/red] --duration is {escape(hours)}h but the latest promotion policy "
+            f"allows a bypass of at most {escape(max_hours)}h; nova seal verify would ignore it. "
             "No bypass was created."
         )
         raise typer.Exit(code=1)
@@ -1135,12 +1135,12 @@ def seal_bypass_cmd(
     # Optionally push to Rekor
     log_uuid = maybe_publish(envelope)
 
-    console.print(f"[green]Bypass created:[/green] {bypass_uuid}")
-    console.print(f"  capsule:     {capsule_id}")
+    console.print(f"[green]Bypass created:[/green] {escape(bypass_uuid)}")
+    console.print(f"  capsule:     {escape(capsule_id)}")
     console.print(f"  authorized:  {_shown(authorized_by)}")
-    console.print(f"  valid until: {valid_until_str}")
+    console.print(f"  valid until: {escape(valid_until_str)}")
     if log_uuid:
-        console.print(f"  rekor log:   {log_uuid}")
+        console.print(f"  rekor log:   {escape(log_uuid)}")
     verify = nova_command(
         "nova seal verify",
         capsule_ref,
@@ -1341,10 +1341,10 @@ def log_verify_cmd(
     console.print(
         f"Merkle log: {escape(redact_location(resolved_db))}  \\[backend: {escape(backend)}]"
     )
-    console.print(f"  Leaves:      {result.leaf_count}")
-    console.print(f"  Root version: v{result.root_version}  (ADR-0313)")
+    console.print(f"  Leaves:      {escape(result.leaf_count)}")
+    console.print(f"  Root version: v{escape(result.root_version)}  (ADR-0313)")
     if result.root_hash:
-        console.print(f"  Root hash:   {result.root_hash[:32]}…")
+        console.print(f"  Root hash:   {escape(result.root_hash[:32])}…")
     elif result.leaf_count:
         console.print("  Root hash:   (none: an entry has an unreadable hash)")
     else:
@@ -1396,9 +1396,9 @@ def log_verify_cmd(
             )
         old_root = claimed_old
         console.print(
-            f"    scheme:    {proof['scheme']}"
+            f"    scheme:    {escape(proof['scheme'])}"
         )
-        console.print(f"    old root:  {old_root[:32]}…")
+        console.print(f"    old root:  {escape(old_root[:32])}…")
         if "path" in proof:
             console.print(f"    proof size: {len(proof['path'])} hashes (RFC 9162 path)")
         else:
@@ -1443,7 +1443,7 @@ def ratchet_init_cmd(
         raise typer.Exit(code=1) from exc
     console.print(
         f"[green]✓[/green] Ratchet initialised for node {escape(state.node_id)} "
-        f"(epoch {state.epoch})"
+        f"(epoch {escape(state.epoch)})"
     )
 
 
@@ -1472,7 +1472,7 @@ def ratchet_rotate_cmd(
         console.print(f"[red]✗[/red] {escape(str(exc))}")
         raise typer.Exit(code=1) from exc
     console.print(
-        f"[green]✓[/green] Rotated node {escape(state.node_id)} to epoch {state.epoch}; "
+        f"[green]✓[/green] Rotated node {escape(state.node_id)} to epoch {escape(state.epoch)}; "
         "previous chain key erased (best-effort)"
     )
 
@@ -1502,6 +1502,6 @@ def ratchet_status_cmd(
         console.print(f"[red]✗[/red] {escape(str(exc))}")
         raise typer.Exit(code=1) from exc
     console.print(f"node:    {escape(state.node_id)}")
-    console.print(f"epoch:   {state.epoch}")
+    console.print(f"epoch:   {escape(state.epoch)}")
     console.print(f"rotated: {escape(str(state.rotated_at))}")
-    console.print(f"registry epochs: {[r.epoch for r in records]}")
+    console.print(f"registry epochs: {escape([r.epoch for r in records])}")

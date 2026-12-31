@@ -86,8 +86,8 @@ def export_rai_scorecard_cmd(
     s = scorecard.summary
     console.print(
         "RAI scorecard (coverage, not a score):  "
-        f"supported={s['supported']} partial={s['partial']} "
-        f"unsupported={s['unsupported']} n/a={s['not_applicable']}"
+        f"supported={escape(s['supported'])} partial={escape(s['partial'])} "
+        f"unsupported={escape(s['unsupported'])} n/a={escape(s['not_applicable'])}"
     )
     for cell in scorecard.cells:
         mark = _MARK.get(cell.coverage.value, "?")

@@ -84,7 +84,7 @@ def cost_usage_breakdown_cmd(
 
     console.print(
         f"Token usage breakdown (composition — not cost): "
-        f"{breakdown.counted_tokens} summed over reported categories"
+        f"{safe(breakdown.counted_tokens)} summed over reported categories"
     )
     console.print(
         "Categories can overlap, so this is not a distinct or billable token count; "
@@ -98,7 +98,8 @@ def cost_usage_breakdown_cmd(
             f"  cached_tokens / input_tokens: {breakdown.cached_read_ratio * 100:.1f}%"
         )
     console.print(
-        f"  reasoning: {breakdown.has_reasoning_tokens}  multimodal: {breakdown.is_multimodal}"
+        f"  reasoning: {safe(breakdown.has_reasoning_tokens)}  multimodal: "
+        f"{safe(breakdown.is_multimodal)}"
     )
 
     raise typer.Exit(0)

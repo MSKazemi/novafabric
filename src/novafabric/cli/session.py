@@ -192,7 +192,7 @@ def add_cmd(
         raise typer.Exit(code=1) from exc
     console.print(
         f"[green]✓[/green] Added run {escape(member.run_id)} to session {escape(session_id)} "
-        f"as turn {member.sequence}"
+        f"as turn {escape(member.sequence)}"
     )
 
 
@@ -231,7 +231,7 @@ def list_cmd(
     listing = list_sessions_fast(root=session_dir)
     if listing.index_status in ("stale", "corrupt", "version_mismatch"):
         err.print(
-            f"[dim]Session index {listing.index_status} ({escape(str(listing.detail))}); "
+            f"[dim]Session index {escape(listing.index_status)} ({escape(str(listing.detail))}); "
             "listed by directory scan. Run `nova session reindex` to rebuild.[/dim]"
         )
     manifests = listing.manifests
@@ -355,8 +355,9 @@ def export_cmd(
         emit_json(report.model_dump_json())
         return
     console.print(
-        f"[green]✓[/green] Bundled session {escape(session_id)}: {report.members} member(s), "
-        f"{report.files} file(s) → {escape(str(report.path))}",
+        f"[green]✓[/green] Bundled session {escape(session_id)}: {escape(report.members)} "
+        f"member(s), "
+        f"{escape(report.files)} file(s) → {escape(str(report.path))}",
         soft_wrap=True,
     )
     console.print(f"[dim]archive {escape(report.archive_sha256)}[/dim]")
@@ -384,8 +385,8 @@ def verify_bundle_cmd(
         # "x[/x].json" prints literally instead of crashing Rich's markup parser.
         console.print(f"Session bundle verification: {escape(bundle.name)}")
         console.print(
-            f"  session: {escape(report.session_id or '-')}  members: {report.members}  "
-            f"files checked: {report.files_checked}"
+            f"  session: {escape(report.session_id or '-')}  members: {escape(report.members)}  "
+            f"files checked: {escape(report.files_checked)}"
         )
         for problem in report.problems:
             console.print(f"    [red]✗[/red] {escape(problem)}")
@@ -425,7 +426,7 @@ def import_cmd(
         raise typer.Exit(code=1) from exc
     console.print(
         f"[green]✓[/green] Imported session {escape(result.session_id)} "
-        f"({result.members} member(s)) → {escape(str(result.session_dir))}"
+        f"({escape(result.members)} member(s)) → {escape(str(result.session_dir))}"
     )
 
 
@@ -527,9 +528,9 @@ def show_cmd(
             "turn(s) could not be read)"
         )
     console.print(
-        f"turns={stats.turns}  resolved={stats.resolved}  "
-        f"missing={stats.missing}  tampered={stats.tampered}  "
-        f"duration={duration}  tokens={tokens}  cost={cost}",
+        f"turns={escape(stats.turns)}  resolved={escape(stats.resolved)}  "
+        f"missing={escape(stats.missing)}  tampered={escape(stats.tampered)}  "
+        f"duration={escape(duration)}  tokens={escape(tokens)}  cost={escape(cost)}",
         soft_wrap=True,
     )
 
@@ -817,14 +818,14 @@ def replay_cmd(
             console.print(escape(result.notes), style="yellow", highlight=False)
         if result.range is not None:
             console.print(
-                f"[dim]Sub-range: turns {result.range[0]}..{result.range[1]} "
+                f"[dim]Sub-range: turns {escape(result.range[0])}..{escape(result.range[1])} "
                 "(verdict covers this slice only)[/dim]"
             )
         not_replayed = result.turns_selected - len(result.turns)
         if not_replayed:
             console.print(
-                f"[yellow]Halted after turn {result.turns[-1].sequence}: "
-                f"{not_replayed} later turn(s) not replayed.[/yellow]"
+                f"[yellow]Halted after turn {escape(result.turns[-1].sequence)}: "
+                f"{escape(not_replayed)} later turn(s) not replayed.[/yellow]"
             )
         verdict_style = {
             "reproduced": "green",
@@ -834,7 +835,7 @@ def replay_cmd(
         }[result.whole_session_verdict]
         console.print(
             f"whole_session_verdict: "
-            f"[{verdict_style}]{result.whole_session_verdict}[/{verdict_style}]"
+            f"[{escape(verdict_style)}]{escape(result.whole_session_verdict)}[/{escape(verdict_style)}]"
         )
         console.print(
             f"[dim]Session replay result written: {escape(str(result_path))}[/dim]", soft_wrap=True

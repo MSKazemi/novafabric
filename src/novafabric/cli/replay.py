@@ -562,7 +562,7 @@ def replay_cmd(
     result_path = base / result.replay_id
     console.print(
         f"{status_icon} Replay written: {escape(str(result_path))}  "
-        f"(replay_id={result.replay_id}  mode={result.mode})",
+        f"(replay_id={escape(result.replay_id)}  mode={escape(result.mode)})",
         soft_wrap=True,
     )
 
@@ -571,7 +571,7 @@ def replay_cmd(
     if result.mode == "exact" and result.exact_eligible is not None:
         if result.exact_eligible:
             console.print(
-                f"  eligible for exact replay ({result.exact_hash_count or 0} "
+                f"  eligible for exact replay ({escape(result.exact_hash_count or 0)} "
                 "model request(s) with inputs)"
             )
         else:
@@ -620,11 +620,11 @@ def replay_cmd(
         )
         console.print(
             "  tool calls (MCP call_tool, record.tool, ADK, Agents SDK, LangChain, Pydantic AI): "
-            f"{result.tool_calls_mocked} of "
-            f"{result.tool_calls_available or 0} served, "
-            f"{result.tool_calls_live or 0} live, "
-            f"{result.tool_calls_unmatched or 0} unmatched; "
-            f"{not_intercepted} recorded on surfaces replay does not intercept"
+            f"{escape(result.tool_calls_mocked)} of "
+            f"{escape(result.tool_calls_available or 0)} served, "
+            f"{escape(result.tool_calls_live or 0)} live, "
+            f"{escape(result.tool_calls_unmatched or 0)} unmatched; "
+            f"{escape(not_intercepted)} recorded on surfaces replay does not intercept"
         )
         contract = result.replay_contract or {}
         echoed = (contract.get("tool_calls_mocked_by_source") or {}).get("model-request-echo")
@@ -632,7 +632,7 @@ def replay_cmd(
             # ADR-0306 r3: results the record did not keep, recovered from the
             # next recorded model request under the recorded digest.
             console.print(
-                f"  {echoed} of the served tool results came from the next recorded "
+                f"  {escape(echoed)} of the served tool results came from the next recorded "
                 "model request (matched to the recorded result digest)"
             )
         # Name every tool call that ran live, as the dry run names each [LIVE] call.
@@ -711,7 +711,7 @@ def replay_cmd(
     if result.divergence_reason:
         colour = "red" if result.status == "failure" else "yellow"
         said = visible(result.divergence_reason)
-        console.print(f"  [{colour}]divergence: {escape(said)}[/{colour}]")
+        console.print(f"  [{escape(colour)}]divergence: {escape(said)}[/{escape(colour)}]")
     if permissive and result.mode == "mocked":
         contract = result.replay_contract or {}
         _print_model_calls(

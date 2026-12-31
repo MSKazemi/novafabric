@@ -208,9 +208,9 @@ def create(
     else:
         sig_line = f"[yellow]unsigned[/yellow] — {manifest.signing_detail}"
 
-    console.print(f"[green]✓[/green] Backup set written: {result.archive_path}")
-    console.print(f"  set_id:  {manifest.set_id}")
-    console.print(f"  profile: {manifest.profile}")
+    console.print(f"[green]✓[/green] Backup set written: {escape(result.archive_path)}")
+    console.print(f"  set_id:  {escape(manifest.set_id)}")
+    console.print(f"  profile: {escape(manifest.profile)}")
     console.print(f"  members: {len(manifest.members)}")
     console.print(f"  signing: {sig_line}")
     if profile == "manifest" and wal_db is None:
@@ -333,7 +333,7 @@ def verify(
     if result.signer_pinned is True:
         console.print(
             "Signing: [green]DSSE signature valid[/green] and made with the pinned "
-            f"signer key\n         signer key {result.pinned_signer_fingerprint}",
+            f"signer key\n         signer key {escape(result.pinned_signer_fingerprint)}",
             soft_wrap=True,
         )
     elif result.signature_verified is True:
@@ -342,7 +342,7 @@ def verify(
         signers = ", ".join(result.signer_fingerprints) or "(key could not be read)"
         console.print(
             "Signing: [green]DSSE signature valid[/green] under the key the set carries\n"
-            f"         signer key {signers}\n"
+            f"         signer key {escape(signers)}\n"
             "         This does not show who signed it: compare the signer key with your "
             "signing certificate's (docs/cli-reference.md, nova backup verify).",
             soft_wrap=True,
@@ -518,7 +518,7 @@ def restore_cmd(
         console.print(f"Pre-existing data moved aside: {escape(result.moved_aside)}")
     for step in result.steps:
         mark = "[green]✓[/green]" if step.ok else "[red]✗[/red]"
-        console.print(f"  {mark} {step.name}: {escape(step.detail)}")
+        console.print(f"  {mark} {escape(step.name)}: {escape(step.detail)}")
         if step.command:  # unfolded and unstyled, so that it can be pasted
             console.print(
                 step.command, soft_wrap=True, markup=False, highlight=False, emoji=False

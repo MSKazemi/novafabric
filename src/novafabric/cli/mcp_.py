@@ -124,8 +124,8 @@ def scan_cmd(
 
     console.print(table)
     console.print(f"\nTools scanned: {len(report.tools)}")
-    console.print(f"Overall risk level: [bold]{report.overall_risk_level}[/bold]")
-    console.print(f"Total findings: {report.total_findings}")
+    console.print(f"Overall risk level: [bold]{escape(report.overall_risk_level)}[/bold]")
+    console.print(f"Total findings: {escape(report.total_findings)}")
     _print_incomplete(report.incomplete)
 
     if fail:
@@ -174,9 +174,9 @@ def risk_report_cmd(
     console.print(
         f"\n[bold]MCP Risk Report — {_shown(report.server_name)}[/bold]", soft_wrap=True
     )
-    console.print(f"Overall risk level: [bold]{report.overall_risk_level}[/bold]")
+    console.print(f"Overall risk level: [bold]{escape(report.overall_risk_level)}[/bold]")
     console.print(f"Total tools scanned: {len(report.tools)}")
-    console.print(f"Total findings: {report.total_findings}")
+    console.print(f"Total findings: {escape(report.total_findings)}")
     _print_incomplete(report.incomplete)
 
     for tool in report.tools:
@@ -187,7 +187,10 @@ def risk_report_cmd(
             soft_wrap=True,
         )
         for f in tool.findings:
-            console.print(f"    [{f.severity.value}] {f.category.value} — {_shown(f.message)}")
+            console.print(
+                f"    [{escape(f.severity.value)}] {escape(f.category.value)} — "
+                f"{_shown(f.message)}"
+            )
             console.print(f"      Evidence: {_shown(f.evidence)}", soft_wrap=True)
 
 

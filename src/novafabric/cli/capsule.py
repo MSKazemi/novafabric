@@ -244,7 +244,7 @@ def capsule_delete(
                         )
                     console.print(
                         "[red]Deletion blocked:[/red] "
-                        f"{escape(str(exc).removeprefix('Deletion blocked: '))}{hint}",
+                        f"{escape(str(exc).removeprefix('Deletion blocked: '))}{escape(hint)}",
                         soft_wrap=True,
                     )
                     core.audit_index_event(
@@ -313,7 +313,7 @@ def capsule_delete(
         conn.close()
 
     if core.capsule_exists(store, capsule_id):  # defensive: never report a non-effect
-        console.print(f"[red]Delete failed:[/red] {capsule_id} is still present.")
+        console.print(f"[red]Delete failed:[/red] {escape(capsule_id)} is still present.")
         raise typer.Exit(code=1)
 
     try:
@@ -361,11 +361,14 @@ def capsule_delete(
             err=True,
         )
         raise typer.Exit(code=1) from None
-    console.print(f"[green]Deleted capsule:[/green] {capsule_id} from registry '{registry}'")
+    console.print(
+        f"[green]Deleted capsule:[/green] {escape(capsule_id)} from registry "
+        f"'{escape(registry)}'"
+    )
     if outcome.residue:
         console.print(
             f"[yellow]Note:[/yellow] the capsule is gone from the store and index; "
-            f"leftover bytes at {outcome.residue} are removed by a later delete.",
+            f"leftover bytes at {escape(outcome.residue)} are removed by a later delete.",
             soft_wrap=True,
         )
     if left:

@@ -120,7 +120,7 @@ def timeline_cmd(
         raise typer.Exit(exit_code)
 
     # Normative per NF-231-240: every exported artifact carries the line.
-    console.print(f"[dim]{timeline.honesty_line}[/dim]")
+    console.print(f"[dim]{safe(timeline.honesty_line)}[/dim]")
     console.print(
         f"Forensic timeline: incident {safe(timeline.incident_id)}  "
         f"({len(timeline.events)} event(s), {len(timeline.gaps)} gap(s))"
@@ -139,7 +139,7 @@ def timeline_cmd(
     else:
         verified = len(timeline.source_checks) - len(unverified)
         console.print(
-            f"Source capsules: {verified} of {len(timeline.source_checks)} verified."
+            f"Source capsules: {safe(verified)} of {len(timeline.source_checks)} verified."
         )
         for check in timeline.source_checks:
             detail = f"  {check.detail}" if check.detail else ""

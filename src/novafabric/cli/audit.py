@@ -132,7 +132,7 @@ def _load_engine(
         raise typer.Exit(code=2) from exc
     if not capsule.is_dir():
         console.print(
-            f"[red]x[/red] no capsule {capsule_id!r} under {capsules_dir}",
+            f"[red]x[/red] no capsule {escape(repr(capsule_id))} under {escape(capsules_dir)}",
             markup=True, highlight=False,
         )
         raise typer.Exit(code=2)
@@ -164,7 +164,7 @@ def _print_findings(report: AuditReport) -> None:
             continue
         label = "[red]Finding[/red]  " if finding.blocking else "[yellow]Notice[/yellow]   "
         console.print(
-            f"  {label}: {finding.code} — capsule "
+            f"  {label}: {escape(finding.code)} — capsule "
             f"{escape(finding.capsule_id)}: {escape(finding.message)}",
             soft_wrap=True,  # one finding, one line: a piped report is read by line
         )
@@ -183,14 +183,14 @@ def _print_findings(report: AuditReport) -> None:
 
 def _print_report_summary(report: AuditReport) -> None:
     console.print(
-        f"\n[bold]Audit Report[/bold]  [dim]{report.report_id}[/dim]"
+        f"\n[bold]Audit Report[/bold]  [dim]{escape(report.report_id)}[/dim]"
     )
     console.print(
-        f"  Profile  : [cyan]{report.profile_name}[/cyan]  "
-        f"([dim]{report.framework} {report.profile_id}[/dim])"
+        f"  Profile  : [cyan]{escape(report.profile_name)}[/cyan]  "
+        f"([dim]{escape(report.framework)} {escape(report.profile_id)}[/dim])"
     )
-    console.print(f"  Data dir : {report.data_dir}")
-    console.print(f"  Capsules : {report.capsule_count}")
+    console.print(f"  Data dir : {escape(report.data_dir)}")
+    console.print(f"  Capsules : {escape(report.capsule_count)}")
     console.print(
         f"  Controls : {report.total_controls} total  "
         f"[green]{report.covered_controls} covered[/green]  "
@@ -206,14 +206,15 @@ def _print_report_summary(report: AuditReport) -> None:
     colour = "green" if report.overall_score >= 0.8 else (
         "yellow" if report.overall_score >= 0.5 else "red"
     )
-    console.print(f"  Score    : [{colour}]{score_pct}[/{colour}]")
+    console.print(f"  Score    : [{escape(colour)}]{escape(score_pct)}[/{escape(colour)}]")
     if report.findings:
         _print_findings(report)
     # "verified" alone read as "the capsules are sealed": the flag is "at least one",
     # and an unsealed capsule is not a finding. Say how many (a fresh scan always
     # sets the count).
     console.print(
-        f"  Seals    : {report.sealed_capsule_count or 0} of {report.capsule_count} capsules "
+        f"  Seals    : {escape(report.sealed_capsule_count or 0)} of "
+        f"{escape(report.capsule_count)} capsules "
         "carry a seal that verifies and covers their evidence (signer self-asserted)"
     )
     console.print()
@@ -388,7 +389,7 @@ def audit_report(
 
     if output is not None:
         output.write_text(content, encoding="utf-8")
-        console.print(f"[green]ok[/green] Report written to {output}")
+        console.print(f"[green]ok[/green] Report written to {escape(output)}")
     else:
         typer.echo(content)
 
@@ -425,16 +426,16 @@ def audit_verify(
         raise typer.Exit(code=1) from exc
 
     console.print(
-        f"[green]ok[/green] Report {report.report_id} is well-formed "
+        f"[green]ok[/green] Report {escape(report.report_id)} is well-formed "
         "(schema check only — the report is not signed)."
     )
     console.print(
-        f"  Profile  : {report.profile_name}  ({report.framework})"
+        f"  Profile  : {escape(report.profile_name)}  ({escape(report.framework)})"
     )
-    console.print(f"  Generated: {report.generated_at.isoformat()}")
+    console.print(f"  Generated: {escape(report.generated_at.isoformat())}")
     console.print(
         f"  Score    : {report.overall_score * 100:.1f}%  "
-        f"({report.covered_controls}/{report.total_controls} controls covered)"
+        f"({escape(report.covered_controls)}/{escape(report.total_controls)} controls covered)"
     )
     console.print(f"  Meaning  : {safe(COVERED_MEANING)}", soft_wrap=True)
     if report.sealed_capsule_count is not None:
@@ -447,7 +448,7 @@ def audit_verify(
     else:
         seal_claim = "no capsule with a seal that verified"
     console.print(
-        f"  Seals    : {seal_claim} — claimed by the report, not re-checked here; "
+        f"  Seals    : {escape(seal_claim)} — claimed by the report, not re-checked here; "
         "nova audit map recomputes it"
     )
 
@@ -524,12 +525,12 @@ def audit_bundle(
     files_added = len(evidence)
 
     console.print(
-        f"[green]ok[/green] Audit bundle written to [cyan]{output}[/cyan]  "
-        f"({files_added} evidence files, {len(contributing_ids)} capsules)"
+        f"[green]ok[/green] Audit bundle written to [cyan]{escape(output)}[/cyan]  "
+        f"({escape(files_added)} evidence files, {len(contributing_ids)} capsules)"
     )
     console.print(
         f"     Score: {report.overall_score * 100:.1f}%  "
-        f"({report.covered_controls}/{report.total_controls} controls covered)"
+        f"({escape(report.covered_controls)}/{escape(report.total_controls)} controls covered)"
     )
     console.print(f"     {safe(COVERED_MEANING)}", soft_wrap=True)
 
@@ -577,15 +578,15 @@ def audit_coverage(
     colour = "green" if report.overall_score >= threshold else "red"
 
     console.print(
-        f"[{colour}]{score_pct:.1f}%[/{colour}]  coverage  "
+        f"[{escape(colour)}]{score_pct:.1f}%[/{escape(colour)}]  coverage  "
         f"(threshold: {threshold_pct:.1f}%  |  "
-        f"profile: {report.profile_name})"
+        f"profile: {escape(report.profile_name)})"
     )
     console.print(
-        f"  {report.covered_controls} covered  "
-        f"{report.partial_controls} partial  "
-        f"{report.missing_controls} missing  "
-        f"/ {report.total_controls} total controls"
+        f"  {escape(report.covered_controls)} covered  "
+        f"{escape(report.partial_controls)} partial  "
+        f"{escape(report.missing_controls)} missing  "
+        f"/ {escape(report.total_controls)} total controls"
     )
     console.print(f"  {safe(COVERED_MEANING)}", soft_wrap=True)
 
@@ -602,8 +603,8 @@ def audit_coverage(
             for cov in missing:
                 colour = _status_colour(cov.status)
                 console.print(
-                    f"  [{colour}]{cov.status:8s}[/{colour}] "
-                    f"{cov.control_id}  {cov.control_title}"
+                    f"  [{escape(colour)}]{escape(format(cov.status, '8s'))}[/{escape(colour)}] "
+                    f"{escape(cov.control_id)}  {escape(cov.control_title)}"
                 )
         raise typer.Exit(code=1)
 

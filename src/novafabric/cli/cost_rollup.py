@@ -150,7 +150,7 @@ def cost_rollup_cmd(
     for hop in report.hops:
         grantees = ", ".join(hop.grantees) or "-"
         console.print(
-            f"  {'  ' * hop.depth}{escape(hop.agent_id)}  "
+            f"  {escape('  ' * hop.depth)}{escape(hop.agent_id)}  "
             f"self={safe(_money(hop.self_cost, cur))}  "
             f"subtree={safe(_money(hop.subtree_cost, cur))}  grantees={escape(f'[{grantees}]')}"
         )
@@ -162,7 +162,7 @@ def cost_rollup_cmd(
         f"Conservation: root_subtree={safe(_money(cons.root_subtree_cost, cur))}  "
         f"run_total={safe(_money(cons.run_total_cost, cur))}  "
         f"unchained={safe(_money(cons.unchained_cost, cur))}  "
-        f"unattributed={safe(_money(cons.unattributed_cost, cur))}  ok={cons.ok}"
+        f"unattributed={safe(_money(cons.unattributed_cost, cur))}  ok={escape(cons.ok)}"
     )
     for finding in report.findings:
         console.print(

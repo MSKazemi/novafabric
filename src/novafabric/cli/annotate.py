@@ -96,7 +96,7 @@ def _item_json(item: QueueItem) -> str:
 def _print_item(item: QueueItem) -> None:
     style = _STATE_STYLE.get(item.state.value, "white")
     console.print(
-        f"item {safe(item.item_id)}  [{style}]{safe(item.state.value)}[/{style}]  "
+        f"item {safe(item.item_id)}  [{safe(style)}]{safe(item.state.value)}[/{safe(style)}]  "
         f"subject={safe(item.subject)}  kind={safe(item.subject_kind)}"
     )
     if item.assignee:
@@ -211,7 +211,7 @@ def queue_create(
         return
     checker_note = " (maker-checker)" if queue.require_checker else ""
     console.print(
-        f"[green]Created[/green] queue [bold]{safe(queue.name)}[/bold]{checker_note}\n"
+        f"[green]Created[/green] queue [bold]{safe(queue.name)}[/bold]{safe(checker_note)}\n"
         f"  queue_id={safe(queue.queue_id)}\n  criteria: {safe(', '.join(queue.criteria))}"
     )
     if queue.seal:
@@ -592,10 +592,10 @@ def queue_populate(
     else:
         prefix = "[yellow]Would enqueue[/yellow]" if dry_run else "[green]Enqueued[/green]"
         console.print(
-            f"{prefix} {summary['added']} item(s) on queue {safe(summary['queue'])}\n"
-            f"  scanned={summary['scanned']} matched={summary['matched']} "
-            f"already-present={summary['skipped_existing']} "
-            f"sampled-out={summary['skipped_sample']}"
+            f"{prefix} {safe(summary['added'])} item(s) on queue {safe(summary['queue'])}\n"
+            f"  scanned={safe(summary['scanned'])} matched={safe(summary['matched'])} "
+            f"already-present={safe(summary['skipped_existing'])} "
+            f"sampled-out={safe(summary['skipped_sample'])}"
         )
     failed = False
     for key, reason, kind in (

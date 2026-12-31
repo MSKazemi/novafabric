@@ -114,7 +114,7 @@ def _emit_json(payload: dict[str, Any]) -> None:
 
 
 def _notice() -> None:
-    console.print(f"[dim]{CONSENT_NOTICE}[/dim]", highlight=False)
+    console.print(f"[dim]{escape(CONSENT_NOTICE)}[/dim]", highlight=False)
 
 
 def _default_consent_id(subject: str, purpose: str, scope: list[str], given_at: str) -> str:
@@ -213,11 +213,12 @@ def consent_record(
     else:
         verb = "Would record" if dry_run else "Recorded"
         console.print(
-            f"{verb} consent {escape(receipt.consent_id)} for {escape(receipt.subject_ref)}: "
+            f"{escape(verb)} consent {escape(receipt.consent_id)} for "
+            f"{escape(receipt.subject_ref)}: "
             f"purpose={escape(receipt.purpose)} action={escape(','.join(receipt.action))}",
             highlight=False,
         )
-        console.print(f"  receipt_digest {receipt.receipt_digest}", highlight=False)
+        console.print(f"  receipt_digest {escape(receipt.receipt_digest)}", highlight=False)
         if not dry_run:
             console.print(
                 "  capsule.yaml rewritten: re-issue any seal or signature over this capsule.",
@@ -284,12 +285,13 @@ def consent_withdraw(
     else:
         verb = "Would withdraw" if dry_run else "Withdrew"
         console.print(
-            f"{verb} consent {escape(receipt.consent_id)} for {escape(receipt.subject_ref)} "
-            f"at {receipt.withdrawn_at}",
+            f"{escape(verb)} consent {escape(receipt.consent_id)} for "
+            f"{escape(receipt.subject_ref)} "
+            f"at {escape(receipt.withdrawn_at)}",
             highlight=False,
         )
         console.print(
-            f"  receipt_digest {receipt.receipt_digest} (unchanged; excludes withdrawn_at)",
+            f"  receipt_digest {escape(receipt.receipt_digest)} (unchanged; excludes withdrawn_at)",
             highlight=False,
         )
         if not dry_run:
@@ -326,14 +328,14 @@ def consent_show(
         for i, r in loaded.records:
             state = f"withdrawn_at={r.withdrawn_at}" if r.withdrawn_at else "not withdrawn"
             console.print(
-                f"  [{i}] {escape(r.consent_id)} subject={escape(r.subject_ref)} "
+                f"  [{escape(i)}] {escape(r.consent_id)} subject={escape(r.subject_ref)} "
                 f"purpose={escape(r.purpose)} action={escape(','.join(r.action))} "
-                f"given_at={r.given_at} expiry={r.expiry or '-'} "
-                f"withdrawable={r.withdrawable} {state}",
+                f"given_at={escape(r.given_at)} expiry={escape(r.expiry or '-')} "
+                f"withdrawable={escape(r.withdrawable)} {escape(state)}",
                 highlight=False,
             )
         for d in loaded.defects:
-            console.print(f"  [red]DEFECT[/red] consent entry {d.index}: {d.error}")
+            console.print(f"  [red]DEFECT[/red] consent entry {escape(d.index)}: {escape(d.error)}")
         _notice()
     raise typer.Exit(EXIT_DEFECTIVE if loaded.defects else EXIT_OK)
 
@@ -377,15 +379,20 @@ def consent_verify(
         for v in result.verdicts:
             label = "[green]OK[/green]" if v.ok else "[red]DEFECTIVE[/red]"
             console.print(
-                f"  {label} [{v.index}] {escape(v.consent_id)} digest_matches={v.digest_matches} "
-                f"turn_resolves={v.turn_resolves} duplicate_id={v.duplicate_id} "
-                f"withdrawn={v.withdrawn}",
+                f"  {label} [{escape(v.index)}] {escape(v.consent_id)} "
+                f"digest_matches={escape(v.digest_matches)} "
+                f"turn_resolves={escape(v.turn_resolves)} duplicate_id={escape(v.duplicate_id)} "
+                f"withdrawn={escape(v.withdrawn)}",
                 highlight=False,
             )
         for d in result.defects:
-            console.print(f"  [red]DEFECT[/red] consent entry {d.index}: {d.error}")
-        console.print(f"capsule.yaml {manifest.digest} ({BINDING_NOTE})", highlight=False)
-        console.print(f"Status: {status}", highlight=False)
+            console.print(f"  [red]DEFECT[/red] consent entry {escape(d.index)}: {escape(d.error)}")
+        console.print(
+            f"capsule.yaml {escape(manifest.digest)} "
+            f"({escape(BINDING_NOTE)})",
+            highlight=False
+        )
+        console.print(f"Status: {escape(status)}", highlight=False)
         _notice()
     code = {"ok": EXIT_OK, "defective": EXIT_DEFECTIVE, "empty": EXIT_NOTHING}[status]
     raise typer.Exit(code)
@@ -450,7 +457,7 @@ def consent_attest(
         _emit_json({"attestation": str(dest), "keyid": signer.keyid, "run_id": run_id})
     else:
         console.print(f"Wrote consent attestation {escape(str(dest))}", highlight=False)
-        console.print(f"  keyid {signer.keyid}", highlight=False)
+        console.print(f"  keyid {escape(signer.keyid)}", highlight=False)
         _notice()
     raise typer.Exit(EXIT_OK)
 
@@ -494,10 +501,10 @@ def consent_verify_attestation(
     else:
         for c in result.checks:
             label = "[green]OK[/green]" if c.ok else "[red]FAIL[/red]"
-            console.print(f"  {label} {c.name} {escape(c.detail)}", highlight=False)
+            console.print(f"  {label} {escape(c.name)} {escape(c.detail)}", highlight=False)
         for reason in result.stale_reasons:
             console.print(f"  [yellow]STALE[/yellow] {escape(reason)}", highlight=False)
-        console.print(f"Status: {result.status}", highlight=False)
+        console.print(f"Status: {escape(result.status)}", highlight=False)
         _notice()
     code = {"ok": EXIT_OK, "invalid": EXIT_DEFECTIVE, "stale": EXIT_STALE}[result.status]
     raise typer.Exit(code)

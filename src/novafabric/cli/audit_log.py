@@ -159,7 +159,7 @@ def _refuse_an_audit_log(out: Path) -> None:
         same = os.path.realpath(out) == os.path.realpath(log)
         if same or (out.exists() and log.exists() and out.samefile(log)):
             err_console.print(
-                f"[red]✗[/red] --out is the {name} log ({escape(str(log))}); "
+                f"[red]✗[/red] --out is the {escape(name)} log ({escape(str(log))}); "
                 "name another file."
             )
             raise typer.Exit(code=2)
@@ -264,9 +264,9 @@ def export_cmd(
         raise typer.Exit(code=2) from exc
 
     err_console.print(
-        f"[dim]exported {result.entries_exported} entr"
+        f"[dim]exported {escape(result.entries_exported)} entr"
         f"{'y' if result.entries_exported == 1 else 'ies'} "
-        f"(source={source}, format={fmt})[/dim]"
+        f"(source={escape(source)}, format={escape(fmt)})[/dim]"
     )
     if result.missing_source is not None:
         _say_missing_log(source, result.missing_source)
@@ -274,7 +274,7 @@ def export_cmd(
 
     if result.chain_errors:
         for error in result.chain_errors:
-            err_console.print(f"[red]✗ chain[/red] {error}")
+            err_console.print(f"[red]✗ chain[/red] {escape(error)}")
         err_console.print(
             "[red]✗ Chain verification FAILED — the export above is "
             "tamper-evidence, treat it accordingly[/red]"
@@ -453,10 +453,10 @@ def tail_cmd(
         raise typer.Exit(code=2) from exc
 
     err_console.print(
-        f"[dim]streamed {result.entries_emitted} entr"
+        f"[dim]streamed {escape(result.entries_emitted)} entr"
         f"{'y' if result.entries_emitted == 1 else 'ies'} "
-        f"(source={source}, format={fmt}"
-        f"{f', {result.rotations} rotation(s)' if result.rotations else ''})[/dim]"
+        f"(source={escape(source)}, format={escape(fmt)}"
+        f"{escape(f', {result.rotations} rotation(s)' if result.rotations else '')})[/dim]"
     )
     _say_unreadable(result.unreadable_count, result.unreadable_lines, "stream")
     if result.unterminated_line is not None:
@@ -469,9 +469,9 @@ def tail_cmd(
 
     if result.chain_errors:
         for error in result.chain_errors:
-            err_console.print(f"[red]✗ chain[/red] {error}")
+            err_console.print(f"[red]✗ chain[/red] {escape(error)}")
         err_console.print(
-            f"[red]✗ Chain verification FAILED ({result.chain_error_count} "
+            f"[red]✗ Chain verification FAILED ({escape(result.chain_error_count)} "
             "error(s)) — treat the stream above as tamper-evidence[/red]"
         )
         raise typer.Exit(code=3)

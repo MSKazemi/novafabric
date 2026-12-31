@@ -111,7 +111,8 @@ def export_cat_cmd(
     console.print(
         f"CAT-style agent-event trail  run: {escape(trail.run_id)}  "
         f"trail={escape(trail.trail_status)}  events={len(trail.events)}  "
-        f"complete={s['complete']} partial={s['partial']} missing={s['missing']}"
+        f"complete={escape(s['complete'])} partial={escape(s['partial'])} "
+        f"missing={escape(s['missing'])}"
     )
     console.print(f"[dim]{escape(trail.regime)}[/dim]")
     for row in trail.rows:

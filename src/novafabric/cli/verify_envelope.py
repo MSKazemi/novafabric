@@ -258,7 +258,7 @@ def verify_envelope_cmd(
 
     shape_error = _shape_error(env)
     if shape_error is not None:
-        console.print(f"[red]✗ envelope verification FAILED[/red]: {shape_error}")
+        console.print(f"[red]✗ envelope verification FAILED[/red]: {safe(shape_error)}")
         raise typer.Exit(code=1)
     try:
         statement = dsse_verify(env, _verify)

@@ -195,7 +195,7 @@ def euaiact_export_cmd(
                 ),
             )
         console.print(table)
-        console.print(f"[dim]{_retention_line(cfg)}[/dim]")
+        console.print(f"[dim]{escape(_retention_line(cfg))}[/dim]")
     elif not output:
         typer.echo(payload)
 

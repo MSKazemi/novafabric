@@ -165,9 +165,9 @@ def build_cmd(
     if output:
         output.write_text(payload + "\n")
         console.print(
-            f"[green]✓[/green] Safety case ({case.template_id}) → {output} "
+            f"[green]✓[/green] Safety case ({escape(case.template_id)}) → {escape(output)} "
             # Escaped: Rich reads `[top claim: …]` as a tag and drops it.
-            f"\\[top claim: {_state_of(case, case.top_claim_id)}]",
+            f"\\[top claim: {escape(_state_of(case, case.top_claim_id))}]",
             soft_wrap=True,
         )
     else:
@@ -216,9 +216,9 @@ def verify_cmd(
     if json_out:
         emit_json(json.dumps(verification_record(verdict)))
     elif verdict.ok:
-        console.print(f"[green]✓[/green] {verdict.summary()}")
+        console.print(f"[green]✓[/green] {escape(verdict.summary())}")
     else:
-        console.print(f"[red]✗[/red] {verdict.summary()}")
+        console.print(f"[red]✗[/red] {escape(verdict.summary())}")
     if not json_out and verdict.case_hash_ok:
         console.print(_SELF_HASH_NOTE, soft_wrap=True, highlight=False)
     raise typer.Exit(code=verify_exit_code(verdict))
@@ -274,7 +274,7 @@ def export_cmd(
     rendered = render_safety_case(case, fmt.value, stored=stored)
     if output:
         output.write_text(rendered + "\n")
-        console.print(f"[green]✓[/green] Exported {fmt.value} → {output}")
+        console.print(f"[green]✓[/green] Exported {escape(fmt.value)} → {escape(output)}")
     else:
         typer.echo(rendered)
 

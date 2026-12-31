@@ -168,8 +168,8 @@ def migrate_cmd(
     not_carried = result.get("not_carried", [])
     console.print(
         f"{'[yellow]incomplete[/yellow]' if not_carried else '[green]ok[/green]'} "
-        f"loaded={result['loaded']} "
-        f"diverged={result['diverged']} "
+        f"loaded={safe(result['loaded'])} "
+        f"diverged={safe(result['diverged'])} "
         f"committed={'yes' if committed else 'no (dry-run)'}"
     )
     if not_carried:

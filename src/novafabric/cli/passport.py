@@ -72,11 +72,12 @@ def _render(doc: object) -> None:
     # agent_ref and refs come from the supplied document: escape them so a "[/x]" or
     # "[link=...]" in one prints literally instead of being read as Rich markup.
     console.print(f"agent: {escape(doc.agent_ref)}", soft_wrap=True)
-    console.print(f"status: ({doc.status.value})")
+    console.print(f"status: ({escape(doc.status.value)})")
     for component in doc.components:
         ref = escape(component.ref) if component.ref else "—"
         console.print(
-            f"  {escape(component.name):<11} {component.state.value:<8} {ref}", soft_wrap=True
+            f"  {escape(component.name):<11} {escape(format(component.state.value, '<8'))} "
+            f"{ref}", soft_wrap=True
         )
 
 
@@ -117,7 +118,7 @@ def passport_issue_cmd(
         if not isinstance(ref, str) or not ref.strip():
             err_console.print(
                 f"[red]Invalid passport input:[/red] present component "
-                f"{escape(repr(name))} needs a non-empty string ref, got {_json_kind(ref)}"
+                f"{escape(repr(name))} needs a non-empty string ref, got {escape(_json_kind(ref))}"
             )
             raise typer.Exit(2)
         refs[str(name)] = ref
@@ -176,8 +177,8 @@ def passport_verify_cmd(
         _render(recomputed)
     if not verification.consistent:
         err_console.print(
-            f"[red]Status mismatch:[/red] document=({verification.recorded_status.value}) "
-            f"recomputed=({verification.recomputed_status.value})"
+            f"[red]Status mismatch:[/red] document=({escape(verification.recorded_status.value)}) "
+            f"recomputed=({escape(verification.recomputed_status.value)})"
         )
         raise typer.Exit(3)
     if json_out:
@@ -185,7 +186,7 @@ def passport_verify_cmd(
     # A passport is unsigned and its refs are not dereferenced here: this checks the
     # document agrees with itself, nothing more.
     console.print(
-        f"[green]consistent[/green] — status ({recomputed.status.value}) follows from the "
+        f"[green]consistent[/green] — status ({escape(recomputed.status.value)}) follows from the "
         "listed components. The document is unsigned and its component refs were not "
         "resolved.",
         soft_wrap=True,

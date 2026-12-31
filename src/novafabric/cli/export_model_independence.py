@@ -155,7 +155,7 @@ def export_model_independence_cmd(
     # regime in parens, not "[...]", which rich would parse as markup.
     console.print(
         f"Model-validation independence ({escape(mif.regime)})  model: {escape(mif.model_id)}   "
-        f"records complete={s['complete']} missing={s['missing']}"
+        f"records complete={escape(s['complete'])} missing={escape(s['missing'])}"
     )
     reason = f"  ({escape(ind.reason)})" if ind.reason else ""
     console.print(

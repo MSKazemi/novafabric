@@ -88,13 +88,14 @@ def report(
 
     if built.inconclusive:
         err_console.print(
-            f"[yellow]{built.inconclusive} of {built.n} run(s) were inconclusive[/yellow]"
+            f"[yellow]{escape(built.inconclusive)} of {escape(built.n)} run(s) were "
+            f"inconclusive[/yellow]"
             " — not counted as equivalent."
         )
     for delta, label in ((built.cost_delta, "cost"), (built.token_delta, "token")):
         if delta.missing_runs:
             err_console.print(
-                f"[yellow]{label} delta covers {delta.contributing_runs} of "
-                f"{built.n} run(s)[/yellow] — {delta.missing_runs} carried no data."
+                f"[yellow]{escape(label)} delta covers {escape(delta.contributing_runs)} of "
+                f"{escape(built.n)} run(s)[/yellow] — {escape(delta.missing_runs)} carried no data."
             )
-    err_console.print(f"[dim]{HONESTY_LINE}[/dim]")
+    err_console.print(f"[dim]{escape(HONESTY_LINE)}[/dim]")

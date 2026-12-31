@@ -89,12 +89,12 @@ def hold_create(
         console.print(f"[red]No hold was placed: {escape(str(exc))}[/red]", soft_wrap=True)
         raise typer.Exit(code=_lock_exit_code()) from None
     console.print(
-        f"[green]Hold created:[/green] {record.hold_id} on registry '{escape(registry)}'"
+        f"[green]Hold created:[/green] {escape(record.hold_id)} on registry '{escape(registry)}'"
     )
     if duration_days is None:
         console.print("  Duration: indefinite")
     else:
-        console.print(f"  Duration: {duration_days} days")
+        console.print(f"  Duration: {escape(duration_days)} days")
     _exit_if_not_recorded(lost)
 
 

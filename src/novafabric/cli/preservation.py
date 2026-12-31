@@ -296,7 +296,7 @@ def _emit_verification(
     if json_out:
         typer.echo(json.dumps(verification_record(verification), indent=2, sort_keys=True))
     status = "[green]OK[/green]" if ok else "[red]BROKEN[/red]"
-    err_console.print(f"{title} {status}", highlight=False)
+    err_console.print(f"{escape(title)} {status}", highlight=False)
     for f in findings:
         index = getattr(f, "index", getattr(f, "renewal_index", "?"))
         err_console.print(
@@ -339,7 +339,7 @@ def _guarded(body: Callable[[], int], *, json_out: bool = False) -> None:
     except _InputError as exc:
         err_console.print(f"[red]Error:[/red] {escape(str(exc))}", highlight=False)
         code = EXIT_USAGE
-    err_console.print(f"[dim]{BOUNDARY_LINE}[/dim]", highlight=False)
+    err_console.print(f"[dim]{escape(BOUNDARY_LINE)}[/dim]", highlight=False)
     raise typer.Exit(code)
 
 

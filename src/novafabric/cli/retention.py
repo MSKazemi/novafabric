@@ -876,7 +876,7 @@ def _emit_records(
             )
         )
     if notice is not None:
-        console.print(f"[yellow]Note:[/yellow] {notice}")
+        console.print(f"[yellow]Note:[/yellow] {escape(notice)}")
     unknown_note = _unknown_subjects_note(sweep)
     if unknown_note is not None:
         console.print(f"[yellow]Note:[/yellow] {escape(unknown_note)}", soft_wrap=True)
@@ -1104,8 +1104,8 @@ def apply_cmd(
 
     if not dry_run and due_count > 0 and not yes:
         console.print(
-            f"[yellow]{due_count} due item(s)[/yellow] would be acted on "
-            f"({len(plan) - due_count} held/errored). "
+            f"[yellow]{escape(due_count)} due item(s)[/yellow] would be acted on "
+            f"({escape(len(plan) - due_count)} held/errored). "
             "Run with --dry-run to preview."
         )
         if not typer.confirm(f"Apply {due_count} retention action(s)?"):
@@ -1250,9 +1250,9 @@ def apply_cmd(
     if not dry_run and not json_out:
         applied = sum(1 for r in records if r.outcome is SweepOutcome.APPLIED)
         console.print(
-            f"[green]Sweep complete:[/green] {applied} applied, "
-            f"{len(records) - applied} skipped/deferred/errored. "
-            f"Evidence appended to {resolve_audit_log_path()}."
+            f"[green]Sweep complete:[/green] {escape(applied)} applied, "
+            f"{escape(len(records) - applied)} skipped/deferred/errored. "
+            f"Evidence appended to {escape(resolve_audit_log_path())}."
         )
     if left:
         typer.echo(
@@ -1376,7 +1376,7 @@ def status_cmd(
         typer.echo(json.dumps(payload, indent=2))
         return
     if not rows:
-        console.print(f"No enabled retention bindings for registry '{registry}'.")
+        console.print(f"No enabled retention bindings for registry '{escape(registry)}'.")
         return
     show_excluded = notice is not None
     table = Table(title=f"Retention status — registry '{registry}'")
@@ -1398,7 +1398,7 @@ def status_cmd(
         table.add_row(*cells, str(row["next_due_at"] or "-"))
     console.print(table)
     if notice is not None:
-        console.print(f"[yellow]Note:[/yellow] {notice}")
+        console.print(f"[yellow]Note:[/yellow] {escape(notice)}")
     unknown_note = _unknown_subjects_note(sweep)
     if unknown_note is not None:
         console.print(f"[yellow]Note:[/yellow] {escape(unknown_note)}", soft_wrap=True)
@@ -1468,14 +1468,20 @@ def explain_cmd(
     if json_out:
         typer.echo(json.dumps(payload, indent=2))
         return
-    console.print(f"Capsule [bold]{capsule_id}[/bold] (created {item.created_at.isoformat()})")
+    console.print(
+        f"Capsule [bold]{escape(capsule_id)}[/bold] (created "
+        f"{escape(item.created_at.isoformat())})"
+    )
     if not payload["swept_by_apply"]:
         console.print(
             "  [yellow]Not acted on by `nova retention apply`:[/yellow] capture capsule "
-            f"(capsule.yaml); set `include_capture_capsules: true` in {files.policy}."
+            f"(capsule.yaml); set `include_capture_capsules: true` in {escape(files.policy)}."
         )
     if hold_ids:
-        console.print(f"  [yellow]Active legal holds:[/yellow] {hold_ids} — deletion blocked")
+        console.print(
+            f"  [yellow]Active legal holds:[/yellow] {escape(hold_ids)} — deletion "
+            f"blocked"
+        )
     for hold in bound:
         console.print(
             f"  [yellow]Held by a retention binding:[/yellow] {escape(hold.hold_id)} "
@@ -1492,7 +1498,7 @@ def explain_cmd(
             highlight=False,
         )
     if locked_until is not None:
-        console.print(f"  [yellow]WORM locked until:[/yellow] {locked_until.isoformat()}")
+        console.print(f"  [yellow]WORM locked until:[/yellow] {escape(locked_until.isoformat())}")
     if lock is not None and lock.run_id is None:
         console.print(f"  {escape(lock.reason(capsule_id))}", soft_wrap=True)
     if item.expired:
@@ -1503,6 +1509,6 @@ def explain_cmd(
     for m in matched:
         marker = "[red]due now[/red]" if m["due_now"] else "not yet due"
         console.print(
-            f"  binding [bold]{m['binding_id']}[/bold] -> {m['action']} "
-            f"at {m['due_at']} ({marker})"
+            f"  binding [bold]{escape(m['binding_id'])}[/bold] -> {escape(m['action'])} "
+            f"at {escape(m['due_at'])} ({marker})"
         )

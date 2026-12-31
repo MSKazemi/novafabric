@@ -46,17 +46,21 @@ _CARD_ENVELOPE_LEVELS = 3
 
 def _load(path: Path, what: str, envelope_levels: int = 0) -> dict[str, Any]:
     if not path.is_file():
-        err_console.print(f"[red]{what} not found:[/red] {escape(str(path))}", soft_wrap=True)
+        err_console.print(
+            f"[red]{escape(what)} not found:[/red] "
+            f"{escape(str(path))}",
+            soft_wrap=True
+        )
         raise typer.Exit(2)
     try:
         # The facet is written back indented, so the depth is bounded here.
         doc = loads_bounded(path.read_text(encoding="utf-8"), envelope_levels)
     # ValueError covers bad JSON, bad UTF-8 and an oversized integer.
     except (OSError, ValueError, RecursionError) as exc:
-        err_console.print(f"[red]Could not read {what.lower()}:[/red] {escape(str(exc))}")
+        err_console.print(f"[red]Could not read {escape(what.lower())}:[/red] {escape(str(exc))}")
         raise typer.Exit(2) from exc
     if not isinstance(doc, dict):
-        err_console.print(f"[red]{what} must be a JSON object.[/red]")
+        err_console.print(f"[red]{escape(what)} must be a JSON object.[/red]")
         raise typer.Exit(2)
     return doc
 
@@ -101,16 +105,16 @@ def capture(
     if out is not None:
         out.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
         console.print(
-            f"[green]Captured[/green] {facet.card_fingerprint} -> {escape(str(out))}"
+            f"[green]Captured[/green] {escape(facet.card_fingerprint)} -> {escape(str(out))}"
         )
     else:
         emit_json(json.dumps(payload))
 
     if facet.signature_ok is None:
-        err_console.print(f"[yellow]signature:[/yellow] {facet.signature_status}")
+        err_console.print(f"[yellow]signature:[/yellow] {escape(facet.signature_status)}")
     if facet.missing_fields:
         err_console.print(
-            f"[yellow]card is missing:[/yellow] {', '.join(facet.missing_fields)}"
+            f"[yellow]card is missing:[/yellow] {escape(', '.join(facet.missing_fields))}"
         )
 
 
@@ -131,7 +135,7 @@ def verify(
 
     emit_json(json.dumps(result.model_dump()))
     if result.signature_ok is None:
-        err_console.print(f"[yellow]signature:[/yellow] {result.signature_status}")
+        err_console.print(f"[yellow]signature:[/yellow] {escape(result.signature_status)}")
     if result.signature_block_matches is False:
         err_console.print(
             "[red]signature block changed:[/red] the card's signature differs from the one captured"

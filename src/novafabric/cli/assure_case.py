@@ -241,7 +241,7 @@ def assure_case_cmd(
         console.print(f"[bold]Currency[/bold] (as-of {escape(str(as_of))}):")
         for nid, status in sorted(currency_summary.items()):
             colour = {"current": "green", "due": "yellow", "overdue": "red"}.get(status, "white")
-            console.print(f"  {escape(nid)}: [{colour}]{escape(status)}[/{colour}]")
+            console.print(f"  {escape(nid)}: [{escape(colour)}]{escape(status)}[/{escape(colour)}]")
 
     if open_list:
         console.print("[bold red]Open defeaters[/bold red] (argument defeated):")
@@ -253,7 +253,7 @@ def assure_case_cmd(
     if receipt is not None:
         console.print(
             f"[bold]Conformance receipt[/bold]: {len(receipt['observations'])} observation(s), "
-            f"{len(receipt['gaps'])} gap(s) across {', '.join(receipt['standards']) or '—'}"
+            f"{len(receipt['gaps'])} gap(s) across {escape(', '.join(receipt['standards']) or '—')}"
         )
 
     raise typer.Exit(0 if is_ok else 1)
