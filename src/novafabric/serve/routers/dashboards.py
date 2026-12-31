@@ -110,6 +110,7 @@ from novafabric.query.cache import ScanLimits
 from novafabric.serve import authz
 from novafabric.serve import refusal_descriptions as about_refusal
 from novafabric.serve.body_limits import declared_over
+from novafabric.serve.documented_refusals import documented_refusals
 from novafabric.serve.mutation_audit import refusal_recorder
 from novafabric.serve.query_reads import QueryReads
 from novafabric.serve.reader_text import clean_record, clean_text
@@ -287,6 +288,7 @@ _EXPORT_RESPONSES: dict[int | str, dict[str, Any]] = {
         "description": "The stored document, byte-for-byte (ADR-0235 D6).",
         "content": {"application/json": {"schema": {"type": "object"}}},
     },
+    **documented_refusals(403),  # also: text a token below `operate` is not shown
     404: {"description": "No such document."},
     422: {"description": "The stored document fails validation and is refused."},
 }
