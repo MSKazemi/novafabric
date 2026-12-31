@@ -1012,6 +1012,23 @@ def test_added_bytes_fail_in_both_verifiers(built: dict[str, Any], name: str) ->
     assert _python(bundle, None)[0] == "failed"
 
 
+def test_a_member_name_that_unpacks_onto_another_fails_in_both_verifiers(
+    built: dict[str, Any],
+) -> None:
+    bundle = built["root"] / "alias-name.zip"
+    with zipfile.ZipFile(built["corrected"]) as src, zipfile.ZipFile(bundle, "w") as dst:
+        for info in src.infolist():
+            dst.writestr(info, src.read(info))
+        dst.writestr("./run-capsule/capsule.yaml", b"other: true\n")
+
+    result = _browser(built, bundle)
+
+    assert result["verdict"] == "failed", result
+    reason = "bundle has a member name that is not a plain relative path"
+    assert [p for p in result["problems"] if p.startswith(reason)], result
+    assert _python(bundle, None)[0] == "failed"
+
+
 def test_a_member_marked_as_a_link_fails_in_both_verifiers(built: dict[str, Any]) -> None:
     bundle = built["root"] / "marked-as-link.zip"
     bundle.write_bytes(one_reading._marked_as(built["corrected"].read_bytes(), stat.S_IFLNK))

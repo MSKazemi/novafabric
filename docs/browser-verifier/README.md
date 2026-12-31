@@ -75,8 +75,8 @@ fails. A page from an earlier release checks neither in the sealed manifest.
 A bundle must also have **exactly one reading**, in both verifiers: every byte belongs to a
 listed member or to the ZIP index, there is no ZIP comment, each member's header agrees
 with that index, and the index marks no member as a link or another special file or gives it a setuid, setgid
-or sticky mode. NovaFabric
-writes bundles this way. If another tool has rewritten one (for example by unzipping and
+or sticky mode. Every member name is a plain relative path, with no empty, `.` or `..` part.
+NovaFabric writes bundles this way. If another tool has rewritten one (for example by unzipping and
 zipping it again), verification fails: export the bundle again.
 
 So a changed byte can leave a bundle verifying, when it changes no member's name, content or

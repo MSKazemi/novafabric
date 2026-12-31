@@ -416,3 +416,24 @@ def test_the_scan_stops_at_the_first_overlap(monkeypatch: pytest.MonkeyPatch) ->
     with zipfile.ZipFile(data) as zf:
         assert zip_layout.layout_problems(zf) == [zip_layout.OUTSIDE]
     assert inflated == ["a"]
+
+
+def _layout_of(*names: str) -> list[str]:
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as zf:
+        for name in names:
+            zf.writestr(name, b"x")
+    with zipfile.ZipFile(buffer) as zf:
+        return layout_problems(zf)
+
+
+@pytest.mark.parametrize("name", [
+    "./run-capsule/capsule.yaml", "run-capsule/./capsule.yaml", "run-capsule//capsule.yaml",
+    "x/../run-capsule/capsule.yaml", "../capsule.yaml", "/run-capsule/capsule.yaml", "a/..",
+])
+def test_a_member_name_that_is_not_a_plain_relative_path_is_refused(name: str) -> None:
+    assert _layout_of("run-capsule/capsule.yaml", name) == [zip_layout.NAME]
+
+
+def test_dots_inside_a_name_part_are_plain() -> None:
+    assert _layout_of("a/...", "a/..b", "a/.hidden", "a/b..") == []

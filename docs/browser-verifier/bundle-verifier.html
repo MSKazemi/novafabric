@@ -288,6 +288,7 @@ source you trust, not from whoever sent you the bundle.</p>
   const DISAGREE = "bundle ZIP headers disagree" + AGAIN;
   const NOT_A_FILE = "bundle marks a member as something other than a regular file" + AGAIN;
   const SPECIAL_MODE = "bundle gives a member a setuid, setgid or sticky mode" + AGAIN;
+  const NAME = "bundle has a member name that is not a plain relative path" + AGAIN;
 
   async function readZip(buf) {
     const view = new DataView(buf.buffer, buf.byteOffset, buf.byteLength);
@@ -349,6 +350,10 @@ source you trust, not from whoever sent you the bundle.</p>
       let name;
       try { name = utf8(rawName); } catch { throw new Invalid("member name is not UTF-8"); }
       if (name.includes("\0")) throw new Invalid("member name contains NUL");
+      // No empty, "." or ".." part: unpacking would write it over another member.
+      if (name.replace(/\/$/, "").split("/").some((p) => p === "" || p === "." || p === "..")) {
+        throw new Invalid(NAME);
+      }
       if (extraLen) throw new Invalid(OUTSIDE);
       declared += size;
       entries.push({ name, rawName, version, flags, method, stamp, crc, csize, size, offset });

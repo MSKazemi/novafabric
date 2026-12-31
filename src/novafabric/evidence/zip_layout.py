@@ -5,7 +5,8 @@ directory) and lets an archive carry bytes a given reader skips. A bundle may do
 every byte belongs to the header or data of a listed member, to the central directory or
 to the end record, and the two statements about a member agree. Nor may the directory mark
 a member as a link or another special file, or give it a setuid, setgid or sticky mode,
-because extraction tools act on those marks.
+because extraction tools act on those marks. And a member name must be a plain relative path:
+a tool that unpacks ``./a``, ``a//b`` or ``x/../a`` writes it over the member ``a``.
 This is what the NovaFabric builders write; the browser verifier applies the same rules,
 except that it reports a member with ZIP64 fields as not verified.
 """
@@ -25,6 +26,7 @@ DISAGREE: Final = "bundle ZIP headers disagree" + _AGAIN
 METHOD: Final = "bundle uses a compression method no builder writes" + _AGAIN
 NOT_A_FILE: Final = "bundle marks a member as something other than a regular file" + _AGAIN
 SPECIAL_MODE: Final = "bundle gives a member a setuid, setgid or sticky mode" + _AGAIN
+NAME: Final = "bundle has a member name that is not a plain relative path" + _AGAIN
 _SPECIAL_BITS: Final = stat.S_ISUID | stat.S_ISGID | stat.S_ISVTX
 
 _LOCAL: Final = struct.Struct("<4sHHHIIIIHH")
@@ -48,6 +50,8 @@ def layout_problems(zf: zipfile.ZipFile) -> list[str]:
     assert handle is not None, "the archive is closed"
     found: list[str] = []
     infos = sorted(zf.infolist(), key=lambda i: i.header_offset)
+    if not all(_plain_name(i.orig_filename) for i in infos):
+        found.append(NAME)
     position = 0
     for info in infos:
         if info.header_offset != position:
@@ -60,6 +64,13 @@ def layout_problems(zf: zipfile.ZipFile) -> list[str]:
         found.append(OUTSIDE)
     _check_directory(handle, zf.infolist(), directory, found)
     return list(dict.fromkeys(found))
+
+
+def _plain_name(name: str) -> bool:
+    """Whether *name* names one place: relative, no empty, ``.`` or ``..`` part, no NUL."""
+    return "\0" not in name and all(
+        part not in ("", ".", "..") for part in name.removesuffix("/").split("/")
+    )
 
 
 def _dos_stamp(info: zipfile.ZipInfo) -> int:
