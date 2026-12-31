@@ -26,7 +26,8 @@ def _conformance(tmp_path: Path, vector: Any) -> dict[str, Any]:
     assert result.exit_code == 1, result.output
     report = json.loads(result.output)
     assert report["passed"] == 0
-    return report["results"][0]
+    first: dict[str, Any] = report["results"][0]
+    return first
 
 
 @pytest.mark.parametrize(
@@ -71,3 +72,10 @@ def test_vector_that_asserts_nothing_fails(
 )
 def test_malformed_vector_fails(tmp_path: Path, vector: Any) -> None:
     assert "malformed" in _conformance(tmp_path, vector)["failures"][0]
+
+
+def test_a_folder_with_no_vectors_is_an_error(tmp_path: Path) -> None:
+    result = runner.invoke(app, ["mcp", "conformance", str(tmp_path)])
+
+    assert result.exit_code == 2, result.output
+    assert "no vectors found" in result.output

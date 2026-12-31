@@ -14,6 +14,7 @@ is a Merkle tree no stock tool computes, so it is code in this file.
 from __future__ import annotations
 
 import base64
+import copy
 import hashlib
 import json
 import os
@@ -31,6 +32,7 @@ from typing import Any
 import pytest
 from _golden_capsule import materialise
 from _sealed_capsule import seal_home, sealed_capsule
+from cryptography import x509
 from cryptography.hazmat.primitives import serialization
 from securesystemslib.dsse import Envelope
 from securesystemslib.exceptions import VerificationError
@@ -679,6 +681,38 @@ _SEAL_TRUST = _FIXTURES / "golden-capsule" / "v0.109.0-evidence-lab" / "trust"
 def _golden(out: Path, fixture: Path = _GOLDEN, **anchors: str) -> tuple[int, str]:
     signer = (fixture / "signer.pub").read_bytes()
     return _page_run(fixture / "bundle.zip", out, signer, **anchors)
+
+
+def test_a_dsse_library_verifies_the_seal_envelope_under_an_outside_ca() -> None:
+    """The capsule seal (ECDSA P-256) of a released bundle, checked by securesystemslib.
+
+    Its key counts only because the CA kept outside the bundle issued its certificate.
+    """
+    with zipfile.ZipFile(_GOLDEN / "bundle.zip") as archive:
+        sealed = json.loads(archive.read("run-capsule/.seal/manifest.dsse"))
+    ca = x509.load_pem_x509_certificate((_SEAL_TRUST / "local-seal-ca.crt").read_bytes())
+    signature = sealed["signatures"][0]
+    cert = x509.load_der_x509_certificate(base64.b64decode(signature["cert"]))
+    cert.verify_directly_issued_by(ca)
+    key = SSlibKey.from_crypto(cert.public_key())
+    envelope = {**sealed, "signatures": [{**signature, "keyid": key.keyid}]}
+
+    def verify(document: dict[str, Any]) -> None:
+        # from_dict takes the signatures apart, so each check gets its own copy.
+        Envelope.from_dict(copy.deepcopy(document)).verify([key], 1)
+
+    verify(envelope)
+
+    body = bytearray(base64.b64decode(sealed["payload"]))
+    body[len(body) // 2] ^= 1
+    changes: tuple[dict[str, Any], ...] = (
+        {"payload": base64.b64encode(bytes(body)).decode()},
+        {"payloadType": "text/plain"},
+        {"signatures": []},
+    )
+    for change in changes:
+        with pytest.raises(VerificationError):
+            verify({**envelope, **change})
 
 
 @pytest.mark.parametrize("fixture", [_GOLDEN, _OLDER], ids=lambda p: p.name)
