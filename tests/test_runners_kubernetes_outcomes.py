@@ -201,3 +201,23 @@ def test_one_not_found_answer_is_not_a_deleted_job(tmp_path: Path) -> None:
 
     assert result.runner_status == "completed"
     assert "was deleted" not in (result.runner_error or "")
+
+
+def test_a_pod_log_longer_than_the_cap_is_cut_and_said_to_be(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("novafabric.runners._kubernetes.OUTPUT_CAP_BYTES", 16)
+    asked: list[list[str]] = []
+    fake = _kubectl(job="succeeded", pods_json=_pods({"exitCode": 0}), log=b"x" * 100)
+
+    def recording(argv: list[str], **kwargs: Any) -> Any:
+        asked.append(argv)
+        return fake(argv, **kwargs)
+
+    result = _run(tmp_path, recording)
+
+    [logs] = [argv for argv in asked if argv[1] == "logs"]
+    assert logs[-1].startswith("--limit-bytes=")
+    assert result.stdout.startswith(b"x" * 16 + b"\n[novafabric] ")
+    assert result.runner_metadata["output_capture"] == "incomplete"
+    assert result.runner_metadata["incomplete_streams"] == ["stdout"]

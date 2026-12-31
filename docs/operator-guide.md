@@ -638,7 +638,7 @@ nova capture \
 |-----|----------|-------------|
 | `image` | yes | Fully-qualified image reference |
 | `namespace` | yes | Target namespace (must exist with RBAC) |
-| `service_account` | no | Pod `serviceAccountName` (recommended for least-privilege) |
+| `service_account` | no | Pod `serviceAccountName`; its token is mounted. Without it the pod runs under the namespace's default account and **no token is mounted**, so a workload that calls the Kubernetes API must name an account |
 | `node_selector` | no | Dict of node selector labels |
 | `resources` | no | Container resources block (requests and limits): a JSON object, `--runner-option resources='{"limits":{"memory":"4Gi"}}'`. Anything else is refused before the Job is submitted |
 | `poll_interval_s` | no | Job status poll interval in seconds. Default 2.0 |
