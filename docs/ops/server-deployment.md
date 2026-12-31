@@ -252,7 +252,7 @@ oidc:
   `kid` is not in the cache triggers a re-fetch, but the server fetches at most
   once every 30 s (failed fetches included), so a key the IdP has just rotated
   in is picked up within 30 s; flush the cache (below) to pick it up at once.
-- OIDC is configured **in YAML only** — there are no OIDC environment variables.
+- OIDC is configured **in YAML only** — no environment variable configures OIDC sign-in.
 
 ### Login from the CLI
 
@@ -454,7 +454,7 @@ deployment tiers.
 | *(stock)* | `nova server start`, no `--insecure`. Terminate TLS at the ingress. |
 | `mode: dashboard` | `nova serve`. A pod must bind `0.0.0.0` for its Service and probes, and `nova serve` refuses a non-loopback bind without `--insecure` (exit 2), so **`helm template` refuses to render** `mode: dashboard` unless `serve.insecure: true` and the acknowledgement below are also set — rather than rendering a pod that crash-loops. Terminate TLS at the ingress in front of it. |
 | `serve.insecure: true` | **`helm template` fails** unless `serve.acknowledgeInsecureExposure` is set to `i-accept-serving-evidence-over-plain-http`. |
-| upgrading from < v0.102.0 | **fails** until `upgradeAcknowledged: true`; the message carries the exact values that restore the old behaviour. Charts up to 0.129.0 fail on every upgrade without it, and so does a render that cannot read the running Deployment (`helm template`, a client-side dry run). |
+| upgrading from < v0.102.0 | **fails** until `upgradeAcknowledged: true`; the message carries the exact values that restore the old behaviour. Charts up to 0.129.0 fail on every upgrade without it, and so does a render that cannot read the running Deployment (`helm template --is-upgrade`, `helm upgrade --dry-run=client`). |
 
 The dashboard is **not** read-only and has not been since v0.8 — it exposes
 `DELETE /api/runs/{id}`, `POST /api/compliance/pii/erase`, `POST /api/seal/{id}/bypass` and
@@ -596,8 +596,8 @@ database migration since that release. Steps and local usage: the chart README's
 
 Runs the multi-user REST API (`nova server start`, OIDC/RBAC over Postgres)
 instead of the dashboard. Auth is **on** by default: configure OIDC through the
-`oidc:` block of a mounted `server.yaml` (there are no OIDC environment
-variables), or the server generates a local bearer token
+`oidc:` block of a mounted `server.yaml` (no environment variable configures
+OIDC sign-in), or the server generates a local bearer token
 (`--insecure-no-auth` is never used). Migrations always upgrade to the packaged
 schema **head** — the server refuses to start when stamped behind head, so a
 pinned-below revision breaks the deploy.
@@ -735,7 +735,7 @@ In server mode the chart's readiness/liveness probes hit `/readyz` and `/livez`
 schema-skew. The bundled evaluation Postgres reports ready only once it accepts TCP
 connections (`pg_isready -h 127.0.0.1`), not while its first-start init server is
 listening on the Unix socket alone. Provide OIDC config as a mounted `server.yaml` (the `oidc:` block) —
-`extraEnv` cannot enable OIDC, because no OIDC environment variables exist.
+`extraEnv` cannot enable OIDC, because no environment variable configures OIDC sign-in.
 
 ---
 

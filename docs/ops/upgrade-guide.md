@@ -22,9 +22,9 @@ when you need to go back. Labels follow the
 
 | What is different | Check |
 |---|---|
-| Support bundles, `nova serve` records and log lines and SIEM exports mask more (ruleset `v31`, experimental): two more forms of an `sk-` key split by an apostrophe. What was written before is not changed. | make a support bundle again before you share it; a consumer that matches `redaction_ruleset` accepts `adr0187-v31` |
+| Support bundles, `nova serve` records and log lines and SIEM exports mask more (ruleset `v31`, experimental): two more forms of an `sk-` key split by an apostrophe. What was written before is not changed. | make a support bundle again before you share it; a consumer that matches `redaction_ruleset` accepts `adr0187-v32` |
 | **Current LangSmith keys (`lsv2_pt_`, `lsv2_sk_`, `lsv2_tr_`) and GitHub installation tokens of the `ghs_<app id>_<JSON Web Token>` form are now masked** (rule pack 0.15.11, bundle ruleset `v32`). Earlier releases kept such a value readable where no name such as `api_key=` or `Bearer` covered it. Capsules written before are not changed. | search earlier capsules, support bundles and exports for `lsv2_` and `ghs_`; revoke any key you find; a consumer that matches `redaction_ruleset` accepts `adr0187-v32` |
-| **More credential shapes are masked** (same pack and ruleset): npm, PyPI, Databricks, SendGrid, Google OAuth, Vault, age, xAI and `sk-None-` keys, Telegram bot tokens (in Bot API URLs, or on their own when the secret starts with `AA`), the secret path of Slack, Discord and Teams webhook URLs, `Authorization: Basic` credentials, `Cookie` headers, `curl` and `mysql` passwords, `.pgpass` lines, `…_PASS`, `…_PWD`, `…SIGNING_KEY` and `AccountKey` values, Docker `auth` and npmrc `_auth` entries. A file in a capsule that is not text and holds one of these values is now dropped, as for the other prefixed keys. | a replay or a comparison of a capsule recorded earlier still uses the rules it was recorded with; search earlier capsules for the prefixes listed and revoke what you find |
+| **More credential shapes are masked** (same pack and ruleset): npm, PyPI, Databricks, SendGrid, Google OAuth, Vault, age, xAI and `sk-None-` keys, Telegram bot tokens (in Bot API URLs, or on their own when the secret starts with `AA`), the secret path of Slack, Discord and Teams webhook URLs, `Authorization: Basic` credentials, `Cookie` headers, `curl` and `mysql` passwords, `.pgpass` lines, `…_PASS`, `…_PWD`, `…SIGNING_KEY` and `AccountKey` values, Docker `auth` and npmrc `_auth` entries. A file in a capsule that is not text and holds one of these values is now dropped, except that the `…_PASS`, `…_PWD`, `…SIGNING_KEY`, `AccountKey`, Docker `auth` and npmrc `_auth` rules do not drop such a file. | a replay or a comparison of an earlier capsule leaves out the newer rules, and for a rule pack older than 0.15.10 (releases before v0.129.0) the old masking cannot be repeated exactly, so a kept digest may differ; search earlier capsules for the prefixes listed and revoke what you find |
 | **`nova diff --media --assert-no-regressions` now gates** (experimental). It exited 0 whatever the media showed; it now exits 1 when a media part differs and 2 when that cannot be established. | a pipeline that passed the flag with `--media` may now fail |
 | **Lineage blast radius** stated its direction the wrong way round for captured lineage. In the console, "What it affects" now asks upstream. The `nova kg blast-radius` flags and default are unchanged: on captured lineage `--upstream` lists what depends on the entity. | check any conclusion drawn from the console panel, and scripts that run the command without `--upstream` |
 | **`GET /api/holds` and the erasure receipts of `GET /api/compliance/erasure/status` clean hold reasons below `admin`** (experimental), with the rules of the other record views: known secrets, e-mail addresses and absolute paths are not shown as stored. | scripts that read a reason with a `read` or `operate` token |
@@ -1310,7 +1310,7 @@ helm upgrade nova deploy/helm/novafabric -f <your values file> \
 
 Charts up to 0.129.0 need `upgradeAcknowledged: true` on every `helm upgrade`, here or in your values
 file. A later chart needs it only when the running Deployment is older than chart 0.102.0 or cannot
-be read (`helm template`, a client-side dry run). Without it the render stops with
+be read (`helm template --is-upgrade`, `helm upgrade --dry-run=client`). Without it the render stops with
 `Refusing to upgrade`.
 
 Do not pick a new password here. Postgres applies `POSTGRES_PASSWORD` only when
@@ -1369,7 +1369,7 @@ note.
 ### Unreleased — the JanusGraph chart admits connections from its own namespace only
 
 Applies to `deploy/helm/janusgraph`. Gremlin Server asks for no password, so the chart now installs a
-NetworkPolicy. **Before you upgrade**, if a client connects from another namespace, name it in
+NetworkPolicy, which takes effect only where the cluster's network plugin enforces it. **Before you upgrade**, if a client connects from another namespace, name it in
 `networkPolicy.ingressFrom` ([chart guide](../../deploy/helm/janusgraph/README.md#who-can-connect));
 `networkPolicy.enabled=false` keeps the old behaviour.
 
@@ -1390,11 +1390,11 @@ Check the rows that name something you use. Features marked experimental stay ex
 
 | What is different | Check |
 |---|---|
-| **Replay no longer reaches a remote agent** (A2A, LangGraph `RemoteGraph`, Bedrock Agents Classic). Mocked replay refuses an A2A or Bedrock Agents Classic capsule (`CapsuleNotReplayable`), and intervention replay emits their streams without re-running, also for capsules written earlier. In a replayed program an A2A SDK client or a `RemoteGraph` raises `ReplayUnsupportedSurfaceError` on a call, and a Bedrock `wrap_client` client sends only known reads: every other call, memory writes, payments and model generation among them, raises it, also under `--permissive`. | pipelines that replay these capsules, or a program that uses such a client |
+| **Replay no longer reaches a remote agent through the A2A SDK client, LangGraph `RemoteGraph` or a Bedrock `wrap_client` client.** Mocked replay refuses an A2A or Bedrock Agents Classic capsule (`CapsuleNotReplayable`), and intervention replay emits their streams without re-running, also for capsules written earlier. In a replayed program an A2A SDK client or a `RemoteGraph` raises `ReplayUnsupportedSurfaceError` on a call, and a Bedrock `wrap_client` client sends only known reads: every other call, memory writes, payments and model generation among them, raises it, also under `--permissive`. An A2A transport or HTTP client, the LangGraph SDK client and an unwrapped `boto3` client are not covered. | pipelines that replay these capsules, or a program that uses such a client |
 | **`nova replay --mode exact` refuses a capsule that says calls may be missing** (blocker `calls_not_captured`), also through the MCP `replay_support` tool. | pipelines that expect such a run to be eligible |
 | **A safety case marks a completeness claim `CONTESTED`** when the capsule says records may be missing. | scripts that require `SUPPORTED` |
 | **The EU AI Act export counts `human_review_event` only for a decision NovaFabric recorded** in `human_approvals.jsonl`; the rest is listed in `unverified_event_types`. | compare with reports made by earlier versions |
-| **`nova export-hipaa-proof`** (experimental) counts a redaction toward a Safe Harbor category only when its rule is named for one; credential redactions are listed under `limitations`. | compare with earlier proofs |
+| **`nova export-hipaa-proof`** (experimental) counts a redaction toward a Safe Harbor category only when its rule is named for one; credential redactions are counted in a note under `limitations`. | compare with earlier proofs |
 | **`nova evidence sample-index` refuses a bundle whose signer is not on a configured evidence trust list.** | the trust list holds every signer you index |
 | **An Evidence Bundle with a member name that is not a plain relative path no longer verifies.** NovaFabric does not write such names. | bundles other tools packed |
 | **A keyring name whose key file belongs to another name is refused** (`a_at_b` and `a@b`). | key names that differ only in that way |

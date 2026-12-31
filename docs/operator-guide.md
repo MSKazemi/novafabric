@@ -2161,7 +2161,7 @@ selected by `NOVA_MODE`:
 | `NOVA_MODE` | Runs | Auth |
 |---|---|---|
 | `dashboard` *(default)* | `nova serve --experimental --insecure --topology --tv5` — the experimental dashboard over HTTP; the token is in `$NOVAFABRIC_HOME/.serve-token` (`make dev-up` prints it) | Session token only; **put TLS in front of it** and never expose it directly |
-| `server` | `nova server start --backend postgres` — the multi-user REST API | On by default (OIDC from the `oidc:` block of a mounted `server.yaml`, else a generated local bearer token; there are no OIDC environment variables). The entrypoint never passes `--insecure-no-auth` |
+| `server` | `nova server start --backend postgres` — the multi-user REST API | On by default (OIDC from the `oidc:` block of a mounted `server.yaml`, else a generated local bearer token; no environment variable configures OIDC sign-in). The entrypoint never passes `--insecure-no-auth` |
 
 Both modes run an Alembic migration first and both expose `/livez`, which is
 what the Compose healthcheck probes. Server mode migrates both tracks: the

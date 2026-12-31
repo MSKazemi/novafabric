@@ -358,8 +358,8 @@ log. `NOVAFABRIC_AUDIT_LOG_PATH` matters: the audit log location does not follow
    - Local mode does not need that step: capture, validate, verify, backup and restore all ran on a
      home in this state.
    - `nova db upgrade` needs the `server` extra (it imports Alembic and SQLAlchemy). On a base install
-     it exits 2 and says which extra to install. With `'novafabric[server]==0.129.0'` installed it
-     succeeds, and the report then reads `Schema version  1` and `Migrations  up to date`.
+     it exits 2 and says which extra to install. With the `server` extra installed (run with
+     v0.128.0) it succeeded, and the report then read `Schema version  1` and `Migrations  up to date`.
 
 4. Server, container and Helm paths: also probe `/livez` and `/readyz`, and call `/v0/version` with a
    token ([monitoring](monitoring.md); [Helm README](../../deploy/helm/novafabric/README.md) shows how
@@ -618,8 +618,8 @@ entry for each change until a release folds them into the [changelog](../../CHAN
 
 | Change | What to do |
 |---|---|
-| The chart asks for `upgradeAcknowledged: true` only when the running Deployment is older than chart 0.102.0 or cannot be read (`helm template`, a client-side dry run). | nothing; charts up to 0.129.0 still need it on every upgrade |
-| The JanusGraph chart admits connections from its own namespace only. | allow other clients first: [upgrade guide](upgrade-guide.md) §6 |
+| The chart asks for `upgradeAcknowledged: true` only when the running Deployment is older than chart 0.102.0 or cannot be read (`helm template --is-upgrade`, `helm upgrade --dry-run=client`). | nothing; charts up to 0.129.0 still need it on every upgrade |
+| The JanusGraph chart admits connections from its own namespace only, where the cluster's network plugin enforces NetworkPolicy. | allow other clients first: [upgrade guide](upgrade-guide.md) §6 |
 | A Kubernetes runner pod gets no service account token. | name the account with `--runner-option service_account=<name>` if the workload calls the Kubernetes API |
 | `nova diff --media --assert-no-regressions` gates: exit 1 on a media difference, 2 when that cannot be established. It exited 0 before. | run your gate once |
 | `nova server` runs at most `replays.max_concurrent` replays (default 16) and answers 503 beyond that. | clients retry after `Retry-After` |
