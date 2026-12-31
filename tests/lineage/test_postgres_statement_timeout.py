@@ -264,3 +264,28 @@ def test_age_insert_is_not_bounded(conn: FakeConn) -> None:
     store.insert(_edge())
     assert any("MERGE" in s.sql for s in conn.statements)
     assert _set_local(conn) == []
+
+
+def test_age_insert_takes_the_writer_lock_in_one_transaction(
+    conn: FakeConn, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    store = AGELineageStore("postgresql://u@h/db")
+    conn.statements.clear()
+    opened = 0
+    transaction = conn.transaction
+
+    def counting() -> Any:
+        nonlocal opened
+        opened += 1
+        return transaction()
+
+    monkeypatch.setattr(conn, "transaction", counting)
+
+    store.insert(_edge())
+
+    writes = [s for s in conn.statements if "advisory" in s.sql or "cypher(" in s.sql]
+    assert "pg_advisory_xact_lock" in writes[0].sql
+    assert len(writes) == 4  # the lock, two nodes, one edge
+    assert opened == 1
+    assert all(s.in_transaction for s in writes)
+

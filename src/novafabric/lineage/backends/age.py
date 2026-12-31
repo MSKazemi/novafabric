@@ -101,42 +101,41 @@ class AGELineageStore(AbstractLineageStore):
     # Cypher helpers
     # ------------------------------------------------------------------
 
-    def _cypher(
-        self,
-        query: str,
-        params: dict[str, Any],
-        *,
-        columns: int = 1,
-        bounded: bool = True,
-    ) -> list[Any]:
-        """Run one openCypher statement; a read (*bounded*) runs under the statement timeout."""
+    @staticmethod
+    def _statement(
+        query: str, params: dict[str, Any], columns: int = 1
+    ) -> tuple[str, tuple[Any, ...]]:
+        """The SQL and arguments that run one openCypher statement."""
         # AGE requires the graph name as a *literal* (not a bound parameter), so it
         # is inlined from the module constant ``_GRAPH`` (never user input). Cypher
         # parameters are passed as a single agtype argument and referenced as $name.
         cols = ", ".join(f"c{i} agtype" for i in range(columns))
         if params:
             sql = f"SELECT * FROM cypher('{_GRAPH}', $$ {query} $$, %s::agtype) AS ({cols})"
-            args: tuple[Any, ...] = (json.dumps(params),)
-        else:
-            sql = f"SELECT * FROM cypher('{_GRAPH}', $$ {query} $$) AS ({cols})"
-            args = ()
+            return sql, (json.dumps(params),)
+        return f"SELECT * FROM cypher('{_GRAPH}', $$ {query} $$) AS ({cols})", ()
+
+    def _cypher(self, query: str, params: dict[str, Any], *, columns: int = 1) -> list[Any]:
+        """Run one openCypher read under the statement timeout."""
+        sql, args = self._statement(query, params, columns)
         with self._lock:
             self._prepare_session(self._conn)
-            if bounded:
-                return bounded_read(self._conn, self.statement_timeout_ms, sql, args)
-            rows = self._conn.execute(sql, args).fetchall()
-        return rows
+            return bounded_read(self._conn, self.statement_timeout_ms, sql, args)
 
     # ------------------------------------------------------------------
     # AbstractLineageStore interface
     # ------------------------------------------------------------------
 
     def insert(self, edge: LineageEdge) -> None:
-        """Persist *edge* and its implied nodes idempotently (``MERGE``)."""
+        """Persist *edge* and its implied nodes idempotently (``MERGE``).
+
+        One transaction under an advisory lock: nothing is unique behind AGE's
+        ``MERGE``, so two writers running together would each create the same node.
+        """
         src = _node_from_edge_dict(edge.source)
         tgt = _node_from_edge_dict(edge.target)
-        for node in {src.node_id: src, tgt.node_id: tgt}.values():
-            self._cypher(
+        statements = [
+            self._statement(
                 "MERGE (n:LNode {node_id: $node_id}) "
                 "SET n.kind = $kind, n.ref = $ref, n.payload = $payload",
                 {
@@ -145,20 +144,31 @@ class AGELineageStore(AbstractLineageStore):
                     "ref": node.ref,
                     "payload": json.dumps(node.payload),
                 },
-                bounded=False,
             )
-        self._cypher(
-            "MATCH (a:LNode {node_id: $src}), (b:LNode {node_id: $tgt}) "
-            "MERGE (a)-[e:LEDGE {edge_id: $edge_id}]->(b) "
-            "SET e.edge_type = $edge_type",
-            {
-                "src": src.node_id,
-                "tgt": tgt.node_id,
-                "edge_id": edge.edge_id,
-                "edge_type": edge.edge_type,
-            },
-            bounded=False,
+            for node in {src.node_id: src, tgt.node_id: tgt}.values()
+        ]
+        statements.append(
+            self._statement(
+                "MATCH (a:LNode {node_id: $src}), (b:LNode {node_id: $tgt}) "
+                "MERGE (a)-[e:LEDGE {edge_id: $edge_id}]->(b) "
+                "SET e.edge_type = $edge_type",
+                {
+                    "src": src.node_id,
+                    "tgt": tgt.node_id,
+                    "edge_id": edge.edge_id,
+                    "edge_type": edge.edge_type,
+                },
+            )
         )
+        with self._lock:
+            self._prepare_session(self._conn)
+            with self._conn.transaction():
+                self._conn.execute(
+                    "SELECT pg_advisory_xact_lock(hashtext(%s))",
+                    (f"novafabric.lineage.{_GRAPH}",),
+                )
+                for sql, args in statements:
+                    self._conn.execute(sql, args).fetchall()
 
     def provenance(self, run_id: str, depth: int) -> list[NodeRow]:
         """Nodes reachable forward from *run_id* (source→target) up to *depth* hops."""
