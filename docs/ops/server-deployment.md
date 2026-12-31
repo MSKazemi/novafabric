@@ -34,7 +34,7 @@ nova export-evidence ~/.novafabric/capsules/01HX.../ \
 ```
 
 The local SQLite registry is created automatically at
-`~/.novafabric/registry.db` on first use.
+`$NOVAFABRIC_HOME/registry.db` (by default under `~/.novafabric`) on first use.
 
 > **Changed in v0.99.0.** The default install is 113 MB / 42 packages instead of
 > 412 MB / 50 — `duckdb`, `pyarrow`, `python-louvain` and `clickhouse-connect`
@@ -454,7 +454,7 @@ deployment tiers.
 | *(stock)* | `nova server start`, no `--insecure`. Terminate TLS at the ingress. |
 | `mode: dashboard` | `nova serve`. A pod must bind `0.0.0.0` for its Service and probes, and `nova serve` refuses a non-loopback bind without `--insecure` (exit 2), so **`helm template` refuses to render** `mode: dashboard` unless `serve.insecure: true` and the acknowledgement below are also set — rather than rendering a pod that crash-loops. Terminate TLS at the ingress in front of it. |
 | `serve.insecure: true` | **`helm template` fails** unless `serve.acknowledgeInsecureExposure` is set to `i-accept-serving-evidence-over-plain-http`. |
-| upgrading from < v0.102.0 | **fails** until `upgradeAcknowledged: true`; the message carries the exact values that restore the old behaviour. |
+| any `helm upgrade` | **fails** until `upgradeAcknowledged: true`; the message carries the exact values that restore the old behaviour. |
 
 The dashboard is **not** read-only and has not been since v0.8 — it exposes
 `DELETE /api/runs/{id}`, `POST /api/compliance/pii/erase`, `POST /api/seal/{id}/bypass` and
@@ -511,7 +511,7 @@ gh attestation verify novafabric-<X.Y.Z>-py3-none-any.whl --repo MSKazemi/novafa
 
 The bundled Postgres has no default password from chart v0.110.0 on (the chart refuses to render without
 one; charts up to v0.109.0 defaulted to `nova`). Generate one and keep it: every later
-`helm upgrade` must pass the same value. Details, including upgrading an install that used the
+`helm upgrade` must pass the same value, and `upgradeAcknowledged: true`. Details, including upgrading an install that used the
 old default:
 [chart README, Database password](../../deploy/helm/novafabric/README.md#database-password).
 
@@ -802,7 +802,9 @@ flowchart TD
     R["Request with<br/>Authorization: Bearer …"] --> K{"API key<br/>(nvfk_…)?"}
     K -- valid --> OK["authenticated"]
     K -- "not an API key" --> O{"OIDC configured?<br/>oidc.issuer_url + audience"}
-    O -- yes --> J["verify JWT against<br/>the IdP's JWKS"]
+    O -- yes --> N{"offline key set and<br/>iss = nova-offline?"}
+    N -- yes --> T
+    N -- no --> J["verify JWT against<br/>the IdP's JWKS"]
     J --> OK
     O -- no --> F{"JWT-shaped and server started with<br/>NOVAFABRIC_OFFLINE_KEY_PATH?"}
     F -- yes --> T["verify offline ed25519 token<br/>+ revocation record"]
@@ -1058,7 +1060,7 @@ their defaults:
 ```yaml
 backend: sqlite          # "sqlite" (default) or "postgres"
 db_path: null            # SQLite registry for every server table (orgs, workspaces, roles,
-                         # API keys, SCIM, usage, webhooks); null = ~/.novafabric/registry.db
+                         # API keys, SCIM, usage, webhooks); null = $NOVAFABRIC_HOME/registry.db
 host: "127.0.0.1"
 port: 7433
 
@@ -1120,8 +1122,8 @@ ignored with a warning in the log. TLS paths or a step-up age without the block'
 
 **Secrets come from the environment only:** `NOVAFABRIC_POSTGRES_DSN`,
 `NOVAFABRIC_OFFLINE_KEY_PATH`, `NOVAFABRIC_SCIM_TOKEN`, `NOVAFABRIC_SERVER_TOKEN`
-(pins the local bearer token). If you put `postgres_dsn` or `offline_key_path` in
-the YAML file it is dropped silently — no warning is logged.
+(pins the local bearer token). If you put `postgres_dsn`, `offline_key_path`, `scim_token` or `local_token` in the YAML file it is
+ignored, and the server logs a warning naming the key.
 
 ---
 

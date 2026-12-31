@@ -237,9 +237,13 @@ it yet.
 > those locked bytes — so `shred()` cannot remove it, and NovaFabric does
 > **not** provide per-object erasure of stored capsules. Erasing stored data
 > today means destroying the KEK that wrapped it: with per-tenant KEKs
-> (below §2), deleting `<tenant>.kek` makes every object of that tenant
-> unreadable (fail closed, named error); with a single shared KEK it erases
-> the whole store. Plan erasure granularity before choosing a KEK layout.
+> (§2), revoke the tenant with `revoke_tenant_kek`. Do not just delete
+> `<tenant>.kek`: that does not stop new writes going under the default KEK.
+> Revocation makes the objects wrapped under that tenant's KEK unreadable
+> (fail closed, named error); objects written before the tenant had its own
+> KEK are under the shared KEK and stay readable. With a single shared KEK,
+> destroying it erases the whole store. Plan erasure granularity before
+> choosing a KEK layout.
 
 ## 4. Honest limits — read before production
 

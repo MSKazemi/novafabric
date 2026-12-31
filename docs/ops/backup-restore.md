@@ -258,7 +258,7 @@ is *checkable*:
 ```bash
 nova doctor --check-storage        # backend, schema revision, migration state
 nova seal log verify               # Merkle log integrity
-nova ledger verify <run-dir>       # accountability ledger chains, per capsule (ADR-0094)
+nova ledger verify <run-dir>       # only for capsules anchored with `nova ledger anchor`; others exit 10 (nothing to check)
 nova validate <restored-run-dir>   # spot-check capsules
 nova verify --ca-bundle <ca.crt.pem> <restored-run-dir>   # sealed capsules: seal + log inclusion
 ```

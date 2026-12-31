@@ -350,9 +350,9 @@ The command shown here is illustrative of the *planned CLI* interface, not a shi
 # nova lineage-store migrate --from kuzu --to janusgraph \
 #   --janusgraph-url "ws://janusgraph:8182/gremlin" --verify
 
-# Run the LDBC SNB BI smoke test (hardware-gated, ~4h for full suite).
-# Quick smoke (5 minutes):
-uv run pytest tests/lineage/test_janusgraph.py -v -m "not slow"
+# Unit tests of the JanusGraph backend (mocked Gremlin). The live tests also need
+# NOVA_INTEGRATION=1 and JanusGraph at ws://localhost:8182/gremlin.
+uv run pytest tests/lineage/test_janusgraph.py -v
 ```
 
 ---
@@ -469,6 +469,7 @@ docker exec novafabric-pg pg_dump -U postgres --format=custom novafabric > pre-p
 # Starting the server applies no migrations — `nova db upgrade` does, as the
 # admin role. Repeat the ownership statements of §1.2 after it.
 NOVAFABRIC_METADATA_DSN="$ADMIN_DSN" nova db upgrade --backend postgres
+NOVAFABRIC_POSTGRES_DSN="$ADMIN_DSN" nova db upgrade --track registry --backend postgres
 export NOVAFABRIC_METADATA_BACKEND=postgres
 nova server start --backend postgres
 ```

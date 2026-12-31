@@ -54,7 +54,7 @@ importable for ad-hoc experiments — e.g. seeding a scratch registry to eyeball
 dashboard behavior at 100K runs:
 
 ```bash
-NOVA_DASHBOARD_SCALE=1 uv run python -c "
+NOVA_DASHBOARD_SCALE=1 PYTHONPATH=tests uv run python -c "
 from pathlib import Path
 from tests.bench.test_dashboard_scale_gate import seed_runs_cache
 seed_runs_cache(Path('/tmp/scale-registry.db'))
@@ -404,8 +404,9 @@ keyboard input. The topology viewer gets servers of its own, with 1,000 and 10,0
 
 ```bash
 uv sync --extra serve             # at the repository root
-npm run build:dashboard
 cd ui/dashboard
+npm ci
+npm run build:dashboard
 npx playwright install chromium
 npm run test:perf                 # on a machine that does nothing else
 ```

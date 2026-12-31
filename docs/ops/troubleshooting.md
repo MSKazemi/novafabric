@@ -65,13 +65,14 @@ The dashboard shows `Could not connect: token rejected`. The API answers 401 wit
 `nova serve` chooses its token in this order: `NOVAFABRIC_SERVE_TOKEN` in the
 server's environment, then the token stored in `$NOVAFABRIC_HOME/.serve-token`
 (`~/.novafabric/.serve-token` when the variable is unset), then a new random token.
-It writes the result to that file (mode 0600) and keeps it across restarts. The
-startup panel prints the dashboard URL with the token, plus the line
-`Token also written to <path> (mode 0600).`
+It writes the result to that file (mode 0600) and keeps it across restarts. In a
+terminal the startup panel prints a single-use sign-in link and names the token file;
+`nova serve --new-link` prints another link. When stdout is not a terminal (systemd,
+Docker, CI) it prints only the token's fingerprint and the file path.
 
 | Symptom | Check | Fix |
 |---|---|---|
-| 401 with a token copied from the file | Is the path in `Token also written to …` the file you read? A different `NOVAFABRIC_HOME` in your shell means a different file | Read the file the server named, or copy the dashboard URL from the startup panel |
+| 401 with a token copied from the file | Is the token file the startup panel names the one you read? A different `NOVAFABRIC_HOME` in your shell means a different file | Read the file the server named, or run `nova serve --new-link` |
 | 401 after setting or changing `NOVAFABRIC_SERVE_TOKEN` | The variable takes priority over the file and replaces the file's contents at startup | Use the value of the variable from the server's environment |
 | 401 with a token issued by `POST /api/admin/tokens` | The token may have been revoked | Issue a new one from a session that holds `admin` |
 | HTTP 403 `scope '<x>' required for <METHOD> <path>; credential holds '<y>'` | The token is valid, but its scope is too low for that action | Use a token with the required scope. The `.serve-token` holds `admin` |

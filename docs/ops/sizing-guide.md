@@ -84,7 +84,7 @@ collector tier instead.
 
 ### Index cost per run
 
-- **`runs_cache`**: one row (12 columns: status, timestamps, call counts,
+- **`runs_cache`**: one row (13 columns: status, timestamps, call counts,
   command JSON, paths) plus four indexes — order of a few hundred bytes per
   run (*estimate from the DDL in
   `src/novafabric/registry/runs_cache.py`*).
