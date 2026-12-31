@@ -1690,9 +1690,12 @@ an **ECDSA P-256** DSSE signature, optionally timestamps it via **RFC 3161** (op
 set `tsa_url`, there is no default TSA, ADR-0292), and records an
 inclusion proof in an append-only **Merkle log** (the proof is also carried in the capsule's
 `log-entry.json`, so `nova verify` works on an auditor's machine with no config and no log).
-`nova verify` checks every layer present and exits `0` only if the capsule is unmodified
-since signing; a layer that was not requested prints `NOT PRESENT` rather than failing. This is what
-turns "here is a capsule" into "here is a capsule I can prove was not tampered with."
+`nova verify` checks every layer present and exits `0` only if every file the seal covers is
+unchanged since signing (a file added later is listed, and fails only with `--strict`); a layer
+that was not requested prints `NOT PRESENT` rather than failing. This is what turns
+"here is a capsule" into "here is a capsule in which a later edit shows". It does not stop the
+holder of the signing key from sealing an edited copy again: see
+[sealing and verification](architecture/sealing-and-verification.md).
 
 NovaSeal is **opt-in** — if `$NOVAFABRIC_HOME/novaseal.yaml`
 (`~/.novafabric/novaseal.yaml` when `NOVAFABRIC_HOME` is unset) and the

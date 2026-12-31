@@ -42,7 +42,8 @@ for full per-backend status.
   rebuildable index), use `nova lineage import` on the capsule directories instead.
 
 For deployments whose graph grows beyond ~1M edges, the embedded KuzuDB tier
-(**experimental**, benchmark-cleared: blast_radius p99 45.5ms @10M edges) and the
+(**experimental**; blast_radius p99 45.5ms @10M edges, measured once on 2026-05-16 in an
+external benchmark and listed as a target since) and the
 Postgres/AGE/JanusGraph tiers (**experimental**, all testcontainers-verified) are
 described in the architecture doc; the `nova lineage-store migrate` **CLI** does not
 yet expose a flag to migrate into them (the backends themselves are not the gap —

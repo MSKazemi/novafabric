@@ -123,10 +123,12 @@ A folder you can edit proves nothing. Because step 0 configured a key, the captu
 already signed the capsule: a DSSE signature over the manifest, which carries a
 SHA-256 for every file, plus an entry in a local Merkle log whose inclusion proof
 travels inside the capsule (`.seal/`). Nothing to remember, no batch job that might
-not run. Signing takes about 7 ms
-([benchmarks](../benchmarks.md#2-novaseal-signing-latency)).
+not run. The signing step alone takes about 7 ms with a local key; hashing the files and
+a timestamp add to that ([benchmarks](../benchmarks.md#2-novaseal-signing-latency)).
 
-Now any later modification — one byte in one file — breaks verification.
+Now a change to any file the seal covers, even one byte, makes `nova verify` fail. A file
+added later is listed as not covered and fails only with `--strict`, and whoever holds the
+signing key can seal an edited copy again.
 
 For evidence that must survive a dispute about *when* it existed, add a `tsa_url` to
 `novaseal.yaml` so each seal gets an RFC 3161 timestamp from a third party rather
@@ -188,6 +190,10 @@ unchanged since that key signed it, not whose key it was. To bind the signature 
 your organisation, sign with a certificate issued by a CA the auditor trusts and have
 them pass it: `nova verify … --ca-bundle your-ca.pem` (experimental; a self-signed
 signing certificate like the one in step 0 is rejected there by design).
+
+A known signer can still seal an edited copy again. To rule that out, the auditor needs
+something the signer does not control: a time from a third-party TSA (`tsa_url`, checked
+with `--tsa-ca-bundle`) or a digest of the seal they received when the run happened.
 
 In the local dashboard (`nova serve`), Runs → **Integrity** → **Verify seal** shows the
 same checks one row at a time, each with its status in words (a self-asserted signer reads
