@@ -468,6 +468,38 @@ If the whole location is away (storage not mounted), the restore is not refused:
 `hold-unread-…` hold described under [Part 2](#part-2--nova-backup-tooling), which keeps deletion
 refused. Before you release that hold, add the WORM locks found there as in step 2.
 
+### 1.9 Kubernetes (Helm chart)
+
+**Status: experimental. These commands have not been run in a cluster by this repository.**
+
+The image holds `nova` and `pg_dump`, and the chart sets the variables both need. With the
+production values `/tmp` is a small in-memory or node-disk volume (1 GiB), and
+`nova backup create` collects a set in the temporary directory before it writes the archive. Point
+`TMPDIR` and the output at the data volume:
+
+```bash
+# mode: server (PostgreSQL). For mode: dashboard (SQLite), leave out `--profile pg`.
+kubectl exec deploy/<release>-novafabric -- sh -c \
+  'umask 077 && mkdir -p /data/backups /data/backup-tmp &&
+   TMPDIR=/data/backup-tmp nova backup create --profile pg -o /data/backups'
+```
+
+The data volume needs free space for the staged copy and the archive together. The command prints
+the file it wrote. A backup on the volume it protects is not a backup: copy it out, check the
+copy, then delete it from the volume. It holds every capsule and a database dump, so keep it
+private.
+
+```bash
+(umask 077 && kubectl exec deploy/<release>-novafabric -- \
+  cat /data/backups/nova-backup-<set_id>.tar.gz > nova-backup-<set_id>.tar.gz)
+nova backup verify nova-backup-<set_id>.tar.gz
+```
+
+Signing keys are not in the set (§1.4). The chart has no restore job, and a restore on Kubernetes
+has not been rehearsed: `nova restore` needs the application stopped and write access to the data
+volume. A storage snapshot of the volume plus a PostgreSQL backup from your database service is
+the other route.
+
 ## Part 2 — `nova backup` tooling
 
 Governed by [ADR-0181](../decisions.md)

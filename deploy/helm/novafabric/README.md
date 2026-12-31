@@ -133,7 +133,9 @@ What it does **not** provide, and you must:
   Set `networkPolicy.ingressFrom` to the peers that should reach it; egress (DNS, Postgres, the
   OIDC issuer) is not restricted by the chart.
 - **Postgres operations** — backups, HA, and rotating the password (update the Secret, then
-  `kubectl rollout restart deploy/<release>-novafabric`; the pod reads it at start).
+  `kubectl rollout restart deploy/<release>-novafabric`; the pod reads it at start). Backup
+  commands for the chart, including where the temporary files go:
+  [Backup & Restore §1.9](../../../docs/ops/backup-restore.md#19-kubernetes-helm-chart).
 - **Upgrades.** `helm upgrade` refuses until `upgradeAcknowledged: true` is set
   (ADR-0230 D5; the refusal message lists the values); that is unchanged by this file.
 
