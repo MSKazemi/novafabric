@@ -30,6 +30,9 @@ import SealInvalidBadge from './SealInvalidBadge';
 import UnsealedBadge from './UnsealedBadge';
 import { shortId } from '../../../../lib/shortId';
 import { novaCommand, pathWord } from '../../../../lib/shell';
+import CliEquivalent from '@/components/ui/CliEquivalent';
+
+const validateCommand = (run: RunSummary) => novaCommand('nova validate', { args: [pathWord(run.capsule_path)] });
 
 export interface RunListProps {
   visibleRuns: RunSummary[];
@@ -115,6 +118,8 @@ export default function RunList({
   revealRef,
 }: RunListProps) {
   const clip = useCopyText();
+  // The run last validated: its command stands under the list, where touch reaches it too.
+  const [validated, setValidated] = useState<string | null>(null);
   const listRef = useRef<HTMLDivElement>(null);
   // #283: the per-row export is disabled only when /api/version says the
   // evidence routes are not mounted; the reason is in the title here and in
@@ -145,6 +150,8 @@ export default function RunList({
     };
     return () => { revealRef.current = null; };
   }, [revealRef, visibleRuns, rowVirtualizer]);
+
+  const validatedRun = visibleRuns.find(r => r.run_id === validated);
 
   return (
     <>
@@ -442,9 +449,9 @@ export default function RunList({
                   return (
                     <div className="flex items-center gap-1.5 flex-wrap">
                       <button
-                        onClick={() => onValidate(r.run_id)}
+                        onClick={() => { setValidated(r.run_id); onValidate(r.run_id); }}
                         disabled={vs?.loading === true}
-                        title={`Validate capsule schema and required files. CLI equivalent: ${novaCommand('nova validate', { args: [pathWord(r.capsule_path)] })}`}
+                        title={`Validate capsule schema and required files. CLI equivalent: ${validateCommand(r)}`}
                         className="px-1.5 py-0.5 text-2xs rounded border border-[var(--color-border)] text-[var(--color-text-muted)] hover:text-[var(--color-text)] hover:border-[var(--color-border-strong)] uppercase tracking-wider font-medium disabled:opacity-50 disabled:cursor-not-allowed"
                       >
                         {vs?.loading ? 'validating…' : 'validate'}
@@ -491,6 +498,12 @@ export default function RunList({
             );
             })}
           </div>
+        </div>
+      )}
+
+      {validatedRun && (
+        <div className="shrink-0 px-3 py-1">
+          <CliEquivalent command={validateCommand(validatedRun)} note={`validate ${shortId(validatedRun.run_id, 16)}`} />
         </div>
       )}
 

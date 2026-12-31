@@ -21,7 +21,7 @@ import type { RunSort, StatusFilter } from './types';
 import { FIELD_EDGE } from '../../../../lib/fieldClass';
 import { FEATURE_CAPABILITY } from '../../../../lib/featureGate';
 import { useActionAvailability } from '../../../ui/ActionGateNote';
-import SavedViewDetails, { idWithheld, viewsDirNote, viewsDirOption } from './SavedViewDetails';
+import SavedViewDetails, { idWithheld, viewsDirNote, viewsDirOption, viewRemoveCommand } from './SavedViewDetails';
 import PartNotice from '../../../ui/PartNotice';
 import CliEquivalent from '@/components/ui/CliEquivalent';
 import ConfirmDialog from '@/components/ui/ConfirmDialog';
@@ -193,7 +193,7 @@ export default function RunsSavedViewsBar({
             <button
               type="button"
               onClick={() => setDeleting(v)}
-              title={idWithheld(v) ? `Delete view "${v.name}"` : `Delete view "${v.name}". CLI equivalent: ${novaCommand('nova view rm', { args: [v.view_id], options: [viewsDirOption(server.viewsDir)] })}`}
+              title={idWithheld(v) ? `Delete view "${v.name}"` : `Delete view "${v.name}". CLI equivalent: ${viewRemoveCommand(v.view_id, server.viewsDir)}`}
               aria-label={`Delete view ${v.name}`}
               className={`${pillControl} text-[var(--color-text-faint)] hover:text-[var(--color-status-failure)]`}
             >×</button>

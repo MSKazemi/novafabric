@@ -24,7 +24,7 @@ const ACTIONS: Record<string, Equivalent> = {
   submitScore: ['nova score submit', `${TABS}eval/SubmitScoreForm.tsx`],
   runQuery: ['nova query', `${TABS}AnalyticsTab.tsx`],
   saveView: ['nova view save', `${TABS}runs/RunsSavedViewsBar.tsx`],
-  deleteView: ['nova view rm', `${TABS}runs/RunsSavedViewsBar.tsx`],
+  deleteView: ['nova view rm', `${TABS}runs/SavedViewDetails.tsx`],
   validateDashboardDocument: ['nova dashboard validate', 'components/dashboard/dashboards/DashboardEditor.tsx'],
   applyDashboardDocument: ['nova dashboard apply', 'components/dashboard/dashboards/DashboardEditor.tsx'],
   costAttribute: ['nova cost attribute', 'components/dashboard/CostToolsPanel.tsx'],
