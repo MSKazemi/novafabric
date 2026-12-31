@@ -28,6 +28,7 @@ when you need to go back. Labels follow the
 | **`nova diff --media --assert-no-regressions` now gates** (experimental). It exited 0 whatever the media showed; it now exits 1 when a media part differs and 2 when that cannot be established. | a pipeline that passed the flag with `--media` may now fail |
 | **Lineage blast radius** stated its direction the wrong way round for captured lineage. In the console, "What it affects" now asks upstream. The `nova kg blast-radius` flags and default are unchanged: on captured lineage `--upstream` lists what depends on the entity. | check any conclusion drawn from the console panel, and scripts that run the command without `--upstream` |
 | **`GET /api/holds` cleans hold reasons below `admin`** (experimental), with the rules of the other record views: known secrets, e-mail addresses and absolute paths are not shown as stored. | scripts that read a reason with a `read` or `operate` token |
+| **Dashboards and widgets are cleaned below `admin`** (experimental): the list, the detail and the widget data. A `read` or `audit` token is answered 403 for the export of a file that the cleaning would change; `operate` gets the stored file. | scripts that export or read dashboards with a token below `admin` |
 
 ## This release: before, during, after, going back
 

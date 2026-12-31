@@ -1006,6 +1006,15 @@ The body is a JSON object with the parameters, `{}` when there are none, of at m
    other format or control characters) do not hide a shape from the rules; a word that nothing is taken from keeps them. **Cleaning catches known shapes
    only**: a secret, a name or a location written in another way is shown, and so are session ids. A path with
   a space in it can keep what follows the space.
+- **Dashboards and widgets below `admin`.** `GET /api/dashboards`, `/api/dashboards/{id}` and
+  `/api/dashboard-widgets/{id}/data` clean their text in the same way, also the reason a file is
+  refused with. A `cli_equivalent` of the widget data that the cleaning would change reads
+  `[REDACTED]`. An export is the stored file and is never rewritten: a `read` or `audit` token
+  is answered **403** when the cleaning would change the file, and
+  `POST /api/dashboards/validate` then gives it no `existing` and no `current_sha256`, and
+  `action` reads `update`, also when nothing would change. `operate`, which can store over the
+  file, gets the export and the preview as stored. `POST /api/query` is not changed by this: it
+  answers its rows as they are recorded.
 - **Hold reasons below `admin`.** `GET /api/holds` cleans its text in the same way: what
   somebody wrote as the reason of a hold is not shown as stored. Registry names, hold ids,
   dates and counts stay unless they match one of the shapes. `admin` gets the record as it

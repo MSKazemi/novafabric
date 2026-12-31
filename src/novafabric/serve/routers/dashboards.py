@@ -29,6 +29,12 @@ answer ADR-0234 exists to prevent.
 ``to_json()`` of the stored ``raw`` document, so fields this build does not
 recognise survive a download exactly as they survive ``nova dashboard export``.
 
+**What somebody wrote is cleaned below ``admin``** in the list, the detail and the
+widget data, as in the other record views. The stored file is never rewritten:
+``operate``, which may store over it, gets it as it is (export and the preview of
+``validate``), and ``read`` or ``audit`` gets no export and no preview of a file
+that the cleaning would change.
+
 Two POST routes are the write path (experimental) — the UI's equivalent of
 ``nova dashboard validate`` / ``nova dashboard apply``:
 
@@ -64,11 +70,12 @@ import hashlib
 import json
 import re
 import threading
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from pathlib import Path as FsPath
-from typing import Any
+from typing import Any, TypeVar
 
 from fastapi import APIRouter, Depends, HTTPException, Path, Request
+from fastapi.encoders import jsonable_encoder
 from fastapi.responses import Response
 from pydantic import BaseModel
 
@@ -100,13 +107,17 @@ from novafabric.query import (
     validate_query_object,
 )
 from novafabric.query.cache import ScanLimits
+from novafabric.serve import authz
 from novafabric.serve import refusal_descriptions as about_refusal
 from novafabric.serve.body_limits import declared_over
 from novafabric.serve.mutation_audit import refusal_recorder
 from novafabric.serve.query_reads import QueryReads
+from novafabric.serve.reader_text import clean_record, clean_text
 from novafabric.serve.reports import MAX_LISTED_ROWS
 from novafabric.serve.routers.query_panel import _cli_equivalent, capped_answer
 from novafabric.serve.safe_errors import client_error_text
+from novafabric.serve.shown_paths import full_paths
+from novafabric.support_bundle._redact import REDACTED
 
 #: Same constraint the schemas put on ``id`` (the one field that reaches a
 #: path). Enforced here too so a bad id is a 422 before the store sees it.
@@ -124,6 +135,66 @@ MAX_DOCUMENT_BYTES = 2 * 1024 * 1024
 
 #: A refusal quotes the offending value; past this it keeps the head and the tail.
 MAX_REASON_CHARS = 2000
+
+
+_WITHHELD_EXPORT = (
+    "this file holds text that only an operate or admin token is shown, and an export is "
+    "the stored file"
+)
+_WITHHELD_PREVIEW = (
+    "the stored file holds text that only an operate or admin token is shown, so no "
+    "comparison with it is given"
+)
+
+_T = TypeVar("_T")
+
+
+def _may_overwrite(request: Request) -> bool:
+    """``operate`` or ``admin``: a scope that may store over a file is given the file."""
+    held = authz.held_credential(request)
+    return held is not None and authz.satisfies(held.scope, authz.Scope.operate)
+
+
+def _no_repeated_key(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    found = dict(pairs)
+    if len(found) != len(pairs):  # only the last value is looked at, the text holds both
+        raise ValueError("a key is written twice")
+    return found
+
+
+def _shown_whole(text: str) -> bool:
+    """Whether the cleaning takes nothing from the document *text*. False if unknown."""
+    try:
+        document = loads_bounded(text)
+        json.loads(text, object_pairs_hook=_no_repeated_key)
+    except (ValueError, RecursionError):
+        return False
+    return bool(clean_record(document) == document)
+
+
+async def _for_scope(request: Request, answer: dict[str, Any]) -> dict[str, Any]:
+    """*answer* as it is for ``admin``, and cleaned for every other scope."""
+    if full_paths(request):
+        return answer
+    cleaned: dict[str, Any] = await asyncio.to_thread(clean_record, answer)
+    return cleaned
+
+
+async def _cleaned_refusal(request: Request, call: Awaitable[_T]) -> _T:
+    """*call*, whose 422 can quote a stored value and is cleaned below ``admin``."""
+    try:
+        return await call
+    except HTTPException as exc:
+        if exc.status_code != 422 or full_paths(request):
+            raise
+        raise HTTPException(status_code=422, detail=clean_text(str(exc.detail))) from exc
+
+
+async def _export(request: Request, payload: str, filename: str) -> Response:
+    """The stored document, refused below ``operate`` when the cleaning would change it."""
+    if not _may_overwrite(request) and not await asyncio.to_thread(_shown_whole, payload):
+        raise HTTPException(status_code=403, detail=_WITHHELD_EXPORT)
+    return _export_response(payload, filename)
 
 
 class DashboardSummary(BaseModel):
@@ -538,7 +609,7 @@ def build_dashboards_router(
         responses={200: {"model": DashboardListResponse}},
         response_model=None,
     )
-    async def list_dashboards() -> dict[str, Any]:
+    async def list_dashboards(request: Request) -> dict[str, Any]:
         def _list() -> dict[str, Any]:
             store = _store()
             invalid: list[dict[str, str]] = []
@@ -590,7 +661,7 @@ def build_dashboards_router(
                 "cli_equivalent": "nova dashboard list",
             }
 
-        return await asyncio.to_thread(_list)
+        return await _for_scope(request, await asyncio.to_thread(_list))
 
     @router.get(
         "/api/dashboards/{dashboard_id}",
@@ -599,7 +670,7 @@ def build_dashboards_router(
         response_model=None,
     )
     async def get_dashboard(
-        dashboard_id: str = Path(pattern=ID_PATTERN),
+        request: Request, dashboard_id: str = Path(pattern=ID_PATTERN)
     ) -> dict[str, Any]:
         def _detail() -> dict[str, Any]:
             store = _store()
@@ -626,7 +697,8 @@ def build_dashboards_router(
                 "cli_equivalent": nova_command("nova dashboard show", dashboard_id),
             }
 
-        return await asyncio.to_thread(_detail)
+        answer = await _cleaned_refusal(request, asyncio.to_thread(_detail))
+        return await _for_scope(request, answer)
 
     @router.get(
         "/api/dashboards/{dashboard_id}/export",
@@ -634,9 +706,13 @@ def build_dashboards_router(
         responses=_EXPORT_RESPONSES,
         response_model=None,
     )
-    async def export_dashboard(dashboard_id: str = Path(pattern=ID_PATTERN)) -> Response:
-        dash = await asyncio.to_thread(_get_dashboard, _store(), dashboard_id)
-        return _export_response(dash.to_json(), f"{dash.id}{DASHBOARD_SUFFIX}")
+    async def export_dashboard(
+        request: Request, dashboard_id: str = Path(pattern=ID_PATTERN)
+    ) -> Response:
+        dash = await _cleaned_refusal(
+            request, asyncio.to_thread(_get_dashboard, _store(), dashboard_id)
+        )
+        return await _export(request, dash.to_json(), f"{dash.id}{DASHBOARD_SUFFIX}")
 
     @router.get(
         "/api/dashboard-widgets/{widget_id}/export",
@@ -644,9 +720,13 @@ def build_dashboards_router(
         responses=_EXPORT_RESPONSES,
         response_model=None,
     )
-    async def export_widget(widget_id: str = Path(pattern=ID_PATTERN)) -> Response:
-        widget = await asyncio.to_thread(_get_widget, _store(), widget_id)
-        return _export_response(widget.to_json(), f"{widget.id}{WIDGET_SUFFIX}")
+    async def export_widget(
+        request: Request, widget_id: str = Path(pattern=ID_PATTERN)
+    ) -> Response:
+        widget = await _cleaned_refusal(
+            request, asyncio.to_thread(_get_widget, _store(), widget_id)
+        )
+        return await _export(request, widget.to_json(), f"{widget.id}{WIDGET_SUFFIX}")
 
     @router.get(
         "/api/dashboard-widgets/{widget_id}/data",
@@ -702,7 +782,13 @@ def build_dashboards_router(
                 "cli_equivalent": _cli_equivalent(plan),
             }
 
-        return await reads.run(request, _run)
+        answer = await _cleaned_refusal(request, reads.run(request, _run))
+        if full_paths(request):
+            return answer
+        shown = await _for_scope(request, jsonable_encoder(answer))
+        if shown["cli_equivalent"] != answer["cli_equivalent"]:
+            shown["cli_equivalent"] = REDACTED  # a cleaned command selects other runs
+        return shown
 
     @router.post(
         "/api/dashboards/validate",
@@ -726,6 +812,12 @@ def build_dashboards_router(
         except _Refusal as exc:
             return {"ok": False, "error": exc.reason, "warnings": []}
         verdict.pop("_item")
+        # The digest is that of the stored file: it would confirm a guess of the text.
+        if not _may_overwrite(request) and verdict["current_sha256"] is not None:
+            stored = verdict["existing"]  # None: too large to be sent, so not looked at
+            if stored is None or not await asyncio.to_thread(_shown_whole, stored):
+                verdict.update(existing=None, current_sha256=None, action="update")
+                verdict["warnings"] = [*verdict["warnings"], _WITHHELD_PREVIEW]
         return verdict
 
     @router.post(

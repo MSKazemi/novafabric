@@ -519,7 +519,9 @@ list|validate|apply|show|export` ([CLI reference](cli-reference.md#nova-dashboar
   it as a gap; a measured `0` stays `0`. A `ratio()` (ADR-0236) is always shown with its
   numerator and denominator, and an undefined one says why (zero denominator, absent operand).
 - **Export** each widget or dashboard as its stored JSON, byte for byte, so unknown fields
-  survive.
+  survive. Below `admin` the lists, the detail and the widget data are cleaned, and a `read` or
+  `audit` token gets no export of a file that the cleaning would change
+  ([details](api-reference.md)).
 - **Add or edit one document** (paste or upload JSON, or a guided widget form). **Validate**
   is a dry run (`POST /api/dashboards/validate`, `read` scope, writes nothing): the server's
   own verdict, from the same loaders `nova dashboard validate|apply` use, so the UI cannot
