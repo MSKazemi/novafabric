@@ -46,7 +46,7 @@ const MODES: ModeMeta[] = [
     value: 'exact',
     label: 'Exact',
     available: true,
-    guarantee: 'No re-execution. Checks whether a byte-exact re-run would even be possible.',
+    guarantee: 'No re-execution. Checks the preconditions a byte-exact re-run would need.',
     oneLiner: 'For a remote-LLM run the answer is no — and it says why.',
     bannerTone: 'muted',
   },
