@@ -613,15 +613,22 @@ const SESSION_PROBE_PATH = '/api/version';
 /** Probes in flight, one per connection: failures that arrive together share it. */
 const sessionProbes = new Map<string, Promise<boolean>>();
 
-async function credentialRefused(token: string, base: string): Promise<boolean> {
+/** What the probe was answered with; `undefined` when no answer came. */
+async function probeStatus(token: string, base: string): Promise<number | undefined> {
   try {
     const res = await withDeadline((signal) =>
       sendRequest(`${base}${SESSION_PROBE_PATH}`, withBearer(token, { signal })));
-    // 404: a server without the probe route cannot be asked, so the first 401 stands.
-    return res.status === 401 || res.status === 404;
+    return res.status;
   } catch {
-    return false;
+    return undefined;
   }
+}
+
+/** For a request the server already refused with 401. */
+async function credentialRefused(token: string, base: string): Promise<boolean> {
+  const status = await probeStatus(token, base);
+  // 404: a server without the probe route cannot be asked, so the first 401 stands.
+  return status === 401 || status === 404;
 }
 
 /**
@@ -630,7 +637,8 @@ async function credentialRefused(token: string, base: string): Promise<boolean> 
  */
 export async function signInRefused(): Promise<boolean> {
   const { token, base } = getCfg();
-  return token ? credentialRefused(token, base) : true;
+  // No request was refused yet, so a server without the probe route refuses nothing here.
+  return token ? (await probeStatus(token, base)) === 401 : true;
 }
 
 /**

@@ -19,6 +19,8 @@ const incident = (id: string) => ({
 let alive: boolean;
 /** A restarted server: up again, and every credential from before is refused. */
 let restarted: boolean;
+/** An older server: it has no `/api/version` route. */
+let noVersionRoute: boolean;
 let asked: string[];
 let open: ReturnType<typeof incident>[];
 /** The server holds more incidents than it lists. */
@@ -36,6 +38,7 @@ beforeEach(() => {
   alive = true;
   restarted = false;
   capped = false;
+  noVersionRoute = false;
   asked = [];
   open = [incident('inc-1'), incident('inc-2')];
   vi.stubGlobal('fetch', vi.fn(async (url: string) => {
@@ -43,6 +46,7 @@ beforeEach(() => {
     const path = new URL(url).pathname;
     asked.push(path);
     if (restarted && path !== '/api/health') return json({ detail: 'missing or invalid token' }, 401);
+    if (noVersionRoute && path === '/api/version') return json({ detail: 'Not Found' }, 404);
     if (path === '/api/incidents') return json({ ok: true, incidents: open, total: capped ? 900 : open.length, truncated: capped });
     return json({ ok: true, version: '0.0.0' });
   }));
@@ -75,6 +79,20 @@ describe('sidebar counts during an outage', () => {
     await advance(120_000);
     expect(screen.getByText('connected')).toBeInTheDocument();
     expect(navRow()).toHaveTextContent('1');
+  });
+
+  it('reads the number again from a server that has no version route', async () => {
+    noVersionRoute = true;
+    render(<DashboardApp />);
+    await advance(100);
+    fireEvent.click(screen.getByRole('button', { name: 'Operations' }));
+
+    alive = false;
+    await advance(15_000);
+    alive = true;
+    await advance(120_000);
+
+    expect(navRow()).toHaveTextContent('2');
   });
 
   it('leaves a sign-in the restarted server no longer knows to the next read of the view', async () => {
