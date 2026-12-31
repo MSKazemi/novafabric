@@ -10,6 +10,7 @@
 import type { ReactNode } from 'react';
 import { Badge, Button, Card } from '../ui/primitives';
 import { ErrorBox } from './helpers';
+import { useStartAnnouncement } from '../ui/useStartAnnouncement';
 
 export interface PanelScaffoldProps {
   /** Stable panel id (used as a DOM anchor: `panel-<id>`). */
@@ -45,6 +46,7 @@ export default function PanelScaffold({
   error,
   children,
 }: PanelScaffoldProps) {
+  const { ref, pressed } = useStartAnnouncement(pending ?? false);
   return (
     <Card
       title={title}
@@ -55,8 +57,9 @@ export default function PanelScaffold({
         {form}
         {onSubmit && (
           <Button
+            ref={ref}
             variant="primary"
-            onClick={onSubmit}
+            onClick={() => { pressed(); onSubmit(); }}
             pending={pending}
             disabled={submitDisabled}
           >

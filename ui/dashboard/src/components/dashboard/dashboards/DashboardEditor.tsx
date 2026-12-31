@@ -32,6 +32,7 @@ import { KNOWN_CHARTS } from './model';
 import { EMPTY_WIDGET_FIELDS, composeWidgetText, lineDiff, type DiffLine, type WidgetFields } from './editorModel';
 import { ErrorBox } from '../helpers';
 import CliEquivalent from '../../ui/CliEquivalent';
+import OperationStatus from '../../ui/OperationStatus';
 import { novaCommand, placeholder } from '../../../lib/shell';
 
 type Mode = 'json' | 'guided';
@@ -209,6 +210,9 @@ export default function DashboardEditor({ initialText = '', onSaved, onClose }: 
           <Button variant="ghost" onClick={onClose} disabled={validating || saving}>
             {saved ? 'Close' : 'Cancel'}
           </Button>
+          {/* In the footer, so they are inside the dialog and take no space in it. */}
+          <OperationStatus busy={validating} name="Validation" />
+          <OperationStatus busy={saving} name="Save" />
           <Button onClick={validate} pending={validating} disabled={saved !== null}>
             Validate
           </Button>

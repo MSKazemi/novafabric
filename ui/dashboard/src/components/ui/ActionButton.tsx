@@ -9,11 +9,11 @@
  *   const m = useMutation(api.redact, { successMessage: 'Redacted' });
  *   <ActionButton onClick={() => m.run(runId)} pending={m.pending}>Redact</ActionButton>
  */
-import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { useState, type ReactNode } from 'react';
 import ConfirmDialog from './ConfirmDialog';
 import Button, { type ButtonSize, type ButtonVariant } from './primitives/Button';
 import type { IconName } from './primitives/Icon';
-import { useToast } from '../../lib/ToastContext';
+import { useStartAnnouncement } from './useStartAnnouncement';
 
 interface ActionButtonProps {
   onClick: () => void | Promise<unknown>;
@@ -48,25 +48,10 @@ export default function ActionButton({
 }: ActionButtonProps) {
   const [confirming, setConfirming] = useState(false);
 
-  // The spinner leaves the label as it was, so the start is said here; the toast says the
-  // end. Only the pressed button speaks: several may share one pending flag.
-  const { announce } = useToast();
-  const button = useRef<HTMLButtonElement>(null);
-  const pressed = useRef(false);
-  const spoke = useRef(false);
-  useEffect(() => {
-    if (pending && pressed.current) {
-      announce(`${button.current?.textContent ?? ''}: in progress.`);
-      pressed.current = false;
-      spoke.current = true;
-    } else if (!pending && spoke.current) {
-      announce('');
-      spoke.current = false;
-    }
-  }, [pending, announce]);
+  const { ref, pressed } = useStartAnnouncement(pending);
 
   const fire = () => {
-    pressed.current = true;
+    pressed();
     setConfirming(false);
     void onClick();
   };
@@ -74,7 +59,7 @@ export default function ActionButton({
   return (
     <>
       <Button
-        ref={button}
+        ref={ref}
         title={title}
         disabled={disabled}
         pending={pending}

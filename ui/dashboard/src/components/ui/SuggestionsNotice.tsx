@@ -1,6 +1,7 @@
 import { loadFailureHeadline } from '../../lib/loadFailure';
 import type { Suggestions } from '../../lib/useSuggestions';
 import Button from './primitives/Button';
+import { useStartAnnouncement } from './useStartAnnouncement';
 
 /**
  * A failed background read said in one line, with a retry. `effect` says what the
@@ -13,6 +14,7 @@ export function LoadFailedNotice({ what, effect, error, retrying = false, onRetr
   retrying?: boolean;
   onRetry: () => void;
 }) {
+  const { ref, pressed } = useStartAnnouncement(retrying);
   if (error === null) return null;
   return (
     <div
@@ -23,7 +25,7 @@ export function LoadFailedNotice({ what, effect, error, retrying = false, onRetr
       <span>
         <span className="text-[var(--color-status-failure)]">{loadFailureHeadline(what, error)}</span> ({error}). {effect}
       </span>
-      <Button size="sm" pending={retrying} onClick={onRetry} aria-label={`Retry loading ${what}`}>Retry</Button>
+      <Button ref={ref} size="sm" pending={retrying} onClick={() => { pressed(); onRetry(); }} aria-label={`Retry loading ${what}`}>Retry</Button>
     </div>
   );
 }

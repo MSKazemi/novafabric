@@ -19,6 +19,7 @@ import { useToast } from '../../../lib/ToastContext';
 import Badge from '../../ui/primitives/Badge';
 import Button from '../../ui/primitives/Button';
 import Select from '../../ui/primitives/Select';
+import { useStartAnnouncement } from '../../ui/useStartAnnouncement';
 import UnusableCapsulesNotice from '../../ui/UnusableCapsulesNotice';
 import { Skeleton } from '../../ui/Skeleton';
 import LoadError from '../../ui/LoadError';
@@ -328,6 +329,7 @@ export default function WidgetCard({
 }) {
   const { toast } = useToast();
   const [downloading, setDownloading] = useState(false);
+  const { ref: downloadButton, pressed } = useStartAnnouncement(downloading);
   // 422 = the file or its query was refused by validation (ADR-0235 D7):
   // a refusal, not an outage — retrying will not change it, so it is a
   // result state rather than an error with a Retry button.
@@ -348,6 +350,7 @@ export default function WidgetCard({
   const refusal = q.data?.refusal ?? null;
 
   async function download() {
+    pressed();
     setDownloading(true);
     try {
       const blob = await api.exportDashboardDocument('widget', widget.id);
@@ -387,6 +390,7 @@ export default function WidgetCard({
       badge={<Badge tone="neutral">{widget.chart}</Badge>}
       actions={
         <Button
+          ref={downloadButton}
           size="sm"
           variant="ghost"
           icon="export"

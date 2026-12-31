@@ -4,6 +4,7 @@
  * silent truncation is a defect class.
  */
 import Button from './primitives/Button';
+import { useStartAnnouncement } from './useStartAnnouncement';
 
 export interface TruncationNoticeProps {
   /** Items currently shown. */
@@ -35,6 +36,7 @@ export default function TruncationNotice({
   hint,
   capped = false,
 }: TruncationNoticeProps) {
+  const { ref, pressed } = useStartAnnouncement(loadingMore);
   if (!capped && !hasMore && (total == null || shown >= total)) return null;
 
   const remaining = total != null && total > shown ? (total - shown).toLocaleString() : null;
@@ -55,7 +57,7 @@ export default function TruncationNotice({
       <span className="flex items-center gap-2">
         {hint && <span>{hint}</span>}
         {hasMore && onLoadMore && (
-          <Button size="sm" variant="ghost" pending={loadingMore} onClick={onLoadMore}>
+          <Button ref={ref} size="sm" variant="ghost" pending={loadingMore} onClick={() => { pressed(); onLoadMore(); }}>
             Load more
           </Button>
         )}

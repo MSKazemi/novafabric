@@ -3107,7 +3107,8 @@ keep working either way.
   error box. Confirmation dialogs, recording an approval, registering a suggested asset and
   bulk promotion announce the start in the same way, and the notification says how they ended.
   So does a button that shows a spinner and keeps its label (maintenance, validation and
-  export actions, among others): the one that was pressed says "*label*: in progress.".
+  export actions, **Load more**, **Retry**, dashboard and widget downloads, among others): the
+  one that was pressed says "*label*: in progress.".
   A busy button that shows only dots keeps its label as its name. Views that read again by
   themselves announce nothing on each read.
 - **Triage panel loads are announced.** One polite status region in **Linked runs** says
