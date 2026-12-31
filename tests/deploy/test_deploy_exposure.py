@@ -65,7 +65,7 @@ def test_rendered_graph_server_policy(
     assert rule["from"] == peers
 
 
-def test_the_node_log_shipper_keeps_only_the_right_to_read() -> None:
+def test_the_node_log_shipper_keeps_one_capability() -> None:
     (daemonset,) = [
         d for d in yaml.safe_load_all(FLUENT_BIT.read_text()) if d and d["kind"] == "DaemonSet"
     ]
@@ -76,7 +76,7 @@ def test_the_node_log_shipper_keeps_only_the_right_to_read() -> None:
     assert context["privileged"] is False
     assert context["allowPrivilegeEscalation"] is False
     assert context["readOnlyRootFilesystem"] is True
-    assert context["capabilities"] == {"drop": ["ALL"], "add": ["DAC_READ_SEARCH"]}
+    assert context["capabilities"] == {"drop": ["ALL"], "add": ["DAC_OVERRIDE"]}
 
 
 def test_the_provisioning_nginx_example_logs_no_query_and_overwrites_the_address() -> None:

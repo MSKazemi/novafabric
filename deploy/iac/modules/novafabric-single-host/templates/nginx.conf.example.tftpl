@@ -3,7 +3,8 @@
 # responsibility: install nginx yourself, provision a certificate and key at
 # the paths below (or change them), review this file, then place it in
 # /etc/nginx/conf.d/novafabric.conf.
-# No query string and no Referer in the log: a client may put a token in either.
+# No query string and no Referer in the access log: a client may put a token in
+# either. nginx's error log still writes the request line of a failed request.
 log_format novafabric_no_query
     '$remote_addr - - [$time_local] "$request_method $uri $server_protocol" '
     '$status $body_bytes_sent "-" "$http_user_agent"';

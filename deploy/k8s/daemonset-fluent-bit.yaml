@@ -27,7 +27,9 @@ spec:
         - name: fluent-bit
           image: fluent/fluent-bit:3.0
           # Spool files are written for their owner only (0600), so Fluent Bit runs
-          # as root and keeps one capability, to read them whoever wrote them.
+          # as root and keeps one capability, to read them whoever wrote them. Not
+          # DAC_READ_SEARCH: it also allows open_by_handle_at(2), which reaches
+          # host files outside the mounts.
           securityContext:
             runAsUser: 0
             privileged: false
@@ -35,7 +37,7 @@ spec:
             readOnlyRootFilesystem: true
             capabilities:
               drop: ["ALL"]
-              add: ["DAC_READ_SEARCH"]
+              add: ["DAC_OVERRIDE"]
             seccompProfile:
               type: RuntimeDefault
           env:
