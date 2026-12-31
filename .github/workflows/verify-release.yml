@@ -288,12 +288,27 @@ jobs:
           # file must be equal; Chart.yaml is rewritten by `helm package --version`, so
           # its metadata is compared without the two version lines checked above.
           rm -rf chart-cmp && mkdir -p chart-cmp/published chart-cmp/source
+          # Helm drops each member's first directory, whatever it is named, so
+          # everything it would read must be under novafabric/, once, under one name.
+          tar -tzf "$chart" > chart-cmp/members
+          if grep -qv '^novafabric/' chart-cmp/members || grep -qF '\' chart-cmp/members \
+              || [ -n "$(sort chart-cmp/members | uniq -d)" ]; then
+            echo "::error::the chart archive holds a member outside novafabric/, twice or with a backslash"
+            exit 1
+          fi
           tar -xzf "$chart" -C chart-cmp/published
+          if [ -n "$(find chart-cmp/published ! -type f ! -type d -print -quit)" ]; then
+            echo "::error::the chart archive holds something that is not a file or directory"
+            exit 1
+          fi
           git archive "$TAG" deploy/helm/novafabric | tar -x -C chart-cmp/source
-          diff -r --exclude=Chart.yaml chart-cmp/source/deploy/helm/novafabric chart-cmp/published/novafabric
           helm show chart chart-cmp/source/deploy/helm/novafabric | grep -Ev '^(version|appVersion):|^  novafabric.ai/build-sha:' > chart-cmp/source.meta
           grep -Ev '^(version|appVersion):|^  novafabric.ai/build-sha:' chart.yaml > chart-cmp/published.meta
           diff chart-cmp/source.meta chart-cmp/published.meta
+          # Only the two root Chart.yaml files were compared above; one at any other
+          # depth is a file like the rest, and Helm would render what sits beside it.
+          rm chart-cmp/source/deploy/helm/novafabric/Chart.yaml chart-cmp/published/novafabric/Chart.yaml
+          diff -r chart-cmp/source/deploy/helm/novafabric chart-cmp/published/novafabric
           # Every container image the chart renders: ours must be exactly the image
           # checked above, by digest, and at least one must be ours. A reference by tag
           # is resolved now; a digest it pins must be the checked one.

@@ -103,10 +103,13 @@ def check_report_data(data: object, digest: str, platform: str, *, source: str) 
             f"{source}: scanned architecture {got!r} but this report must cover {platform!r} "
             "(trivy silently falls back to the runner's platform when it cannot honour --platform)"
         )
+    if not data.get("Results"):
+        # A clean image still lists what was looked at, with no finding under it.
+        raise GateError(f"{source}: the report lists nothing that was scanned")
     blocking = [
         f"{v.get('VulnerabilityID')} in {v.get('PkgName')} {v.get('InstalledVersion')}"
         f" (fixed in {v.get('FixedVersion')})"
-        for result in data.get("Results") or []
+        for result in data["Results"]
         for v in result.get("Vulnerabilities") or []
         if v.get("Severity") == "CRITICAL" and v.get("FixedVersion")
     ]

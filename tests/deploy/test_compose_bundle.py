@@ -611,3 +611,22 @@ def test_script_imports_nothing_that_can_fetch() -> None:
             imported.add(node.module.split(".")[0])
     forbidden = {"urllib", "http", "socket", "subprocess", "ssl", "requests", "httpx"}
     assert imported.isdisjoint(forbidden), imported & forbidden
+
+
+@pytest.mark.parametrize(
+    "ports",
+    [
+        'ports: ["0.0.0.0:4321:4321"]',
+        'ports: # the dashboard\n      - "0.0.0.0:4321:4321"',
+        'ports:\n    - "0.0.0.0:4321:4321"',
+        '"ports":\n      - "4321:4321"',
+    ],
+)
+def test_check_reads_a_public_port_however_it_is_written(ports: str) -> None:
+    text = f"services:\n  nova:\n    {ports}\n"
+    assert any("port" in p for p in cbb.check_compose(text)), text
+
+
+def test_check_reads_a_port_inside_a_flow_mapping() -> None:
+    text = 'services:\n  nova: {ports: ["4321:4321"]}\n'
+    assert any("block list" in p for p in cbb.check_compose(text))
