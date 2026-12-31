@@ -16,7 +16,7 @@ import PartNotice from '../../ui/PartNotice';
 import { readFailureText } from '../../../lib/capabilityState';
 import OperationStatus, { BusyDots } from '@/components/ui/OperationStatus';
 import CliEquivalent, { NoCliCommand } from '@/components/ui/CliEquivalent';
-import { novaCommand } from '../../../lib/shell';
+import { novaCommand, orPlaceholder, pathWord } from '../../../lib/shell';
 
 // DB-CAP-1 — Capture-level policy panel (v0.18.0, cap-004)
 function CaptureLevelPanel() {
@@ -870,6 +870,17 @@ function PolicySignPanel() {
     }
   }, [keyPath, certPath, proposers, approvers, bypassHours]);
 
+  const hours = bypassHours.trim();
+  const command = novaCommand('nova policy sign', {
+    options: [
+      ['--key', pathWord(keyPath.trim(), 'key.pem')],
+      ['--cert', pathWord(certPath.trim(), 'cert.pem')],
+      ['--proposer-subjects', orPlaceholder(splitSubjects(proposers).join(','), 'proposers')],
+      ['--approver-subjects', orPlaceholder(splitSubjects(approvers).join(','), 'approvers')],
+      hours && hours !== '24' ? ['--bypass-valid-hours', hours] : null,
+    ],
+  });
+
   const inputClass =
     `${FIELD_EDGE} w-full text-xs rounded bg-[var(--color-bg-sunken)] px-2 py-1.5 font-mono focus:outline-none`;
   const labelClass =
@@ -964,6 +975,7 @@ function PolicySignPanel() {
         done={result ? (result.ok === false ? 'Policy signing failed.' : `Policy signing: stored as version ${result.version}.`) : null}
       />
       <ActionGateNote availability={signGate} />
+      <CliEquivalent command={command} />
       {err && <ErrorBox message={err} />}
       {result && (
         <div className="rounded border border-[color-mix(in_oklab,var(--color-status-success)_35%,transparent)] bg-[color-mix(in_oklab,var(--color-status-success)_8%,transparent)] px-3 py-2 space-y-1">

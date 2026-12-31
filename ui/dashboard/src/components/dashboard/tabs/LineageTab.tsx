@@ -1,6 +1,7 @@
 import { useAskedFor } from '../../../lib/useAskedFor';
 import { useCopyText } from '../../../lib/useCopyText';
 import { useState, useEffect, useCallback, useMemo, useRef } from 'react';
+import CliEquivalent from '@/components/ui/CliEquivalent';
 import { api } from '../../../lib/api';
 import type { AssetSummary, LineageEdgePayload, LineageRecord, TimeTravelEdge, OpenLineageExportResult } from '../../../lib/api';
 import SealStatusNotice from '../../ui/SealStatusNotice';
@@ -629,6 +630,10 @@ function ProvJsonExportPanel({ runIds }: { runIds: string[] }) {
         </button>
         <OperationStatus busy={loading} name="PROV-JSON export" done={result != null} />
       </div>
+      {/* --output: the default is inside the capsule, which a sealed one refuses. */}
+      <CliEquivalent
+        command={novaCommand('nova lineage export-prov', { args: [placeholder('capsule_dir')], options: [['--output', 'prov.json']] })}
+      />
 
       <p className="text-[10px] text-[var(--color-text-faint)]">
         W3C PROV-JSON — requires <code className="font-mono">lineage.jsonl</code> in the capsule

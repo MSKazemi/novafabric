@@ -98,6 +98,19 @@ describe('the command line beside a control', () => {
     expect(line('nova cost fairness')).toBe('nova cost fairness <document.json>');
   });
 
+  it('policy signing carries the paths and the subjects', () => {
+    render(<PolicyTab />);
+    expect(line('nova policy sign')).toBe(
+      "nova policy sign --key '<key.pem>' --cert '<cert.pem>' --proposer-subjects '<proposers>' --approver-subjects <approvers>",
+    );
+    type('Signing key path', '~/keys/policy.key');
+    type('Proposer subjects (comma-separated)', 'alice, bob');
+    type('Bypass valid hours', '48');
+    expect(line('nova policy sign')).toContain('--key ~/keys/policy.key');
+    expect(line('nova policy sign')).toContain('--proposer-subjects alice,bob');
+    expect(line('nova policy sign')).toContain('--bypass-valid-hours 48');
+  });
+
   it('a single policy check has no command, and says so', () => {
     render(<PolicyTab />);
     expect(screen.getByText(/No CLI command evaluates one request the way this form does\./)).toBeTruthy();
