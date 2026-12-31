@@ -79,6 +79,10 @@ or sticky mode. Every member name is a plain relative path, with no empty, `.` o
 NovaFabric writes bundles this way. If another tool has rewritten one (for example by unzipping and
 zipping it again), verification fails: export the bundle again.
 
+Both verifiers also **warn**, without failing, when two member names differ only in letter case
+or use `\` for `/`: macOS and Windows can unpack such a pair onto one file. A capsule made on
+Linux may hold such names.
+
 So a changed byte can leave a bundle verifying, when it changes no member's name, content or
 file type. That covers these index fields, which no header repeats: the version and system
 that wrote the archive, the disk number, the text-file flag, the DOS attributes and the file

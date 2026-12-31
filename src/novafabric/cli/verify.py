@@ -1855,7 +1855,7 @@ def _verify_evidence_bundle(
         _print_check("Capture finished (the manifest is the final one)", False)
         for line in outcome.incomplete_errors():
             console.print(f"    [red]✗[/red] {_archive_text(line)}", soft_wrap=True)
-    for note in signed.seal_notes:
+    for note in (*signed.seal_notes, *outcome.name_warnings):
         console.print(f"  [yellow]![/yellow] {_archive_text(note)}", soft_wrap=True)
     _print_scope(outcome)
     if public_key is not None:
@@ -1930,6 +1930,8 @@ def _bundle_report(
         else {}
     )
     scope_fields: dict[str, Any] = {}
+    if outcome.name_warnings:
+        scope_fields["name_warnings"] = list(outcome.name_warnings)
     # Only when the bundle declares it, so other reports are unchanged.
     if outcome.scope_note is not None:
         scope_fields["scope_note"] = outcome.scope_note

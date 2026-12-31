@@ -5994,7 +5994,9 @@ statement records its capsule's seal not to cover), `members_signed`,
 `selection.json`, `selection` ([export-selection](#nova-evidence-export-selection-experimental)). A bundle holding a capsule whose
 [capture stopped part way](./architecture/run-capsule.md#if-a-capture-stops-part-way) adds
 `capture_incomplete: true` and `errors` (one line per such capsule copy); both are absent
-otherwise. A bundle that cannot be verified at all (not a ZIP, not found, an unreadable
+otherwise. A bundle with member names that can land on one file when unpacked on macOS or
+Windows (they differ only in letter case, or use `\` for `/`) adds `name_warnings`; the text
+report prints the same lines. This is a warning: `valid` does not depend on it. A bundle that cannot be verified at all (not a ZIP, not found, an unreadable
 `manifest.json`, an archive from a newer ZIP version) prints `valid: false`, `error` and
 `member` (the entry the archive refused, or `null`) and exits 1; exit codes are the same as
 without `--json`.

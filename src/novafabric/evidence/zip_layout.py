@@ -13,6 +13,7 @@ except that it reports a member with ZIP64 fields as not verified.
 
 from __future__ import annotations
 
+import json
 import stat
 import struct
 import zipfile
@@ -28,6 +29,9 @@ NOT_A_FILE: Final = "bundle marks a member as something other than a regular fil
 SPECIAL_MODE: Final = "bundle gives a member a setuid, setgid or sticky mode" + _AGAIN
 NAME: Final = "bundle has a member name that is not a plain relative path" + _AGAIN
 _SPECIAL_BITS: Final = stat.S_ISUID | stat.S_ISGID | stat.S_ISVTX
+#: A warning, not a problem: a capsule made on Linux may hold such names.
+SAME_FILE: Final = "names that can land on one file when unpacked on macOS or Windows"
+_MAX_PAIRS: Final = 5
 
 _LOCAL: Final = struct.Struct("<4sHHHIIIIHH")
 _CENTRAL_SIZE: Final = 46
@@ -64,6 +68,27 @@ def layout_problems(zf: zipfile.ZipFile) -> list[str]:
         found.append(OUTSIDE)
     _check_directory(handle, zf.infolist(), directory, found)
     return list(dict.fromkeys(found))
+
+
+def name_warnings(zf: zipfile.ZipFile) -> list[str]:
+    """Pairs of member names that differ only in letter case or in ``\\`` for ``/``.
+
+    macOS and Windows can unpack each pair onto one file, so the later member replaces the
+    earlier. The browser verifier gives the same lines.
+    """
+    seen: dict[str, str] = {}
+    found: list[str] = []
+    for info in zf.infolist():
+        name = info.orig_filename
+        parts = name.replace("\\", "/").split("/")
+        key = "/".join(p for p in parts if p not in ("", ".", "..")).lower()
+        first = seen.setdefault(key, name)
+        if first != name:
+            pair = " and ".join(json.dumps(n, ensure_ascii=False) for n in (first, name))
+            found.append(f"{SAME_FILE}: {pair}")
+    if len(found) > _MAX_PAIRS:
+        found[_MAX_PAIRS:] = [f"{SAME_FILE}: {len(found) - _MAX_PAIRS} more pair(s)"]
+    return found
 
 
 def _plain_name(name: str) -> bool:

@@ -289,6 +289,25 @@ source you trust, not from whoever sent you the bundle.</p>
   const NOT_A_FILE = "bundle marks a member as something other than a regular file" + AGAIN;
   const SPECIAL_MODE = "bundle gives a member a setuid, setgid or sticky mode" + AGAIN;
   const NAME = "bundle has a member name that is not a plain relative path" + AGAIN;
+  // A warning, not a problem: the same lines nova verify prints.
+  const SAME_FILE = "names that can land on one file when unpacked on macOS or Windows";
+  const MAX_PAIRS = 5;
+
+  function nameWarnings(names) {
+    const seen = new Map(), found = [];
+    for (const name of names) {
+      const key = name.replace(/\\/g, "/").split("/")
+        .filter((p) => p !== "" && p !== "." && p !== "..").join("/").toLowerCase();
+      if (!seen.has(key)) seen.set(key, name);
+      else if (seen.get(key) !== name) {
+        found.push(`${SAME_FILE}: ${JSON.stringify(seen.get(key))} and ${JSON.stringify(name)}`);
+      }
+    }
+    if (found.length > MAX_PAIRS) {
+      found.splice(MAX_PAIRS, found.length, `${SAME_FILE}: ${found.length - MAX_PAIRS} more pair(s)`);
+    }
+    return found;
+  }
 
   async function readZip(buf) {
     const view = new DataView(buf.buffer, buf.byteOffset, buf.byteLength);
@@ -1410,6 +1429,7 @@ source you trust, not from whoever sent you the bundle.</p>
       verdict, signerTrust, checks, problems, notChecked, unsignedMembers: m.unsigned,
       fingerprints: s.fingerprints, hasTimestampToken: Boolean(token && token.size > 0),
       scopeNote: scope.note, partial: scope.partial, leftOut: scope.leftOut, stated: scope.stated,
+      warnings: nameWarnings(names),
     };
   }
 
@@ -1423,7 +1443,7 @@ source you trust, not from whoever sent you the bundle.</p>
         signerTrust: "none", checks: [], problems: [String(err.message || err)],
         notChecked: ["Everything: verification did not complete"], unsignedMembers: [],
         fingerprints: [], hasTimestampToken: false,
-        scopeNote: null, partial: false, leftOut: [], stated: [],
+        scopeNote: null, partial: false, leftOut: [], stated: [], warnings: [],
       };
     }
   }
@@ -1457,7 +1477,9 @@ source you trust, not from whoever sent you the bundle.</p>
     let text = result.verdict === "passed" ? "PASSED" : "PASSED: signed content only";
     if (result.scopeNote) text += `. ${result.scopeNote}`;
     if (unpinned) text += ". Signer NOT checked: this shows internal consistency, not who made it";
-    return [unpinned || result.partial || result.verdict !== "passed" ? "warn" : "good", text];
+    if (result.warnings.length) text += ". See the warnings before unpacking it";
+    const doubt = unpinned || result.partial || result.warnings.length || result.verdict !== "passed";
+    return [doubt ? "warn" : "good", text];
   }
   for (const id of ["bundle", "keyfile", "keytext"]) $(id).addEventListener("input", clear);
   $("run").addEventListener("click", async () => {
@@ -1492,6 +1514,7 @@ source you trust, not from whoever sent you the bundle.</p>
     $("verdict").textContent = `${file.name}: ${text}`;
     section("Checks", result.checks.map((c) => `${c.status.replace("_", " ").toUpperCase()}: ${c.name}`));
     section("Problems", result.problems);
+    section("Warnings", result.warnings);
     section("Runs left out of this bundle", result.leftOut);
     section("Stated by the exporter, not checked", result.stated);
     section("Signer key fingerprints", result.fingerprints);

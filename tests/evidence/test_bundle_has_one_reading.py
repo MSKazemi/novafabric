@@ -437,3 +437,45 @@ def test_a_member_name_that_is_not_a_plain_relative_path_is_refused(name: str) -
 
 def test_dots_inside_a_name_part_are_plain() -> None:
     assert _layout_of("a/...", "a/..b", "a/.hidden", "a/b..") == []
+
+
+@pytest.mark.parametrize(("first", "second"), [
+    ("run-capsule/outputs/a.txt", "run-capsule/outputs/A.txt"),
+    ("run-capsule/outputs/a.txt", "run-capsule\\outputs\\a.txt"),
+])
+def test_names_that_can_land_on_one_file_are_warned_about(first: str, second: str) -> None:
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w") as zf:
+        zf.writestr(first, b"x")
+        zf.writestr(second, b"y")
+    with zipfile.ZipFile(buffer) as zf:
+        [warning] = zip_layout.name_warnings(zf)
+        assert zip_layout.layout_problems(zf) == []
+    assert warning.startswith(zip_layout.SAME_FILE)
+
+
+def test_many_colliding_names_are_counted_not_listed() -> None:
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w") as zf:
+        for letter in "abcdefgh":
+            zf.writestr(f"d/{letter}", b"x")
+            zf.writestr(f"d/{letter.upper()}", b"y")
+    with zipfile.ZipFile(buffer) as zf:
+        warnings = zip_layout.name_warnings(zf)
+    assert len(warnings) == 6
+    assert warnings[-1].endswith("3 more pair(s)")
+
+
+def test_a_bundle_with_colliding_names_still_verifies(tmp_path: Path) -> None:
+    built = _build(tmp_path, {"Notes.txt": b"one\n", "notes.txt": b"two\n"})
+
+    with zipfile.ZipFile(built) as zf:
+        outcome = verify_bundle_archive(zf)
+
+    assert outcome.ok, outcome.problems()
+    assert len(outcome.name_warnings) == 1
+    result = CliRunner().invoke(app, ["verify", str(built)])
+    assert result.exit_code == 0, result.output
+    assert zip_layout.SAME_FILE in result.output
+    report = CliRunner().invoke(app, ["verify", "--json", str(built)])
+    assert json.loads(report.output)["name_warnings"] == outcome.name_warnings
