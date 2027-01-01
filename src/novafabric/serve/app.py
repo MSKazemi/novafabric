@@ -1909,6 +1909,11 @@ def create_app(
     run_reads = ContextThreadPoolExecutor(max_workers=1, thread_name_prefix="nova-run-read")
     # RO-Crate exports hold a whole capsule and its ZIP in memory: one at a time too.
     rocrate_exports = ContextThreadPoolExecutor(max_workers=1, thread_name_prefix="nova-rocrate")
+    # Evidence Bundles (a read can take a whole archive) and graph queries (each waits
+    # for the one graph worker) have their own threads, so that many of either leave the
+    # shared pool to the other routes.
+    evidence_reads = ContextThreadPoolExecutor(max_workers=4, thread_name_prefix="nova-evidence")
+    graph_reads = ContextThreadPoolExecutor(max_workers=8, thread_name_prefix="nova-graph")
     # Validations apart from the run reads, which a long one would stall.
     validations = ContextThreadPoolExecutor(max_workers=1, thread_name_prefix="nova-validate")
     # A replay re-checks stored schemas for up to a minute: off the event loop, and
@@ -4282,8 +4287,9 @@ def create_app(
         # directory can't make this endpoint open every archive on every call.
         # Off the event loop: opens + hashes up to `capped` zip archives (B4).
         capped = clamp_limit(limit, _EVIDENCE_LIST_MAX)
-        bundles, total = await asyncio.to_thread(
-            _list_evidence_bundles, limit=capped, verdicts=_evidence_verdicts
+        bundles, total = await asyncio.get_running_loop().run_in_executor(
+            evidence_reads,
+            functools.partial(_list_evidence_bundles, limit=capped, verdicts=_evidence_verdicts),
         )
         payload = {
             "bundles": bundles,
@@ -4424,7 +4430,9 @@ def create_app(
         _validate_bundle_id(bundle_id)
         handle = _open_evidence_bundle(bundle_id)
         if not full:
-            await asyncio.to_thread(_refuse_withheld_bundle, handle)
+            await asyncio.get_running_loop().run_in_executor(
+                evidence_reads, _refuse_withheld_bundle, handle
+            )
         size = os.fstat(handle.fileno()).st_size
         return StreamingResponse(
             iter_file_chunks(handle),
@@ -4457,6 +4465,7 @@ def create_app(
             verify_token,
             store=_download_tickets,
             check_bundle=_check_downloadable,
+            reads=evidence_reads,
             credential_digest=_issued_credential_digest,
         )
     )
@@ -4520,7 +4529,9 @@ def create_app(
             ) from exc
         handle = _open_evidence_bundle(bundle_id)
         # Off the event loop: reads, hashes and verifies ZIP members.
-        detail = await asyncio.to_thread(_evidence_detail, bundle_id, handle, anchors)
+        detail = await asyncio.get_running_loop().run_in_executor(
+            evidence_reads, _evidence_detail, bundle_id, handle, anchors
+        )
         return detail if full_paths(request) else detail_below_admin(detail)
 
     def _bounded_member(zf: Any, name: str, limit: int) -> bytes:
@@ -4697,13 +4708,16 @@ def create_app(
             ) from exc
         bounds = read_bounds(diff_configured, shared=diff_shared, headers=request.headers)
         try:
-            check = await asyncio.to_thread(
-                verify_bundle_file,
-                _nf_paths.evidence_dir(),
-                bundle_id,
-                trusted_public_pems=anchors,
-                tsa_chain_check=_bundle_tsa_chain_ok,
-                proof_limits=None if bounds is None else _read_limits(bounds),
+            check = await asyncio.get_running_loop().run_in_executor(
+                evidence_reads,
+                functools.partial(
+                    verify_bundle_file,
+                    _nf_paths.evidence_dir(),
+                    bundle_id,
+                    trusted_public_pems=anchors,
+                    tsa_chain_check=_bundle_tsa_chain_ok,
+                    proof_limits=None if bounds is None else _read_limits(bounds),
+                ),
             )
         except FileNotFoundError as exc:
             raise HTTPException(
@@ -9707,7 +9721,9 @@ def create_app(
     _KG_LEFT_OUT_SHOWN = 100
 
     async def _kg_call(op: str, args: dict[str, Any] | None = None) -> Any:
-        return await asyncio.to_thread(_kg.call, _kg_db_path(), op, args)
+        return await asyncio.get_running_loop().run_in_executor(
+            graph_reads, _kg.call, _kg_db_path(), op, args
+        )
 
     async def _kg_unavailable(_request: Request, exc: Exception) -> JSONResponse:
         # Both texts are written by the gateway; neither quotes an exception.

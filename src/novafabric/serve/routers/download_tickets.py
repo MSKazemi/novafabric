@@ -27,6 +27,7 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Callable
+from concurrent.futures import Executor
 from typing import Any
 from urllib.parse import quote
 
@@ -56,6 +57,7 @@ def build_download_tickets_router(
     store: DownloadTicketStore,
     check_bundle: Callable[[str, bool], None],
     credential_digest: Callable[[str | None, str | None], str | None],
+    reads: Executor | None = None,
 ) -> APIRouter:
     """Build the ticket-minting router.
 
@@ -67,6 +69,7 @@ def build_download_tickets_router(
     ``credential_digest`` maps the request's ``(?token=, Authorization)`` to the
     digest of the issued token that authenticated it, or ``None`` for the server
     token; the ticket keeps it so revoking that token voids the ticket.
+    ``reads`` runs ``check_bundle``; without it the loop's shared pool does.
     """
     router = APIRouter(tags=["evidence"])
 
@@ -93,7 +96,7 @@ def build_download_tickets_router(
         Revoking the issued token that minted a ticket voids the ticket (401).
         """
         full = full_paths(request)
-        await asyncio.to_thread(check_bundle, bundle_id, full)
+        await asyncio.get_running_loop().run_in_executor(reads, check_bundle, bundle_id, full)
         issued = credential_digest(t, authorization)
         ticket = store.mint(
             bundle_id,
