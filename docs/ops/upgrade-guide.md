@@ -1435,6 +1435,10 @@ Check the rows that name something you use. Features marked experimental stay ex
 | **An `https://` or `clickhouses://` `NOVA_CLICKHOUSE_URL` connects with TLS** (experimental), on port 8443 when the URL names none. | a ClickHouse server that speaks plain HTTP needs an `http://` URL |
 | `GET /api/storage/validate` needs `admin` for a bucket other than `nova-capsules` or `NOVA_S3_BUCKET` (experimental). The content-search index is read again at the next `nova serve` start or `nova search --reindex`. | scripts that validate another bucket with a lower scope |
 | `nova server revoke-token` and `flush-jwks-cache` warn on stderr, and the Python client logs a warning, when a credential goes to another host over plain HTTP (experimental). The request is still sent. | use an `https://` URL; jobs that treat any stderr output as failure |
+| `nova evidence bind` cites a record file only when it holds a record the audit counts, and a policy-events requirement needs a policy or deny record. | a control that read `satisfied` on an empty or unreadable stream now reads `partial` or `unsatisfied` |
+| The system card refuses a `lineage.jsonl` line that is not a JSON object; evidence completeness refuses a `capture.dropped_counts` that is not a whole number per stream; `nova dsar assemble` refuses `gaps` or `records` of the wrong shape. | runs and request files that were accepted before |
+| Run summaries in the dashboard API give `command` as a list of words, also when `capsule.yaml` holds a text, a number or a mapping there. | clients that read the recorded value from a run summary |
+| `nova lineage-store migrate` prints `diverged=not checked` for a dry run or `--no-validate` (was `diverged=0`). A SynthID-presence claim that states neither true nor false counts as no claim. | programs that parse this line, or count such a claim |
 | **After going back**, a release before this one does not refuse a key name that collides with another, and a validator that uses its audit sample index schema rejects the new `signer_trust` field. | keep this release for those checks |
 
 ### v0.122.0 — broader redaction and stricter evidence checks
