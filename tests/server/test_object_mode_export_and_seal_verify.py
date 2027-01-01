@@ -10,12 +10,14 @@ the same run id.
 
 from __future__ import annotations
 
+import asyncio
 import io
 import json
 import stat
 import time
 import zipfile
 from collections.abc import Iterator
+from contextlib import AbstractContextManager, contextmanager
 from pathlib import Path
 from typing import Any
 
@@ -24,6 +26,7 @@ import pytest
 pytest.importorskip("fastapi")
 pytest.importorskip("httpx")
 
+import httpx  # noqa: E402
 from _sealed_capsule import seal_home, sealed_capsule, tree  # noqa: E402
 from fastapi.testclient import TestClient  # noqa: E402
 
@@ -179,6 +182,45 @@ def test_an_export_of_an_unknown_run_is_a_404(tmp_path: Path, bucket: FakeS3, ho
 
     assert answer.status_code == 404, answer.text
     assert _no_bundle_written()
+
+
+def test_a_capsule_is_copied_only_when_its_build_can_start(
+    tmp_path: Path, bucket: FakeS3, home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A copy holds a download slot, which reads of other capsules need."""
+    lent: list[str] = []
+    most: list[int] = []
+
+    async def lend(store: Any, run_id: str, **_: Any) -> AbstractContextManager[Path]:
+        @contextmanager
+        def copy() -> Iterator[Path]:
+            try:
+                yield tmp_path
+            finally:
+                lent.remove(run_id)
+
+        lent.append(run_id)
+        most.append(len(lent))
+        return copy()
+
+    def build(body: Any, run_id: str, *_: Any) -> dict[str, str]:
+        time.sleep(0.2)
+        return {"run_id": run_id}
+
+    monkeypatch.setattr(evidence, "lend_capsule", lend)
+    monkeypatch.setattr(evidence, "_export_bundle", build)
+    client = _client(tmp_path, s3=True)
+
+    async def scenario() -> list[int]:
+        transport = httpx.ASGITransport(app=client.app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://testserver") as http:
+            posts = [http.post("/v0/evidence", json={"run_id": f"run-{n}"}) for n in range(6)]
+            return [answer.status_code for answer in await asyncio.gather(*posts)]
+
+    assert asyncio.run(scenario()) == [202] * 6
+    assert len(most) == 6
+    assert max(most) == 2
+    assert lent == []
 
 
 def test_an_export_reads_a_temporary_copy_and_never_the_local_directory(
