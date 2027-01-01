@@ -71,6 +71,18 @@ def policy_test(
         run_opa,
     )
 
+    if bundle is not None:
+        # An unset variable gives "", which ran the built-in tests and passed.
+        if not bundle.strip():
+            err_console.print("[red]Error:[/red] --bundle must not be empty")
+            raise typer.Exit(code=2)
+        # opa exits 0 when it finds nothing to test.
+        if Path(bundle).is_dir() and not any(Path(bundle).rglob("*.rego")):
+            err_console.print(
+                f"[red]Error:[/red] nothing was tested: no .rego file in {escape(bundle)}",
+                soft_wrap=True,
+            )
+            raise typer.Exit(code=2)
     bundle_path = bundle or str(_get_bundle_default())
     # Same sandbox as every other opa NovaFabric starts: no inherited
     # environment, no opa.runtime/http.send/net.lookup_ip_addr, no network.

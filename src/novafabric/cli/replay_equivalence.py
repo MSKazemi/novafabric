@@ -150,6 +150,12 @@ def check(
 
     emit_json(json.dumps(payload, default=str))
 
+    if not base_calls and not replay_calls:
+        # Right for a run that calls no tool, and also what two wrong files look like.
+        err_console.print(
+            "[yellow]note:[/yellow] both trajectories are empty, so no call was compared"
+        )
+
     if not payload["equivalent"]:
         err_console.print(
             f"[red]not equivalent:[/red] distance {safe(payload['distance'])} "
