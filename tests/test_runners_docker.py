@@ -10,6 +10,7 @@ import os
 import shutil
 import subprocess
 import sys
+import tempfile
 import warnings
 from dataclasses import replace
 from pathlib import Path
@@ -790,6 +791,37 @@ def test_a_proxy_login_is_not_put_on_the_command_line(monkeypatch: pytest.Monkey
     assert seen["file"] == f"HTTP_PROXY={proxy}\n"
     assert seen["mode"] == 0o600
     assert not Path(seen["path"]).exists()
+
+
+def test_a_snap_docker_is_given_an_env_file_it_can_read(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setenv("HOME", str(home))
+    linked = tmp_path / "docker"
+    linked.symlink_to("/snap/bin/docker")
+    seen: dict[str, Any] = {}
+
+    def run(argv: list[str], *, timeout: float, env: dict[str, str]) -> Any:
+        path = Path(argv[argv.index("--env-file") + 1])
+        seen.update(path=path, mode=path.stat().st_mode & 0o777)
+        return "done", {}
+
+    monkeypatch.setattr(_docker, "_run_bounded", run)
+
+    def file_for(found: str) -> Path:
+        monkeypatch.setattr(_docker.shutil, "which", lambda name: found)
+        _docker._run_with_env_file(
+            ["docker", "run", "img"], timeout=1, env={}, private={"A": "b"}
+        )
+        assert seen["mode"] == 0o600 and not seen["path"].exists()
+        return seen["path"]
+
+    for snap in ("/snap/bin/docker", "/var/lib/snapd/snap/bin/docker", str(linked)):
+        path = file_for(snap)
+        assert path.parent == home and not path.name.startswith(".")
+    assert file_for(str(tmp_path / "plain")).parent == Path(tempfile.gettempdir())
 
 
 def test_registry_logins_are_not_put_on_the_command_line() -> None:

@@ -348,7 +348,10 @@ What is still visible:
   `DOCKER_AUTH_CONFIG`, and a `DOCKER_*`, `BUILDKIT_*` or `LD_*` name that says it
   holds a login (`..._PASSWORD`, `..._TOKEN`, `..._PAT`) go in an env file that only
   its owner can read and that is removed when `docker run` returns, or by name when
-  the client already has that value. A multi-line `DOCKER_AUTH_CONFIG` is put on one
+  the client already has that value. The file is made in the system's temporary
+  folder. A Docker installed as a snap cannot read that, so for it the file is made
+  in your home folder; a `nova capture` that is killed outright (`SIGKILL`) can leave
+  a `nova-docker-env-*` file there. A multi-line `DOCKER_AUTH_CONFIG` is put on one
   line; any other multi-line value cannot go in an env file and stays on the command
   line. Do not rely on the name test for a credential under another name.
 

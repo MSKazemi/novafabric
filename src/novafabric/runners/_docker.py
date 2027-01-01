@@ -182,17 +182,35 @@ def _env_file_values(
     return found
 
 
+def _env_file_dir(docker_bin: str) -> str | None:
+    """The folder for the env file; ``None`` is the system's temporary folder.
+
+    A Docker installed as a snap has a ``/tmp`` of its own and cannot read a file in
+    the host's. It does read the files of the home folder whose names do not begin
+    with a dot.
+    """
+    path = shutil.which(docker_bin) or ""
+    for _ in range(8):  # /usr/local/bin/docker may be a link to /snap/bin/docker
+        if "/snap/bin/" in path:
+            return os.path.expanduser("~")
+        if not os.path.islink(path):
+            break
+        path = os.path.join(os.path.dirname(path), os.readlink(path))
+    return None
+
+
 def _run_with_env_file(
     argv: list[str], *, timeout: float, env: dict[str, str], private: Mapping[str, str]
 ) -> tuple[subprocess.CompletedProcess[bytes], dict[str, Any]]:
     """:func:`_run_bounded` for ``docker run``, with *private* values in an env file.
 
     The file is readable by its owner only and is removed when the client returns.
+    :func:`_env_file_dir` says where it is made.
     """
     if not private:
         return _run_bounded(argv, timeout=timeout, env=env)
     with tempfile.NamedTemporaryFile(
-        "w", encoding="utf-8", prefix="nova-docker-env-"
+        "w", encoding="utf-8", prefix="nova-docker-env-", dir=_env_file_dir(argv[0])
     ) as file:
         file.write("".join(f"{key}={value}\n" for key, value in private.items()))
         file.flush()
