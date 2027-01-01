@@ -503,6 +503,23 @@ python3 integrations/airflow/live/check.py --work ~/nova-airflow-live
 - If Airflow does not start, it stops at once and prints the end of the log.
 - On a failure, look at `standalone.log` and `airflow-home/logs` in the work folder.
 
+**Several Python versions.** *Experimental, and not yet run on a real Airflow:* its tests replace
+`check.py`. `live/matrix.py` runs `check.py` once for each interpreter, each in its own folder, and
+writes `matrix.json` and `matrix.md`, a table with the columns of
+[Verified versions](#verified-versions), plus one log per run:
+
+```bash
+python3 integrations/airflow/live/matrix.py \
+  --python python3.12 --python python3.13 --python python3.14 \
+  --work ~/nova-airflow-matrix
+```
+
+A row says `passed` only when `check.py` exited 0, reported no failed check and recorded every
+version; a version it did not record reads `not recorded`. The runs are one after the other, each
+stopped after an hour, and `--nova-wheel FILE` is passed on. The Airflow version does not vary: it
+is the one `check.py` installs. The rows under *Verified versions* were made with single runs of
+`check.py`, not with this script.
+
 **Overhead.** *Experimental.* `live/overhead.py` times a command that
 does nothing: started directly, under `nova capture`, in `NovaCaptureOperator`, and the two forms of
 `NovaVerifyOperator`. It uses the environments that `check.py` left:
