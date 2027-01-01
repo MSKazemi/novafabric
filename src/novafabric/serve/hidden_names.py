@@ -40,6 +40,7 @@ __all__ = [
     "assurance_below_admin",
     "bundle_verify_below_admin",
     "cut_line",
+    "run_detail_below_admin",
     "run_verify_below_admin",
     "seal_finding_below_admin",
     "unseal_state_below_admin",
@@ -172,6 +173,28 @@ def assurance_below_admin(body: dict[str, Any]) -> dict[str, Any]:
         "integrity_detail": [cut_line(line) for line in body["integrity_detail"]],
         "completeness_detail": [cut_line(line) for line in body["completeness_detail"]],
     }
+
+
+def run_detail_below_admin(body: dict[str, Any]) -> dict[str, Any]:
+    """The ``GET /api/runs/{run_id}`` body whose file listings name no hidden file.
+
+    Only ``inputs`` and ``outputs``, which the server lists from the folders. The
+    run's own records stay as captured.
+    """
+    hidden = HiddenNames()
+    listed = {
+        folder: [
+            {
+                **entry,
+                "name": hidden.capsule_file(f"{folder}/{entry['name']}").removeprefix(
+                    f"{folder}/"
+                ),
+            }
+            for entry in body[folder]
+        ]
+        for folder in ("inputs", "outputs")
+    }
+    return {**body, **listed}
 
 
 def unseal_state_below_admin(state: UnsealState) -> UnsealState:

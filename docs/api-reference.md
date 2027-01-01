@@ -78,7 +78,8 @@ Below `admin`, `POST …/evidence/{bundle_id}/verify`, `POST /api/runs/{run_id}/
 `seal_notes` of `POST /api/evidence/{run_id}` write a hidden file as `(hidden file N)` under the folders
 above it, so the run's lists and `seal_notes` keep their length; a bundle `errors` line that names one
 keeps only which check failed, and equal lines are given once *(experimental)*. So do
-`not_covered_by_seal` of `/api/runs/{run_id}/trust-radar` and of `/api/assure/{run_id}`, and
+`not_covered_by_seal` of `/api/runs/{run_id}/trust-radar` and of `/api/assure/{run_id}`, the names
+in `inputs` and `outputs` of `GET /api/runs/{run_id}`, and
 `first_divergence.path` of `/api/alerts/recent`; a line of the assure report's `integrity_detail` or
 `completeness_detail` that names one keeps only which check failed *(experimental)*. A file added after
 sealing counts too: a bundle of a sealed run that `nova ledger anchor` wrote `.ledger/` into afterwards

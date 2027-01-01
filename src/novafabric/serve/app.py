@@ -216,6 +216,7 @@ from novafabric.serve.hidden_names import (
     assurance_below_admin,
     bundle_verify_below_admin,
     cut_line,
+    run_detail_below_admin,
     run_verify_below_admin,
     seal_finding_below_admin,
     unseal_state_below_admin,
@@ -3478,7 +3479,7 @@ def create_app(
                 body["findings"] = findings
             body = shown_fields(body, "capsule_path", full=full)
             body["manifest"] = shown_manifest(body["manifest"], full=full)
-            return body
+            return body if full else run_detail_below_admin(body)
 
         # A large manifest's detail is serialized before the next large one is read,
         # so that only the bytes are kept while a slow client reads them. The others

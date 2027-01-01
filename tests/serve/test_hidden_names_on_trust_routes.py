@@ -1,4 +1,4 @@
-"""Below ``admin``, the trust radar, assurance report and alert feed name no hidden file."""
+"""Below ``admin``, trust radar, assurance report, alert feed and run detail name no hidden file."""
 
 from __future__ import annotations
 
@@ -94,3 +94,23 @@ def test_the_alert_feed_shortens_the_directory_and_names_no_hidden_file(store: P
     assert shown["first_divergence"]["path"] == "inputs/(hidden file 1)"
     # The link to the run view is worked out from the recorded directory.
     assert shown["failed_run"] == full["failed_run"]
+
+
+@pytest.mark.parametrize("query", ["", "?limit=1"])
+def test_the_run_detail_lists_a_hidden_file_as_a_placeholder(store: Path, query: str) -> None:
+    cap = store / RUN
+    corpus.write(cap, corpus.files(), corpus.manifest(run_id=RUN))
+    (cap / "inputs").mkdir(exist_ok=True)
+    (cap / "inputs" / ".env").write_text("abc", encoding="utf-8")
+    (cap / "inputs" / "data.txt").write_text("de", encoding="utf-8")
+    (cap / "outputs" / ".cache").write_text("f", encoding="utf-8")
+    with _client(store) as client:
+        full = client.get(f"/api/runs/{RUN}{query}", headers=_headers(ADMIN)).json()
+        shown = client.get(f"/api/runs/{RUN}{query}", headers=_headers(READ)).json()
+
+    assert [f["name"] for f in full["inputs"]] == [".env", "data.txt"]
+    assert shown["inputs"] == [
+        {"name": "(hidden file 1)", "size_bytes": 3},
+        {"name": "data.txt", "size_bytes": 2},
+    ]
+    assert [f["name"] for f in shown["outputs"]] == ["(hidden file 2)", "stdout.txt"]
