@@ -1450,14 +1450,29 @@ def _replay_access_removals(
     for db in (*replaced, *earlier):
         if file_is_there(db) and os.path.realpath(db) != os.path.realpath(target):
             sources.setdefault(os.path.realpath(db), db)
-    current = next(
-        (sources[os.path.realpath(db)] for db in replaced if os.path.realpath(db) in sources),
-        None,
-    )
+    # What happened after the set was taken: the replaced registry, and those that a
+    # restore moved aside since (after a stopped restore the replaced one is the set's).
+    newer = [
+        sources[os.path.realpath(db)] for db in replaced if os.path.realpath(db) in sources
+    ][:1]
+    newer += [db for db in sources.values() if _moved_aside_since(db, set_taken_at)]
     step = replay_removed_access(
-        target, list(sources.values()), current=current, set_taken_at=set_taken_at
+        target, list(sources.values()), newer=newer, set_taken_at=set_taken_at
     )
     return [] if step is None else [step]
+
+
+def _moved_aside_since(db: Path, since: str) -> bool:
+    """Whether *db* is in a ``.pre-restore-…/`` directory that was made after *since*."""
+    stamp = db.parent.name.removeprefix(_PRE_RESTORE_PREFIX)
+    if stamp == db.parent.name:
+        return False
+    try:
+        moved = datetime.strptime(stamp[:16], "%Y%m%dT%H%M%SZ").replace(tzinfo=timezone.utc)
+        taken = datetime.fromisoformat(since.replace("Z", "+00:00"))
+        return moved >= taken.replace(microsecond=0)
+    except (ValueError, TypeError):
+        return False
 
 
 def _new_aside_dir(home: Path) -> Path:

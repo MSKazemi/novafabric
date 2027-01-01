@@ -6,13 +6,22 @@ SCIM users in, so without a replay a revoked key works again.
 
 from __future__ import annotations
 
+import sqlite3
+from datetime import datetime, timezone
 from pathlib import Path
 
 import pytest
 
 from novafabric.backup import create_backup, restore_backup
 from novafabric.registry.store import get_connection, init_schema
-from novafabric.server import api_keys, offline_revocations, rbac_store, scim_store, workspace_store
+from novafabric.server import (
+    api_keys,
+    offline_revocations,
+    rbac_store,
+    scim_store,
+    webhooks,
+    workspace_store,
+)
 
 
 @pytest.fixture()
@@ -95,6 +104,69 @@ def test_a_deleted_user_is_blocked_in_a_set_of_an_earlier_release(home: Path) ->
     conn.close()
     archive = create_backup(home.parent / "set.tar.gz", home=home).archive_path
     scim_store.delete_user(user.id, db_path=db)
+
+    result = restore_backup(archive, home=home, force=True)
+
+    assert result.ok, [s for s in result.steps if not s.ok]
+    assert scim_store.is_deprovisioned("mallory", db_path=db)
+
+
+def _move_aside(home: Path) -> None:
+    """Keep the registry as it is now where an earlier ``--force`` restore would have put it."""
+    stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    aside = home / f".pre-restore-{stamp}"
+    aside.mkdir()
+    source = get_connection(home / "registry.db")
+    copy = sqlite3.connect(aside / "registry.db")
+    source.backup(copy)
+    copy.close()
+    source.close()
+
+
+def test_a_removal_that_was_undone_later_is_not_repeated(home: Path) -> None:
+    db = home / "registry.db"
+    deleted = scim_store.create_user("mallory", db_path=db)
+    idle = scim_store.create_user("carol", db_path=db)
+    _, hook = webhooks.create_webhook(
+        "https://hooks.example.test/x", actor="t", allow_internal_targets=True, db_path=db
+    )
+    key, record = api_keys.create_key("ci", ["writer"], actor="t", db_path=db)
+    archive = create_backup(home.parent / "set.tar.gz", home=home).archive_path
+
+    scim_store.delete_user(deleted.id, db_path=db)
+    scim_store.update_user(idle.id, changes={"active": False}, db_path=db)
+    webhooks.update_webhook(hook["hook_id"], actor="t", disabled=True, db_path=db)
+    _, successor = api_keys.rotate_key(record["key_id"], actor="t", db_path=db, overlap_seconds=0)
+    _move_aside(home)
+    scim_store.create_user("mallory", db_path=db)
+    scim_store.update_user(idle.id, changes={"active": True}, db_path=db)
+    webhooks.update_webhook(
+        hook["hook_id"], actor="t", disabled=False, allow_internal_targets=True, db_path=db
+    )
+    api_keys.undo_rotation(record["key_id"], successor["key_id"], actor="t", db_path=db)
+
+    result = restore_backup(archive, home=home, force=True)
+
+    assert result.ok, [s for s in result.steps if not s.ok]
+    assert not scim_store.is_deprovisioned("mallory", db_path=db)
+    assert not scim_store.is_deprovisioned("carol", db_path=db)
+    assert webhooks.get_webhook(hook["hook_id"], db_path=db)["disabled"] is False
+    assert api_keys.verify_key(key, db_path=db) is not None
+
+
+@pytest.mark.parametrize("known_to_the_set", [False, True], ids=["new-user", "re-created-user"])
+def test_a_user_the_set_does_not_hold_under_that_id_is_deactivated(
+    home: Path, known_to_the_set: bool
+) -> None:
+    db = home / "registry.db"
+    api_keys.create_key("mallory", ["writer"], actor="t", db_path=db)
+    first = scim_store.create_user("mallory", db_path=db) if known_to_the_set else None
+    archive = create_backup(home.parent / "set.tar.gz", home=home).archive_path
+
+    if first is not None:
+        scim_store.delete_user(first.id, db_path=db)
+    later = scim_store.create_user("mallory", db_path=db)
+    scim_store.update_user(later.id, changes={"active": False}, db_path=db)
 
     result = restore_backup(archive, home=home, force=True)
 
