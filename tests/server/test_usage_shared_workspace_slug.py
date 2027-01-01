@@ -8,6 +8,7 @@ from __future__ import annotations
 from collections.abc import Iterator
 from datetime import datetime, timezone
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -21,6 +22,7 @@ from novafabric.server.api_keys import create_key  # noqa: E402
 from novafabric.server.app import create_app  # noqa: E402
 from novafabric.server.auth import AuthContext  # noqa: E402
 from novafabric.server.config import RateLimitsConfig, ServerConfig  # noqa: E402
+from novafabric.server.quotas import QuotaDecision, _collect_decisions  # noqa: E402
 from novafabric.server.usage_export import chargeback_rows  # noqa: E402
 
 
@@ -141,3 +143,30 @@ def test_a_bound_key_is_metered_to_its_owners_organization(db_path: Path) -> Non
 
     assert org_of("bob@x") == "globex"
     assert org_of("nobody@x") == "acme"  # no membership: the first by slug
+
+
+def test_both_organizations_budgets_hold_for_a_shared_slug(db_path: Path) -> None:
+    workspace_store.ensure_default(db_path=db_path)
+    acme = workspace_store.create_org("acme", "Acme", "t", db_path=db_path)
+    globex = workspace_store.create_org("globex", "Globex", "t", db_path=db_path)
+    workspace_store.create_workspace(acme["id"], "dev", "Dev", "t", db_path=db_path)
+    theirs = workspace_store.create_workspace(globex["id"], "dev", "Dev", "t", db_path=db_path)
+    workspace_store.add_membership(
+        "bob@x", "workspace", theirs["id"], "writer", "t", db_path=db_path
+    )
+    asked: list[str] = []
+
+    class Budgets:
+        def check(self, org: str) -> QuotaDecision:
+            asked.append(org)
+            return QuotaDecision(outcome="ok")
+
+    auth = AuthContext(subject="bob@x", roles=["writer"], workspace="dev")
+    request = SimpleNamespace(
+        state=SimpleNamespace(auth=auth),
+        app=SimpleNamespace(state=SimpleNamespace(config=ServerConfig(db_path=str(db_path)))),
+    )
+
+    _collect_decisions(request, None, None, Budgets())  # type: ignore[arg-type]
+
+    assert asked == ["globex", "acme"]

@@ -778,14 +778,16 @@ def _collect_decisions(
         from novafabric.server import usage as usage_mod  # noqa: PLC0415
 
         config = request.app.state.config
-        attribution = usage_mod.resolve_attribution(
-            getattr(request.state, "auth", None),
-            Path(config.db_path) if config.db_path else None,
-        )
+        db_path = Path(config.db_path) if config.db_path else None
+        attribution = usage_mod.resolve_attribution(getattr(request.state, "auth", None), db_path)
         if ws_checker is not None:
             decisions.append(ws_checker.check(attribution.workspace))
         if org_checker is not None:
-            decisions.append(org_checker.check(attribution.org))
+            # A shared slug's usage counts toward the first org by slug, whoever
+            # uploads: that budget holds too, beside the uploader's own.
+            counted = usage_mod.org_for_workspace(attribution.workspace, db_path)
+            for org in dict.fromkeys((attribution.org, counted)):
+                decisions.append(org_checker.check(org))
     return decisions
 
 

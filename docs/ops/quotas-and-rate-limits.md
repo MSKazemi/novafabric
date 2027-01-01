@@ -388,7 +388,8 @@ never deduplicates against a workspace with the same slug. An unknown org
 slug in config is refused at startup. Limit: budgets are enforced on counters
 keyed by workspace slug, and slugs are unique only within an org, so for
 budgets two orgs that share a workspace slug share one counter (assigned to the
-first org by slug). The usage report and the chargeback export give each
+first org by slug), and an upload to such a slug is checked against that org's
+budget as well as the uploader's own. The usage report and the chargeback export give each
 organization its own figures.
 
 ### API-key workspace-binding enforcement (experimental, ADR-0294)
