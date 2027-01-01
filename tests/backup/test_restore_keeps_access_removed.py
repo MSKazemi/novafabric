@@ -7,6 +7,8 @@ SCIM users in, so without a replay a revoked key works again.
 from __future__ import annotations
 
 import sqlite3
+import subprocess
+import sys
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -208,3 +210,30 @@ def test_a_second_restore_elsewhere_compares_with_the_live_registry(home: Path) 
     assert result.ok, [s for s in result.steps if not s.ok]
     detail = next(s.detail for s in result.steps if s.name == "access-revocation-replay")
     assert "eve writer" in detail
+
+
+def test_a_revocation_still_in_the_wal_is_repeated_and_the_old_copy_stays(home: Path) -> None:
+    """A killed server leaves its last writes in ``-wal``; reading them must not fold it in."""
+    db = home / "registry.db"
+    key, record = api_keys.create_key("mallory", ["writer"], actor="t", db_path=db)
+    archive = create_backup(home.parent / "set.tar.gz", home=home).archive_path
+    script = (
+        "import os, sqlite3, sys\n"
+        "c = sqlite3.connect(sys.argv[1])\n"
+        "c.execute('PRAGMA journal_mode=WAL')\n"
+        "c.execute('PRAGMA wal_autocheckpoint=0')\n"
+        "c.execute('UPDATE api_keys SET revoked_at = ? WHERE key_id = ?', sys.argv[2:4])\n"
+        "c.commit()\n"
+        "os._exit(0)\n"
+    )
+    removed_at = datetime.now(timezone.utc).isoformat()
+    subprocess.run(
+        [sys.executable, "-c", script, str(db), removed_at, record["key_id"]], check=True
+    )
+    left = Path(f"{db}-wal").read_bytes()
+
+    result = restore_backup(archive, home=home, force=True)
+
+    assert result.ok, [s for s in result.steps if not s.ok]
+    assert api_keys.verify_key(key, db_path=db) is None
+    assert (Path(result.moved_aside or "") / "registry.db-wal").read_bytes() == left

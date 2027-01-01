@@ -31,7 +31,7 @@ from pathlib import Path
 from typing import Any, Optional
 
 from novafabric._oneline import printable
-from novafabric._sqlite_util import read_database
+from novafabric._sqlite_snapshot import read_without_writing
 from novafabric._stored_record import text_or_bytes
 from novafabric.backup.models import RestoreStepResult
 from novafabric.retention.actions import bounded_names
@@ -98,7 +98,8 @@ def _read(path: Path) -> tuple[_Tables, bool]:
         return found, whole
 
     try:
-        return read_database(path, look)
+        # Never read-write: closing would fold a kept copy's -wal into it and remove it.
+        return read_without_writing(path, look)
     except (sqlite3.Error, OSError):
         return {}, False
 
