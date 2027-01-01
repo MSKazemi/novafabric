@@ -1408,6 +1408,10 @@ Check the rows that name something you use. Features marked experimental stay ex
 | **Kubernetes runner** (experimental): the workload pod gets no service account token unless you name an account. | a workload that calls the Kubernetes API passes `--runner-option service_account=...` |
 | **The Helm chart refuses `replicaCount` above 1.** | set `replicaCount: 1` before you upgrade |
 | **The planned collector manifests in `deploy/k8s` admit their own namespace only.** | clients that send from another namespace |
+| **A spec registered over HTTP may declare at most 10,000 dependencies** (experimental): `POST /v0/assets`, `POST /api/assets` and `POST /api/assets/register-from-yaml` refuse more. `nova register` on the host has no such limit. | specs with very many dependencies; register those on the host |
+| **`nova server` records no commit for an asset registered over HTTP** (experimental): `git_commit_sha` is null there. It named the commit of the server's working directory. | consumers that read `git_commit_sha` of such assets |
+| **The dashboard audit log has a new action, `otlp.logs.ingest.content_stored`** (experimental): one entry for each `POST /api/otlp/v1/logs` that stores records while `NOVAFABRIC_OTLP_LOGS_STORE_BODY` is on. | consumers that list the expected audit actions; the growth of the log |
+| **`nova serve` runs at most four Evidence Bundle reads at once** (experimental); further reads wait their turn. | clients that read many bundles in parallel |
 
 ### Unreleased — command line, console, capture and deployment changes
 
