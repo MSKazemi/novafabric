@@ -50,6 +50,7 @@ What counts as unreadable, so that a facet cannot be shaped to slip past the gat
 
 from __future__ import annotations
 
+import difflib
 import json
 import logging
 import os
@@ -164,12 +165,19 @@ class ContaminationRegistry(BaseModel):
     def from_path(cls, path: Path) -> ContaminationRegistry:
         """Load a registry file. Raises ``ValueError`` (incl. a duplicate key) on bad input.
 
-        A file with neither list is refused: a misspelled key would otherwise load
-        as an empty registry and report every dataset clean.
+        A file with neither list is refused, and so is a key that looks like a
+        misspelling of one: it would otherwise be ignored and its datasets
+        reported clean.
         """
         data = _loads_strict(path.read_text(encoding="utf-8"))
-        if isinstance(data, dict) and not {"contaminated", "superseded"} & data.keys():
-            raise ValueError("registry has neither a 'contaminated' nor a 'superseded' list")
+        if isinstance(data, dict):
+            lists = ("contaminated", "superseded")
+            for key in data:
+                near = difflib.get_close_matches(key.lower(), lists, n=1, cutoff=0.8)
+                if near and key not in lists:
+                    raise ValueError(f"unknown key {key[:80]!r}: did you mean '{near[0]}'?")
+            if not set(lists) & data.keys():
+                raise ValueError("registry has neither a 'contaminated' nor a 'superseded' list")
         return cls.model_validate(data)
 
     def resolve(self, facet: DatasetProvenanceFacet) -> Status:
