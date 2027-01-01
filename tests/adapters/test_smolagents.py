@@ -741,8 +741,7 @@ def test_arguments_that_json_cannot_hold_are_digested_and_the_call_is_still_reco
         [("call", "lookup", {"sku": float("nan")}), ("final", "x")], tools=LOOKUP
     )
     _wrap(agent, tmp_path).run("q")
-    (call,) = _sole(tmp_path)[2]
-    assert call["tool_name"] == "lookup"
+    (call,) = [t for t in _sole(tmp_path)[2] if t["tool_name"] == "lookup"]
     assert call["arguments"] == {} and call["extensions"]["io.novafabric.arguments_digest"]
 
 

@@ -99,9 +99,12 @@ def test_the_counts_are_recorded_and_the_reply_is_not(writer: CapsuleWriter) -> 
 
 
 def test_a_forensic_run_records_the_reply(
-    writer: CapsuleWriter, monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    # The level is the one the run started with, so it is set before the writer opens.
     monkeypatch.setenv("NOVA_CAPTURE_LEVEL", "forensic")
+    writer = CapsuleWriter(run_id="01HXAY7M5JZ8R7K4P9DPBYK2WX", base_dir=tmp_path)
+    writer.open()
 
     record = _call(writer, ApiResponse(COMPLETION))
 

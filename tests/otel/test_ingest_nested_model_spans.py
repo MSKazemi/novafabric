@@ -78,7 +78,6 @@ def test_anything_less_certain_counts_as_two_calls(spans: list[dict[str, Any]]) 
 
 
 def test_the_capsule_states_the_counted_calls(tmp_path: Path) -> None:
-    write_ingest_capsule(_ingest(_span(OUTER), _span(INNER, OUTER)), tmp_path)
+    capsule = write_ingest_capsule(_ingest(_span(OUTER), _span(INNER, OUTER)), tmp_path)
 
-    (capsule,) = [d for d in tmp_path.iterdir() if d.is_dir()]
     assert yaml.safe_load((capsule / "capsule.yaml").read_text())["model_call_count"] == 1

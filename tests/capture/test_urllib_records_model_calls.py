@@ -34,7 +34,7 @@ from novafabric.capture.hooks._wire_body import (
 from novafabric.replay._contract import model_queue_key, refused_surface
 
 REPLY = json.dumps({
-    "id": "chatcmpl-1", "model": "m",
+    "id": "chatcmpl-1", "object": "chat.completion", "model": "m",
     "choices": [{"index": 0, "message": {"role": "assistant", "content": "hello"},
                  "finish_reason": "stop"}],
     "usage": {"prompt_tokens": 13, "completion_tokens": 5, "total_tokens": 18},

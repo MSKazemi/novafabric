@@ -9,8 +9,8 @@ from __future__ import annotations
 
 from typing import Any
 
+from novafabric.capture import _tool_codec
 from novafabric.capture.hooks._python_tool import INTERRUPTED_REASON
-from novafabric.replay import _tool_codec
 from novafabric.replay._contract import without_retried_interruptions
 
 
