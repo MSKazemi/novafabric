@@ -422,6 +422,14 @@ def test_value_redaction_covers_every_prefixed_capsule_secret_rule() -> None:
         '{"au' + 'th": "' + "NOTREAL0token1value" + '"}',
     ):
         assert "NOTREAL" not in redact_line(line), line
+    # So are cookies given to ``curl -b`` or held as data, and the ``sshpass`` password.
+    covered |= {"curl-cookie", "cookie-jar", "sshpass-password"}
+    for line in (
+        "curl -b 'sid=" + "NOTREAL0token1value" + "' https://h.example/",
+        "cookies={'session': '" + "NOTREAL0token1value" + "'}",
+        "sshpass -p " + "NOTREAL0token1value" + " ssh u@h",
+    ):
+        assert "NOTREAL" not in redact_line(line), line
     # An ``sk-`` key split by an apostrophe is a line rule of its own (v22).
     covered.add("split-api-key")
     assert "NOTREAL" not in redact_line("sk" + "-ab'" + "NOTREAL0token1value")
