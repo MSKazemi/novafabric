@@ -8538,6 +8538,8 @@ def create_app(
             **shown_fields(
                 report.model_dump(by_alias=True), "data_dir", full=full_paths(request)
             ),
+            # The same decision as the exit code of `nova audit map` for this capsule.
+            "gate_passed": report.map_gate_passed,
         }
 
     # ---------- Examiner exports (ComplianceTab — ADR-0061/0062) ----------

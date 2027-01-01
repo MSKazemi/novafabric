@@ -312,7 +312,7 @@ def audit_map(
         _print_report_summary(report)
         _print_coverage_table(report)
     # Review cli-a-03: the help has always promised this exit; nothing raised it.
-    if any(c.status == "missing" for c in report.coverages) or report.blocking_findings:
+    if not report.map_gate_passed:
         raise typer.Exit(code=1)
 
 
