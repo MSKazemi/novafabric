@@ -735,9 +735,9 @@ def test_nothing_signs_or_attaches_the_bundle_unless_the_smoke_passed() -> None:
         " && needs.compose.outputs.attach"
     )
     text = WORKFLOW.read_text(encoding="utf-8")
-    # sign: job if, fetch, check; sign env; attach: job if, env
-    assert text.count(gate) == 6
-    assert text.count("needs.compose.outputs.attach") == 6, "every use carries the smoke gate"
+    # sign: job if, fetch, refuse-changed env, check, sign env; attach: job if, env
+    assert text.count(gate) == 7
+    assert text.count("needs.compose.outputs.attach") == 7, "every use carries the smoke gate"
 
 
 def test_attach_uploads_only_the_pairs_decided_and_in_one_call() -> None:
