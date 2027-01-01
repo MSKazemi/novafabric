@@ -187,7 +187,11 @@ async def create_asset(
         prepare_registration,
         write_registration,
     )
-    from novafabric.spec.validator import SpecValidationError, validate_spec
+    from novafabric.spec.validator import (
+        SpecValidationError,
+        check_dependency_count,
+        validate_spec,
+    )
 
     with tempfile.NamedTemporaryFile("w", suffix=".yaml", delete=False) as tmp:
         tmp.write(spec_yaml)
@@ -197,6 +201,7 @@ async def create_asset(
         async with off_loop.SPECS:
             try:
                 spec = await off_loop.in_thread(validate_spec, tmp_path)
+                check_dependency_count(spec)
             except SpecValidationError as exc:
                 raise ValidationError(f"spec validation failed: {spec_refusal(exc, tmp_path)}")
 

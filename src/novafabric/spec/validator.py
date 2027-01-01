@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, cast
+from typing import TYPE_CHECKING, Any, Final, cast
 
 if TYPE_CHECKING:
     from rich.console import Console
@@ -109,6 +109,24 @@ class _UniqueKeyLoader(BoundedSafeLoader):
                 )
             seen.add((key.tag, key.value))
         return node
+
+
+#: Most dependencies a spec registered over HTTP may declare. Each is a row written
+#: in one transaction, during which the server answers nothing else.
+MAX_HTTP_DEPENDENCIES: Final = 10_000
+
+
+def check_dependency_count(spec: BaseAssetSpec) -> None:
+    """Refuse a spec with more dependencies than an HTTP registration writes.
+
+    Raises:
+        SpecValidationError: *spec* declares more than :data:`MAX_HTTP_DEPENDENCIES`.
+    """
+    if len(spec.dependencies) > MAX_HTTP_DEPENDENCIES:
+        raise SpecValidationError(
+            f"dependencies holds {len(spec.dependencies)} entries; at most "
+            f"{MAX_HTTP_DEPENDENCIES} can be registered over HTTP. Use `nova register`."
+        )
 
 
 def validate_spec(yaml_path: Path) -> BaseAssetSpec:

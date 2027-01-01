@@ -84,6 +84,19 @@ def test_a_registration_records_no_commit_of_the_server_directory(
     assert answer.json()["git_commit_sha"] is None
 
 
+def test_a_spec_with_too_many_dependencies_is_refused(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(validator, "MAX_HTTP_DEPENDENCIES", 2)
+    spec = _spec("many") + 'dependencies: ["a@1.0.0", "b@1.0.0", "c@1.0.0"]\n'
+
+    answer = client.post("/v0/assets", json={"spec_yaml": spec})
+
+    assert answer.status_code == 422, answer.text
+    assert "at most 2" in answer.text
+    assert client.get("/v0/assets").json()["total"] == 0
+
+
 def test_one_spec_is_parsed_at_a_time(
     client: TestClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:

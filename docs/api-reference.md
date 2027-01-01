@@ -428,7 +428,9 @@ policy subject is `serve:<credential fingerprint>`, not the request's `actor` fi
 
 Registration is not a way in either. `POST /api/assets` registers every asset as
 `development`; a spec that declares any other `status` is refused with **422** (audited as
-an error) and `POST /api/assets/register-from-yaml` answers `ok: false`. A version that was
+an error) and `POST /api/assets/register-from-yaml` answers `ok: false`. The same answers
+refuse a spec with more than 10,000 `dependencies`, which `nova server`'s `POST /v0/assets`
+refuses with **422** too *(experimental)*. A version that was
 ever in production cannot be registered again (**409**). A rollback restores, without a
 policy decision, only a version whose *current* registration has production history; see
 [`nova rollback`](cli-reference.md#nova-rollback-name---actor-id).

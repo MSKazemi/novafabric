@@ -5851,7 +5851,11 @@ def create_app(
             prepare_registration,
             write_registration,
         )
-        from novafabric.spec.validator import SpecValidationError, validate_spec
+        from novafabric.spec.validator import (
+            SpecValidationError,
+            check_dependency_count,
+            validate_spec,
+        )
 
         warnings: list[str] = []
         # Write the YAML to a tmp file so the existing validator (which expects a Path) can read it.
@@ -5863,6 +5867,7 @@ def create_app(
             async with off_loop.SPECS:
                 try:
                     spec = await off_loop.in_thread(validate_spec, tmp_path)
+                    check_dependency_count(spec)
                 except SpecValidationError as e:
                     audit.append(
                         action="register_asset",
@@ -5945,7 +5950,11 @@ def create_app(
             prepare_registration,
             write_registration,
         )
-        from novafabric.spec.validator import SpecValidationError, validate_spec
+        from novafabric.spec.validator import (
+            SpecValidationError,
+            check_dependency_count,
+            validate_spec,
+        )
 
         # Every outcome is in the dashboard audit, as for POST /api/assets — a
         # registration from the suggest-register panel left none (review serve-08).
@@ -5974,6 +5983,7 @@ def create_app(
             try:
                 async with off_loop.SPECS:
                     spec = await off_loop.in_thread(validate_spec, tmp)
+                    check_dependency_count(spec)
                     args = {"name": spec.name, "version": spec.version}
                     prepared = await off_loop.in_thread(prepare_registration, spec)
                     # On the loop, like the server's other writes: see off_loop.
