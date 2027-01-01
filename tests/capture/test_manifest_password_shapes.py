@@ -190,6 +190,15 @@ _ORDINARY_PAIRS: dict[str, Any] = {
     "three items": ["password", _SHAPED, "more"],
     "a sentence before a value": ["the password", _SHAPED],
     "a short cookie in a list": ["Cookie", "theme=dark"],
+    "a field with a digit": ["password", "email_address2"],
+    "a checksum tool": ["password", "sha256sum1"],
+    "a rule": ["password", "min_length_8"],
+    "a tokeniser": ["token", "char-level1"],
+    "a model": ["token", "sentence2vec"],
+    "a versioned model": ["token", "unigram-v3"],
+    "a task": ["Token", "Classification2"],
+    "a secret type": ["secret", "kubernetes.io/tls-v1"],
+    "a secret policy": ["secret", "rotation-90d-policy"],
 }
 
 
@@ -201,6 +210,18 @@ def test_an_ordinary_pair_is_kept(tmp_path: Path, case: str) -> None:
 
     assert redacted == original
     assert findings == []
+
+
+@pytest.mark.parametrize("value", [_SHAPED, "Summer" + "2027", "hunter" + "22", "a8f3" + "k2m9q7"])
+def test_a_secret_in_a_list_of_two_that_is_no_identifier_is_masked(
+    tmp_path: Path, value: str
+) -> None:
+    original = {"extensions": {"x.example": ["password", value]}}
+
+    redacted, _, findings = _scanner(tmp_path).redact_manifest(original)
+
+    assert value not in str(redacted)
+    assert findings
 
 
 def test_a_command_of_two_words_is_not_read_as_a_pair(tmp_path: Path) -> None:

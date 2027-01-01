@@ -1651,21 +1651,33 @@ def _names_a_pair_secret(name: str) -> bool:
 
 #: The first of a list of two that can be a name: no command line flag, no sentence.
 _LISTED_NAME_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_.\-]{0,63}+")
+#: A piece of an identifier: lower-case words with digits between them and at most one
+#: after (``sha256sum1``), one long capitalised word, or a version or a count (``v3``,
+#: ``90d``).
+_NAME_PIECE = (
+    r"(?:[a-z]{2,}+(?:[0-9]{1,4}+[a-z]{2,}+){0,2}+[0-9]?+"
+    r"|[A-Z][a-z]{8,}+[0-9]?+"
+    r"|v?+[0-9]{1,4}+[a-z]?+)"
+)
+#: Such pieces joined by ``- _ . /``: a field, a model or a setting (``email_address2``,
+#: ``kubernetes.io/tls-v1``), which a list of two holds far more often than a secret.
+_IDENTIFIER_RE = re.compile(rf"{_NAME_PIECE}(?:[-_./]{_NAME_PIECE})*+")
 
 
 def _is_listed_secret(items: list[Any]) -> bool:
     """Whether *items* is ``[name, value]`` with a secret's name and its secret.
 
     A list of field names reads the same (``["password", "password2"]``), so the value
-    must not repeat the name and, unless the name is a cookie header's, must have the
-    length and the mix of a password.
+    must not repeat the name or read as an identifier and, unless the name is a cookie
+    header's, must have the length and the mix of a password. A password that reads as
+    an identifier therefore stays in a bare list.
     """
     if len(items) != 2 or not all(isinstance(item, str) for item in items):
         return False
     name, text = items
     if not (_LISTED_NAME_RE.fullmatch(name) and _names_a_pair_secret(name)):
         return False
-    if name.lower() in text.lower():
+    if name.lower() in text.lower() or _IDENTIFIER_RE.fullmatch(text):
         return False
     if not name.lower().endswith("cookie") and not _PASSWORD_VALUE_RE.match(text):
         return False

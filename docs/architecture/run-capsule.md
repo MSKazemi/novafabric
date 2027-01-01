@@ -649,7 +649,8 @@ written after that name. Every string inside such a list or object is masked, al
 as the name of a Kubernetes object in `secret.secretName` or a time in `token.expires_at`. Also (works today, not in
 v0.129.0 or earlier) a pair is also read when its name is an environment variable as above (`…_PASS`, `…_PWD`, `…SIGNING_KEY`,
 `AccountKey`) or ends in `Cookie`, and so is a list of two (`["password", "…"]`). What is kept after that name in
-text is kept here too; in a list of two, a value that repeats the name is kept, and unless the name is a cookie
+text is kept here too; in a list of two, a value that repeats the name is kept, so is one that reads as an
+identifier (`sha256sum1`, `kubernetes.io/tls-v1`), also when it is a password, and unless the name is a cookie
 header the value needs 8 characters or more with a letter and a digit. In a shell command line (`sh -c`) a secret flag is also read right after a written `\n`,
 `\r` or `\t`.
 
