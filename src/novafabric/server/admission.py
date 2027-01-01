@@ -22,9 +22,15 @@ from novafabric.serve.admission import dependency_calls, install_admission
 from novafabric.serve.body_limits import BodyLimitMiddleware, BodyTooLargeError
 from novafabric.server import ingest
 from novafabric.server.auth import verify_token
-from novafabric.server.body_budget import BodyBudget, BodyBudgetMiddleware, BodyBusyError
+from novafabric.server.body_budget import (
+    BodyBudget,
+    BodyBudgetMiddleware,
+    BodyBusyError,
+    BodyStalledError,
+)
 from novafabric.server.config import ServerConfig
 from novafabric.server.errors import error_response
+from novafabric.server.rbac import check_role
 from novafabric.server.routes.capsules import upload_capsule
 from novafabric.server.routes.scim import require_scim_token
 
@@ -49,7 +55,18 @@ _UPLOAD_BUDGET_SETTING: Final[str] = (
 
 
 async def _bearer(request: Request, route: Any) -> object:
-    return await verify_token(request)
+    """The route's authentication, then the roles it requires.
+
+    The roles too are checked before the body is read: a caller the route refuses
+    must not get to fill the budget that the callers it serves share.
+    """
+    auth = await verify_token(request)
+    overridden = request.app.dependency_overrides
+    for call in dependency_calls(route.dependant):
+        minimum = getattr(call, "minimum_role", None)
+        if minimum is not None and call not in overridden:
+            check_role(request, auth, minimum)
+    return auth
 
 
 async def _scim(request: Request, route: Any) -> object:
@@ -83,6 +100,14 @@ def _busy_response(refusal: BodyBusyError) -> JSONResponse:
 
 async def _busy_handler(request: Request, exc: BodyBusyError) -> JSONResponse:
     return _busy_response(exc)
+
+
+async def _stalled_handler(request: Request, exc: BodyStalledError) -> JSONResponse:
+    return error_response(
+        503,
+        "body_stalled",
+        f"no part of the request body arrived for {exc.idle_s:.0f} s; send it again",
+    )
 
 
 def _needs_credential(route: Any) -> bool:
@@ -132,6 +157,7 @@ def install_server_admission(app: FastAPI, config: ServerConfig) -> None:
 
     app.add_exception_handler(BodyTooLargeError, _too_large_handler)  # type: ignore[arg-type]
     app.add_exception_handler(BodyBusyError, _busy_handler)  # type: ignore[arg-type]
+    app.add_exception_handler(BodyStalledError, _stalled_handler)  # type: ignore[arg-type]
     install_admission(
         app,
         authenticators={verify_token: _bearer, require_scim_token: _scim},

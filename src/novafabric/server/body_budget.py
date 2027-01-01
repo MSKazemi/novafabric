@@ -5,7 +5,8 @@ all requests in hand together: each chunk is counted as it arrives and given
 back when its request has ended, and with it the work a route handed over under
 ``BODY_KEEP_SCOPE_KEY``, which a cancelled request leaves running. A request
 that would take the total past the budget is answered ``503`` with
-``Retry-After``; there is no queue.
+``Retry-After``; there is no queue. A request that holds room and then sends
+nothing more for :data:`BODY_IDLE_S` is refused too, and gives the room back.
 
 Only bytes received count, so a declared ``Content-Length`` reserves nothing.
 A refused request gives its
@@ -37,10 +38,20 @@ from starlette.types import ASGIApp, Message, Receive, Scope, Send
 from novafabric._admission_mark import ADMISSION_BUSY, ADMISSION_HEADER
 from novafabric.serve.body_limits import BODY_HOLD_SCOPE_KEY, BODY_KEEP_SCOPE_KEY, declared_over
 
-__all__ = ["RETRY_AFTER_S", "BodyBudget", "BodyBudgetMiddleware", "BodyBusyError"]
+__all__ = [
+    "BODY_IDLE_S",
+    "RETRY_AFTER_S",
+    "BodyBudget",
+    "BodyBudgetMiddleware",
+    "BodyBusyError",
+    "BodyStalledError",
+]
 
 #: What a refused caller is told to wait, in seconds.
 RETRY_AFTER_S: Final[int] = 5
+#: How long a request that holds room may send nothing before its body is given up:
+#: a sender that stopped keeps its room for as long as the connection stays open.
+BODY_IDLE_S: Final[float] = 60.0
 
 logger = logging.getLogger(__name__)
 
@@ -59,6 +70,14 @@ class BodyBusyError(HTTPException):
         super().__init__(status_code=503, detail="server is busy", headers=headers)
         self.limit = limit
         self.setting = setting
+
+
+class BodyStalledError(HTTPException):
+    """503: a body that holds room in a budget stopped arriving."""
+
+    def __init__(self, idle_s: float) -> None:
+        super().__init__(status_code=503, detail="the request body stopped arriving")
+        self.idle_s = idle_s
 
 
 class BodyBudget:
@@ -149,9 +168,23 @@ class BodyBudgetMiddleware:
             own += size
             budget.held += size
 
+        # Once the whole body is in, receive() waits for the caller to go away.
+        arriving = True
+
         async def counted_receive() -> Message:
-            message = await receive()
+            nonlocal arriving, own
+            if not (arriving and own and budget.limit):
+                message = await receive()
+            else:
+                try:
+                    message = await asyncio.wait_for(receive(), BODY_IDLE_S)
+                except TimeoutError:
+                    logger.info("request body given up: nothing for %.0f s", BODY_IDLE_S)
+                    budget.held -= own
+                    own = 0
+                    raise BodyStalledError(BODY_IDLE_S) from None
             if message["type"] == "http.request":
+                arriving = message.get("more_body", False)
                 size = len(message.get("body", b""))
                 if size:
                     hold(size)

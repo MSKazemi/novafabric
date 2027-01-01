@@ -17,7 +17,7 @@ import yaml
 
 pytest.importorskip("fastapi")
 
-from novafabric.server import deps  # noqa: E402
+from novafabric.server import body_budget, deps  # noqa: E402
 from novafabric.server.app import create_app  # noqa: E402
 from novafabric.server.config import ServerConfig, load_config  # noqa: E402
 
@@ -513,6 +513,46 @@ def test_a_negative_budget_is_refused(name: str, monkeypatch: pytest.MonkeyPatch
 
     with pytest.raises(ValueError, match="max_inflight"):
         ServerConfig()
+
+
+# ---------- a sender that stops ----------
+
+
+def test_a_body_that_stops_arriving_gives_its_room_back(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(body_budget, "BODY_IDLE_S", 0.2)
+
+    async def scenario() -> None:
+        app = _app(tmp_path)
+        stalled = await _holding(app, BULK, JSON, 6 * KIB)
+
+        await stalled.answered()
+
+        assert stalled.status == 503
+        assert stalled.body["error"]["code"] == "body_stalled"
+        assert (await _served(app, BULK, JSON, _bulk(6 * KIB))).status != 503
+
+    asyncio.run(scenario())
+
+
+def test_a_body_that_keeps_arriving_is_not_timed_as_a_whole(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(body_budget, "BODY_IDLE_S", 2.0)
+
+    async def scenario() -> None:
+        app = _app(tmp_path)
+        call = await _holding(app, BULK, JSON, KIB)
+        for _ in range(3):
+            await asyncio.sleep(0.8)  # together longer than the idle limit
+            await call.feed(b" " * KIB)
+
+        await call.finish()
+
+        assert call.status != 503
+
+    asyncio.run(scenario())
 
 
 # ---------- with rate limits ----------

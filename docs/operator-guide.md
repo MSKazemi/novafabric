@@ -1472,6 +1472,11 @@ The environment variable wins over the file.
   A proxy in front must pass the header through, as nginx does by default.
 - Bytes are counted as they arrive and given back when the request ends. A declared `Content-Length`
   reserves nothing; one that already does not fit is answered without reading the body.
+- A request that holds part of a total and then sends nothing for 60 seconds is answered **503**
+  `body_stalled`, and its bytes are given back. Only the silence is timed, not the whole body, so a
+  sender that keeps sending slowly is not cut off. With the total switched off (`0`) nothing is timed.
+- A caller whose role the route does not allow is answered **403** before its body is read, so it
+  takes no part of a total.
 - A request is never refused for its own size: with nothing else in hand it is served. So each total
   stays within the larger of the setting and the per-request limit, also when the setting is the
   smaller one. `0` switches a setting off.
@@ -1504,8 +1509,8 @@ held in memory. Lower the settings on a small host.
 #### Connections and clients
 
 **A reverse proxy stays the recommended outer limit.** The two settings bound body bytes only.
-`nova server` does not limit connections, or requests per client, and sets no time limit on receiving
-a body or sending a response. Request rates can be limited with the
+`nova server` does not limit connections, or requests per client, and sets no limit on the total time
+spent receiving a body (only on silence, above) or sending a response. Request rates can be limited with the
 [rate limiter](ops/quotas-and-rate-limits.md) (opt-in).
 
 For any server reached beyond loopback, set those limits at the proxy. An nginx starting point, to
