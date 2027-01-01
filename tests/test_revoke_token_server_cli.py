@@ -302,3 +302,15 @@ def test_without_server_the_local_store_is_still_used(
 
     assert result.exit_code == 0, result.output
     assert f"Token '{jti}' revoked." in result.output
+
+
+def test_an_admin_token_over_plain_http_to_another_host_is_warned_about(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, audit_calls: list[dict[str, Any]]
+) -> None:
+    srv = _Server(tmp_path, monkeypatch)
+    admin = srv.token("ops@example.com", ["admin"])
+
+    result = _revoke(_jti(srv.token("ci-bot", ["reader"])), "--server", _BASE, "--token", admin)
+
+    assert result.exit_code == 0, result.output
+    assert "sent unencrypted over HTTP to nova.test" in result.output

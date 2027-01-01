@@ -202,3 +202,21 @@ class TestLifecycle:
         explicit = httpx.Timeout(1.0, read=9.0)
         client_explicit = NovaFabricClient("http://x.example/v0", timeout=explicit)
         assert client_explicit._http.timeout == explicit  # noqa: SLF001
+
+
+@pytest.mark.parametrize(
+    ("url", "token", "warned"),
+    [
+        ("http://nova.example/v0", "t0ken", True),
+        ("http://nova.example/v0", None, False),
+        ("https://nova.example/v0", "t0ken", False),
+        ("http://127.0.0.1:8000/v0", "t0ken", False),
+    ],
+)
+def test_a_credential_over_plain_http_to_another_host_is_logged(
+    url: str, token: str | None, warned: bool, caplog: pytest.LogCaptureFixture
+) -> None:
+    NovaFabricClient(url, token=token, transport=_ok_transport())
+
+    assert ("unencrypted" in caplog.text) is warned
+    assert "t0ken" not in caplog.text

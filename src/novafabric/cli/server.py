@@ -907,6 +907,9 @@ def _revoke_token_on_server(
             bearer = None
     headers: dict[str, str] = {}
     if bearer:
+        from novafabric.cli.server_read import _warn_if_unencrypted
+
+        _warn_if_unencrypted(server_url)
         headers["Authorization"] = f"Bearer {bearer}"
 
     url = f"{server_url}/v0/admin/offline-tokens/{quote(token_id, safe='')}/revoke"
@@ -1381,6 +1384,9 @@ def flush_jwks_cache_cmd(
 
     headers: dict[str, str] = {}
     if bearer:
+        from novafabric.cli.server_read import _warn_if_unencrypted
+
+        _warn_if_unencrypted(server_url)
         headers["Authorization"] = f"Bearer {bearer}"
 
     try:
