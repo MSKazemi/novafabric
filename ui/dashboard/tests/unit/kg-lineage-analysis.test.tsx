@@ -238,7 +238,7 @@ describe('blast radius', () => {
 
   it('says that the entity affects nothing when it is known and the list is empty', async () => {
     kgBlastRadius.mockResolvedValue({
-      ok: true, entity: 'model:m-1', direction: 'downstream', max_depth: 6, entity_known: true, truncated: false,
+      ok: true, entity: 'model:m-1', direction: 'upstream', max_depth: 6, entity_known: true, truncated: false,
       count: 0, entities: [],
     });
     render(<LineageAnalysisPanel runIds={[]} />);
