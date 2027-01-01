@@ -37,6 +37,7 @@ from typing import Any
 from novafabric import _fast_yaml
 from novafabric._capsule_fs import count_capsule_lines as _count_lines
 from novafabric._capsule_version import CAPSULE_SCHEMA_VERSION
+from novafabric._error_text import bounded_error_text
 from novafabric._paths import current_dir, recorded_working_directory
 from novafabric.adapters._context import leave as leave  # re-exported for the adapters on this core
 from novafabric.capture._content_policy import withholds_content
@@ -50,7 +51,6 @@ from novafabric.capture.process_invocation import AdapterRun, attach_facet, begi
 # Module-level so tests can patch via ``novafabric.adapters._capsule.<name>``.
 from novafabric.capture.record_roles import count_logical_model_calls_in_file
 from novafabric.capture.run_settings import run_settings
-from novafabric.capture.secrets import cut_after_redaction
 from novafabric.capture.system_id import resolve_system_id
 from novafabric.capture.teardown import TeardownSteps, novafabric_version, open_capsule_writer
 from novafabric.policies.capture_level import PAYLOAD_LEVELS
@@ -58,19 +58,6 @@ from novafabric.policies.capture_level import PAYLOAD_LEVELS
 
 def _now() -> str:
     return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
-
-
-#: Characters of an exception message an adapter keeps. An exception can quote a whole
-#: response body, and readers refuse a manifest over ``MAX_CAPSULE_MANIFEST_BYTES``, so
-#: an unbounded message can leave a capsule that no command opens.
-_MAX_ERROR_CHARS = 8_000
-
-
-def bounded_error_text(text: str) -> str:
-    """*text*, or its redacted start when it is too long for a manifest, marked as cut."""
-    if len(text) <= _MAX_ERROR_CHARS:
-        return text
-    return f"{cut_after_redaction(text, _MAX_ERROR_CHARS)} [cut from {len(text)} characters]"
 
 
 def resolve_data_dir(data_dir: Path | None) -> Path:

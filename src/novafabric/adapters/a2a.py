@@ -40,8 +40,8 @@ import yaml
 
 from novafabric._capsule_fs import count_capsule_lines as _count_jsonl
 from novafabric._capsule_version import CAPSULE_SCHEMA_VERSION
+from novafabric._error_text import bounded_error_text
 from novafabric._paths import current_dir, recorded_working_directory
-from novafabric.adapters._capsule import bounded_error_text
 from novafabric.capture import _tool_codec as codec
 from novafabric.capture._content_policy import allows_unkeyed_digests, withholds_content
 from novafabric.capture._content_projection import NOT_RECORDED_TEXT, WITHHELD_TEXT

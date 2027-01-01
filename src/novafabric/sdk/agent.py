@@ -18,6 +18,7 @@ from opentelemetry import trace
 
 from novafabric._capsule_fs import read_capsule_member_or_none
 from novafabric._capsule_version import CAPSULE_SCHEMA_VERSION
+from novafabric._error_text import bounded_error_text
 from novafabric._lines import split_lines
 from novafabric._paths import abbreviate_home
 from novafabric.capture.event_recorder import entered_scope
@@ -515,7 +516,7 @@ class _SdkCapture:
             **self.manifest_tags,
         }
         if error:
-            error["message"] = _error_message(error["message"], self.writer)
+            error["message"] = _error_message(bounded_error_text(error["message"]), self.writer)
             manifest["error"] = error
         attach_facet(manifest, self.invocation)
         # Only a stream that claims to be whole: an absent or unknown one already says more.

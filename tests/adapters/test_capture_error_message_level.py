@@ -120,7 +120,7 @@ def test_at_a_payload_level_the_message_is_recorded(
     assert _recorded_error(tmp_path, path)["message"] == TEXT
 
 
-@pytest.mark.parametrize("path", ["adapter-core", "langgraph"])
+@pytest.mark.parametrize("path", ["adapter-core", "sdk-agent", "langgraph"])
 def test_a_very_long_message_is_cut_and_says_so(
     path: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
