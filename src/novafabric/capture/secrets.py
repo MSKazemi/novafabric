@@ -1635,15 +1635,54 @@ def _is_held_secret(name: str, text: str) -> bool:
     return bool(scan_text_rule_ids(_fast_yaml.dump({name: core})))
 
 
+#: A name beside a ``value``, or before it in a list of two: a secret's name, an
+#: environment variable one (``DB_PASS``, ``SIGNING_KEY``) or a cookie header's.
+_PAIR_HOLDER_RE = re.compile(
+    rf"(?:{_SECRET_NAME}|{_ENV_SECRET_NAME}|(?i:(?:set-)?cookie))\Z"
+)
+#: No name the pattern above reads is longer than this, its look-behinds included.
+_PAIR_NAME_TAIL = 256
+
+
+def _names_a_pair_secret(name: str) -> bool:
+    """Whether *name*, beside or before a value, says that the value is a secret."""
+    return _PAIR_HOLDER_RE.search(name[-_PAIR_NAME_TAIL:]) is not None
+
+
+#: The first of a list of two that can be a name: no command line flag, no sentence.
+_LISTED_NAME_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_.\-]{0,63}+")
+
+
+def _is_listed_secret(items: list[Any]) -> bool:
+    """Whether *items* is ``[name, value]`` with a secret's name and its secret.
+
+    A list of field names reads the same (``["password", "password2"]``), so the value
+    must not repeat the name and, unless the name is a cookie header's, must have the
+    length and the mix of a password.
+    """
+    if len(items) != 2 or not all(isinstance(item, str) for item in items):
+        return False
+    name, text = items
+    if not (_LISTED_NAME_RE.fullmatch(name) and _names_a_pair_secret(name)):
+        return False
+    if name.lower() in text.lower():
+        return False
+    if not name.lower().endswith("cookie") and not _PASSWORD_VALUE_RE.match(text):
+        return False
+    return _is_held_secret(name, text)
+
+
 def _mask_held_secrets(
-    value: Any, replace: Callable[[str, str], str], held: bool = False, under: str | None = None
+    value: Any, replace: Callable[[str, str], str], held: bool = False, under: str | None = None,
+    argv: bool = False,
 ) -> Any:
     """*value* with the secrets masked that a manifest holds in a shape no rule reads.
 
     A rule reads one string, or the line ``key: value``. It meets none of: a list or an
-    object under a secret's name, ``{name: API_TOKEN, value: …}``, and a password that starts
-    with a space, a quote or ``{``. *held* says that *value* stands where a password does,
-    *under* names the secret that holds it. *replace* takes the rule id and the secret.
+    object under a secret's name, ``{name: API_TOKEN, value: …}``, ``["password", …]``, and
+    a password that starts with a space, a quote or ``{``. *held* says that *value* stands
+    where a password does, *under* names the secret that holds it, *argv* that it is a
+    command line, which is no pair. *replace* takes the rule id and the secret.
     """
     if isinstance(value, str):
         if held and _is_held_password(value):
@@ -1652,6 +1691,8 @@ def _mask_held_secrets(
             return replace("named-secret-value", value)
         return value
     if isinstance(value, list):
+        if not argv and under is None and _is_listed_secret(value):
+            return [value[0], replace("named-secret-value", value[1])]
         return [_mask_held_secrets(v, replace, held, under) for v in value]
     if not isinstance(value, dict):
         return value
@@ -1660,7 +1701,7 @@ def _mask_held_secrets(
         if str(key).lower() in ("name", "key") and isinstance(item, str)
     ]
     password_pair = any(_PASSWORD_HOLDER_RE.search(item) for item in names)
-    pair = next((item for item in names if _SECRET_HOLDER_RE.search(item)), None)
+    pair = next((item for item in names if _names_a_pair_secret(item)), None)
     out: dict[Any, Any] = {}
     for key, item in value.items():
         is_value = str(key).lower() == "value"
@@ -1672,7 +1713,7 @@ def _mask_held_secrets(
             name = key
         elif is_value and pair is not None:
             name = pair
-        out[key] = _mask_held_secrets(item, replace, password, name)
+        out[key] = _mask_held_secrets(item, replace, password, name, key in _ARGV_KEYS)
     return out
 
 

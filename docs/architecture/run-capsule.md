@@ -646,7 +646,11 @@ follows has 8 characters or more and a digit.
 **In the manifest and the recorded command** (works today). Under a key, or beside a `value`, whose name ends in a
 secret's name (`API_TOKEN`, `client_secret`), a list, an object or a `{name, value}` pair is masked like the value
 written after that name. Every string inside such a list or object is masked, also one that is no secret, such
-as the name of a Kubernetes object in `secret.secretName` or a time in `token.expires_at`. In a shell command line (`sh -c`) a secret flag is also read right after a written `\n`,
+as the name of a Kubernetes object in `secret.secretName` or a time in `token.expires_at`. Also (works today, not in
+v0.129.0 or earlier) a pair is also read when its name is an environment variable as above (`…_PASS`, `…_PWD`, `…SIGNING_KEY`,
+`AccountKey`) or ends in `Cookie`, and so is a list of two (`["password", "…"]`). What is kept after that name in
+text is kept here too; in a list of two, a value that repeats the name is kept, and unless the name is a cookie
+header the value needs 8 characters or more with a letter and a digit. In a shell command line (`sh -c`) a secret flag is also read right after a written `\n`,
 `\r` or `\t`.
 
 **Not detected** by the default pack (checked against pack 0.15.8):
