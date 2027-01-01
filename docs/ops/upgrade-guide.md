@@ -31,6 +31,7 @@ when you need to go back. Labels follow the
 | **Dashboards and widgets are cleaned below `admin`** (experimental): the list, the detail and the widget data. A `read` or `audit` token is answered 403 for the export of a file that the cleaning would change; `operate` gets the stored file. | scripts that export or read dashboards with a token below `admin` |
 | **A password or cookie given to `curl`, `mysql` or `sshpass` on the command line is masked in the recorded command**, so `nova replay` in mocked mode refuses such a new capsule (exit 1, `argv_redacted`); v0.129.0 replayed it. Capsules captured before are not changed. Pass the value in a file the tool reads, or in an environment variable that you also set for the replay. | `nova capture` prints `strict mocked replay would refuse` |
 | **Below `admin`, the run detail names a hidden input or output file `(hidden file N)`** (experimental). `GET /api/runs/{run_id}` keeps the size. | scripts that match `inputs` or `outputs` names with a `read` or `audit` token need an `admin` token |
+| **The ISO 42001 audit-period export no longer stops at a `capsule.yaml` it cannot read as YAML** (experimental). It builds the package from the other capsules and names this one under `omitted_capsules`. | jobs that relied on the export failing check `omitted_capsules` in `iso42001-evidence.json` |
 
 ## This release: before, during, after, going back
 
