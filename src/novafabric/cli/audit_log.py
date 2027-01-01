@@ -156,8 +156,13 @@ def _refuse_an_audit_log(out: Path) -> None:
 
     for name in sorted(KNOWN_SOURCES):
         log = default_source_path(name)
-        same = os.path.realpath(out) == os.path.realpath(log)
-        if same or (out.exists() and log.exists() and out.samefile(log)):
+        try:
+            same = os.path.realpath(out) == os.path.realpath(log) or (
+                out.exists() and log.exists() and out.samefile(log)
+            )
+        except OSError:
+            same = False  # a path that cannot be searched: opening --out reports it
+        if same:
             err_console.print(
                 f"[red]✗[/red] --out is the {escape(name)} log ({escape(str(log))}); "
                 "name another file."

@@ -59,3 +59,22 @@ def test_unwritable_out_is_reported(log: Path, out: str) -> None:
     result = _run("export", "--out", out)
     assert result.exit_code == 2, result.output
     assert result.exception is None or isinstance(result.exception, SystemExit)
+
+
+@pytest.mark.skipif(
+    not hasattr(os, "geteuid") or os.geteuid() == 0, reason="needs a mode the user obeys"
+)
+@pytest.mark.parametrize("command", ["export", "tail"])
+def test_out_in_a_directory_that_cannot_be_searched_is_reported(
+    log: Path, tmp_path: Path, command: str
+) -> None:
+    """``Path.exists`` raises there before Python 3.14."""
+    locked = tmp_path / "locked"
+    locked.mkdir()
+    locked.chmod(0)
+    try:
+        result = _run(command, "--out", str(locked / "x.jsonl"))
+    finally:
+        locked.chmod(0o700)
+    assert result.exit_code == 2, result.output
+    assert result.exception is None or isinstance(result.exception, SystemExit)
