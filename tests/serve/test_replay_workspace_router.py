@@ -269,16 +269,28 @@ class TestBoundedReads:
     def test_within_the_bound_reports_no_limit(self, client: TestClient) -> None:
         assert _get(client).json()["current_over_limit"] is None
 
-    def test_the_handler_runs_off_the_event_loop(self, client: TestClient) -> None:
-        """A plain ``def`` handler: FastAPI runs its file reads in the threadpool."""
-        import inspect
+    def test_the_capsule_is_read_off_the_event_loop(
+        self, client: TestClient, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """The handler is async for its reader turn; the file reads go to a worker thread."""
+        import asyncio
 
-        (route,) = [
-            info.route
-            for info in iter_routes(client.app)
-            if info.path == "/api/runs/{run_id}/replayability"
-        ]
-        assert not inspect.iscoroutinefunction(route.endpoint)
+        from novafabric.serve.routers import replay_workspace
+
+        on_the_loop: list[bool] = []
+        view = replay_workspace.replayability_view
+
+        def spy(*args: Any, **kwargs: Any) -> Any:
+            try:
+                asyncio.get_running_loop()
+                on_the_loop.append(True)
+            except RuntimeError:
+                on_the_loop.append(False)
+            return view(*args, **kwargs)
+
+        monkeypatch.setattr(replay_workspace, "replayability_view", spy)
+        assert _get(client).status_code == 200
+        assert on_the_loop == [False]
 
 
 class TestModeAccess:

@@ -813,7 +813,7 @@ def test_a_snap_docker_is_given_an_env_file_it_can_read(
     def file_for(found: str) -> Path:
         monkeypatch.setattr(_docker.shutil, "which", lambda name: found)
         _docker._run_with_env_file(
-            ["docker", "run", "img"], timeout=1, env={}, private={"A": "b"}
+            ["docker-bin", "run", "img"], timeout=1, env={}, private={"A": "b"}
         )
         assert seen["mode"] == 0o600 and not seen["path"].exists()
         return seen["path"]
