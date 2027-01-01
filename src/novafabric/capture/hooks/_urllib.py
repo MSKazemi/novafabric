@@ -6,6 +6,13 @@ nothing is read ahead: a reply the workload never reads is recorded as not read.
 Mocked replay does not intercept ``urllib.request``, so the record says it was made
 through a surface replay does not serve.
 
+No prompt or reply text is stored unless the run started at
+``NOVA_CAPTURE_LEVEL=forensic``, the existing content opt-in. Below it the record
+goes through the minimized content projection (:mod:`~novafabric.capture.
+_content_projection`): model, status, timing, token counts and character counts stay,
+with keyed commitments when the installation has a content-digest key. The reply is
+still copied in memory, to read its token counts.
+
 A model call to any other host (:mod:`._unlisted_host`) is not recorded: it is
 counted as a dropped ``model-calls.jsonl`` record, so that the capsule does not read
 as complete.
@@ -27,6 +34,8 @@ from datetime import datetime, timezone
 from typing import TYPE_CHECKING, Any
 from urllib.parse import urlparse
 
+from novafabric.capture._content_policy import ContentRetention, RunContentPolicy, _load_key
+from novafabric.capture._content_projection import apply_content_policy
 from novafabric.capture._ulid import new_ulid
 from novafabric.capture.event_recorder import _is_ai_api, get_current_recorder, get_current_writer
 from novafabric.capture.events import url_without_query
@@ -65,6 +74,8 @@ from novafabric.capture.hooks._wire_body import (
 )
 from novafabric.capture.hooks._wire_body import apply_response as apply_wire_response
 from novafabric.capture.record_roles import current_sdk_call_id, stamp_wire_record
+from novafabric.capture.run_settings import run_settings
+from novafabric.policies.capture_level import CaptureLevel
 
 if TYPE_CHECKING:
     from novafabric.capture.capsule import CapsuleWriter
@@ -82,6 +93,11 @@ _COPIED = ("read", "read1", "readinto", "readline", "close")
 
 def _now() -> str:
     return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+
+
+def _opted_in(writer: Any) -> bool:
+    """The content opt-in: the run started at ``NOVA_CAPTURE_LEVEL=forensic``."""
+    return run_settings(writer).level is CaptureLevel.FORENSIC
 
 
 class _Call:
@@ -117,6 +133,7 @@ class UrllibHook:
         self._registry = registry if registry is not None else load_url_registry()
         self._original_do_open: Any = None
         self._original_redirect: Any = None
+        self._withheld: RunContentPolicy | None = None
 
     def install(self) -> None:
         original = urllib.request.AbstractHTTPHandler.do_open
@@ -284,8 +301,12 @@ class UrllibHook:
             recorder = get_current_recorder()
             if recorder is None:
                 return
-            # A hop's URL is the server's choice: its query is not kept.
-            url = call.url if req.full_url == call.url else url_without_query(req.full_url)
+            # A hop's URL is the server's choice, and a query can hold what was asked:
+            # only an opted-in run keeps the query of the request the workload made.
+            if req.full_url == call.url and _opted_in(get_current_writer(self._writer)):
+                url = call.url
+            else:
+                url = url_without_query(req.full_url)
             parsed = urlparse(url)
             recorder.record_network_event(
                 method=req.get_method(),
@@ -336,7 +357,23 @@ class UrllibHook:
                 )
             if error is not None:
                 mark_read_error(record, error)
-            get_current_writer(self._writer).append_model_call(stamp_wire_record(record))
+            writer = get_current_writer(self._writer)
+            record = stamp_wire_record(record)
+            policy = getattr(writer, "content_policy", None)
+            # A run with a content policy of its own is projected by its writer, once.
+            if (policy is None or policy.is_legacy) and not _opted_in(writer):
+                record = apply_content_policy(record, self._withheld_policy())[0]
+            writer.append_model_call(record)
+
+    def _withheld_policy(self) -> RunContentPolicy:
+        """The minimized policy, with the content-digest key when there is one. The key
+        is read, never created."""
+        if self._withheld is None:
+            key, key_id, reason = _load_key(None, ())
+            self._withheld = RunContentPolicy(
+                ContentRetention.MINIMIZED, key=key, key_id=key_id, key_unavailable=reason
+            )
+        return self._withheld
 
 
 @functools.lru_cache(maxsize=4)

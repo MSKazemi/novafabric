@@ -2,7 +2,8 @@
 
 The hook copies the reply as the workload reads it, so every way of reading an
 ``HTTPResponse`` must give one record with the whole reply, and mocked replay,
-which does not intercept ``urllib``, must not claim to serve it.
+which does not intercept ``urllib``, must not claim to serve it. The text is
+stored only for a run that opted in, so most tests run at ``forensic``.
 """
 from __future__ import annotations
 
@@ -21,6 +22,7 @@ from typing import Any
 
 import pytest
 
+from novafabric.capture._tool_codec import CONTENT_EXT
 from novafabric.capture.capsule import CapsuleWriter
 from novafabric.capture.event_recorder import EventRecorder, set_current_recorder
 from novafabric.capture.hooks._url_registry import UrlRegistry, UrlRegistryEntry
@@ -94,7 +96,19 @@ def base() -> Iterator[str]:
 
 
 @pytest.fixture
-def writer(tmp_path: Path) -> CapsuleWriter:
+def level() -> str | None:
+    """The capture level of the run: ``forensic`` is the content opt-in."""
+    return "forensic"
+
+
+@pytest.fixture
+def writer(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, level: str | None
+) -> CapsuleWriter:
+    if level is None:
+        monkeypatch.delenv("NOVA_CAPTURE_LEVEL", raising=False)
+    else:
+        monkeypatch.setenv("NOVA_CAPTURE_LEVEL", level)
     writer = CapsuleWriter(run_id="run1", base_dir=tmp_path)
     writer.open()
     return writer
@@ -278,3 +292,36 @@ def test_recording_off_keeps_the_request_and_no_reply(
     [record] = _rows(writer)
     assert WIRE_RESPONSE_EXT not in record["extensions"]
     assert record["extensions"][RESPONSE_NOT_RECORDED_EXT] == "off"
+
+
+@pytest.mark.parametrize("level", [None, "standard", "minimal", "air_gapped", "nonsense"])
+def test_a_run_that_did_not_opt_in_stores_no_text(
+    base: str, writer: CapsuleWriter, recorder: EventRecorder, hooked: None
+) -> None:
+    body = json.dumps({"model": "m", "messages": [
+        {"role": "user", "content": "SECRET-PROMPT"}]}).encode()
+    url = base + "/v1/chat/completions?note=SECRET-QUERY"
+    assert urllib.request.urlopen(urllib.request.Request(url, body), timeout=10).read() == REPLY
+    stored = b"".join(p.read_bytes() for p in writer.capsule_dir.rglob("*") if p.is_file())
+    for text in (b"SECRET-PROMPT", b"SECRET-QUERY", b"hello"):
+        assert text not in stored
+    [record] = _rows(writer)
+    assert record["gen_ai.request.model"] == "m"
+    assert record["status"] == "success"
+    assert record["gen_ai.usage.input_tokens"] == 13
+    assert record["gen_ai.usage.output_tokens"] == 5
+    assert record["gen_ai.request.messages"] == record["gen_ai.response.choices"] == []
+    assert record["extensions"][CONTENT_EXT]["content_stored"] is False
+    assert WIRE_RESPONSE_EXT not in record["extensions"]
+    assert refused_surface(record) == "urllib.request"
+    assert model_queue_key(record) is None
+
+
+def test_an_opted_in_run_stores_the_text(
+    base: str, writer: CapsuleWriter, hooked: None
+) -> None:
+    assert _post(base + "/v1/chat/completions").read() == REPLY
+    [record] = _rows(writer)
+    assert record["gen_ai.request.messages"] == [{"role": "user", "content": "hi"}]
+    assert _reply_text(record).encode() == REPLY
+    assert CONTENT_EXT not in record["extensions"]

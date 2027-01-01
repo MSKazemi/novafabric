@@ -237,7 +237,6 @@ CLIENTS: dict[str, Callable[[str], None]] = {
     "requests": _requests,
     "urllib3": _urllib3,
     "aiohttp": _aiohttp,
-    "urllib": _urllib,
 }
 
 
@@ -321,6 +320,22 @@ def test_a_minimized_run_stores_no_content_from_any_client(
 
     assert len(_records(capsule)) == len(_records(stored))
     _assert_nothing_stored(capsule, caplog)
+
+
+@pytest.mark.parametrize("minimized", [False, True], ids=["default", "minimized"])
+def test_urllib_calls_are_recorded_without_content(
+    tmp_path: Path, base: str, policy: RunContentPolicy, monkeypatch: pytest.MonkeyPatch,
+    minimized: bool,
+) -> None:
+    monkeypatch.delenv("NOVA_CAPTURE_LEVEL", raising=False)
+
+    capsule = _capture(tmp_path, policy if minimized else None, lambda: _urllib(base))
+
+    records = _records(capsule)
+    assert len(records) == 2
+    assert _found(_capsule_bytes(capsule)) == []
+    for record in records:
+        assert record["extensions"][CONTENT_EXT]["content_stored"] is False
 
 
 @pytest.mark.parametrize(

@@ -10,7 +10,8 @@ names the fields that hold content and :func:`apply_stream_content_policy` proje
 anything else the writer does with a record (media references, nesting marks,
 the append itself), and only for a run whose policy is not the legacy one
 (:mod:`novafabric.capture._content_policy`). For a legacy run the record is
-returned untouched.
+returned untouched. The ``urllib.request`` hook also calls it, for a legacy run
+below ``forensic``, so that its records hold no content.
 
 What a projected record keeps
 -----------------------------
@@ -206,6 +207,8 @@ STRUCTURAL_EXTENSIONS: Final[frozenset[str]] = frozenset({
     "io.novafabric.stream_failed",
     # A fixed label: replay needs it to answer ``messages.stream()`` itself.
     "io.novafabric.sdk_helper",
+    # A fixed label: without it a call replay never serves would take a queue place.
+    "io.novafabric.unserved_sdk_surface",
 })
 
 

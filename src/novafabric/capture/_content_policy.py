@@ -11,8 +11,9 @@ already started.
 Status: **experimental and not reachable from any entry point.** No CLI flag,
 environment variable, configuration key or schema field selects a policy other
 than :data:`LEGACY_CONTENT_POLICY`; only Python code that constructs a writer
-with an explicit policy can. Every shipped capture path records exactly what it
-did before this module existed.
+with an explicit policy can. The other shipped capture paths record exactly what
+they did before this module existed; the ``urllib.request`` hook, which is newer,
+applies the minimized policy to its own records below ``forensic``.
 
 Retentions
 ----------
