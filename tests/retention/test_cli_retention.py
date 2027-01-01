@@ -332,7 +332,7 @@ def test_plan_human_output_table_and_nothing_due(workspace: Path) -> None:
 
 
 def test_plan_says_when_it_had_nothing_to_check_with(workspace: Path) -> None:
-    broken = workspace / "capsules" / "cap-broken"
+    broken = workspace / "home" / "capsules" / "cap-broken"
     broken.mkdir(parents=True, exist_ok=True)
     (broken / "capsule.yaml").write_text("run_id: [\n")
     result = runner.invoke(
