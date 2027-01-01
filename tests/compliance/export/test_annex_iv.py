@@ -392,6 +392,8 @@ class TestRecordFilesAreEvidence:
 
         for element in _elements(minimal_capsule_dir, (4, 9, 15)):
             assert element.completeness_flag == COMPLETENESS_MISSING
+            assert "Not read, so not counted: scores.jsonl." in (element.content or "")
+            assert "No such record is in the capsule." not in (element.content or "")
 
     def test_a_score_file_added_after_sealing_is_not_read(
         self, minimal_capsule_dir: Path, tmp_path: Path

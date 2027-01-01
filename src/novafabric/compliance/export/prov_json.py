@@ -211,7 +211,8 @@ def _seed_from_manifest(
     if not isinstance(digests, dict):
         return
 
-    for n, (filename, meta) in enumerate(sorted(digests.items()), start=1):
+    ordered = sorted(digests.items(), key=lambda kv: str(kv[0]))  # a YAML key may be a number
+    for n, (filename, meta) in enumerate(ordered, start=1):
         eid = _distinct_id(entities, f"{run_id}/{filename}")
         entity: dict[str, Any] = {
             "prov:type": _prov_id(_NF_PREFIX, "Evidence"),
@@ -305,7 +306,7 @@ def export_prov_json(capsule_dir: Path) -> dict[str, Any]:
             or edge.get("capsule_run_id")
             or _node_id(edge.get("source"))
         )
-        edge_type: str = edge.get("edge_type") or edge.get("type") or ""
+        edge_type = str(edge.get("edge_type") or edge.get("type") or "")
         timestamp: str | None = edge.get("timestamp") or edge.get("created_at")
 
         # Register activity from run_id

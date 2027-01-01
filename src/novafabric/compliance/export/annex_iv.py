@@ -130,6 +130,17 @@ def _count_records(
         return 0
 
 
+def _unreadable(capsule_dir: Path, name: str) -> bool:
+    """Whether capsule file *name* is there but cannot be read."""
+    try:
+        with open_capsule_file(capsule_dir, name, operation="compliance export"):
+            return False
+    except FileNotFoundError:
+        return False
+    except (CapsuleEntryError, OSError, ValueError):
+        return True
+
+
 def _listed(manifest: dict[str, Any], capsule_dir: Path, name: str) -> bool:
     """Whether the manifest's ``evidence_digests`` lists *name* with the bytes it has now."""
     entries = manifest.get("evidence_digests")
@@ -141,7 +152,11 @@ def _listed(manifest: dict[str, Any], capsule_dir: Path, name: str) -> bool:
 
 
 def _records_note(
-    records: dict[str, int], completeness: str, unbound: bool, stated: int = 0
+    records: dict[str, int],
+    completeness: str,
+    unbound: bool,
+    stated: int = 0,
+    unread: tuple[str, ...] = (),
 ) -> str:
     """What the content of an element that counts record files says about them.
 
@@ -153,8 +168,10 @@ def _records_note(
         if stated
         else ""
     )
+    if unread:
+        apart += f" Not read, so not counted: {', '.join(unread)}."
     if not records:
-        if completeness != COMPLETENESS_MISSING:
+        if unread or completeness != COMPLETENESS_MISSING:
             return apart
         kind = "observed" if stated else "such"
         return f" No {kind} record is in the capsule.{apart}"
@@ -358,6 +375,7 @@ class AnnexIVExporter:
         incomplete = record_incomplete_reason(capsule_dir)
         counts = {name: _count_records(capsule_dir, name) for name in RECORD_FILES}
         stated = _count_records(capsule_dir, _APPROVALS_FILE, _is_stated_approval)
+        unreadable = {name for name in RECORD_FILES if _unreadable(capsule_dir, name)}
 
         for spec in self._mapping:
             elem_id = spec["element_id"]
@@ -396,7 +414,11 @@ class AnnexIVExporter:
                 if record_files:
                     apart = stated if _APPROVALS_FILE in record_files else 0
                     content = content.rstrip() + _records_note(
-                        records, completeness, unbound, apart
+                        records,
+                        completeness,
+                        unbound,
+                        apart,
+                        tuple(name for name in record_files if name in unreadable),
                     )
                 if method == POPULATION_OPERATOR:
                     content = f"[OPERATOR REQUIRED] {spec['element_title']}: {content}"

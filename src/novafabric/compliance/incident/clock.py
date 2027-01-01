@@ -125,6 +125,18 @@ def aware_utc(now: datetime) -> datetime:
     return now.astimezone(timezone.utc)
 
 
+def after(anchor: datetime, delta: timedelta) -> datetime:
+    """``anchor + delta``, or the last instant a ``datetime`` holds when that is later.
+
+    An incident dated at the end of the calendar is stored and cannot be deleted, so its
+    deadlines must not stop the list of every other one.
+    """
+    try:
+        return anchor + delta
+    except OverflowError:
+        return datetime.max.replace(tzinfo=timezone.utc)
+
+
 class DeadlineClock:
     """Computes Art. 73 deadlines from an incident's clock anchor."""
 
@@ -139,7 +151,7 @@ class DeadlineClock:
         anchor = incident.clock_anchor
         deadlines: list[ObligationDeadline] = []
         for obligation in applicable_obligations(incident.classification):
-            deadline = anchor + timedelta(days=_OBLIGATION_DAYS[obligation])
+            deadline = after(anchor, timedelta(days=_OBLIGATION_DAYS[obligation]))
             seconds_left = (deadline - now).total_seconds()
             deadlines.append(
                 ObligationDeadline(

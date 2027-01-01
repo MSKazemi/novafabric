@@ -31,6 +31,7 @@ No CycloneDX SDK dependency — the format is plain JSON per the ECMA-424 2nd Ed
 from __future__ import annotations
 
 import json
+import os
 import re
 import reprlib
 import uuid
@@ -297,7 +298,8 @@ class AIBOMExporter:
         # conformance because CycloneDX only requires that *a* model component exist.
         # The manifest keys are still honoured first, so callers that synthesise a
         # manifest keep their exact previous output.
-        model_card = self._build_model_card(manifest, capsule_dir)
+        card_unread: dict[str, int] = {}
+        model_card = self._build_model_card(manifest, capsule_dir, card_unread)
         recorded_model_digest = (
             manifest.get("model_digest")
             or manifest.get("model_sha256")
@@ -391,8 +393,11 @@ class AIBOMExporter:
 
         # Tool components — from the manifest first, then any tool actually invoked.
         seen_tools: set[str] = set()
-        for tool in manifest.get("tools", []):
-            tool_name = tool if isinstance(tool, str) else tool.get("name", "unknown-tool")
+        listed_tools = manifest.get("tools")
+        for tool in listed_tools if isinstance(listed_tools, list) else []:
+            if not isinstance(tool, (str, dict)):
+                continue
+            tool_name = tool if isinstance(tool, str) else str(tool.get("name", "unknown-tool"))
             seen_tools.add(tool_name)
             components.append(
                 AIBOMComponent(
@@ -424,6 +429,7 @@ class AIBOMExporter:
             )
 
         left_out = count_skipped_lines(capsule_dir, *_CALL_STREAMS)
+        left_out.update(card_unread)
         manifest_datasets: list[Any] = []
         recorded: list[RecordedDataset] = []
 
@@ -947,14 +953,14 @@ class AIBOMExporter:
         return _bounded_yaml.safe_load(text) or {}
 
     def _build_model_card(
-        self, manifest: dict[str, Any], capsule_dir: Path
+        self, manifest: dict[str, Any], capsule_dir: Path, unread: dict[str, int]
     ) -> dict[str, Any] | None:
         """Build a CycloneDX 1.7 modelCard from capsule data."""
         card: dict[str, Any] = {}
 
         # Quantitative analysis from eval results.
         eval_path = capsule_dir / "eval_result.json"
-        if eval_path.exists():
+        if os.path.lexists(eval_path):
             try:
                 capsule_text = (
                     read_capsule_member_or_none(eval_path, operation="compliance export") or ""
@@ -970,8 +976,8 @@ class AIBOMExporter:
                         for m in metrics
                     ]
                 }
-            except Exception:
-                pass
+            except Exception:  # noqa: BLE001 -- the card goes without; the BOM says so
+                unread["eval_result.json"] = 1
 
         # Considerations from capsule metadata. The 1.7 modelCard objects are
         # closed (``additionalProperties: false``), so only schema keys go here.

@@ -38,7 +38,8 @@ class PublicIncidentDisclosure(BaseModel):
     # Intentionally NO compliance_guaranteed / verdict / published field — adjudicates nothing.
 
 
-_EMAIL = re.compile(r"[^\s@]+@[^\s@]+")
+#: One character each side says the same as a run of them, and stays linear on a long word.
+_EMAIL = re.compile(r"[^\s@]@[^\s@]")
 
 
 def _per_subject_identifiers(text: str) -> list[str]:

@@ -529,6 +529,18 @@ def test_sealed_input_that_vanished_is_corrupt(tmp_path: Path, mutate: Any) -> N
         collect_capsule_facts(cap)
 
 
+def test_a_link_beside_the_sealed_inputs_is_said_and_not_complete(tmp_path: Path) -> None:
+    # Unsealed: a seal already refuses a capsule with a link in it.
+    cap = make_capsule(tmp_path, inputs={"application.json": b"a"}, seal=False)
+    (cap / "inputs" / "extra.json").symlink_to(tmp_path / "outside.json")
+
+    facts = collect_capsule_facts(cap)
+
+    assert facts.inputs_not_files == 1 and [f.path for f in facts.inputs] == [
+        "inputs/application.json"
+    ]
+
+
 def test_sealed_input_with_inputs_dir_gone_is_corrupt(tmp_path: Path) -> None:
     cap = _full(tmp_path)
     (cap / "inputs" / "application.json").unlink()

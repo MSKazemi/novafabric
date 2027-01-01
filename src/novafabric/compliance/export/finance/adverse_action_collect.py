@@ -289,6 +289,20 @@ def _read_inputs(capsule_dir: Path, digests: dict[str, str]) -> tuple[list[Input
     return facts, total
 
 
+def _count_not_files(capsule_dir: Path) -> int:
+    """Entries under ``inputs/`` that are neither a regular file nor a directory."""
+    inputs_dir = capsule_dir / "inputs"
+    if inputs_dir.is_symlink():
+        return 1
+    if not inputs_dir.is_dir():
+        return 0
+    return sum(
+        1
+        for path in inputs_dir.rglob("*")
+        if path.is_symlink() or not (path.is_file() or path.is_dir())
+    )
+
+
 def _require_sealed_inputs_seen(sealed: list[str], seen: set[str]) -> None:
     """Every ``inputs/`` path sealed in ``evidence_digests`` must still be a regular file."""
     for rel in sealed:
@@ -433,6 +447,7 @@ def _collect_facts(capsule_dir: Path, capsule_ref: str) -> CapsuleFacts:
         model_call_suppressed_rule_ids=call_rules_hit,
         inputs=inputs,
         total_inputs=total_inputs,
+        inputs_not_files=_count_not_files(capsule_dir),
         attribution=attribution,
         seal_ref=None if coverage == "absent" else ".seal/manifest.dsse",
         seal_bound=coverage == "bound",

@@ -233,7 +233,11 @@ def _timestamp(raw: Any, where: str) -> tuple[str | None, str | None]:
         raise CorruptCapsuleError(f"{where} must be a date-time string")
     if parsed.tzinfo is None or parsed.utcoffset() is None:
         raise CorruptCapsuleError(f"{where} carries no UTC offset")
-    return verbatim, parsed.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+    try:
+        in_utc = parsed.astimezone(UTC)
+    except OverflowError as exc:
+        raise CorruptCapsuleError(f"{where} is outside the range of dates in UTC") from exc
+    return verbatim, in_utc.strftime("%Y-%m-%dT%H:%M:%S.%fZ")
 
 
 def _first(record: dict[str, Any], keys: tuple[str, ...]) -> tuple[str, Any]:

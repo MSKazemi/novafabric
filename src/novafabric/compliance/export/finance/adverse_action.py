@@ -98,6 +98,7 @@ REASON_MODEL_CALLS_UNBOUND = (
 REASON_NO_INPUTS = "no input file recorded under inputs/"
 REASON_INPUTS_UNBOUND = "{n} of {m} input files not bound by the capsule's evidence_digests"
 REASON_INPUTS_TRUNCATED = "rendered {shown} of {total} input files (cap reached)"
+REASON_INPUTS_NOT_FILES = "{n} entries under inputs/ are links or special files and are not read"
 REASON_NO_ATTRIBUTION = (
     f"no attribution facet (facets.{ATTRIBUTION_FACET_KEY}) recorded in the capsule; "
     "NovaFabric does not compute or infer reasons"
@@ -199,6 +200,8 @@ class CapsuleFacts(BaseModel):
     model_call_suppressed_rule_ids: list[str] = []
     inputs: list[InputFileFacts] = []
     total_inputs: int = 0
+    #: Links and special files under ``inputs/``: seen, never read.
+    inputs_not_files: int = 0
     attribution: AttributionFacts | None = None
     seal_ref: str | None = None
     not_covered_by_seal: list[str] = []
@@ -285,9 +288,12 @@ def _model_call_row(facts: CapsuleFacts) -> PackRow:
 
 
 def _inputs_row(facts: CapsuleFacts) -> PackRow:
+    not_files = (
+        [REASON_INPUTS_NOT_FILES.format(n=facts.inputs_not_files)] if facts.inputs_not_files else []
+    )
     if not facts.inputs:
-        return _row("sealed_inputs", "missing", [], [REASON_NO_INPUTS])
-    reasons: list[str] = []
+        return _row("sealed_inputs", "missing", [], [REASON_NO_INPUTS, *not_files])
+    reasons: list[str] = not_files
     unbound = [f for f in facts.inputs if not f.bound]
     if unbound:
         reasons.append(REASON_INPUTS_UNBOUND.format(n=len(unbound), m=len(facts.inputs)))
