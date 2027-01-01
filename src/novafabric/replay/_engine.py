@@ -120,6 +120,7 @@ from novafabric.replay._replayability import (
     refusal_message,
     require_reexecution_plan,
 )
+from novafabric.replay._replayability_summary import calls_not_recorded
 from novafabric.replay._request_compare import (
     REQUEST_CHANGES_ENV,
     REQUEST_CHANGES_FAIL,
@@ -575,12 +576,14 @@ def exact_findings(
     *,
     drift_unchecked: bool = False,
     unreadable: Mapping[str, int] | None = None,
+    not_recorded: Mapping[str, int] | None = None,
 ) -> list[tuple[str, str]]:
     """Why a capsule is not eligible for ``--mode exact``, as ``(code, message)``.
 
     Empty when it is. Pure, so a caller that must not write a replay result (the
     MCP ``replay_support`` tool) applies the same rules as the engine. *unreadable*
-    is the number of lines per call stream that could not be read.
+    is the number of lines per call stream that could not be read, *not_recorded*
+    what :func:`~novafabric.replay._replayability_summary.calls_not_recorded` found.
     """
     findings: list[tuple[str, str]] = []
     # A byte-exact re-run needs something to re-run.
@@ -629,6 +632,14 @@ def exact_findings(
         findings.append((
             "calls_not_captured",
             f"the capsule says calls may be missing ({named}) — "
+            "exact replay needs every recorded call",
+        ))
+    # Capture itself counts the calls it saw and could not write down.
+    if not_recorded:
+        counted = ", ".join(f"{name}: {count}" for name, count in sorted(not_recorded.items()))
+        findings.append((
+            "calls_not_captured",
+            f"capture-health.json does not show that every call was recorded ({counted}) — "
             "exact replay needs every recorded call",
         ))
     # The same for a line nobody could read: it may be a call with no seed.
@@ -1504,6 +1515,7 @@ class ReplayEngine:
                 env_lock, model_calls, schema_drift, manifest,
                 drift_unchecked=self._schema_drift_check is not None,
                 unreadable=unreadable,
+                not_recorded=calls_not_recorded(self._capsule_dir),
             )
         ]
         # Requests that carry inputs to hash, counted up to the first call with no seed.

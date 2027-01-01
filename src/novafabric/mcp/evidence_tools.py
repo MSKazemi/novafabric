@@ -1038,6 +1038,7 @@ def _replay_modes(directory: Path, seal_invalid: bool) -> tuple[dict[str, Any], 
         entry_files_unread,
         require_reexecution_plan,
     )
+    from novafabric.replay._replayability_summary import calls_not_recorded  # noqa: PLC0415
     from novafabric.replay._servability import not_servable_by_system  # noqa: PLC0415
 
     manifest = _replay_mapping(directory, "capsule.yaml")
@@ -1086,7 +1087,7 @@ def _replay_modes(directory: Path, seal_invalid: bool) -> tuple[dict[str, Any], 
     with entry_files_unread():
         for code, _message in exact_findings(
             env_lock if isinstance(env_lock, dict) else {}, model_calls, None, manifest,
-            unreadable=skipped,
+            unreadable=skipped, not_recorded=calls_not_recorded(directory),
         ):
             if not any(b["code"] == code for b in modes["exact"]["blockers"]):
                 block("exact", code)

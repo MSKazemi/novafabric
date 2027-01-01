@@ -75,6 +75,7 @@ RECORD_NOT_READABLE: Final[str] = "record_not_readable"
 _MODEL_CALLS: Final[str] = "model-calls.jsonl"
 _TOOL_CALLS: Final[str] = "tool-calls.jsonl"
 _HEALTH: Final[str] = "capture-health.json"
+_MAX_HEALTH_BYTES: Final[int] = 1 << 20
 
 #: ``cause`` of a :data:`TOOL_RESULT_NOT_SERVABLE` reason.
 CAUSE_PAYLOAD_NOT_RECORDED: Final[str] = "payload_not_recorded"
@@ -630,6 +631,34 @@ def _read_member(capsule_dir: Path, name: str, operation: str) -> str | None:
     if name in (_MODEL_CALLS, _TOOL_CALLS):
         check_record_count((text or "").split("\n"), capsule_dir / name)
     return text
+
+
+def calls_not_recorded(capsule_dir: Path) -> dict[str, int]:
+    """``{file: count}`` of the calls ``capture-health.json`` says have no record.
+
+    Empty when there is no report or it counts none. A report that cannot be read (a
+    link, too large, not the shape capture writes) is listed under its own name: it
+    does not say that nothing was lost.
+    """
+    from novafabric._capsule_fs import (  # noqa: PLC0415
+        CapsuleEntryError,
+        CapsuleFileTooLargeError,
+        read_capsule_file,
+    )
+
+    try:
+        data = read_capsule_file(
+            capsule_dir, _HEALTH, max_bytes=_MAX_HEALTH_BYTES, operation="nova replay"
+        )
+    except FileNotFoundError:
+        return {}
+    except (CapsuleEntryError, CapsuleFileTooLargeError, OSError):
+        return {_HEALTH: 1}
+    dropped, _uncertain, readable = health_counts(data.decode("utf-8", "replace"))
+    found = {name: count for name, count in dropped.items() if count}
+    if not readable:
+        found[_HEALTH] = 1
+    return found
 
 
 def health_counts(text: str | None) -> tuple[dict[str, int], dict[str, int], bool]:
