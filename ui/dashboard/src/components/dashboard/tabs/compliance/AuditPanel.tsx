@@ -57,7 +57,7 @@ export default function AuditPanel({ runIds }: { runIds: string[] }) {
     ? report!.findings as Array<{ code: string; capsule_id: string; message: string }>
     : [];
   // Nothing to score is not a score of 0.
-  const unscored = totalControls !== null && totalControls > 0 && notCaptured === totalControls;
+  const unscored = totalControls !== null && notCaptured === totalControls;
   const tone = gate === true ? 'success'
     : gate === false ? 'failure'
     : overallScore !== null && overallScore >= 0.5 ? 'pending' : 'failure';
@@ -161,9 +161,11 @@ export default function AuditPanel({ runIds }: { runIds: string[] }) {
           {gate !== null && (
             <p
               data-testid="audit-gate"
-              className={clsx('text-[10px] font-mono font-bold', gate ? 'text-[var(--color-status-success)]' : 'text-[var(--color-status-failure)]')}
+              className={clsx('text-[10px] font-mono font-bold', !gate ? 'text-[var(--color-status-failure)]'
+                : unscored ? 'text-[var(--color-text-faint)]' : 'text-[var(--color-status-success)]')}
             >
-              {gate ? 'gate passed' : 'gate failed: a control is missing or a finding blocks'}
+              {!gate ? 'gate failed: a control is missing or a finding blocks'
+                : unscored ? 'nothing was scored: the gate was not applied' : 'gate passed'}
             </p>
           )}
 

@@ -314,6 +314,13 @@ def audit_map(
     # Review cli-a-03: the help has always promised this exit; nothing raised it.
     if not report.map_gate_passed:
         raise typer.Exit(code=1)
+    # Exit 0 as for a pass, but nothing was checked. The JSON says it in its counts.
+    if report.nothing_scored and not output_json:
+        console.print(
+            "[yellow]Nothing was scored[/yellow]: no control could be scored, "
+            "so the gate was not applied.",
+            soft_wrap=True,
+        )
 
 
 @app.command("report")

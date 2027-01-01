@@ -203,3 +203,30 @@ def test_the_gate_of_audit_map(statuses: list[str], codes: list[str], passed: bo
         findings=[AuditFinding.model_construct(code=code) for code in codes],
     )
     assert report.map_gate_passed is passed
+
+
+def test_audit_map_says_that_nothing_was_scored_and_exits_as_before(tmp_path: Path) -> None:
+    from typer.testing import CliRunner
+
+    from novafabric.cli.audit import app as audit_app
+
+    store = tmp_path / "capsules"
+    store.mkdir()
+    _make(store, "absent", tmp_path / "w")
+    # Nothing writes tool-permission events, so this control cannot be scored.
+    profile = tmp_path / "uncaptured.yaml"
+    profile.write_text(yaml.safe_dump({
+        "id": "uncaptured", "name": "Uncaptured", "framework": "test", "version": "1",
+        "controls": [{
+            "id": "C1", "title": "t", "description": "d", "framework": "test",
+            "evidence_requirements": [{"evidence_type": "tool_permissions", "description": "d"}],
+        }],
+    }))
+    args = ["map", "--data-dir", str(tmp_path), "--capsule", "cap", "--profile", str(profile)]
+    words = "Nothing was scored: no control could be scored, so the gate was not applied."
+    table = CliRunner().invoke(audit_app, args)
+    assert table.exit_code == 0, table.output
+    assert words in " ".join(table.output.split())
+    as_json = CliRunner().invoke(audit_app, [*args, "--json"])
+    assert as_json.exit_code == 0, as_json.output
+    assert words not in " ".join(as_json.output.split())

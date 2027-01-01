@@ -73,8 +73,9 @@ describe('the compliance audit panel', () => {
     });
     expect(await screen.findByText('not scored')).toBeInTheDocument();
     expect(screen.queryByText('0%')).toBeNull();
-    // `nova audit map` passes this capsule, so the console says the same.
-    expect(screen.getByTestId('audit-gate')).toHaveTextContent('gate passed');
+    // `nova audit map` exits 0 here, but nothing was checked, so nothing "passed".
+    expect(screen.getByTestId('audit-gate')).toHaveTextContent('nothing was scored: the gate was not applied');
+    expect(screen.getByTestId('audit-gate').className).not.toContain('status-success');
   });
 });
 
