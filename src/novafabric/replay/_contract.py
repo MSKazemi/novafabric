@@ -55,6 +55,7 @@ from novafabric.capture.hooks._wire_body import (
 from novafabric.capture.record_roles import (
     ROLE_LOGICAL,
     classify_model_calls,
+    is_api_proxy_record,
     is_transport_record,
 )
 from novafabric.mcp.exchanges import is_exchange_leg
@@ -248,6 +249,11 @@ def model_queue_key(record: dict[str, Any]) -> str | None:
     if surface == GENERIC_WIRE_SURFACE:  # ADR-0324: any gen_ai.system
         return GENERIC_WIRE_SURFACE
     system = record.get("gen_ai.system")
+    # ``nova api-proxy`` answers a client replay does not intercept. Only its
+    # Ollama upstream call can be served (at the proxy's own transport, ADR-0320);
+    # an SDK queue would hold a record that nothing asks for.
+    if is_api_proxy_record(record) and system != "ollama":
+        return None
     if system not in ("openai", "anthropic", "ollama", BEDROCK_SYSTEM):
         return None
     if surface is None:

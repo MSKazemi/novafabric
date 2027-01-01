@@ -14,7 +14,11 @@ Marker (additive, optional, in the record's ``extensions``):
   on a transport record it is the covering SDK record's id, so every retry of
   one SDK call maps to one logical call.
 
-A record without the marker is logical, except in a capsule written before
+``nova api-proxy`` records no marker either. When its client is itself captured,
+the two hold the same provider reply: the proxy's record is then classified as a
+transport record of the client's call (:func:`_proxy_links`), in any capsule.
+
+A record without the marker is otherwise logical, except in a capsule written before
 ADR-0305 (no record carries the marker), where :func:`classify_model_calls`
 recognises the old duplicate shape -- see :func:`_legacy_transport_links`.
 
@@ -40,6 +44,8 @@ from contextlib import contextmanager, suppress
 from contextvars import ContextVar
 from dataclasses import dataclass
 from datetime import datetime
+from heapq import heappop, heappush
+from itertools import accumulate
 from pathlib import Path
 from typing import Any, TypeVar
 
@@ -57,6 +63,10 @@ ROLE_TRANSPORT = "transport"
 #: Extension key the SDK hooks write on their records (ADR-0304). Duplicated
 #: here (not imported from the hooks package) to keep this module import-light.
 _API_SURFACE_EXT = "io.novafabric.api_surface"
+#: Extension keys of ``nova api-proxy`` and Ollama records, duplicated likewise.
+_CAPTURE_METHOD_EXT = "io.novafabric.capture_method"
+_API_PROXY = "api-proxy"
+_OLLAMA_FINAL_EXT = "io.novafabric.ollama.final"
 
 _T = TypeVar("_T")
 
@@ -277,6 +287,120 @@ def _legacy_transport_links(records: Sequence[Any]) -> dict[int, str]:
     return links
 
 
+def is_api_proxy_record(record: Any) -> bool:
+    """True for a model-call record ``nova api-proxy`` wrote."""
+    return isinstance(record, Mapping) and _ext(record).get(_CAPTURE_METHOD_EXT) == _API_PROXY
+
+
+def _reply_identity(record: Mapping[str, Any]) -> str | None:
+    """What names the provider reply a record holds, the same in every record of
+    that reply: the response id, or for Ollama, which has none, the creation time
+    and counters of its final object."""
+    response_id = record.get("gen_ai.response.id")
+    if isinstance(response_id, str) and response_id:
+        return json.dumps(["id", response_id])
+    final = _ext(record).get(_OLLAMA_FINAL_EXT)
+    if isinstance(final, Mapping):
+        created = final.get("created_at")
+        if isinstance(created, str) and created:
+            return json.dumps(
+                ["ollama", created, final.get("total_duration"), final.get("eval_count")],
+                default=str,
+            )
+    return None
+
+
+def _failed(record: Mapping[str, Any]) -> bool:
+    return bool(record.get("status", "success") != "success")
+
+
+def _made_during(clients: Sequence[tuple[datetime, datetime, int]],
+                 proxies: Sequence[tuple[datetime, int]]) -> Iterator[tuple[int, int]]:
+    """``(proxy index, client index)``, one to one: each proxy start gets the
+    client call running then that ends first."""
+    waiting = sorted(clients)
+    running: list[tuple[datetime, int]] = []
+    taken = 0
+    for start, i in sorted(proxies):
+        while taken < len(waiting) and waiting[taken][0] <= start:
+            heappush(running, (waiting[taken][1], waiting[taken][2]))
+            taken += 1
+        while running and running[0][0] < start:
+            heappop(running)
+        if running:
+            yield i, heappop(running)[1]
+
+
+def _proxy_links(records: Sequence[Any], transport: Mapping[int, str]) -> dict[int, str]:
+    """Index of each ``nova api-proxy`` record of a call its client recorded too
+    -> the id of the client's record.
+
+    A pair holds the same reply (:func:`_reply_identity`) and the client's call
+    was running when the proxy received the request, one to one. A failed proxy
+    record has no reply to compare: it is an attempt of a client call of the same
+    request that was running then and either failed or has its answered record
+    among the pairs (a client retries inside one call). Anything less certain is
+    left as a call of its own: this never under-counts on a guess.
+    """
+    proxies = [
+        i for i, r in enumerate(records) if i not in transport and is_api_proxy_record(r)
+    ]
+    if not proxies:
+        return {}
+    clients: dict[int, tuple[datetime, datetime]] = {}
+    for i, r in enumerate(records):
+        if i in transport or not isinstance(r, Mapping) or is_api_proxy_record(r):
+            continue
+        start, end = _span(r)
+        cid = r.get("model_call_id")
+        # Aware times only: they are compared with one another.
+        if isinstance(cid, str) and cid and start and end and start.tzinfo and end.tzinfo:
+            clients[i] = (start, end)
+    starts: dict[int, datetime] = {}
+    for i in proxies:
+        start = _span(records[i])[0]
+        if start and start.tzinfo:
+            starts[i] = start
+
+    by_reply: dict[str, tuple[list[tuple[datetime, datetime, int]],
+                              list[tuple[datetime, int]]]] = {}
+    for i, (start, end) in clients.items():
+        identity = _reply_identity(records[i])
+        if identity is not None:
+            by_reply.setdefault(identity, ([], []))[0].append((start, end, i))
+    for i, start in starts.items():
+        identity = _reply_identity(records[i])
+        if identity is not None and identity in by_reply:
+            by_reply[identity][1].append((start, i))
+    pairs: dict[int, int] = {}
+    for candidates, asked in by_reply.values():
+        pairs.update(_made_during(candidates, asked))
+
+    attempts = [i for i in starts if i not in pairs and _failed(records[i])]
+    if attempts:
+        answered = set(pairs.values())
+        by_request: dict[str, list[tuple[datetime, datetime, int]]] = {}
+        for i, (start, end) in clients.items():
+            if i in answered or _failed(records[i]):
+                by_request.setdefault(_request_key(records[i]), []).append((start, end, i))
+        # Per request: the starts in order, and for each the latest end so far.
+        latest: dict[str, tuple[list[datetime], list[tuple[datetime, int]]]] = {}
+        for key, calls in by_request.items():
+            calls.sort()
+            latest[key] = (
+                [start for start, _, _ in calls],
+                list(accumulate(((end, i) for _, end, i in calls), max)),
+            )
+        for i in attempts:
+            found = latest.get(_request_key(records[i]))
+            if found is None:
+                continue
+            at = bisect_right(found[0], starts[i]) - 1
+            if at >= 0 and found[1][at][0] >= starts[i]:
+                pairs[i] = found[1][at][1]
+    return {i: str(records[client]["model_call_id"]) for i, client in pairs.items()}
+
+
 def legacy_link_pairs(records: Sequence[Any]) -> int:
     """The most record pairs :func:`classify_model_calls` can compare on *records*:
     wire copies times later candidates of the same request, in a capsule with no
@@ -299,16 +423,19 @@ def counts_whatever_else(record: Mapping[str, Any]) -> bool:
     the other records.
     """
     role = marked_role(record)
-    return role == ROLE_LOGICAL or (role is None and not _is_wire_shaped(record))
+    return role == ROLE_LOGICAL or (
+        role is None and not _is_wire_shaped(record) and not is_api_proxy_record(record)
+    )
 
 
 def classify_model_calls(records: Sequence[Any]) -> list[RecordRole]:
     """The role of every record, in order (see :class:`RecordRole`).
 
     A capsule in which any record carries the role marker is classified by
-    markers alone (unmarked records there are logical: adapter, proxy and
-    OTel-ingest records). A capsule with no marker at all predates ADR-0305 and
-    goes through :func:`_legacy_transport_links`.
+    markers alone (unmarked records there are logical: adapter and OTel-ingest
+    records). A capsule with no marker at all predates ADR-0305 and goes through
+    :func:`_legacy_transport_links`. In both, :func:`_proxy_links` then pairs
+    ``nova api-proxy`` records with the captured client's own.
     """
     marked = any(marked_role(r) is not None for r in records)
     links: dict[int, str]
@@ -319,6 +446,14 @@ def classify_model_calls(records: Sequence[Any]) -> list[RecordRole]:
                 links[i] = str(_ext(r).get(LOGICAL_CALL_ID_EXT) or "")
     else:
         links = _legacy_transport_links(records)
+    proxied = _proxy_links(records, links)
+    if proxied:
+        # What the proxy's own HTTP client recorded belongs to the client's call too.
+        client_of = {
+            str(records[i].get("model_call_id")): client for i, client in proxied.items()
+        }
+        links = {i: client_of.get(target, target) for i, target in links.items()}
+        links.update(proxied)
 
     present: set[str] = set()
     for i, r in enumerate(records):
@@ -376,6 +511,13 @@ def role_projection(record: Mapping[str, Any]) -> dict[str, Any]:
         )
     if _API_SURFACE_EXT in ext:
         slim_ext[_API_SURFACE_EXT] = True
+    if is_api_proxy_record(record):
+        slim_ext[_CAPTURE_METHOD_EXT] = _API_PROXY
+    final = ext.get(_OLLAMA_FINAL_EXT)
+    if isinstance(final, Mapping) and isinstance(final.get("created_at"), str):
+        identity = _reply_identity({"extensions": {_OLLAMA_FINAL_EXT: final}})
+        if identity is not None:
+            slim_ext[_OLLAMA_FINAL_EXT] = {"created_at": _fixed_size(identity)}
     slim: dict[str, Any] = {
         "extensions": slim_ext,
         "gen_ai.request.messages": _fixed_size(_request_key(record)),
@@ -393,6 +535,11 @@ def role_projection(record: Mapping[str, Any]) -> dict[str, Any]:
                 "gen_ai.response.finish_reasons"):
         if key in record:
             slim[key] = True
+    response_id = record.get("gen_ai.response.id")
+    if isinstance(response_id, str) and response_id:
+        slim["gen_ai.response.id"] = _fixed_size(response_id)
+    if "status" in record:
+        slim["status"] = "error" if _failed(record) else "success"
     return slim
 
 

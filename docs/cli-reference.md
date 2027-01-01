@@ -1144,6 +1144,25 @@ OLLAMA_HOST=http://127.0.0.1:9900 python my_agent.py
 What is kept does not depend on the provider: `NOVA_CAPTURE_LEVEL` does not remove prompts or
 replies, and secrets are redacted as for any other call.
 
+**One call, two records.** Inside `nova capture`, a client that is captured itself (a Python
+client, through its hook) records each call too. Both records stay in `model-calls.jsonl` and
+the call counts once: the proxy's record is a transport record of the client's
+(ADR-0305) when both hold the same reply (the response id; for Ollama, which has none, the
+creation time and counters of the final object) and the client's call was running when the
+proxy received it. A failed attempt that the client then retried is matched the same way.
+Where the two cannot be matched, for instance with a server that sends no response id, both
+count.
+
+**Replay.** A mocked replay does not intercept a non-Python client. A strict replay therefore
+refuses a capsule holding an OpenAI- or Anthropic-shaped call that only the proxy recorded.
+An Ollama call recorded by the proxy is served *(experimental)* when the replayed command
+starts the proxy itself, at the proxy's own upstream request.
+
+**Outside `nova capture`** the proxy writes record streams only, without a `capsule.yaml`, so
+commands that need a finished run report an incomplete capsule. `nova doctor --recover` masks
+its secrets, after which `nova cost estimate` reads it; it stays incomplete. To get a capsule
+you can verify, diff and replay, run the proxy and its client under `nova capture`.
+
 ```bash
 # Terminal 1 — start the proxy
 nova api-proxy \
