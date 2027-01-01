@@ -941,8 +941,13 @@ _MYSQL_PASSWORD = (
 # A `.pgpass` entry, `host:port:database:user:password`: five fields, the second one a usual
 # PostgreSQL or pooler port, which a `file:line:column:…` message seldom has. It starts at the
 # colon before the port, so that only colons are tried and not every word of a capsule.
+# A `*` port is read only after a host that is `*`, `localhost`, or a name or address with a dot:
+# in `arn:aws:secretsmanager:*:*:secret:aws/x` the same shape names a resource, not a password.
+_PGPASS_ANY_PORT = r"\*(?:(?<=\*:\*)|(?<=localhost:\*){})".format(
+    "".join(rf"|(?<=\.[A-Za-z0-9\-]{{{n}}}:\*)" for n in range(1, 13))
+)
 _PGPASS = (
-    r""":(?<=[A-Za-z0-9._\-*]:)(?:\*|5432|5433|6432|6543)"""
+    rf""":(?<=[A-Za-z0-9._\-*]:)(?:{_PGPASS_ANY_PORT}|5432|5433|6432|6543)"""
     # No `[` in the database or user: a marker of this rule must not read as a user name.
     r""":[^:\s"'\\\[]{1,63}+:[^:\s"'\\\[]{1,63}+:(?![$<{\[*])([^\s:"'\\]{3,}+)(?!:)"""
 )

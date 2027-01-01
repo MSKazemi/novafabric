@@ -516,8 +516,8 @@ Teams webhook URL; the credential of an `Authorization: Basic` header; and the c
 `Cookie` or `Set-Cookie` header when one of them holds 8 characters or more; also from pack
 0.15.11 (works today) the password given to `curl` (`-u`, `-U`, `--user`, `--proxy-user`) or
 attached to `-p` of a `mysql` or `mariadb` command, when the command's name stands within 512
-characters before it; the password of a `.pgpass` entry that names port 5432, 5433, 6432, 6543 or
-`*`; the value of an upper-case `…_PASS`, `…_PWD` or `…SIGNING_KEY` variable and of
+characters before it; the password of a `.pgpass` entry that names port 5432, 5433, 6432 or 6543,
+or port `*` after a host that is `*`, `localhost`, or a name or address with a dot; the value of an upper-case `…_PASS`, `…_PWD` or `…SIGNING_KEY` variable and of
 `AccountKey=` or `SharedAccessKey=`; the `auth`, `identitytoken` and `registrytoken` of a Docker
 configuration when the value is plain base64 of 16 characters or more; and an npmrc `_auth` or `_authToken`; NovaFabric's own API keys and webhook secrets; the password in a
 `scheme://user:password@host` URL (only the password is replaced, and the proof's
@@ -665,7 +665,8 @@ as the name of a Kubernetes object in `secret.secretName` or a time in `token.ex
   safe; a `curl` or `mysql` password of digits only (it reads as a `uid:gid` or a port) or of
   fewer than 3 characters, and one given as separate list items (`["curl", "-u", "user:pass"]`
   as a structure, not as text);
-- a `.pgpass` entry that names another port: five fields with colons are too common a shape;
+- a `.pgpass` entry that names another port, or port `*` after a host name without a dot: five
+  fields with colons are too common a shape (an AWS ARN with `*` fields is one);
 - a `…_PASS`, `…_PWD` or `…SIGNING_KEY` value that is lower-case letters only, digits only, shorter
   than 6 characters, a path, a variable or a call, and such a name in lower or mixed case
   (`db_pass = …` is mostly code);

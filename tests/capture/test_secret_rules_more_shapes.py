@@ -152,6 +152,10 @@ _B64 = "dXNlcjpw" + "YXNzd29yZA=="
         # Starts like an option of `find`, but is longer than it.
         ("mysql-password", "mysql -p", "rint" + _PW, " mydb"),
         ("pgpass-line", "localhost:5432:mydb:alice:", _PW, ""),
+        ("pgpass-line", "*:*:*:alice:", _PW, ""),
+        ("pgpass-line", "localhost:*:mydb:alice:", _PW, ""),
+        ("pgpass-line", "db.example.internal:*:mydb:alice:", _PW, ""),
+        ("pgpass-line", "10.0.0.5:*:*:alice:", _PW, ""),
         ("pgpass-line", "*:*:x:y:z\n*:6432:*:alice:", _PW, "\n"),
         ("env-secret-value", "DB_PASS=", _PW, ""),
         ("env-secret-value", "export SMTP_PASS='", _PW, "'"),
@@ -201,6 +205,8 @@ def test_a_password_or_named_credential_is_masked(
         "std.py:5432:12:E501: line too long",
         "a:b:c:d:e",
         "localhost:8080:x:y:zzzz",
+        "arn:aws:secretsmanager:*:*:secret:prod/db",
+        "arn:aws:iam:*:*:role:deployer",
         # env-secret-value
         "PWD=/home/alice/project",
         "BYPASS=abc123def",
