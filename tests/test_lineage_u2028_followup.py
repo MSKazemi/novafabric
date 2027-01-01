@@ -75,7 +75,7 @@ def _time_travel(tmp_path: Path, ref: str) -> dict[str, Any]:
     client = TestClient(create_app(token="t", capsule_dir=tmp_path, db_path=db))
     response = client.get(
         f"/api/lineage/time-travel/{ref}",
-        params={"at": "2027-01-01T00:00:00Z"},
+        params={"at": "2999-01-01T00:00:00Z"},
         headers={"host": "127.0.0.1:4321", "Authorization": "Bearer t"},
     )
     assert response.status_code == 200
