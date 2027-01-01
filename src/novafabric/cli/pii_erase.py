@@ -25,6 +25,7 @@ it.
 from __future__ import annotations
 
 import json
+import os
 import sys
 from pathlib import Path
 from typing import Optional
@@ -33,6 +34,7 @@ import typer
 from rich.console import Console
 
 from novafabric import _paths as _nf_paths
+from novafabric._capsule_manifest import MANIFEST_NAMES, SEALED_ENVELOPE
 from novafabric.cli._capsule_check import require_readable_capsule
 from novafabric.cli._markup import safe as escape
 from novafabric.cli._path_arg import require_local_path
@@ -408,6 +410,15 @@ def status_cmd(
         )
 
     report = with_not_erased(report)
+
+    if report.capsule_dir and not report.manifest_present:
+        where = Path(report.capsule_dir)
+        if not any(os.path.lexists(where / n) for n in (*MANIFEST_NAMES, SEALED_ENVELOPE)):
+            typer.echo(
+                f"warning: {where} has no capsule.yaml, so it is not a finished capsule and "
+                "this says nothing about its PII",
+                err=True,
+            )
 
     if json_output:
         unset = {"not_erased"} if report.not_erased is None else None

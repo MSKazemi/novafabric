@@ -8626,6 +8626,8 @@ which subjects have active DEKs, and which have been erased (crypto-shredded, AD
 Read-only and local-first: correlates the capsule's `redaction_manifest.json` against
 the DEK store at `$NOVAFABRIC_HOME/dek.db` without creating or modifying either.
 Subjects appear only as HMACs — no key material or plaintext PII is ever shown.
+A folder with no `capsule.yaml` is reported too, with a warning on stderr that it says nothing
+about that folder's PII.
 
 ```bash
 nova pii status 01HXAMPLECAPSULEID                  # resolve by capsule ID
