@@ -141,7 +141,8 @@ def _plant(fixtures: Path, token: str) -> None:
     span = document["resourceSpans"][0]["scopeSpans"][0]["spans"][0]
     span["attributes"] = [
         *span.get("attributes", []),
-        {"key": "http.request.header.authorization", "value": {"stringValue": token}},
+        # Not "http.*": the binding reads such a span as a request without an audit ID.
+        {"key": "demo.novafabric.ai/authorization", "value": {"stringValue": token}},
     ]
     trace.write_text(json.dumps(document), encoding="utf-8")
 
