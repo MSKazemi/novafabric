@@ -165,22 +165,33 @@ def verify_synthid_assertion(
     """Read back the SynthID-presence assertion from a C2PA manifest, if present.
 
     This read-back is NovaFabric's verification of the C2PA assertion. Returns the
-    parsed :class:`SynthIdPresenceAssertion`, or ``None`` if the active manifest carries
-    no such assertion. Never raises on a well-formed C2PA manifest.
+    parsed :class:`SynthIdPresenceAssertion` of the first such assertion that states
+    ``present`` as true or false, or ``None`` if the active manifest carries none.
+    A missing or other value is not a verdict either way. Never raises: a manifest
+    of another shape holds no assertion.
     """
     active_id = manifest.get("active_manifest")
     manifests = manifest.get("manifests")
-    if not active_id or not isinstance(manifests, dict) or active_id not in manifests:
+    if not isinstance(active_id, str) or not isinstance(manifests, Mapping):
         return None
-    for assertion in manifests[active_id].get("assertions", []):
-        if assertion.get("label") == SYNTHID_PRESENCE_LABEL:
-            data = assertion.get("data", {})
-            return SynthIdPresenceAssertion(
-                present=bool(data.get("present")),
-                detector=str(data.get("detector", "")),
-                verified_at=str(data.get("verified_at", "")),
-                note=str(data.get("note", _VERIFY_ONLY_NOTE)),
-            )
+    entry = manifests.get(active_id)
+    assertions = entry.get("assertions") if isinstance(entry, Mapping) else None
+    if not isinstance(assertions, list):
+        return None
+    for assertion in assertions:
+        if not isinstance(assertion, Mapping):
+            continue
+        if assertion.get("label") != SYNTHID_PRESENCE_LABEL:
+            continue
+        data = assertion.get("data")
+        if not isinstance(data, Mapping) or not isinstance(data.get("present"), bool):
+            continue
+        return SynthIdPresenceAssertion(
+            present=data["present"],
+            detector=str(data.get("detector") or ""),
+            verified_at=str(data.get("verified_at") or ""),
+            note=str(data.get("note", _VERIFY_ONLY_NOTE)),
+        )
     return None
 
 
