@@ -84,3 +84,19 @@ def test_a_damaged_older_registry_is_named_and_stops_nothing(home: Path) -> None
     assert api_keys.verify_key(key, db_path=db) is None
     detail = next(s.detail for s in result.steps if s.name == "access-revocation-replay")
     assert str(earlier / "registry.db") in detail
+
+
+def test_a_deleted_user_is_blocked_in_a_set_of_an_earlier_release(home: Path) -> None:
+    db = home / "registry.db"
+    user = scim_store.create_user("mallory", db_path=db)
+    conn = get_connection(db)
+    conn.execute("ALTER TABLE scim_user_tombstones DROP COLUMN external_id")  # as up to v0.129.0
+    conn.commit()
+    conn.close()
+    archive = create_backup(home.parent / "set.tar.gz", home=home).archive_path
+    scim_store.delete_user(user.id, db_path=db)
+
+    result = restore_backup(archive, home=home, force=True)
+
+    assert result.ok, [s for s in result.steps if not s.ok]
+    assert scim_store.is_deprovisioned("mallory", db_path=db)

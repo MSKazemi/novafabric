@@ -175,10 +175,10 @@ def _deactivate_users(conn: sqlite3.Connection, rows: list[_Row], done: Counter[
 def _delete_users(
     conn: sqlite3.Connection, rows: list[_Row], done: Counter[str], *, set_taken_at: str
 ) -> None:
-    from novafabric.server.scim_store import _DDL  # noqa: PLC0415
+    from novafabric.server.scim_store import _DDL, _add_tombstone_external_id  # noqa: PLC0415
 
-    if "scim_user_tombstones" not in _tables_of(conn):
-        conn.executescript(_DDL)
+    conn.executescript(_DDL)
+    _add_tombstone_external_id(conn)  # a set of an earlier release lacks the column
     has_users = "scim_users" in _tables_of(conn)
     for row in rows:
         key = _text(row, "user_name", "user_id", "deleted_at")
