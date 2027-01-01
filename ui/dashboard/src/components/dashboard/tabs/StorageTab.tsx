@@ -26,6 +26,7 @@ import { collectorFreshnessText } from '../../../lib/collectorFreshness';
 import { COLLECTOR_LIMIT, OBJECT_STORE_LIMIT, wormCheckLimit } from '../../../lib/metricLimits';
 import { CHAIN_WRITER, chainWarnings, emptyChainText, type ChainEntry, type ManifestChain } from '../../../lib/manifestChain';
 import { novaCommand, orPlaceholder } from '../../../lib/shell';
+import { useCapsuleWord } from '../../../lib/useCapsulePath';
 import { Loading } from '../helpers';
 import EmptyState from '../../ui/EmptyState';
 import { DataStateBadge } from '../triage/StateBadge';
@@ -44,6 +45,7 @@ function Stat({ label, value, mark }: { label: string; value: React.ReactNode; m
 
 /** What the signing route does, said before it runs: it can create a key, and keeps no card. */
 function SystemCardEffects({ runId }: { runId: string }) {
+  const capsule = useCapsuleWord(runId, [runId]);
   return (
     <>
       <p>The server builds a system card for run <code className="font-mono">{runId}</code> and signs it.</p>
@@ -53,7 +55,7 @@ function SystemCardEffects({ runId }: { runId: string }) {
         <li>The server writes no card file. This page offers the signed card and the public key for download until you leave it.</li>
         <li>The attempt is recorded in the dashboard audit log, also when it is refused or fails.</li>
       </ul>
-      <p>Or write it from the command line: <code className="font-mono break-all">nova export-system-card CAPSULE_DIR --output system-card.intoto.json</code></p>
+      <p>Or write it from the command line: <code className="font-mono break-all">{novaCommand('nova export-system-card', { args: [capsule], options: [['--output', 'system-card.intoto.json']] })}</code></p>
     </>
   );
 }

@@ -5,7 +5,8 @@ import ToggleButton from '../../../ui/primitives/ToggleButton';
 import { useLocalMru } from './useLocalMru';
 import { FIELD_EDGE } from '../../../../lib/fieldClass';
 import SealStatusNotice from '../../../ui/SealStatusNotice';
-import { novaCommand, orPlaceholder, placeholder } from '../../../../lib/shell';
+import { novaCommand, orPlaceholder } from '../../../../lib/shell';
+import { useCapsuleWord } from '../../../../lib/useCapsulePath';
 import { ErrorBox } from '../../helpers';
 import OperationStatus, { BusyDots } from '@/components/ui/OperationStatus';
 
@@ -24,6 +25,7 @@ export default function NIS2Panel({ runIds }: { runIds: string[] }) {
   // the fields as they are now.
   const [madeFor, setMadeFor] = useState<{ run: string; incident: string; phase: number } | null>(null);
   const current = madeFor !== null && madeFor.run === runId.trim();
+  const capsule = useCapsuleWord(runId, runIds, madeFor?.run);
 
   const run = useCallback(async () => {
     if (!runId.trim() || !incidentId.trim()) return;
@@ -116,7 +118,7 @@ export default function NIS2Panel({ runIds }: { runIds: string[] }) {
 
       <div className="font-mono text-[10px] text-[var(--color-text-faint)] px-2 py-1 bg-[var(--color-bg-sunken)] rounded border border-[var(--color-border)]">
         $ {novaCommand('nova export-nis2', {
-          args: [placeholder('capsule_dir')],
+          args: [capsule],
           options: [['--output', './out/nis2.json'], ['--incident-id', orPlaceholder(incidentId, 'id')], ['--phase', String(phase)]],
         })}
       </div>

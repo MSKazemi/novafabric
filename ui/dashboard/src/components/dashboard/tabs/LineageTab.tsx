@@ -19,7 +19,8 @@ import ActionGateNote, { useActionAvailability } from '../../ui/ActionGateNote';
 import LoadError from '../../ui/LoadError';
 import PartNotice from '../../ui/PartNotice';
 import { FEATURE_CAPABILITY, mayRead } from '../../../lib/featureGate';
-import { novaCommand, orPlaceholder, pathWord, placeholder } from '../../../lib/shell';
+import { novaCommand, orPlaceholder, pathWord } from '../../../lib/shell';
+import { useCapsuleWord } from '../../../lib/useCapsulePath';
 import { readFailureText } from '../../../lib/capabilityState';
 import { isRefusal } from '../../../lib/freshness';
 import OperationStatus, { BusyDots } from '@/components/ui/OperationStatus';
@@ -460,6 +461,7 @@ export function OpenLineageExportPanel({ runIds }: { runIds: string[] }) {
   const [error, setError] = useState<string | null>(null);
   const clip = useCopyText();
   const copyState = clip.stateOf();
+  const capsule = useCapsuleWord(runId, runIds, result ? runId.trim() : '');
 
   const emit = useCallback(async () => {
     const id = runId.trim();
@@ -486,7 +488,7 @@ export function OpenLineageExportPanel({ runIds }: { runIds: string[] }) {
   const inputClass =
     `${FIELD_EDGE} text-xs rounded bg-[var(--color-bg-sunken)] px-2 py-1.5 font-mono focus:outline-none w-full`;
 
-  const cliCmd = novaCommand('nova lineage emit-openlineage', { args: [placeholder('capsule_dir')] });
+  const cliCmd = novaCommand('nova lineage emit-openlineage', { args: [capsule] });
 
   return (
     <section className="rounded-lg border border-[var(--color-border)] bg-[var(--color-bg-raised)] p-4 space-y-4">
@@ -590,6 +592,7 @@ function ProvJsonExportPanel({ runIds }: { runIds: string[] }) {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [result, setResult] = useState<{ ok: boolean; run_id: string; document: object; note: string } | null>(null);
+  const capsule = useCapsuleWord(runId, runIds, result?.run_id);
 
   function handleExport() {
     const id = runId.trim();
@@ -637,7 +640,7 @@ function ProvJsonExportPanel({ runIds }: { runIds: string[] }) {
       </div>
       {/* --output: the default is inside the capsule, which a sealed one refuses. */}
       <CliEquivalent
-        command={novaCommand('nova lineage export-prov', { args: [placeholder('capsule_dir')], options: [['--output', 'prov.json']] })}
+        command={novaCommand('nova lineage export-prov', { args: [capsule], options: [['--output', 'prov.json']] })}
       />
 
       <p className="text-[10px] text-[var(--color-text-faint)]">

@@ -21,6 +21,7 @@ import { HEADING } from './eval/reads';
 import { useSpokenEnd } from '@/components/ui/useStartAnnouncement';
 import CliEquivalent from '@/components/ui/CliEquivalent';
 import { novaCommand, orPlaceholder, placeholder } from '@/lib/shell';
+import { useCapsuleWord } from '../../../lib/useCapsulePath';
 
 interface Suite {
   suite_id: string;
@@ -40,6 +41,8 @@ export default function EvalTab({ onOpenForm }: { onOpenForm?: (command: string)
   const [baseline, setBaseline] = useState('');
   const [candidate, setCandidate] = useState('');
   const [alpha, setAlpha] = useState('0.05');
+  const [ranFor, setRanFor] = useState('');
+  const capsule = useCapsuleWord(runId, [], ranFor);
 
   // Only a read that was asked for is spoken, not the one made when the page opens.
   const [asked, setAsked] = useState(false);
@@ -132,7 +135,7 @@ export default function EvalTab({ onOpenForm }: { onOpenForm?: (command: string)
             </select>
           </label>
           <ActionButton
-            onClick={() => runEval.run(runId.trim(), suite)}
+            onClick={() => { setRanFor(runId.trim()); runEval.run(runId.trim(), suite); }}
             pending={runEval.pending}
             disabled={!runId.trim() || !suite || !runGate.enabled}
             variant="secondary"
@@ -143,7 +146,7 @@ export default function EvalTab({ onOpenForm }: { onOpenForm?: (command: string)
         <ActionGateNote availability={runGate} />
         <CliEquivalent
           command={novaCommand('nova eval run', {
-            args: [placeholder('capsule_dir')],
+            args: [capsule],
             options: [['--suite', orPlaceholder(suite, 'suite_id')]],
           })}
         />

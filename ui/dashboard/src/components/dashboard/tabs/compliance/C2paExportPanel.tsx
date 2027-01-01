@@ -6,7 +6,8 @@ import { FIELD_EDGE } from '../../../../lib/fieldClass';
 import { ErrorBox } from '../../helpers';
 import OperationStatus from '@/components/ui/OperationStatus';
 import CliEquivalent from '@/components/ui/CliEquivalent';
-import { novaCommand, placeholder } from '@/lib/shell';
+import { novaCommand } from '@/lib/shell';
+import { useCapsuleWord } from '@/lib/useCapsulePath';
 
 // ---------- C2PA manifest export panel (nova export-c2pa) ----------
 
@@ -25,10 +26,11 @@ export default function C2paExportPanel({ runIds }: { runIds: string[] }) {
   // that run, so one run's manifest never sits under another run's ID.
   const [resultFor, setResultFor] = useState('');
   const current = resultFor !== '' && resultFor === runId.trim();
+  const capsule = useCapsuleWord(runId, runIds, resultFor);
 
   // Outside the capsule: a sealed one refuses a new file inside it.
   const command = novaCommand('nova export-c2pa', {
-    args: [placeholder('capsule_dir')],
+    args: [capsule],
     options: [['--output', 'c2pa-manifest.json'], includeTrainingMining && '--training-mining'],
   });
 

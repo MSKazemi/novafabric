@@ -4,7 +4,8 @@ import { SuggestInput } from '../../../ui/SuggestInput';
 import CopyButton from '../../../ui/CopyButton';
 import { FIELD_EDGE } from '../../../../lib/fieldClass';
 import SealStatusNotice from '../../../ui/SealStatusNotice';
-import { novaCommand, placeholder } from '../../../../lib/shell';
+import { novaCommand } from '../../../../lib/shell';
+import { useCapsuleWord } from '../../../../lib/useCapsulePath';
 import { ErrorBox } from '../../helpers';
 import OperationStatus from '@/components/ui/OperationStatus';
 
@@ -19,6 +20,7 @@ export default function HIPAAProofPanel({ runIds }: { runIds: string[] }) {
   // that run, so one run's proof never sits under another run's ID.
   const [resultFor, setResultFor] = useState('');
   const current = resultFor !== '' && resultFor === runId.trim();
+  const capsule = useCapsuleWord(runId, runIds, resultFor);
 
   function handleGenerate() {
     const id = runId.trim();
@@ -123,7 +125,7 @@ export default function HIPAAProofPanel({ runIds }: { runIds: string[] }) {
           </div>
           <p className="text-[10px] italic text-[var(--color-text-faint)]">{result.disclaimer}</p>
           <p className="text-[10px] font-mono text-[var(--color-text-faint)]">
-            $ {novaCommand('nova export-hipaa-proof', { args: [placeholder('capsule_dir')], options: [['--output', 'hipaa-proof.json']] })}
+            $ {novaCommand('nova export-hipaa-proof', { args: [capsule], options: [['--output', 'hipaa-proof.json']] })}
           </p>
         </div>
       )}

@@ -9,7 +9,8 @@ import CopyButton from '../../../ui/CopyButton';
 import FeatureUnavailable from '../../../ui/FeatureUnavailable';
 import { FEATURE_EXTRAS, installCommand, useExtraState } from '../../../../lib/capabilities';
 import { FIELD_EDGE } from '../../../../lib/fieldClass';
-import { novaCommand, orPlaceholder, placeholder } from '../../../../lib/shell';
+import { novaCommand, orPlaceholder } from '../../../../lib/shell';
+import { useCapsuleWord } from '../../../../lib/useCapsulePath';
 import OperationStatus from '@/components/ui/OperationStatus';
 
 export default function SigstoreVerifyPanel({ runIds }: { runIds: string[] }) {
@@ -23,6 +24,7 @@ export default function SigstoreVerifyPanel({ runIds }: { runIds: string[] }) {
   // The id the result on screen was asked for: hidden once the field names another.
   const [askedFor, setAskedFor] = useState('');
   const result = askedFor === capsuleId.trim() ? answer : null;
+  const capsule = useCapsuleWord(capsuleId, runIds, askedFor);
   const [error, setError] = useState<string | null>(null);
   const [notInstalled, setNotInstalled] = useState(false);
   // #283: ask the server up front whether the sigstore extra is installed.
@@ -57,7 +59,7 @@ export default function SigstoreVerifyPanel({ runIds }: { runIds: string[] }) {
 
   // `nova verify` takes the capsule directory as its positional argument.
   const cliCmd = novaCommand('nova verify', {
-    args: [placeholder('capsule_dir')],
+    args: [capsule],
     options: [['--backend', 'sigstore'], ['--capsule-id', orPlaceholder(capsuleId.trim(), 'capsule_id')]],
     optionsFirst: true,
   });

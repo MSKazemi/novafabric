@@ -8,6 +8,7 @@ import CopyButton from '../../../ui/CopyButton';
 import { FIELD_EDGE } from '../../../../lib/fieldClass';
 import { ErrorBox } from '../../helpers';
 import OperationStatus from '@/components/ui/OperationStatus';
+import { novaCommand } from '../../../../lib/shell';
 
 interface MetricRow {
   name: string;
@@ -64,7 +65,16 @@ export default function EvalComparePanel() {
     }
   }, [baselineJson, candidateJson, alpha, minSamples]);
 
-  const cliCmd = 'nova eval compare baseline.json candidate.json';
+  // The two results are pasted here, so the command names files to save them in.
+  const sentAlpha = parseFloat(alpha) || 0.05;
+  const sentMin = parseInt(minSamples) || 5;
+  const cliCmd = novaCommand('nova eval compare', {
+    args: ['baseline.json', 'candidate.json'],
+    options: [
+      sentAlpha !== 0.05 && ['--alpha', String(sentAlpha)],
+      sentMin !== 5 && ['--min-samples', String(sentMin)],
+    ],
+  });
   const textareaClass =
     `${FIELD_EDGE} w-full text-[10px] rounded bg-[var(--color-bg-sunken)] px-2.5 py-2 font-mono focus:outline-none resize-y min-h-[80px]`;
   const inputClass =
