@@ -564,7 +564,9 @@ published.
   one per restore (works today: a second restore in the same second adds `-02`),
   never deleted) → path-traversal-safe extraction (a set that lists one path as
   both a file and the parent of another member, such as `registries` and
-  `registries/a.db`, is refused before the home is touched) → migrations to head →
+  `registries/a.db`, is refused before the home is touched, and so is a member whose path
+  and origin do not have the form `nova backup` writes, such as a home member under
+  `external/`) → migrations to head →
   **crypto-shred replay** (every applied `CRYPTO_SHRED` in the retention
   decision log is re-applied against the restored DEK store, so shredded data
   cannot be resurrected from an older backup) → the §1.5 verification chain
