@@ -22,7 +22,7 @@ pytest.importorskip("httpx")
 from fastapi.testclient import TestClient  # noqa: E402
 
 import novafabric.server.auth as auth_mod  # noqa: E402
-from novafabric.server import scim_store  # noqa: E402
+from novafabric.server import rbac_store, scim_store  # noqa: E402
 from novafabric.server.api_keys import create_key  # noqa: E402
 from novafabric.server.app import create_app  # noqa: E402
 from novafabric.server.auth import JwksCache  # noqa: E402
@@ -324,3 +324,67 @@ class TestTombstoneStore:
         assert scim_store.is_deprovisioned("old@example.com", db_path=db) is True
         assert scim_store.is_deprovisioned("new@example.com", db_path=db) is False
         assert "scim_user_tombstones" not in _tables(db)  # still read-only
+
+
+# ---------------------------------------------------------------------------
+# The last admin, named by a user's externalId
+# ---------------------------------------------------------------------------
+
+
+def _scim_call(
+    client: TestClient, method: str, path: str, body: dict[str, object] | None = None
+) -> int:
+    return client.request(
+        method,
+        f"/scim/v2{path}",
+        json=body,
+        headers={"Authorization": f"Bearer {SCIM_TOKEN}"},
+    ).status_code
+
+
+@pytest.mark.parametrize(
+    ("method", "body"),
+    [
+        ("DELETE", None),
+        (
+            "PATCH",
+            {
+                "schemas": ["urn:ietf:params:scim:api:messages:2.0:PatchOp"],
+                "Operations": [{"op": "replace", "value": {"active": False}}],
+            },
+        ),
+    ],
+)
+def test_the_admin_named_by_an_external_id_is_not_locked_out(
+    tmp_path: Path, method: str, body: dict[str, object] | None
+) -> None:
+    db = _db(tmp_path)
+    client = _client(tmp_path, scim=True)
+    user = scim_store.create_user("alice@example.com", external_id="ext-1", db_path=db)
+    rbac_store.assign_role("ext-1", "admin", "test", db_path=db)
+    key = _key_for(tmp_path, "ext-1", ["admin"])
+
+    assert _scim_call(client, method, f"/Users/{user.id}", body) == 409
+    assert _get(client, key) == 200
+    assert scim_store.is_deprovisioned("ext-1", db_path=db) is False
+
+    rbac_store.assign_role("other@example.com", "admin", "test", db_path=db)
+    assert _scim_call(client, method, f"/Users/{user.id}", body) in (200, 204)
+    assert _get(client, key) == 401
+
+
+def test_an_inactive_create_does_not_lock_out_the_admin_named_by_its_external_id(
+    tmp_path: Path,
+) -> None:
+    db = _db(tmp_path)
+    client = _client(tmp_path, scim=True)
+    rbac_store.assign_role("ext-1", "admin", "test", db_path=db)
+    body: dict[str, object] = {
+        "schemas": [USER_URN],
+        "userName": "new@example.com",
+        "externalId": "ext-1",
+        "active": False,
+    }
+
+    assert _scim_call(client, "POST", "/Users", body) == 409
+    assert scim_store.is_deprovisioned("ext-1", db_path=db) is False

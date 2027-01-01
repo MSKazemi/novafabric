@@ -1023,6 +1023,9 @@ refused with a `400`.
   keeps its roles. The same holds for a Group `PATCH`, `PUT` or `DELETE` whose
   membership change would revoke the last admin: it is refused with `409`
   before the group changes, and for creating the last admin as an inactive user.
+  An admin role given to a user's `externalId` counts too: a deactivation, delete,
+  inactive create or `externalId` change that would refuse the only admin that way
+  is the same `409`.
   A `PATCH` applies all of its operations or none.
   The admin role of a de-provisioned subject does not count as another admin, and
   revoking it is never refused.

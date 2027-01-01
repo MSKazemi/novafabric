@@ -51,7 +51,7 @@ import sqlite3
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 from novafabric._stored_record import StoredRecordError, reading_stored_record, stored_json
 from novafabric.capture._ulid import new_ulid
@@ -892,6 +892,67 @@ def last_admin_stranded(
         for a in rbac_store.list_assignments(db_path=db_path)
     )
     return None if remaining else losing[0]
+
+
+def admin_locked_out_by(
+    *,
+    user_id: str | None,
+    user_name: str,
+    external_id: str | None,
+    after: Literal["active", "inactive", "deleted"],
+    db_path: Path | None = None,
+) -> str | None:
+    """The admin subject a user change would leave without any admin, else None.
+
+    *after* is the state the user (*user_id*, None for one not stored) would be in.
+    Revoking the roles of *user_name* is not all that state does: it also decides for
+    an admin role given to the ``externalId``. So the change is written, the admin
+    subjects are asked of :func:`is_deprovisioned_in`, and it is rolled back.
+    """
+    from novafabric.server import rbac_store
+
+    admins = [
+        a["subject"]
+        for a in rbac_store.list_assignments(db_path=db_path)
+        if a["role"] == "admin"
+    ]
+    if not admins:
+        return None
+    conn = _get_conn(db_path)
+    try:
+        conn.execute("BEGIN IMMEDIATE")
+        in_force = [s for s in admins if not is_deprovisioned_in(conn, s)]
+        if not in_force:
+            return None
+        if user_id is not None:
+            conn.execute("DELETE FROM scim_users WHERE id = ?", (user_id,))
+        if after == "deleted":
+            conn.execute(
+                "INSERT OR REPLACE INTO scim_user_tombstones"
+                " (user_name, user_id, deleted_at, external_id) VALUES (?, ?, ?, ?)",
+                (user_name, "trial", _now(), external_id),
+            )
+        else:
+            conn.execute("DELETE FROM scim_user_tombstones WHERE user_name = ?", (user_name,))
+            conn.execute(
+                "INSERT OR REPLACE INTO scim_users"
+                " (id, user_name, external_id, active, emails, created, last_modified)"
+                " VALUES (?, ?, ?, ?, '[]', ?, ?)",
+                (
+                    user_id or "trial",
+                    user_name,
+                    external_id,
+                    int(after == "active"),
+                    _now(),
+                    _now(),
+                ),
+            )
+        if any(not is_deprovisioned_in(conn, s) for s in in_force):
+            return None
+        return in_force[0]
+    finally:
+        conn.rollback()
+        conn.close()
 
 
 def reconcile_subject_roles(
