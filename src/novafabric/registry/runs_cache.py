@@ -678,14 +678,25 @@ def _text_matches(run_id: object, command_json: object, needle: str) -> int:
     return int(needle in _command_text(command_json).lower())
 
 
+def command_list(command: Any) -> list[str]:
+    """A manifest's ``command`` as a run summary answers it: always a list of words.
+
+    A hand-written or imported manifest may hold a text, a number or a mapping there,
+    and every reader of a summary joins or indexes it.
+    """
+    if command is None:
+        return []
+    if isinstance(command, list):
+        return [str(token) for token in command]
+    return [str(command)]
+
+
 def _command_text(command_json: str) -> str:
     try:
         command = json.loads(command_json)
     except (ValueError, RecursionError):
         return command_json
-    if isinstance(command, list):
-        return " ".join(str(token) for token in command)
-    return str(command)
+    return " ".join(command_list(command))
 
 
 def query_runs(
@@ -804,7 +815,7 @@ def _row_summary(row: sqlite3.Row) -> dict[str, Any]:
     # A row an earlier release wrote can hold bytes, which no answer carries.
     d = {name: encodable(v) if isinstance(v, bytes) else v for name, v in d.items()}
     with reading_stored_record("a run in the runs index", d.get("run_id")):
-        d["command"] = encodable(json.loads(cmd)) if cmd else []
+        d["command"] = command_list(encodable(json.loads(cmd))) if cmd else []
         if "\0" in str(d.get("capsule_path")):
             raise ValueError("the stored path holds a NUL, so no file can have it")
     return d

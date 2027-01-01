@@ -424,7 +424,7 @@ def summarize_manifest(capsule_dir: Path, m: dict[str, Any]) -> dict[str, Any]:
 
 
 def _summary_fields(capsule_dir: Path, m: dict[str, Any]) -> dict[str, Any]:
-    from novafabric.registry.runs_cache import manifest_run_id  # noqa: PLC0415
+    from novafabric.registry.runs_cache import command_list, manifest_run_id  # noqa: PLC0415
 
     run_id = m.get("run_id")
     created_at = stored_time(m.get("created_at"))
@@ -443,10 +443,7 @@ def _summary_fields(capsule_dir: Path, m: dict[str, Any]) -> dict[str, Any]:
         "model_call_count": stored_count(m.get("model_call_count", 0)),
         "tool_call_count": stored_count(m.get("tool_call_count", 0)),
         "mutating_tool_count": stored_count(m.get("mutating_tool_count", 0)),
-        "command": (
-            [str(t) for t in encodable(c)]
-            if isinstance(c := m.get("command", []), list) else c
-        ),
+        "command": command_list(encodable(m.get("command"))),
         "novafabric_version": m.get("novafabric_version"),
     }
     # What no answer can carry is replaced. The path stays: it names a directory.
