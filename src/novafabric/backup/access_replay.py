@@ -419,7 +419,8 @@ def replay_removed_access(
     """Carry the removals that *sources* record into the restored registry at *target*.
 
     *newer* are those of *sources* that hold what happened after the set was taken: the
-    replaced registry, and those moved aside since. Returns None when there is nothing to say.
+    replaced registry, the deployment's present one, and those moved aside since. Returns None
+    when there is nothing to say.
     """
     if not sources or not target.is_file():
         return None

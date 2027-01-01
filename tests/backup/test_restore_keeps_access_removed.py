@@ -172,3 +172,39 @@ def test_a_user_the_set_does_not_hold_under_that_id_is_deactivated(
 
     assert result.ok, [s for s in result.steps if not s.ok]
     assert scim_store.is_deprovisioned("mallory", db_path=db)
+
+
+def test_a_stopped_restore_still_keeps_removed_keys_removed(
+    home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    db = home / "registry.db"
+    key, record = api_keys.create_key("bob", ["writer"], actor="t", db_path=db)
+    archive = create_backup(home.parent / "set.tar.gz", home=home).archive_path
+    api_keys.revoke_key(record["key_id"], actor="t", db_path=db)
+
+    def no_room(*_: object) -> None:
+        raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr("novafabric.backup.restore._run_migrations", no_room)
+
+    result = restore_backup(archive, home=home, force=True)
+
+    assert not result.ok
+    assert "access-revocation-replay" in [step.name for step in result.steps]
+    assert api_keys.verify_key(key, db_path=db) is None
+
+
+def test_a_second_restore_elsewhere_compares_with_the_live_registry(home: Path) -> None:
+    db = home / "registry.db"
+    rbac_store.assign_role("root", "admin", "t", db_path=db)
+    rbac_store.assign_role("eve", "writer", "t", db_path=db)
+    archive = create_backup(home.parent / "set.tar.gz", home=home).archive_path
+    staging = home.parent / "staging"
+    assert restore_backup(archive, home=staging, force=True).ok  # the audit log exists here
+    rbac_store.revoke_role("eve", "writer", db_path=db)
+
+    result = restore_backup(archive, home=staging, force=True)
+
+    assert result.ok, [s for s in result.steps if not s.ok]
+    detail = next(s.detail for s in result.steps if s.name == "access-revocation-replay")
+    assert "eve writer" in detail

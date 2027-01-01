@@ -709,14 +709,16 @@ files aside together with it.
   and tokens stay refused. It reads the registry that the restore replaced, those that earlier
   `--force` restores moved aside, and the one of the home that `NOVAFABRIC_HOME` names. It does not
   repeat a removal that was undone later (a user created or reactivated again, a webhook enabled
-  again, a rotation taken back), as far as the replaced registry or one moved aside since the set was
-  taken shows it. A registry that shares no record with the set's is taken for another deployment's:
+  again, a rotation taken back), as far as the replaced registry, the one the deployment uses now or
+  one moved aside since the set was taken shows it. A registry that shares no record with the set's is taken for another deployment's:
   its SCIM users are not compared, and the step names it.
   A removed role, membership, SCIM group membership or webhook leaves no record: the step names those
-  that the replaced registry, or one moved aside since the set was taken, no longer had, and you
+  that one of those registries no longer had, and you
   remove them again before you start the server. It also names a registry that it could not read.
   Without any of these registries (a restore on a new machine), revoke again what you revoked after
   the set was taken.
+  The step runs also when a restore stops at an error after it wrote the set's files, or when
+  `pg-restore` fails. Do not use that home all the same.
   The step also warns when every subject with the `admin` role is de-provisioned. Without OIDC, make
   another person admin, naming the restored registry:
   `nova server assign-role NAME admin --db-path HOME/registry.db`, then

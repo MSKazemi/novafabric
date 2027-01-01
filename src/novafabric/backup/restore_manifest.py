@@ -14,6 +14,7 @@ its bucket restores nothing.
 from __future__ import annotations
 
 import sqlite3
+from functools import partial
 from pathlib import Path
 from typing import Optional
 
@@ -270,6 +271,11 @@ def restore_manifest_backup(
             home=home,
             carried=_CarriedHolds({}),
             purged=bool(erased),
+            replay_access=(
+                partial(_replay_access_removals, home, moved_aside, manifest.created_at)
+                if prepared and any(m.path == "registry.db" for m in home_members)
+                else None
+            ),
             decision_log=log,
             record_log=audit_log_path or default_audit_log_path(),
             set_taken_at=(

@@ -74,8 +74,9 @@ import sys
 import tempfile
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
+from functools import partial
 from pathlib import Path, PurePosixPath
-from typing import IO, TYPE_CHECKING, Iterator, Optional, Sequence, Union
+from typing import IO, TYPE_CHECKING, Callable, Iterator, Optional, Sequence, Union
 
 if TYPE_CHECKING:  # pragma: no cover
     from novafabric.object_capsule_store.worm.base import WormAdapter
@@ -674,6 +675,11 @@ def restore_backup(
                         )
                     )
             if not steps[-1].ok:
+                # The set's registry is in the home already, removed keys and all.
+                if any(m.path == "registry.db" for m in restorable):
+                    steps.extend(
+                        _replay_access_removals(home, moved_aside, manifest.created_at)
+                    )
                 steps.append(_replay_did_not_run(home))
                 return _failed_result(verdict, home, steps, moved_aside, notices)
             steps.append(_run_pg_migrations(resolved_dsn or ""))
@@ -765,6 +771,11 @@ def restore_backup(
             held_before=held_before,
             dsn=resolved_dsn,
             purged=bool(erased),
+            replay_access=(
+                partial(_replay_access_removals, home, moved_aside, manifest.created_at)
+                if prepared and any(m.path == "registry.db" for m in restorable)
+                else None
+            ),
         )
         if isinstance(exc, RestoreError):  # a refused member stays a refusal
             raise _refusal(exc, steps, stopped) from exc
@@ -1440,8 +1451,9 @@ def _replay_access_removals(
     from novafabric.registry.store import get_db_path  # noqa: PLC0415
 
     target = home / "registry.db"
-    replaced = [moved_aside / "registry.db"] if moved_aside is not None else []
-    replaced += [get_db_path(), nova_home() / "registry.db"]
+    current = [moved_aside / "registry.db"] if moved_aside is not None else []
+    current.append(get_db_path())
+    replaced = [*current, nova_home() / "registry.db"]
     # _decision_logs_or_refuse listed these directories before anything was changed.
     earlier = [
         aside / "registry.db" for root in (home, nova_home()) for aside in _aside_dirs(root)
@@ -1450,11 +1462,10 @@ def _replay_access_removals(
     for db in (*replaced, *earlier):
         if file_is_there(db) and os.path.realpath(db) != os.path.realpath(target):
             sources.setdefault(os.path.realpath(db), db)
-    # What happened after the set was taken: the replaced registry, and those that a
-    # restore moved aside since (after a stopped restore the replaced one is the set's).
-    newer = [
-        sources[os.path.realpath(db)] for db in replaced if os.path.realpath(db) in sources
-    ][:1]
+    # What happened after the set was taken: the replaced registry, the deployment's present
+    # one, and those that a restore moved aside since. The replaced one alone is a copy of
+    # the set after a stopped restore, or on a second restore into another directory.
+    newer = [sources[real] for db in current if (real := os.path.realpath(db)) in sources]
     newer += [db for db in sources.values() if _moved_aside_since(db, set_taken_at)]
     step = replay_removed_access(
         target, list(sources.values()), newer=newer, set_taken_at=set_taken_at
@@ -2964,11 +2975,13 @@ def _stopped_restore(
     held_before: Sequence[str] = (),
     dsn: Optional[str] = None,
     purged: bool = False,
+    replay_access: Optional[Callable[[], list[RestoreStepResult]]] = None,
 ) -> list[RestoreStepResult]:
     """The steps of a restore that an error stopped once it had begun to move or write.
 
-    The home may hold a destroyed key by then: the holds are put back and the shreds are
-    replayed as far as that can be done, and nothing of it is reported as proven.
+    The home may hold a destroyed key or a revoked one by then: the holds are put back, and
+    the removed access (*replay_access*, given when the set's registry is in the home) and
+    the shreds are replayed as far as that can be done. Nothing of it is reported as proven.
     """
     said = f"{type(exc).__name__}: {exc}"
     if dsn:
@@ -3012,6 +3025,20 @@ def _stopped_restore(
         )
     if "crypto-shred-replay" in names:
         return steps
+    if replay_access is not None and "access-revocation-replay" not in names:
+        try:
+            steps.extend(replay_access())
+        except Exception as access_exc:  # noqa: BLE001 - named as not run
+            steps.append(
+                RestoreStepResult(
+                    name="access-revocation-replay",
+                    ok=False,
+                    detail=(
+                        f"did not run ({type(access_exc).__name__}: {access_exc}): keys and "
+                        f"tokens that were revoked may work in {home}"
+                    ),
+                )
+            )
     try:
         replay = _replay_destructions(
             home,
