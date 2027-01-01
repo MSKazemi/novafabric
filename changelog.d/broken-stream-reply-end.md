@@ -8,4 +8,4 @@ section: Changed
   than three characters is left out unless it is an ordinary word with no name such as `password`
   just before it. The record is marked `io.novafabric.response_truncated` and a mocked replay says
   that the reply is incomplete. Your code still receives every chunk, and a reply the provider
-  finished is recorded as before.
+  finished is recorded as before. A mocked replay serves the shortened reply, so a program that acts on the last word can take another branch than the recorded run did.

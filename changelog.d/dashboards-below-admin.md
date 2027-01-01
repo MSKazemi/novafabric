@@ -7,4 +7,4 @@ section: Security
   gets no export and no preview of a dashboard or widget file that the cleaning would change. The
   stored files are not rewritten, and `operate` gets them as they are. Widget group values that the
   cleaning makes read the same, such as two paths shortened to one file name, are numbered `(2)`,
-  `(3)`, so they stay separate groups.
+  `(3)`, so they stay separate groups. A command line that the cleaning would change is shown as redacted, and a dry-run validation can answer `update` without the stored document.
