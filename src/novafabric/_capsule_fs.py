@@ -1202,7 +1202,10 @@ def _break_hard_link(fd: int, name: str, dir_fd: int, *, copy: bool) -> int:
                 if (now.st_dev, now.st_ino) != (old.st_dev, old.st_ino):
                     raise CapsuleSpecialFileError(f"{name} changed while it was being copied")
                 while chunk := os.read(src, _COPY_CHUNK):
-                    os.write(new_fd, chunk)
+                    # A write may take only part (a full disk); the copy must be whole.
+                    view = memoryview(chunk)
+                    while view:
+                        view = view[os.write(new_fd, view) :]
             finally:
                 os.close(src)
             os.fsync(new_fd)  # the copy is durable before it replaces the original

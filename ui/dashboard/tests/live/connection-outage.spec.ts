@@ -106,10 +106,12 @@ test.describe('connection to a live nova serve', () => {
     const report = (await (await answer).json()) as { checks: Array<{ name: string; ok: boolean }> };
 
     // A throwaway home has no seal log and no knowledge graph: the report has failures.
-    const failed = report.checks.filter((c) => !c.ok).map((c) => c.name);
+    // `cap003_gdpr_legal_review` only states a posture: the announcement does not count it.
+    const judged = report.checks.filter((c) => c.name !== 'cap003_gdpr_legal_review');
+    const failed = judged.filter((c) => !c.ok).map((c) => c.name);
     expect(failed.length).toBeGreaterThan(0);
     await expect(page.getByText(
-      `Diagnostics finished: ${report.checks.length - failed.length} of ${report.checks.length} checks ok. Failed: ${failed.join(', ')}.`,
+      `Diagnostics finished: ${judged.length - failed.length} of ${judged.length} checks ok. Failed: ${failed.join(', ')}.`,
     )).toBeAttached();
     for (const name of failed) {
       await expect(page.getByRole('row', { name: new RegExp(`^${name} fail`) })).toBeVisible();

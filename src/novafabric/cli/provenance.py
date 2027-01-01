@@ -281,14 +281,14 @@ def bind(
 
     console.print(
         f"Bound [bold]{len(facet.entries)}[/bold] manifest(s) across "
-        f"{facet.media_parts_scanned} media part(s); "
-        f"{facet.manifests_found} manifest(s) discovered."
+        f"{escape(facet.media_parts_scanned)} media part(s); "
+        f"{escape(facet.manifests_found)} manifest(s) discovered."
     )
     for entry in facet.entries:
         console.print(
             f"  {safe(entry.direction):6} {safe(entry.bound_content_hash[:19])}… "
             f"kind={safe(entry.manifest_kind)} bound_against={safe(entry.bound_against)} "
-            f"hard_binding_ok={entry.verified.hard_binding_ok}"
+            f"hard_binding_ok={escape(entry.verified.hard_binding_ok)}"
         )
     if write:
         console.print(f"[green]Wrote[/green] facets.media_provenance to {safe(_MANIFEST_NAME)}")
@@ -373,7 +373,7 @@ def show(
 
     console.print(
         f"media_provenance v{safe(facet.schema_version)} — {len(facet.entries)} entry(ies), "
-        f"{facet.media_parts_scanned} media part(s) scanned"
+        f"{escape(facet.media_parts_scanned)} media part(s) scanned"
     )
     for entry in facet.entries:
         signer = entry.signer.subject if entry.signer else "—"
@@ -465,7 +465,7 @@ def verify(
             label = f"[yellow]not re-checked: {safe(why)}[/yellow]"
         console.print(
             f"  {safe(entry.direction):6} {safe(entry.bound_content_hash[:19])}… "
-            f"active_manifest_ok={entry.verified.active_manifest_ok} "
+            f"active_manifest_ok={escape(entry.verified.active_manifest_ok)} "
             f"hard_binding={label} (against {safe(entry.bound_against)}) "
             f"cert_chain=unknown ({safe(entry.verified.cert_chain_reason)})"
         )
@@ -550,7 +550,7 @@ def watermark_show(
 
     console.print(
         f"watermark_presence v{safe(facet.schema_version)} — {len(facet.entries)} claim(s), "
-        f"{facet.media_parts_scanned} media part(s) scanned"
+        f"{escape(facet.media_parts_scanned)} media part(s) scanned"
     )
     for entry in facet.entries:
         present = "unknown" if entry.present is None else str(entry.present).lower()

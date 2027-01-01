@@ -145,6 +145,12 @@ export function actionAvailability(
   return { status, enabled: true, reason: null, cli, unavailable: null };
 }
 
+/** The words on a disabled control: a missing scope is not a missing feature. */
+export function disabledReason(a: ActionAvailability): string {
+  const lead = a.status === 'not-permitted' ? 'Not permitted' : 'Not available on this server';
+  return `${lead}: ${a.reason}`;
+}
+
 /**
  * Pure: the words for a failed read, so a refusal reads as a refusal and a route
  * the server does not have reads as that, never as a bare "Not Found".

@@ -237,6 +237,7 @@ def build_fixtures() -> dict[str, Any]:
                      "transcript": _clean(diff[1], sandbox)},
             "reproduce": [
                 "pip install novafabric",
+                "export NOVA_CAPTURE_LEVEL=forensic  # record tool arguments and results",
                 "nova seal init",
                 "DEMO_SOURCE=fresh nova capture -o caps/a -- python synthetic_agent.py",
                 "DEMO_SOURCE=stale nova capture -o caps/b -- python synthetic_agent.py",

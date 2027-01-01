@@ -70,7 +70,7 @@ GATED_BY: dict[tuple[str, str], tuple[str, str]] = {
     ),
 }
 
-_RUN_EXPLORER = "run explorer: gated on the capability only; a refusal is shown in words"
+_RUN_EXPLORER = "run explorer: the buttons hold the gates (runs/actionMeta.ts), not this file"
 _ADMIN_TAB = "Admin tab: its own first read needs admin, so no other credential sees the control"
 
 #: (file, api member) -> why this write has no scope gate. Keep it short.

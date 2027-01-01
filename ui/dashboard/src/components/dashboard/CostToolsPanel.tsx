@@ -20,14 +20,17 @@ import ActionGateNote, { useActionAvailability } from '../ui/ActionGateNote';
 import { FEATURE_CAPABILITY } from '../../lib/featureGate';
 import { ErrorBox } from './helpers';
 import OperationStatus from '@/components/ui/OperationStatus';
+import CliEquivalent from '@/components/ui/CliEquivalent';
+import { novaCommand, placeholder } from '@/lib/shell';
 
 type Tool = 'attribute' | 'fairness' | 'usage-breakdown';
 
-const TOOLS: Array<{ id: Tool; label: string; cli: string; sample: string }> = [
+const TOOLS: Array<{ id: Tool; label: string; cli: string; command: string; sample: string }> = [
   {
     id: 'attribute',
     label: 'Attribution',
     cli: 'nova cost attribute',
+    command: novaCommand('nova cost attribute', { args: [placeholder('document.json')] }),
     sample: JSON.stringify(
       {
         runs: [
@@ -44,6 +47,7 @@ const TOOLS: Array<{ id: Tool; label: string; cli: string; sample: string }> = [
     id: 'fairness',
     label: 'Fairness',
     cli: 'nova cost fairness',
+    command: novaCommand('nova cost fairness', { args: [placeholder('document.json')] }),
     sample: JSON.stringify(
       { totals: { cost: { 'agent-a': 3.0, 'agent-b': 1.0 } } },
       null,
@@ -54,6 +58,7 @@ const TOOLS: Array<{ id: Tool; label: string; cli: string; sample: string }> = [
     id: 'usage-breakdown',
     label: 'Usage breakdown',
     cli: 'nova cost usage-breakdown',
+    command: novaCommand('nova cost usage-breakdown', { args: [placeholder('document.json')] }),
     sample: JSON.stringify(
       { usage_totals: { input_tokens: 600, output_tokens: 400, cached_tokens: 120 } },
       null,
@@ -82,7 +87,7 @@ function ResultView({ result }: { result: Result }) {
         <dt className="text-[var(--color-text-muted)]">total spend</dt>
         <dd className="text-[var(--color-text)] text-right">{d.total_spend}</dd>
         <dt className="text-[var(--color-text-muted)]">productive</dt>
-        <dd className="text-[var(--color-status-success)] text-right">{d.productive_spend}</dd>
+        <dd className="text-[var(--color-text)] text-right">{d.productive_spend}</dd>
         <dt className="text-[var(--color-text-muted)]">wasted</dt>
         <dd className="text-[var(--color-status-failure)] text-right">{d.wasted_spend}</dd>
         <dt className="text-[var(--color-text-muted)]">wasted fraction</dt>
@@ -202,8 +207,12 @@ export default function CostToolsPanel() {
         ))}
       </div>
 
+      <CliEquivalent
+        command={active.command}
+        note="save the document to a file first"
+      />
       <p className="text-[10px] font-mono text-[var(--color-text-faint)]">
-        CLI parity: <code>{active.cli}</code> · descriptive analytics only (no cost verdict)
+        Descriptive analytics only (no cost verdict).
       </p>
 
       <textarea

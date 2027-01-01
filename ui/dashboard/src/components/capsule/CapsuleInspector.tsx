@@ -8,6 +8,8 @@ import { validateCapsule } from '../../lib/validate';
 import {
   normalizeModelCall,
   normalizeToolCall,
+  plainText,
+  spanOutcome,
 } from '../../lib/traceUtils';
 import { runLabel } from '../../lib/runUtils';
 import RunName from '../ui/RunName';
@@ -510,16 +512,17 @@ function TraceSpanView({
     <ul className="space-y-3">
       {spans.map((span, i) => {
         const s = span as Record<string, unknown>;
-        const spanId = (s.span_id as string) ?? '';
-        const name = (s.name as string) ?? '';
-        const status = (s.status as string) ?? '';
-        const durationMs = s.duration_ms as number | undefined;
-        const startedAt = s.started_at as string | undefined;
-        const finishedAt = s.finished_at as string | undefined;
-        const parentSpanId = s.parent_span_id as string | null;
+        const spanId = plainText(s.span_id) ?? '';
+        const name = plainText(s.name) ?? '';
+        // A span status is a text, or an object with its code.
+        const status = plainText(s.status) ?? plainText((s.status as { code?: unknown } | null)?.code) ?? '';
+        const durationMs = typeof s.duration_ms === 'number' ? s.duration_ms : undefined;
+        const startedAt = plainText(s.started_at);
+        const finishedAt = plainText(s.finished_at);
+        const parentSpanId = plainText(s.parent_span_id);
         const attributes = s.attributes as Record<string, unknown> | null | undefined;
         const matched = hoveredSpan === spanId;
-        const ok = status === 'ok' || status === 'success';
+        const ok = spanOutcome(status) === 'ok';
 
         return (
           <li

@@ -28,11 +28,12 @@ import { CaptureIncompleteBadge, isCaptureIncomplete } from './CaptureIncomplete
 import { callCountText, callGapReason } from './captureGaps';
 import SkippedLineageNote from './SkippedLineageNote';
 import { totalOf } from './runPages';
+import { textList } from '../../../../lib/runUtils';
 import SealInvalidBadge from './SealInvalidBadge';
 import SealStatusNotice from '../../../ui/SealStatusNotice';
 import LoadError from '../../../ui/LoadError';
 import { novaCommand } from '../../../../lib/shell';
-import { readFailureText } from '../../../../lib/capabilityState';
+import { disabledReason, readFailureText } from '../../../../lib/capabilityState';
 
 function fmtDuration(ms: number | null | undefined): string {
   if (ms == null) return '—';
@@ -60,8 +61,11 @@ export function CapsuleSummary({
   onAction: (run: RunSummary, action: RunAction) => void;
 }) {
   const m = capsule.manifest as Record<string, unknown>;
-  const pick = <T,>(key: keyof RunSummary & string): T | null =>
-    ((run[key] ?? m[key]) as T | null | undefined) ?? null;
+  // The manifest can hold any JSON value, and a mapping or list cannot be drawn.
+  const pick = <T,>(key: keyof RunSummary & string): T | null => {
+    const v = run[key] ?? m[key];
+    return typeof v === 'object' ? null : ((v as T | undefined) ?? null);
+  };
   const status = pick<string>('status');
   const created = pick<string>('created_at');
   const duration = pick<number>('duration_ms');
@@ -71,15 +75,18 @@ export function CapsuleSummary({
   const mutating = pick<number>('mutating_tool_count') ?? 0;
   const gaps = capsule.capture_gaps ?? run.capture_gaps;
   const gapReason = callGapReason(gaps);
-  const command = (run.command?.length ? run.command : (m.command as string[] | undefined)) ?? [];
+  const command = textList(run.command?.length ? run.command : m.command);
   // Never a token-bearing link, even if start-up left ?token= in the address bar (#278).
   const link = typeof window === 'undefined' ? '' : shareableUrl(window.location.href);
   // Disabled, with the reason and the CLI equivalent, only when /api/version
   // says the evidence routes are not mounted (#283); the server still decides.
   const exportGate = useActionAvailability(FEATURE_CAPABILITY.runEvidenceExport);
-  // Both replays ride on the "runs" route capability: one gate, one note.
+  // A dry-run needs less scope than a forensic replay. Whoever may not dry-run may not
+  // replay either, so the replay's note stands for both.
   const replayGate = useActionAvailability(FEATURE_CAPABILITY.runReplay);
-  const replayOff = replayGate.enabled ? undefined : `Not available on this server: ${replayGate.reason}`;
+  const dryRunGate = useActionAvailability(FEATURE_CAPABILITY.runDryRun);
+  const replayOff = replayGate.enabled ? undefined : disabledReason(replayGate);
+  const dryRunOff = dryRunGate.enabled ? undefined : disabledReason(dryRunGate);
 
   return (
     <section
@@ -111,9 +118,9 @@ export function CapsuleSummary({
           size="sm"
           variant="secondary"
           onClick={() => onAction(run, 'dry-run')}
-          disabled={!replayGate.enabled}
-          title={replayOff}
-          aria-describedby={replayOff ? 'run-replay-unavailable' : undefined}
+          disabled={!dryRunGate.enabled}
+          title={dryRunOff}
+          aria-describedby={dryRunOff ? 'run-replay-unavailable' : undefined}
         >Replay dry-run</Button>
         <Button
           size="sm"
@@ -128,7 +135,7 @@ export function CapsuleSummary({
           variant="secondary"
           onClick={() => onAction(run, 'export')}
           disabled={!exportGate.enabled}
-          title={exportGate.enabled ? undefined : `Not available on this server: ${exportGate.reason}`}
+          title={exportGate.enabled ? undefined : disabledReason(exportGate)}
           aria-describedby={exportGate.enabled ? undefined : 'run-export-unavailable'}
         >Export evidence</Button>
         {link && <CopyButton text={link} label="Copy link" />}

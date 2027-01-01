@@ -31,6 +31,7 @@ from novafabric.capture.record_roles import (
     is_transport_record,
     logical_model_calls,
     read_logical_model_calls,
+    role_projection,
     sdk_call_scope,
     stamp_wire_record,
 )
@@ -370,3 +371,18 @@ def test_legacy_fallback_needs_temporal_containment() -> None:
     assert [r["model_call_id"] for r in logical_model_calls([wire, inside])] == ["s"]
     # A same-prompt SDK call that started after the wire call is not its cover.
     assert len(logical_model_calls([wire, later])) == 2
+
+
+def test_a_record_that_counts_tokens_is_not_a_legacy_wire_copy() -> None:
+    """Two calls of an imported trace, which may state tokens and nothing else."""
+    times = {"started_at": "2026-01-01T00:00:01Z", "finished_at": "2026-01-01T00:00:02Z"}
+    brief = _rec("b", **times, **{"gen_ai.usage.input_tokens": 5})
+    around = _rec("a", started_at="2026-01-01T00:00:00Z", finished_at="2026-01-01T00:00:03Z",
+                  **{"gen_ai.response.finish_reasons": ["stop"]})
+    assert [r["model_call_id"] for r in logical_model_calls([brief, around])] == ["b", "a"]
+    slim = [role_projection(brief), role_projection(around)]
+    assert [role.counts for role in classify_model_calls(slim)] == [True, True]
+    # The zeros an old wire copy holds are no reply: it is still collapsed.
+    copy = _rec("w", **times, **{"gen_ai.usage.input_tokens": 0,
+                                 "gen_ai.usage.output_tokens": 0})
+    assert [r["model_call_id"] for r in logical_model_calls([copy, around])] == ["a"]

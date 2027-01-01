@@ -266,7 +266,9 @@ because each one is load-bearing for a promise the project makes to users.
 1. **A capsule is portable and self-describing.** It must verify with no server,
    no network, and no database.
 2. **Capture never blocks the user's workload by default.** If a NovaFabric
-   component fails, the workload continues and the failure is recorded.
+   component fails, the workload continues and the failure is recorded. One
+   exception today: if the capsule directory cannot be created or written when
+   capture starts, `nova capture` exits with an error and does not run the command.
 3. **Secrets never leave the redaction boundary.** No prompts, tokens, or env
    vars in logs, telemetry, or unredacted capsule fields.
 4. **Full prompt/response capture should be opt-in, never the default.** As
@@ -275,7 +277,10 @@ because each one is load-bearing for a promise the project makes to users.
    `model-calls.jsonl` at every capture level (the SDK and wire hooks,
    `capture/hooks/`; `NOVAFABRIC_CAPTURE_WIRE_RESPONSES=off` drops only the
    generic wire hook's response bodies), and mocked replay depends on those
-   stored responses. `--capture-content` governs only
+   stored responses. Three client paths keep less: below `forensic` the `urllib.request` hook
+   stores no prompt or reply text (mocked replay does not serve its calls), a direct `urllib3`
+   call records no reply (a Bedrock `Converse` reply is recorded), and `aiohttp` records one
+   only at `forensic`. `--capture-content` governs only
    what the OpenTelemetry span export carries. MCP is the same: the client hook
    (`capture/hooks/_mcp.py`) and `nova mcp-proxy` write the arguments, result and
    error text of each `tools/call` into `tool-calls.jsonl` at every capture level.

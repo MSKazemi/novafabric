@@ -185,6 +185,15 @@ def is_windows_path_syntax(part: str) -> bool:
     return _windows_host() and ("\\" in part or ":" in part)
 
 
+def named_directory(path: Path) -> Path:
+    """*path* spelled so that ``.name`` and ``.parent`` are the directory's own.
+
+    ``.`` has no name and is its own parent, and the parent of ``a/..`` is ``a``: a
+    file named after such a path, or put beside it, lands inside the directory.
+    """
+    return path.resolve() if path.name in ("", "..") else path
+
+
 def capsule_ref_path(ref: str, store: Path) -> Path:
     """Where *ref*, a capsule path or a run id as the user typed it, points. Nothing is opened.
 

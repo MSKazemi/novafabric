@@ -65,6 +65,7 @@ from novafabric.evidence.completeness import (
     _recorded_int,
     compute_coverage,
     recorded_capture_level,
+    recorded_wire_capture,
 )
 from novafabric.interop.mlflow_link import (
     _ID_RE,
@@ -121,6 +122,7 @@ Limit = Literal[
     "capture_truncated",
     "drops_uncertain",
     "import_spans_skipped",
+    "pod_sync_incomplete",
     "import_scope",
     "records_lost",
     "unusable_file",
@@ -287,11 +289,13 @@ def _possible_loss(
     """Why calls may be missing from *stream*; empty: no sign of it."""
     state = metadata.get("wire_capture") if isinstance(metadata, dict) else None
     reasons: list[Limit] = []
-    # "unknown": the capture could not tell which hook state it had.
-    if isinstance(state, str) and state in _NO_ACTIVE_HOOKS | {"unknown"}:
+    if isinstance(state, str) and state in _NO_ACTIVE_HOOKS:
         reasons.append("no_capture_hook")
     elif state == "scoped-truncated":
         reasons.append("capture_truncated")
+    sync = metadata.get("in_pod_capsule_sync") if isinstance(metadata, dict) else None
+    if sync in ("failed", "damaged"):
+        reasons.append("pod_sync_incomplete")
     if stream in uncertain:
         reasons.append("drops_uncertain")
     # The count does not say whether a skipped span was a model or tool call.
@@ -569,7 +573,13 @@ def compare_run(
             )
 
     git = manifest.get("git")
-    ours = _capsule_calls(directory, capsule_run_id, manifest.get("metadata"))
+    _, hook_state = recorded_wire_capture(dict(manifest))
+    # The hook state can be under ``tags`` (an adapter's capsule); the copy back from a
+    # pod is recorded under ``metadata`` only.
+    metadata = manifest.get("metadata")
+    signals = dict(metadata) if isinstance(metadata, dict) else {}
+    signals["wire_capture"] = hook_state
+    ours = _capsule_calls(directory, capsule_run_id, signals)
     imported = str(manifest.get("capture_mode")) in _IMPORT_MODES
     return RunComparison(
         mlflow_run_id=mlflow_run_id,

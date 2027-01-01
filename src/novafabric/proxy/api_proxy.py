@@ -26,6 +26,9 @@ Scope locked by ADR-0026:
   reused; it stores no cookies.
 * **Non-streaming responses captured fully.** Streaming SSE responses
   (OpenAI-style delta streams) are recorded with a ``streaming: true`` flag.
+* **Ollama's own API** (``/api/chat``, ``/api/generate``; experimental) is read with the
+  wire hook's reader (ADR-0320), so both write the same record, buffered or NDJSON. Its
+  NDJSON stream is not SSE: it is buffered and reaches the client in one piece.
 * **Streams are relayed as they arrive.** A request that asks for a stream
   (``"stream": true`` in its JSON body, or ``alt=sse`` in its query) is sent
   with ``httpx.stream``; when the upstream answers ``text/event-stream``, each
@@ -67,6 +70,16 @@ from novafabric.capture.hooks._finish_reason import (
     attach_provider_finish_reasons,
     canonical_finish_reason,
 )
+from novafabric.capture.hooks._ollama import (
+    OLLAMA_CHAT_SURFACE,
+    NdjsonSplitter,
+    OllamaAccumulator,
+    ollama_surface,
+    operation_name,
+    request_streams,
+)
+from novafabric.capture.hooks._ollama import apply_response as apply_ollama_response
+from novafabric.capture.hooks._ollama import request_body as ollama_request_body
 from novafabric.capture.hooks._openai import responses_choice
 from novafabric.capture.hooks._otel_genai import (
     build_record_envelope,
@@ -77,6 +90,7 @@ from novafabric.capture.hooks._sdk_streams import (
     RESPONSE_STATUS_EXT,
     STREAM_ERROR_EVENT_EXT,
     OpenAIResponsesStreamAccumulator,
+    mark_broken_reply,
     response_status_detail,
     stream_error_event_detail,
 )
@@ -496,7 +510,7 @@ def _record_responses_reply(
     response: Any = None
     error_event: Any = None
     if content_type == "text/event-stream":
-        accumulator = OpenAIResponsesStreamAccumulator()
+        accumulator = OpenAIResponsesStreamAccumulator(bounded=False)
         for raw in _iter_sse_data_payloads(body):
             try:
                 event = json.loads(raw)
@@ -549,6 +563,66 @@ def _record_responses_reply(
     status_detail = response_status_detail(response)
     if status_detail is not None:
         record["extensions"][RESPONSE_STATUS_EXT] = status_detail
+
+
+def _proxied_ollama_surface(
+    url: str, gen_ai_system: str, body: dict[str, Any], reply: bytes, status: int,
+) -> str | None:
+    """``ollama.chat`` / ``ollama.generate`` for a call of Ollama's own API, else None.
+
+    A proxy's upstream is a model API whatever its address, so an Ollama on another
+    port or machine, which the URL registry does not know, is told by its wire shape:
+    the path, the request fields and, on a reply, the boolean ``done``. Without the
+    last, another API that serves ``/api/chat`` would lose the reply the
+    OpenAI-shaped reader finds.
+    """
+    if gen_ai_system != "unknown":
+        return ollama_surface(url, gen_ai_system)
+    surface = ollama_surface(url, "ollama")  # the path alone
+    if surface is None or not isinstance(body.get("model"), str):
+        return None
+    if ("messages" if surface == OLLAMA_CHAT_SURFACE else "prompt") not in body:
+        return None
+    if 200 <= status < 300:
+        try:
+            first = json.loads(reply.lstrip().split(b"\n", 1)[0])
+        except (ValueError, RecursionError):
+            return None
+        if not isinstance(first, dict) or not isinstance(first.get("done"), bool):
+            return None
+    return surface
+
+
+def _record_ollama_reply(
+    record: dict[str, Any], surface: str, body: dict[str, Any], reply: bytes,
+    status: int, upstream_error: str | None,
+) -> None:
+    """The response side of an Ollama record, as the wire hook writes it (ADR-0320)."""
+    acc = OllamaAccumulator(surface, bounded=False)  # the whole body is here already
+    if upstream_error or not 200 <= status < 300:
+        apply_ollama_response(
+            record, acc, streamed=False, chunk_count=0, first_ms=None,
+            not_recorded=("the request raised before a response" if upstream_error
+                          else f"HTTP status {status}"),
+        )
+        # The error block keeps the call's place in the replay queue. The caller
+        # replaces it when it knows more than the status.
+        record["error"] = {
+            "type": "HTTPStatusError", "message": f"HTTP {status}", "traceback_ref": None,
+        }
+        return
+    splitter = NdjsonSplitter()
+    for obj in [*splitter.feed(reply), *splitter.flush()]:
+        acc.add(obj)
+    if splitter.failed is not None:
+        apply_ollama_response(record, acc, streamed=False, chunk_count=0, first_ms=None,
+                              not_recorded=splitter.failed)
+        return
+    streamed = request_streams(body)
+    if streamed:
+        acc.signature.feed_lines(reply)
+    apply_ollama_response(record, acc, streamed=streamed, chunk_count=acc.objects,
+                          first_ms=None)
 
 
 # Headers we strip when forwarding (hop-by-hop or set by the listener).
@@ -1080,6 +1154,10 @@ class ApiProxy:
             body_dict = {}
 
         gen_ai_system = self._registry.gen_ai_system(request_url)
+        ollama = _proxied_ollama_surface(
+            request_url, gen_ai_system, body_dict, response_body, response_status)
+        if ollama is not None:
+            gen_ai_system = "ollama"
         # Status reflects the upstream HTTP status, not just the proxy's.
         status = "error" if upstream_error or response_status >= 300 else "success"
 
@@ -1092,9 +1170,15 @@ class ApiProxy:
             status=status,
         )
         # Reuses the full wire-level extraction: registry + adapter + semconv.
-        record.update(extract_request_attributes(
-            body_dict, url=request_url, gen_ai_system=gen_ai_system,
-        ))
+        if ollama is None:
+            record.update(extract_request_attributes(
+                body_dict, url=request_url, gen_ai_system=gen_ai_system,
+            ))
+        else:
+            record.update(extract_request_attributes(
+                ollama_request_body(body_dict, ollama), url=request_url,
+                gen_ai_system=gen_ai_system, operation_name=operation_name(ollama),
+            ))
         # api-proxy-specific extensions (parallel to MCP-proxy extensions).
         # The base envelope from extract_request_attributes does not include
         # an extensions block, so we add it here.
@@ -1102,9 +1186,6 @@ class ApiProxy:
         ext: dict[str, Any] = record["extensions"]
         ext["io.novafabric.capture_method"] = "api-proxy"
         ext["io.novafabric.transport_kind"] = "http"
-        if stream_complete is False:
-            ext["io.novafabric.stream_complete"] = False
-
         # Streaming responses (v0.6.5): walk the SSE delta stream,
         # synthesize a merged response envelope (content concatenation,
         # tool_calls accumulation, usage extraction), and treat the result
@@ -1122,6 +1203,12 @@ class ApiProxy:
                 _record_responses_reply(record, content_type, response_body)
             except Exception as exc:  # noqa: BLE001 - the call is still recorded
                 _log.warning("api-proxy: could not read a Responses reply: %r", exc)
+        elif ollama is not None:
+            try:
+                _record_ollama_reply(record, ollama, body_dict, response_body,
+                                     response_status, upstream_error)
+            except Exception as exc:  # noqa: BLE001 - the call is still recorded
+                _log.warning("api-proxy: could not read an Ollama reply: %r", exc)
         elif content_type == "text/event-stream":
             try:
                 merged = _merge_streaming_response(response_body, gen_ai_system)
@@ -1261,6 +1348,8 @@ class ApiProxy:
                 "message": upstream_error,
                 "traceback_ref": None,
             }
+        if stream_complete is False:
+            mark_broken_reply(record)
 
         try:
             self._writer.append_model_call(record)

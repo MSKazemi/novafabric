@@ -25,7 +25,6 @@ import logging
 import os
 from datetime import datetime, timezone
 from typing import Any
-from urllib.parse import urlparse
 
 from novafabric.cost.pricing_catalog import UNNAMED_MODEL
 from novafabric.evidence_fabric._event_fields import (
@@ -119,15 +118,13 @@ class ClickHouseAccumulator:
             return self._client
 
         url = os.environ.get("NOVA_CLICKHOUSE_URL", "http://localhost:8123")
-        parsed = urlparse(url)
-        host = parsed.hostname or "localhost"
-        port = parsed.port or 8123
+        from novafabric.cost.clickhouse_store import connection_target  # noqa: PLC0415
+
         user = os.environ.get("NOVA_CLICKHOUSE_USER", "default")
         password = os.environ.get("NOVA_CLICKHOUSE_PASSWORD", "")
 
         self._client = clickhouse_connect.get_client(
-            host=host,
-            port=port,
+            **connection_target(url),
             username=user,
             password=password,
             database=self._db,

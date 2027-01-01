@@ -15,6 +15,7 @@ model calls. Each record is compared across levels with its volatile fields
 
 from __future__ import annotations
 
+import asyncio
 import json
 from collections.abc import Callable, Iterator
 from pathlib import Path
@@ -196,3 +197,78 @@ def test_sync_chat_records_are_identical_at_every_level(
     assert len(baseline) == 2
     for level, records in by_level.items():
         assert records == baseline, level
+
+
+def _stream_ok(request: Any) -> Any:
+    chunk = {"id": "chatcmpl-char", "object": "chat.completion.chunk", "created": 1,
+             "model": "gpt-4o"}
+    events = [
+        {**chunk, "choices": [{"index": 0, "finish_reason": None,
+                               "delta": {"role": "assistant", "content": REPLY}}]},
+        {**chunk, "choices": [{"index": 0, "finish_reason": "stop", "delta": {}}]},
+    ]
+    body = "".join(f"data: {json.dumps(event)}\n\n" for event in events) + "data: [DONE]\n\n"
+    return httpx.Response(200, content=body.encode(), headers={"content-type": "text/event-stream"})
+
+
+def _response_ok(request: Any) -> Any:
+    return httpx.Response(200, json={
+        "id": "resp_char", "object": "response", "created_at": 1, "model": "gpt-4o",
+        "status": "completed", "parallel_tool_calls": False, "tool_choice": "auto", "tools": [],
+        "output": [{
+            "type": "message", "id": "msg_char", "role": "assistant", "status": "completed",
+            "content": [{"type": "output_text", "text": REPLY, "annotations": []}],
+        }],
+        "usage": {"input_tokens": 7, "output_tokens": 3, "total_tokens": 10,
+                  "input_tokens_details": {"cached_tokens": 0},
+                  "output_tokens_details": {"reasoning_tokens": 0}},
+    })
+
+
+def _streamed_chat(client: Any) -> None:
+    for _chunk in client.chat.completions.create(model="gpt-4o", messages=MESSAGES, stream=True):
+        pass
+
+
+def _responses(client: Any) -> None:
+    client.responses.create(model="gpt-4o", input=PROMPT)
+
+
+def _async_client(handler: Callable[[Any], Any]) -> Any:
+    return openai.AsyncOpenAI(
+        api_key="sk-test", max_retries=0,
+        http_client=httpx.AsyncClient(transport=httpx.MockTransport(handler)),
+    )
+
+
+def _async_chat(_sync_client: Any) -> None:
+    async def run() -> None:
+        async with _async_client(_ok) as client:
+            await client.chat.completions.create(model="gpt-4o", messages=MESSAGES)
+
+    asyncio.run(run())
+
+
+def _async_responses(_sync_client: Any) -> None:
+    async def run() -> None:
+        async with _async_client(_response_ok) as client:
+            await client.responses.create(model="gpt-4o", input=PROMPT)
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("level", LEVELS)
+@pytest.mark.parametrize(
+    ("call", "handler"),
+    [(_streamed_chat, _stream_ok), (_async_chat, _ok), (_responses, _response_ok),
+     (_async_responses, _response_ok)],
+    ids=["stream", "async-chat", "responses", "async-responses"],
+)
+def test_the_other_openai_paths_store_request_and_reply_at_every_level(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, level: str | None,
+    call: Callable[[Any], Any], handler: Callable[[Any], Any],
+) -> None:
+    stored = json.dumps(_capture(tmp_path, monkeypatch, level, call, handler))
+
+    assert PROMPT in stored
+    assert REPLY in stored

@@ -288,6 +288,37 @@ source you trust, not from whoever sent you the bundle.</p>
   const DISAGREE = "bundle ZIP headers disagree" + AGAIN;
   const NOT_A_FILE = "bundle marks a member as something other than a regular file" + AGAIN;
   const SPECIAL_MODE = "bundle gives a member a setuid, setgid or sticky mode" + AGAIN;
+  const NAME = "bundle has a member name that is not a plain relative path" + AGAIN;
+  // A warning, not a problem: the same lines nova verify prints.
+  const SAME_FILE = "names that can land on one file when unpacked on macOS or Windows";
+  const OUTSIDE_ON_WINDOWS = "names that can be unpacked outside the folder on Windows";
+  const MAX_PAIRS = 5;
+
+  function cutLines(found, kind, noun) {
+    if (found.length <= MAX_PAIRS) return found;
+    return [...found.slice(0, MAX_PAIRS), `${kind}: ${found.length - MAX_PAIRS} more ${noun}(s)`];
+  }
+
+  function nameWarnings(names) {
+    const seen = new Map(), pairs = [], outside = [];
+    for (const name of names) {
+      const parts = name.replace(/\\/g, "/").split("/");
+      // A plain relative path can only name ".." or a root through a backslash.
+      const plain = !name.includes("\0") && name.replace(/\/$/, "").split("/")
+        .every((p) => p !== "" && p !== "." && p !== "..");
+      if (plain && (parts.includes("..") || name.startsWith("\\"))) {
+        outside.push(`${OUTSIDE_ON_WINDOWS}: ${JSON.stringify(name)}`);
+      }
+      const key = parts.filter((p) => p !== "" && p !== "." && p !== "..")
+        .map((p) => p.normalize("NFC").toUpperCase().toLowerCase().replace(/[. ]+$/, ""))
+        .join("/");
+      if (!seen.has(key)) seen.set(key, name);
+      else if (seen.get(key) !== name) {
+        pairs.push(`${SAME_FILE}: ${JSON.stringify(seen.get(key))} and ${JSON.stringify(name)}`);
+      }
+    }
+    return [...cutLines(pairs, SAME_FILE, "pair"), ...cutLines(outside, OUTSIDE_ON_WINDOWS, "name")];
+  }
 
   async function readZip(buf) {
     const view = new DataView(buf.buffer, buf.byteOffset, buf.byteLength);
@@ -349,6 +380,10 @@ source you trust, not from whoever sent you the bundle.</p>
       let name;
       try { name = utf8(rawName); } catch { throw new Invalid("member name is not UTF-8"); }
       if (name.includes("\0")) throw new Invalid("member name contains NUL");
+      // No empty, "." or ".." part: unpacking would write it over another member.
+      if (name.replace(/\/$/, "").split("/").some((p) => p === "" || p === "." || p === "..")) {
+        throw new Invalid(NAME);
+      }
       if (extraLen) throw new Invalid(OUTSIDE);
       declared += size;
       entries.push({ name, rawName, version, flags, method, stamp, crc, csize, size, offset });
@@ -1405,6 +1440,7 @@ source you trust, not from whoever sent you the bundle.</p>
       verdict, signerTrust, checks, problems, notChecked, unsignedMembers: m.unsigned,
       fingerprints: s.fingerprints, hasTimestampToken: Boolean(token && token.size > 0),
       scopeNote: scope.note, partial: scope.partial, leftOut: scope.leftOut, stated: scope.stated,
+      warnings: nameWarnings(names),
     };
   }
 
@@ -1418,7 +1454,7 @@ source you trust, not from whoever sent you the bundle.</p>
         signerTrust: "none", checks: [], problems: [String(err.message || err)],
         notChecked: ["Everything: verification did not complete"], unsignedMembers: [],
         fingerprints: [], hasTimestampToken: false,
-        scopeNote: null, partial: false, leftOut: [], stated: [],
+        scopeNote: null, partial: false, leftOut: [], stated: [], warnings: [],
       };
     }
   }
@@ -1452,7 +1488,9 @@ source you trust, not from whoever sent you the bundle.</p>
     let text = result.verdict === "passed" ? "PASSED" : "PASSED: signed content only";
     if (result.scopeNote) text += `. ${result.scopeNote}`;
     if (unpinned) text += ". Signer NOT checked: this shows internal consistency, not who made it";
-    return [unpinned || result.partial || result.verdict !== "passed" ? "warn" : "good", text];
+    if (result.warnings.length) text += ". See the warnings before unpacking it";
+    const doubt = unpinned || result.partial || result.warnings.length || result.verdict !== "passed";
+    return [doubt ? "warn" : "good", text];
   }
   for (const id of ["bundle", "keyfile", "keytext"]) $(id).addEventListener("input", clear);
   $("run").addEventListener("click", async () => {
@@ -1487,6 +1525,7 @@ source you trust, not from whoever sent you the bundle.</p>
     $("verdict").textContent = `${file.name}: ${text}`;
     section("Checks", result.checks.map((c) => `${c.status.replace("_", " ").toUpperCase()}: ${c.name}`));
     section("Problems", result.problems);
+    section("Warnings", result.warnings);
     section("Runs left out of this bundle", result.leftOut);
     section("Stated by the exporter, not checked", result.stated);
     section("Signer key fingerprints", result.fingerprints);

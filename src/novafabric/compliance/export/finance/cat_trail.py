@@ -117,6 +117,7 @@ REASON_NO_TIMESTAMP = (
     "timestamped events"
 )
 REASON_NO_MODEL_NAME = "{n} model call(s) name no model"
+REASON_STATED = "{n} {stage} event(s) are stated by the sender, not observed, and not counted"
 REASON_TRAIL_STAGE_MISSING = "required lifecycle stage(s) not recorded: {stages}"
 REASON_TRAIL_STAGE_PARTIAL = "lifecycle stage row(s) partial: {stages}"
 REASON_TRAIL_EMPTY = "the capsule recorded no lifecycle event"
@@ -159,6 +160,8 @@ class EventFacts(BaseModel):
     caused_by_ref: str | None = None  # recorded upstream id (e.g. a tool call's agent_call_id)
     subject_ref: str | None = None  # recorded subject (tool name / target run id)
     suppressed_fields: list[str] = []  # secret-shaped fields withheld (ADR-0009)
+    #: Who states an event NovaFabric did not observe; such an event counts in no stage.
+    stated_by: str | None = None
 
 
 class StreamFacts(BaseModel):
@@ -172,6 +175,7 @@ class StreamFacts(BaseModel):
     bound: bool  # listed in (and matching) the capsule's evidence_digests
     total: int  # records in the stream
     rendered: int  # records rendered (≤ the per-stream cap)
+    stated: int = 0  # records a sender states and NovaFabric did not observe
     suppressed_rule_ids: list[str] = []
 
 
@@ -205,6 +209,7 @@ class StageRow(BaseModel):
     status: RowStatus
     required: bool
     event_count: int
+    stated_event_count: int = 0  # shown in the events, not observed, not in event_count
     source_refs: list[str] = []
     reasons: list[str] = []
     evidence_source: EvidenceSource
@@ -245,15 +250,21 @@ def _order_key(e: EventFacts) -> tuple[int, str, int, int, int]:
 
 
 def _stage_row(stage: Stage, facts: TrailFacts, events: list[EventFacts]) -> StageRow:
-    mine = [e for e in events if e.stage == stage]
+    recorded = [e for e in events if e.stage == stage]
+    mine = [e for e in recorded if e.stated_by is None]
+    stated = len(recorded) - len(mine)
     required = stage in REQUIRED_STAGES
     if not mine:
+        why = [REASON_NO_EVENT.format(stage=stage, sources=STAGE_SOURCES[stage])]
+        if stated:
+            why.append(REASON_STATED.format(n=stated, stage=stage))
         return StageRow(
             key=stage,
             status="missing",
             required=required,
             event_count=0,
-            reasons=[REASON_NO_EVENT.format(stage=stage, sources=STAGE_SOURCES[stage])],
+            stated_event_count=stated,
+            reasons=why,
             evidence_source=source_for_status("missing", gap_states=_GAP_STATES),
         )
     reasons: list[str] = []
@@ -287,6 +298,7 @@ def _stage_row(stage: Stage, facts: TrailFacts, events: list[EventFacts]) -> Sta
         status=status,
         required=required,
         event_count=len(mine),
+        stated_event_count=stated,
         source_refs=[f"{facts.capsule_ref}/{e.source_ref}" for e in mine],
         reasons=reasons,
         evidence_source=source_for_status(status, gap_states=_GAP_STATES),
@@ -329,7 +341,7 @@ def build_cat_trail(facts: TrailFacts) -> CatTrail:
             )
             for r in rows
         ]
-    trail_status, trail_reasons = _roll_up(rows, len(ordered))
+    trail_status, trail_reasons = _roll_up(rows, sum(r.event_count for r in rows))
     summary = {"complete": 0, "partial": 0, "missing": 0}
     for r in rows:
         summary[r.status] += 1

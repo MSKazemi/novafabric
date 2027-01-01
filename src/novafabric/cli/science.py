@@ -111,10 +111,10 @@ def _read_manifest(capsule_dir: Path) -> dict[str, Any]:
             read_capsule_manifest_member(path, operation="nova science")
         )
     except (OSError, yaml.YAMLError, CapsuleEntryError) as exc:
-        err_console.print(f"[red]Could not read {_MANIFEST_NAME}:[/red] {escape(exc)}")
+        err_console.print(f"[red]Could not read {escape(_MANIFEST_NAME)}:[/red] {escape(exc)}")
         raise typer.Exit(2) from exc
     if not isinstance(data, dict):
-        err_console.print(f"[red]{_MANIFEST_NAME} is not a mapping.[/red]")
+        err_console.print(f"[red]{escape(_MANIFEST_NAME)} is not a mapping.[/red]")
         raise typer.Exit(2)
     return data
 
@@ -131,7 +131,7 @@ def _determinism_line(determinism_class: str) -> str:
 def _boundary() -> None:
     from novafabric.science.reproducibility import IN_MISSION_BOUNDARY
 
-    console.print(f"[dim]{IN_MISSION_BOUNDARY}[/dim]", soft_wrap=True)
+    console.print(f"[dim]{escape(IN_MISSION_BOUNDARY)}[/dim]", soft_wrap=True)
 
 
 @receipt_app.command("build")
@@ -193,7 +193,10 @@ def receipt_build(
     from novafabric.science.reproducibility import attach_receipt, build_receipt
 
     if determinism not in _DETERMINISM:
-        err_console.print(f"[red]--determinism must be one of {', '.join(_DETERMINISM)}[/red]")
+        err_console.print(
+            f"[red]--determinism must be one of "
+            f"{escape(', '.join(_DETERMINISM))}[/red]"
+        )
         raise typer.Exit(2)
     capsule_dir = _capsule_dir(capsule)
     manifest = _read_manifest(capsule_dir)
@@ -227,13 +230,13 @@ def receipt_build(
             err_console.print(nothing_recorded, soft_wrap=True)
         print(json.dumps(body, indent=2, sort_keys=True))
         raise typer.Exit(0)
-    console.print(f"bound_root: {receipt.bound_root}")
+    console.print(f"bound_root: {escape(receipt.bound_root)}")
     console.print(_determinism_line(receipt.determinism_class))
-    console.print(f"receipt_incomplete: {receipt.receipt_incomplete or '[]'}")
+    console.print(f"receipt_incomplete: {escape(receipt.receipt_incomplete or '[]')}")
     if persist:
         console.print(
             f"[green]Wrote[/green] facets.science_provenance.reproducibility_receipt "
-            f"to {_MANIFEST_NAME}"
+            f"to {escape(_MANIFEST_NAME)}"
         )
     elif write:
         console.print(nothing_recorded, soft_wrap=True)
@@ -321,12 +324,12 @@ def receipt_verify(
 
     mark = "[green]ok[/green]" if result.sealed_into_root else "[red]MISMATCH[/red]"
     console.print(f"sealed_into_root: {mark}")
-    console.print(f"  declared: {result.declared_root}")
-    console.print(f"  expected: {result.expected_root}")
+    console.print(f"  declared: {escape(result.declared_root)}")
+    console.print(f"  expected: {escape(result.expected_root)}")
     root_mark = {None: "not compared", True: "ok", False: "[red]MISMATCH[/red]"}
     console.print(f"capsule_root_matches: {root_mark[result.capsule_root_matches]}")
-    console.print(f"incomplete_declared_correctly: {result.incomplete_declared_correctly}")
-    console.print(f"receipt_incomplete: {result.receipt_incomplete or '[]'}")
+    console.print(f"incomplete_declared_correctly: {escape(result.incomplete_declared_correctly)}")
+    console.print(f"receipt_incomplete: {escape(result.receipt_incomplete or '[]')}")
     console.print(_determinism_line(result.determinism_class))
     console.print("re_executed: false   reproducible_in_fact: null")
     _boundary()
@@ -339,7 +342,7 @@ def receipt_verify(
 def _lab_boundary() -> None:
     from novafabric.science.lab import LAB_BOUNDARY
 
-    console.print(f"[dim]{LAB_BOUNDARY}[/dim]", soft_wrap=True)
+    console.print(f"[dim]{escape(LAB_BOUNDARY)}[/dim]", soft_wrap=True)
 
 
 def _load_lab(manifest: dict[str, Any]) -> Any:
@@ -406,14 +409,14 @@ def lab_show(
         console.print("No lab_experiment in this capsule.")
     else:
         exp = lab.experiment
-        console.print(f"lab_kind: {exp.lab_kind}   sim_to_real: {exp.sim_to_real}")
+        console.print(f"lab_kind: {escape(exp.lab_kind)}   sim_to_real: {escape(exp.sim_to_real)}")
         console.print(f"run_id: {exp.run_id}", markup=False)
-        console.print(f"protocol_ref: {exp.protocol_ref}")
-        console.print(f"outcome_digest: {exp.outcome_digest}")
-        console.print(f"started_at: {exp.started_at or '(not declared)'}")
-        console.print(f"node_ref: {exp.node_ref or '(none)'}")
+        console.print(f"protocol_ref: {escape(exp.protocol_ref)}")
+        console.print(f"outcome_digest: {escape(exp.outcome_digest)}")
+        console.print(f"started_at: {escape(exp.started_at or '(not declared)')}")
+        console.print(f"node_ref: {escape(exp.node_ref or '(none)')}")
         console.print(f"instrument_refs: {len(exp.instrument_refs)}")
-        console.print(f"experiment_digest: {exp.experiment_digest}")
+        console.print(f"experiment_digest: {escape(exp.experiment_digest)}")
     if lab is not None and lab.instruments:
         console.print(f"instruments recorded: {len(lab.instruments)}")
     _lab_boundary()
@@ -485,13 +488,13 @@ def lab_verify(
         console.print(f"  tampered: {name}", markup=False)
     console.print(f"instrument_refs_resolve: {_mark(result.instrument_refs_resolve)}")
     for ref in result.unresolved_instrument_refs:
-        console.print(f"  unresolved: {ref}")
+        console.print(f"  unresolved: {escape(ref)}")
     console.print(
         f"calibration_not_after_experiment: {_mark(result.calibration_not_after_experiment)}"
     )
     console.print(
-        f"  experiment_time: {result.experiment_time or 'unknown'} "
-        f"({result.experiment_time_source or 'no started_at / created_at'})"
+        f"  experiment_time: {escape(result.experiment_time or 'unknown')} "
+        f"({escape(result.experiment_time_source or 'no started_at / created_at')})"
     )
     for name in result.calibrated_after_experiment:
         console.print(f"  calibrated after experiment: {name}", markup=False)
@@ -534,9 +537,9 @@ def instrument_show(
         console.print("No instrument_provenance in this capsule.")
     for row in rows:
         console.print(f"{row['instrument_id']} ({row['instrument_class']})", markup=False)
-        console.print(f"  firmware_digest: {row['firmware_digest']}")
-        console.print(f"  calibration_ref: {row['calibration_ref']}")
-        console.print(f"  calibration_timestamp: {row['calibration_timestamp']}")
+        console.print(f"  firmware_digest: {escape(row['firmware_digest'])}")
+        console.print(f"  calibration_ref: {escape(row['calibration_ref'])}")
+        console.print(f"  calibration_timestamp: {escape(row['calibration_timestamp'])}")
         console.print(f"  manufacturer_ref: {row['manufacturer_ref']}", markup=False)
-        console.print(f"  record_digest: {row['record_digest']}")
+        console.print(f"  record_digest: {escape(row['record_digest'])}")
     _lab_boundary()

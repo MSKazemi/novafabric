@@ -128,3 +128,16 @@ def test_replay_still_raises_a_json_rpc_error_and_a_recorded_exception() -> None
     )
     with pytest.raises(ReplayRecordedToolError, match="unreachable"):
         _mcp_result_from_record(raised)
+
+
+def test_a_long_error_text_is_redacted_before_it_is_cut() -> None:
+    from novafabric.capture.hooks._mcp import mcp_tool_error
+
+    start = "postgres://app:" + "pw" * 12
+    # The 2000th character is the last one of the password, before the "@host".
+    text = "x" * (1999 - len(start)) + " " + start + "@db.internal/prod"
+    error = mcp_tool_error({"isError": True, "content": [{"type": "text", "text": text}]})
+
+    assert error is not None
+    assert len(error["message"]) <= 2000
+    assert "pwpw" not in error["message"]

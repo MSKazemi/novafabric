@@ -27,7 +27,7 @@ from pydantic import BaseModel
 
 from novafabric.compliance.export.models import CompletenessSummaryEntry
 from novafabric.compliance.export.provenance import EvidenceSource
-from novafabric.compliance.incident.clock import aware_utc
+from novafabric.compliance.incident.clock import after, aware_utc
 from novafabric.compliance.incident.models import Incident
 
 _MISSING_REASON = "not_recorded_in_incident_store"
@@ -80,9 +80,9 @@ def build_dora_report(incident: Incident, *, now: datetime) -> DoraIncidentRepor
     stamp = aware_utc(now)
     anchor = incident.aware_at if incident.aware_at is not None else incident.occurred_at
 
-    initial = anchor + timedelta(hours=_INITIAL_HOURS)
-    intermediate = initial + timedelta(hours=_INTERMEDIATE_HOURS)
-    final = intermediate + timedelta(days=_FINAL_DAYS)
+    initial = after(anchor, timedelta(hours=_INITIAL_HOURS))
+    intermediate = after(initial, timedelta(hours=_INTERMEDIATE_HOURS))
+    final = after(intermediate, timedelta(days=_FINAL_DAYS))
     stages = [
         ("initial_notification", initial,
          "DORA Art. 19 — initial notification no later than 24h after awareness"),

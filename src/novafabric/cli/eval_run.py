@@ -99,7 +99,8 @@ def eval_agent_cmd(
     for suite in result.get("suites", []):
         icon = "✓" if suite["passed"] else "✗"
         console.print(
-            f"  {icon} {escape(str(suite['suite_name']))}: {escape(str(suite.get('reason', '')))}"
+            f"  {escape(icon)} {escape(str(suite['suite_name']))}: "
+            f"{escape(str(suite.get('reason', '')))}"
         )
     if not result.get("suites"):
         console.print("  The asset declares no eval suites (spec.evals): nothing was evaluated.")
@@ -292,7 +293,7 @@ def eval_list_cmd() -> None:
     if not ep_list:
         console.print("[yellow]No eval suite adapters registered.[/yellow]")
         console.print(
-            f"[dim]Entry-point group: {_EP_GROUP}[/dim]"
+            f"[dim]Entry-point group: {escape(_EP_GROUP)}[/dim]"
         )
         raise typer.Exit(code=0)
 
@@ -313,16 +314,22 @@ def eval_list_cmd() -> None:
             instance = raw() if callable(raw) else raw
             suite_id = instance.suite_id()
             version = instance.version()
-            oci = instance.oci_digest() or "[dim]host-env[/dim]"
+            oci = instance.oci_digest()
         except Exception as exc:  # noqa: BLE001
             errors.append(f"{ep.name}: {exc}")
-            tbl.add_row(ep.name, "[red]error[/red]", "—", ep.value)
+            # An entry point value may end in "[extra]", which Rich reads as a style.
+            tbl.add_row(escape(ep.name), "[red]error[/red]", "—", escape(ep.value))
             continue
-        tbl.add_row(suite_id, version, oci, ep.value)
+        tbl.add_row(
+            escape(suite_id),
+            escape(version),
+            escape(oci) if oci else "[dim]host-env[/dim]",
+            escape(ep.value),
+        )
 
     console.print(tbl)
 
     if errors:
         console.print("\n[red]Load errors:[/red]")
         for e in errors:
-            console.print(f"  [red]•[/red] {e}")
+            console.print(f"  [red]•[/red] {escape(e)}")

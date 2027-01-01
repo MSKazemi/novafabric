@@ -202,6 +202,8 @@ def test_opa_compile_errors_on_stdout_reach_the_reason(opa_sandbox_stub: object)
 def test_nova_policy_test_runs_opa_sandboxed(fake: FakeOpa, tmp_path: Path) -> None:
     from novafabric.cli.main import app
 
+    # A bundle with nothing to test is refused before opa starts.
+    (tmp_path / "p.rego").write_text("package p\ntest_p if true\n")
     result = CliRunner().invoke(app, ["policy", "test", "--bundle", str(tmp_path)])
     assert result.exit_code == 0, result.output
     (call,) = fake.evals()

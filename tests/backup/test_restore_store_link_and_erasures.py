@@ -24,11 +24,13 @@ from novafabric.backup.restore import RestoreError, _not_before, _purged_ids
 from novafabric.cli.main import app
 from novafabric.lineage._store import LineageStore
 from novafabric.lineage._types import LineageEdge, node_from_edge_dict
+from novafabric.object_capsule_store.backend_router import InMemoryWormAdapter
 from novafabric.pii.dek import DEKStore
 from novafabric.pii.dek.store import ErasureHeldReceipt, ErasureReceipt
 from novafabric.pii.erasure_audit import audit_erasure
 from novafabric.registry.runs_cache import ensure_runs_cache
 from novafabric.registry.store import get_connection, init_schema
+from novafabric.retention.derived import drop_index_rows
 from novafabric.retention.holds import active_hold_ids, release_hold
 from novafabric.retention.models import PURGE_RESIDUE_REASON
 
@@ -410,6 +412,56 @@ def test_a_purged_capsule_stays_erased_after_restoring_an_older_set(
     assert (home / "capsules" / "cap-kept" / "capsule.json").is_file()
     conn = sqlite3.connect(home / "metadata.db")
     assert conn.execute("SELECT run_id FROM runs").fetchall() == [("cap-kept",)]
+    conn.close()
+
+
+def test_a_manifest_only_restore_drops_the_rows_of_a_purged_capsule(
+    home: Path, tmp_path: Path
+) -> None:
+    _policy(home)
+    _capsule(home / "capsules", "cap-old", old=True)
+    _capsule(home / "capsules", "cap-kept")
+    conn = sqlite3.connect(home / "registry.db")
+    ensure_runs_cache(conn)
+    conn.executemany(
+        "INSERT INTO runs_cache (run_id, capsule_path) VALUES (?, ?)",
+        [(i, str(home / "capsules" / i)) for i in ("cap-old", "cap-kept")],
+    )
+    conn.commit()
+    conn.close()
+    adapter = InMemoryWormAdapter()
+    archive = create_backup(
+        tmp_path / "set.tar.gz", home=home, profile="manifest", adapter=adapter
+    ).archive_path
+    _purge()
+
+    result = restore_backup(archive, home=home, force=True, adapter=adapter)
+
+    assert result.ok, [s for s in result.steps if not s.ok]
+    assert "cap-old" in _step(result, "capsule-erasure-replay")
+    conn = sqlite3.connect(home / "registry.db")
+    assert conn.execute("SELECT run_id FROM runs_cache").fetchall() == [("cap-kept",)]
+    conn.close()
+
+
+@pytest.mark.parametrize("bad", ["no/such", ".", "..", "nul\0byte"])
+def test_a_record_that_names_no_folder_does_not_stop_the_other_rows(
+    tmp_path: Path, bad: str
+) -> None:
+    (tmp_path / "capsules").mkdir()
+    metadata = tmp_path / "metadata.db"
+    conn = sqlite3.connect(metadata)
+    conn.execute("CREATE TABLE runs (run_id TEXT)")
+    conn.execute("INSERT INTO runs VALUES ('cap-old')")
+    conn.commit()
+    conn.close()
+
+    drop_index_rows(
+        ["cap-old", bad], registry=None, metadata=metadata, stores=[tmp_path / "capsules"]
+    )
+
+    conn = sqlite3.connect(metadata)
+    assert conn.execute("SELECT run_id FROM runs").fetchall() == []
     conn.close()
 
 

@@ -64,7 +64,7 @@ UNDETECTED: dict[str, tuple[str, str]] = {
     "named-php-property": (
         '["password":protected]=> string(15) "' + "hunter2Correct!" + '"', '`["password":protected]=>`'
     ),
-    "named-value-with-another-name": ("DB_PASS=" + "hunter2Correct!", "any other name"),
+    "named-value-with-another-name": ("db_pass=" + "hunter2Correct!", "any other name"),
     "named-paging-token": ("next_token=" + "tok1234567", "`next_token`"),
     "url-user-only": ("https://" + "S3cretPassw0rd" + "@git.example.com/r.git", "https://token@host"),
     "nested-password-assignment": ("user[password]=" + "hunter2Correct!", "user[password]=…"),

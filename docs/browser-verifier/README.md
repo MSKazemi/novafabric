@@ -75,9 +75,14 @@ fails. A page from an earlier release checks neither in the sealed manifest.
 A bundle must also have **exactly one reading**, in both verifiers: every byte belongs to a
 listed member or to the ZIP index, there is no ZIP comment, each member's header agrees
 with that index, and the index marks no member as a link or another special file or gives it a setuid, setgid
-or sticky mode. NovaFabric
-writes bundles this way. If another tool has rewritten one (for example by unzipping and
+or sticky mode. Every member name is a plain relative path, with no empty, `.` or `..` part.
+NovaFabric writes bundles this way. If another tool has rewritten one (for example by unzipping and
 zipping it again), verification fails: export the bundle again.
+
+Both verifiers also **warn**, without failing, when two member names differ only in letter case,
+Unicode form or a trailing dot or space, or use `\` for `/`: macOS and Windows can unpack such a
+pair onto one file. They warn too about a name whose `\` would lead a Windows tool out of the
+folder. A capsule made on Linux may hold such names.
 
 So a changed byte can leave a bundle verifying, when it changes no member's name, content or
 file type. That covers these index fields, which no header repeats: the version and system

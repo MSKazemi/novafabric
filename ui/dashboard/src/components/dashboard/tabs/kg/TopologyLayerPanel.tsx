@@ -7,6 +7,7 @@ import { labelClass, type KGTopology } from './shared';
 import LoadError from '../../../ui/LoadError';
 import PartNotice from '../../../ui/PartNotice';
 import OperationStatus, { BusyDots } from '@/components/ui/OperationStatus';
+import { NoCliCommand } from '@/components/ui/CliEquivalent';
 
 const LAYER_COLORS: Record<string, string> = {
   Agent: 'text-[var(--color-accent)]',
@@ -75,6 +76,8 @@ export default function TopologyLayerPanel() {
         </button>
         <OperationStatus busy={loading} name="Topology layer" done={!error} />
       </div>
+
+      <NoCliCommand>lists these topology layers.</NoCliCommand>
 
       {!loaded && !loading && (
         <p className="text-[10px] text-[var(--color-text-faint)] italic">

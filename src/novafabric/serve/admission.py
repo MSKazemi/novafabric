@@ -26,11 +26,15 @@ from novafabric._route_params import plain_template
 from novafabric.serve import authz
 
 __all__ = [
+    "ADMITTED_SCOPE_KEY",
     "Admission",
     "dependency_calls",
     "install_admission",
     "install_serve_admission",
 ]
+
+#: Where the scope keeps what the authenticator returned, for :data:`Bound` to read.
+ADMITTED_SCOPE_KEY: Final[str] = "nova.admitted"
 
 #: Methods no route reads a body for.
 _BODILESS_METHODS: Final[frozenset[str]] = frozenset({"GET", "HEAD", "OPTIONS"})
@@ -81,7 +85,7 @@ class Admission:
                 # The full template; the router replaces it when it dispatches.
                 scope["route"] = route
                 if reads_body:
-                    await self._authenticate(
+                    scope[ADMITTED_SCOPE_KEY] = await self._authenticate(
                         Request({**scope, "path_params": path_params}), route
                     )
         app = self.app if self.bound is None else self.bound(self.app, scope, route)
@@ -95,16 +99,16 @@ class Admission:
                 return route, child_scope.get("path_params", {})
         return None, {}
 
-    async def _authenticate(self, request: Request, route: Any) -> None:
+    async def _authenticate(self, request: Request, route: Any) -> object:
         dependant = getattr(route, "dependant", None)
         if dependant is None:  # a mount or a plain Starlette route
-            return
+            return None
         overridden = self.fastapi_app.dependency_overrides
         for call in dependency_calls(dependant):
             authenticate = self.authenticators.get(call)
             if authenticate is not None and call not in overridden:
-                await authenticate(request, route)
-                return
+                return await authenticate(request, route)
+        return None
 
 
 def install_admission(

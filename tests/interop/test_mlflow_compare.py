@@ -576,3 +576,14 @@ def test_only_a_server_this_process_would_dial_itself_is_dialled(
         monkeypatch.setenv(name, value)
     compare_run(capsule, RUN, tracking_uri=uri)
     assert len(calls) == direct and asked == [RUN]
+
+
+@pytest.mark.parametrize("sync", ["failed", "damaged"])
+def test_a_pod_capsule_that_did_not_come_back_whole_gives_no_verdict(
+    capsule: Path, sync: str
+) -> None:
+    _write(capsule, metadata={"wire_capture": "installed", "in_pod_capsule_sync": sync})
+    report = compare_run(capsule, RUN, client=Mlflow(capsule))
+    assert _verdicts(report) == dict.fromkeys(
+        ("model_calls", "tool_calls"), ("inconclusive", "pod_sync_incomplete")
+    )

@@ -62,6 +62,23 @@ describe('CapsuleInspector', () => {
     expect(screen.getByText(/not served by the dashboard/i)).toBeTruthy();
   });
 
+  it('draws records whose fields are objects, which any capsule file may hold', () => {
+    const odd = { a: 1 };
+    render(<CapsuleInspector capsuleData={{
+      ...live,
+      toolCalls: [{ tool_call_id: odd, tool_name: odd, status: odd }],
+      trace: [
+        { span_id: odd, name: odd, status: odd, parent_span_id: odd, started_at: odd },
+        { span_id: 'S1', name: 'fetch', status: { code: 'OK' } },
+      ],
+    }} />);
+    fireEvent.click(screen.getByRole('button', { name: /tool-calls\.jsonl/ }));
+    expect(screen.getByText('unknown')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: /trace\.jsonl/ }));
+    expect(screen.queryByText('parent_span_id')).toBeNull();
+    expect(screen.getByText('OK')).toBeTruthy();
+  });
+
   it('keeps the sample on the showcase page, labelled as a sample', () => {
     render(<ShowcaseCapsule />);
     fireEvent.click(screen.getByRole('button', { name: /env\.lock/ }));

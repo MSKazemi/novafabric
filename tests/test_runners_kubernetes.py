@@ -281,6 +281,7 @@ class TestJobManifest:
             service_account=None, node_selector=None, resources=None,
         )
         assert "serviceAccountName" not in m_default["spec"]["template"]["spec"]
+        assert m_default["spec"]["template"]["spec"]["automountServiceAccountToken"] is False
 
         m_explicit = _build_job_manifest(
             job_name="x", namespace="ns", image="i", command=["echo"],
@@ -288,6 +289,7 @@ class TestJobManifest:
             service_account="agent-runner", node_selector=None, resources=None,
         )
         assert m_explicit["spec"]["template"]["spec"]["serviceAccountName"] == "agent-runner"
+        assert "automountServiceAccountToken" not in m_explicit["spec"]["template"]["spec"]
 
     def test_env_vars_passed_as_list_of_dicts(self) -> None:
         """Serialisation shape only. `_build_job_manifest` is a pure builder and

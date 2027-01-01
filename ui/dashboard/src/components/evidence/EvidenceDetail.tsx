@@ -1,3 +1,4 @@
+import { useCopyText } from '../../lib/useCopyText';
 import { useState, useEffect, useRef } from 'react';
 import { api } from '../../lib/api';
 import { bundleVerdict, refusedAsInvalid } from '../../lib/evidenceVerdict';
@@ -23,10 +24,6 @@ function formatBytes(n: number): string {
   return `${(n / (1024 * 1024)).toFixed(1)} MB`;
 }
 
-function copyToClipboard(text: string): void {
-  navigator.clipboard.writeText(text).catch(() => { /* ignore */ });
-}
-
 interface Props {
   bundleId: string;
   onBack: () => void;
@@ -40,6 +37,8 @@ export default function EvidenceDetailPanel({ bundleId, onBack }: Props) {
   const [showFiles, setShowFiles] = useState(false);
   const [downloading, setDownloading] = useState(false);
   const [downloadError, setDownloadError] = useState<string | null>(null);
+  const clip = useCopyText();
+  const copyState = clip.stateOf();
 
   useEffect(() => {
     setLoading(true);
@@ -172,12 +171,13 @@ export default function EvidenceDetailPanel({ bundleId, onBack }: Props) {
                 {detail.signing_key_fingerprint}
               </code>
               <button
-                onClick={() => copyToClipboard(detail.signing_key_fingerprint!)}
+                onClick={() => void clip.copy(detail.signing_key_fingerprint!)}
                 className="text-[var(--color-text-faint)] hover:text-[var(--color-text)] text-[10px]"
                 title="Copy fingerprint"
               >
-                ⎘
+                {copyState === 'copied' ? 'Copied' : copyState === 'failed' ? 'Copy failed' : '⎘'}
               </button>
+              <span className="sr-only" aria-live="polite">{clip.message}</span>
             </div>
           ) : (
             <p className="text-xs text-[var(--color-text-faint)]">No signature verified for this bundle.</p>

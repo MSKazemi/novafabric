@@ -207,6 +207,8 @@ def require_role(minimum: Role) -> Callable[..., AuthContext]:
     ) -> AuthContext:
         return check_role(request, auth, minimum)
 
+    # Admission reads it, to refuse a caller before the request body is read.
+    _check_role.minimum_role = minimum  # type: ignore[attr-defined]
     return _check_role  # type: ignore[return-value]
 
 

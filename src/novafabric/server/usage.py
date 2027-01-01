@@ -142,6 +142,15 @@ CREATE TABLE IF NOT EXISTS usage_pruned_uploads (
     deleted_period TEXT,
     PRIMARY KEY (metric, ref)
 );
+
+CREATE TABLE IF NOT EXISTS usage_pruned_org_totals (
+    workspace    TEXT NOT NULL,
+    period       TEXT NOT NULL,
+    metric       TEXT NOT NULL,
+    org          TEXT NOT NULL,
+    total        INTEGER NOT NULL,
+    PRIMARY KEY (workspace, period, metric, org)
+);
 """
 
 
@@ -327,11 +336,16 @@ def resolve_attribution(auth: AuthContext | None, db_path: Path | None) -> Attri
     try:
         binding = getattr(auth, "workspace", None) if auth is not None else None
         if binding:
+            # A key records a slug, which organizations may share: the one the
+            # key's owner belongs to, else the first by slug.
             row = conn.execute(
                 "SELECT w.slug AS ws, o.slug AS org FROM workspaces w"
                 " JOIN organizations o ON o.id = w.org_id"
-                " WHERE w.slug = ? ORDER BY o.slug LIMIT 1",
-                (binding,),
+                " WHERE w.slug = ?"
+                " ORDER BY EXISTS (SELECT 1 FROM memberships m WHERE m.principal = ?"
+                "   AND m.scope_id = CASE m.scope_type WHEN 'workspace' THEN w.id ELSE o.id END"
+                "  ) DESC, o.slug LIMIT 1",
+                (binding, getattr(auth, "subject", None)),
             ).fetchone()
             # An unknown binding still attributes to the bound slug (visible,
             # not laundered); its org falls back to the default org.
@@ -412,6 +426,10 @@ def _finalize_and_prune(
     kept in ``usage_pruned_uploads``: so that a later delete can reverse it,
     and, once deleted (``deleted_period``), so that upload and delete leave the
     window of :func:`all_time_totals` together.
+
+    Which organization put in how much of a total is read from the ledger
+    (:func:`org_totals`), so it is kept in ``usage_pruned_org_totals`` for as
+    long as the rollup, before the ledger rows go.
     """
     # Finalize: counters from past periods, org denormalized from the most
     # recent ledger row of that (workspace, period) — 'default' as last resort
@@ -450,6 +468,13 @@ def _finalize_and_prune(
         (_DELETE_SUFFIX, max(ledger_cutoff, rollup_cutoff), METRIC_CAPSULES, METRIC_BYTES),
     )
     conn.execute(
+        "INSERT OR IGNORE INTO usage_pruned_org_totals (workspace, period, metric, org, total)"
+        " SELECT workspace, period, metric, org, SUM(amount) FROM usage_ledger"
+        "  WHERE period < ? AND period IN (SELECT DISTINCT period FROM usage_rollups)"
+        "  GROUP BY workspace, period, metric, org",
+        (ledger_cutoff,),
+    )
+    conn.execute(
         "DELETE FROM usage_ledger WHERE period < ? AND period IN"
         " (SELECT DISTINCT period FROM usage_rollups)",
         (ledger_cutoff,),
@@ -481,6 +506,7 @@ def _finalize_and_prune(
         (rollup_cutoff,),
     )
     conn.execute("DELETE FROM usage_rollups WHERE period < ?", (rollup_cutoff,))
+    conn.execute("DELETE FROM usage_pruned_org_totals WHERE period < ?", (rollup_cutoff,))
     # The upload and its reversal have now both left the rolling window.
     conn.execute("DELETE FROM usage_pruned_uploads WHERE deleted_period < ?", (rollup_cutoff,))
 
@@ -775,6 +801,46 @@ class TooManyWorkspacesError(Exception):
     """More workspaces have usage than one answer holds."""
 
 
+#: Workspace slugs that name a workspace in more than one organization.
+_SHARED_SLUGS = "SELECT slug FROM workspaces GROUP BY slug HAVING COUNT(*) > 1"
+
+
+def org_totals(
+    conn: sqlite3.Connection, first: str, last: str, *, shared_only: bool = False
+) -> dict[tuple[str, str, str], dict[str, int]]:
+    """What each organization put into ``(workspace, period, metric)``, *first*..*last*.
+
+    Counters and rollups are keyed by workspace slug, which two organizations
+    may share; the ledger names the organization of every count, and
+    ``usage_pruned_org_totals`` keeps that once the ledger rows are pruned.
+    Reads only, so a registry that has no such table yet is read from the ledger.
+    *shared_only* reads the slugs of :data:`_SHARED_SLUGS` alone.
+    """
+    source = "SELECT workspace, period, metric, org, amount FROM usage_ledger"
+    if conn.execute(
+        "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'usage_pruned_org_totals'"
+    ).fetchone():
+        source += (
+            " UNION ALL SELECT workspace, period, metric, org, total FROM usage_pruned_org_totals"
+        )
+    found: dict[tuple[str, str, str], dict[str, int]] = {}
+    shared = f" AND workspace IN ({_SHARED_SLUGS})" if shared_only else ""
+    for workspace, period, metric, org, total in conn.execute(
+        f"SELECT workspace, period, metric, org, SUM(amount) FROM ({source})"  # noqa: S608
+        f" WHERE period BETWEEN ? AND ?{shared} GROUP BY workspace, period, metric, org",
+        (first, last),
+    ):
+        found.setdefault((workspace, period, metric), {})[org] = int(total)
+    return found
+
+
+def split_by_org(parts: dict[str, int] | None, total: int, org: str) -> list[tuple[str, int]]:
+    """*total* per organization; all of it to *org* where *parts* do not add up to it."""
+    if parts and sum(parts.values()) == total:
+        return sorted(parts.items())
+    return [(org, total)]
+
+
 def usage_for_period(
     period: str,
     *,
@@ -785,29 +851,35 @@ def usage_for_period(
     """Per-workspace metric totals for *period*, org attached.
 
     Past periods serve from ``usage_rollups``; periods not (yet) finalized —
-    the current period, always — serve from ``usage_counters`` (org
-    denormalized from the ledger). A period with no rows returns an empty
-    list, never an error (spec). *only* keeps these workspaces.
+    the current period, always — serve from ``usage_counters``. A workspace
+    slug that organizations share gets one entry per organization
+    (:func:`org_totals`). A period with no rows returns an empty list, never
+    an error (spec). *only* keeps these workspaces.
 
     Raises:
         TooManyWorkspacesError: more than *most* workspaces are left.
     """
     conn = _get_conn(db_path, read=True)
     try:
-        merged: dict[str, dict[str, Any]] = {}
+        conn.execute("BEGIN")  # one snapshot: the parts must add up to the totals
+        parts = org_totals(conn, period, period)
+        merged: dict[tuple[str, str], dict[str, Any]] = {}
 
-        def entry(row: sqlite3.Row) -> dict[str, Any]:
-            ws = merged.setdefault(
-                row["workspace"],
-                {
-                    "org": row["org"],
-                    "workspace": row["workspace"],
-                    "metrics": dict.fromkeys(REPORTED_METRICS, 0),
-                },
-            )
-            if most is not None and len(merged) > most:
-                raise TooManyWorkspacesError
-            return ws
+        def add(row: sqlite3.Row) -> None:
+            key = (row["workspace"], period, row["metric"])
+            for org, total in split_by_org(parts.get(key), int(row["total"]), row["org"]):
+                ws = merged.setdefault(
+                    (org, row["workspace"]),
+                    {
+                        "org": org,
+                        "workspace": row["workspace"],
+                        "metrics": dict.fromkeys(REPORTED_METRICS, 0),
+                    },
+                )
+                if most is not None and len(merged) > most:
+                    raise TooManyWorkspacesError
+                if row["metric"] in ws["metrics"]:
+                    ws["metrics"][row["metric"]] = total
 
         for row in conn.execute(
             "SELECT org, workspace, metric, total FROM usage_rollups WHERE period = ?",
@@ -815,9 +887,7 @@ def usage_for_period(
         ):
             if only is not None and row["workspace"] not in only:
                 continue
-            ws = entry(row)
-            if row["metric"] in ws["metrics"]:
-                ws["metrics"][row["metric"]] = int(row["total"])
+            add(row)
         for row in conn.execute(
             """
             SELECT c.workspace, c.metric, c.total,
@@ -835,9 +905,7 @@ def usage_for_period(
         ):
             if only is not None and row["workspace"] not in only:
                 continue
-            ws = entry(row)
-            if row["metric"] in ws["metrics"]:
-                ws["metrics"][row["metric"]] = int(row["total"])
+            add(row)
         return sorted(merged.values(), key=lambda w: (w["org"], w["workspace"]))
     finally:
         conn.close()
@@ -862,26 +930,33 @@ def all_time_totals(
     """
     conn = _get_conn(db_path, read=True)
     try:
-        totals = _all_time_totals(conn, workspace, only)
-        for row in conn.execute(
-            """
-            SELECT u.workspace, u.metric, SUM(u.amount) AS t
-              FROM usage_pruned_uploads u
-             WHERE u.deleted_period IS NOT NULL
-               AND NOT EXISTS (SELECT 1 FROM usage_rollups r
-                                WHERE r.workspace = u.workspace
-                                  AND r.period = u.period AND r.metric = u.metric)
-             GROUP BY u.workspace, u.metric
-            """
-        ):
-            if (workspace is None or row["workspace"] == workspace) and (
-                only is None or row["workspace"] in only
-            ):
-                ws = totals.setdefault(row["workspace"], {})
-                ws[row["metric"]] = ws.get(row["metric"], 0) + int(row["t"])
-        return totals
+        return _enforced_totals(conn, workspace, only)
     finally:
         conn.close()
+
+
+def _enforced_totals(
+    conn: sqlite3.Connection, workspace: str | None, only: Collection[str] | None = None
+) -> dict[str, dict[str, int]]:
+    """:func:`all_time_totals` on *conn*."""
+    totals = _all_time_totals(conn, workspace, only)
+    for row in conn.execute(
+        """
+        SELECT u.workspace, u.metric, SUM(u.amount) AS t
+          FROM usage_pruned_uploads u
+         WHERE u.deleted_period IS NOT NULL
+           AND NOT EXISTS (SELECT 1 FROM usage_rollups r
+                            WHERE r.workspace = u.workspace
+                              AND r.period = u.period AND r.metric = u.metric)
+         GROUP BY u.workspace, u.metric
+        """
+    ):
+        if (workspace is None or row["workspace"] == workspace) and (
+            only is None or row["workspace"] in only
+        ):
+            ws = totals.setdefault(row["workspace"], {})
+            ws[row["metric"]] = ws.get(row["metric"], 0) + int(row["t"])
+    return totals
 
 
 def _all_time_totals(
@@ -1050,21 +1125,74 @@ def org_all_time_totals(org: str, *, db_path: Path | None = None) -> tuple[int, 
 
     The sum over every workspace slug whose org — resolved exactly as
     attribution resolves it — is *org*; slugs absent from the workspace table
-    count toward ``'default'``. Honest bound: counters are keyed by workspace
-    slug, and slugs are unique only within an org, so a slug shared by two
-    orgs is one counter assigned to the first org by slug.
+    count toward ``'default'``. Counters are keyed by workspace slug, and slugs
+    are unique only within an org, so of a slug that organizations share *org*
+    gets what the ledger says it put in (:func:`org_totals`): one organization's
+    uploads never fill another's budget. A counter the ledger no longer accounts
+    for in full goes to the first org by slug.
     """
     from novafabric.server.workspace_store import DEFAULT_ORG_SLUG
 
     mapping = workspace_org_map(db_path)
-    capsules = 0
-    total_bytes = 0
-    for ws, metrics in all_time_totals(db_path=db_path).items():
-        if mapping.get(ws, DEFAULT_ORG_SLUG) != org:
-            continue
-        capsules += int(metrics.get(METRIC_CAPSULES, 0))
-        total_bytes += int(metrics.get(METRIC_BYTES, 0))
-    return capsules, total_bytes
+    sums = dict.fromkeys((METRIC_CAPSULES, METRIC_BYTES), 0)
+    conn = _get_conn(db_path, read=True)
+    try:
+        conn.execute("BEGIN")  # one snapshot: the parts must add up to the totals
+        try:
+            shared = {str(row[0]) for row in conn.execute(_SHARED_SLUGS)}
+        except sqlite3.OperationalError:  # no workspace table: nothing is shared
+            shared = set()
+        for ws, metrics in _enforced_totals(conn, None).items():
+            if ws not in shared and mapping.get(ws, DEFAULT_ORG_SLUG) == org:
+                for metric in sums:
+                    sums[metric] += int(metrics.get(metric, 0))
+        if shared:
+            for metric, total in _shared_slug_share(conn, org, mapping).items():
+                if metric in sums:
+                    sums[metric] += total
+    finally:
+        conn.close()
+    return sums[METRIC_CAPSULES], sums[METRIC_BYTES]
+
+
+def _shared_slug_share(
+    conn: sqlite3.Connection, org: str, mapping: dict[str, str]
+) -> dict[str, int]:
+    """What *org* put into the :func:`all_time_totals` of the shared slugs, by metric."""
+    parts = org_totals(conn, "", "9999-99", shared_only=True)
+    share: dict[str, int] = {}
+    for row in conn.execute(
+        f"""
+        SELECT workspace, period, metric, total FROM usage_rollups
+         WHERE workspace IN ({_SHARED_SLUGS})
+        UNION ALL
+        SELECT c.workspace, c.period, c.metric, c.total FROM usage_counters c
+         WHERE c.workspace IN ({_SHARED_SLUGS})
+           AND NOT EXISTS (SELECT 1 FROM usage_rollups r
+                            WHERE r.workspace = c.workspace
+                              AND r.period = c.period AND r.metric = c.metric)
+        """  # noqa: S608
+    ):
+        key = (row["workspace"], row["period"], row["metric"])
+        first = mapping[row["workspace"]]
+        for owner, total in split_by_org(parts.get(key), int(row["total"]), first):
+            if owner == org:
+                share[row["metric"]] = share.get(row["metric"], 0) + total
+    # The uploads added back beside their delete, as in ``all_time_totals``.
+    for row in conn.execute(
+        f"""
+        SELECT u.metric, SUM(u.amount) AS t FROM usage_pruned_uploads u
+         WHERE u.org = ? AND u.workspace IN ({_SHARED_SLUGS})
+           AND u.deleted_period IS NOT NULL
+           AND NOT EXISTS (SELECT 1 FROM usage_rollups r
+                            WHERE r.workspace = u.workspace
+                              AND r.period = u.period AND r.metric = u.metric)
+         GROUP BY u.metric
+        """,  # noqa: S608
+        (org,),
+    ):
+        share[row["metric"]] = share.get(row["metric"], 0) + int(row["t"])
+    return share
 
 
 class OrgUsageReader(WorkspaceUsageReader):

@@ -28,10 +28,13 @@ unconfined exec):
    and for ``AF_INET``/``AF_INET6`` *TCP* (``SOCK_STREAM``, protocol 0 or
    ``IPPROTO_TCP``) only, so UDP/DNS, ICMP, raw, SCTP, MPTCP (which Landlock's TCP
    rules miss) and pathname/abstract Unix sockets fail with ``EACCES``;
+   ``socketpair()`` is allowed only for a connected ``AF_UNIX`` stream or
+   sequential-packet pair (asyncio's self-pipe), because a datagram pair can be
+   re-aimed with ``connect`` or ``sendto``;
    ``listen()`` fails (an unbound TCP socket's ``listen`` autobinds past Landlock's
    bind rule); ``MSG_FASTOPEN`` sends fail; ``io_uring_setup`` fails (io_uring
    creates sockets without the ``socket`` syscall); a syscall of another ABI
-   (i386, x32) kills the process. ``socketpair`` stays allowed (asyncio's self-pipe).
+   (i386, x32) kills the process.
 
 ``--self-test DIR`` applies the same confinement and, instead of exec'ing, checks
 that each control is enforced; it prints one JSON object and exits 0 only if all
@@ -164,7 +167,7 @@ def _arg(i: int) -> int:
 
 
 AF_UNIX, AF_INET, AF_INET6, AF_NETLINK = 1, 2, 10, 16
-SOCK_STREAM, SOCK_TYPE_MASK = 1, 0xF
+SOCK_STREAM, SOCK_SEQPACKET, SOCK_TYPE_MASK = 1, 5, 0xF
 IPPROTO_TCP = 6
 MSG_FASTOPEN = 0x20000000
 X32_SYSCALL_BIT = 0x40000000
@@ -177,6 +180,7 @@ class Arch:
     machine: str
     audit_arch: int
     socket: int
+    socketpair: int
     listen: int
     sendto: int
     sendmsg: int
@@ -186,10 +190,10 @@ class Arch:
 
 
 ARCHES: dict[str, Arch] = {
-    "x86_64": Arch("x86_64", 0xC000003E, socket=41, listen=50, sendto=44, sendmsg=46,
-                   sendmmsg=307, io_uring_setup=425, has_x32=True),
-    "aarch64": Arch("aarch64", 0xC00000B7, socket=198, listen=201, sendto=206, sendmsg=211,
-                    sendmmsg=269, io_uring_setup=425, has_x32=False),
+    "x86_64": Arch("x86_64", 0xC000003E, socket=41, socketpair=53, listen=50, sendto=44,
+                   sendmsg=46, sendmmsg=307, io_uring_setup=425, has_x32=True),
+    "aarch64": Arch("aarch64", 0xC00000B7, socket=198, socketpair=199, listen=201, sendto=206,
+                    sendmsg=211, sendmmsg=269, io_uring_setup=425, has_x32=False),
 }
 
 #: One BPF instruction: ``(code, jt, jf, k)``.
@@ -237,6 +241,7 @@ def seccomp_program(arch: Arch) -> list[Insn]:
         p.append((BPF_JGE_K, "kill", 0, X32_SYSCALL_BIT))
     p += [
         (BPF_JEQ_K, "socket", 0, arch.socket),
+        (BPF_JEQ_K, "pair", 0, arch.socketpair),
         (BPF_JEQ_K, "eacces", 0, arch.listen),
         (BPF_JEQ_K, "eperm", 0, arch.io_uring_setup),
         (BPF_JEQ_K, "flags3", 0, arch.sendto),
@@ -249,6 +254,13 @@ def seccomp_program(arch: Arch) -> list[Insn]:
         ("label", "flags2"),
         (BPF_LD_W_ABS, 0, 0, _arg(2)),
         (BPF_JSET_K, "eacces", "allow", MSG_FASTOPEN),
+        ("label", "pair"),
+        (BPF_LD_W_ABS, 0, 0, _arg(0)),
+        (BPF_JEQ_K, 0, "eacces", AF_UNIX),
+        (BPF_LD_W_ABS, 0, 0, _arg(1)),
+        (BPF_ALU_AND_K, 0, 0, SOCK_TYPE_MASK),
+        (BPF_JEQ_K, "allow", 0, SOCK_STREAM),
+        (BPF_JEQ_K, "allow", "eacces", SOCK_SEQPACKET),
         ("label", "socket"),
         (BPF_LD_W_ABS, 0, 0, _arg(0)),
         (BPF_JEQ_K, "allow", 0, AF_NETLINK),
@@ -436,6 +448,10 @@ def self_test(probe_dir: str) -> dict[str, str]:
     def unix() -> None:
         socket.socket(socket.AF_UNIX, socket.SOCK_STREAM).close()
 
+    def unix_datagram_pair() -> None:
+        for end in socket.socketpair(socket.AF_UNIX, socket.SOCK_DGRAM):
+            end.close()
+
     def mptcp() -> None:
         socket.socket(socket.AF_INET, socket.SOCK_STREAM, 262).close()
 
@@ -448,7 +464,8 @@ def self_test(probe_dir: str) -> dict[str, str]:
             f.write("x")
 
     checks = {"network.tcp": tcp_connect, "network.udp": udp, "network.unix": unix,
-              "network.mptcp": mptcp, "network.listen": listen, "filesystem.write": write}
+              "network.unix_datagram_pair": unix_datagram_pair, "network.mptcp": mptcp,
+              "network.listen": listen, "filesystem.write": write}
     out = {name: _expect_denied(fn) for name, fn in checks.items()}
     try:
         with open("/dev/null", "w") as f:
@@ -456,6 +473,12 @@ def self_test(probe_dir: str) -> dict[str, str]:
         out["dev.null"] = "enforced"  # writable as it must be
     except OSError as exc:
         out["dev.null"] = f"NOT ENFORCED: /dev/null unwritable ({exc})"
+    try:
+        for end in socket.socketpair():
+            end.close()
+        out["unix.stream_pair"] = "enforced"  # usable as it must be (asyncio)
+    except OSError as exc:
+        out["unix.stream_pair"] = f"NOT ENFORCED: stream socketpair refused ({exc})"
     return out
 
 

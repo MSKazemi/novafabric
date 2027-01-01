@@ -44,6 +44,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, ParamSpec, TypeVar
 
 from novafabric._capsule_fs import open_capsule_file_for_write, replace_capsule_file
+from novafabric._capsule_incomplete import health_unwritten_value
 from novafabric.capture._line_append import append_line
 from novafabric.capture._locks import CaptureBusy, CaptureLock
 from novafabric.capture.events import (
@@ -1077,7 +1078,7 @@ class EventRecorder:
         with self._lock:
             return dict(self._drops)
 
-    def finalize_health(self, capsule_dir: Path | None = None) -> None:
+    def finalize_health(self, capsule_dir: Path | None = None) -> str | None:
         """Write ``capture-health.json`` if any events were dropped.
 
         Clean runs write nothing, so capsules without capture loss are
@@ -1085,6 +1086,10 @@ class EventRecorder:
         capsule paths writes a report even with no drops. The file is replaced
         by an atomic rename, never written through a planted link. Fail-open
         like everything else.
+
+        Returns None, or -- when a report was due and could not be written -- the
+        ``metadata`` value the caller records in ``capsule.yaml`` instead
+        (:data:`~novafabric._capsule_incomplete.HEALTH_UNWRITTEN_KEY`).
         """
         try:
             drops = self.drop_counts
@@ -1095,7 +1100,7 @@ class EventRecorder:
                 discarded = dict(self._discarded_ambiguous)
                 uncertain = dict(self._uncertain)
             if not drops and not tampered:
-                return
+                return None
             target_dir = capsule_dir or self._capsule_dir
             report: dict[str, Any] = {
                 "run_id": self._run_id,
@@ -1142,8 +1147,17 @@ class EventRecorder:
                 (json.dumps(report, indent=2) + "\n").encode("utf-8"),
                 operation="the capture-health report",
             )
-        except Exception:
-            pass  # fail-open
+        except Exception as exc:  # noqa: BLE001 -- fail-open, never silent
+            # The absence of the report reads as a clean run, so say what it would
+            # have held. The type only: a message can quote a path.
+            lost = self.drop_counts
+            logger.warning(
+                "capture: could not write capture-health.json for run %s (%s); the capsule "
+                "manifest will say so instead; lost: %s",
+                self._run_id, type(exc).__name__, lost,
+            )
+            return health_unwritten_value(type(exc).__name__, lost)
+        return None
 
     def _utc_now(self) -> str:
         return datetime.now(timezone.utc).isoformat()

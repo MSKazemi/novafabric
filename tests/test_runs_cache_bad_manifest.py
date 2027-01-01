@@ -313,8 +313,9 @@ def test_a_surrogate_is_listed_replaced(tmp_path: Path, field: str) -> None:
     ("line", "command"),
     [
         (f"command: [{SURROGATE}]", ["a\ufffd"]),
-        (f"command: {{{SURROGATE}: {SURROGATE}}}", {"a\ufffd": "a\ufffd"}),
-        ("command: {a: 1}", {"a": 1}),
+        # A command that is no list is answered as one word, which every reader can join.
+        (f"command: {{{SURROGATE}: {SURROGATE}}}", ["{'a\ufffd': 'a\ufffd'}"]),
+        ("command: {a: 1}", ["{'a': 1}"]),
     ],
     ids=["surrogate-token", "surrogate-mapping", "mapping"],
 )

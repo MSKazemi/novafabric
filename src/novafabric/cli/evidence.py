@@ -10,7 +10,7 @@ import json
 from datetime import datetime, timezone
 from enum import Enum
 from pathlib import Path
-from typing import TYPE_CHECKING, Annotated, Any, Optional
+from typing import TYPE_CHECKING, Annotated, Any, Optional, get_args
 
 if TYPE_CHECKING:
     from novafabric.evidence.replay_attestation import LedgerRef
@@ -378,7 +378,7 @@ def evidence_bind_cmd(
         _write_output(path, json.dumps(doc, indent=2) + "\n", chosen=output is not None)
         console.print(
             f"Wrote {len(bindings)} binding(s) to {safe(path)} "
-            f"({sum(1 for b in bindings if b.binding_status == 'satisfied')} satisfied)"
+            f"({escape(sum(1 for b in bindings if b.binding_status == 'satisfied'))} satisfied)"
         )
         return
     signer = _load_signer(key)
@@ -698,16 +698,20 @@ def _existing_ledger_ref(capsule_dir: Path) -> "LedgerRef | None":
         data = json.loads(
             read_capsule_file(capsule_dir, checkpoint_name, operation="evidence attest-replay")
         )
-    except (OSError, ValueError, CapsuleEntryError):
+    except (OSError, ValueError, RecursionError, CapsuleEntryError):
         return None
-    checkpoint_id = data.get("checkpoint_id")
+    checkpoint_id = data.get("checkpoint_id") if isinstance(data, dict) else None
     if not checkpoint_id:
         return None
-    return LedgerRef(
-        checkpoint_id=str(checkpoint_id),
-        capsule_id=data.get("capsule_id"),
-        merkle_root=(data.get("merkle") or {}).get("root"),
-    )
+    merkle = data.get("merkle")
+    try:
+        return LedgerRef(
+            checkpoint_id=str(checkpoint_id),
+            capsule_id=data.get("capsule_id"),
+            merkle_root=merkle.get("root") if isinstance(merkle, dict) else None,
+        )
+    except ValueError:  # a field that is not text: not a checkpoint to cite
+        return None
 
 
 @evidence_app.command("bind-custody")
@@ -759,6 +763,16 @@ def evidence_bind_custody_cmd(
       nova evidence bind-custody 01HX... --custodian alice@corp --provenance oidc --key ed25519.pem
       nova evidence bind-custody path/to/capsule -o custody.json
     """
+    sources = get_args(Custodian.model_fields["provenance"].annotation)
+    if provenance not in sources:
+        typer.echo(f"error: --provenance must be one of: {', '.join(sources)}.", err=True)
+        raise typer.Exit(code=2)
+    if not custodian_id and (custodian_role or provenance != "operator_declared"):
+        typer.echo(
+            "Note: --role and --provenance describe the custodian; without --custodian "
+            "they are not recorded.",
+            err=True,
+        )
     capsule_dir = _resolve_capsule(capsule)
     require_readable_capsule(capsule_dir, "nova evidence bind-custody", seal_checked=True)
     # Signed or not, the block asserts how the capsule was acquired.
@@ -1060,7 +1074,9 @@ def evidence_sample_index_cmd(
 
     Writes a DSSE envelope holding every listed run ID, the sample, and each sampled
     bundle's SHA-256. A sampled run with no bundle is
-    listed without one. Every bundle must verify and hold a sampled run. For each run with
+    listed without one. Every bundle must verify and hold a sampled run; when an evidence
+    trust list is configured, its signer must be in it, and ``signer_trust`` records the
+    result. For each run with
     a bundle the index repeats when it started and finished, how it was captured and at
     which capture level, as its signed capsule records them. It is supporting
     evidence only: no AIUC accreditation or endorsement.
@@ -1094,7 +1110,14 @@ def evidence_sample_index_cmd(
     except (OSError, ValueError) as exc:  # SampleIndexError is a ValueError
         console.print(f"[red]Error:[/red] {safe(exc)}", soft_wrap=True)
         raise typer.Exit(code=1) from exc
-    counts = decode_predicate(envelope)["counts"]
+    predicate = decode_predicate(envelope)
+    counts = predicate["counts"]
+    if any(s.get("signer_trust") == "unanchored" for s in predicate["samples"]):
+        typer.echo(
+            "Warning: no evidence trust list, so nothing checked who signed the bundles: "
+            "the index says unanchored.",
+            err=True,
+        )
     console.print(
         f"Wrote signed sample index: {int(counts['selected'])} of "
         f"{int(counts['population'])} runs, {int(counts['without_bundle'])} without a "
@@ -1162,10 +1185,12 @@ def evidence_verify_sample_cmd(
             typer.echo(" " * 14 + "; ".join(f"{k}: {v}" for k, v in result.recorded.items()))
     for problem in report.problems:
         typer.echo(f"INDEX PROBLEM {problem!a}")
+    # Signed, but not necessarily well formed: a wrong shape is among the problems above.
     counts = report.index["counts"]
+    counts = counts if isinstance(counts, dict) else {}
     typer.echo(
-        f"sampled {counts['selected']!a} of {counts['population']!a} listed runs; "
-        f"omitted {counts['omitted']!a}"
+        f"sampled {counts.get('selected')!a} of {counts.get('population')!a} listed runs; "
+        f"omitted {counts.get('omitted')!a}"
     )
     if not report.ok:
         typer.echo("NOT PASSED: not every sampled run is VALID")

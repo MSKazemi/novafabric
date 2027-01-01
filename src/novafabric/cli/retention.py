@@ -119,6 +119,8 @@ from novafabric.storage._retention import (
 )
 
 console = Console(emoji=False)
+# Errors go to stderr, so that ``--json`` output on stdout stays parseable.
+err_console = Console(emoji=False, stderr=True)
 
 app = typer.Typer(
     help=(
@@ -186,7 +188,7 @@ def _resolve_registry_files(
                 if path != canonical_worm:
                     warn_legacy_registry_file(path, canonical_worm, used=True)
     except InvalidRegistryNameError as exc:
-        console.print(f"[red]✗[/red] {escape(exc)}")
+        err_console.print(f"[red]✗[/red] {escape(exc)}")
         raise typer.Exit(code=1) from exc
     except RegistryStateUnreadableError as exc:
         _refuse(f"{POLICY_UNAVAILABLE}: {exc}")
@@ -199,7 +201,7 @@ def _resolve_registry_files(
 
 def _refuse(message: str) -> NoReturn:
     """Print a fail-closed refusal and exit 1 before anything is acted on."""
-    console.print(
+    err_console.print(
         f"[red]✗[/red] {escape(message)}\n"
         "  Nothing was planned or applied. Repair or restore the file "
         "(docs/ops/backup-restore.md, 'Unreadable WORM or retention-policy files').",
@@ -298,7 +300,7 @@ def _read_active_hold_ids(
     try:
         return active_hold_ids(registry, extra_roots=locations)
     except InvalidRegistryNameError as exc:
-        console.print(f"[red]✗[/red] {escape(exc)}")
+        err_console.print(f"[red]✗[/red] {escape(exc)}")
         raise typer.Exit(code=1) from exc
 
 
@@ -521,7 +523,7 @@ def _load_bindings_or_exit(policy: Path) -> list[RetentionBinding]:
         _refuse(f"{POLICY_UNAVAILABLE}: retention policy {policy} cannot be read: {exc}")
     except ValueError as exc:
         # The ValidationError text quotes the file's own values: never Rich markup.
-        console.print(f"[red]✗[/red] {escape(str(exc))}", soft_wrap=True)
+        err_console.print(f"[red]✗[/red] {escape(str(exc))}", soft_wrap=True)
         raise typer.Exit(code=1) from exc
     except (OSError, yaml.YAMLError, RecursionError) as exc:
         _refuse(f"{POLICY_UNAVAILABLE}: retention policy {policy} cannot be read: {exc}")
@@ -533,7 +535,7 @@ def _load_options_or_exit(policy: Path) -> SweepOptions:
     except RetentionPolicyFileError as exc:  # a FIFO, device or oversized entry
         _refuse(f"{POLICY_UNAVAILABLE}: retention policy {policy} cannot be read: {exc}")
     except ValueError as exc:
-        console.print(f"[red]✗[/red] {escape(str(exc))}", soft_wrap=True)
+        err_console.print(f"[red]✗[/red] {escape(str(exc))}", soft_wrap=True)
         raise typer.Exit(code=1) from exc
     except (OSError, yaml.YAMLError, RecursionError) as exc:
         _refuse(f"{POLICY_UNAVAILABLE}: retention policy {policy} cannot be read: {exc}")
@@ -751,7 +753,7 @@ def _build_plan(
         try:
             wanted = RetentionAction(action_filter)
         except ValueError as exc:
-            console.print(
+            err_console.print(
                 f"[red]✗[/red] unknown action {escape(repr(action_filter))}; "
                 "expected expire-metadata | purge | crypto-shred"
             )
@@ -792,7 +794,7 @@ def _build_plan(
 
 
 def _records_table(records: list[RetentionActionRecord], title: str) -> Table:
-    table = Table(title=title)
+    table = Table(title=escape(title))  # names the registry
     table.add_column("item")
     table.add_column("binding")
     table.add_column("action")
@@ -820,6 +822,17 @@ EXIT_INCOMPLETE = 4
 
 def _left_behind(records: list[RetentionActionRecord]) -> list[str]:
     return sorted({store for r in records for store in r.not_erased or ()})
+
+
+def _nothing_to_check(sweep: _Sweep) -> list[str]:
+    """What the sweep could not check, so "nothing due" does not read as checked."""
+    lines: list[str] = []
+    if not sweep.bindings:
+        there = "lists none for this run" if sweep.files.policy.exists() else "does not exist"
+        lines.append(f"there is no retention binding to apply: {sweep.files.policy} {there}")
+    if sweep.unreadable:
+        lines.append(f"{len(sweep.unreadable)} capsule(s) could not be read and are not swept")
+    return lines
 
 
 def _emit_records(
@@ -852,6 +865,7 @@ def _emit_records(
             err=True,
         )
     notice = sweep.notice(registry)
+    unchecked = _nothing_to_check(sweep)
     if json_out:
         payload = plan_record(
             registry, mode, records, excluded, sweep.options, sweep.capture_capsules,
@@ -860,7 +874,11 @@ def _emit_records(
         if left := _left_behind([*records, *(late or [])]):
             payload["not_erased"] = left
         typer.echo(json.dumps(payload, indent=2))
+        for line in unchecked:
+            typer.echo(f"Warning: {line}", err=True)
         return
+    for line in unchecked:
+        console.print(f"[yellow]Warning:[/yellow] {escape(line)}", soft_wrap=True)
     if not records:
         console.print("[green]Nothing due:[/green] no binding matches a due item.")
     else:
@@ -876,7 +894,7 @@ def _emit_records(
             )
         )
     if notice is not None:
-        console.print(f"[yellow]Note:[/yellow] {notice}")
+        console.print(f"[yellow]Note:[/yellow] {escape(notice)}")
     unknown_note = _unknown_subjects_note(sweep)
     if unknown_note is not None:
         console.print(f"[yellow]Note:[/yellow] {escape(unknown_note)}", soft_wrap=True)
@@ -1094,7 +1112,7 @@ def apply_cmd(
                 retention_months_from_env() if needs_shred else DEFAULT_RETENTION_MONTHS
             )
         except ValueError as exc:
-            console.print(f"[red]✗[/red] {escape(str(exc))}")
+            err_console.print(f"[red]✗[/red] {escape(str(exc))}")
             raise typer.Exit(code=1) from exc
     if needs_shred:  # before the question: the answer may destroy a key
         typer.echo(
@@ -1104,12 +1122,12 @@ def apply_cmd(
 
     if not dry_run and due_count > 0 and not yes:
         console.print(
-            f"[yellow]{due_count} due item(s)[/yellow] would be acted on "
-            f"({len(plan) - due_count} held/errored). "
+            f"[yellow]{escape(due_count)} due item(s)[/yellow] would be acted on "
+            f"({escape(len(plan) - due_count)} held/errored). "
             "Run with --dry-run to preview."
         )
         if not typer.confirm(f"Apply {due_count} retention action(s)?"):
-            console.print("[red]Aborted:[/red] no action taken.")
+            err_console.print("[red]Aborted:[/red] no action taken.")
             raise typer.Exit(code=1)
 
     dek_store: DEKStore | None = None
@@ -1250,9 +1268,9 @@ def apply_cmd(
     if not dry_run and not json_out:
         applied = sum(1 for r in records if r.outcome is SweepOutcome.APPLIED)
         console.print(
-            f"[green]Sweep complete:[/green] {applied} applied, "
-            f"{len(records) - applied} skipped/deferred/errored. "
-            f"Evidence appended to {resolve_audit_log_path()}."
+            f"[green]Sweep complete:[/green] {escape(applied)} applied, "
+            f"{escape(len(records) - applied)} skipped/deferred/errored. "
+            f"Evidence appended to {escape(resolve_audit_log_path())}."
         )
     if left:
         typer.echo(
@@ -1369,6 +1387,8 @@ def status_cmd(
         sweep.bindings, sweep.acted, sweep.excluded, sweep.items, sweep.options, refused, now
     )
     notice = sweep.notice(registry)
+    for line in _nothing_to_check(sweep):  # stderr: stdout may be the JSON
+        typer.echo(f"Warning: {line}", err=True)
     if json_out:
         payload = status_record(
             registry, sweep.options, sweep.capture_capsules, rows, sweep.unknown_subjects()
@@ -1376,10 +1396,10 @@ def status_cmd(
         typer.echo(json.dumps(payload, indent=2))
         return
     if not rows:
-        console.print(f"No enabled retention bindings for registry '{registry}'.")
+        console.print(f"No enabled retention bindings for registry '{escape(registry)}'.")
         return
     show_excluded = notice is not None
-    table = Table(title=f"Retention status — registry '{registry}'")
+    table = Table(title=f"Retention status — registry '{escape(registry)}'")
     table.add_column("binding")
     table.add_column("action")
     table.add_column("due now")
@@ -1390,15 +1410,16 @@ def status_cmd(
         table.add_column("excluded")  # capture capsules apply does not act on
     table.add_column("next due")
     for row in rows:
-        cells = [str(row["binding_id"]), str(row["action"]), str(row["due_now"]), str(row["held"])]
+        binding_id = escape(row["binding_id"])  # written in the policy file
+        cells = [binding_id, str(row["action"]), str(row["due_now"]), str(row["held"])]
         if refused:
             cells.append(str(row["due_now_refused"]))
         if show_excluded:
             cells.append(str(row["excluded_capture_capsules"]))
-        table.add_row(*cells, str(row["next_due_at"] or "-"))
+        table.add_row(*cells, escape(row["next_due_at"] or "-"))
     console.print(table)
     if notice is not None:
-        console.print(f"[yellow]Note:[/yellow] {notice}")
+        console.print(f"[yellow]Note:[/yellow] {escape(notice)}")
     unknown_note = _unknown_subjects_note(sweep)
     if unknown_note is not None:
         console.print(f"[yellow]Note:[/yellow] {escape(unknown_note)}", soft_wrap=True)
@@ -1441,7 +1462,7 @@ def explain_cmd(
     items = enumerate_capsules(resolved_dir)
     item = next((i for i in items if i.item_id == capsule_id), None)
     if item is None:
-        console.print(
+        err_console.print(
             f"[red]✗[/red] capsule {escape(repr(capsule_id))} not found in {escape(resolved_dir)}"
         )
         raise typer.Exit(code=1)
@@ -1468,14 +1489,20 @@ def explain_cmd(
     if json_out:
         typer.echo(json.dumps(payload, indent=2))
         return
-    console.print(f"Capsule [bold]{capsule_id}[/bold] (created {item.created_at.isoformat()})")
+    console.print(
+        f"Capsule [bold]{escape(capsule_id)}[/bold] (created "
+        f"{escape(item.created_at.isoformat())})"
+    )
     if not payload["swept_by_apply"]:
         console.print(
             "  [yellow]Not acted on by `nova retention apply`:[/yellow] capture capsule "
-            f"(capsule.yaml); set `include_capture_capsules: true` in {files.policy}."
+            f"(capsule.yaml); set `include_capture_capsules: true` in {escape(files.policy)}."
         )
     if hold_ids:
-        console.print(f"  [yellow]Active legal holds:[/yellow] {hold_ids} — deletion blocked")
+        console.print(
+            f"  [yellow]Active legal holds:[/yellow] {escape(hold_ids)} — deletion "
+            f"blocked"
+        )
     for hold in bound:
         console.print(
             f"  [yellow]Held by a retention binding:[/yellow] {escape(hold.hold_id)} "
@@ -1492,7 +1519,7 @@ def explain_cmd(
             highlight=False,
         )
     if locked_until is not None:
-        console.print(f"  [yellow]WORM locked until:[/yellow] {locked_until.isoformat()}")
+        console.print(f"  [yellow]WORM locked until:[/yellow] {escape(locked_until.isoformat())}")
     if lock is not None and lock.run_id is None:
         console.print(f"  {escape(lock.reason(capsule_id))}", soft_wrap=True)
     if item.expired:
@@ -1503,6 +1530,6 @@ def explain_cmd(
     for m in matched:
         marker = "[red]due now[/red]" if m["due_now"] else "not yet due"
         console.print(
-            f"  binding [bold]{m['binding_id']}[/bold] -> {m['action']} "
-            f"at {m['due_at']} ({marker})"
+            f"  binding [bold]{escape(m['binding_id'])}[/bold] -> {escape(m['action'])} "
+            f"at {escape(m['due_at'])} ({marker})"
         )

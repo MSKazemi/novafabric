@@ -539,3 +539,21 @@ def test_converse_media_above_the_cap_is_a_reference_without_bytes(
     assert [m["blob_ref"] for _, m in iter_media_parts(tmp_path / RUN_ID)] == (
         [None] * len(INLINE)
     )
+
+
+def test_a_long_exception_text_is_redacted_before_it_is_cut() -> None:
+    from novafabric.capture.hooks._bedrock import (
+        BEDROCK_CONVERSE_STREAM_SURFACE,
+        Folded,
+        apply_response,
+    )
+
+    start = "postgres://app:" + "pw" * 12
+    # Not JSON; the 1024th character is the last one of the password.
+    payload = "x" * (1023 - len(start)) + " " + start + "@db.internal/prod"
+    record: dict[str, Any] = {}
+    folded = Folded(exception={"headers": {":exception-type": "e"}, "payload": payload})
+    apply_response(record, BEDROCK_CONVERSE_STREAM_SURFACE, folded)
+
+    assert len(record["error"]["message"]) <= 1024
+    assert "pwpw" not in record["error"]["message"]

@@ -6,6 +6,7 @@ the subject itself. Memberships are grants like role rows: they go with them.
 from __future__ import annotations
 
 import json
+import sqlite3
 import time
 from pathlib import Path
 from typing import Any
@@ -120,8 +121,6 @@ def test_a_deprovisioned_subjects_oidc_token_is_refused(
 def test_an_unreadable_identity_store_refuses_an_oidc_token(
     tmp_path: Path, rsa_key: RSAPrivateKey, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    import sqlite3
-
     def _boom(*_a: object, **_k: object) -> bool:
         raise sqlite3.OperationalError("database is locked")
 
@@ -152,3 +151,102 @@ def test_deprovisioning_removes_the_subjects_memberships(
     assert len(workspace_store.list_memberships(principal="bob@example.com", db_path=db)) == 2
     audit = (tmp_path / "dash.jsonl").read_text()
     assert audit.count('"revoke_membership"') == 2
+
+
+# -- a `sub` that is the SCIM externalId, not the userName --------------------
+
+EXTERNAL = "00u1a2b3c4"
+
+
+def _status(client: TestClient, key: RSAPrivateKey, subject: str = EXTERNAL) -> int:
+    return client.get("/v0/assets", headers=_oidc(key, subject)).status_code
+
+
+@pytest.mark.parametrize("remove", [_deactivate, _delete], ids=["deactivate", "delete"])
+def test_a_sub_that_is_the_external_id_is_refused_after_deprovisioning(
+    tmp_path: Path, rsa_key: RSAPrivateKey, remove: Any
+) -> None:
+    client = _client(tmp_path)
+    user = scim_store.create_user(USER, external_id=EXTERNAL, db_path=_db(tmp_path))
+    assert _status(client, rsa_key) == 200
+
+    remove(client, user.id)
+
+    assert _status(client, rsa_key) == 401
+    assert _status(client, rsa_key, "00u-somebody-else") == 200
+
+
+def test_an_active_user_with_the_same_external_id_lets_the_sub_through(
+    tmp_path: Path, rsa_key: RSAPrivateKey
+) -> None:
+    client = _client(tmp_path)
+    old = scim_store.create_user(USER, external_id=EXTERNAL, db_path=_db(tmp_path))
+    _delete(client, old.id)
+    assert _status(client, rsa_key) == 401
+
+    scim_store.create_user("alice.new@example.com", external_id=EXTERNAL, db_path=_db(tmp_path))
+
+    assert _status(client, rsa_key) == 200
+
+
+def test_an_external_id_never_blocks_a_stored_active_user_name(
+    tmp_path: Path, rsa_key: RSAPrivateKey
+) -> None:
+    client = _client(tmp_path)
+    scim_store.create_user("bob@example.com", db_path=_db(tmp_path))
+    other = scim_store.create_user(USER, external_id="bob@example.com", db_path=_db(tmp_path))
+
+    _deactivate(client, other.id)
+
+    assert _status(client, rsa_key, "bob@example.com") == 200
+
+
+def test_the_external_id_of_a_refused_inactive_create_is_blocked(
+    tmp_path: Path, rsa_key: RSAPrivateKey
+) -> None:
+    client = _client(tmp_path)
+    response = client.post(
+        "/scim/v2/Users",
+        headers=_SCIM,
+        json={
+            "schemas": ["urn:ietf:params:scim:schemas:core:2.0:User"],
+            "userName": "alice ",
+            "externalId": EXTERNAL,
+            "active": False,
+        },
+    )
+    assert response.status_code == 400, response.text
+
+    assert _status(client, rsa_key) == 401
+
+
+def test_a_subject_is_matched_by_external_id(tmp_path: Path) -> None:
+    db = _db(tmp_path)
+    user = scim_store.create_user(USER, external_id=EXTERNAL, db_path=db)
+    scim_store.update_user(user.id, changes={"active": False}, db_path=db)
+
+    assert scim_store.is_deprovisioned(EXTERNAL, db_path=db)
+    assert not scim_store.is_deprovisioned("", db_path=db)
+
+
+def test_a_tombstone_table_without_external_id_is_read_and_then_extended(
+    tmp_path: Path,
+) -> None:
+    db = _db(tmp_path)
+    conn = sqlite3.connect(db)
+    conn.execute(
+        "CREATE TABLE scim_user_tombstones ("
+        " user_name TEXT PRIMARY KEY, user_id TEXT NOT NULL, deleted_at TEXT NOT NULL)"
+    )
+    conn.execute("INSERT INTO scim_user_tombstones VALUES ('gone@example.com', 'x', 'y')")
+    conn.commit()
+    conn.close()
+
+    assert not scim_store.is_deprovisioned(EXTERNAL, db_path=db)
+    assert scim_store.is_deprovisioned("gone@example.com", db_path=db)
+
+    user = scim_store.create_user(USER, external_id=EXTERNAL, db_path=db)
+    assert scim_store.delete_user(user.id, db_path=db)
+
+    assert scim_store.is_deprovisioned(EXTERNAL, db_path=db)
+    assert scim_store.is_deprovisioned("gone@example.com", db_path=db)

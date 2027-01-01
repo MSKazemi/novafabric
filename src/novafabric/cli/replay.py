@@ -282,7 +282,12 @@ def replay_cmd(
                      intercepted: they run live; the connections replay can
                      observe are reported, not blocked. One that a served
                      model reply asked for is named ([LIVE]), and the
-                     fidelity verdict is then not `faithful`
+                     fidelity verdict is then not `faithful`. MCP requests
+                     other than tools/call, smolagents remote code executors
+                     and Ray submissions also run live; they are named
+                     ([LIVE]) and do not change the verdict. A remote agent
+                     reached through the A2A SDK client, LangGraph RemoteGraph
+                     or a wrapped Bedrock agent client is refused
       forensic     — read-only: inspects the capsule, runs nothing
       semantic     — does not re-run: scores how similar the recorded LLM
                      responses are to each other (0.0-1.0). Bounded: at most
@@ -291,7 +296,8 @@ def replay_cmd(
                      score and it exits 1. With fewer than 2 responses, or
                      none with text, there is no score either (exit 0)
       exact        — does not re-run: reports whether a byte-exact re-run is
-                     possible (deterministic env.lock, seeds, no schema drift)
+                     possible (deterministic env.lock, seeds, no schema drift, no
+                     sign that calls were not captured)
       intervention — experimental: substitute one captured event per an
                      InterventionSpec, re-execute downstream under mocked
                      semantics, emit a diffable counterfactual capsule (a
@@ -557,7 +563,7 @@ def replay_cmd(
     result_path = base / result.replay_id
     console.print(
         f"{status_icon} Replay written: {escape(str(result_path))}  "
-        f"(replay_id={result.replay_id}  mode={result.mode})",
+        f"(replay_id={escape(result.replay_id)}  mode={escape(result.mode)})",
         soft_wrap=True,
     )
 
@@ -566,7 +572,7 @@ def replay_cmd(
     if result.mode == "exact" and result.exact_eligible is not None:
         if result.exact_eligible:
             console.print(
-                f"  eligible for exact replay ({result.exact_hash_count or 0} "
+                f"  eligible for exact replay ({escape(result.exact_hash_count or 0)} "
                 "model request(s) with inputs)"
             )
         else:
@@ -615,11 +621,11 @@ def replay_cmd(
         )
         console.print(
             "  tool calls (MCP call_tool, record.tool, ADK, Agents SDK, LangChain, Pydantic AI): "
-            f"{result.tool_calls_mocked} of "
-            f"{result.tool_calls_available or 0} served, "
-            f"{result.tool_calls_live or 0} live, "
-            f"{result.tool_calls_unmatched or 0} unmatched; "
-            f"{not_intercepted} recorded on surfaces replay does not intercept"
+            f"{escape(result.tool_calls_mocked)} of "
+            f"{escape(result.tool_calls_available or 0)} served, "
+            f"{escape(result.tool_calls_live or 0)} live, "
+            f"{escape(result.tool_calls_unmatched or 0)} unmatched; "
+            f"{escape(not_intercepted)} recorded on surfaces replay does not intercept"
         )
         contract = result.replay_contract or {}
         echoed = (contract.get("tool_calls_mocked_by_source") or {}).get("model-request-echo")
@@ -627,7 +633,7 @@ def replay_cmd(
             # ADR-0306 r3: results the record did not keep, recovered from the
             # next recorded model request under the recorded digest.
             console.print(
-                f"  {echoed} of the served tool results came from the next recorded "
+                f"  {escape(echoed)} of the served tool results came from the next recorded "
                 "model request (matched to the recorded result digest)"
             )
         # Name every tool call that ran live, as the dry run names each [LIVE] call.
@@ -686,6 +692,7 @@ def replay_cmd(
         _print_network(
             contract, blocked=(result.hermetic or {}).get("mechanism") == "landlock"
         )
+        _print_live_reach(contract.get("live_reach"))
         if result.hermetic is not None:
             _print_hermetic(result.hermetic)
     masking_failed = (result.error or {}).get("type") == MASKING_ERROR_TYPE
@@ -705,7 +712,7 @@ def replay_cmd(
     if result.divergence_reason:
         colour = "red" if result.status == "failure" else "yellow"
         said = visible(result.divergence_reason)
-        console.print(f"  [{colour}]divergence: {escape(said)}[/{colour}]")
+        console.print(f"  [{escape(colour)}]divergence: {escape(said)}[/{escape(colour)}]")
     if permissive and result.mode == "mocked":
         contract = result.replay_contract or {}
         _print_model_calls(
@@ -720,6 +727,7 @@ def replay_cmd(
             int(result.intervention.get("model_calls_refused") or 0),
             [str(m) for m in result.intervention.get("model_call_messages") or []],
         )
+        _print_live_reach(result.intervention.get("live_reach"))
 
     if result.env_warnings:
         for w in result.env_warnings:
@@ -907,6 +915,19 @@ def _print_network(contract: dict[str, Any], *, blocked: bool = False) -> None:
             "file activity is not observed",
             markup=False, highlight=False,
         )
+
+
+def _print_live_reach(reached: Any) -> None:
+    """What the re-run used that replay neither serves nor refuses (``_live_reach``)."""
+    if not reached:
+        return
+    console.print(
+        visible(
+            f"  ⚠ [LIVE] reached by the re-run, not served from the capsule: "
+            f"{', '.join(str(name) for name in reached)}"
+        ),
+        style="yellow", markup=False, highlight=False,
+    )
 
 
 def _print_unserved_network(contract: dict[str, Any]) -> None:

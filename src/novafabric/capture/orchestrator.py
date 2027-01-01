@@ -1118,7 +1118,7 @@ class CaptureOrchestrator:
             merge_workload_drops(capsule_dir, _event_recorder)
             collect_active_hooks(capsule_dir)  # a late report is evidence of nothing here
             _health_seen.append(_event_recorder.drop_counts)
-            _event_recorder.finalize_health()
+            writer.health_unwritten = _event_recorder.finalize_health()
 
         def _write_late_evidence() -> None:
             _write_capture_health()

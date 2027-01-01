@@ -20,6 +20,7 @@ from novafabric._capsule_fs import CapsuleEntryError
 from novafabric._oneline import visible_verdict
 from novafabric.capsule._manifest_write import SealedCapsuleError
 from novafabric.cli._capsule_check import require_readable_capsule, warn_skipped_lines
+from novafabric.cli._path_arg import require_choice
 from novafabric.cli._sealed_output import refuse_default_output
 from novafabric.energy._attribution import (
     EnergySamplesError,
@@ -222,6 +223,7 @@ def report(
 
     Exits 3 when a line cannot be read, so the listing is never partial.
     """
+    require_choice(output_format, "--format", ("table", "json"))
     _require_readable(capsule_dir, "nova energy report", deciding=False)
     try:
         receipts = load_receipts_strict(capsule_dir)

@@ -207,7 +207,8 @@ class TestAutoGenImportError:
             import novafabric.adapters.autogen as _m
             importlib.reload(_m)
 
-            with pytest.raises(ImportError, match="autogen"):
+            # The distribution that ships `import autogen`, not the pyautogen proxy.
+            with pytest.raises(ImportError, match=r"pip install autogen$"):
                 _m.wrap_agent(MagicMock())
 
 

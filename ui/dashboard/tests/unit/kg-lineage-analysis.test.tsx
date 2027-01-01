@@ -186,14 +186,14 @@ describe('blast radius', () => {
 
   it('asks what the entity affects by default, and lists the entities by kind and name', async () => {
     kgBlastRadius.mockResolvedValue({
-      ok: true, entity: 'model:m-1', direction: 'downstream', max_depth: 6, entity_known: true, truncated: false,
+      ok: true, entity: 'model:m-1', direction: 'upstream', max_depth: 6, entity_known: true, truncated: false,
       count: 2, entities: [{ kind: 'dataset', ref: 'd-1' }, { kind: 'run', ref: 'r-9' }],
     });
     render(<LineageAnalysisPanel runIds={[]} />);
     fill();
     press('Trace');
     await waitFor(() =>
-      expect(kgBlastRadius).toHaveBeenCalledWith({ capsule_path: 'run-1', entity: 'model:m-1', upstream: false, max_depth: 6 }),
+      expect(kgBlastRadius).toHaveBeenCalledWith({ capsule_path: 'run-1', entity: 'model:m-1', upstream: true, max_depth: 6 }),
     );
     expect(await screen.findByText('model:m-1 affects 2 entities.')).toBeInTheDocument();
     const table = screen.getByRole('table', { name: 'Entities that model:m-1 affects' });
@@ -202,14 +202,14 @@ describe('blast radius', () => {
 
   it('asks where the entity comes from when that direction is chosen', async () => {
     kgBlastRadius.mockResolvedValue({
-      ok: true, entity: 'model:m-1', direction: 'upstream', max_depth: 6, entity_known: true, truncated: false,
+      ok: true, entity: 'model:m-1', direction: 'downstream', max_depth: 6, entity_known: true, truncated: false,
       count: 1, entities: [{ kind: 'dataset', ref: 'train-set' }],
     });
     render(<LineageAnalysisPanel runIds={[]} />);
     fill();
     choose('Where it comes from');
     press('Trace');
-    await waitFor(() => expect(kgBlastRadius).toHaveBeenCalledWith(expect.objectContaining({ upstream: true })));
+    await waitFor(() => expect(kgBlastRadius).toHaveBeenCalledWith(expect.objectContaining({ upstream: false })));
     expect(await screen.findByText('model:m-1 comes from 1 entity.')).toBeInTheDocument();
     expect(screen.getByRole('table', { name: 'Entities that model:m-1 comes from' })).toBeInTheDocument();
   });
@@ -238,7 +238,7 @@ describe('blast radius', () => {
 
   it('says that the entity affects nothing when it is known and the list is empty', async () => {
     kgBlastRadius.mockResolvedValue({
-      ok: true, entity: 'model:m-1', direction: 'downstream', max_depth: 6, entity_known: true, truncated: false,
+      ok: true, entity: 'model:m-1', direction: 'upstream', max_depth: 6, entity_known: true, truncated: false,
       count: 0, entities: [],
     });
     render(<LineageAnalysisPanel runIds={[]} />);
@@ -413,9 +413,12 @@ describe('the command each analysis stands for', () => {
     expect(screen.getByTestId('analysis-command')).toHaveTextContent('nova kg detect run-1 --top 5');
     choose('Blast radius');
     type('Entity', 'model:m');
-    choose('Where it comes from');
     expect(screen.getByTestId('analysis-command')).toHaveTextContent(
       'nova kg blast-radius run-1 --entity model:m --upstream --max-depth 6',
+    );
+    choose('Where it comes from');
+    expect(screen.getByTestId('analysis-command')).toHaveTextContent(
+      'nova kg blast-radius run-1 --entity model:m --max-depth 6',
     );
   });
 });

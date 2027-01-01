@@ -6,7 +6,10 @@ same blast-radius node set as the recursive-CTE path in ``LineageStore``.
 """
 from __future__ import annotations
 
+import random
 from pathlib import Path
+
+import pytest
 
 from novafabric.lineage._index import HotLineageIndex
 from novafabric.lineage._store import LineageStore
@@ -248,3 +251,54 @@ def test_eviction_does_not_scan_every_edge() -> None:
         index.add_edge(f"x{i}", f"y{i}", "consumed")  # every add evicts
     assert time.perf_counter() - started < 3.0
     assert index.node_count <= 3000
+
+
+# --- an evicted node that comes back is still missing what it lost ---
+
+def test_an_evicted_node_named_again_is_still_incomplete() -> None:
+    index = HotLineageIndex(max_nodes=2)
+    index.add_edge("A", "X", "consumed")
+    index.add_edge("B", "C", "consumed")  # evicts A, then X
+    index.add_edge("X", "D", "consumed")  # X is back, without A
+    assert index.has_node("X")
+    assert not index.is_complete_for("X")
+    assert not index.is_complete_for("D")
+    assert index.query_blast_radius_by_node_id("D") == []
+
+
+def test_a_source_evicted_by_its_own_edge_is_a_miss() -> None:
+    index = HotLineageIndex(max_nodes=1)
+    index.add_edge("A", "B", "consumed")
+    assert index.has_node("B") and not index.has_node("A")
+    assert not index.is_complete_for("B")
+    assert index.query_blast_radius_by_node_id("B") == []
+
+
+def test_forgetting_old_losses_never_completes_a_node() -> None:
+    index = HotLineageIndex(max_nodes=2)
+    for i in range(10):
+        index.add_edge(f"s{i}", f"t{i}", "consumed")
+    index.add_edge("t0", "late", "consumed")  # t0 lost s0 long ago
+    assert not index.is_complete_for("late")
+
+
+@pytest.mark.parametrize("max_nodes", [2, 3, 5, 8, 40])
+def test_a_complete_answer_is_the_whole_answer(max_nodes: int) -> None:
+    rng = random.Random(max_nodes)
+    for _ in range(200):
+        index = HotLineageIndex(max_nodes=max_nodes)
+        sources: dict[str, set[str]] = {}
+        for _ in range(rng.randrange(1, 30)):
+            a, b = sorted(rng.sample(range(10), 2))
+            index.add_edge(f"n{a}", f"n{b}", "consumed")
+            sources.setdefault(f"n{b}", set()).add(f"n{a}")
+            node = f"n{rng.randrange(10)}"
+            if index.is_complete_for(node, depth=20):
+                truth: set[str] = set()
+                todo = [node]
+                while todo:
+                    for source in sources.get(todo.pop(), set()) - truth:
+                        truth.add(source)
+                        todo.append(source)
+                got = index.query_blast_radius_by_node_id(node, depth=20)
+                assert {r["node_id"] for r in got} == truth

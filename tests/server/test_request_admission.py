@@ -125,6 +125,7 @@ def test_a_role_refusal_is_unchanged(tmp_path: Path) -> None:
         headers={**JSON, "authorization": f"Bearer {key}"},
     )
     assert answer.status == 403, answer.body
+    assert answer.reads == 0, "a refused role must not get its body read"
 
 
 def test_a_declared_length_over_the_limit_is_answered_413(tmp_path: Path) -> None:

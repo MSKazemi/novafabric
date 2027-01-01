@@ -43,6 +43,7 @@ invite double-recording.
 """
 from __future__ import annotations
 
+import asyncio
 import functools
 import hashlib
 import inspect
@@ -55,7 +56,7 @@ import time
 from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timezone
-from typing import Any, Protocol, TypeVar, overload
+from typing import Any, Protocol, TypeVar, cast, overload
 
 from novafabric.capture._content_policy import withholds_content
 from novafabric.capture._content_projection import NOT_RECORDED_TEXT, WITHHELD_TEXT
@@ -452,8 +453,11 @@ def wrap_retriever(
     and exception messages are included only at ``forensic``/``air_gapped``
     capture level (ADR-0209 D5.2).
 
-    Sync callables only in v0; an async variant is future design. Outside a
-    capture run the wrapper adds one no-op call per phase and nothing else.
+    A coroutine that *fn* returns (an async retriever) is recorded when it is
+    awaited: ``completed`` or ``failed`` then, not when it is made. Another
+    awaitable, or an async generator, is returned as it is and only ``started``
+    is recorded. Outside a capture run the wrapper adds one no-op call per phase
+    and nothing else.
 
     Usage (LangChain retriever / DSPy Retrieve)::
 
@@ -462,23 +466,15 @@ def wrap_retriever(
         docs = search("what changed in v0.63?")
     """
 
-    @functools.wraps(fn)
-    def _instrumented(*args: Any, **kwargs: Any) -> _R:
+    def _failed(exc: BaseException, t0: float) -> None:
         vector_retrieval(
-            vector_store, phase="started", operation=operation,
+            vector_store, phase="failed", operation=operation,
             collection=collection,
+            duration_ms=(time.monotonic() - t0) * 1000.0,
+            error=_retrieval_error(exc),
         )
-        t0 = time.monotonic()
-        try:
-            result = fn(*args, **kwargs)
-        except Exception as exc:
-            vector_retrieval(
-                vector_store, phase="failed", operation=operation,
-                collection=collection,
-                duration_ms=(time.monotonic() - t0) * 1000.0,
-                error=_retrieval_error(exc),
-            )
-            raise
+
+    def _completed(result: Any, t0: float) -> None:
         duration_ms = (time.monotonic() - t0) * 1000.0
         try:
             returned_count: int | None = len(result)
@@ -493,6 +489,34 @@ def wrap_retriever(
             duration_ms=duration_ms,
             documents=documents,
         )
+
+    async def _when_awaited(pending: Any) -> Any:
+        t0 = time.monotonic()
+        try:
+            result = await pending
+        except (Exception, asyncio.CancelledError) as exc:
+            _failed(exc, t0)
+            raise
+        _completed(result, t0)
+        return result
+
+    @functools.wraps(fn)
+    def _instrumented(*args: Any, **kwargs: Any) -> _R:
+        vector_retrieval(
+            vector_store, phase="started", operation=operation,
+            collection=collection,
+        )
+        t0 = time.monotonic()
+        try:
+            result = fn(*args, **kwargs)
+        except Exception as exc:
+            _failed(exc, t0)
+            raise
+        if inspect.iscoroutine(result):
+            return cast("_R", _when_awaited(result))
+        # Nothing has been retrieved yet, and how it ends cannot be seen from here.
+        if not (inspect.isawaitable(result) or inspect.isasyncgen(result)):
+            _completed(result, t0)
         return result
 
     return _instrumented

@@ -58,7 +58,11 @@ from novafabric.capture.hooks._sdk_streams import (
     SDK_HELPER_EXT,
 )
 from novafabric.capture.hooks._wire_body import GENERIC_WIRE_SURFACE, has_wire_response
-from novafabric.capture.record_roles import ROLE_TRANSPORT, classify_model_calls
+from novafabric.capture.record_roles import (
+    ROLE_TRANSPORT,
+    classify_model_calls,
+    is_api_proxy_record,
+)
 from novafabric.replay._contract import (
     NO_COVERAGE,
     NestedCoverage,
@@ -364,6 +368,8 @@ def is_intercepted_unserved(record: Any, records: Sequence[Any]) -> bool:
       and replay passes that helper through unless the capsule names it.
     """
     if not isinstance(record, Mapping) or refused_surface(record) is not None:
+        return False
+    if is_api_proxy_record(record):  # its client is not the one replay patches
         return False
     extensions = record.get("extensions")
     surface = extensions.get(API_SURFACE_EXT) if isinstance(extensions, Mapping) else None

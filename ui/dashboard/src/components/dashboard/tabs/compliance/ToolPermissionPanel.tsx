@@ -29,6 +29,8 @@ export default function ToolPermissionPanel({ runIds }: { runIds: string[] }) {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [events, setEvents] = useState<ToolPermissionEventRecord[] | null>(null);
+  // The run's total when the server listed only part of it; the chips count the listed ones.
+  const [truncatedOf, setTruncatedOf] = useState<number | null>(null);
   // The run the shown events or error are for: they show only while the field still
   // names that run, so one capsule's events (or its "none recorded") never sit under
   // another run's ID.
@@ -42,9 +44,12 @@ export default function ToolPermissionPanel({ runIds }: { runIds: string[] }) {
     setLoading(true);
     setError(null);
     setEvents(null);
+    setTruncatedOf(null);
     try {
       const res = await api.getToolPermissionEvents(id);
       setEvents(res.events);
+      const { events_total: total, events_truncated: truncated } = res as { events_total?: number; events_truncated?: boolean };
+      setTruncatedOf(truncated && typeof total === 'number' ? total : null);
     } catch (e) {
       setError((e as Error).message);
     } finally {
@@ -99,7 +104,11 @@ export default function ToolPermissionPanel({ runIds }: { runIds: string[] }) {
         <div className="space-y-2">
           <div className="flex items-center gap-3 text-[10px] text-[var(--color-text-faint)]">
             <span className="font-mono">for run {resultFor}</span>
-            <span>{events.length} event{events.length !== 1 ? 's' : ''}</span>
+            <span>
+              {truncatedOf === null
+                ? `${events.length} event${events.length !== 1 ? 's' : ''}`
+                : `${events.length} of ${truncatedOf} events listed; denied and escalated count the listed ones only`}
+            </span>
             {denied > 0 && <span className="text-[var(--color-status-failure)]">{denied} denied</span>}
             {escalated > 0 && <span className="text-[var(--color-status-pending)]">{escalated} escalated</span>}
           </div>

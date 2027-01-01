@@ -12,7 +12,8 @@ capsule's program; a capsule can only be re-run if it records a real argv:
   ``novafabric.capture.process_invocation``); such a capsule is re-run from that
   invocation, in the recorded working directory, **only when every guard in
   :data:`GUARDS` passes**. A capsule without the facet (every adapter capsule
-  written before it) is refused exactly as before.
+  written before it) is refused exactly as before. A capsule of a deployed-agent
+  adapter (``_deployed_agent``) is refused whether or not it has the facet.
 * ``capture_mode: otel-import`` -- built from OpenTelemetry spans; ``command`` is
   empty by design. Never re-run.
 * any other capsule whose ``command`` is empty or whose first element is a
@@ -34,6 +35,7 @@ from typing import Any, Literal
 
 from pydantic import ValidationError
 
+from novafabric.replay._deployed_agent import deployed_agent_adapter
 from novafabric.replay._errors import CapsuleNotReplayableError
 
 #: ``capture_mode`` values whose capsules never record a re-runnable argv in
@@ -276,6 +278,14 @@ def _assess(manifest: dict[str, Any]) -> ReexecutionPlan | _GuardFailure | str:
     command = _command(manifest)
     label = f" ({command[0]!r} is a label, not a program)" if command else ""
     if isinstance(capture_mode, str) and capture_mode in NON_REEXECUTABLE_CAPTURE_MODES:
+        agent = deployed_agent_adapter(manifest)
+        if capture_mode == ADAPTER_CAPTURE_MODE and agent is not None:
+            # Before the guards: they cannot tell that the re-run would invoke it.
+            return (
+                f"this capsule records a call to a deployed agent (adapter {agent}), "
+                "which mocked replay cannot serve, so re-running its process would "
+                "invoke the agent again"
+            )
         facet = _facet(manifest)
         if capture_mode == ADAPTER_CAPTURE_MODE and facet is not None:
             return _check_invocation(facet, home=Path(os.path.expanduser("~")))

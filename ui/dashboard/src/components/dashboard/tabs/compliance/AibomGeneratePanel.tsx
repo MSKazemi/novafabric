@@ -4,7 +4,8 @@ import { SuggestInput } from '../../../ui/SuggestInput';
 import { FIELD_EDGE } from '../../../../lib/fieldClass';
 import ActionGateNote, { useActionAvailability } from '../../../ui/ActionGateNote';
 import { FEATURE_CAPABILITY } from '../../../../lib/featureGate';
-import { novaCommand, placeholder } from '../../../../lib/shell';
+import { novaCommand } from '../../../../lib/shell';
+import { useCapsuleWord } from '../../../../lib/useCapsulePath';
 import { ErrorBox } from '../../helpers';
 import OperationStatus from '@/components/ui/OperationStatus';
 
@@ -17,6 +18,7 @@ export default function AibomGeneratePanel({ runIds }: { runIds: string[] }) {
   const [force, setForce] = useState(false);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const capsule = useCapsuleWord(runId, runIds);
   const [result, setResult] = useState<Awaited<ReturnType<typeof api.aibomGenerate>> | null>(null);
 
   function handleGenerate() {
@@ -146,7 +148,7 @@ export default function AibomGeneratePanel({ runIds }: { runIds: string[] }) {
 
           <p className="text-[10px] font-mono text-[var(--color-text-faint)]">
             $ {novaCommand('nova aibom generate', {
-              args: !all && runId.trim() ? [placeholder('capsule_dir')] : [],
+              args: !all && runId.trim() ? [capsule] : [],
               options: [all && '--all', force && '--force'],
             })}
           </p>

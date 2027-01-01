@@ -275,14 +275,14 @@ def chain_cmd(
     except _InputError as exc:
         err_console.print(f"[red]Error:[/red] {escape(str(exc))}", highlight=False)
         code = EXIT_USAGE
-    err_console.print(f"[dim]{BOUNDARY_LINE}[/dim]", highlight=False)
+    err_console.print(f"[dim]{escape(BOUNDARY_LINE)}[/dim]", highlight=False)
     raise typer.Exit(code)
 
 
 def _print_walk(verification: Any, shown: list[Any]) -> None:
     """Human rendering of a walk: verdicts, findings, then the hops shown."""
     verdict = "[green]ok[/green]" if verification.ok else "[red]BROKEN[/red]"
-    console.print(f"a2a_payment_chain: {verdict} ({verification.hop_count} hops)")
+    console.print(f"a2a_payment_chain: {verdict} ({escape(verification.hop_count)} hops)")
     for name in (
         "ordered",
         "no_broken_parent",
@@ -291,7 +291,7 @@ def _print_walk(verification: Any, shown: list[Any]) -> None:
         "continuous",
         "currency_consistent",
     ):
-        console.print(f"  {name}: {str(getattr(verification, name)).lower()}")
+        console.print(f"  {escape(name)}: {escape(str(getattr(verification, name)).lower())}")
     console.print("  moved_value: false")
     for finding in verification.findings:
         console.print(

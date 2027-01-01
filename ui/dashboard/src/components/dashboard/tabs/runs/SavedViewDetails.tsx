@@ -36,6 +36,11 @@ export function idWithheld(view: ServerSavedView): boolean {
   return view.cli_equivalent === '[REDACTED]';
 }
 
+/** Removing the record in a terminal. */
+export function viewRemoveCommand(viewId: string, viewsDir: string): string {
+  return novaCommand('nova view rm', { args: [viewId], options: [viewsDirOption(viewsDir)] });
+}
+
 /** An ISO time as `YYYY-MM-DD HH:MM:SS UTC`; a value that is not a time is shown as it is. */
 function at(iso: string): string {
   const ms = Date.parse(iso);
@@ -45,6 +50,7 @@ function at(iso: string): string {
 
 export default function SavedViewDetails({ view, viewsDir, id }: { view: ServerSavedView; viewsDir: string; id: string }) {
   const command = viewShowCommand(view.view_id, viewsDir);
+  const remove = viewRemoveCommand(view.view_id, viewsDir);
   const rows: Array<[string, string, boolean?]> = [
     ['Id', view.view_id, true],
     ['Name', view.name],
@@ -98,6 +104,11 @@ export default function SavedViewDetails({ view, viewsDir, id }: { view: ServerS
           <p className="text-[var(--color-text-faint)]">
             In a terminal the command also prints the display settings, who created the view and its file.
           </p>
+          <p className="text-[var(--color-text-muted)]">To delete it in a terminal:</p>
+          <div className="flex flex-wrap items-start gap-1.5">
+            <code data-testid="saved-view-remove-command" className="flex-1 min-w-0 font-mono text-[var(--color-text)] [overflow-wrap:anywhere]">{remove}</code>
+            <CopyButton text={remove} label="Copy delete command" />
+          </div>
           {viewsDirNote(viewsDir) && <p className="text-[var(--color-text-faint)]">{viewsDirNote(viewsDir)}.</p>}
         </>
       )}

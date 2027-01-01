@@ -106,6 +106,7 @@ jobs:
       image-digest: ${{ steps.image.outputs.digest }}
       git-sha: ${{ steps.source.outputs.git_sha }}
       attach: ${{ steps.decide.outputs.attach }}
+      manifest-sha256: ${{ steps.manifest.outputs.sha256 }}
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -288,12 +289,27 @@ jobs:
           # file must be equal; Chart.yaml is rewritten by `helm package --version`, so
           # its metadata is compared without the two version lines checked above.
           rm -rf chart-cmp && mkdir -p chart-cmp/published chart-cmp/source
+          # Helm drops each member's first directory, whatever it is named, so
+          # everything it would read must be under novafabric/, once, under one name.
+          tar -tzf "$chart" > chart-cmp/members
+          if grep -qv '^novafabric/' chart-cmp/members || grep -qF '\' chart-cmp/members \
+              || [ -n "$(sort chart-cmp/members | uniq -d)" ]; then
+            echo "::error::the chart archive holds a member outside novafabric/, twice or with a backslash"
+            exit 1
+          fi
           tar -xzf "$chart" -C chart-cmp/published
+          if [ -n "$(find chart-cmp/published ! -type f ! -type d -print -quit)" ]; then
+            echo "::error::the chart archive holds something that is not a file or directory"
+            exit 1
+          fi
           git archive "$TAG" deploy/helm/novafabric | tar -x -C chart-cmp/source
-          diff -r --exclude=Chart.yaml chart-cmp/source/deploy/helm/novafabric chart-cmp/published/novafabric
           helm show chart chart-cmp/source/deploy/helm/novafabric | grep -Ev '^(version|appVersion):|^  novafabric.ai/build-sha:' > chart-cmp/source.meta
           grep -Ev '^(version|appVersion):|^  novafabric.ai/build-sha:' chart.yaml > chart-cmp/published.meta
           diff chart-cmp/source.meta chart-cmp/published.meta
+          # Only the two root Chart.yaml files were compared above; one at any other
+          # depth is a file like the rest, and Helm would render what sits beside it.
+          rm chart-cmp/source/deploy/helm/novafabric/Chart.yaml chart-cmp/published/novafabric/Chart.yaml
+          diff -r chart-cmp/source/deploy/helm/novafabric chart-cmp/published/novafabric
           # Every container image the chart renders: ours must be exactly the image
           # checked above, by digest, and at least one must be ours. A reference by tag
           # is resolved now; a digest it pins must be the checked one.
@@ -456,6 +472,12 @@ jobs:
           echo "attach=$attach" >> "$GITHUB_OUTPUT"
           echo "attach=$attach"
 
+      # A job output cannot be written by another job; an artifact can be replaced by
+      # any job of the run, and later ones run the release. The signing job compares.
+      - name: Record the manifest's digest
+        id: manifest
+        run: echo "sha256=$(sha256sum out/release-manifest.json | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+
       - name: Keep the manifest for the signing job
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -565,6 +587,7 @@ jobs:
       attach: ${{ steps.decide.outputs.attach }}
       smoke: ${{ steps.decide.outputs.smoke }}
       previous: ${{ steps.previous.outputs.previous }}
+      sha256: ${{ steps.digest.outputs.sha256 }}
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -771,6 +794,14 @@ jobs:
           if-no-files-found: error
           retention-days: 30
 
+      # Recorded before the smoke job runs the release; see the manifest's digest above.
+      - name: Record the Compose bundle's digest
+        id: digest
+        if: steps.decide.outputs.smoke == 'true'
+        env:
+          FILE: ${{ steps.build.outputs.file }}
+        run: echo "sha256=$(sha256sum "compose/$FILE" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+
       - name: Keep the Compose bundle for the smoke and signing jobs
         if: steps.decide.outputs.smoke == 'true'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -862,6 +893,23 @@ jobs:
         with:
           name: compose-bundle
           path: out
+
+      - name: Refuse a file that changed since the job that made it
+        env:
+          SIGN_MANIFEST: ${{ needs.check.outputs.attach }}
+          SIGN_COMPOSE: ${{ needs.compose.result == 'success' && needs.compose-smoke.result == 'success' && needs.compose.outputs.attach || 'false' }}
+          MANIFEST_SHA256: ${{ needs.check.outputs.manifest-sha256 }}
+          COMPOSE_SHA256: ${{ needs.compose.outputs.sha256 }}
+          COMPOSE_FILE: ${{ needs.compose.outputs.file }}
+        run: |
+          set -euo pipefail
+          # An empty digest fails too: sha256sum finds no line to check.
+          if [ "$SIGN_MANIFEST" = "true" ]; then
+            echo "$MANIFEST_SHA256  out/release-manifest.json" | sha256sum --strict -c -
+          fi
+          if [ "$SIGN_COMPOSE" = "true" ]; then
+            echo "$COMPOSE_SHA256  out/$COMPOSE_FILE" | sha256sum --strict -c -
+          fi
 
       - name: Install cosign
         uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4

@@ -137,8 +137,8 @@ assets.jsonl          # assets this run consumed
 lineage.jsonl         # lineage edges derived at finalization
 replay.yaml           # per-tool replay policy used by `nova replay`
 redaction-proof.json  # proof secrets were scanned before storage
-inputs/               # stdin, files passed in
-outputs/              # stdout, stderr, files written out
+inputs/               # created empty; capture does not populate it
+outputs/              # stdout and stderr, not the files your command writes
 ```
 
 (Other files appear when a feature records them, for example `capture-health.json`,
@@ -253,7 +253,7 @@ and `exact` write none. To quantify
 what drifted between two executions, capture the run again and diff the two capsules:
 
 ```bash
-nova diff capsules/01KR9Q2AD… capsules/01KRB4F7…
+nova diff ~/.novafabric/capsules/01KR9Q2AD… ~/.novafabric/capsules/01KRB4F7…
 ```
 
 ---
@@ -360,13 +360,10 @@ OLLAMA_HOST=http://localhost:9900 python your_agent.py
 nova mcp-proxy -- python mcp_server.py
 ```
 
-Both proxies record into `--capsule-dir` if given, else `$NOVAFABRIC_CAPSULE_DIR`,
-else a fresh `./.novafabric/runs/<ulid>/` under the current directory (the start-up
-line prints the path). Note the different meaning: for the proxies
-`NOVAFABRIC_CAPSULE_DIR` names the capsule itself, while for `nova capture` it names
-the store that holds one capsule per run. If your shell exports it as a capture-store
-override, pass `--capsule-dir` to the proxy explicitly, or its records land in the
-store's root directory.
+Both proxies record into `--capsule-dir` if given. Without it, a proxy started inside a
+`nova capture` run records into that run's capsule; a `NOVAFABRIC_CAPSULE_DIR` you export
+yourself is read as the capture store, and the proxy makes a new capsule under it; with
+neither, it makes one under `./.novafabric/runs/<ulid>/` (the start-up line prints the path).
 
 **In-process** — for notebooks or embedded agents:
 
@@ -416,7 +413,7 @@ registry classifies known providers (OpenAI, Anthropic, Cohere, Together, Mistra
 Replicate, Bedrock, Ollama). Model calls seen by the hooks are recorded as JSONL using
 OTel GenAI attribute names, with `temperature`, `top_p` and `seed` when the request
 sets them. A call no hook sees — for example from a non-Python program or through
-`urllib.request` — is not recorded. A seed on every model call is one requirement of
+`http.client` used directly — is not recorded. A seed on every model call is one requirement of
 the `exact` mode, which checks eligibility and does not re-execute
 ([replay modes](../architecture/replay-modes.md#the-modes)).
 
@@ -453,8 +450,9 @@ needed. The tool's own execution is not a separate record.
 
 Both provider packages call the SDK through `with_raw_response` for a non-streaming
 call, which mocked replay does not serve, so default `mocked` replay refuses to start on
-this capsule. With `langchain-openai` the reply is not recorded either: the capsule holds
-the requests only.
+this capsule. With `langchain-openai` the reply is not recorded either at the default
+capture level: the capsule holds the requests, token counts and finish reasons, and the
+reply text and tool-call requests only for a run at `NOVA_CAPTURE_LEVEL=forensic`.
 Other frameworks are recorded only as far as the SDK calls they make are hooked.
 
 ---
@@ -468,7 +466,7 @@ For compliance, audits, or any situation where you need to keep evidence of what
 agent did — and verify the recorded run has not been altered since it was signed:
 
 ```bash
-nova export-evidence capsules/01KR9Q2AD… --output bundle.zip --key ~/.novafabric/keys/signing_key.pem
+nova export-evidence ~/.novafabric/capsules/01KR9Q2AD… --output bundle.zip --key ~/.novafabric/keys/signing_key.pem
 # ✓ evidence bundle written: bundle.zip (… bytes)
 ```
 
@@ -487,7 +485,7 @@ To also publish the DSSE envelope to the Rekor transparency log (requires
 
 ```bash
 export NOVA_REKOR_URL=https://rekor.sigstore.dev
-nova export-evidence capsules/01KR9Q2AD… --output bundle.zip --key ~/.novafabric/keys/signing_key.pem --sigstore
+nova export-evidence ~/.novafabric/capsules/01KR9Q2AD… --output bundle.zip --key ~/.novafabric/keys/signing_key.pem --sigstore
 # ✓ Rekor transparency log entry: 24296fb24b3c…
 # ✓ evidence bundle written: bundle.zip (… bytes)
 ```
@@ -506,7 +504,7 @@ opt-in; the bundle output is byte-for-byte unchanged without the flag):
 
 ```bash
 # Emit <bundle>.dsse.json alongside the ZIP (wraps the bundle manifest)
-nova export-evidence capsules/01KR9Q2AD… --output bundle.zip --key ~/.novafabric/keys/signing_key.pem --dsse
+nova export-evidence ~/.novafabric/capsules/01KR9Q2AD… --output bundle.zip --key ~/.novafabric/keys/signing_key.pem --dsse
 
 # Emit a SLSA v1 provenance attestation on a successful promotion (the asset must be registered)
 nova register examples/assets/model-basic.yaml
@@ -572,8 +570,12 @@ merkle_db: ~/.novafabric/novaseal-merkle.db
 ```bash
 nova capture python my_agent.py
 nova verify "${NOVAFABRIC_HOME:-$HOME/.novafabric}/capsules/01HXAY7M5JZ8R7K4P9DPBYK2WX/"
-# signature_ok=True, timestamp_ok=True, log_integrity_ok=True, ..., identity_trust=self-asserted
-# (timestamp_ok=None when no tsa_url is configured: no trusted time, still valid)
+# ✓ Signature (DSSE ECDSA P-256): OK
+# ✓ Merkle log inclusion: OK
+# ✓ Manifest binding (capsule.yaml == signed payload): OK
+# ✓ Evidence binding (per-file sha256): OK
+# Signer identity: SELF-ASSERTED local key (identity_trust=self-asserted)
+# (without a tsa_url the Timestamp line reads NOT PRESENT: no trusted time, still valid)
 ```
 
 > **Dashboard shortcut:** Open the dashboard's **Seal** tab and use the **Capsule
@@ -605,7 +607,7 @@ pip install 'novafabric[scale-kg]'   # adds kuzu>=0.11.3
 nova kg init                          # creates .nova/kg/nova_kg.kuzu
 
 # Ingest a captured run (positional capsule directory, not --capsule/capsule.yaml)
-nova kg ingest capsules/01KR9Q2AD…/
+nova kg ingest ~/.novafabric/capsules/01KR9Q2AD…/
 
 # Inspect what's in the graph
 nova kg status
@@ -675,8 +677,8 @@ nova kg build path/to/capsule/
 # 3. Attack-path query (lateral movement):
 nova kg attack-path path/to/capsule/ --from run:attacker --to dataset:aws_credentials
 
-# 4. Blast radius (what a poisoned model touched; --upstream for provenance):
-nova kg blast-radius path/to/capsule/ --entity model:suspect-model
+# 4. Blast radius (what depends on a model; without --upstream: what it depends on):
+nova kg blast-radius path/to/capsule/ --entity asset:local:suspect-model@1 --upstream
 ```
 
 You can also learn "normal" from a corpus of known-good runs and scan a suspect
@@ -875,14 +877,14 @@ or auditors.
 nova serve --experimental
 
 # OR use the CLI directly for automation
-nova export-ropa capsules/<run_id>/ \
+nova export-ropa ~/.novafabric/capsules/<run_id>/ \
   --output ropa.json \
   --controller-name "ACME Corp" \
   --controller-contact "dpo@acme.example"
 
-nova export-aibom capsules/<run_id>/ --output aibom.json
+nova export-aibom ~/.novafabric/capsules/<run_id>/ --output aibom.json
 
-nova export-nist-rmf capsules/<run_id>/ --output nist-rmf.json
+nova export-nist-rmf ~/.novafabric/capsules/<run_id>/ --output nist-rmf.json
 
 nova aibom status   # shows coverage across all capsules
 ```
@@ -1491,6 +1493,7 @@ nova safety-case export /tmp/nova-tour/case.json --format markdown
 
 nova safety-case verify /tmp/nova-tour/case.json --capsule $BASE
 # ✓ safety case OK: artifacts verified, case_hash matches, I1 holds
+# Note: case_hash is a self-hash, not a signature: whoever edits the case can recompute it. …
 
 nova safety-case export /tmp/nova-tour/case.json --format annex-iv --output annex-iv.md
 nova safety-case export /tmp/nova-tour/case.json --format nist-rmf --output nist-rmf.md

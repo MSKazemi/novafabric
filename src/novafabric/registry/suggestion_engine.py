@@ -49,6 +49,18 @@ def _refuse_damaged_model_calls(capsule_dir: Path) -> None:
             raise ValueError(f"model-calls.jsonl line {number} is not a JSON object")
 
 
+def _text(value: object, default: str = "") -> str:
+    """*value* when it is text, else *default*: a record field can hold anything."""
+    return value if isinstance(value, str) else default
+
+
+def _model_id_of(record: dict[str, Any]) -> str:
+    """The model a call record names: the response model, else the requested one."""
+    return _text(record.get("gen_ai.response.model")) or _text(
+        record.get("gen_ai.request.model")
+    )
+
+
 def _yaml_str(value: str) -> str:
     """Return *value* as a YAML scalar that parses back to exactly that string.
 
@@ -184,8 +196,8 @@ class SuggestionEngine:
         counts: dict[tuple[str, str], int] = {}
         # ADR-0305: count logical calls, not the wire hook's transport copies.
         for r in read_logical_model_calls(path):
-            system = r.get("gen_ai.system", "unknown")
-            model_id = r.get("gen_ai.response.model") or r.get("gen_ai.request.model", "")
+            system = _text(r.get("gen_ai.system"), "unknown")
+            model_id = _model_id_of(r)
             if model_id:
                 counts[(system, model_id)] = counts.get((system, model_id), 0) + 1
 
@@ -212,14 +224,14 @@ class SuggestionEngine:
 
         info: dict[str, dict[str, Any]] = {}
         for _, r in parse_jsonl_text(_read_stream(capsule_dir, "tool-calls.jsonl"))[0]:
-            name = r.get("tool_name", "")
+            name = _text(r.get("tool_name"))
             if not name:
                 continue
             if name not in info:
                 info[name] = {
                     "count": 0,
-                    "transport": r.get("transport", "unknown"),
-                    "provider": r.get("tool_provider", ""),
+                    "transport": _text(r.get("transport"), "unknown"),
+                    "provider": _text(r.get("tool_provider")),
                 }
             info[name]["count"] += 1
 
@@ -257,12 +269,14 @@ class SuggestionEngine:
         if not isinstance(manifest, dict):
             return []
 
-        command: list[str] = manifest.get("command", [])
+        command = manifest.get("command", [])
+        if not isinstance(command, list) or not all(isinstance(p, str) for p in command):
+            return []
         if not command:
             return []
 
         name = _infer_agent_name(command)
-        git_sha: str = manifest.get("git_commit_sha", "")
+        git_sha = _text(manifest.get("git_commit_sha"))
         top_model_info = self._top_model(capsule_dir)
         top_model = top_model_info[0] if top_model_info else None
         top_system = top_model_info[1] if top_model_info else None
@@ -292,8 +306,8 @@ class SuggestionEngine:
             return None
         counts: dict[tuple[str, str], int] = {}
         for r in read_logical_model_calls(path):
-            m = r.get("gen_ai.request.model", "")
-            s = r.get("gen_ai.system", "unknown")
+            m = _text(r.get("gen_ai.request.model"))
+            s = _text(r.get("gen_ai.system"), "unknown")
             if m:
                 counts[(m, s)] = counts.get((m, s), 0) + 1
         if not counts:
@@ -307,7 +321,7 @@ class SuggestionEngine:
             return []
         names: set[str] = set()
         for _, r in parse_jsonl_text(_read_stream(capsule_dir, "tool-calls.jsonl"))[0]:
-            n = r.get("tool_name", "")
+            n = _text(r.get("tool_name"))
             if n:
                 names.add(n)
         return sorted(names)

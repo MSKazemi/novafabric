@@ -180,11 +180,14 @@ def test_retention_does_not_take_its_age_from_the_copy(capsule: Path, kind: str)
 
 
 def test_retention_counts_an_emptied_seal_and_reads_a_sound_one(capsule: Path) -> None:
-    signed = sweep._signed_created_at(capsule)
-    assert signed is not None and signed.year == 2026 and signed < datetime.now(tz=timezone.utc)
-    (capsule / ".seal" / "manifest.dsse").unlink()
+    dated_capsule = capsule.parent / "dated"
+    manifest = {**corpus.manifest(), "created_at": "2020-03-01T00:00:00Z"}
+    corpus.seal(dated_capsule, corpus.write(dated_capsule, corpus.files(), manifest))
+    signed = sweep._signed_created_at(dated_capsule)
+    assert signed == datetime(2020, 3, 1, tzinfo=timezone.utc)  # read from the seal
+    (dated_capsule / ".seal" / "manifest.dsse").unlink()
     start = datetime.now(tz=timezone.utc)
-    dated = sweep._signed_created_at(capsule)
+    dated = sweep._signed_created_at(dated_capsule)
     assert dated is not None and dated >= start
 
 

@@ -4,17 +4,19 @@
  * Extracted verbatim from the former RunsTab monolith — behavior frozen.
  */
 import { clsx } from 'clsx';
-import { replayReportCounts } from './replayReport';
+import { replayReportCounts, replayReportGap } from './replayReport';
 import type { ReplayResult } from './types';
+import { wholePercent } from '../../../../lib/chartFormat';
 
 export function ForensicResultPane({ result }: { result: ReplayResult }) {
   const isDryRun = result.status === 'dry_run';
   const ok = result.status === 'success' || isDryRun;
   const reportCounts = replayReportCounts(isDryRun ? result.dry_run_report : null);
   const blockedCount = reportCounts.denied;
-  const statusColor = ok && (!isDryRun || blockedCount === 0)
+  const gap = isDryRun && !blockedCount ? replayReportGap(result.dry_run_report) : null;
+  const statusColor = ok && !gap && (!isDryRun || blockedCount === 0)
     ? 'text-[var(--color-status-success)]'
-    : isDryRun && blockedCount > 0
+    : gap || (isDryRun && blockedCount > 0)
     ? 'text-[var(--color-status-pending)]'
     : 'text-[var(--color-status-failure)]';
 
@@ -23,7 +25,7 @@ export function ForensicResultPane({ result }: { result: ReplayResult }) {
       {/* Header row */}
       <div className={clsx(
         'rounded-lg border p-4',
-        isDryRun && blockedCount > 0
+        gap || (isDryRun && blockedCount > 0)
           ? 'border-[color-mix(in_oklab,var(--color-status-pending)_30%,transparent)] bg-[color-mix(in_oklab,var(--color-status-pending)_6%,transparent)]'
           : ok
           ? 'border-[color-mix(in_oklab,var(--color-status-success)_30%,transparent)] bg-[color-mix(in_oklab,var(--color-status-success)_6%,transparent)]'
@@ -32,7 +34,7 @@ export function ForensicResultPane({ result }: { result: ReplayResult }) {
         <div className="flex items-center justify-between">
           <div className="flex items-center gap-3">
             <span className={clsx('text-lg font-mono font-medium', statusColor)}>
-              {ok && !isDryRun ? '✓' : isDryRun ? (blockedCount > 0 ? `⚠ ${blockedCount} blocked` : '✓ all pass') : '✗'}{' '}
+              {ok && !isDryRun ? '✓' : isDryRun ? (blockedCount > 0 ? `⚠ ${blockedCount} blocked` : gap ? `○ ${gap}` : '✓ all pass') : '✗'}{' '}
               {result.status}
             </span>
             <span className="text-xs text-[var(--color-text-faint)] font-mono uppercase tracking-wider">{result.mode}</span>
@@ -146,7 +148,7 @@ export function SemanticResultPane({ result }: { result: ReplayResult }) {
   // #269: a result without a score measured nothing. It used to be drawn as 0%
   // ("High variation"); now it says no score was recorded, in a neutral tone.
   const score = typeof result.similarity_score === 'number' ? result.similarity_score : null;
-  const pct = score === null ? null : Math.round(score * 100);
+  const pct = score === null ? null : wholePercent(score);
   const why = typeof result.divergence_reason === 'string' ? result.divergence_reason.trim() : '';
   const tone = pct === null ? 'none' : pct >= 80 ? 'success' : pct >= 50 ? 'pending' : 'failure';
   const toneColor = tone === 'success'

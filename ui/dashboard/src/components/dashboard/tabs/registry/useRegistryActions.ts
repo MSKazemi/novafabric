@@ -12,7 +12,7 @@ import { api } from '../../../../lib/api';
 import { readFailureText } from '../../../../lib/capabilityState';
 import type { AssetSummary, AssetDiffResult, RollbackVersion } from '../../../../lib/api';
 import type { EvalHistoryEntry } from '../../EvalSparkline';
-import { nextStatusFor } from './lifecycle';
+import { bulkTargetFor, nextStatusFor } from './lifecycle';
 
 export type ApprovalRecord = { role: string; actor: string; note: string; approved_at: string };
 
@@ -66,6 +66,8 @@ export function useRegistryActions({
   const [approvals, setApprovals] = useState<ApprovalRecord[]>([]);
   const [approvalsRequired, setApprovalsRequired] = useState(1);
   const [approvalsSupported, setApprovalsSupported] = useState(true);
+  // Set when the server left older approvals out: how many are recorded in all.
+  const [approvalsCutFrom, setApprovalsCutFrom] = useState<number | null>(null);
   const [approvalsLoading, setApprovalsLoading] = useState(false);
   // A failed approvals read: the count is unknown, never "0 recorded".
   const [approvalsError, setApprovalsError] = useState<string | null>(null);
@@ -200,11 +202,13 @@ export function useRegistryActions({
   const onApprovalOpen = useCallback(async (a: AssetSummary) => {
     setApprovalAsset(a);
     setApprovals([]);
+    setApprovalsCutFrom(null);
     setApprovalsError(null);
     setApprovalsLoading(true);
     try {
       const res = await api.getApprovals(a.id);
       setApprovals(res.approvals);
+      setApprovalsCutFrom(res.approvals_truncated ? res.approvals_total ?? null : null);
       setApprovalsRequired(res.required);
       setApprovalsSupported(res.supported);
     } catch (e) {
@@ -234,20 +238,23 @@ export function useRegistryActions({
     try {
       const res = await api.getApprovals(approvalAsset.id);
       setApprovals(res.approvals);
+      setApprovalsCutFrom(res.approvals_truncated ? res.approvals_total ?? null : null);
       setApprovalsError(null);
     } catch (e) {
       setApprovals([]);
+      setApprovalsCutFrom(null);
       setApprovalsError(`Approval recorded, but the list could not be reloaded: ${(e as Error).message}`);
     } finally { setApproveBusy(false); }
   }, [approvalAsset, approveRole, approveNote, onFlash]);
 
   const onBulkPromote = useCallback(async () => {
     setBulkBusy(true);
-    let ok = 0; let fail = 0;
+    let ok = 0; let fail = 0; let left = 0;
     for (const id of selectedIds) {
       const asset = assets?.find(a => a.id === id);
       if (!asset) continue;
-      const target = nextStatusFor(asset.status);
+      const target = bulkTargetFor(asset.status);
+      if (target === null) { left++; continue; }
       try {
         await api.promoteAsset(id, target, false);
         ok++;
@@ -255,7 +262,12 @@ export function useRegistryActions({
     }
     setBulkBusy(false);
     setSelectedIds(new Set());
-    onFlash(fail === 0 ? 'success' : 'error', `Promoted ${ok}${fail > 0 ? `, ${fail} failed` : ''}`);
+    const kept = left > 0 ? `, ${left} left as ${left === 1 ? 'it was' : 'they were'} (production or archived)` : '';
+    onFlash(
+      // A green "Promoted 0" would read as done.
+      fail > 0 || (ok === 0 && left > 0) ? 'error' : 'success',
+      `Promoted ${ok}${fail > 0 ? `, ${fail} failed` : ''}${kept}`,
+    );
     await refresh();
   }, [selectedIds, assets, onFlash, refresh, setSelectedIds]);
 
@@ -298,7 +310,7 @@ export function useRegistryActions({
     // unregister
     unregisterTarget, setUnregisterTarget, unregisterForce, setUnregisterForce, unregisterBusy, onUnregisterConfirm,
     // approvals
-    approvalAsset, setApprovalAsset, approvals, approvalsRequired, approvalsSupported,
+    approvalAsset, setApprovalAsset, approvals, approvalsCutFrom, approvalsRequired, approvalsSupported,
     approvalsLoading, approvalsError, approveRole, setApproveRole, approveNote, setApproveNote, approveBusy,
     onApprovalOpen, onApproveSubmit,
     // bulk

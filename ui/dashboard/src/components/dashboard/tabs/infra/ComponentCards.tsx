@@ -165,7 +165,7 @@ export function Card({ c }: { c: ComponentCard }) {
         <ul className="space-y-0.5">
           {c.features.map((s, i) => (
             <li key={i} className="flex items-start gap-1.5 text-[11px] text-[var(--color-text-muted)]">
-              <span className="shrink-0 mt-px text-[var(--color-status-success)]">✓</span>
+              <span aria-hidden="true" className="shrink-0 mt-px text-[var(--color-text-faint)]">•</span>
               {s}
             </li>
           ))}

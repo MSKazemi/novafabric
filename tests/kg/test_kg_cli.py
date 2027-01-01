@@ -406,3 +406,15 @@ def test_kg_alias_list_refuses_an_unknown_output_format(tmp_path: Path) -> None:
 
     assert result.exit_code == 2
     assert not db.exists()
+
+
+@pytest.mark.parametrize("extra", [["--source", "nats"], ["some-capsule"]])
+def test_kg_ingest_all_refuses_an_option_it_would_ignore(tmp_path: Path, extra: list[str]) -> None:
+    """A bulk ingest ran instead of the one that was asked for."""
+    kg_path = tmp_path / "kg"
+    result = runner.invoke(
+        kg_app,
+        ["ingest", "--all", *extra, "--path", str(kg_path), "--capsule-dir", str(tmp_path)],
+    )
+    assert result.exit_code == 2, result.output
+    assert not kg_path.exists()

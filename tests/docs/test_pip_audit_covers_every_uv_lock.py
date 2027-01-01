@@ -160,3 +160,18 @@ def test_a_step_without_the_condition_is_reported(monkeypatch: pytest.MonkeyPatc
     monkeypatch.setattr(sys.modules[__name__], "_steps", lambda: fake)
     with pytest.raises(AssertionError, match=r"\['export'\]"):
         test_a_root_gate_failure_does_not_hide_another_locks_verdict("x")
+
+
+def test_every_audit_reads_pins_for_every_platform() -> None:
+    """pip-audit drops a pin whose environment marker is false on the runner, silently.
+
+    Each step removes the markers first, and audits without pip: there is nothing to
+    install for another platform.
+    """
+    audits = [s for s in _run_scripts() if "pip-audit -r" in s]
+    assert audits, "no pip-audit step found"
+    for script in audits:
+        audited = shlex.split(script.split("pip-audit -r", 1)[1].split()[0])[0]
+        assert "--disable-pip" in script, script
+        strip = script.split("uvx", 1)[0]
+        assert "sed -i -E 's/[[:space:]]+;" in strip and strip.rstrip().endswith(audited), script

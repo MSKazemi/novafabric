@@ -110,6 +110,8 @@ _KEY_VALUE_RE = re.compile(r"^\s*-?\s*(?P<key>[A-Za-z_][A-Za-z0-9_]*)\s*[:=]\s*(
 _USERINFO_RE = re.compile(r"[a-z][a-z0-9+.-]*://[^:/@\s]+:(?P<password>[^@\s]*)@", re.I)
 _ENV_ASSIGN_RE = re.compile(r"^\s*(?:export\s+)?(?P<key>[A-Za-z_][A-Za-z0-9_]*)\s*=(?P<value>.*)$")
 _LIST_ITEM_RE = re.compile(r"^(?P<indent>\s*)-\s*(?P<value>.*?)\s*$")
+_PORTS_KEY_RE = re.compile(r"""^\s*(?:-\s+)?["']?ports["']?\s*:(?P<rest>.*)$""")
+_FLOW_PORTS_RE = re.compile(r"""[{,]\s*["']?ports["']?\s*:""")
 
 
 class BundleError(Exception):
@@ -337,7 +339,8 @@ def check_compose(text: str) -> list[str]:
         # Port mappings: every entry of a `ports:` list binds 127.0.0.1.
         if ports_indent is not None:
             item = _LIST_ITEM_RE.match(line)
-            if item and indent > ports_indent:
+            # YAML allows the list items at the key's own indent.
+            if item and indent >= ports_indent:
                 mapping = _unquote(item.group("value"))
                 if not mapping.startswith("127.0.0.1:"):
                     problems.append(f"{where}: port {mapping!r} is not bound to 127.0.0.1")
@@ -346,9 +349,16 @@ def check_compose(text: str) -> list[str]:
                 problems.append(f"{where}: long-form port mapping; use 127.0.0.1:HOST:CONTAINER")
                 continue
             ports_indent = None
-        if re.match(r"^\s*ports:\s*$", line):
-            ports_indent = indent
+        ports = _PORTS_KEY_RE.match(line)
+        if ports:
+            rest = ports.group("rest").strip()
+            if rest and not rest.startswith("#"):
+                problems.append(f"{where}: ports not given as a block list; it cannot be checked")
+            else:
+                ports_indent = indent
             continue
+        if _FLOW_PORTS_RE.search(line):
+            problems.append(f"{where}: ports not given as a block list; it cannot be checked")
 
         if _BUILD_LINE_RE.match(line):
             problems.append(f"{where}: a service is built from source; the bundle must pull images")

@@ -32,9 +32,14 @@ describe('the Inter font files', () => {
     expect(readdirSync(OUT).filter((n) => n.endsWith('.woff2')).sort()).toEqual(Object.keys(manifest.files).sort());
   });
 
-  it('cover every subset of the package, at weights 400 to 700', () => {
+  // "extra" is left out on purpose: see SKIPPED_SUBSETS in the script.
+  it('cover every subset of the package but "extra", at weights 400 to 700', () => {
     const css = read(join(ROOT, 'src/styles/inter.css'));
-    expect(ranges(css), rebuild).toEqual(ranges(read(join(PACKAGE, 'index.css'))));
+    const packaged = read(join(PACKAGE, 'index.css'))
+      .split('@font-face')
+      .filter((rule) => !rule.includes('inter-extra-wght'))
+      .join('@font-face');
+    expect(ranges(css), rebuild).toEqual(ranges(packaged));
     expect([...css.matchAll(/font-weight: ([^;]+);/g)].map((m) => m[1])).toEqual(
       ranges(css).map(() => '400 700'),
     );

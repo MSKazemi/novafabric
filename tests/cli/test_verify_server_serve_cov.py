@@ -287,7 +287,12 @@ class TestServerStart:
     def test_start_runs_uvicorn_mocked(self, tmp_path, monkeypatch):
         calls = {}
 
-        from novafabric.server.config import RateLimitsConfig, StepUpConfig, TlsConfig
+        from novafabric.server.config import (
+            ApiKeysConfig,
+            RateLimitsConfig,
+            StepUpConfig,
+            TlsConfig,
+        )
 
         class _Cfg:
             host = "127.0.0.1"
@@ -301,6 +306,7 @@ class TestServerStart:
             tls = TlsConfig()  # ADR-0241: read by _ssl_paths at launch
             step_up = StepUpConfig()
             rate_limits = RateLimitsConfig()
+            api_keys = ApiKeysConfig()
             offline_key_path = None
 
             class oidc:
@@ -331,7 +337,12 @@ class TestServerStart:
 
 class TestServerStartWorkers:
     def _cfg(self, backend: str):
-        from novafabric.server.config import RateLimitsConfig, StepUpConfig, TlsConfig
+        from novafabric.server.config import (
+            ApiKeysConfig,
+            RateLimitsConfig,
+            StepUpConfig,
+            TlsConfig,
+        )
 
         class _Cfg:
             host = "127.0.0.1"
@@ -344,6 +355,7 @@ class TestServerStartWorkers:
             tls = TlsConfig()  # ADR-0241: read by _ssl_paths at launch
             step_up = StepUpConfig()
             rate_limits = RateLimitsConfig()
+            api_keys = ApiKeysConfig()
             offline_key_path = None
             postgres_dsn = "postgresql://nova@db.invalid:5432/nova"
 

@@ -136,8 +136,10 @@ def _p95(client: TestClient, url: str, rounds: int = ROUNDS) -> float:
     samples = []
     for _ in range(rounds):
         t0 = time.perf_counter()
-        client.get(url, headers=H)
+        r = client.get(url, headers=H)
         samples.append(time.perf_counter() - t0)
+        # A refusal answers fast: its time must not pass the gate.
+        assert r.status_code == 200, f"{url} -> {r.status_code}: {r.text[:200]}"
     samples.sort()
     return samples[min(len(samples) - 1, int(0.95 * len(samples)))]
 

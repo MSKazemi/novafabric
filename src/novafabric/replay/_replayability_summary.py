@@ -75,6 +75,7 @@ RECORD_NOT_READABLE: Final[str] = "record_not_readable"
 _MODEL_CALLS: Final[str] = "model-calls.jsonl"
 _TOOL_CALLS: Final[str] = "tool-calls.jsonl"
 _HEALTH: Final[str] = "capture-health.json"
+_MAX_HEALTH_BYTES: Final[int] = 1 << 20
 
 #: ``cause`` of a :data:`TOOL_RESULT_NOT_SERVABLE` reason.
 CAUSE_PAYLOAD_NOT_RECORDED: Final[str] = "payload_not_recorded"
@@ -485,6 +486,7 @@ def assess(
     masked with, when it is older than the current one (``_recorded_pack``).
     """
     from novafabric.mcp.exchanges import is_exchange_leg
+    from novafabric.replay._contract import without_retried_interruptions
     from novafabric.replay._echo_recovery import recover_tool_results_from_echo
     from novafabric.replay._flags import ReplayFlags
     from novafabric.replay._policy import PolicyEvaluator
@@ -497,11 +499,11 @@ def assess(
     reexecution, reexec_reason, reexec_refusal = _reexecution(manifest)
     # Same step the engine runs before classifying (ADR-0306 r3): a payloads-off
     # tool result the next model request echoes under its digest is servable.
-    tool_calls = recover_tool_results_from_echo(
+    tool_calls = without_retried_interruptions(recover_tool_results_from_echo(
         [r for r in tool_calls if isinstance(r, dict) and not is_exchange_leg(r)],
         [r for r in model_records if isinstance(r, dict)],
         pack=pack,
-    )
+    ))
     # The coverage a strict mocked replay computes (ADR-0306 r3c), from the same
     # evaluator the engine and --dry-run use.
     coverage = PolicyEvaluator(
@@ -517,7 +519,7 @@ def assess(
         reasons.append(_not_recorded_reason(
             MODEL_CALL_NOT_RECORDED, "model", unrecorded_model_calls, uncertain_model_calls,
             "a host the URL registry does not list, a client no hook records, such as "
-            "urllib.request, or a failed write",
+            "http.client used directly, or a failed write",
         ))
     if unrecorded_tool_calls > 0:
         reasons.append(_not_recorded_reason(
@@ -632,6 +634,34 @@ def _read_member(capsule_dir: Path, name: str, operation: str) -> str | None:
     return text
 
 
+def calls_not_recorded(capsule_dir: Path) -> dict[str, int]:
+    """``{file: count}`` of the calls ``capture-health.json`` says have no record.
+
+    Empty when there is no report or it counts none. A report that cannot be read (a
+    link, too large, not the shape capture writes) is listed under its own name: it
+    does not say that nothing was lost.
+    """
+    from novafabric._capsule_fs import (  # noqa: PLC0415
+        CapsuleEntryError,
+        CapsuleFileTooLargeError,
+        read_capsule_file,
+    )
+
+    try:
+        data = read_capsule_file(
+            capsule_dir, _HEALTH, max_bytes=_MAX_HEALTH_BYTES, operation="nova replay"
+        )
+    except FileNotFoundError:
+        return {}
+    except (CapsuleEntryError, CapsuleFileTooLargeError, OSError):
+        return {_HEALTH: 1}
+    dropped, _uncertain, readable = health_counts(data.decode("utf-8", "replace"))
+    found = {name: count for name, count in dropped.items() if count}
+    if not readable:
+        found[_HEALTH] = 1
+    return found
+
+
 def health_counts(text: str | None) -> tuple[dict[str, int], dict[str, int], bool]:
     """``(dropped, uncertain, readable)`` of a ``capture-health.json``, the first two per
     call stream. Capture writes *uncertain* as a part of *dropped*, so *dropped* is never
@@ -674,6 +704,7 @@ def assess_streams(
     The one place that says which members count, for capture and the server.
     """
     from novafabric import _bounded_yaml  # noqa: PLC0415
+    from novafabric._capsule_incomplete import health_report_unwritten  # noqa: PLC0415
     from novafabric.replay._recorded_pack import recorded_pack_of_text  # noqa: PLC0415
 
     policy_text = read("replay.yaml")
@@ -681,6 +712,8 @@ def assess_streams(
     models, bad_models = parse_jsonl(read(_MODEL_CALLS))
     tools, bad_tools = parse_jsonl(read(_TOOL_CALLS))
     dropped, uncertain, health_readable = health_counts(read(_HEALTH))
+    if health_report_unwritten(dict(manifest)) is not None:
+        health_readable = False  # capture could not write the report: losses unknown
     try:
         proof = read("redaction-proof.json")
     except Exception:  # noqa: BLE001 -- absent, unusable or too large: it states no version

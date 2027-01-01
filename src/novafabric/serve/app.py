@@ -213,8 +213,10 @@ from novafabric.serve.event_ids import next_event_index
 from novafabric.serve.evidence_download import detail_below_admin, refusal_below_admin
 from novafabric.serve.hidden_names import (
     HiddenNames,
+    assurance_below_admin,
     bundle_verify_below_admin,
     cut_line,
+    run_detail_below_admin,
     run_verify_below_admin,
     seal_finding_below_admin,
     unseal_state_below_admin,
@@ -234,6 +236,7 @@ from novafabric.serve.lineage_scan import (
     LineageAnswerTooLargeError,
     LineageScan,
 )
+from novafabric.serve.link_files import RESERVED_LABELS
 from novafabric.serve.log_redaction import install_token_redaction
 from novafabric.serve.mutation_audit import (
     UNWRITABLE,
@@ -321,6 +324,7 @@ from novafabric.serve.shown_paths import (
     full_paths,
     shown_bundle,
     shown_erasure,
+    shown_erasure_row,
     shown_fields,
     shown_manifest,
     shown_manifest_text,
@@ -1907,6 +1911,11 @@ def create_app(
     run_reads = ContextThreadPoolExecutor(max_workers=1, thread_name_prefix="nova-run-read")
     # RO-Crate exports hold a whole capsule and its ZIP in memory: one at a time too.
     rocrate_exports = ContextThreadPoolExecutor(max_workers=1, thread_name_prefix="nova-rocrate")
+    # Evidence Bundles (a read can take a whole archive) and graph queries (each waits
+    # for the one graph worker) have their own threads, so that many of either leave the
+    # shared pool to the other routes.
+    evidence_reads = ContextThreadPoolExecutor(max_workers=4, thread_name_prefix="nova-evidence")
+    graph_reads = ContextThreadPoolExecutor(max_workers=8, thread_name_prefix="nova-graph")
     # Validations apart from the run reads, which a long one would stall.
     validations = ContextThreadPoolExecutor(max_workers=1, thread_name_prefix="nova-validate")
     # A replay re-checks stored schemas for up to a minute: off the event loop, and
@@ -2941,6 +2950,7 @@ def create_app(
             from urllib.parse import urlparse
 
             from novafabric.cost.clickhouse_store import (  # noqa: PLC0415
+                connection_target,
                 require_clickhouse_connect,
             )
 
@@ -2954,8 +2964,7 @@ def create_app(
             url = os.environ.get("NOVA_CLICKHOUSE_URL", "")
             p = urlparse(url)
             client = clickhouse_connect.get_client(
-                host=p.hostname or "localhost",
-                port=p.port or 8123,
+                **connection_target(url),
                 username=p.username or "default",
                 password=p.password or "",
                 database=(p.path or "/nova").lstrip("/") or "nova",
@@ -3233,11 +3242,14 @@ def create_app(
             return {**found, "items": rows}
 
         if scope != "meta":
-            return await asyncio.to_thread(
+            found = await asyncio.to_thread(
                 _content_scope_search,
                 scope=scope, q=q, limit=limit,
                 since=since, until=until, status=status,
             )
+            # The metadata rows of scope=all carry capsule_path. A refusal is a
+            # response already.
+            return _shown(found) if isinstance(found, dict) else found
 
         def _fast_path() -> dict[str, Any] | None:
             # Whole sqlite lifecycle inside the worker thread (B4).
@@ -3468,7 +3480,7 @@ def create_app(
                 body["findings"] = findings
             body = shown_fields(body, "capsule_path", full=full)
             body["manifest"] = shown_manifest(body["manifest"], full=full)
-            return body
+            return body if full else run_detail_below_admin(body)
 
         # A large manifest's detail is serialized before the next large one is read,
         # so that only the bytes are kept while a slow client reads them. The others
@@ -3665,6 +3677,7 @@ def create_app(
     ) -> dict[str, Any]:
         """Compile an evidence-grounded safety case for a run (ADR-0095)."""
         from novafabric.compliance.export._seal_guard import broken_seal  # noqa: PLC0415
+        from novafabric.evidence.completeness import COVERAGE_FILES  # noqa: PLC0415
         from novafabric.safetycase.compiler import NotACapsuleError, SafetyCaseCompiler
         from novafabric.safetycase.templates import TemplateError
 
@@ -3677,7 +3690,14 @@ def create_app(
                 )
             except PermissionError:
                 results = []  # nothing there can be read: the case says so
+            # With a completeness assertion, the case also reads the capsule's streams.
+            # Listed like the results: through the held directory, never by path.
+            try:
+                top = list_capsule_dir_names(cdir, ".", operation="nova serve")
+            except PermissionError:
+                top = []
             return [
+                *(COVERAGE_FILES if "completeness.json" in top else ()),
                 "capsule.yaml",
                 "completeness.json",
                 "criterion-bindings.json",
@@ -4042,7 +4062,7 @@ def create_app(
         dependencies=[Depends(verify_token)],
         responses=documented_refusals(422),
     )
-    async def asset_spec_diff_endpoint(
+    def asset_spec_diff_endpoint(
         name: str,
         from_version: str = Query(..., alias="from_version"),
         to_version: str = Query(..., alias="to_version"),
@@ -4269,8 +4289,9 @@ def create_app(
         # directory can't make this endpoint open every archive on every call.
         # Off the event loop: opens + hashes up to `capped` zip archives (B4).
         capped = clamp_limit(limit, _EVIDENCE_LIST_MAX)
-        bundles, total = await asyncio.to_thread(
-            _list_evidence_bundles, limit=capped, verdicts=_evidence_verdicts
+        bundles, total = await asyncio.get_running_loop().run_in_executor(
+            evidence_reads,
+            functools.partial(_list_evidence_bundles, limit=capped, verdicts=_evidence_verdicts),
         )
         payload = {
             "bundles": bundles,
@@ -4411,7 +4432,9 @@ def create_app(
         _validate_bundle_id(bundle_id)
         handle = _open_evidence_bundle(bundle_id)
         if not full:
-            await asyncio.to_thread(_refuse_withheld_bundle, handle)
+            await asyncio.get_running_loop().run_in_executor(
+                evidence_reads, _refuse_withheld_bundle, handle
+            )
         size = os.fstat(handle.fileno()).st_size
         return StreamingResponse(
             iter_file_chunks(handle),
@@ -4444,6 +4467,7 @@ def create_app(
             verify_token,
             store=_download_tickets,
             check_bundle=_check_downloadable,
+            reads=evidence_reads,
             credential_digest=_issued_credential_digest,
         )
     )
@@ -4507,7 +4531,9 @@ def create_app(
             ) from exc
         handle = _open_evidence_bundle(bundle_id)
         # Off the event loop: reads, hashes and verifies ZIP members.
-        detail = await asyncio.to_thread(_evidence_detail, bundle_id, handle, anchors)
+        detail = await asyncio.get_running_loop().run_in_executor(
+            evidence_reads, _evidence_detail, bundle_id, handle, anchors
+        )
         return detail if full_paths(request) else detail_below_admin(detail)
 
     def _bounded_member(zf: Any, name: str, limit: int) -> bytes:
@@ -4684,13 +4710,16 @@ def create_app(
             ) from exc
         bounds = read_bounds(diff_configured, shared=diff_shared, headers=request.headers)
         try:
-            check = await asyncio.to_thread(
-                verify_bundle_file,
-                _nf_paths.evidence_dir(),
-                bundle_id,
-                trusted_public_pems=anchors,
-                tsa_chain_check=_bundle_tsa_chain_ok,
-                proof_limits=None if bounds is None else _read_limits(bounds),
+            check = await asyncio.get_running_loop().run_in_executor(
+                evidence_reads,
+                functools.partial(
+                    verify_bundle_file,
+                    _nf_paths.evidence_dir(),
+                    bundle_id,
+                    trusted_public_pems=anchors,
+                    tsa_chain_check=_bundle_tsa_chain_ok,
+                    proof_limits=None if bounds is None else _read_limits(bounds),
+                ),
             )
         except FileNotFoundError as exc:
             raise HTTPException(
@@ -5167,7 +5196,7 @@ def create_app(
             "capsule_id": capsule_id,
             "status": manifest.get("status"),
             "status_reasons": str(reasons).split(",") if reasons else [],
-            "model_call_count": len(result.model_calls),
+            "model_call_count": result.model_call_count,
             "tool_call_count": len(result.tool_calls),
             "sealed": sealed,
         }
@@ -5410,7 +5439,7 @@ def create_app(
                 "capsules": capsules,
                 "spans_ingested": sum(r.genai_spans for r in stored),
                 "spans_skipped": skipped,
-                "model_call_count": sum(len(r.model_calls) for r in stored),
+                "model_call_count": sum(r.model_call_count for r in stored),
                 "tool_call_count": sum(len(r.tool_calls) for r in stored),
                 "capture_level": CAPTURE_LEVEL,
                 "unmapped_attribute_keys": unmapped_keys,
@@ -5612,14 +5641,20 @@ def create_app(
             default=None, description="Exact-match filter on the audit action field"
         ),
     ) -> dict[str, Any]:
-        entries, next_cursor = audit.read_recent_tail(
-            limit,
-            before_offset=cursor,
-            action=action,
-            budget=audit.TailBudget(audit.MAX_AUDIT_SCAN_BYTES),
-        )
-        entries = shown_record(entries, full=full_paths(request))
-        return {"count": len(entries), "entries": entries, "next_cursor": next_cursor}
+        full = full_paths(request)
+
+        def read() -> dict[str, Any]:
+            entries, next_cursor = audit.read_recent_tail(
+                limit,
+                before_offset=cursor,
+                action=action,
+                budget=audit.TailBudget(audit.MAX_AUDIT_SCAN_BYTES),
+            )
+            entries = shown_record(entries, full=full)
+            return {"count": len(entries), "entries": entries, "next_cursor": next_cursor}
+
+        # Up to 8 MiB is read and parsed, so off the event loop and one at a time.
+        return await off_loop.one_at_a_time(read)
 
     # ---------- legal holds (ADR-0031) ----------
     # Migrated to serve/routers/holds.py in the first ADR-0183 strangler wave.
@@ -5818,7 +5853,11 @@ def create_app(
             prepare_registration,
             write_registration,
         )
-        from novafabric.spec.validator import SpecValidationError, validate_spec
+        from novafabric.spec.validator import (
+            SpecValidationError,
+            check_dependency_count,
+            validate_spec,
+        )
 
         warnings: list[str] = []
         # Write the YAML to a tmp file so the existing validator (which expects a Path) can read it.
@@ -5830,6 +5869,7 @@ def create_app(
             async with off_loop.SPECS:
                 try:
                     spec = await off_loop.in_thread(validate_spec, tmp_path)
+                    check_dependency_count(spec)
                 except SpecValidationError as e:
                     audit.append(
                         action="register_asset",
@@ -5912,7 +5952,11 @@ def create_app(
             prepare_registration,
             write_registration,
         )
-        from novafabric.spec.validator import SpecValidationError, validate_spec
+        from novafabric.spec.validator import (
+            SpecValidationError,
+            check_dependency_count,
+            validate_spec,
+        )
 
         # Every outcome is in the dashboard audit, as for POST /api/assets — a
         # registration from the suggest-register panel left none (review serve-08).
@@ -5941,6 +5985,7 @@ def create_app(
             try:
                 async with off_loop.SPECS:
                     spec = await off_loop.in_thread(validate_spec, tmp)
+                    check_dependency_count(spec)
                     args = {"name": spec.name, "version": spec.version}
                     prepared = await off_loop.in_thread(prepare_registration, spec)
                     # On the loop, like the server's other writes: see off_loop.
@@ -7870,6 +7915,12 @@ def create_app(
             raise HTTPException(
                 status_code=400, detail="confirmation required (set confirmed=true)"
             )
+        if body.label in RESERVED_LABELS:
+            raise HTTPException(
+                status_code=422,
+                detail=f"the label {body.label} is reserved: "
+                "`nova serve --end-sessions` revokes every token that has it",
+            )
         new_token = _secrets.token_urlsafe(32)
         # ADR-0252: the store keeps a digest, not the token, and writes 0600. The
         # previous record held the secret verbatim in a 0664 file — while the list
@@ -8489,6 +8540,8 @@ def create_app(
             **shown_fields(
                 report.model_dump(by_alias=True), "data_dir", full=full_paths(request)
             ),
+            # The same decision as the exit code of `nova audit map` for this capsule.
+            "gate_passed": report.map_gate_passed,
         }
 
     # ---------- Examiner exports (ComplianceTab — ADR-0061/0062) ----------
@@ -9682,7 +9735,9 @@ def create_app(
     _KG_LEFT_OUT_SHOWN = 100
 
     async def _kg_call(op: str, args: dict[str, Any] | None = None) -> Any:
-        return await asyncio.to_thread(_kg.call, _kg_db_path(), op, args)
+        return await asyncio.get_running_loop().run_in_executor(
+            graph_reads, _kg.call, _kg_db_path(), op, args
+        )
 
     async def _kg_unavailable(_request: Request, exc: Exception) -> JSONResponse:
         # Both texts are written by the gateway; neither quotes an exception.
@@ -10291,7 +10346,15 @@ def create_app(
             return {
                 "cap003_enabled": _cap003_enabled(),
                 "crypto_shred_available": _crypto_shred_unavailable() is None,
-                "requests": [_shown_erasure(r.api_view(), request) for r in listing.requests],
+                "requests": [
+                    _shown_erasure(
+                        shown_erasure_row(
+                            r.api_view(), r.subject_id, full=full_paths(request)
+                        ),
+                        request,
+                    )
+                    for r in listing.requests
+                ],
                 "unreadable": listing.unreadable,
                 **({"not_erased": left} if left else {}),
             }
@@ -10302,8 +10365,13 @@ def create_app(
 
     # ---------- DB-STG-1: Storage operations routes (v0.18.0) ----------
 
-    @app.get("/api/storage/validate", dependencies=[Depends(verify_token)])
+    @app.get(
+        "/api/storage/validate",
+        dependencies=[Depends(verify_token)],
+        responses=documented_refusals(403),
+    )
     async def storage_validate_endpoint(
+        request: Request,
         endpoint: str | None = Query(default=None),
         bucket: str = Query(default="nova-capsules"),
     ) -> dict[str, Any]:
@@ -10330,6 +10398,11 @@ def create_app(
                 "validated; the server's credentials are never sent to another host",
                 "error_class": "EndpointNotAllowed",
             }
+        if bucket not in ("nova-capsules", os.environ.get("NOVA_S3_BUCKET")):
+            # The server's credentials can reach buckets it does not use.
+            from novafabric.serve.authz import Scope, require_held_scope  # noqa: PLC0415
+
+            require_held_scope(request, Scope.admin, capability="validate another S3 bucket")
         endpoint_url = configured
         # The configured endpoint may hold credentials; the client gets it as it is.
         shown = redacted_url(endpoint_url) if endpoint_url else None
@@ -11206,8 +11279,9 @@ def create_app(
     ) -> dict[str, Any]:
         """Impact/blast-radius of an entity — mirrors `nova kg blast-radius` (UC3).
 
-        Read-only. ``downstream`` (default) lists what the entity affects; ``upstream``
-        lists its provenance. Requires the ``[spkg]`` extra.
+        Read-only. ``downstream`` (default) follows lineage edges forward, ``upstream``
+        backward. On captured lineage ``upstream`` lists what depends on the entity.
+        Requires the ``[spkg]`` extra.
         """
         require_types(body, strings=("capsule_path", "entity"), booleans=("upstream",))
         capsule_path_str: str = body.get("capsule_path", "")
@@ -11566,7 +11640,7 @@ def create_app(
         """Register (upsert) an alias into the Tier-2 alias table."""
         from datetime import datetime, timezone
 
-        from novafabric.kg.alias_resolver import AliasEntry, AliasTableResolver
+        from novafabric.kg.alias_resolver import ENTITY_TYPES, AliasEntry, AliasTableResolver
 
         require_types(body, strings=("alias", "canonical", "entity_type", "registered_by"))
         confidence = _number_field(body, "confidence", 1.0, float)
@@ -11575,6 +11649,8 @@ def create_app(
         entity_type_val = str(body.get("entity_type") or "").strip()
         if not alias_val or not canonical_val or not entity_type_val:
             return {"ok": False, "error": "alias, canonical, and entity_type are required"}
+        if entity_type_val not in ENTITY_TYPES:
+            return {"ok": False, "error": f"entity_type must be one of {', '.join(ENTITY_TYPES)}"}
         resolver = AliasTableResolver(db_path=_alias_db_path())
         entry = AliasEntry(
             alias=alias_val,
@@ -12355,6 +12431,7 @@ def create_app(
         """
         import subprocess
 
+        from novafabric.policy._bundle_tests import nothing_to_test
         from novafabric.policy._opa_sandbox import (
             OpaNotFoundError,
             OpaSandboxError,
@@ -12382,6 +12459,12 @@ def create_app(
         bundle_path = confined_bundle or default_bundle
         full = full_paths(request)
         shown_bundle = shown_path(bundle_path, full=full)
+        # opa exits 0 when it finds nothing to test: never answered as a pass.
+        if why := await asyncio.to_thread(nothing_to_test, bundle_path):
+            return {
+                "ok": False, "exit_code": 2, "bundle_path": shown_bundle,
+                "output": f"nothing was tested: {why} in {shown_bundle}",
+            }
         try:
             sandbox = await asyncio.to_thread(prepare)
         except OpaNotFoundError:
@@ -12826,11 +12909,11 @@ def create_app(
             from novafabric.assure.checker import AssuranceChecker
             # Off the event loop: the integrity check hashes every evidence file.
             report = await asyncio.to_thread(AssuranceChecker().check_all, cap)
-            return shown_fields(
-                encodable(report.model_dump(mode="json")),
-                "capsule_path",
-                full=full_paths(request),
+            full = full_paths(request)
+            body = shown_fields(
+                encodable(report.model_dump(mode="json")), "capsule_path", full=full
             )
+            return body if full else assurance_below_admin(body)
         except Exception as exc:  # noqa: BLE001
             return {"ok": False, "error": client_error_text(exc, where="assurance check")}
 
@@ -12925,7 +13008,8 @@ def create_app(
             "function": "wrap_agent",
             "framework": "AutoGen / pyautogen",
             "extra": None,
-            "package": "pyautogen",
+            # The distribution that ships `import autogen` (see the adapter).
+            "package": "autogen",
             "dists": ("pyautogen", "ag2", "autogen"),
         },
         {

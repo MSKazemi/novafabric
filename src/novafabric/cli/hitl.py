@@ -213,7 +213,7 @@ def _emit_json(payload: dict[str, Any]) -> None:
 
 
 def _notice() -> None:
-    console.print(f"[dim]{NOTICE}[/dim]", highlight=False)
+    console.print(f"[dim]{escape(NOTICE)}[/dim]", highlight=False)
 
 
 def _tristate(value: bool | None) -> str:
@@ -228,7 +228,11 @@ def _defects_json(defects: list[RecordDefect]) -> list[dict[str, Any]]:
 def _print_defects(defects: list[RecordDefect], kind: str) -> None:
     for d in defects:
         where = "list" if d.index < 0 else f"entry {d.index}"
-        console.print(f"  [red]DEFECT[/red] {kind} {where}: {d.error}", highlight=False)
+        console.print(
+            f"  [red]DEFECT[/red] {escape(kind)} {escape(where)}: "
+            f"{escape(d.error)}",
+            highlight=False
+        )
 
 
 # ── thread ────────────────────────────────────────────────────────────────
@@ -277,8 +281,8 @@ def thread_show(
             parent = f" <- {escape(t.parent_turn_id)}" if t.parent_turn_id else ""
             flag = " [red]BROKEN PARENT[/red]" if t.turn_id in broken else ""
             console.print(
-                f"  {escape(t.turn_id)}{parent}  {t.role}  {escape(t.author)}  "
-                f"{escape(t.at)}  {t.content_digest}{flag}",
+                f"  {escape(t.turn_id)}{parent}  {escape(t.role)}  {escape(t.author)}  "
+                f"{escape(t.at)}  {escape(t.content_digest)}{flag}",
                 highlight=False,
             )
         for d in dupes:
@@ -327,19 +331,25 @@ def context_show(
         for i, rec in found:
             verdict = by_index[i]
             console.print(
-                f"Turn {escape(rec.turn_ref)}: decision={rec.decision} reason={rec.reason} "
+                f"Turn {escape(rec.turn_ref)}: decision={escape(rec.decision)} "
+                f"reason={escape(rec.reason)} "
                 f"decided_by={escape(rec.decided_by)}",
                 highlight=False,
             )
             for pos, item in enumerate(rec.shown_context):
                 console.print(
-                    f"  [{pos}] {item.item_kind}  {item.item_digest}  {item.rendered_at}",
+                    f"  [{escape(pos)}] {escape(item.item_kind)}  {escape(item.item_digest)}  "
+                    f"{escape(item.rendered_at)}",
                     highlight=False,
                 )
             status = "[green]MATCH[/green]" if verdict.root_matches else "[red]MISMATCH[/red]"
-            console.print(f"  context_root {rec.context_root} {status}", highlight=False)
+            console.print(f"  context_root {escape(rec.context_root)} {status}", highlight=False)
             if rec.nf086_approval_ref:
-                console.print(f"  nf086_approval_ref {rec.nf086_approval_ref}", highlight=False)
+                console.print(
+                    f"  nf086_approval_ref "
+                    f"{escape(rec.nf086_approval_ref)}",
+                    highlight=False
+                )
         _notice()
     raise typer.Exit(EXIT_OK if ok else EXIT_DEFECTIVE)
 
@@ -381,14 +391,15 @@ def context_verify(
         for v in result.verdicts:
             label = "[green]OK[/green]" if v.ok else "[red]DEFECTIVE[/red]"
             console.print(
-                f"  {label} [{v.index}] turn={escape(v.turn_ref)} resolves={v.turn_resolves} "
-                f"root_matches={v.root_matches} duplicate={v.duplicate_for_turn} "
+                f"  {label} [{escape(v.index)}] turn={escape(v.turn_ref)} "
+                f"resolves={escape(v.turn_resolves)} "
+                f"root_matches={escape(v.root_matches)} duplicate={escape(v.duplicate_for_turn)} "
                 f"shown_before_decision={escape(_tristate(v.shown_before_decision))} "
                 f"decider_is_turn_author={escape(_tristate(v.decider_is_turn_author))}",
                 highlight=False,
             )
         _print_defects(result.defects, "decision_context")
-        console.print(f"Status: {status}", highlight=False)
+        console.print(f"Status: {escape(status)}", highlight=False)
         _notice()
     code = {"ok": EXIT_OK, "defective": EXIT_DEFECTIVE, "empty": EXIT_NOTHING}[status]
     raise typer.Exit(code)
@@ -439,10 +450,10 @@ def override_list(
             if authors[i] is False:
                 flag += " [red]overrider did not author this turn[/red]"
             console.print(
-                f"  [{i}] turn={escape(r.turn_ref)} overrider={escape(r.overrider)} "
-                f"reason={r.reason} "
-                f"at={r.at}{flag}\n      {r.overridden_action_digest} -> "
-                f"{r.override_action_digest}",
+                f"  [{escape(i)}] turn={escape(r.turn_ref)} overrider={escape(r.overrider)} "
+                f"reason={escape(r.reason)} "
+                f"at={escape(r.at)}{flag}\n      {escape(r.overridden_action_digest)} -> "
+                f"{escape(r.override_action_digest)}",
                 highlight=False,
             )
         _print_defects(loaded.defects, "override")
@@ -496,9 +507,9 @@ def rationale_show(
             console.print(f"No rationale recorded for turn {escape(turn)}.", highlight=False)
         for row in rows:
             console.print(
-                f"  [{row['index']}] model={escape(row['model_ref'])} "
-                f"surfaced_at={row['surfaced_at']} "
-                f"stated_reason_digest={row['stated_reason_digest']}",
+                f"  [{escape(row['index'])}] model={escape(row['model_ref'])} "
+                f"surfaced_at={escape(row['surfaced_at'])} "
+                f"stated_reason_digest={escape(row['stated_reason_digest'])}",
                 highlight=False,
             )
         _print_defects(loaded.defects, "rationale")
@@ -560,10 +571,11 @@ def handoff_list(
             # branches and an escaped value, so no capsule text is parsed as markup.
             rb = runs[i]
             console.print(
-                f"  [{i}] turn={escape(r.turn_ref)} {escape(r.from_party)} -> "
-                f"{escape(r.to_party)} at={r.at} "
-                f"scope={','.join(r.scope)} reason={r.reason}{flag}\n"
-                f"      sig: {sig_label}{check.signature}[/] key_binding={check.key_binding} "
+                f"  [{escape(i)}] turn={escape(r.turn_ref)} {escape(r.from_party)} -> "
+                f"{escape(r.to_party)} at={escape(r.at)} "
+                f"scope={escape(','.join(r.scope))} reason={escape(r.reason)}{flag}\n"
+                f"      sig: {sig_label}{escape(check.signature)}[/] "
+                f"key_binding={escape(check.key_binding)} "
                 "run_binding="
                 f"{'[green]' if rb == 'bound' else '[red]' if rb == 'mismatch' else '[yellow]'}"
                 f"{escape(rb)}[/]",

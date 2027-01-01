@@ -91,7 +91,8 @@ def export_model_risk_cmd(
     # regime in parens, not "[...]", which rich would parse as markup.
     console.print(
         f"Model-risk file ({escape(mrf.regime)})  model: {escape(mrf.model_id)}   "
-        f"complete={s['complete']} partial={s['partial']} missing={s['missing']}"
+        f"complete={escape(s['complete'])} partial={escape(s['partial'])} "
+        f"missing={escape(s['missing'])}"
     )
     for p in mrf.pillars:
         mark = _MARK.get(p.status, "?")

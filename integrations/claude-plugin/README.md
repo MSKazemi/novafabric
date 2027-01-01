@@ -83,7 +83,7 @@ clone, so a plugin file that exists only in a working tree fails CI rather than 
 - **"Let Claude read my capsules."** Claude can register NovaFabric's read-only MCP
   evidence server with Claude Code (`claude mcp add … nova mcp serve --scope <dir>`),
   after asking. **Experimental**, new in v0.110.0: it needs NovaFabric 0.110.0 or later
-  (`uvx novafabric mcp serve` launches it from PyPI). It never
+  (the `nova` you installed starts it with `nova mcp serve`). It never
   returns prompt or response content. This plugin does not bundle or start the server.
   See [MCP client setup](https://github.com/MSKazemi/novafabric/blob/main/docs/integrations/mcp-client-setup.md).
 
@@ -114,7 +114,7 @@ which change no capsule but may send events or a seal-failure alert you have con
   two examples above with the server's own results (`tests/docs/test_claude_plugin_audit_skills.py`,
   `tests/mcp_evidence_server/test_plugin_skill_examples.py`). The same two test files also
   passed on 2026-12-18 against novafabric 0.113.0 installed from PyPI, and Claude Code called that
-  package's tools ([client guide](../../docs/integrations/mcp-client-setup.md#claude-code)).
+  package's tools ([client guide](https://github.com/MSKazemi/novafabric/blob/main/docs/integrations/mcp-client-setup.md#claude-code)).
   Whether the skills
   trigger was tried once; see below.
 
@@ -189,6 +189,22 @@ interactive session, a plugin enabled from your settings, and the CLI fallback.
 > **Note:** anonymous `docker pull` / `helm install` works only while the GHCR image and
 > chart packages are public. A 401/403 on pull means the package owner has to change
 > the GHCR package visibility.
+
+## What the plugin runs, fetches and sends
+
+The plugin is Markdown skills and an icon. It has no hooks, MCP server, executables or
+network endpoints of its own, collects no data and sends no telemetry. The skills ask Claude
+to run commands on your machine, through Claude Code's permission prompts. What they name:
+
+| Skill | Commands | What is downloaded or sent |
+|---|---|---|
+| `novafabric-instrument` | `pip` or `uv` to install `novafabric` (`novafabric[serve]` for the dashboard); `nova init`, `seal init`, `capture`, `validate`, `verify`, `replay`, `export-evidence`, `lineage`, `serve`, `scan-secrets`, `redact` (rewrites the capsule); `nova api-proxy` and `nova mcp-proxy` for clients that are not Python; `claude mcp add`, only after asking | The install downloads NovaFabric and its dependencies from your package index. `nova capture` runs **your** agent, which makes the network calls it normally makes, for example to a model provider. A proxy forwards your client's requests to the model provider or MCP server you give it. |
+| `novafabric-deploy` | `helm`, `kubectl`, `curl`, `docker compose`, `make compose-bootstrap` | Helm and the cluster pull the chart and image from `ghcr.io`; the Compose build downloads base images and packages. The server's bearer token is read from your own pod, or from its Kubernetes Secret when you pinned one, into a shell variable and sent with `curl` only to the `localhost` port-forward of that pod; it is never printed. |
+| `novafabric-audit`, `novafabric-debug` | the MCP evidence server's read-only tools; `nova validate` and `nova verify` as a fallback | Nothing is downloaded. `nova validate` and `nova verify` may send events or a seal-failure alert that you have configured. |
+
+**Your data.** Capsules stay where `nova` writes them, on your machine or your server. They
+hold prompt and response text by default. As with any tool call, Claude Code receives what a
+command prints or a tool returns; the evidence server returns no prompt or response content.
 
 ## Troubleshooting
 

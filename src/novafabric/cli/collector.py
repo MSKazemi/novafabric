@@ -118,7 +118,7 @@ def collector_rebuild_cmd(
         raise typer.Exit(code=1) from exc
 
     console.print(
-        f"[green]✓[/green] Replayed {report.events_replayed} event(s) into "
+        f"[green]✓[/green] Replayed {safe(report.events_replayed)} event(s) into "
         f"{safe(report.target_dir)} ({len(report.runs)} run partition(s))"
     )
     if not report.events_replayed:
@@ -129,7 +129,8 @@ def collector_rebuild_cmd(
     for run in report.runs:
         flag = "" if run.order_preserved else "  [red]ORDER VIOLATION[/red]"
         console.print(
-            f"  {safe(run.run_id)}: {run.events} events  sha256={safe(run.sha256[:16])}…{flag}"
+            f"  {safe(run.run_id)}: {safe(run.events)} events  "
+            f"sha256={safe(run.sha256[:16])}…{flag}"
         )
     if report.conflicting_event_ids:
         shown = ", ".join(event_id[:80] for event_id in report.conflicting_event_ids[:5])

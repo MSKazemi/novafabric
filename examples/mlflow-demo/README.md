@@ -33,6 +33,18 @@ Then look at the capsules yourself:
 
 Everything is in `~/nova-mlflow-demo`; delete that folder when you are done.
 
+### In a container instead (not run yet)
+
+[`compose.yaml`](compose.yaml) runs the same demo with no network. It has been written and
+**not yet built or run**.
+
+```sh
+docker compose -f examples/mlflow-demo/compose.yaml run --rm demo
+```
+
+The build downloads the base images and dependencies. The report is printed; the capsules stay in
+the container, which `--rm` removes.
+
 ## What it does, and where to look in `report.json`
 
 | Key | Step | What you should see |
@@ -67,5 +79,7 @@ so it says nothing about what capture adds to a workload.
 
 - **A real MLflow server**, with its evaluation, its tracing and `nova serve`:
   [`integrations/mlflow/`](../../integrations/mlflow/README.md) checks the same functions against one.
-- **Performance study**: CPU, memory, p50/p95 latency and bytes, capture disabled against enabled,
-  with pinned fixtures. Not done.
+- **Performance study**: CPU, memory, p50/p95 latency and bytes, capture disabled against enabled.
+  Not done. The script for it,
+  [`scripts/bench_mlflow_demo_capture.py`](../../scripts/bench_mlflow_demo_capture.py), is written
+  and **not yet run**.

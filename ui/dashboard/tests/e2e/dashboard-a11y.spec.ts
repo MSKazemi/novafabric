@@ -302,7 +302,8 @@ for (const theme of ['light', 'dark'] as const) {
 
 const EDGE_TYPES = [
   'consumed', 'produced_by', 'replayed_from', 'evaluated_by', 'derived_from', 'attested_by',
-  'contains', 'delegated_to', 'spawned',
+  'contains', 'delegated_to', 'spawned', 'depends_on', 'migration_source', 'member_of_session',
+  'read_memory', 'wrote_memory',
 ];
 
 for (const theme of THEMES) {

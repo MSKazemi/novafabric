@@ -108,6 +108,9 @@ class CapsuleWriter:
         # The manifest gate's refusal of what was withheld from capsule.yaml
         # (capture/finalize.py): the capsule is then not sealed.
         self.manifest_refusal: ResidualSecretError | None = None
+        # Set when capture-health.json was due and could not be written
+        # (capture/finalize.py records it in capsule.yaml).
+        self.health_unwritten: str | None = None
 
     @property
     def content_policy(self) -> RunContentPolicy:

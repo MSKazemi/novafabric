@@ -10,9 +10,11 @@ import os
 import shutil
 import subprocess
 import sys
+import tempfile
 import warnings
 from dataclasses import replace
 from pathlib import Path
+from typing import Any
 from unittest.mock import patch
 
 import pytest
@@ -763,3 +765,107 @@ class TestDockerRunnerLiveSmoke:
             f"stderr={result.stderr.decode(errors='replace')}"
         )
         assert b"hello" in result.stdout
+
+
+def test_a_proxy_login_is_not_put_on_the_command_line(monkeypatch: pytest.MonkeyPatch) -> None:
+    proxy = "http://user:" + "NOTREAL0pw" + "@proxy.invalid:3128"
+    seen: dict[str, Any] = {}
+
+    def run(argv: list[str], *, timeout: float, env: dict[str, str]) -> Any:
+        path = argv[argv.index("--env-file") + 1]
+        seen.update(argv=argv, path=path, file=Path(path).read_text(encoding="utf-8"),
+                    mode=os.stat(path).st_mode & 0o777)
+        return "done", {}
+
+    monkeypatch.setattr(_docker, "_run_bounded", run)
+    logins = _docker._env_file_values({"HTTP_PROXY": proxy, "NO_PROXY": "a@b", "A": "1"}, {})
+    assert logins == {"HTTP_PROXY": proxy}
+
+    _docker._run_with_env_file(
+        "docker run --rm img".split(), timeout=1, env={}, private=logins
+    )
+
+    assert "NOTREAL0pw" not in " ".join(seen["argv"])
+    assert seen["argv"][:3] == ["docker", "run", "--env-file"]
+    assert seen["argv"][-1] == "img"
+    assert seen["file"] == f"HTTP_PROXY={proxy}\n"
+    assert seen["mode"] == 0o600
+    assert not Path(seen["path"]).exists()
+
+
+def test_a_snap_docker_is_given_an_env_file_it_can_read(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setenv("HOME", str(home))
+    linked = tmp_path / "docker"
+    linked.symlink_to("/snap/bin/docker")
+    seen: dict[str, Any] = {}
+
+    def run(argv: list[str], *, timeout: float, env: dict[str, str]) -> Any:
+        path = Path(argv[argv.index("--env-file") + 1])
+        seen.update(path=path, mode=path.stat().st_mode & 0o777)
+        return "done", {}
+
+    monkeypatch.setattr(_docker, "_run_bounded", run)
+
+    def file_for(found: str) -> Path:
+        monkeypatch.setattr(_docker.shutil, "which", lambda name: found)
+        _docker._run_with_env_file(
+            ["docker-bin", "run", "img"], timeout=1, env={}, private={"A": "b"}
+        )
+        assert seen["mode"] == 0o600 and not seen["path"].exists()
+        return seen["path"]
+
+    for snap in ("/snap/bin/docker", "/var/lib/snapd/snap/bin/docker", str(linked)):
+        path = file_for(snap)
+        assert path.parent == home and not path.name.startswith(".")
+    assert file_for(str(tmp_path / "plain")).parent == Path(tempfile.gettempdir())
+
+
+def test_registry_logins_are_not_put_on_the_command_line() -> None:
+    secret = "NOTREAL" + "0auth"
+    logins = '{\n  "auths": {"r.invalid": {"auth": "' + secret + '"}}\n}'
+    container = {
+        "DOCKER_AUTH_CONFIG": logins,
+        "DOCKER_PASSWORD": secret,
+        "DOCKER_HOST": "tcp://docker:2375",
+    }
+
+    private = _docker._env_file_values(container, {})
+    flags, _ = _docker.docker_env_args(
+        {key: value for key, value in container.items() if key not in private}, {}
+    )
+
+    assert private["DOCKER_AUTH_CONFIG"] == '{"auths":{"r.invalid":{"auth":"' + secret + '"}}}'
+    assert private["DOCKER_PASSWORD"] == secret
+    assert flags == ["-e", "DOCKER_HOST=tcp://docker:2375"]
+
+
+def test_a_credential_with_a_line_break_is_passed_by_name() -> None:
+    secret = "NOTREAL" + "0pass\n"
+    container = {"DOCKER_PASSWORD": secret}
+
+    private = _docker._env_file_values(container, {})
+    flags, client_env = _docker.docker_env_args(container, {})
+
+    assert private == {}  # an env file holds one line a variable
+    assert flags == ["-e", "DOCKER_PASSWORD"]
+    assert client_env["DOCKER_PASSWORD"] == secret
+
+
+def test_registry_logins_the_client_already_has_are_named_only() -> None:
+    held = {"DOCKER_AUTH_CONFIG": '{\n"auths": {}\n}'}
+
+    assert _docker._env_file_values(held, held) == {}
+    assert _docker.docker_env_args(held, held)[0] == ["-e", "DOCKER_AUTH_CONFIG"]
+
+
+def test_a_proxy_login_the_client_already_has_is_named_only() -> None:
+    proxy = "http://user:" + "NOTREAL0pw" + "@proxy.invalid:3128"
+
+    flags, client_env = _docker.docker_env_args({"HTTPS_PROXY": proxy}, {"HTTPS_PROXY": proxy})
+
+    assert flags == ["-e", "HTTPS_PROXY"]
+    assert client_env["HTTPS_PROXY"] == proxy

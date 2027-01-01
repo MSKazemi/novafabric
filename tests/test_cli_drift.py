@@ -223,6 +223,26 @@ def test_root_cause_json(tmp_path):
     assert payload["changes"][0]["kind"] == "model"
 
 
+def test_root_cause_says_when_nothing_was_compared(tmp_path):
+    for doc in (
+        {"baseline": [], "drifted": []},
+        {"baseline": [{"kind": "Model", "ref": "m@1"}], "drifted": []},
+    ):
+        result = runner.invoke(
+            app, ["drift", "root-cause", str(_write_named(tmp_path, "none.json", doc)), "--json"]
+        )
+        assert result.exit_code == 0, result.output
+        assert json.loads(result.stdout)["confidence"] == "no_change"
+        assert "nothing was compared" in " ".join(result.stderr.split())
+
+
+def test_root_cause_has_no_note_when_inputs_were_compared(tmp_path):
+    result = runner.invoke(
+        app, ["drift", "root-cause", str(_write_named(tmp_path, "rc.json", _RC_DOC))]
+    )
+    assert "nothing was compared" not in " ".join(result.output.split())
+
+
 def test_root_cause_baseline_not_array_exits_two(tmp_path):
     doc = {"baseline": "nope", "drifted": []}
     result = runner.invoke(

@@ -5,7 +5,8 @@ import { FIELD_EDGE } from '../../../../lib/fieldClass';
 import { ErrorBox } from '../../helpers';
 import RedactionRefusalHelp from '../../RedactionRefusalHelp';
 import { isRedactionRefusal } from '../../../../lib/redactionRefusal';
-import { novaCommand, placeholder } from '../../../../lib/shell';
+import { novaCommand } from '../../../../lib/shell';
+import { useCapsuleWord } from '../../../../lib/useCapsulePath';
 import OperationStatus from '@/components/ui/OperationStatus';
 
 // ---------- RO-Crate export panel (nova export-rocrate) ----------
@@ -26,6 +27,7 @@ export default function RoCrateExportPanel({ runIds }: { runIds: string[] }) {
   // that run, so "Download ZIP" never hands over one run's archive under another run's ID.
   const [resultFor, setResultFor] = useState('');
   const current = resultFor !== '' && resultFor === runId.trim();
+  const capsule = useCapsuleWord(runId, runIds, resultFor);
 
   function handleExport() {
     const id = runId.trim();
@@ -97,7 +99,7 @@ export default function RoCrateExportPanel({ runIds }: { runIds: string[] }) {
       {current && isRedactionRefusal(error) && (
         <RedactionRefusalHelp
           command={novaCommand('nova export-rocrate', {
-            args: [placeholder('capsule_dir')], options: ['--allow-unsafe-skips'],
+            args: [capsule], options: ['--allow-unsafe-skips'],
           })}
         />
       )}

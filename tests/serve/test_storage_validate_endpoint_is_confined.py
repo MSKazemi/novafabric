@@ -14,6 +14,7 @@ from typing import Any
 import pytest
 from fastapi.testclient import TestClient
 
+from novafabric.serve import token_store
 from novafabric.serve.app import create_app
 
 TOKEN = "storage-validate-token"
@@ -82,3 +83,27 @@ def test_with_no_configured_endpoint_a_caller_endpoint_is_refused(
     body = client.get("/api/storage/validate", headers=HEADERS,
                       params={"endpoint": "http://127.0.0.1:1"}).json()
     assert body["ok"] is False and built == []
+
+
+def test_a_read_token_checks_only_the_configured_bucket(
+    client: TestClient,
+    built: list[str | None],
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    monkeypatch.setenv("NOVAFABRIC_HOME", str(tmp_path / "nova"))
+    monkeypatch.setenv("NOVA_S3_BUCKET", "team-capsules")
+    secret = "issued-read-token-abcdefghijklmnop"
+    token_store.issue("reader", secret, "read")
+    read = {**HEADERS, "authorization": f"Bearer {secret}"}
+
+    def check(headers: dict[str, str], bucket: str) -> int:
+        url = "/api/storage/validate"
+        return client.get(url, headers=headers, params={"bucket": bucket}).status_code
+
+    assert check(read, "another-bucket") == 403
+    assert built == []
+    assert check(read, "team-capsules") == 200
+    assert check(read, "nova-capsules") == 200
+    assert check(HEADERS, "another-bucket") == 200
+    assert len(built) == 3

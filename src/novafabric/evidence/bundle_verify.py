@@ -98,7 +98,7 @@ from novafabric.evidence.selection import (
     parse_selection,
 )
 from novafabric.evidence.signing import verify_with_pem
-from novafabric.evidence.zip_layout import layout_problems
+from novafabric.evidence.zip_layout import layout_problems, name_warnings
 
 
 def _line(template: str, *values: object) -> str:
@@ -1013,6 +1013,8 @@ class BundleVerification:
     unreadable: list[str] = field(default_factory=list)
     #: Why the archive does not have exactly one reading (:mod:`.zip_layout`).
     container_problems: list[str] = field(default_factory=list)
+    #: Names that can land on one file when unpacked. A warning: no verdict depends on it.
+    name_warnings: list[str] = field(default_factory=list)
     #: Capsule copies of a capture that stopped part way (``metadata.capture_incomplete``).
     incomplete_captures: list[str] = field(default_factory=list)
     #: The signed ``selection.json``: which listed runs the bundle holds and leaves out.
@@ -1707,6 +1709,7 @@ def verify_bundle_archive(
         scope_note=scope_note,
         unsigned_members=unsigned_members,
         container_problems=container_problems,
+        name_warnings=name_warnings(zf),
         incomplete_captures=incomplete,
     )
 

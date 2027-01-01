@@ -19,6 +19,7 @@ from novafabric._paths import looks_like_url, nova_home, unwritable_home_hint
 from novafabric._sqlite_util import (
     DatabaseUnusableError,
     is_damaged_database,
+    is_mismatched_database,
     is_unusable_database,
 )
 from novafabric._stored_record import StoredRecordError, named_record, undecodable_column
@@ -399,6 +400,15 @@ class _NovaGroup(TyperGroup):
                         err=True,
                     )
                     raise typer.Exit(code=1) from None
+                if is_mismatched_database(exc):
+                    typer.echo(
+                        f"error: cannot use a database: {exc}. It does not have the tables "
+                        "this command expects: it is another application's file, from "
+                        "another release, or damaged. Check the databases in "
+                        f"NOVAFABRIC_HOME ({nova_home()}) and any database path you set.",
+                        err=True,
+                    )
+                    raise typer.Exit(code=EXIT_CAPSULE_FILE_UNUSABLE) from exc
                 # A store under a home (or at a path) this user may not write to.
                 if not is_unusable_database(exc):
                     raise

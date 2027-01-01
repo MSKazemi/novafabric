@@ -15,6 +15,7 @@ from pathlib import Path
 
 import pytest
 
+from novafabric.capture.media import verify_media_blobs
 from novafabric.diff.media import (
     DEFAULT_HAMMING_THRESHOLD,
     MIN_LOW_FREQUENCY_COMPONENTS,
@@ -344,3 +345,33 @@ def test_a_real_re_encode_is_a_near_duplicate(tmp_path: Path) -> None:
     pair = diff_media(a, b, perceptual=True, decoder=pillow_decoder).pairs[0]
     assert pair.hash_a != pair.hash_b, "the bytes really do differ"
     assert pair.verdict == "near-duplicate", f"hamming was {pair.hamming}"
+
+
+def test_a_blob_over_the_bound_is_not_read_for_the_perceptual_comparison(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("novafabric.diff.media.MAX_BLOB_BYTES", 2)
+    a = _with_blobs(tmp_path, "a", {"m.png": b"AAA"})
+    b = _with_blobs(tmp_path, "b", {"m.png": b"BBB"})
+
+    pair = diff_media(a, b, perceptual=True, decoder=_decoder_for({})).pairs[0]
+
+    assert pair.verdict == "changed"
+    assert pair.perceptual_unavailable is not None
+    assert "over 64 MiB" in pair.perceptual_unavailable
+
+
+def test_validating_media_blobs_does_not_load_a_blob_into_memory(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def refuse(*args: object, **kwargs: object) -> bytes:
+        raise AssertionError("the blob was read whole")
+
+    monkeypatch.setattr("novafabric.capture.media.read_required_capsule_file", refuse)
+    stored = "sha256:" + hashlib.sha256(b"AAA").hexdigest()
+    capsule = _capsule(tmp_path, "a", [(stored, "m.png")])
+    (capsule / "m.png").write_bytes(b"AAA")
+    assert not [e for e in verify_media_blobs(capsule) if "integrity error" in e]
+
+    (capsule / "m.png").write_bytes(b"ABC")
+    assert [e for e in verify_media_blobs(capsule) if "integrity error" in e]

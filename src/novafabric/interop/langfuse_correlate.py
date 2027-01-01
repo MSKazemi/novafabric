@@ -240,7 +240,11 @@ def correlate_traces(
         else:
             missing = len(claims[0].expected - ids)
             unexpected = len(ids - claims[0].expected)
-            state = "ambiguous" if unexpected else "partial" if missing else "linked"
+            state = (
+                "ambiguous" if unexpected
+                # A read that stopped early may have left unexpected observations unread.
+                else "partial" if missing or not any(complete) else "linked"
+            )
         found.append(_correlation(
             state, trace_id, claims, source=source, project_id=project_id,
             seen=len(ids), missing=missing, unexpected=unexpected,

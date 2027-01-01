@@ -59,7 +59,9 @@ export default function RegistryTab({
   onNavigate?: (tab: Tab) => void;
 }) {
   const [search, setSearch] = useState('');
-  const [statusFilter, setStatusFilter] = useState<'all' | 'development' | 'staging' | 'production' | 'archived'>('all');
+  const [statusFilter, setStatusFilter] = useState<
+    'all' | 'development' | 'validated' | 'pending_approval' | 'staging' | 'production' | 'archived'
+  >('all');
 
   // Offset-paged asset list.
   const {
@@ -128,7 +130,7 @@ export default function RegistryTab({
     if (!acc[a.name]) acc[a.name] = [];
     if (!acc[a.name].includes(a.version)) acc[a.name].push(a.version);
     return acc;
-  }, {});
+  }, Object.create(null)); // a name may be "constructor" or "__proto__"
 
   // Dialog state + confirm handlers for every lifecycle action.
   const actions = useRegistryActions({
@@ -249,7 +251,7 @@ export default function RegistryTab({
           value={search}
           onChange={e => setSearch(e.target.value)}
           placeholder="Search name, type, version…"
-          className={`${FIELD_EDGE} flex-1 text-xs rounded bg-[var(--color-bg-sunken)] px-2 py-1.5 font-mono focus:outline-none`}
+          className={`${FIELD_EDGE} min-w-0 flex-1 text-xs rounded bg-[var(--color-bg-sunken)] px-2 py-1.5 font-mono focus:outline-none`}
         />
         <select
           aria-label="Filter by status"
@@ -259,6 +261,8 @@ export default function RegistryTab({
         >
           <option value="all">all status</option>
           <option value="development">development</option>
+          <option value="validated">validated</option>
+          <option value="pending_approval">pending_approval</option>
           <option value="staging">staging</option>
           <option value="production">production</option>
           <option value="archived">archived</option>
@@ -410,6 +414,7 @@ export default function RegistryTab({
         <ApprovalsDialog
           asset={actions.approvalAsset}
           approvals={actions.approvals}
+          cutFrom={actions.approvalsCutFrom}
           required={actions.approvalsRequired}
           loading={actions.approvalsLoading}
           error={actions.approvalsError}

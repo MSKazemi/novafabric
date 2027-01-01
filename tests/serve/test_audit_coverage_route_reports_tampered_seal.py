@@ -5,7 +5,9 @@ verification (a ``seal_invalid`` finding). ``GET /api/compliance/audit/coverage`
 dict by hand and dropped the finding, so a tampered capsule answered ``threshold_met: true``
 with nothing to say otherwise. It now carries ``findings`` and ``gate_passed`` (the CLI's
 exit decision: score at or above the threshold AND no finding); the existing keys keep their
-meaning. ``POST /api/compliance/audit/report`` spreads the whole report, findings included.
+meaning. ``POST /api/compliance/audit/report`` spreads the whole report, findings included, and
+its ``gate_passed`` is the exit decision of ``nova audit map``: no control is ``missing`` and no
+finding blocks. It has no threshold.
 
 A valid seal means the bytes it names are unchanged since sealing; it does not say who
 signed them.
@@ -16,6 +18,7 @@ import datetime
 import json
 import os
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 import yaml
@@ -26,6 +29,7 @@ from cryptography.x509.oid import NameOID
 from fastapi.testclient import TestClient
 
 from novafabric.capture.finalize import evidence_digests
+from novafabric.compliance.audit.models import AuditFinding, AuditReport
 from novafabric.serve.app import create_app
 from novafabric.trust.novaseal import KeyConfig, NovaSeal
 
@@ -158,3 +162,71 @@ def test_the_report_route_carries_the_finding(
     )
     assert resp.status_code == 200, resp.text
     assert [f["code"] for f in resp.json()["findings"]] == ["seal_invalid"]
+    assert resp.json()["gate_passed"] is False
+
+
+@pytest.mark.parametrize("kind", ["valid", "absent", "tampered_member"])
+def test_the_report_route_gate_is_the_exit_of_audit_map(tmp_path: Path, kind: str) -> None:
+    from typer.testing import CliRunner
+
+    from novafabric.cli.audit import app as audit_app
+
+    store = tmp_path / "capsules"
+    store.mkdir()
+    client = TestClient(create_app(token=TOKEN, capsule_dir=store, db_path=tmp_path / "r.db"))
+    _make(store, kind, tmp_path / "w")
+    resp = client.post(
+        "/api/compliance/audit/report", headers={**HOST, "Authorization": f"Bearer {TOKEN}"},
+        json={"run_id": "cap", "profile": "iso42001"},
+    )
+    assert resp.status_code == 200, resp.text
+    cli = CliRunner().invoke(
+        audit_app,
+        ["map", "--data-dir", str(tmp_path), "--capsule", "cap", "--profile", "iso42001"],
+    )
+    assert cli.exit_code in (0, 1), cli.output
+    assert resp.json()["gate_passed"] is (cli.exit_code == 0)
+
+
+@pytest.mark.parametrize(
+    ("statuses", "codes", "passed"),
+    [
+        (["covered", "partial", "not_applicable"], [], True),
+        (["not_applicable"], ["seal_unbound"], True),
+        (["covered", "missing"], [], False),
+        (["covered"], ["seal_invalid"], False),
+    ],
+)
+def test_the_gate_of_audit_map(statuses: list[str], codes: list[str], passed: bool) -> None:
+    report = AuditReport.model_construct(
+        coverages=[SimpleNamespace(status=status) for status in statuses],
+        findings=[AuditFinding.model_construct(code=code) for code in codes],
+    )
+    assert report.map_gate_passed is passed
+
+
+def test_audit_map_says_that_nothing_was_scored_and_exits_as_before(tmp_path: Path) -> None:
+    from typer.testing import CliRunner
+
+    from novafabric.cli.audit import app as audit_app
+
+    store = tmp_path / "capsules"
+    store.mkdir()
+    _make(store, "absent", tmp_path / "w")
+    # Nothing writes tool-permission events, so this control cannot be scored.
+    profile = tmp_path / "uncaptured.yaml"
+    profile.write_text(yaml.safe_dump({
+        "id": "uncaptured", "name": "Uncaptured", "framework": "test", "version": "1",
+        "controls": [{
+            "id": "C1", "title": "t", "description": "d", "framework": "test",
+            "evidence_requirements": [{"evidence_type": "tool_permissions", "description": "d"}],
+        }],
+    }))
+    args = ["map", "--data-dir", str(tmp_path), "--capsule", "cap", "--profile", str(profile)]
+    words = "Nothing was scored: no control could be scored, so the gate was not applied."
+    table = CliRunner().invoke(audit_app, args)
+    assert table.exit_code == 0, table.output
+    assert words in " ".join(table.output.split())
+    as_json = CliRunner().invoke(audit_app, [*args, "--json"])
+    assert as_json.exit_code == 0, as_json.output
+    assert words not in " ".join(as_json.output.split())

@@ -1,5 +1,6 @@
 // Manual risk classification (nova classify run). Extracted verbatim from
 // GovernanceTab.tsx (dashboard-modernization split).
+import { useAskedFor } from '../../../../lib/useAskedFor';
 import { useCallback, useState } from 'react';
 import { clsx } from 'clsx';
 import { api } from '../../../../lib/api';
@@ -10,6 +11,8 @@ import ActionGateNote, { useActionAvailability } from '../../../ui/ActionGateNot
 import { FEATURE_CAPABILITY } from '../../../../lib/featureGate';
 import { ErrorBox } from '../../helpers';
 import OperationStatus from '@/components/ui/OperationStatus';
+import CliEquivalent from '@/components/ui/CliEquivalent';
+import { novaCommand, orPlaceholder } from '@/lib/shell';
 
 export default function ManualClassifyPanel() {
   const [name, setName] = useState('');
@@ -22,13 +25,17 @@ export default function ManualClassifyPanel() {
   const [isGeneralPurpose, setIsGeneralPurpose] = useState(false);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [result, setResult] = useState<Record<string, unknown> | null>(null);
+  const asked = useAskedFor([name, description, useCaseDomain, deploymentContext,
+    usesBiometrics, affectsFundamentalRights, isGeneralPurpose]);
+  const [answer, setResult] = useState<Record<string, unknown> | null>(null);
+  const result = asked.matches ? answer : null;
 
   const run = useCallback(async () => {
     if (!name.trim() || !description.trim()) return;
     setLoading(true);
     setError(null);
     setResult(null);
+    asked.remember();
     try {
       const res = await api.classifyManual({
         name: name.trim(),
@@ -46,6 +53,18 @@ export default function ManualClassifyPanel() {
       setLoading(false);
     }
   }, [name, description, useCaseDomain, deploymentContext, usesBiometrics, affectsFundamentalRights, isGeneralPurpose]);
+
+  const command = novaCommand('nova classify run', {
+    options: [
+      ['--name', orPlaceholder(name.trim(), 'name')],
+      ['--domain', orPlaceholder(useCaseDomain.trim(), 'domain')],
+      ['--context', orPlaceholder(deploymentContext.trim(), 'context')],
+      ['--description', orPlaceholder(description.trim(), 'description')],
+      usesBiometrics && '--biometrics',
+      affectsFundamentalRights && '--affects-rights',
+      isGeneralPurpose && '--general-purpose',
+    ],
+  });
 
   const inputClass =
     `${FIELD_EDGE} text-xs rounded bg-[var(--color-bg-sunken)] px-2 py-1.5 font-mono focus:outline-none`;
@@ -172,6 +191,7 @@ export default function ManualClassifyPanel() {
         {loading ? 'classifying…' : 'Classify'}
       </button>
       <ActionGateNote availability={gate} />
+      <CliEquivalent command={command} />
 
       <OperationStatus busy={loading} name="Classification" done={result != null} />
       {error && (

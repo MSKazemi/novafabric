@@ -34,6 +34,7 @@ import { isCookieSession, queryString, withBearer } from './bearer';
 import { bodyMessage } from './bodyMessage';
 import { DIFF_PAGE_ITEMS } from './diffPage';
 import { readFilterRuns } from './readFilterRuns';
+import { drawableRun } from './runUtils';
 import { forgetInputs, forgetWork } from './signOutMemory';
 
 /** The stored connection. The topology viewer reads the same keys (packages/nova-dashboard/src/auth/serveToken.ts). */
@@ -207,6 +208,8 @@ export interface ApiKeyRow {
 export interface AdminApiKeysResult {
   keys: ApiKeyRow[];
   total: number;
+  /** True when `keys` holds fewer than `total`. */
+  truncated?: boolean;
 }
 
 export interface RunSummary {
@@ -574,6 +577,22 @@ export function disconnect(): void {
   clearConnection();
 }
 
+/** Written and removed at once: tells other tabs that another token signed in here. */
+const SIGN_IN_CHANGED_KEY = 'novafabric.sign-in-changed';
+
+/**
+ * Store a sign-in that replaced a live one with another token: what was worked on
+ * under the earlier one is forgotten, and other tabs start again.
+ */
+export function replaceSignIn(token: string, base: string): void {
+  forgetWork();
+  setConnection(token, base);
+  try {
+    localStorage.setItem(SIGN_IN_CHANGED_KEY, '1');
+    localStorage.removeItem(SIGN_IN_CHANGED_KEY);
+  } catch { /* other tabs keep their view until it is reloaded */ }
+}
+
 /** `elsewhere`: another tab ended the connection; otherwise the server refused it. */
 type Listener = (elsewhere: boolean) => void;
 const listeners: Set<Listener> = new Set();
@@ -592,12 +611,19 @@ function emitAuthChange(elsewhere = false): void {
 
 /**
  * End this tab's view when another tab ends the connection both use; until then it
- * went on showing what it had read. Returns the function that stops following.
+ * went on showing what it had read. When another tab signs in with another token,
+ * load the page again: nothing read under the earlier one stays. Returns the
+ * function that stops following.
  */
-export function followOtherTabs(): () => void {
+export function followOtherTabs(reload: () => void = () => window.location.reload()): () => void {
   const onStorage = (e: StorageEvent) => {
     if (e.storageArea !== localStorage) return;
     if (e.key === DISCONNECT_KEY && e.newValue !== null) forgetWork();
+    // A tab that holds its own token in memory did not sign in with the cookie.
+    if (e.key === SIGN_IN_CHANGED_KEY && e.newValue !== null && !held) {
+      forgetWork();
+      reload();
+    }
     // A null key is `localStorage.clear()`.
     if ((e.key === BASE_KEY || e.key === null) && localStorage.getItem(BASE_KEY) === null) {
       clearConnection();
@@ -613,15 +639,22 @@ const SESSION_PROBE_PATH = '/api/version';
 /** Probes in flight, one per connection: failures that arrive together share it. */
 const sessionProbes = new Map<string, Promise<boolean>>();
 
-async function credentialRefused(token: string, base: string): Promise<boolean> {
+/** What the probe was answered with; `undefined` when no answer came. */
+async function probeStatus(token: string, base: string): Promise<number | undefined> {
   try {
     const res = await withDeadline((signal) =>
       sendRequest(`${base}${SESSION_PROBE_PATH}`, withBearer(token, { signal })));
-    // 404: a server without the probe route cannot be asked, so the first 401 stands.
-    return res.status === 401 || res.status === 404;
+    return res.status;
   } catch {
-    return false;
+    return undefined;
   }
+}
+
+/** For a request the server already refused with 401. */
+async function credentialRefused(token: string, base: string): Promise<boolean> {
+  const status = await probeStatus(token, base);
+  // 404: a server without the probe route cannot be asked, so the first 401 stands.
+  return status === 401 || status === 404;
 }
 
 /**
@@ -630,7 +663,8 @@ async function credentialRefused(token: string, base: string): Promise<boolean> 
  */
 export async function signInRefused(): Promise<boolean> {
   const { token, base } = getCfg();
-  return token ? credentialRefused(token, base) : true;
+  // No request was refused yet, so a server without the probe route refuses nothing here.
+  return token ? (await probeStatus(token, base)) === 401 : true;
 }
 
 /**
@@ -1212,6 +1246,8 @@ export interface TokenRecord {
 export interface TokensListResult {
   tokens: TokenRecord[];
   session_token_fingerprint: string;
+  /** True when older tokens are left out. */
+  truncated?: boolean;
 }
 
 export interface IssueTokenResult {
@@ -1232,6 +1268,8 @@ export interface RolesListResult {
   server_mode: boolean;
   roles: unknown[];
   message: string;
+  /** True when there are more assignments than `roles` holds. */
+  truncated?: boolean;
 }
 
 // ---------- B-1: cursor-based run search ----------
@@ -2166,7 +2204,8 @@ export const api = {
     }),
 
   listRuns: (q: { limit?: number; offset?: number; since?: string; until?: string; status?: string; q?: string } = {}) =>
-    request<{ count: number; total: number; has_more: boolean; limit: number; offset: number; capsule_dir: string; runs: RunSummary[] }>('/api/runs', q as Record<string, unknown>),
+    request<{ count: number; total: number; has_more: boolean; limit: number; offset: number; capsule_dir: string; runs: RunSummary[] }>('/api/runs', q as Record<string, unknown>)
+      .then(r => (Array.isArray(r.runs) ? { ...r, runs: r.runs.map(drawableRun) } : r)),
 
   // B-1: cursor-based search
   searchRuns: (q: { cursor?: string | null; limit?: number; q?: string; status?: string; since?: string; until?: string } = {}) => {
@@ -2176,7 +2215,8 @@ export const api = {
     if (q.status) params.status = q.status;
     if (q.since) params.since = q.since;
     if (q.until) params.until = q.until;
-    return request<RunSearchPage>('/api/runs/search', params);
+    return request<RunSearchPage>('/api/runs/search', params)
+      .then(r => (Array.isArray(r.items) ? { ...r, items: r.items.map(drawableRun) } : r));
   },
 
   /** `nova search <text>`: the stored text of runs, by relevance. Experimental (ADR-0204). */
@@ -2543,7 +2583,7 @@ export const api = {
 
   // ---------- approvals (DD-4) ----------
   getApprovals: (assetId: string) =>
-    request<{ asset_id: string; approvals: Array<{ role: string; actor: string; note: string; approved_at: string }>; required: number; supported: boolean }>(
+    request<{ asset_id: string; approvals: Array<{ role: string; actor: string; note: string; approved_at: string }>; required: number; supported: boolean; approvals_total?: number; approvals_truncated?: boolean }>(
       `/api/assets/${encodeURIComponent(assetId)}/approvals`,
     ),
   approveAsset: (assetId: string, role: string, note = '', confirmed = true) =>
@@ -2774,7 +2814,7 @@ export const api = {
     }>('/v1/kg/query', { agent_id }),
   kgAudit: () => request<KgAudit>('/v1/kg/audit'),
   kgEntityQueueList: () =>
-    request<{ ok: boolean; count: number; items: Array<Record<string, unknown>> }>(
+    request<{ ok: boolean; count: number; items: Array<Record<string, unknown>>; total?: number; truncated?: boolean }>(
       '/api/kg/entity-queue'
     ),
   kgEntityQueueStats: () =>
@@ -2982,7 +3022,7 @@ export const api = {
 
   // ---------- v0.27.0: lineage import + eval compare ----------
   lineageImport: (capsule_path: string) =>
-    postJson<{ ok: boolean; capsule_path: string; imported: number; skipped: number; file_count: number; note: string; seal_invalid_runs?: string[]; folders_without_capsule_yaml?: string[]; folders_unreadable?: string[]; folders_with_running_capture?: string[] }>(
+    postJson<{ ok: boolean; capsule_path: string; imported: number; skipped: number; file_count: number; note: string; seal_invalid_runs?: string[]; invalid_runs?: string[]; folders_without_capsule_yaml?: string[]; folders_unreadable?: string[]; folders_with_running_capture?: string[] }>(
       '/api/lineage/import', { capsule_path }
     ),
 
@@ -3021,6 +3061,8 @@ export const api = {
         created_at?: string;
         status?: string;
         logging_event_type?: string[];
+        /** Event types the capsule only hints at; not counted. Absent on an older server. */
+        unverified_event_types?: Array<{ event_type: string; basis: string }>;
         not_examined?: string[];
         manifest_error?: string;
         /** Why the capture stopped part way. Absent on a whole capture and on an older server. */

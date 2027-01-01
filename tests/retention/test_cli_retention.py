@@ -90,7 +90,7 @@ def test_plan_lists_due_candidates_and_touches_nothing(workspace: Path) -> None:
         catch_exceptions=False,
     )
     assert result.exit_code == 0, result.output
-    payload = json.loads(result.output)
+    payload = json.loads(result.stdout)
     assert payload["mode"] == "dry-run"
     assert [d["item_id"] for d in payload["due"]] == ["cap-old"]
     assert payload["due"][0]["action"] == "purge"
@@ -110,7 +110,7 @@ def test_plan_with_no_bindings_sweeps_nothing(workspace: Path) -> None:
         catch_exceptions=False,
     )
     assert result.exit_code == 0
-    payload = json.loads(result.output)
+    payload = json.loads(result.stdout)
     assert payload["due"] == [] and payload["held"] == []
 
 
@@ -164,7 +164,7 @@ def test_apply_dry_run_touches_nothing(workspace: Path) -> None:
         catch_exceptions=False,
     )
     assert result.exit_code == 0
-    assert json.loads(result.output)["mode"] == "dry-run"
+    assert json.loads(result.stdout)["mode"] == "dry-run"
     assert _capsule_dir(workspace, "cap-old").exists()
     assert not (workspace / "audit.jsonl").exists()
 
@@ -181,7 +181,7 @@ def test_apply_worm_locked_capsule_is_skipped_not_purged(workspace: Path) -> Non
         catch_exceptions=False,
     )
     assert result.exit_code == 0, result.output
-    payload = json.loads(result.output)
+    payload = json.loads(result.stdout)
     assert payload["due"] == []
     assert [h["item_id"] for h in payload["held"]] == ["cap-old"]
     assert payload["held"][0]["reason"] == "worm_hold"
@@ -212,7 +212,7 @@ def test_apply_legal_hold_blocks_everything(workspace: Path) -> None:
         ["retention", "apply", "--registry", REGISTRY, "--yes", "--json"],
         catch_exceptions=False,
     )
-    payload = json.loads(result.output)
+    payload = json.loads(result.stdout)
     assert payload["held"][0]["reason"] == "legal_hold_active"
     assert _capsule_dir(workspace, "cap-old").exists()
 
@@ -225,7 +225,7 @@ def test_apply_action_filter_and_unknown_action(workspace: Path) -> None:
         catch_exceptions=False,
     )
     assert ok.exit_code == 0
-    payload = json.loads(ok.output)
+    payload = json.loads(ok.stdout)
     assert payload["due"] == []  # the only binding is a purge binding
     assert _capsule_dir(workspace, "cap-old").exists()
 
@@ -257,7 +257,7 @@ def test_status_reports_due_held_and_next_due(workspace: Path) -> None:
         catch_exceptions=False,
     )
     assert result.exit_code == 0, result.output
-    payload = json.loads(result.output)
+    payload = json.loads(result.stdout)
     row = payload["bindings"][0]
     assert row["binding_id"] == "old-trades-purge"
     assert row["due_now"] == 0
@@ -277,7 +277,7 @@ def test_explain_shows_bindings_due_date_and_hold_state(workspace: Path) -> None
         catch_exceptions=False,
     )
     assert result.exit_code == 0, result.output
-    payload = json.loads(result.output)
+    payload = json.loads(result.stdout)
     assert payload["item_id"] == "cap-old"
     assert payload["worm_locked_until"] is not None
     assert payload["matched_bindings"][0]["binding_id"] == "old-trades-purge"
@@ -295,7 +295,7 @@ def test_explain_unmatched_capsule_is_never_swept(workspace: Path) -> None:
         ["retention", "explain", "cap-other", "--registry", REGISTRY, "--json"],
         catch_exceptions=False,
     )
-    assert json.loads(result.output)["matched_bindings"] == []
+    assert json.loads(result.stdout)["matched_bindings"] == []
 
 
 # ---------------------------------------------------------------------------
@@ -329,6 +329,29 @@ def test_plan_human_output_table_and_nothing_due(workspace: Path) -> None:
         app, ["retention", "plan", "--registry", "empty2"], catch_exceptions=False
     )
     assert "Nothing due" in empty.output
+
+
+def test_plan_says_when_it_had_nothing_to_check_with(workspace: Path) -> None:
+    broken = workspace / "home" / "capsules" / "cap-broken"
+    broken.mkdir(parents=True, exist_ok=True)
+    (broken / "capsule.yaml").write_text("run_id: [\n")
+    result = runner.invoke(
+        app, ["retention", "plan", "--registry", "mistyped"], catch_exceptions=False
+    )
+    assert result.exit_code == 0
+    said = " ".join(result.output.split())
+    assert "no retention binding to apply" in said
+    assert "does not exist" in said
+    assert "could not be read and are not swept" in said
+
+
+def test_status_says_when_it_had_nothing_to_check_with(workspace: Path) -> None:
+    result = runner.invoke(
+        app, ["retention", "status", "--registry", "mistyped", "--json"], catch_exceptions=False
+    )
+    assert result.exit_code == 0
+    json.loads(result.stdout)  # the warning is on stderr
+    assert "no retention binding to apply" in " ".join(result.stderr.split())
 
 
 def test_apply_yes_human_summary(workspace: Path) -> None:
@@ -450,7 +473,7 @@ def test_explain_does_not_report_an_expired_worm_lock(workspace: Path) -> None:
     args = ["retention", "explain", "cap-old", "--registry", REGISTRY]
     result = runner.invoke(app, [*args, "--json"], catch_exceptions=False)
     assert result.exit_code == 0, result.output
-    assert json.loads(result.output)["worm_locked_until"] is None
+    assert json.loads(result.stdout)["worm_locked_until"] is None
     human = runner.invoke(app, args, catch_exceptions=False)
     assert human.exit_code == 0, human.output
     assert "WORM locked until" not in human.output

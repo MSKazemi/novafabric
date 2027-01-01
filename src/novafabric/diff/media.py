@@ -35,7 +35,8 @@ found nothing".
 never promoted to ``near-duplicate`` on missing evidence, and never presented as though the
 perceptual check had run and cleared it.
 
-It **reports; it does not gate**: the classifications are facts about two runs, not a verdict.
+The report itself carries no verdict: the classifications are facts about two runs. Whether a
+difference fails a build is ``nova diff --media --assert-no-regressions``, decided by the CLI.
 """
 
 from __future__ import annotations
@@ -75,6 +76,10 @@ MIN_LOW_FREQUENCY_COMPONENTS = 4
 #: supplied because the *scale* is fixed (64 bits), unlike the drift thresholds where the scale is
 #: the caller's data — but it is reported with every pair so the call can be disagreed with.
 DEFAULT_HAMMING_THRESHOLD = 10
+
+#: The largest stored blob the perceptual comparison reads into memory. Capture stores
+#: 10 MiB a part by default; a capsule from elsewhere may name a file of any size.
+MAX_BLOB_BYTES = 64 * 1024 * 1024
 
 MediaVerdict = Literal["identical", "near-duplicate", "changed", "added", "removed"]
 
@@ -263,7 +268,9 @@ def _blob_bytes(capsule_dir: Path, part: dict[str, Any]) -> bytes | None:
     # blob_ref comes from the capsule: an absolute path, a ``..`` or a link must
     # not make the diff read a file outside it (novafabric._capsule_fs).
     try:
-        return read_capsule_file(capsule_dir, blob_ref, operation="nova diff")
+        return read_capsule_file(
+            capsule_dir, blob_ref, max_bytes=MAX_BLOB_BYTES, operation="nova diff"
+        )
     except (ValueError, OSError, CapsuleEntryError):
         return None
 
@@ -280,7 +287,10 @@ def _perceptual_pair(
     raw_a, raw_b = _blob_bytes(capsule_a, part_a), _blob_bytes(capsule_b, part_b)
     if raw_a is None or raw_b is None:
         missing = "A" if raw_a is None else "B"
-        return None, f"no stored bytes for side {missing} (blob_ref absent or file missing)"
+        return None, (
+            f"no stored bytes for side {missing} (blob_ref absent or file missing, "
+            "unreadable or over 64 MiB)"
+        )
     try:
         _, _, pixels_a = decoder(raw_a)
         _, _, pixels_b = decoder(raw_b)

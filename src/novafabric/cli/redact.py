@@ -211,7 +211,7 @@ def subject_proof_cmd(
         with _proof_pair_lock(output.parent):
             _write_proof_report(output, report_json.encode("utf-8"))
             console.print(
-                f"[green]✓[/green] redaction proof report written: {output} "
+                f"[green]✓[/green] redaction proof report written: {escape(output)} "
                 f"({len(report['records'])} records for subject)"
             )
             # Attempt NovaSeal document sealing (G-CROSS-004 / FR-03)
@@ -333,7 +333,7 @@ def _try_seal_proof_report(report_path: Path, proof_bytes: bytes) -> None:
         check_export_target(seal_path)
         # Evidence: replaced in one step, never left half written.
         atomic_write_bytes(seal_path, dsse_bytes, mode=None)
-        console.print(f"[green]✓[/green] Proof report sealed: {seal_path}")
+        console.print(f"[green]✓[/green] Proof report sealed: {escape(seal_path)}")
     except Exception as exc:
         console.print(
             f"[yellow]⚠[/yellow] NovaSeal signing failed — proof report not sealed: {escape(exc)}"
@@ -884,7 +884,7 @@ def redact_cmd(
         ):
             print_warning(notice)
         console.print(
-            f"[green]✓[/green] proof updated: {proof_path.name} "
+            f"[green]✓[/green] proof updated: {escape(proof_path.name)} "
             f"(unsafe_skips={len(proof.get('unsafe_skips', []))})"
         )
         return
@@ -1040,7 +1040,7 @@ def redact_cmd(
     skip_count = len(proof.get("unsafe_skips", []))
     console.print(
         f"[green]✓[/green] re-redacted {escape(capsule_dir.name)}: "
-        f"{total} findings, {skip_count} unsafe_skips"
+        f"{escape(total)} findings, {escape(skip_count)} unsafe_skips"
     )
     if copies_left:
         raise typer.Exit(code=1)

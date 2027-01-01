@@ -18,8 +18,11 @@ import { CREDENTIAL_PARAMS, shareableHash, shareableSearch } from './shareLink';
 export type LinkSignIn =
   /** No credential in the URL. */
   | { kind: 'none' }
-  /** Signed in: store `token` as this origin's connection. */
-  | { kind: 'connected'; token: string }
+  /**
+   * Signed in: store `token` as this origin's connection. `switched`: the link ended a
+   * sign-in that was still live and carried another token.
+   */
+  | { kind: 'connected'; token: string; switched?: true }
   /** The ticket was used, expired or unknown (or the server did not answer). */
   | { kind: 'refused' }
   /** A `?token=` link: not accepted. */
@@ -92,20 +95,36 @@ async function openSession(base: string, init: RequestInit): Promise<string | nu
 
 const JSON_BODY = { 'content-type': 'application/json' };
 
+/** Whether the server still accepts the stored session; no answer reads as no. */
+async function stillSignedIn(base: string, held: string): Promise<boolean> {
+  try {
+    return (await sendRequest(`${base}/api/version`, withBearer(held, {}))).ok;
+  } catch {
+    return false;
+  }
+}
+
 /**
  * `held` is this origin's stored connection. A cookie session's key is sent along,
  * so that the server replaces that session and other tabs stay signed in.
+ *
+ * The server keeps the key when the link carries the same token and makes a new one
+ * when it carries another, so a new key for a session that was live means that the
+ * sign-in changed. A session that had already ended says nothing about who is here.
  */
 export async function signInFromUrl(base: string, held = ''): Promise<LinkSignIn> {
   if (typeof window === 'undefined') return { kind: 'none' };
   const { ticket, hadToken } = takeCredentials();
   if (!ticket) return hadToken ? { kind: 'token-link' } : { kind: 'none' };
+  const live = isCookieSession(held) && await stillSignedIn(base, held);
   const pageKey = await openSession(base, withBearer(isCookieSession(held) ? held : OPENING, {
     method: 'POST',
     headers: JSON_BODY,
     body: JSON.stringify({ ticket }),
   }));
-  return pageKey ? { kind: 'connected', token: cookieSession(pageKey) } : { kind: 'refused' };
+  if (!pageKey) return { kind: 'refused' };
+  const token = cookieSession(pageKey);
+  return live && token !== held ? { kind: 'connected', token, switched: true } : { kind: 'connected', token };
 }
 
 /** A cookie session works only with the server that serves this page. */

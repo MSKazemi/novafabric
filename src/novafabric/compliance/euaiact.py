@@ -23,7 +23,9 @@ define event types (Art. 12(2) sets the purposes logging serves, not a list):
 - ``interaction_timestamp`` — AI system was invoked
 - ``input_classification`` — input risk classification event present
 - ``output_record`` — AI system output hash / classification recorded
-- ``human_review_event`` — human oversight event present (Art.14)
+- ``human_review_event`` — human oversight event present (Art.14): a decision in
+  ``human_approvals.jsonl`` that NovaFabric recorded itself. A tool name, or a record
+  stated by a sender, is listed apart in ``unverified_event_types`` and not counted
 
 Retention:
 - Log floor: 6 months for providers (Art. 19(1)) and deployers (Art. 26(6)) alike —
@@ -61,6 +63,7 @@ from novafabric._capsule_fs import (
 )
 from novafabric._capsule_incomplete import looks_damaged
 from novafabric._utf8 import encodable
+from novafabric.capture.events import approval_stated_by
 from novafabric.compliance._retention import retention_ends
 from novafabric.compliance.export._seal_guard import (
     ReportSeal,
@@ -139,6 +142,14 @@ def _names_human_oversight(tool_name: object) -> bool:
         return False
     words = [w.lower() for w in re.findall(r"[A-Z]+(?![a-z])|[A-Z]?[a-z]+", tool_name)]
     return words == ["human"] or ("human" in words and not _OVERSIGHT_WORDS.isdisjoint(words))
+
+
+def _is_review_decision(record: dict[str, Any]) -> bool:
+    """Whether an approval record says a person decided.
+
+    ``proposed`` asks for a review and ``bypassed`` skips it: neither is one.
+    """
+    return bool(record.get("approver_id")) and record.get("action") in ("approved", "rejected")
 
 
 def _open_required(capsule_dir: Path, name: str) -> BinaryIO | None:
@@ -245,6 +256,7 @@ def infer_logging_event_types(
     limits: ReadLimits | None = None,
     not_examined: list[str] | None = None,
     say: OverLimit = _say_over,
+    unverified: list[dict[str, str]] | None = None,
 ) -> list[str]:
     """Map capsule content to Art.12 logging event type taxonomy.
 
@@ -255,6 +267,8 @@ def infer_logging_event_types(
         not_examined: Filled with what *limits* left out, so that a missing event
             type is not read as absent.
         say: Words one entry of *not_examined*.
+        unverified: Filled with event types the capsule only hints at, each with its
+            ``basis``: ``tool_name`` or ``stated_by_sender``. They are not counted.
 
     Returns:
         List of logging event type strings, empty when the capsule records none of them.
@@ -275,16 +289,38 @@ def infer_logging_event_types(
     if answered:
         types.append("output_record")
 
-    # tool-calls.jsonl with a human-oversight tool present → human_review_event
-    reviewed, skipped_call = _any_record(
+    # A decision NovaFabric recorded in human_approvals.jsonl → human_review_event.
+    reviewed, skipped_approval = _any_record(
+        capsule_dir,
+        "human_approvals.jsonl",
+        lambda record: _is_review_decision(record) and approval_stated_by(record) is None,
+        limits,
+        say,
+    )
+    if reviewed:
+        types.append("human_review_event")
+
+    # A sender's statement, or a tool named like a review step, is a hint and no more.
+    stated, _ = _any_record(
+        capsule_dir,
+        "human_approvals.jsonl",
+        lambda record: _is_review_decision(record) and approval_stated_by(record) is not None,
+        limits,
+        say,
+    )
+    named, skipped_call = _any_record(
         capsule_dir,
         "tool-calls.jsonl",
         lambda call: _names_human_oversight(call.get("tool_name")),
         limits,
         say,
     )
-    if reviewed:
-        types.append("human_review_event")
+    if unverified is not None:
+        unverified.extend(
+            {"event_type": "human_review_event", "basis": basis}
+            for basis, found in (("stated_by_sender", stated), ("tool_name", named))
+            if found
+        )
 
     # evidence.json with input classification present → input_classification
     classified, skipped_evidence = _input_classification(capsule_dir, limits, say)
@@ -292,7 +328,7 @@ def infer_logging_event_types(
         types.append("input_classification")
 
     if not_examined is not None:
-        skipped = (skipped_model, skipped_call, skipped_evidence)
+        skipped = (skipped_model, skipped_approval, skipped_call, skipped_evidence)
         not_examined.extend(note for note in skipped if note)
     return types
 
@@ -466,6 +502,7 @@ class EuAiActExporter:
             # What the seal does not cover is not evidence of what was logged; a
             # broken seal is said on the record, which is still listed (ADR-0197 I-2).
             not_examined: list[str] = []
+            unverified: list[dict[str, str]] = []
             with report_view(capsule_dir) as (view, seal):
                 logging_event_types = infer_logging_event_types(
                     meta,
@@ -473,6 +510,7 @@ class EuAiActExporter:
                     limits=self._limits,
                     not_examined=not_examined,
                     say=self._say,
+                    unverified=unverified,
                 )
                 pii_manifest = _presence(view, "redaction_manifest.json")
 
@@ -486,6 +524,7 @@ class EuAiActExporter:
                 "created_at": meta.get("created_at"),
                 "status": meta.get("status"),
                 "logging_event_type": logging_event_types,
+                **({"unverified_event_types": unverified} if unverified else {}),
                 "model_call_count": meta.get("model_call_count", 0),
                 "tool_call_count": meta.get("tool_call_count", 0),
                 "novafabric_version": meta.get("novafabric_version"),

@@ -65,7 +65,7 @@ def eval_cost_cmd(
     required = ("wall_seconds", "token_in", "token_out", "usd_cost")
     missing = [k for k in required if k not in doc]
     if missing:
-        err_console.print(f"[red]Missing required field(s):[/red] {', '.join(missing)}")
+        err_console.print(f"[red]Missing required field(s):[/red] {safe(', '.join(missing))}")
         raise typer.Exit(2)
 
     try:
@@ -88,12 +88,12 @@ def eval_cost_cmd(
         raise typer.Exit(0)
 
     # Normative per NF-221-230: every output carries the honesty line.
-    console.print(f"[dim]{record.honesty_line}[/dim]")
+    console.print(f"[dim]{safe(record.honesty_line)}[/dim]")
     console.print("Eval-cost disclosure (self-reported — not a NovaFabric measurement)")
-    console.print(f"  wall_seconds: {record.wall_seconds}")
-    console.print(f"  tokens:       in={record.token_in} out={record.token_out}")
-    console.print(f"  usd_cost:     {record.usd_cost}")
-    console.print(f"  energy_wh:    {record.energy_wh}")
-    console.print(f"  hardware_ref: {record.hardware_ref}")
+    console.print(f"  wall_seconds: {safe(record.wall_seconds)}")
+    console.print(f"  tokens:       in={safe(record.token_in)} out={safe(record.token_out)}")
+    console.print(f"  usd_cost:     {safe(record.usd_cost)}")
+    console.print(f"  energy_wh:    {safe(record.energy_wh)}")
+    console.print(f"  hardware_ref: {safe(record.hardware_ref)}")
 
     raise typer.Exit(0)

@@ -314,7 +314,11 @@ class WebhookSink:
                     "POST", target, content=payload, headers=sent_headers, extensions=extensions
                 )
                 try:
-                    return client.send(request)
+                    # Only the status is used: the receiver chooses how long the
+                    # rest is, so it is not read.
+                    response = client.send(request, stream=True)
+                    response.close()
+                    return response
                 except httpx.ConnectError as exc:
                     if sockets.expired:
                         raise

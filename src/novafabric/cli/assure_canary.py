@@ -129,7 +129,7 @@ def record(
             "[yellow]mocked replay[/yellow] serves the recorded model responses: a change "
             "in the model itself is not tested."
         )
-    err_console.print(f"[dim]{HONESTY_LINE}[/dim]")
+    err_console.print(f"[dim]{escape(HONESTY_LINE)}[/dim]")
 
     if run.alarm:
         err_console.print(

@@ -1957,7 +1957,7 @@ def _report_writes_at_exit(observer: WriteObserver, events: Any, pid: int) -> No
         REPLAY_WRITES_EVENT, paths=observer.paths, capped=observer.capped,
         renamed=observer.renamed, removed=observer.removed,
         remove_attempted=observer.remove_attempted, forked=observer.forked,
-        truncated=observer.truncated,
+        truncated=observer.truncated, unobserved_child=observer.unobserved_child,
     )
 
 
@@ -2210,6 +2210,29 @@ def bootstrap_capture_child(site_file: str) -> None:
     install_env_propagation(capture_child_env)
 
 
+#: What ``multiprocessing`` (spawn, forkserver, resource tracker) and loky run in the
+#: processes they start through ``_posixsubprocess.fork_exec``. That call raises no audit
+#: event, so their parent counted no ``child_process``: such a child must not be set off
+#: against another program that was counted and did not report in.
+_UNANNOUNCED_CODE = (
+    "from multiprocessing.spawn import spawn_main",
+    "from multiprocessing.forkserver import main",
+    "import sys; from multiprocessing.forkserver import main",
+    "from multiprocessing.resource_tracker import main",
+    "from joblib.externals.loky.backend.resource_tracker import main",
+    "from loky.backend.resource_tracker import main",
+)
+_UNANNOUNCED_MODULE_SUFFIX = "loky.backend.popen_loky_posix"
+
+
+def _started_unannounced(argv: Any) -> bool:
+    """Whether *argv* (``sys.orig_argv``) is one of the launchers above."""
+    return any(
+        str(a).startswith(_UNANNOUNCED_CODE) or str(a).endswith(_UNANNOUNCED_MODULE_SUFFIX)
+        for a in list(argv)[1:]
+    )
+
+
 def start_tree_observation(events: Any, *, observer: str) -> None:
     """Record this process as observed and make its children report in too.
 
@@ -2221,7 +2244,11 @@ def start_tree_observation(events: Any, *, observer: str) -> None:
     revoked by its ``child_process_exec`` event.
     """
     role = "root" if os.environ.get(ROLE_ENV) == "root" else "child"
-    events.emit("observer_started", role=role, ppid=os.getppid(), observer=observer)
+    unannounced = role == "child" and _started_unannounced(getattr(sys, "orig_argv", []))
+    events.emit(
+        "observer_started", role=role, ppid=os.getppid(), observer=observer,
+        **({"unannounced": True} if unannounced else {}),
+    )
     os.environ[ROLE_ENV] = "child"
     install_env_propagation(child_env)
 

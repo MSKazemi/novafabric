@@ -272,3 +272,19 @@ def test_a_rebinding_resolver_never_redirects_a_delivery(
     assert len(received) == 1
     assert received[0]["headers"]["Host"] == f"{NAME}:{port}"
     assert resolver.calls == 2  # registration + the delivery check; no third lookup
+
+
+class _UnreadReply(httpx.SyncByteStream):
+    def __iter__(self) -> Iterator[bytes]:
+        raise AssertionError("the receiver's reply body was read")
+
+
+@pytest.mark.parametrize("status", [200, 500])
+def test_the_reply_body_is_not_read(status: int) -> None:
+    sink = WebhookSink(
+        f"https://{NAME}/hook",
+        max_retries=0,
+        transport=httpx.MockTransport(lambda _: httpx.Response(status, stream=_UnreadReply())),
+    )
+    result = sink.deliver({}, body=b"{}")
+    assert (result.ok, result.status_code) == (status == 200, status)

@@ -25,6 +25,7 @@ it.
 from __future__ import annotations
 
 import json
+import os
 import sys
 from pathlib import Path
 from typing import Optional
@@ -33,6 +34,7 @@ import typer
 from rich.console import Console
 
 from novafabric import _paths as _nf_paths
+from novafabric._capsule_manifest import MANIFEST_NAMES, SEALED_ENVELOPE
 from novafabric.cli._capsule_check import require_readable_capsule
 from novafabric.cli._markup import safe as escape
 from novafabric.cli._path_arg import require_local_path
@@ -276,9 +278,9 @@ def erase_cmd(
 
     if isinstance(result, ErasureReceipt):
         err_console.print(
-            f"[green]✓[/green] DEK destroyed for subject_id={subject_id!r} "
+            f"[green]✓[/green] DEK destroyed for subject_id={escape(repr(subject_id))} "
             f"({len(result.capsule_ids_affected)} capsule(s) affected). "
-            f"method={result.method}"
+            f"method={escape(result.method)}"
         )
         if result.unreadable_keys:
             err_console.print(
@@ -305,16 +307,17 @@ def erase_cmd(
             )
     elif isinstance(result, ErasureDeferredReceipt):
         err_console.print(
-            f"[yellow]⚠[/yellow] Erasure deferred for subject_id={subject_id!r}. "
-            f"Earliest erasure: {result.earliest_erasure_at.isoformat()} "
-            f"(retention_months={retention_months})"
+            f"[yellow]⚠[/yellow] Erasure deferred for subject_id={escape(repr(subject_id))}. "
+            f"Earliest erasure: {escape(result.earliest_erasure_at.isoformat())} "
+            f"(retention_months={escape(retention_months)})"
         )
         err_console.print(escape(result.reason), highlight=False, soft_wrap=True)
     elif isinstance(result, ErasureHeldReceipt):
         hold_ids = ", ".join(h.hold_id for h in result.holds)
         err_console.print(
-            f"[yellow]⚠[/yellow] Erasure held for subject_id={subject_id!r}: active legal "
-            f"hold(s) {hold_ids}. The DEK was NOT destroyed; "
+            f"[yellow]⚠[/yellow] Erasure held for subject_id={escape(repr(subject_id))}: "
+            f"active legal "
+            f"hold(s) {escape(hold_ids)}. The DEK was NOT destroyed; "
             f"{len(result.held_capsules)} capsule(s) held (GDPR Art.17(3)(e)). "
             "Repeat after the holds are released.",
             soft_wrap=True,
@@ -398,7 +401,7 @@ def status_cmd(
     try:
         report = build_pii_status(capsule, capsule_dir=capsule_dir)
     except PIIStatusError as exc:
-        console.print(f"[red]✗[/red] {escape(exc)}")
+        err_console.print(f"[red]✗[/red] {escape(exc)}")
         raise typer.Exit(code=1) from exc
 
     if report.capsule_dir:
@@ -408,17 +411,26 @@ def status_cmd(
 
     report = with_not_erased(report)
 
+    if report.capsule_dir and not report.manifest_present:
+        where = Path(report.capsule_dir)
+        if not any(os.path.lexists(where / n) for n in (*MANIFEST_NAMES, SEALED_ENVELOPE)):
+            typer.echo(
+                f"warning: {where} has no capsule.yaml, so it is not a finished capsule and "
+                "this says nothing about its PII",
+                err=True,
+            )
+
     if json_output:
         unset = {"not_erased"} if report.not_erased is None else None
         sys.stdout.write(report.model_dump_json(indent=2, exclude=unset) + "\n")
         return
 
-    console.print(f"[bold]Capsule:[/bold] {report.capsule_id}")
+    console.print(f"[bold]Capsule:[/bold] {escape(report.capsule_id)}")
     if report.capsule_dir:
         console.print(f"  dir: {report.capsule_dir}", markup=False, highlight=False)
     if report.manifest_present:
         console.print(
-            f"  manifest: present — {report.encrypted_field_count} encrypted PII field(s)"
+            f"  manifest: present — {escape(report.encrypted_field_count)} encrypted PII field(s)"
         )
     else:
         console.print("  manifest: not found — no PII fields recorded for this capsule")
@@ -446,8 +458,9 @@ def status_cmd(
             rules = escape(", ".join(subject.detection_rule_ids))
             console.print(
                 f"  {escape(subject.subject_id_hmac[:23])}… — "
-                f"[{style}]{subject.dek_state}[/{style}]{created} — "
-                f"{subject.field_count} field(s): {rules}",
+                f"[{escape(style)}]{escape(subject.dek_state)}[/{escape(style)}]"
+                f"{escape(created)} — "
+                f"{escape(subject.field_count)} field(s): {rules}",
                 highlight=False,
             )
     if report.not_erased:

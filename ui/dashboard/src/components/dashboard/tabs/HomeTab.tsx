@@ -11,6 +11,7 @@ import { RESUME_KEY } from '../../../lib/signOutMemory';
 import { relativeTime } from '../../../lib/time';
 import { usePolling } from '../../../lib/usePolling';
 import type { Tab } from '../Sidebar';
+import { ALL_TABS } from '../../../lib/tabRegistry';
 import { FEATURE_CAPABILITY, isUnavailable, unavailableProps, useCapabilityStale, useCapabilityState } from '../../../lib/featureGate';
 import FeatureUnavailable from '../../ui/FeatureUnavailable';
 import CaptureGapNotice, { type CaptureGapCounts } from '../../ui/CaptureGapNotice';
@@ -57,10 +58,21 @@ interface HomeCounts {
 
 // ── localStorage helpers ──────────────────────────────────────────────
 
+/** An entry this console can show and open. */
+function isResumeItem(value: unknown): value is ResumeItem {
+  if (typeof value !== 'object' || value === null) return false;
+  const { tab, label, meta, icon, ts } = value as Partial<Record<keyof ResumeItem, unknown>>;
+  return (ALL_TABS as readonly unknown[]).includes(tab)
+    && [label, meta, icon].every((text) => typeof text === 'string')
+    && (ts === undefined || typeof ts === 'string');
+}
+
+// Another console version may have written the list (an upgrade, or a rollback):
+// what this one cannot read is left out, never rendered.
 function readResume(): ResumeItem[] {
   try {
-    const raw = localStorage.getItem(RESUME_KEY);
-    return raw ? (JSON.parse(raw) as ResumeItem[]) : [];
+    const stored: unknown = JSON.parse(localStorage.getItem(RESUME_KEY) ?? '[]');
+    return Array.isArray(stored) ? stored.filter(isResumeItem) : [];
   } catch { return []; }
 }
 
@@ -598,7 +610,7 @@ export default function HomeTab({ onNavigate, onOpenRun, serverReachable = true 
             { value: counts?.totalRuns ?? '—', label: lastKnown('total runs', stale) },
             { value: counts?.failedRuns ?? '—', label: lastKnown('failed', stale), tone: (counts?.failedRuns ?? 0) > 0 ? 'failure' : 'normal' },
             // Recorded status `success`, incomplete captures included (see storeIncomplete).
-            { value: counts?.passedRuns ?? '—', label: lastKnown('recorded success', stale), tone: anyIncomplete || stale ? 'normal' : 'success' },
+            { value: counts?.passedRuns ?? '—', label: lastKnown('recorded success', stale), tone: anyIncomplete || stale || !counts?.passedRuns ? 'normal' : 'success' },
             // Only with the server's store-wide count: a count of recent runs is not a total.
             ...(storeIncomplete !== null
               ? [{ value: storeIncomplete, label: lastKnown('incomplete', stale), tone: storeIncomplete > 0 ? 'pending' as const : 'normal' as const }]
@@ -615,7 +627,7 @@ export default function HomeTab({ onNavigate, onOpenRun, serverReachable = true 
           stats={[
             { value: counts?.totalAssets ?? '—', label: lastKnown('assets', stale) },
             { value: counts?.pendingEval ?? '—', label: lastKnown('pending eval', stale), tone: (counts?.pendingEval ?? 0) > 0 ? 'pending' : 'normal' },
-            { value: counts?.productionAssets ?? '—', label: lastKnown('production', stale), tone: stale ? 'normal' : 'success' },
+            { value: counts?.productionAssets ?? '—', label: lastKnown('production', stale) },
           ]}
           cta="Go to Registry"
           onClick={() => onNavigate('registry')}
@@ -627,7 +639,7 @@ export default function HomeTab({ onNavigate, onOpenRun, serverReachable = true 
           description="Walk the provenance chain, verify evidence bundles, export signed reports for compliance."
           stats={[
             { value: evidence !== null ? evidence.total : '—', label: lastKnown('evidence bundles', stale) },
-            { value: evidence !== null ? evidence.verified : '—', label: lastKnown(`verified${newestOnly}`, stale), tone: stale ? 'normal' : 'success' },
+            { value: evidence !== null ? evidence.verified : '—', label: lastKnown(`verified${newestOnly}`, stale), tone: stale || !evidence?.verified ? 'normal' : 'success' },
             // No policy-violation count is served to this page, so none is shown (it read a
             // constant "0 violations" in green — review frontend-dashboard-14). What the
             // page does know is how many bundles are not verified.

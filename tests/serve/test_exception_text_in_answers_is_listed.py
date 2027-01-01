@@ -365,6 +365,9 @@ REVIEWED: dict[str, str] = {
     "server/schema_skew.py::_read_stamp_sqlite::OperationalError": (
         "compared with a text; not answered"
     ),
+    "server/scim_store.py::_add_tombstone_external_id::OperationalError": (
+        "compared with a text; not answered"
+    ),
     "server/usage_export.py::_is_missing_table::Error": (
         "replaced by the usage route with a fixed text"
     ),

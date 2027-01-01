@@ -166,13 +166,13 @@ def assure_coverage_cmd(
         "(structural — never a grade or score):"
     )
     console.print(
-        f"  goals with a resolvable leaf: {coverage.goals_with_resolvable_leaf}"
-        f" / {coverage.total_goals}"
+        f"  goals with a resolvable leaf: {escape(coverage.goals_with_resolvable_leaf)}"
+        f" / {escape(coverage.total_goals)}"
     )
     console.print(f"  unsupported leaves: {len(coverage.unsupported_leaves)}")
     for leaf in coverage.unsupported_leaves:
         console.print(f"    [yellow]unsupported:[/yellow] {escape(leaf)}")
-    console.print(f"  open defeaters: {coverage.open_defeaters}")
+    console.print(f"  open defeaters: {escape(coverage.open_defeaters)}")
     console.print(f"  overdue nodes: {len(coverage.overdue_nodes)}")
     for nid in coverage.overdue_nodes:
         console.print(f"    [red]overdue:[/red] {escape(nid)}")

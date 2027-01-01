@@ -9,12 +9,13 @@ from __future__ import annotations
 
 import importlib.metadata
 import io
+import logging
 import os
 import warnings
 import zipfile
 from pathlib import Path
 from typing import Any, Callable, Iterator, TypeVar
-from urllib.parse import quote
+from urllib.parse import quote, urlsplit
 
 import httpx
 from pydantic import BaseModel
@@ -66,10 +67,35 @@ _DEFAULT_TIMEOUT = httpx.Timeout(connect=5.0, read=30.0, write=30.0, pool=5.0)
 # mirroring the TS SDK's process-wide `warnedEndpoints` set.
 _warned_endpoints: set[str] = set()
 
+_LOG = logging.getLogger(__name__)
+
 
 def reset_deprecation_warnings() -> None:
     """Test helper: clear the process-wide deprecation warn-once registry."""
     _warned_endpoints.clear()
+
+
+def _log_if_unencrypted(base_url: str) -> None:
+    """Log a warning when a credential will leave this machine over plain HTTP.
+
+    A log record, not a :mod:`warnings` warning: a caller that turns warnings into
+    errors must keep a client that worked before.
+    """
+    try:
+        parts = urlsplit(base_url)
+        host = parts.hostname
+    except ValueError:
+        # Not a URL at all: the first request refuses it, as it did before this check.
+        return
+    if parts.scheme != "http" or not host:
+        return
+    from novafabric.replay._child_observer import is_loopback_host  # noqa: PLC0415
+
+    if not is_loopback_host(host):
+        _LOG.warning(
+            "the credential is sent unencrypted over HTTP to %s; use an https:// URL",
+            host,
+        )
 
 
 def _client_version() -> str:
@@ -236,6 +262,8 @@ class NovaFabricClient:
         self._base_url = resolved_url.rstrip("/")
         self._api_key = api_key
         self._token = token
+        if api_key or token:
+            _log_if_unencrypted(self._base_url)
         self._retries = retries if retries is not None else RetryConfig()
 
         if timeout is None:

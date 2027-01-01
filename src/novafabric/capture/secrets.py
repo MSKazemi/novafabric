@@ -144,7 +144,14 @@ PACK_NAME = "gitleaks-core-v0"
 #        a prefixed token after a key that was cut off is left to its own rule.
 # 0.15.10: no new rule; a named value and a quoted key's value are read after up to 64 spaces
 # or tabs on each side of the separator, not only 4.
-PACK_VERSION = "0.15.10"
+# 0.15.11: only new rules, for formats the older ones did not reach, which stay as they were:
+# `langsmith-api-key` (lsv2_pt_, lsv2_sk_, lsv2_tr_; `langsmith-key` reads only the ended
+# ls__ form), `github-app-installation-token` (ghs_<app id>_<JSON Web Token>), more prefixed
+# vendor keys, `telegram-bot-token` and `webhook-url-secret` (the path of a URL),
+# `basic-auth-header`, `cookie-header`, a password given to `curl` or `mysql`, a `.pgpass` line,
+# `env-secret-value` (`…_PASS`, `…_PWD`, `SIGNING_KEY`, `AccountKey`), `docker-auth`, `npmrc-auth`,
+# `curl-cookie` (`curl -b`), `cookie-jar` (`cookies={…}`, a JSON cookie list), `sshpass-password`.
+PACK_VERSION = "0.15.11"
 #                        0.4.0: + novafabric-webhook-secret (nvwh_, ADR-0205)
 
 # A rule that must not start inside a longer token is bounded on the left. In a
@@ -284,6 +291,10 @@ def _long_gaps(text: str) -> Iterator[re.Match[str]]:
 _AWS_SECRET_END = r"(?![A-Za-z0-9/+=])"
 _GITHUB_TOKEN = r"gh[pousr]_[A-Za-z0-9]{36,}"
 _GITHUB_PAT = r"github_pat_[A-Za-z0-9_]{22,}"
+# The vendors state these prefixes and no length. An installation token is the app id and
+# a JSON Web Token; what follows the header is taken as it comes.
+_GITHUB_APP_TOKEN = r"ghs_[0-9]+_eyJ[A-Za-z0-9_\-]{8,}(?:\.[A-Za-z0-9_\-]+)*"
+_LANGSMITH = r"lsv2_(?:pt|sk|tr)_[A-Za-z0-9_]{20,}"
 _COHERE = r"(?![0-9a-f]{40}(?![A-Za-z0-9]))[A-Za-z0-9]{40}"
 _TOGETHER = r"(?<!sha256:)(?<!outputs/)[0-9a-f]{64}"
 # CamelCase words ending as an exception class name does. Letters only, so that a
@@ -394,6 +405,34 @@ _GITLAB = (
 )
 _STRIPE = r"(?:sk|rk)_live_[A-Za-z0-9]{16,}"
 #: What precedes a query or fragment parameter name; ``&amp;`` in HTML and XML.
+_NPM = r"npm_[A-Za-z0-9]{36,}"
+# Every PyPI token is a macaroon for `pypi.org` or `test.pypi.org`, so it starts `pypi-AgE`.
+_PYPI = r"pypi-AgE[A-Za-z0-9_\-]{50,}"
+_DATABRICKS = r"dapi[0-9a-f]{32}(?:-[0-9]{1,2})?(?![A-Za-z0-9])"
+_SENDGRID = r"SG\.[A-Za-z0-9_\-]{16,}+\.[A-Za-z0-9_\-]{32,}+"
+_GOOGLE_CLIENT_SECRET = r"GOCSPX-[A-Za-z0-9_\-]{20,}"
+_GOOGLE_ACCESS_TOKEN = r"ya29\.[A-Za-z0-9_\-]{30,}"
+_VAULT = r"hv[sb]\.[A-Za-z0-9_\-]{24,}"
+_AGE_KEY = r"AGE-SECRET-KEY-1[0-9A-Z]{50,}"
+_XAI = r"xai-[A-Za-z0-9]{40,}"
+# A key of an OpenAI account with no project, which `openai-api-key` stops reading at `None`.
+_OPENAI_USERLESS = r"sk-None-[A-Za-z0-9_\-]{20,}"
+# A bot token is a number, a colon and a secret. In a Telegram Bot API URL any secret counts.
+# On its own it must start with ``AA``, as in the example of
+# https://core.telegram.org/bots/features, which keeps other ``number:text`` pairs.
+_TELEGRAM = (
+    r"((?:(?<=api\.telegram\.org/bot)|(?<=api\.telegram\.org/file/bot))"
+    r"[0-9]{5,20}:[A-Za-z0-9_\-]{30,}+"
+    r"|[0-9]{6,20}:AA[A-Za-z0-9_\-]{30,}+)"
+)
+# An incoming-webhook URL is the credential: whoever has its path can post. The host stays.
+_WEBHOOK_URL = (
+    r"(?:hooks\.slack(?:-gov)?\.com/(?:services|workflows|triggers)/"
+    r"|discord(?:app)?\.com/api(?:/v[0-9]{1,2})?/webhooks/"
+    r"|webhook\.office\.com/webhookb2/|outlook\.office(?:365)?\.com/webhook(?:b2)?/)"
+    r"""([^\s"'<>?#\[\\]{16,}+)"""
+)
+
 _URL_PARAM_START = r"(?:[?&#]|\\u0026)(?:amp;)?"
 #: The parameters before a ``;`` some servers read as a separator (``?a=1;key=…``). The
 #: first must be a ``name=value``: ``&quot;key=`` is HTML text, not a query. It holds no
@@ -853,6 +892,208 @@ _SPLIT_BEARER = (
 # more and a digit, as for a split `Bearer` token, and is no name with a value of its own.
 # `'sk-'name=…` names a prefix. The first part is read whole, so a long key split in its
 # middle keeps nothing; no start lies inside it, which keeps the scan linear.
+# `Basic <base64 of user:password>` after an `Authorization` name, or as the whole of a
+# string, as a header's value in a structure is. Prose such as "Basic authentication" has
+# no digit, `+`, `/`, `=` or second capital.
+_BASIC_AUTH = (
+    r"(?=(?i:authorization|basic))"
+    r"(?:(?i:authorization)\\{0,8}[\"']?\]?\s{0,8}[:=,]?\s{0,8}"
+    r"(?:b?\\{0,8}[\"'])?(?i:basic)[ \t]{1,8}"
+    r"|\A(?i:basic)[ \t]{1,8}(?=[A-Za-z0-9+/]{8,}+={0,2}\Z))"
+    r"(?=[A-Za-z0-9+/][A-Za-z0-9+/]*[0-9+/=A-Z])([A-Za-z0-9+/]{8,}+={0,2})"
+)
+# The cookies of a `Cookie` or `Set-Cookie` header, when one of them holds 8 characters or
+# more. The whole list goes: which of them is the session is not known. A value that starts
+# like a template (`${SID}`, `{sid}`, `<sid>`) or a masked value does not count, nor does
+# that of a `Domain`, `Path`, `Expires` or `Max-Age` attribute.
+_COOKIE_NAME = r"[A-Za-z0-9_.\-%~!+^]{1,128}"
+_COOKIE_VALUE = r"""[^;\s"'\\\[\]<{$]"""
+#: A value may stand in double quotes (RFC 6265), as they are or escaped.
+_COOKIE_QUOTE = r'''(?:\\{0,8}")'''
+_COOKIE_PAIR = rf"{_COOKIE_NAME}={_COOKIE_QUOTE}?{_COOKIE_VALUE}"
+#: A value that opens a bracket and closes it before the next `;`: a template or unquoted
+#: JSON, which holds quotes and spaces. Read whole, so the cookies after it are reached.
+#: A bare quote counts only around a JSON key or value, or the match would run past the end
+#: of the string that holds the header in a serialized record.
+_COOKIE_BRACKET = (
+    r"""[{\[<](?:[^;\r\n"\\]{1,64}+|\\[^;\r\n]|"[^;\r\n"\\]{0,256}+"(?=\s{0,8}[:,}\]]))"""
+    r"""{0,64}+(?<=[}\]>])(?=;)"""
+)
+_COOKIE_ITEM = (
+    rf"""{_COOKIE_NAME}=(?:{_COOKIE_BRACKET}"""
+    rf"""|{_COOKIE_QUOTE}[^;,\s"'\\]++{_COOKIE_QUOTE}|[^;\s"'\\]*+)"""
+)
+#: The value that makes the list a secret.
+_COOKIE_TELLING = rf"(?!(?i:domain|path|expires|max-age)=){_COOKIE_PAIR}{{8}}"
+#: A part passed over on the way to it: a cookie or an attribute, or a name alone (`Secure`).
+_COOKIE_PASSED = (
+    rf"""{_COOKIE_NAME}(?:=(?:{_COOKIE_BRACKET}"""
+    rf"""|{_COOKIE_QUOTE}?[^;\s"'\\]{{0,1024}}+{_COOKIE_QUOTE}?))?;[ \t]?"""
+)
+_COOKIE = (
+    # The word ends there: `cookie_secret=…` and `cookies=…` are names of their own.
+    r"(?=(?i:set-cookie|cookie))(?i:(?:set-)?cookie)(?![A-Za-z0-9_.\-])"
+    # `Cookie: …`, `headers["Cookie"] = "…"`, and a name and value listed as a pair. With only
+    # a space between, the word is `--cookie`, `HTTP_COOKIE`, `Cookie`, or the name a string is
+    # read under: "the cookie name=sessionid" is a sentence.
+    r"(?:\\{0,8}[\"']\]?\s{0,8},\s{0,8}b?\\{0,8}[\"']"
+    r"|\\{0,8}[\"']?\]?\s{0,8}(?:[:=]\s{0,8}(?:b?\\{0,8}[\"'])?|b?\\{0,8}[\"'])"
+    r"|(?:(?<=\Acookie)|(?<=[_\-]cookie)|(?<=Cookie)|(?<=COOKIE))[ \t]{1,8})"
+    # The list starts with `name=`. The count is bounded: a text of many `cookie=` in one
+    # list is read once from each of them.
+    rf"(?={_COOKIE_NAME}=)(?=(?:(?!{_COOKIE_TELLING}){_COOKIE_PASSED}){{0,64}}+{_COOKIE_TELLING})"
+    rf"({_COOKIE_ITEM}(?:;[ \t]?(?:{_COOKIE_ITEM}|{_COOKIE_NAME}))*+)"
+)
+
+# A password given to a command. Only the password is replaced. The word of the command must
+# stand before it on the same line (or a continued one), within 512 characters, so that
+# `-u` and `-p` of other tools are not read. A variable (`$PASS`, `{pw}`, `<pw>`) stays.
+# Single character classes: an alternation tried at each character costs several times more.
+_SAME_COMMAND = r"[^\n|]{0,512}?(?:\\\r?\n[^\n|]{0,512}?){0,4}?"
+# `curl -b` takes the cookies themselves, or the name of a file that holds none of them.
+_CURL_SWITCHES = r"[sSkvfLiINgqOJ46#]{0,8}?"
+_CURL_COOKIE = (
+    r"""curl(?:\.exe)?(?=[\s"'\\])""" + _SAME_COMMAND +
+    rf"""-(?<=[\s"']-){_CURL_SWITCHES}b"""
+    r"""[ \t]{0,4}(?:\\{0,8}["'],[ \t]{0,4})?(?:\\{0,8}["'])?"""
+    rf"(?={_COOKIE_NAME}=)(?=(?:(?!{_COOKIE_TELLING}){_COOKIE_PASSED}){{0,64}}+{_COOKIE_TELLING})"
+    rf"({_COOKIE_ITEM}(?:;[ \t]?(?:{_COOKIE_ITEM}|{_COOKIE_NAME}))*+)"
+)
+# Cookies held as data: `cookies={"name": "value"}`, and the list `[{"name": …, "value": …}]`
+# of a browser's storage state or a HAR file. From the first value of 8 characters or more,
+# every value of the same container is replaced inside its quotes, and what stands between
+# two of them stays, so that the structure around them still reads. No part passes a bracket,
+# which keeps the scan linear.
+_JAR_QUOTE = r"""\\{0,8}["']"""
+#: Space between two parts, also written as ``\n`` in a serialized text.
+_JAR_GAP = r"(?:\s|\\{1,8}[nrt]){0,64}+"
+_JAR_TEXT = r"""[^"'\\\r\n]{0,4096}+"""
+_JAR_TELLING = r"""(?![$<{\[])[^"'\\\r\n]{8,4096}+"""
+_JAR_NAME = rf"""{_JAR_QUOTE}[^"'\\\r\n]{{0,128}}+{_JAR_QUOTE}{_JAR_GAP}:{_JAR_GAP}"""
+_JAR_VALUE_FIELD = rf"""{_JAR_QUOTE}value{_JAR_QUOTE}{_JAR_GAP}:{_JAR_GAP}{_JAR_QUOTE}"""
+#: What stands between two values of a list, and between two of an object.
+_JAR_IN_LIST = rf"""{_JAR_QUOTE}[^\[\]]{{0,512}}?{_JAR_VALUE_FIELD}"""
+_JAR_IN_OBJECT = rf"""{_JAR_QUOTE}{_JAR_GAP},{_JAR_GAP}{_JAR_NAME}{_JAR_QUOTE}"""
+_JAR_IN_LIST_RE, _JAR_IN_OBJECT_RE = re.compile(_JAR_IN_LIST), re.compile(_JAR_IN_OBJECT)
+#: Attributes of a cookie, which are no value of one.
+_JAR_ATTRIBUTE = (
+    rf"""{_JAR_QUOTE}(?i:domain|path|expires|max[-_]?age|same[-_]?site|url){_JAR_QUOTE}"""
+)
+_COOKIE_JAR = (
+    r"(?=(?i:cookie))(?i:cookies?)(?![A-Za-z0-9_.\-])"
+    rf"""(?:{_JAR_QUOTE}\]?)?{_JAR_GAP}[:=]{_JAR_GAP}"""
+    # The list: up to the first `"value": "` that holds enough.
+    rf"""(?:(?P<jar>\[){_JAR_GAP}\{{[^\[\]]{{0,4096}}?{_JAR_VALUE_FIELD}(?={_JAR_TELLING})"""
+    # The object: past the pairs whose value tells nothing.
+    rf"""|\{{{_JAR_GAP}(?:(?!(?!{_JAR_ATTRIBUTE}){_JAR_NAME}{_JAR_QUOTE}{_JAR_TELLING})"""
+    rf"""{_JAR_NAME}(?:{_JAR_QUOTE}{_JAR_TEXT}{_JAR_QUOTE}|[^,{{}}\[\]"'\\\r\n]{{1,64}}+)"""
+    rf"""{_JAR_GAP},{_JAR_GAP}){{0,64}}+"""
+    rf"""(?!{_JAR_ATTRIBUTE}){_JAR_NAME}{_JAR_QUOTE}(?={_JAR_TELLING}))"""
+    rf"""({_JAR_TEXT}(?={_JAR_QUOTE})"""
+    rf"""(?(jar)(?:{_JAR_IN_LIST}{_JAR_TEXT}(?={_JAR_QUOTE})){{0,512}}+"""
+    rf"""|(?:{_JAR_IN_OBJECT}{_JAR_TEXT}(?={_JAR_QUOTE})){{0,512}}+))"""
+)
+#: A password in one word; and after an opening quote `q` everything up to that quote, so
+#: that a password with spaces does not stay from its first one on.
+_ONE_WORD = r"""[^\s"'\\]{3,}+"""
+_QUOTED_OR_WORD = (
+    rf"""(?(q)(?:(?:(?!(?P=q))[^\\\r\n]){{3,256}}+(?=\\{{0,8}}(?P=q))|{_ONE_WORD})|{_ONE_WORD})"""
+)
+# `curl -u user:password`, `-sSu`, `-U`, `--user`, `--proxy-user`, also as list items written
+# as text (`"-u", "user:password"`). Digits alone are a `uid:gid`, as of `docker run -u`.
+_CURL_PASSWORD = (
+    r"""curl(?:\.exe)?(?=[\s"'\\])""" + _SAME_COMMAND +
+    r"""-(?<=[\s"']-)(?:[A-Za-z]{0,8}?[uU]|-(?:proxy-)?user(?![A-Za-z\-])=?)"""
+    r"""[ \t]{0,4}(?:\\{0,8}["'],[ \t]{0,4})?(?:\\{0,8}(?P<q>["']))?"""
+    r"""[^\s:"'\\\-][^\s:"'\\]{0,127}+:"""
+    r"""(?![$<{\[%*])(?!\d{1,10}+(?![^\s"'\\]))"""
+    rf"""({_QUOTED_OR_WORD})"""
+)
+# `mysql -p<password>`: attached only, as `-p name` asks for the password and names a
+# database. Digits alone are a port, as in `docker run -p3306:3306`. The whole words
+# `-print`, `-printf`, `-print0`, `-path`, `-perm` and `-prune` are options of `find`,
+# whose path may end in `mysql`.
+_MYSQL_PASSWORD = (
+    r"(?:mysql(?:dump|admin|import|check|show|slap)?|mariadb(?:-dump|-admin|-import|-check)?)"
+    r"""(?=[\s"'\\])[^\n|;&]{0,512}?(?:\\\r?\n[^\n|;&]{0,512}?){0,4}?"""
+    r"""-(?<=[\s"']-)p(?!(?:rint[f0]?|ath|erm|rune)(?![^\s"'\\;|&<>)\]},`]))"""
+    r"""(?:\\{0,8}(?P<q>["']))?(?![$<{\[*])(?!\d{1,5}+(?::\d{1,5}+)?+(?![^\s"'\\]))"""
+    rf"""({_QUOTED_OR_WORD})"""
+)
+# `sshpass -p password`, attached or not. Only options of `sshpass` may stand before it: a
+# later `-p` is the port of `ssh`.
+_SSHPASS_GAP = r"""(?:\\{0,8}["'],)?[ \t]{1,4}(?:\\{0,8}["'])?"""
+_SSHPASS_PASSWORD = (
+    r"""sshpass(?:\.exe)?(?=[\s"'\\])"""
+    rf"""(?:{_SSHPASS_GAP}-(?:[ve]|[fdP](?:{_SSHPASS_GAP})?[^\s"'\\,]{{1,256}}+)){{0,4}}+"""
+    rf"""{_SSHPASS_GAP}-p"""
+    r"""(?:\\{0,8}["'],)?[ \t]{0,4}(?:\\{0,8}(?P<q>["']))?(?![$<{\[*])"""
+    rf"""({_QUOTED_OR_WORD})"""
+)
+# A `.pgpass` entry, `host:port:database:user:password`: five fields, the second one a usual
+# PostgreSQL or pooler port, which a `file:line:column:…` message seldom has. It starts at the
+# colon before the port, so that only colons are tried and not every word of a capsule.
+# A `*` port is read only after a host that is `*`, `localhost`, or a name or address with a dot:
+# in `arn:aws:secretsmanager:*:*:secret:aws/x` the same shape names a resource, not a password.
+_PGPASS_ANY_PORT = r"\*(?:(?<=\*:\*)|(?<=localhost:\*){})".format(
+    "".join(rf"|(?<=\.[A-Za-z0-9\-]{{{n}}}:\*)" for n in range(1, 13))
+)
+_PGPASS = (
+    rf""":(?<=[A-Za-z0-9._\-*]:)(?:{_PGPASS_ANY_PORT}|5432|5433|6432|6543)"""
+    # No `[` in the database or user: a marker of this rule must not read as a user name.
+    r""":[^:\s"'\\\[]{1,63}+:[^:\s"'\\\[]{1,63}+:(?![$<{\[*])([^\s:"'\\]{3,}+)(?!:)"""
+)
+# Secret names no rule above reads: `…_PASS` and `…_PWD` (never `PWD`, the directory),
+# `…SIGNING_KEY`, and the `AccountKey` of a connection string. Upper case only, as an
+# environment variable is written, so that code (`db_pass = read()`) is not read.
+_ENV_SECRET_NAME = (
+    r"(?:(?:[A-Z][A-Z0-9]{0,32}+_){1,4}(?:PASS|PWD)|(?:[A-Z][A-Z0-9]{0,32}+_){0,4}SIGNING_KEY"
+    r"|AccountKey|SharedAccessKey)"
+)
+#: A value of one word that is read as a secret after such a name.
+_ENV_WORD = (
+    # Not a flag, a number, a path, a variable, a reference or a call.
+    r"""(?!(?i:true|false|yes|no|none|null|undefined)(?![^\s"'\\,;]))"""
+    # Nor what a build or test log says after a name ending `_PASS`: a status, or prose.
+    r"""(?!(?i:passed|failed|success|succeeded|failure|skipped|enabled|disabled|running|pending"""
+    r"""|completed?|optional|required|unknown)[.:!]?+(?![^\s"'\\,;]))"""
+    r"""(?!(?<=: )[A-Za-z][a-z]++[ \t]++[a-z]++(?![^\s"'\\,;.:]))"""
+    # Nor a word in lower case (`release-key`, `changeme`), which is a name of something.
+    r"""(?![a-z_.\-]++(?![^\s"'\\,;]))"""
+    r"""(?!\d+(?![^\s"'\\,;]))(?!(?:vault|env|file|secret|arn|sha256|ssm|op|https?):)"""
+    r"""(?![/.~$<{\[%*])(?![^\s"'\\,;(\[{]{0,128}+[(\[{])"""
+    r"""[^\s"'\\,;]{6,}+"""
+)
+_ENV_SECRET = (
+    r"(?=[A-Z])" + _not_inside("[A-Za-z0-9_]") +
+    # The second form is a name and its value in a structure, read together.
+    rf"(?:{_ENV_SECRET_NAME}" r"""(?:\\{0,8}["'])?[ \t]{0,4}[=:][ \t]{0,4}(?:\\{0,8}(?P<q>["']))?"""
+    rf"|\A{_ENV_SECRET_NAME} " r"""(?=[^\s]+\Z))"""
+    # Quoted and with a space: everything up to that quote, unless it starts like a variable,
+    # a template, a path or code (`"DB_PASS=" + x`).
+    r"""((?(q)(?:(?![\s$<{\[%*/.~+])(?=(?:(?!(?P=q))[^\\\r\n \t]){0,256}+[ \t])"""
+    r"""(?:(?!(?P=q))[^\\\r\n]){6,256}+(?=\\{0,8}(?P=q))|"""
+    + _ENV_WORD + r""")|""" + _ENV_WORD + r"""))"""
+)
+
+# The `auth` of a Docker configuration (base64 of `user:password`) and its tokens.
+_DOCKER_AUTH = (
+    r"""(?:"(?:auth|identitytoken|registrytoken)\\{0,8}"[ \t]{0,4}:[ \t]{0,4}\\{0,8}\""""
+    r"""|\A(?:auth|identitytoken|registrytoken) (?=[^\s]+\Z))"""
+    # Base64 has a length in fours; a word such as a method name has no digit, `+`, `/` or `=`.
+    r"(?=[A-Za-z+/]{0,512}+[0-9+/=])"
+    r"""((?:[A-Za-z0-9+/]{4}){4,}+(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?+)(?![A-Za-z0-9+/=_.\-])"""
+)
+# `_auth=` and `_authToken=` of an npmrc file.
+_NPMRC_AUTH = (
+    r"_auth(?<![A-Za-z0-9_.]_auth)(?:Token)?"
+    r"""(?:[ \t]{0,4}=[ \t]{0,4}(?:\\{0,8}["'])?"""
+    # The name and the value of a structure, read together.
+    r"""|(?:(?<=\A_auth)|(?<=\A_authToken)) (?=[^\s]+\Z))"""
+    rf"{_NOT_CODE}(?=[A-Za-z._+/\-]{{0,128}}+[0-9=])"
+    r"""([A-Za-z0-9._+/\-]{12,}+={0,2}+)(?![(\[])"""
+)
+
 _SPLIT_APOSTROPHE = r"""(?:\\{0,4}+'(?:\\{0,4}+"'\\{0,4}+")?)"""
 _SPLIT_SK_KEY = (
     r"(?=sk-)(?:" + _not_inside(r"[A-Za-z0-9_\-]") + f"|{_AFTER_ANY_ESCAPE})"
@@ -903,6 +1144,8 @@ _RULES: list[dict[str, Any]] = [
      "pattern": re.compile(r"[ps]k-lf-[A-Za-z0-9\-]{30,50}")},
     {"id": "langsmith-key", "severity": "medium",
      "pattern": re.compile(r"ls__[A-Za-z0-9]{40,60}")},
+    {"id": "langsmith-api-key", "severity": "high",
+     "pattern": re.compile(_LANGSMITH)},
     {"id": "weaviate-api-key", "severity": "medium",
      "pattern": re.compile(r"wcs_[A-Za-z0-9]{30,50}")},
     {"id": "qdrant-api-key", "severity": "medium",
@@ -932,6 +1175,10 @@ _RULES: list[dict[str, Any]] = [
     {"id": "github-fine-grained-pat", "severity": "critical",
      "body": re.compile(_GITHUB_PAT),
      "pattern": _prefixed("github_pat_", "[A-Za-z0-9_]", _GITHUB_PAT)},
+    # Pack 0.15.11. Before `jwt`, which does not start after the `_` of the app id.
+    {"id": "github-app-installation-token", "severity": "critical",
+     "body": re.compile(_GITHUB_APP_TOKEN),
+     "pattern": _prefixed("ghs_", "[A-Za-z0-9_]", _GITHUB_APP_TOKEN)},
     # Pack 0.9.0. All of these stand before the shape-only rules below: a 32-, 40- or
     # 64-character run inside a key body or a token would be masked first, and the
     # rule for the whole value would then no longer match what is left.
@@ -947,10 +1194,68 @@ _RULES: list[dict[str, Any]] = [
      "pattern": _prefixed("gl[a-z]", "[A-Za-z0-9]", _GITLAB)},
     {"id": "stripe-live-key", "severity": "critical",
      "pattern": _prefixed("[sr]k_live_", "[A-Za-z0-9_]", _STRIPE)},
+    # Pack 0.15.11. Vendor keys known by their prefix.
+    {"id": "npm-token", "severity": "critical",
+     "body": re.compile(_NPM),
+     "pattern": _prefixed("npm_", "[A-Za-z0-9_]", _NPM)},
+    {"id": "pypi-token", "severity": "critical",
+     "body": re.compile(_PYPI),
+     "pattern": _prefixed("pypi-AgE", "[A-Za-z0-9_-]", _PYPI)},
+    {"id": "databricks-token", "severity": "critical",
+     "body": re.compile(_DATABRICKS),
+     "pattern": _prefixed("dapi", "[A-Za-z0-9_]", _DATABRICKS)},
+    {"id": "sendgrid-api-key", "severity": "critical",
+     "body": re.compile(_SENDGRID),
+     "pattern": _prefixed("SG\\.", "[A-Za-z0-9_]", _SENDGRID)},
+    {"id": "google-oauth-client-secret", "severity": "critical",
+     "body": re.compile(_GOOGLE_CLIENT_SECRET),
+     "pattern": _prefixed("GOCSPX-", "[A-Za-z0-9_-]", _GOOGLE_CLIENT_SECRET)},
+    {"id": "google-oauth-access-token", "severity": "high",
+     "body": re.compile(_GOOGLE_ACCESS_TOKEN),
+     "pattern": _prefixed("ya29\\.", "[A-Za-z0-9_-]", _GOOGLE_ACCESS_TOKEN)},
+    {"id": "vault-token", "severity": "critical",
+     "body": re.compile(_VAULT),
+     "pattern": _prefixed("hv[sb]\\.", "[A-Za-z0-9_]", _VAULT)},
+    {"id": "age-secret-key", "severity": "critical",
+     "body": re.compile(_AGE_KEY),
+     "pattern": _prefixed("AGE-SECRET-KEY-1", "[A-Za-z0-9]", _AGE_KEY)},
+    {"id": "xai-api-key", "severity": "high",
+     "body": re.compile(_XAI),
+     "pattern": _prefixed("xai-", "[A-Za-z0-9_]", _XAI)},
+    {"id": "openai-userless-key", "severity": "high",
+     "body": re.compile(_OPENAI_USERLESS),
+     "pattern": _prefixed("sk-None-", "[A-Za-z0-9_-]", _OPENAI_USERLESS)},
     {"id": "bearer-token", "severity": "high", "secret_group": 1,
      "pattern": re.compile(_BEARER)},
     {"id": "split-bearer-token", "severity": "high", "secret_group": 1,
      "pattern": re.compile(_SPLIT_BEARER)},
+    {"id": "basic-auth-header", "severity": "critical", "secret_group": 1,
+     "pattern": re.compile(_BASIC_AUTH)},
+    {"id": "cookie-header", "severity": "high", "secret_group": 1,
+     "pattern": re.compile(_COOKIE)},
+    {"id": "telegram-bot-token", "severity": "critical", "secret_group": 1,
+     "pattern": re.compile(_TELEGRAM)},
+    {"id": "webhook-url-secret", "severity": "high", "secret_group": 1,
+     "pattern": re.compile(_WEBHOOK_URL)},
+    {"id": "curl-cookie", "severity": "high", "secret_group": 1,
+     "pattern": _prefixed("curl", "[A-Za-z0-9_\\-]", _CURL_COOKIE)},
+    {"id": "cookie-jar", "severity": "high", "secret_group": 2,
+     "between": lambda m: _JAR_IN_LIST_RE if m["jar"] else _JAR_IN_OBJECT_RE,
+     "pattern": re.compile(_COOKIE_JAR)},
+    {"id": "curl-user-password", "severity": "high", "secret_group": 2,
+     "pattern": _prefixed("curl", "[A-Za-z0-9_\\-]", _CURL_PASSWORD)},
+    {"id": "mysql-password", "severity": "high", "secret_group": 2,
+     "pattern": _prefixed("m(?:ysql|ariadb)", "[A-Za-z0-9_\\-]", _MYSQL_PASSWORD)},
+    {"id": "sshpass-password", "severity": "high", "secret_group": 2,
+     "pattern": _prefixed("sshpass", "[A-Za-z0-9_\\-]", _SSHPASS_PASSWORD)},
+    {"id": "pgpass-line", "severity": "high", "secret_group": 1,
+     "pattern": re.compile(_PGPASS)},
+    {"id": "env-secret-value", "severity": "medium", "secret_group": 2,
+     "pattern": re.compile(_ENV_SECRET)},
+    {"id": "docker-auth", "severity": "high", "secret_group": 1,
+     "pattern": re.compile(_DOCKER_AUTH)},
+    {"id": "npmrc-auth", "severity": "high", "secret_group": 1,
+     "pattern": re.compile(_NPMRC_AUTH)},
     {"id": "url-access-token", "severity": "high", "secret_group": 1,
      "pattern": re.compile(_URL_ACCESS_TOKEN)},
     {"id": "url-credential", "severity": "high", "secret_group": 1,
@@ -1077,6 +1382,14 @@ _RULE_SINCE: dict[str, tuple[int, ...]] = {
     **dict.fromkeys(("credential-field", "split-bearer-token"), (0, 15, 6)),
     "split-api-key": (0, 15, 7),
     "api-key-field": (0, 15, 8),
+    **dict.fromkeys(
+        ("langsmith-api-key", "github-app-installation-token", "npm-token", "pypi-token",
+         "databricks-token", "sendgrid-api-key", "google-oauth-client-secret",
+         "google-oauth-access-token", "vault-token", "age-secret-key", "xai-api-key",
+         "openai-userless-key", "basic-auth-header", "cookie-header", "telegram-bot-token",
+         "webhook-url-secret", "curl-user-password", "mysql-password", "pgpass-line",
+         "env-secret-value", "docker-auth", "npmrc-auth", "curl-cookie", "cookie-jar",
+         "sshpass-password"), (0, 15, 11)),
 }
 #: The last pack that changed what an existing rule reads. Leaving out newer rules gives
 #: exactly the rules of this pack and of later ones, and not those of an earlier one.
@@ -1176,7 +1489,8 @@ _EMPTY_HASH = "sha256:" + hashlib.sha256(b"").hexdigest()
 # a false positive only masks a string. The others know a name, not a key.
 _BINARY_EXCLUDED_RULES = frozenset(
     {"cohere-api-key", "together-api-key", "mistral-api-key", "named-secret-value",
-     "password-field", "credential-field", "api-key-field"}
+     "password-field", "credential-field", "api-key-field",
+     "env-secret-value", "docker-auth", "npmrc-auth"}
 )
 # The rules allowed to DROP a file: on binary content, and on a file *name*. A path
 # like `outputs/media/<64-hex>` must never be dropped by the bare-hex Together rule.
@@ -1224,7 +1538,9 @@ def _sha256(data: bytes) -> str:
 _GUESSABLE_RULES = frozenset(
     {"url-password", "url-token-userinfo", "url-credential", "secret-flag-value",
      "named-secret-value", "password-field", "credential-field", "api-key-field",
-     "encoded-url-credential", "encoded-url-password"}
+     "encoded-url-credential", "encoded-url-password", "basic-auth-header", "cookie-header",
+     "curl-user-password", "mysql-password", "pgpass-line", "env-secret-value", "docker-auth",
+     "npmrc-auth", "curl-cookie", "cookie-jar", "sshpass-password"}
 )
 
 
@@ -1424,15 +1740,66 @@ def _is_held_secret(name: str, text: str) -> bool:
     return bool(scan_text_rule_ids(_fast_yaml.dump({name: core})))
 
 
+#: A name beside a ``value``, or before it in a list of two: a secret's name, an
+#: environment variable one (``DB_PASS``, ``SIGNING_KEY``) or a cookie header's.
+_PAIR_HOLDER_RE = re.compile(
+    rf"(?:{_SECRET_NAME}|{_ENV_SECRET_NAME}|(?i:(?:set-)?cookie))\Z"
+)
+#: No name the pattern above reads is longer than this, its look-behinds included.
+_PAIR_NAME_TAIL = 256
+
+
+def _names_a_pair_secret(name: str) -> bool:
+    """Whether *name*, beside or before a value, says that the value is a secret."""
+    return _PAIR_HOLDER_RE.search(name[-_PAIR_NAME_TAIL:]) is not None
+
+
+#: The first of a list of two that can be a name: no command line flag, no sentence.
+_LISTED_NAME_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_.\-]{0,63}+")
+#: A piece of an identifier: lower-case words with digits between them and at most one
+#: after (``sha256sum1``), one long capitalised word, or a version or a count (``v3``,
+#: ``90d``).
+_NAME_PIECE = (
+    r"(?:[a-z]{2,}+(?:[0-9]{1,4}+[a-z]{2,}+){0,2}+[0-9]?+"
+    r"|[A-Z][a-z]{8,}+[0-9]?+"
+    r"|v?+[0-9]{1,4}+[a-z]?+)"
+)
+#: Such pieces joined by ``- _ . /``: a field, a model or a setting (``email_address2``,
+#: ``kubernetes.io/tls-v1``), which a list of two holds far more often than a secret.
+_IDENTIFIER_RE = re.compile(rf"{_NAME_PIECE}(?:[-_./]{_NAME_PIECE})*+")
+
+
+def _is_listed_secret(items: list[Any]) -> bool:
+    """Whether *items* is ``[name, value]`` with a secret's name and its secret.
+
+    A list of field names reads the same (``["password", "password2"]``), so the value
+    must not repeat the name or read as an identifier and, unless the name is a cookie
+    header's, must have the length and the mix of a password. A password that reads as
+    an identifier therefore stays in a bare list.
+    """
+    if len(items) != 2 or not all(isinstance(item, str) for item in items):
+        return False
+    name, text = items
+    if not (_LISTED_NAME_RE.fullmatch(name) and _names_a_pair_secret(name)):
+        return False
+    if name.lower() in text.lower() or _IDENTIFIER_RE.fullmatch(text):
+        return False
+    if not name.lower().endswith("cookie") and not _PASSWORD_VALUE_RE.match(text):
+        return False
+    return _is_held_secret(name, text)
+
+
 def _mask_held_secrets(
-    value: Any, replace: Callable[[str, str], str], held: bool = False, under: str | None = None
+    value: Any, replace: Callable[[str, str], str], held: bool = False, under: str | None = None,
+    argv: bool = False,
 ) -> Any:
     """*value* with the secrets masked that a manifest holds in a shape no rule reads.
 
     A rule reads one string, or the line ``key: value``. It meets none of: a list or an
-    object under a secret's name, ``{name: API_TOKEN, value: …}``, and a password that starts
-    with a space, a quote or ``{``. *held* says that *value* stands where a password does,
-    *under* names the secret that holds it. *replace* takes the rule id and the secret.
+    object under a secret's name, ``{name: API_TOKEN, value: …}``, ``["password", …]``, and
+    a password that starts with a space, a quote or ``{``. *held* says that *value* stands
+    where a password does, *under* names the secret that holds it, *argv* that it is a
+    command line, which is no pair. *replace* takes the rule id and the secret.
     """
     if isinstance(value, str):
         if held and _is_held_password(value):
@@ -1441,6 +1808,8 @@ def _mask_held_secrets(
             return replace("named-secret-value", value)
         return value
     if isinstance(value, list):
+        if not argv and under is None and _is_listed_secret(value):
+            return [value[0], replace("named-secret-value", value[1])]
         return [_mask_held_secrets(v, replace, held, under) for v in value]
     if not isinstance(value, dict):
         return value
@@ -1449,7 +1818,7 @@ def _mask_held_secrets(
         if str(key).lower() in ("name", "key") and isinstance(item, str)
     ]
     password_pair = any(_PASSWORD_HOLDER_RE.search(item) for item in names)
-    pair = next((item for item in names if _SECRET_HOLDER_RE.search(item)), None)
+    pair = next((item for item in names if _names_a_pair_secret(item)), None)
     out: dict[Any, Any] = {}
     for key, item in value.items():
         is_value = str(key).lower() == "value"
@@ -1461,7 +1830,7 @@ def _mask_held_secrets(
             name = key
         elif is_value and pair is not None:
             name = pair
-        out[key] = _mask_held_secrets(item, replace, password, name)
+        out[key] = _mask_held_secrets(item, replace, password, name, key in _ARGV_KEYS)
     return out
 
 
@@ -1763,6 +2132,23 @@ def _secret_span(rule: dict[str, Any], m: re.Match[str]) -> tuple[int, str]:
     return start, m.string[start : m.end(group)]
 
 
+def _secret_spans(rule: dict[str, Any], m: re.Match[str]) -> list[tuple[int, str]]:
+    """Each ``(offset, secret)`` of a match to replace.
+
+    That is :func:`_secret_span`, cut where ``rule["between"]`` finds what stays.
+    """
+    start, secret = _secret_span(rule, m)
+    if "between" not in rule:
+        return [(start, secret)]
+    end = start + len(secret)
+    parts: list[tuple[int, str]] = []
+    for kept in rule["between"](m).finditer(m.string, start, end):
+        parts.append((start, m.string[start : kept.start()]))
+        start = kept.end()
+    parts.append((start, m.string[start:end]))
+    return [(at, part) for at, part in parts if part]
+
+
 #: One redaction: ``(start, end, rule, secret)`` -- the span of the text to
 #: replace, and the secret in it with any control sequence taken out.
 _Match = tuple[int, int, dict[str, Any], str]
@@ -1836,7 +2222,8 @@ def _view_spans(rule: dict[str, Any], view: View) -> Iterator[tuple[int, int, in
     shape_only = bool(rule.get("shape_only"))
     for m in _joined_matches(rule["pattern"], view):
         if not (shape_only and view.moves_between(*m.span())):
-            yield _after_escape(text, m.start(group)), m.end(group), m.start(), m.end()
+            for at, secret in _secret_spans(rule, m):
+                yield at, at + len(secret), m.start(), m.end()
     if "token" in rule:
         token_class, length = rule["token"]
         runs = _run_spans(view, token_class, length, rule["body"], shape_only=shape_only)
@@ -1892,10 +2279,10 @@ def _sequence_matches(text: str, rules: list[dict[str, Any]]) -> list[_Match]:
     for index, rule in enumerate(rules):
         checkpoint()
         for m in rule["pattern"].finditer(text):
-            start, secret = _secret_span(rule, m)
-            end = start + len(secret)
-            if not (rule.get("yields") and (start, end) in left):
-                spans.append((seen[0].past_sequence(start, end), end, len(rules), False))
+            for start, secret in _secret_spans(rule, m):
+                end = start + len(secret)
+                if not (rule.get("yields") and (start, end) in left):
+                    spans.append((seen[0].past_sequence(start, end), end, len(rules), False))
     spans.sort()
     clusters: list[list[tuple[int, int, int, bool]]] = []
     reach = 0
@@ -2103,10 +2490,10 @@ def _piece_matches(text: str, rules: list[dict[str, Any]]) -> list[_Match]:
         if rule.get("yields"):
             found = _left_by_others(rule["pattern"], found, out)
         for m in found:
-            at, secret = _secret_span(rule, m)
-            before = bisect.bisect_left(starts, at + len(secret))
-            if not before or ends[before - 1] <= at:
-                out.append((at, at + len(secret), rule, secret))
+            for at, secret in _secret_spans(rule, m):
+                before = bisect.bisect_left(starts, at + len(secret))
+                if not before or ends[before - 1] <= at:
+                    out.append((at, at + len(secret), rule, secret))
     return out
 
 
@@ -2195,16 +2582,15 @@ def _redact(
 def _sub_rule(rule: dict[str, Any], text: str, strategy: str) -> str:
     """Replace every match of one rule in ``text``; context outside ``secret_group`` stays."""
     rule_id = str(rule["id"])
-    group = int(rule.get("secret_group", 0))
 
     def _repl(m: re.Match[str]) -> str:
         whole, base = m.group(), m.start()
-        start, secret = _secret_span(rule, m)
-        return (
-            whole[: start - base]
-            + _replacement(rule_id, strategy, secret)
-            + whole[m.end(group) - base :]
-        )
+        parts: list[str] = []
+        done = 0
+        for start, secret in _secret_spans(rule, m):
+            parts += (whole[done : start - base], _replacement(rule_id, strategy, secret))
+            done = start - base + len(secret)
+        return "".join(parts) + whole[done:]
 
     text = str(rule["pattern"].sub(_repl, text))
     if rule.get("yields") and "[REDACTED:" in text:
@@ -2395,6 +2781,68 @@ _DOUBLE_QUOTED_BODY_RE = re.compile(r"(?:\\.|[^\"\\])*+", re.DOTALL)
 _WHOLE_MARKER_RE = re.compile(r"\[REDACTED:[A-Za-z0-9:\-]+\]")
 #: Manifest keys whose list of strings is an argument vector.
 _ARGV_KEYS = frozenset({"command", "argv"})
+#: The programs of the ``curl-user-password`` and ``mysql-password`` rules, as an argument
+#: vector names them: alone, in a ``bin`` or ``sbin`` directory, or as a ``.exe`` file
+#: (so that the data directory of ``find /var/lib/mysql`` is none).
+_PROGRAM_DIR = r"(?:\A|(?:\A|[/\\])s?bin[/\\]|[/\\](?=[^/\\]+\.exe\Z))"
+_PROGRAM_RE = re.compile(
+    _PROGRAM_DIR + r"(?:(?P<curl>curl)|(?P<mysql>mysql(?:dump|admin|import|check|show|slap)?"
+    r"|mariadb(?:-dump|-admin|-import|-check)?)|(?P<sshpass>sshpass))(?:\.exe)?\Z"
+)
+#: ``-u``, ``-sSu``, ``--user`` before its value, and the same with the value joined on.
+#: Only curl's switches may stand before the ``u``: ``-HAuth…`` holds another option.
+_CURL_USER_FLAG = r"(?:-[sSkvfLiINgqOJ46#]{0,8}?[uU]|--(?:proxy-)?user)"
+_CURL_USER_FLAG_RE = re.compile(_CURL_USER_FLAG)
+_CURL_JOINED_RE = re.compile(r"-[sSkvfLiINgqOJ46#]{0,8}?[uU]|--(?:proxy-)?user=")
+_CURL_USER_NAME_RE = re.compile(r"[^\s:\-][^\s:]{0,127}+")
+#: ``-b`` or ``--cookie`` before the cookies, and with them joined on.
+_CURL_COOKIE_FLAG_RE = re.compile(rf"-{_CURL_SWITCHES}b|--cookie")
+_CURL_COOKIE_JOINED_RE = re.compile(rf"-{_CURL_SWITCHES}b|--cookie=")
+_COOKIE_ARG_RE = re.compile(
+    rf"(?={_COOKIE_NAME}=)(?=(?:(?!{_COOKIE_TELLING}){_COOKIE_PASSED}){{0,64}}+{_COOKIE_TELLING})"
+)
+#: The options of ``sshpass`` that take the next word.
+_SSHPASS_VALUE_FLAGS = frozenset({"-f", "-d", "-P", "-p"})
+#: What follows ``-p`` and is no password: a port, and the options of ``find``.
+_MYSQL_NO_PASSWORD_RE = re.compile(r"rint[f0]?|ath|erm|rune|\d{1,5}(?::\d{1,5})?")
+
+
+def _command_password(program: str, previous: str, arg: str) -> tuple[str, str] | None:
+    """``(what stays, password)`` of an argument that gives *program* its password.
+
+    The text rules read one string holding the command; here each argument is its own.
+    """
+    if program == "curl":
+        flag, cookies = "", arg
+        if not _CURL_COOKIE_FLAG_RE.fullmatch(previous):
+            joined = _CURL_COOKIE_JOINED_RE.match(arg)
+            flag, cookies = (joined.group(), arg[joined.end():]) if joined else ("", "")
+        if _COOKIE_ARG_RE.match(cookies):
+            return flag, cookies
+    if program == "sshpass":
+        kept, password = ("", arg) if previous == "-p" else (arg[:2], arg[2:])
+        if previous != "-p" and kept != "-p":
+            return None
+    elif program == "mysql":
+        kept, password = arg[:2], arg[2:]
+        if kept != "-p" or _MYSQL_NO_PASSWORD_RE.fullmatch(password):
+            return None
+    else:
+        flag, value = "", arg
+        if not _CURL_USER_FLAG_RE.fullmatch(previous):
+            joined = _CURL_JOINED_RE.match(arg)
+            if joined is None:
+                return None
+            flag, value = joined.group(), arg[joined.end():]
+        user, colon, password = value.partition(":")
+        # Digits alone are a ``uid:gid``.
+        if not colon or not _CURL_USER_NAME_RE.fullmatch(user) or password.isdecimal():
+            return None
+        kept = f"{flag}{user}:"
+    # Not a variable, a template or a marker.
+    if len(password) < 3 or password[0] in "$<{[%*" or password[0].isspace():
+        return None
+    return kept, password
 
 
 def _is_secret_flag(name: str) -> bool:
@@ -2798,6 +3246,7 @@ def _mask_flag_values(
 
     out: list[str] = []
     previous = ""
+    program = ""
     for arg in argv:
         name, separator, inline = arg.partition("=")
         head, body = _json_part(arg)
@@ -2811,13 +3260,30 @@ def _mask_flag_values(
         elif separator and inline and _is_secret_flag(name):
             keep = _left_to_the_pack(name, inline)
             out.append(arg if keep else f"{name}={replace(inline)}")
+        elif (
+            program
+            and (given := _command_password(program, previous, arg))
+            # Cookies are replaced here: the copies masked one argument at a time do not see
+            # the flag that names them.
+            and (_COOKIE_ARG_RE.match(given[1]) or not _left_to_the_pack(previous, given[1]))
+        ):
+            out.append(given[0] + replace(given[1]))
         elif (masked := _mask_json_values(body, replace)) != body:
             out.append(head + masked)
         elif _SHELL_C_RE.fullmatch(previous):
             out.append(_mask_shell_line(arg, replace, leaves))
         else:
             out.append(arg)
+        # The command that `sshpass` runs has a `-p` of its own.
+        if (
+            program == "sshpass"
+            and not arg.startswith("-")
+            and previous not in _SSHPASS_VALUE_FLAGS
+        ):
+            program = ""
         previous = arg
+        if named := _PROGRAM_RE.search(arg):
+            program = named.lastgroup or ""
     return out, found, leaves
 
 
@@ -2825,7 +3291,9 @@ def mask_secret_flag_values(argv: Sequence[str]) -> list[str]:
     """*argv* with the value of every ``--password``/``--token``/``--api-key`` style
     flag masked, for a copy that is recorded -- never for the command that is run.
     So is the value of a key of such a name in a JSON object or list that is an argument
-    or the value of any ``--name=``, also as a word of an ``sh -c`` command line.
+    or the value of any ``--name=``, also as a word of an ``sh -c`` command line. And so is
+    a password given to ``curl -u``, ``mysql -p`` or ``sshpass -p``, and the cookies given to
+    ``curl -b``, after the program in *argv*.
 
     A value the pack masks whole is left as it is, for the pack to mask and name.
     """
@@ -3203,7 +3671,8 @@ _NAME_WORD_RES = tuple(
     re.compile(word + rb"""(?=[\\"'\]\s:=_\-\x07\x08\x1b\x91-\x94])""")
     for word in (
         rb"pass(?:word|wd|phrase)", rb"secret(?:[_\-]?key)?", rb"token",
-        rb"api[_ \-]?key", rb"access[_ \-]?key",
+        rb"api[_ \-]?key", rb"access[_ \-]?key", rb"account[_]?key", rb"signing_key",
+        rb"_(?:pass|pwd)", rb"auth(?:token)?",
     )
 )
 #: Terminal codes and line continuations, which can stand inside a name.
@@ -3223,7 +3692,7 @@ _WRITTEN_QUOTE_RE = re.compile("[\"'\udc91-\udc94]")
 
 #: Every match of a name rule reads one of these words, which a test checks: a new name
 #: rule or alternative that reads another word needs it added here.
-_NAME_ANCHOR_RE = re.compile(r"(?i:pas|sec|tok|api|acc)")
+_NAME_ANCHOR_RE = re.compile(r"(?i:pas|sec|tok|api|acc|pwd|sig|aut)")
 
 
 def _names_nothing(piece: str) -> bool:

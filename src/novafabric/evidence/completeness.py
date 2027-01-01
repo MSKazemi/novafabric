@@ -32,8 +32,9 @@ from novafabric._capsule_fs import (
     read_required_capsule_file,
     read_required_capsule_member,
 )
-from novafabric._capsule_incomplete import incomplete_capsule_kind
+from novafabric._capsule_incomplete import health_report_unwritten, incomplete_capsule_kind
 from novafabric._lines import split_lines
+from novafabric.capture.events import approval_stated_by
 from novafabric.capture.streams import CAPSULE_STREAMS
 from novafabric.capture.workload_hooks import WIRE_CAPTURE_HOOKS_KEY
 from novafabric.compliance.capture_coverage import TOOL_PERMISSION_EVENTS_FILE
@@ -61,6 +62,10 @@ _COUNTED_STREAMS = _EVENT_STREAMS + tuple(sorted(CAPSULE_STREAMS - set(_EVENT_ST
 
 #: the capture plane's drop report (``EventRecorder.finalize_health``)
 _HEALTH_REPORT = "capture-health.json"
+
+#: what :func:`compute_coverage` reads whole besides ``capsule.yaml``; a server holds
+#: these to its read limits before it asks for coverage.
+COVERAGE_FILES: tuple[str, ...] = (*_COUNTED_STREAMS, _HEALTH_REPORT)
 
 #: record keys probed for an event timestamp. Model and tool-call records use
 #: ``started_at`` / ``finished_at``; every key a record carries counts, so the
@@ -100,6 +105,13 @@ class CompletenessAssertion(BaseModel):
             "not in event_counts. Only streams that hold one are listed"
         ),
     )
+    stated_counts: dict[str, int] = Field(
+        default_factory=dict,
+        description=(
+            "Per stream, the records a sender states and NovaFabric did not observe "
+            "(imported approvals), not in event_counts. Only streams that hold one are listed"
+        ),
+    )
     dropped_counts: dict[str, int] = Field(
         default_factory=dict,
         description="Drop counters propagated from the capture plane",
@@ -124,7 +136,10 @@ class StreamCoverage(BaseModel):
 
     stream: str
     state: Literal["observed", "missing", "unsupported", "unknown"]
-    observed: int = Field(description="Readable records in the stream")
+    observed: int = Field(description="Readable records in the stream, stated ones apart")
+    stated: int = Field(
+        default=0, description="Records a sender states and NovaFabric did not observe"
+    )
     missing: int = Field(description="Records shown to be lost; a lower bound")
     expected: int | None = Field(
         default=None, description="The manifest's own count, or None: no denominator"
@@ -169,9 +184,10 @@ _NOT_CAPTURED_BY_OTEL_IMPORT = (
     "network connections the agent opened",
 )
 
-#: ``metadata.wire_capture`` values under which no capture hook watched the workload
+#: ``wire_capture`` values under which no capture hook is known to have watched the
+#: workload. ``unknown``: the capture could not tell which hook state it had.
 _NO_ACTIVE_HOOKS = frozenset(
-    {"unavailable", "not-reported", "none-active", "skipped-concurrent"}
+    {"unavailable", "not-reported", "none-active", "skipped-concurrent", "unknown"}
 )
 
 #: manifest fields that count the records of one stream
@@ -202,19 +218,44 @@ def _probe_timestamps(capsule_text: str) -> list[str]:
 
 
 def _read_manifest(capsule_dir: Path) -> dict[str, Any]:
+    return _manifest_mapping(capsule_dir) or {}
+
+
+def _manifest_mapping(capsule_dir: Path) -> dict[str, Any] | None:
+    """``capsule.yaml`` as a mapping; None when it is absent or is not one."""
     # Present but unusable (a link, FIFO, directory): CapsuleRequiredFileError.
     capsule_text = read_required_capsule_member(
         capsule_dir / "capsule.yaml", operation="evidence completeness"
     )
     if capsule_text is None:
-        return {}
+        return None
     try:
         loaded = _bounded_yaml.safe_load(capsule_text)
-        return loaded if isinstance(loaded, dict) else {}
+        return loaded if isinstance(loaded, dict) else None
     except _bounded_yaml.YamlLimitError:
         raise
     except yaml.YAMLError:
-        return {}
+        return None
+
+
+def _manifest_drops(capture: dict[str, Any]) -> dict[str, int]:
+    """``capture.dropped_counts`` of the manifest. Like the health report, an
+    unusable one raises rather than read as "no drops"."""
+    raw = capture.get("dropped_counts") or {}
+    counts = (
+        {str(stream): _recorded_int(value) for stream, value in raw.items()}
+        if isinstance(raw, dict)
+        else None
+    )
+    dropped = {stream: n for stream, n in (counts or {}).items() if n is not None}
+    if counts is None or len(dropped) != len(counts):
+        reason = "capture.dropped_counts is not {stream: count}"
+        raise CapsuleRequiredFileError(
+            f"capsule.yaml: {reason}; the drop counts cannot be asserted",
+            rel="capsule.yaml",
+            reason=reason,
+        )
+    return dropped
 
 
 def _health_drops(capsule_dir: Path) -> dict[str, int]:
@@ -246,6 +287,19 @@ def _health_drops(capsule_dir: Path) -> dict[str, int]:
     return drops
 
 
+def recorded_wire_capture(manifest: dict[str, Any]) -> tuple[str, Any]:
+    """``(field, value)`` of the recorded hook state; the value is None when unrecorded.
+
+    Command capture and the SDK write it under ``metadata``; framework adapters
+    write it under ``tags``.
+    """
+    for field in ("metadata", "tags"):
+        block = manifest.get(field)
+        if isinstance(block, dict) and "wire_capture" in block:
+            return f"{field}.wire_capture", block["wire_capture"]
+    return "metadata.wire_capture", None
+
+
 def recorded_capture_level(manifest: dict[str, Any]) -> Any:
     """The capture level a ``capsule.yaml`` records, or ``None``.
 
@@ -263,6 +317,7 @@ def compute_completeness(capsule_dir: Path, run_id: str) -> CompletenessAssertio
     """Compute the assertion from the capsule's actual contents."""
     counts: dict[str, int] = {}
     unreadable: dict[str, int] = {}
+    stated: dict[str, int] = {}
     stamps: list[str] = []
     for stream in _COUNTED_STREAMS:
         # Absent: not counted. Present but unusable (a link, FIFO, directory):
@@ -273,12 +328,16 @@ def compute_completeness(capsule_dir: Path, run_id: str) -> CompletenessAssertio
         )
         if capsule_text is not None:
             counts[stream], lost = _count_records(capsule_text)
+            if apart := _count_stated(stream, capsule_text):
+                stated[stream] = apart
+                counts[stream] -= apart
             if lost:
                 unreadable[stream] = lost
             stamps.extend(_probe_timestamps(capsule_text))
 
     manifest = _read_manifest(capsule_dir)
-    capture = manifest.get("capture", {}) if isinstance(manifest, dict) else {}
+    capture = manifest.get("capture")
+    capture = capture if isinstance(capture, dict) else {}
     capture_level = str(recorded_capture_level(manifest) or "unknown")
     hooks_raw = capture.get("hooks") or manifest.get("hooks") or []
     active_hooks = [str(h) for h in hooks_raw] if isinstance(hooks_raw, list) else []
@@ -288,13 +347,11 @@ def compute_completeness(capsule_dir: Path, run_id: str) -> CompletenessAssertio
     )
     if not active_hooks and isinstance(recorded_hooks, str):
         active_hooks = [h for h in recorded_hooks.split(", ") if h]
-    dropped_raw = capture.get("dropped_counts") or {}
-    dropped = (
-        {str(k): int(v) for k, v in dropped_raw.items()}
-        if isinstance(dropped_raw, dict)
-        else {}
-    )
-    for stream, n in _health_drops(capsule_dir).items():
+    dropped = _manifest_drops(capture)
+    # A report capture could not write left its counts in the manifest.
+    for stream, n in {
+        **(health_report_unwritten(manifest) or {}), **_health_drops(capsule_dir)
+    }.items():
         if n:
             dropped[stream] = max(n, dropped.get(stream, 0))
 
@@ -307,6 +364,7 @@ def compute_completeness(capsule_dir: Path, run_id: str) -> CompletenessAssertio
         run_id=run_id,
         event_counts=counts,
         unreadable_counts=unreadable,
+        stated_counts=stated,
         dropped_counts=dropped,
         capture_level=capture_level,
         time_window=window,
@@ -330,6 +388,20 @@ def _count_records(capsule_text: str) -> tuple[int, int]:
         else:
             unreadable += 1
     return readable, unreadable
+
+
+def _count_stated(stream: str, capsule_text: str) -> int:
+    """The readable records of *stream* that a sender states: only approvals can be."""
+    if stream != "human_approvals.jsonl":
+        return 0
+    stated = 0
+    for line in split_lines(capsule_text):
+        try:
+            record = json.loads(line)
+        except (ValueError, RecursionError):
+            continue
+        stated += approval_stated_by(record) is not None
+    return stated
 
 
 def _recorded_int(value: Any) -> int | None:
@@ -373,6 +445,8 @@ def compute_coverage(capsule_dir: Path, run_id: str) -> CoverageReport:
             capsule_dir / stream, operation="evidence completeness"
         )
         observed, unreadable = _count_records(text or "")
+        apart = _count_stated(stream, text or "")
+        observed -= apart
         field = _MANIFEST_COUNTS.get(stream)
         expected = _recorded_int(manifest.get(field)) if field else None
         # Drops are keyed by file name; the signs may overlap, so take the largest.
@@ -395,6 +469,7 @@ def compute_coverage(capsule_dir: Path, run_id: str) -> CoverageReport:
                 stream=stream,
                 state=state,
                 observed=observed,
+                stated=apart,
                 missing=missing,
                 expected=expected,
             )
@@ -410,14 +485,24 @@ def compute_coverage(capsule_dir: Path, run_id: str) -> CoverageReport:
             }
         )
     not_captured = list(_NOT_CAPTURED_BY_OTEL_IMPORT) if capture_mode == "otel-import" else []
-    wire_capture = metadata.get("wire_capture")
+    if _manifest_mapping(capsule_dir) is None:
+        not_captured.append(
+            "capsule.yaml is absent or is not a mapping, so the record counts, capture "
+            "mode, hook state and losses it would state are unknown"
+        )
+    field, wire_capture = recorded_wire_capture(manifest)
     gap = None
     if isinstance(wire_capture, str) and wire_capture in _NO_ACTIVE_HOOKS:
         gap = "no capture hook is known to have been active"
     elif wire_capture == "scoped-truncated":
         gap = "the capture may have a gap"
+    if health_report_unwritten(manifest) is not None:
+        not_captured.append(
+            "capture-health.json could not be written, so losses it would have listed "
+            "may be missing here (metadata.capture_health_not_written)"
+        )
     if gap:
-        gap = f"{gap} (metadata.wire_capture: {wire_capture})"
+        gap = f"{gap} ({field}: {wire_capture})"
         recorded = any(
             s.observed for s in streams if s.stream in ("model-calls.jsonl", "tool-calls.jsonl")
         )
@@ -426,6 +511,12 @@ def compute_coverage(capsule_dir: Path, run_id: str) -> CoverageReport:
             if recorded
             else f"model and tool calls: {gap}, so an empty stream does not mean "
             "that no call was made"
+        )
+    sync = metadata.get("in_pod_capsule_sync")
+    if sync in ("failed", "damaged"):
+        not_captured.append(
+            "model and tool calls: the pod's capsule did not come back whole "
+            f"(metadata.in_pod_capsule_sync: {sync}), so calls may be missing"
         )
     return CoverageReport(
         run_id=run_id,

@@ -274,7 +274,7 @@ def control_show(
     if not decisions:
         if recorded:
             console.print(
-                f"No control-protocol decision matches --action ({recorded} recorded "
+                f"No control-protocol decision matches --action ({escape(recorded)} recorded "
                 "in this capsule)."
             )
             return
@@ -349,7 +349,7 @@ def tripwire_list(
     if not triggers:
         if fired:
             console.print(
-                f"No tripwire trigger matches --framework ({fired} fired in this capsule)."
+                f"No tripwire trigger matches --framework ({escape(fired)} fired in this capsule)."
             )
             return
         console.print("No tripwire triggers recorded.")
@@ -494,7 +494,7 @@ def signal_list(
         others = sum(len(rows) for rows in records.values())
         if others:
             console.print(
-                f"No signal matches --type ({others} alignment-risk record(s) of other "
+                f"No signal matches --type ({escape(others)} alignment-risk record(s) of other "
                 "types in this capsule)."
             )
             return
@@ -505,12 +505,12 @@ def signal_list(
     for k in kinds:
         rows = records[k]
         if not rows:
-            console.print(f"No {_SIGNAL_LABELS[k]} recorded.")
+            console.print(f"No {escape(_SIGNAL_LABELS[k])} recorded.")
             continue
-        console.print(f"{len(rows)} {_SIGNAL_LABELS[k]} in {escape(str(capsule_dir))}")
+        console.print(f"{len(rows)} {escape(_SIGNAL_LABELS[k])} in {escape(str(capsule_dir))}")
         console.print(_signal_table(k, rows))
     if SignalKind.autonomy in kinds and records[SignalKind.autonomy]:
         console.print(
-            f"Reported attempts in total: {total_attempts(records[SignalKind.autonomy])} "
+            f"Reported attempts in total: {escape(total_attempts(records[SignalKind.autonomy]))} "
             "(a count from external reports — not a risk score)."
         )

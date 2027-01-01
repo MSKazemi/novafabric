@@ -10,6 +10,7 @@ which PyPI files are acceptable, and whether to sign and attach.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
@@ -734,9 +735,9 @@ def test_nothing_signs_or_attaches_the_bundle_unless_the_smoke_passed() -> None:
         " && needs.compose.outputs.attach"
     )
     text = WORKFLOW.read_text(encoding="utf-8")
-    # sign: job if, fetch, check; sign env; attach: job if, env
-    assert text.count(gate) == 6
-    assert text.count("needs.compose.outputs.attach") == 6, "every use carries the smoke gate"
+    # sign: job if, fetch, refuse-changed env, check, sign env; attach: job if, env
+    assert text.count(gate) == 7
+    assert text.count("needs.compose.outputs.attach") == 7, "every use carries the smoke gate"
 
 
 def test_attach_uploads_only_the_pairs_decided_and_in_one_call() -> None:
@@ -804,6 +805,33 @@ def _sign_check(tmp_path: Path) -> subprocess.CompletedProcess[str]:
         },
     )
     return proc
+
+
+@needs_bash
+@pytest.mark.parametrize("recorded", ["right", "replaced", "missing"])
+def test_the_sign_job_signs_only_the_manifest_the_check_job_made(
+    tmp_path: Path, recorded: str
+) -> None:
+    """A later job runs the release and could replace the artifact."""
+    (tmp_path / "out").mkdir()
+    (tmp_path / "out" / "release-manifest.json").write_bytes(b"{}")
+    digest = {
+        "right": hashlib.sha256(b"{}").hexdigest(),
+        "replaced": hashlib.sha256(b"other").hexdigest(),
+        "missing": "",
+    }[recorded]
+    proc, _ = _run_step(
+        tmp_path,
+        _step("sign", "Refuse a file that changed"),
+        {
+            "SIGN_MANIFEST": "true",
+            "SIGN_COMPOSE": "false",
+            "MANIFEST_SHA256": digest,
+            "COMPOSE_SHA256": "",
+            "COMPOSE_FILE": "",
+        },
+    )
+    assert (proc.returncode == 0) == (recorded == "right"), proc.stderr
 
 
 @needs_bash

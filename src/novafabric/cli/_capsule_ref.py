@@ -55,12 +55,13 @@ from novafabric._capsule_incomplete import (
     RECOVERED_NAME,
     holds_unredacted_streams,
     incomplete_capsule_kind,
+    proxy_only_recorder,
     recovery_needs_legacy,
     unfinished_call_text,
 )
 from novafabric._command_line import Option, nova_command
 from novafabric._paths import adapter_default_runs_dir, default_capsule_dir, project_runs_dir
-from novafabric._safe_path import is_safe_path_segment
+from novafabric._safe_path import is_safe_path_segment, named_directory
 
 __all__ = [
     "AmbiguousCapsuleRefError",
@@ -161,7 +162,7 @@ def resolve_capsule_ref(
 
     # A usable path wins outright — never look up an id when the user gave a path.
     if _is_capsule_dir(candidate):
-        return candidate
+        return named_directory(candidate)
 
     # Only a single path segment can be a run id; "a/b" is a path the user got wrong,
     # and reporting it as an unknown id would be actively misleading.
@@ -245,7 +246,14 @@ def _unfinished_message(ref: str, path: Path) -> str:
 
     real = path.resolve()
     lock = _run_lock.lock_path(real.parent, real.name)
+    proxy = proxy_only_recorder(path)
     if os.path.lexists(lock) and (_run_lock.is_held(lock) or _run_lock.group_alive(lock)):
+        if proxy is not None:
+            return (
+                f"Run '{ref}' has no capsule.yaml: {proxy} is still recording into {path}, "
+                "and a proxy writes none.\n"
+                "  A command that needs a finished run refuses it, also after the proxy stops."
+            )
         return (
             f"Run '{ref}' has not finished: {path} has no capsule.yaml yet, and its "
             "capture is still running.\n"
@@ -255,6 +263,11 @@ def _unfinished_message(ref: str, path: Path) -> str:
         f"Run '{ref}' never finished: the folder {path} exists, but it has no capsule.yaml "
         "(the capture was killed, or a write failed)."
     )
+    if proxy is not None:
+        head = (
+            f"Run '{ref}' is not a finished run: the folder {path} has no capsule.yaml. Its "
+            f"records are from {proxy}, and a proxy writes none."
+        )
     call = unfinished_call_text(path)
     if call is not None:
         head += f"\n  The call recorded at its start: {call}"

@@ -37,6 +37,8 @@ collector outage to lose Ray evidence in; an outage of the capsule store can los
 | Unchecked claim of a digest | Recorded as `self_reported` | `tests/adapters/test_ray_train_adapter.py::test_what_cannot_be_verified_is_only_ever_self_reported` |
 | Conflicting: one capsule, two contents | `conflicts` and a missing rank | `tests/adapters/test_ray_train_failures.py::test_one_capsule_with_two_contents_is_a_conflict` |
 | Credentials in a checkpoint reference | Removed | `tests/adapters/test_ray_assurance.py::test_a_bad_ref_keeps_the_digest_and_queries_are_removed` |
+| A long reference with a secret at the cut | No part of the secret is kept | `tests/adapters/test_ray_assurance.py::test_a_secret_across_the_cut_of_a_long_train_reference_is_not_stored_in_part` |
+| A link inside a worker capsule | The capsule is rejected as `unreadable` | `tests/evidence/test_ray_release_gates.py::test_a_link_inside_a_train_worker_capsule_rejects_it` |
 
 ## Ray Serve (the replica) and the calling client
 
@@ -51,6 +53,15 @@ collector outage to lose Ray evidence in; an outage of the capsule store can los
 | Another client's receipts (another tenant) | Left over, not joined | `tests/evidence/test_ray_serve_join.py::test_receipts_of_another_tenants_client_are_left_over` |
 | Conflicting: a receipt given as a client call, or the reverse | Rejected | `tests/evidence/test_ray_serve_join.py::test_neither_side_can_stand_in_for_the_other` |
 | Secret as a model id | Masked | `tests/adapters/test_ray_assurance.py::test_a_secret_model_id_in_a_serve_request_is_masked` |
+| A long model id with a secret at the cut | Cut to 256 characters, with no part of the secret | `tests/adapters/test_ray_assurance.py::test_a_secret_across_the_cut_of_a_long_model_id_is_not_stored_in_part` |
+| A request id that is not an identifier | `unknown` | `tests/adapters/test_ray_serve_adapter.py::test_a_request_id_that_is_not_an_identifier_is_unknown` |
+| Request headers, URL, arguments and answer | Not read into the receipt; only the id your function returns | `tests/evidence/test_ray_release_gates.py::test_a_receipt_holds_nothing_of_the_request_but_its_id` |
+| A streamed answer: finished, failed or cancelled | The receipt has the outcome of the stream (`outcome_scope: stream_end`) | `tests/adapters/test_ray_serve_adapter.py::test_a_streamed_request_has_the_outcome_of_its_stream` |
+| A streamed answer nobody reads | `partial` | `tests/adapters/test_ray_serve_adapter.py::test_a_response_nobody_reads_is_abandoned` |
+| A replica replaced during a rollout | Each receipt names its replica; a call that two replicas handled is `ambiguous` | `tests/evidence/test_ray_serve_join.py::test_during_a_rollout_each_call_joins_the_replica_that_ran_it` |
+| Missing: a replica killed with receipts still queued | **Not counted**, as no later receipt of that process says so. A join lists the call without a receipt | `tests/evidence/test_ray_serve_join.py::test_what_is_missing_on_either_side_is_listed_and_not_guessed` |
+| Capture itself fails | The request is answered as without capture, and there is no receipt | `tests/adapters/test_ray_serve_adapter.py::test_a_capture_failure_never_fails_the_request` |
+| A link inside a receipt | The capsule is rejected as `unreadable` | `tests/evidence/test_ray_release_gates.py::test_a_link_inside_a_serve_receipt_rejects_it` |
 
 Ray itself has no tenant boundary, and these rows are not a claim of one.
 
@@ -68,6 +79,19 @@ Ray itself has no tenant boundary, and these rows are not a claim of one.
 Measured once for Ray Serve, on one machine: [requests per second, p50, p95, receipts kept,
 delay until the receipt is written and disk use](ray-serve.md#measured-once). The overhead of Ray
 Core capture is in [its guide](ray-core.md). Nothing is measured for Ray Train or on KubeRay.
+
+## Before a release that changes a Ray adapter
+
+The rows above run without Ray, in the project's usual gates (`make test-fast`, `make lint`,
+`make typecheck`, `make check-links`, and `make test-par` for storage or server changes, after
+`uv sync --all-extras`). The checks below need more, and **the release gate requires none of
+them**:
+
+| Check | How | Covers |
+|---|---|---|
+| Live tests on Ray 2.61.0 | The [Optional integrations workflow](../../.github/workflows/optional-integrations.yml), suites `ray` and `ray-train`; weekly or started by hand, not a required check | Ray Core and Train. There is no live test of Serve |
+| Installed wheel, no network | [`clean-install.sh`](../../examples/ray-serve-capture/clean-install.sh) (Linux, `uv` and `sudo`) | Ray Serve capture from a built wheel |
+| KubeRay on a throwaway kind cluster | [`kuberay_rayjob_smoke.sh`](../../scripts/kuberay_rayjob_smoke.sh) | Capsules from RayJobs, also with injected faults; [its guide](kuberay-rayjob.md) says what is not covered |
 
 ## Go or no-go, by claim
 

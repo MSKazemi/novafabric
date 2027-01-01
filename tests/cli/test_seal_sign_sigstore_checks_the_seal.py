@@ -81,3 +81,28 @@ def test_a_capsule_that_was_never_sealed_is_still_signed(
 
     assert result.exit_code == 0, result.output  # type: ignore[attr-defined]
     assert len(signed) == 1
+
+
+def test_a_long_inline_manifest_is_signed(signed: list[bytes], tmp_path: Path) -> None:
+    text = '{"note": "' + "a" * 400 + '"}'
+
+    result = CliRunner().invoke(
+        app, ["seal", "sign", text, "--backend", "sigstore", "--home", str(tmp_path / "h")]
+    )
+
+    assert result.exit_code == 0, result.output
+    assert signed == [text.encode()]
+
+
+def test_a_capsule_id_that_is_a_path_is_refused_before_signing(
+    signed: list[bytes], tmp_path: Path
+) -> None:
+    result = CliRunner().invoke(
+        app,
+        ["seal", "sign", "{}", "--backend", "sigstore", "--capsule-id", "a/b",
+         "--home", str(tmp_path / "h")],
+    )
+
+    assert result.exit_code == 1, result.output
+    assert "nothingwassigned" in "".join(result.output.split())
+    assert signed == []

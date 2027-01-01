@@ -88,6 +88,7 @@ def migrate_cmd(
 
     Defaults to dry-run mode; pass --commit to write to the target store.
     Post-migration divergence check runs automatically unless --no-validate is set.
+    A dry run or --no-validate compares nothing and says "diverged=not checked".
     When the file cannot carry every edge field (one written by an earlier release
     has no columns for some), the result reads "incomplete" and names them.
 
@@ -166,10 +167,11 @@ def migrate_cmd(
 
     committed = result["committed"]
     not_carried = result.get("not_carried", [])
+    compared = committed and not no_validate
     console.print(
         f"{'[yellow]incomplete[/yellow]' if not_carried else '[green]ok[/green]'} "
-        f"loaded={result['loaded']} "
-        f"diverged={result['diverged']} "
+        f"loaded={safe(result['loaded'])} "
+        f"diverged={safe(result['diverged'] if compared else 'not checked')} "
         f"committed={'yes' if committed else 'no (dry-run)'}"
     )
     if not_carried:

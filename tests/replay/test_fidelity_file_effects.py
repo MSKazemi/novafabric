@@ -559,6 +559,17 @@ def test_a_removal_the_replay_repeated_matches_one_it_did_not_is_not_compared(
     assert _verdict(capsule, manifest, cwd, home, repeated).verdict == "diverged"
 
 
+def test_a_program_that_may_not_report_its_writes_is_not_compared(tmp_path: Path) -> None:
+    """Only the replayed run starts it, so the capsule's record cannot say so."""
+    cwd, home = _dirs(tmp_path)
+    capsule, manifest = _capsule(tmp_path, [{"path": "stale.cfg", "state": "absent",
+                                             "via": "removed"}])
+    events = [*_events(set())[:-1],
+              {"event": "files_written", "pid": 1, "paths": [], "capped": False,
+               "remove_attempted": [str(cwd / "stale.cfg")], "unobserved_child": True}]
+    assert _verdict(capsule, manifest, cwd, home, events).verdict == "not_compared"
+
+
 def test_a_recorded_file_the_replay_removed_differs(tmp_path: Path) -> None:
     cwd, home = _dirs(tmp_path)
     capsule, manifest = _capsule(tmp_path, [_entry("out.json", b"x")])

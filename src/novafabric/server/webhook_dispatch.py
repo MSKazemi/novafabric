@@ -3,11 +3,12 @@
 One in-process dispatcher per server app: a **bounded** ``queue.Queue`` fed by
 non-blocking :meth:`WebhookDispatcher.enqueue_event` calls from server-side
 event sources, drained by a single daemon worker thread that matches events
-against enabled subscriptions, writes delivery rows, signs the exact body
-bytes (Stripe-style ``t=...,v1=...``), and POSTs via the existing ADR-0137
-:class:`~novafabric.events.sinks.WebhookSink` (one POST per scheduled attempt;
-the sink's in-call retry loop is disabled so the log's attempt count stays
-meaningful).
+against enabled subscriptions and writes delivery rows. Up to
+``DispatchConfig.senders`` short-lived daemon threads, never two for one
+webhook, sign the exact body bytes (Stripe-style ``t=...,v1=...``) and POST them
+via the existing ADR-0137 :class:`~novafabric.events.sinks.WebhookSink` (one POST
+per scheduled attempt; the sink's in-call retry loop is disabled so the log's
+attempt count stays meaningful).
 
 Hard invariants, inherited from ADR-0137 D4:
 
@@ -20,9 +21,14 @@ Hard invariants, inherited from ADR-0137 D4:
   webhook still goes to the others, and the loss is audited.
 - A webhook disabled after an event was queued gets no further POSTs; its open
   rows end ``failed`` and can be redelivered once it is enabled again.
-- Scheduled retries live in dispatcher memory (P1 restart semantics): rows
-  left ``pending``/``retrying`` at process exit stay visible in the delivery
-  log and are manually redeliverable, but are not auto-resumed on startup.
+- Scheduled retries live in dispatcher memory (P1 restart semantics) and are not
+  auto-resumed on startup. A shutdown ends ``failed`` the rows waiting and the
+  ones being sent, so they can be redelivered; a row a killed process left
+  ``pending``/``retrying`` can be once it is :data:`STALE_AFTER_S` overdue.
+- One slow endpoint holds one sender; the other webhooks' deliveries go on.
+- Each webhook has at most ``queue_max`` deliveries waiting for their first
+  attempt and ``queue_max`` for a retry. Past that its row ends ``failed``
+  instead of growing the dispatcher's memory, and other webhooks are unaffected.
 
 The 5-attempt backoff schedule (``0s/30s/2m/10m/1h``) is spec-normative in
 shape; only the total attempt count is configurable (1-10). The schedule is
@@ -40,8 +46,9 @@ import sqlite3
 import threading
 import time
 from collections import OrderedDict
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field, replace
+from datetime import datetime, timedelta, timezone
 from functools import partial
 from pathlib import Path
 from typing import Any, TypeVar
@@ -62,6 +69,9 @@ DEFAULT_SCHEDULE_S: tuple[float, ...] = (0.0, 30.0, 120.0, 600.0, 3600.0)
 #: Tries (and the pause between them) for one delivery-log read or write.
 STORE_TRIES = 3
 STORE_RETRY_PAUSE_S = 0.1
+
+#: An open row this far past its due time belongs to no running chain.
+STALE_AFTER_S = 3600.0
 
 #: At most one overflow audit entry per this window (seconds).
 OVERFLOW_AUDIT_WINDOW_S = 60.0
@@ -85,6 +95,8 @@ class DispatchConfig:
     # Injectable for tests; the geometric shape is otherwise fixed (spec).
     schedule_s: tuple[float, ...] = DEFAULT_SCHEDULE_S
     overflow_audit_window_s: float = OVERFLOW_AUDIT_WINDOW_S
+    #: POSTs running at once, each to a different webhook.
+    senders: int = 4
     # ADR-0192 dedup discipline for ops.* events (bounded map).
     dedup_window_s: float = 300.0
     dedup_max_entries: int = 10_000
@@ -135,8 +147,21 @@ def _with_retries(operation: Callable[[], _T]) -> _T:
     return operation()
 
 
+def _is_whole_json(payload: str) -> bool:
+    """False for a stored payload cut short: a prefix of a JSON object never parses.
+
+    The ``payload_truncated`` mark on ``last_error`` cannot tell: a later failure
+    writes its own error over it.
+    """
+    try:
+        json.loads(payload)
+    except (ValueError, RecursionError):
+        return False
+    return True
+
+
 class WebhookDispatcher:
-    """Bounded-queue, single-worker webhook delivery engine (ADR-0205 D4)."""
+    """Bounded-queue webhook delivery engine (ADR-0205 D4)."""
 
     def __init__(
         self,
@@ -151,12 +176,20 @@ class WebhookDispatcher:
         self._audit_log_path = audit_log_path
         self._backend = wrapping_backend
         self._queue: queue.Queue[Any] = queue.Queue(maxsize=self._config.queue_max)
-        self._attempts: list[_Attempt] = []  # heap, guarded by _lock
+        # One heap per webhook, so a busy webhook's backlog is not walked to find
+        # another's next attempt. Guarded by _lock.
+        self._attempts: dict[str, list[_Attempt]] = {}
+        # hook_id -> delivery_id of the POST running, guarded by _lock
+        self._in_flight: dict[str, str] = {}
+        self._stopping = False  # guarded by _lock: nothing is sent or retried once set
         self._lock = threading.Lock()
         self._seq = itertools.count()
         self._thread: threading.Thread | None = None
+        self._count_lock = threading.Lock()  # enqueue_event runs on request threads
         self._dropped = 0
         self._last_overflow_audit = float("-inf")
+        self._backlogged: dict[str, int] = {}  # worker thread only, like the dict below
+        self._last_backlog_audit: dict[str, float] = {}
         # (event_type, subject_ref) -> monotonic time of last delivery match.
         self._dedup: OrderedDict[tuple[str, str], float] = OrderedDict()
 
@@ -165,6 +198,8 @@ class WebhookDispatcher:
     def start(self) -> None:
         if self._thread is not None:
             return
+        with self._lock:
+            self._stopping = False
         self._thread = threading.Thread(
             target=self._run, daemon=True, name="nova-webhook-dispatch"
         )
@@ -173,6 +208,7 @@ class WebhookDispatcher:
     def stop(self, timeout: float = 5.0) -> None:
         if self._thread is None:
             return
+        deadline = time.monotonic() + timeout
         try:
             self._queue.put_nowait(_STOP)
         except queue.Full:  # drain path still sees _STOP eventually
@@ -180,7 +216,84 @@ class WebhookDispatcher:
                 self._queue.queue.appendleft(_STOP)
                 self._queue.not_empty.notify()
         self._thread.join(timeout=timeout)
+        finished = not self._thread.is_alive()
         self._thread = None
+        # What is already due still goes out, within the same time limit.
+        while time.monotonic() < deadline and self._busy_or_due():
+            self._dispatch_due()
+            time.sleep(0.02)
+        with self._lock:
+            self._stopping = True
+        self._fail_waiting(drain_queue=finished)
+
+    def _busy_or_due(self) -> bool:
+        with self._lock:
+            if self._in_flight:
+                return True
+            now = time.monotonic()
+            return any(heap[0].due <= now for heap in self._attempts.values())
+
+    def _queued(self) -> Iterator[_Attempt]:
+        """Every attempt not yet started. Holds _lock."""
+        return itertools.chain.from_iterable(self._attempts.values())
+
+    def _push(self, attempt: _Attempt) -> None:
+        """Queue *attempt* for its webhook. Holds _lock."""
+        heapq.heappush(self._attempts.setdefault(attempt.hook_id, []), attempt)
+
+    def _holds(self, delivery_id: str) -> bool:
+        """True while this process still means to send the delivery, or is sending it."""
+        with self._lock:
+            return delivery_id in self._in_flight.values() or any(
+                attempt.delivery_id == delivery_id for attempt in self._queued()
+            )
+
+    def _fail_waiting(self, *, drain_queue: bool) -> None:
+        """End what this process has not finished: nothing resumes it after a restart.
+
+        A POST that outlived the time limit is ended too; if its sender still gets an
+        answer, that outcome is written over this one.
+        """
+        with self._lock:
+            waiting = [attempt.delivery_id for attempt in self._queued()]
+            sending = [each for each in self._in_flight.values() if each not in waiting]
+            self._attempts.clear()
+        unmatched = 0
+        # Only of a worker that has ended: a running one still needs its stop marker.
+        while drain_queue:
+            try:
+                unmatched += self._queue.get_nowait() is not _STOP
+            except queue.Empty:
+                break
+        if unmatched:
+            logger.warning("webhook: %d events were not sent at shutdown", unmatched)
+            self._audit(
+                "webhook.queue.overflow",
+                actor="webhook-dispatcher",
+                resource_id="shutdown",
+                details={"reason": "server stopped", "dropped_total": unmatched},
+            )
+        self._fail_open(waiting, "the server stopped before delivery")
+        self._fail_open(sending, "the server stopped while this delivery was being sent")
+
+    def _fail_open(self, delivery_ids: list[str], error: str) -> None:
+        if not delivery_ids:
+            return
+        try:
+            _with_retries(
+                partial(
+                    store.fail_open_deliveries,
+                    delivery_ids,
+                    error=error,
+                    db_path=self._db_path,
+                )
+            )
+        except Exception as exc:  # noqa: BLE001 -- a shutdown goes on
+            logger.warning(
+                "webhook: %d open deliveries could not be marked failed (%s)",
+                len(delivery_ids),
+                type(exc).__name__,
+            )
 
     @property
     def dropped_count(self) -> int:
@@ -189,7 +302,7 @@ class WebhookDispatcher:
 
     def pending_attempts(self) -> int:
         with self._lock:
-            return len(self._attempts)
+            return sum(len(heap) for heap in self._attempts.values())
 
     # -- request-path API (never blocks, never raises) ---------------------
 
@@ -266,19 +379,34 @@ class WebhookDispatcher:
         """Re-enqueue a stored terminal-failed delivery as a fresh attempt chain.
 
         Allowed only on terminal ``failed`` (or ``dropped``-with-payload) rows
-        (spec); the stored payload is re-posted on the same row and
-        ``redelivery_of`` records the manual redelivery.
+        (spec), or on a ``pending``/``retrying`` row left behind by a process
+        that was killed, never one this process still holds; the stored payload is
+        re-posted on the same row and ``redelivery_of`` records the manual
+        redelivery. A payload the log could not hold whole is refused: it would
+        reach the receiver as cut JSON.
         """
+        # Asked before the row is read: a sender writes the outcome before it lets
+        # go, so a row read after "not held" cannot still be the open one it sends.
+        held = self._holds(delivery_id)
         row = store.get_delivery(delivery_id, db_path=self._db_path)
         if row["hook_id"] != hook_id:
             raise store.UnknownDeliveryError(
                 f"delivery '{delivery_id}' does not belong to webhook '{hook_id}'"
             )
-        if row["status"] not in ("failed", "dropped") or not row["payload"]:
+        closed = row["status"] in ("failed", "dropped")
+        # A long backlog makes a row overdue while it still waits here: not left behind.
+        left = self._left_behind(row) and not held
+        if not (closed or left) or not row["payload"]:
             raise store.NotRedeliverableError(
                 f"delivery '{delivery_id}' is {row['status']!r}; only terminal "
-                f"'failed' (or 'dropped' with a stored payload) rows can be "
-                f"redelivered"
+                f"'failed' (or 'dropped' with a stored payload) rows, and open rows "
+                f"more than an hour overdue, can be redelivered"
+            )
+        if not _is_whole_json(row["payload"]):
+            raise store.NotRedeliverableError(
+                f"delivery '{delivery_id}' cannot be redelivered: its stored payload is not "
+                f"complete JSON. The delivery log keeps only the first "
+                f"{store.PAYLOAD_CAP_BYTES // 1024} KiB of a payload; nothing was sent"
             )
         store.mark_delivery(
             delivery_id,
@@ -301,12 +429,22 @@ class WebhookDispatcher:
             body=row["payload"].encode("utf-8"),
         )
 
+    @staticmethod
+    def _left_behind(row: dict[str, Any]) -> bool:
+        """True for an open row too long overdue to belong to a running chain."""
+        if row["status"] not in ("pending", "retrying"):
+            return False
+        try:
+            due = datetime.fromisoformat(row["next_attempt_at"] or row["updated_at"])
+            return (datetime.now(timezone.utc) - due).total_seconds() > STALE_AFTER_S
+        except (TypeError, ValueError):
+            return False
+
     # -- worker ------------------------------------------------------------
 
     def _run(self) -> None:
         while True:
-            self._process_due_attempts()
-            timeout = self._time_to_next_due()
+            timeout = self._dispatch_due()
             try:
                 task = self._queue.get(timeout=timeout)
             except queue.Empty:
@@ -318,27 +456,72 @@ class WebhookDispatcher:
             except Exception as exc:  # noqa: BLE001 — the worker must survive
                 logger.warning("webhook event processing failed: %s", exc)
 
-    def _time_to_next_due(self) -> float:
-        with self._lock:
-            if not self._attempts:
-                return 0.2
-            return min(max(self._attempts[0].due - time.monotonic(), 0.0), 0.2)
+    def _dispatch_due(self) -> float:
+        """Start a sender for each due attempt whose webhook has none running.
 
-    def _process_due_attempts(self) -> None:
+        Returns how long the worker may wait before the next look.
+        """
         while True:
             with self._lock:
-                if not self._attempts or self._attempts[0].due > time.monotonic():
-                    return
-                attempt = heapq.heappop(self._attempts)
+                if self._stopping or len(self._in_flight) >= self._config.senders:
+                    return 0.2
+                attempt, wait = self._pop_ready()
+                if attempt is None:
+                    return wait
+                self._in_flight[attempt.hook_id] = attempt.delivery_id
+            sender = threading.Thread(
+                target=self._send_one,
+                args=(attempt,),
+                daemon=True,
+                name="nova-webhook-send",
+            )
             try:
-                self._attempt(attempt)
-            except Exception as exc:  # noqa: BLE001 — the worker must survive
-                logger.warning(
-                    "webhook delivery attempt failed internally "
-                    "(delivery=%s): %s",
-                    attempt.delivery_id,
-                    type(exc).__name__,
-                )
+                sender.start()
+            except RuntimeError as exc:  # no thread to be had: try again later
+                logger.warning("webhook sender could not start: %s", exc)
+                with self._lock:
+                    self._in_flight.pop(attempt.hook_id, None)
+                    self._push(attempt)
+                return 0.2
+
+    def _pop_ready(self) -> tuple[_Attempt | None, float]:
+        """The oldest due attempt of an idle webhook, or how long to wait. Holds _lock."""
+        heads = [
+            heap[0] for hook_id, heap in self._attempts.items() if hook_id not in self._in_flight
+        ]
+        if not heads:
+            return None, 0.2
+        first = min(heads)
+        now = time.monotonic()
+        if first.due > now:
+            return None, min(first.due - now, 0.2)
+        heap = self._attempts[first.hook_id]
+        heapq.heappop(heap)
+        if not heap:
+            del self._attempts[first.hook_id]
+        return first, 0.2
+
+    def _send_one(self, attempt: _Attempt) -> None:
+        try:
+            self._attempt(attempt)
+        except Exception as exc:  # noqa: BLE001 — recorded in the log, the hook is freed
+            logger.warning(
+                "webhook delivery attempt failed internally (delivery=%s): %s",
+                attempt.delivery_id,
+                type(exc).__name__,
+            )
+        finally:
+            with self._lock:
+                self._in_flight.pop(attempt.hook_id, None)
+            self._dispatch_due()  # not left to the worker's next look
+
+    def _waiting(self, hook_id: str, *, retries: bool) -> int:
+        """Attempts of *hook_id* not yet started: retries, or first attempts. Holds _lock."""
+        return sum(
+            1
+            for attempt in self._attempts.get(hook_id, ())
+            if (attempt.chain_attempt > 0) == retries
+        )
 
     def _process_event(self, task: _EventTask) -> None:
         record = task.event_record
@@ -369,6 +552,8 @@ class WebhookDispatcher:
             if not self._matches(hook, event_type, task.workspace):
                 continue
             hook_id = hook["hook_id"]
+            with self._lock:
+                backlogged = self._waiting(hook_id, retries=False) >= self._config.queue_max
             # Per hook: one that cannot be logged must not cost the others the event.
             try:
                 delivery_id = _with_retries(
@@ -388,12 +573,36 @@ class WebhookDispatcher:
             except Exception as exc:  # noqa: BLE001 — recorded, then the next hook
                 self._record_lost_event(event_type, event_id, hook_id, exc)
                 continue
+            if backlogged:
+                self._on_backlog(hook_id, event_type, event_id)
+                self._end_unsent(delivery_id)
+                continue
             self._schedule_chain(
                 delivery_id=delivery_id,
                 hook_id=hook_id,
                 event_id=event_id,
                 event_type=event_type,
                 body=body,
+            )
+
+    def _end_unsent(self, delivery_id: str) -> None:
+        """Close a new row its webhook's backlog has no room for; it can be redelivered."""
+        try:
+            _with_retries(
+                partial(
+                    store.mark_delivery,
+                    delivery_id,
+                    status="failed",
+                    error=f"not sent, {self._config.queue_max} deliveries to this webhook "
+                    "already wait",
+                    db_path=self._db_path,
+                )
+            )
+        except Exception as exc:  # noqa: BLE001 — the next webhook still gets the event
+            logger.warning(
+                "webhook delivery could not be marked failed (delivery=%s): %s",
+                delivery_id,
+                type(exc).__name__,
             )
 
     def _record_lost_event(
@@ -467,7 +676,11 @@ class WebhookDispatcher:
             chain_start=now,
         )
         with self._lock:
-            heapq.heappush(self._attempts, attempt)
+            stopped = self._stopping
+            if not stopped:
+                self._push(attempt)
+        if stopped:  # a worker that outlived stop(): nothing will send this
+            self._fail_open([delivery_id], "the server stopped before delivery")
 
     def _attempt(self, attempt: _Attempt) -> None:
         try:
@@ -574,21 +787,37 @@ class WebhookDispatcher:
         # auditing must never break dispatch), so this cannot fail the delivery path.
         self._audit_attempt(attempt, result, chain_attempt)
 
-        status, error, next_at, retry = "delivered", None, None, None
+        status, error, next_at = "delivered", None, None
         if not result.ok:
             status, error = "failed", result.error
             if chain_attempt < self._config.max_attempts:
                 due = attempt.chain_start + self._config.delay_for(chain_attempt)
-                status = "retrying"
-                next_at = self._iso_in(max(due - time.monotonic(), 0.0))
                 retry = replace(
                     attempt, due=due, seq=next(self._seq), chain_attempt=chain_attempt
                 )
-        # Scheduled before the row is written: a write that keeps failing must
-        # not cancel the retry and leave the delivery ``pending`` for good.
-        if retry is not None:
-            with self._lock:
-                heapq.heappush(self._attempts, retry)
+                # Scheduled before the row is written: a write that keeps failing
+                # must not cancel the retry and leave the delivery ``pending``.
+                with self._lock:
+                    stopping = self._stopping
+                    full = (
+                        self._waiting(attempt.hook_id, retries=True) >= self._config.queue_max
+                    )
+                    if not (stopping or full):
+                        self._push(retry)
+                if stopping:
+                    error = f"the server stopped before a retry: {result.error}"
+                elif full:
+                    error = (
+                        f"not retried, {self._config.queue_max} deliveries to this webhook "
+                        f"already wait: {result.error}"
+                    )
+                    logger.warning(
+                        "webhook delivery not retried (delivery=%s): too many are waiting",
+                        attempt.delivery_id,
+                    )
+                else:
+                    status = "retrying"
+                    next_at = self._iso_in(max(due - time.monotonic(), 0.0))
         _with_retries(
             partial(
                 store.record_attempt,
@@ -600,16 +829,25 @@ class WebhookDispatcher:
                 db_path=self._db_path,
             )
         )
+        if status == "retrying":
+            # A shutdown between the push and the write above ended the row, and
+            # the write opened it again with no attempt behind it.
+            with self._lock:
+                stopped = self._stopping
+            if stopped:
+                self._fail_open([attempt.delivery_id], "the server stopped before a retry")
 
     # -- overflow + audit --------------------------------------------------
 
     def _on_overflow(self, event_type: str, event_id: str) -> None:
         """Drop with audit: one ``webhook.queue.overflow`` entry per window."""
-        self._dropped += 1
-        now = time.monotonic()
-        if now - self._last_overflow_audit < self._config.overflow_audit_window_s:
-            return
-        self._last_overflow_audit = now
+        with self._count_lock:
+            self._dropped += 1
+            dropped = self._dropped
+            now = time.monotonic()
+            if now - self._last_overflow_audit < self._config.overflow_audit_window_s:
+                return
+            self._last_overflow_audit = now
         self._audit(
             "webhook.queue.overflow",
             actor="webhook-dispatcher",
@@ -617,7 +855,32 @@ class WebhookDispatcher:
             details={
                 "event_type": event_type,
                 "queue_max": self._config.queue_max,
-                "dropped_total": self._dropped,
+                "dropped_total": dropped,
+            },
+        )
+
+    def _on_backlog(self, hook_id: str, event_type: str, event_id: str) -> None:
+        """Audit a delivery closed because its webhook's backlog is full.
+
+        Its own window, per webhook: one slow endpoint must not use up the entry
+        that says an event was dropped for every webhook. Worker thread only.
+        """
+        closed = self._backlogged[hook_id] = self._backlogged.get(hook_id, 0) + 1
+        now = time.monotonic()
+        last = self._last_backlog_audit.get(hook_id, float("-inf"))
+        if now - last < self._config.overflow_audit_window_s:
+            return
+        self._last_backlog_audit[hook_id] = now
+        self._audit(
+            "webhook.queue.overflow",
+            actor="webhook-dispatcher",
+            resource_id=event_id,
+            details={
+                "hook_id": hook_id,
+                "reason": "backlog full",
+                "event_type": event_type,
+                "queue_max": self._config.queue_max,
+                "closed_total": closed,
             },
         )
 
@@ -665,12 +928,8 @@ class WebhookDispatcher:
 
     @staticmethod
     def _iso_now() -> str:
-        from datetime import datetime, timezone
-
         return datetime.now(timezone.utc).isoformat()
 
     @staticmethod
     def _iso_in(seconds: float) -> str:
-        from datetime import datetime, timedelta, timezone
-
         return (datetime.now(timezone.utc) + timedelta(seconds=seconds)).isoformat()

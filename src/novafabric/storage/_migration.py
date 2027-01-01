@@ -17,9 +17,10 @@ Design constraints
 
 Exit-code conventions (used by the CLI layer)
 ---------------------------------------------
-0 — success (all row counts verified, every source row found by primary key)
+0 — success (all row counts verified, every source row found by primary key,
+    and a status-history row found there equal in every column)
 1 — verification failure (row counts do not match, or a source row was skipped
-    on a unique-key collision and is not in Postgres)
+    on a collision with another row and is not in Postgres)
 2 — connection / import error
 """
 
@@ -110,6 +111,12 @@ _TABLE_PRIMARY_KEY: dict[str, str] = {
     "asset_status_history": "id",
 }
 
+# Tables whose primary key is a sequence number of one database: a second registry
+# numbers its rows 1..N too, so the key does not say that the row there is this one
+# and the whole row is compared. Their rows are append-only, so a re-run finds each
+# one unchanged.
+_KEY_IS_A_SEQUENCE: frozenset[str] = frozenset({"asset_status_history"})
+
 # Rows are read in this order, so the target receives them in the source's order.
 _TABLE_ORDER_BY: dict[str, str] = {
     "asset_status_history": "id",
@@ -170,9 +177,9 @@ class MigrationSummary:
     verification_passed: bool | None = None  # None in dry-run mode
     # not_migrated[table] = rows in a source table this migration does not carry
     not_migrated: dict[str, int] = field(default_factory=dict)
-    # not_landed[table] = source rows the insert skipped whose primary key is still
-    # absent from Postgres (they collided on another unique key): lost rows that
-    # the count comparison alone cannot see.
+    # not_landed[table] = source rows the insert skipped that are not in Postgres
+    # (they collided with a different row): lost rows that the count comparison
+    # alone cannot see.
     not_landed: dict[str, int] = field(default_factory=dict)
 
     def exit_code(self) -> int:
@@ -339,9 +346,10 @@ def _write_table(
     """Insert *rows* into *table* using ON CONFLICT DO NOTHING.
 
     Returns ``(written, not_landed)``: the rows actually inserted, and the skipped
-    rows whose primary key is not in *table* afterwards. A row skipped because its
-    primary key is already there (a re-run) has landed; one skipped because it
-    collides on another unique key has not, and is counted.
+    rows that are not in *table* afterwards. A row skipped because its primary key
+    is already there (a re-run) has landed; one skipped because it collides on
+    another unique key has not, and is counted. Where the key is a sequence number
+    (``_KEY_IS_A_SEQUENCE``), the row under it must also be equal, column by column.
     """
     if not rows:
         return 0, 0
@@ -356,6 +364,7 @@ def _write_table(
     key = _TABLE_PRIMARY_KEY[table]
     key_index = cols.index(key)
     present_sql = f"SELECT COUNT(*) FROM {table} WHERE {key} = %s"  # noqa: S608
+    stored_sql = f"SELECT {col_list} FROM {table} WHERE {key} = %s"  # noqa: S608
     written = 0
     not_landed = 0
     for row in rows:
@@ -363,8 +372,13 @@ def _write_table(
         if cur.rowcount > 0:
             written += cur.rowcount
             continue
-        found = pg_conn.execute(present_sql, (row[key_index],)).fetchone()
-        if found is None or not found[0]:
+        if table in _KEY_IS_A_SEQUENCE:
+            stored = pg_conn.execute(stored_sql, (row[key_index],)).fetchone()
+            landed = stored is not None and tuple(stored) == row
+        else:
+            found = pg_conn.execute(present_sql, (row[key_index],)).fetchone()
+            landed = found is not None and bool(found[0])
+        if not landed:
             not_landed += 1
     return written, not_landed
 
@@ -515,9 +529,14 @@ def _execute_migration(
                 if not_landed:
                     summary.not_landed[table] = not_landed
                     result.status = "error"
+                    taken = (
+                        "under its id (ids are numbered per source database)"
+                        if table in _KEY_IS_A_SEQUENCE
+                        else "on a unique key"
+                    )
                     result.error = (
                         f"{not_landed} source row(s) not in Postgres after the write: "
-                        "each collided with a different row on a unique key"
+                        f"each collided with a different row {taken}"
                     )
                 summary.table_results.append(result)
 

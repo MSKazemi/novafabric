@@ -155,6 +155,24 @@ def test_a_resigned_index_that_swaps_the_seeded_sample_is_reported(tmp_path: Pat
     assert "not what the seed and population give" in result.output
 
 
+@pytest.mark.parametrize("counts", [[], {}, "x"])
+def test_counts_of_another_shape_are_a_problem_not_a_traceback(
+    tmp_path: Path, counts: object
+) -> None:
+    key, pub = _key(tmp_path)
+    assert _index(tmp_path, key, ["run-a"], "--select", "run-a").exit_code == 0
+    statement = _statement(tmp_path / "index.json")
+    statement["predicate"]["counts"] = counts
+    (tmp_path / "index.json").write_text(json.dumps(dsse_sign(statement, LocalSigner(key))))
+    (tmp_path / "bundles").mkdir()
+
+    result = _verify(pub)
+
+    assert result.exit_code == 1
+    assert isinstance(result.exception, SystemExit), result.exception
+    assert "the counts do not match the lists" in result.output
+
+
 @pytest.mark.parametrize(
     ("runs", "extra"),
     [
@@ -483,3 +501,56 @@ def test_the_golden_statement_matches_the_schema() -> None:
 )
 def test_a_golden_fault_is_refused_by_the_schema(name: str) -> None:
     assert _schema_errors(json.loads((_FIXTURES / name).read_text())) != []
+
+
+def _trust(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, pub: Path) -> None:
+    trusted = tmp_path / "trusted.pem"
+    trusted.write_bytes(pub.read_bytes())
+    monkeypatch.setenv("NOVAFABRIC_EVIDENCE_TRUSTED_KEYS", str(trusted))
+
+
+@pytest.mark.parametrize("listed", [False, True])
+def test_the_index_records_whether_the_signer_was_trusted(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, listed: bool
+) -> None:
+    key, pub = _key(tmp_path)
+    bundle, run_id = _bundle(tmp_path, key, "a.zip")
+    if listed:
+        _trust(tmp_path, monkeypatch, pub)
+
+    result = _index(
+        tmp_path, key, [run_id, "run-b"],
+        "--select", run_id, "--select", "run-b", "--bundle", str(bundle),
+    )  # fmt: skip
+
+    assert result.exit_code == 0, result.output
+    assert ("nothing checked who signed" in result.output) is not listed
+    statement = _statement(tmp_path / "index.json")
+    held, unobserved = statement["predicate"]["samples"]
+    assert held["signer_trust"] == ("anchored" if listed else "unanchored")
+    assert "signer_trust" not in unobserved
+    assert _schema_errors(statement) == []
+
+
+def test_a_bundle_signed_outside_the_trust_list_is_not_indexed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    key, _ = _key(tmp_path)
+    _, other_pub = _key(tmp_path, "other")
+    bundle, run_id = _bundle(tmp_path, key, "a.zip")
+    _trust(tmp_path, monkeypatch, other_pub)
+
+    result = _index(tmp_path, key, [run_id], "--select", run_id, "--bundle", str(bundle))
+
+    assert result.exit_code == 1
+    assert "not in the evidence trust list" in result.output
+    assert not (tmp_path / "index.json").exists()
+
+
+def test_a_sample_without_a_bundle_may_not_claim_signer_trust() -> None:
+    statement = json.loads((_FIXTURES / "valid.json").read_text())
+    for sample in statement["predicate"]["samples"]:
+        if sample["bundle"] is None:
+            sample["signer_trust"] = "anchored"
+    assert any(s["bundle"] is None for s in statement["predicate"]["samples"])
+    assert _schema_errors(statement) != []

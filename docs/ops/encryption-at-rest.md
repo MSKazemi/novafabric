@@ -12,6 +12,11 @@ and bucket encryption. That remains the recommended default. Turn this feature
 on only when you need application-held confidentiality on top — and understand
 the trade first:
 
+> **What it covers today.** This works only for code that writes through the object capsule
+> store library. No shipped command or server route writes capsules to that store, and these
+> variables do **not** encrypt the capsules of `nova server`'s S3 capsule store
+> (`capsule_store.backend: s3`, experimental). Use bucket or disk encryption there.
+
 > **Lose the KEK, lose the evidence.** Envelope encryption trades
 > confidentiality for a key-availability risk. A destroyed or unreachable key
 > makes every encrypted capsule permanently unreadable — inside its WORM
@@ -232,9 +237,13 @@ it yet.
 > those locked bytes — so `shred()` cannot remove it, and NovaFabric does
 > **not** provide per-object erasure of stored capsules. Erasing stored data
 > today means destroying the KEK that wrapped it: with per-tenant KEKs
-> (below §2), deleting `<tenant>.kek` makes every object of that tenant
-> unreadable (fail closed, named error); with a single shared KEK it erases
-> the whole store. Plan erasure granularity before choosing a KEK layout.
+> (§2), revoke the tenant with `revoke_tenant_kek`. Do not just delete
+> `<tenant>.kek`: that does not stop new writes going under the default KEK.
+> Revocation makes the objects wrapped under that tenant's KEK unreadable
+> (fail closed, named error); objects written before the tenant had its own
+> KEK are under the shared KEK and stay readable. With a single shared KEK,
+> destroying it erases the whole store. Plan erasure granularity before
+> choosing a KEK layout.
 
 ## 4. Honest limits — read before production
 
@@ -279,8 +288,9 @@ it yet.
   now surface as `DekUnwrapError`, see `docs/releases/v0.74.0.md`); the human
   sign-off has not happened yet.
 - **Scope is the object capsule store.** The SQLite/Postgres metadata store,
-  the local `~/.novafabric/capsules/` filesystem store, and lineage data are
-  not covered by this feature — use disk/database encryption there.
+  the local `~/.novafabric/capsules/` filesystem store, `nova server`'s S3 capsule
+  store and lineage data are not covered by this feature — use disk, bucket or
+  database encryption there.
 - **Confidentiality, not access control.** Anyone with the KEK file and store
   access can decrypt. Pair with the server's RBAC/tenancy controls.
 

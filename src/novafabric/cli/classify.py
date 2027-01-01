@@ -234,7 +234,7 @@ def classify_run(
             missing.append("--context")
         if missing:
             console.print(
-                f"[red]x[/red] Required: {', '.join(missing)} "
+                f"[red]x[/red] Required: {escape(', '.join(missing))} "
                 "(or use --input to supply a YAML file)"
             )
             raise typer.Exit(code=2)

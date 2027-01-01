@@ -15,6 +15,7 @@
 import { useEffect, useState } from 'react';
 import { clsx } from 'clsx';
 import { api, type AnalyticsSummary } from '../../../../lib/api';
+import { everyDay } from '../../../../lib/analyticsDays';
 import { isRefusal } from '../../../../lib/freshness';
 import AggregateRefusal from '../../AggregateRefusal';
 import ToggleButton from '../../../ui/primitives/ToggleButton';
@@ -24,6 +25,9 @@ import { FEATURE_CAPABILITY } from '../../../../lib/featureGate';
 import EmptyState from '../../../ui/EmptyState';
 
 type Metric = 'runs' | 'failed' | 'p95';
+
+/** More bars than this and the gaps between them take the width of a narrow list column. */
+const MAX_DAY_BARS = 90;
 
 const METRICS: Array<{ id: Metric; label: string }> = [
   { id: 'runs', label: 'runs' },
@@ -83,7 +87,9 @@ function Strip({
   const refused = !!verdict && !verdict.computable;
   const disabledReason = refused ? (verdict?.reason ?? 'aggregate not computable') : undefined;
 
-  const values = (data?.buckets ?? []).map(b => (
+  const days = everyDay(data?.buckets ?? []);
+  const buckets = days.slice(-MAX_DAY_BARS);
+  const values = buckets.map(b => (
     metric === 'runs' ? b.run_count
       : metric === 'failed' ? b.failed_count
       : b.duration_ms_p95
@@ -132,13 +138,15 @@ function Strip({
 
       {refused && verdict && <AggregateRefusal verdict={verdict} compact testId="aggregate-strip-refusal" />}
 
-      {!refused && data && data.buckets.length > 0 && (
+      {!refused && buckets.length > 0 && (
         <div className="flex items-end gap-px h-8" role="img" aria-label={`${metric} per day`}>
-          {data.buckets.map((b, i) => {
+          {buckets.map((b, i) => {
             const v = values[i];
-            const h = v == null ? 0 : Math.max(2, Math.round((v / max) * 32));
+            // Nothing draws nothing: a minimum height would show a failure on a clean day.
+            const h = !v ? 0 : Math.max(2, Math.round((v / max) * 32));
+            const idle = b.run_count === 0;
             const label = v == null
-              ? `${b.bucket}: no duration measured`
+              ? `${b.bucket}: ${idle ? 'no runs' : 'no duration measured'}`
               : `${b.bucket}: ${metric === 'p95' ? fmtMs(v) : v}${metric === 'p95' ? ` (n=${b.duration_samples ?? '?'})` : ''}`;
             return (
               <span
@@ -146,7 +154,7 @@ function Strip({
                 title={label}
                 className={clsx(
                   'flex-1 rounded-sm',
-                  v == null ? 'border border-dashed border-[var(--color-border)] h-2'
+                  v == null ? !idle && 'border border-dashed border-[var(--color-border)] h-2'
                     : metric === 'failed' ? 'bg-[var(--color-status-failure)]' : 'bg-[var(--color-accent)]',
                   metric === 'p95' && smallSample.includes(b.bucket) && 'opacity-50',
                 )}
@@ -155,6 +163,12 @@ function Strip({
             );
           })}
         </div>
+      )}
+
+      {!refused && days.length > buckets.length && (
+        <p className="text-[10px] text-[var(--color-text-faint)]">
+          Only the latest bars are drawn; the totals count the whole window.
+        </p>
       )}
 
       {!refused && data && data.buckets.length === 0 && !error && (

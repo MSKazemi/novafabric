@@ -103,12 +103,12 @@ def check(
             "[yellow]inconclusive[/yellow] — not enough evidence yet; "
             "this is not a regression."
         )
-    err_console.print(f"[dim]{HONESTY_LINE}[/dim]")
+    err_console.print(f"[dim]{escape(HONESTY_LINE)}[/dim]")
 
     if alarm.fired:
         err_console.print(
             f"[red]ALARM:[/red] statistically significant regression in "
-            f"{escape(alarm.metric)} ({alarm.window_successes}/{alarm.window_n} vs "
-            f"baseline {alarm.baseline_successes}/{alarm.baseline_n})"
+            f"{escape(alarm.metric)} ({escape(alarm.window_successes)}/{escape(alarm.window_n)} vs "
+            f"baseline {escape(alarm.baseline_successes)}/{escape(alarm.baseline_n)})"
         )
         raise typer.Exit(1)

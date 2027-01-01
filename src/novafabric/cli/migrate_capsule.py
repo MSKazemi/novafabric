@@ -107,6 +107,6 @@ def migrate_capsule_cmd(
         f"  [dim]Files updated:[/dim]  "
         f"{escape(', '.join(result.files_updated)) if result.files_updated else 'none'}"
     )
-    console.print(f"  [dim]Lineage edge:[/dim]   {result.lineage_edge_id}")
+    console.print(f"  [dim]Lineage edge:[/dim]   {escape(result.lineage_edge_id)}")
     if result.warning:
-        console.print(f"[yellow]Warning:[/yellow] {result.warning}", highlight=False)
+        console.print(f"[yellow]Warning:[/yellow] {escape(result.warning)}", highlight=False)

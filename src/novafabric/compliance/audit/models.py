@@ -265,3 +265,13 @@ class AuditReport(BaseModel):
     def blocking_findings(self) -> list[AuditFinding]:
         """The findings that fail a gate; ``seal_unbound`` is listed in ``findings`` only."""
         return [f for f in self.findings if f.blocking]
+
+    @property
+    def map_gate_passed(self) -> bool:
+        """The exit rule of ``nova audit map``: no control is missing and no finding blocks."""
+        return not self.blocking_findings and all(c.status != "missing" for c in self.coverages)
+
+    @property
+    def nothing_scored(self) -> bool:
+        """No control could be scored, so a passed gate checked no evidence."""
+        return all(c.status == "not_applicable" for c in self.coverages)

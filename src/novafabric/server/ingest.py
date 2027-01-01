@@ -361,6 +361,39 @@ def check_directory_count(names: Iterable[str], limits: IngestConfig) -> None:
 # Step 3 — central-directory prechecks (advisory; step 5 re-measures)
 # --------------------------------------------------------------------------- #
 
+#: Room for one entry in the central directory: 46 bytes of header, the name, and
+#: the extra fields and comment a ZIP writer adds. Capsule names are far shorter.
+_DIRECTORY_BYTES_PER_ENTRY = 512
+
+
+def check_directory_size(path: Path, limits: IngestConfig) -> None:
+    """Refuse a central directory too large for ``zip_max_entries``, before it is read.
+
+    :class:`zipfile.ZipFile` builds an object for every entry as it opens, so the
+    entry count of :func:`precheck_central_directory` is checked after the memory
+    is already spent. A file that is no ZIP is left for ``ZipFile`` to refuse.
+    """
+    if not limits.zip_max_entries:
+        return
+    limit = limits.zip_max_entries * _DIRECTORY_BYTES_PER_ENTRY
+    # The end record as ``ZipFile`` itself reads it, ZIP64 included.
+    with path.open("rb") as handle:
+        try:
+            end = zipfile._EndRecData(handle)  # type: ignore[attr-defined]  # noqa: SLF001
+        except OSError:
+            return
+    if end is None:
+        return
+    size = end[zipfile._ECD_SIZE]  # type: ignore[attr-defined]  # noqa: SLF001
+    if size > limit:
+        raise _guard_violation(
+            REASON_ENTRY_COUNT,
+            f"Archive's central directory is {size} bytes; zip_max_entries "
+            f"({limits.zip_max_entries}) allows {limit}.",
+            limit,
+            size,
+        )
+
 
 def precheck_central_directory(zf: zipfile.ZipFile, limits: IngestConfig) -> None:
     """Reject early on attacker-declared metadata; streaming re-verifies."""

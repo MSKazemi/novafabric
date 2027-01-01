@@ -119,3 +119,33 @@ def test_a_capsule_id_cannot_escape_the_capsules_directory(tmp_path: Path) -> No
     data, profile = _setup(tmp_path)
     code, _, _ = _run(data, profile, "../capsules/only-calls")
     assert code == 2
+
+
+def test_a_profile_title_is_text_not_markup(tmp_path: Path) -> None:
+    data, profile = _setup(tmp_path)
+    profile.write_text(_PROFILE.replace("Calls are recorded", "Calls [/x]"), encoding="utf-8")
+
+    result = runner.invoke(
+        app,
+        ["audit", "map", "--profile", str(profile), "--data-dir", str(data)],
+        env={"COLUMNS": "300"},
+    )
+
+    assert isinstance(result.exception, SystemExit) or result.exception is None, result.exception
+    assert "[/x]" in result.output
+
+
+def test_a_text_report_sends_no_control_codes(tmp_path: Path) -> None:
+    data, profile = _setup(tmp_path)
+    profile.write_text(
+        _PROFILE.replace("Calls are recorded", '"Calls \\u0007"'), encoding="utf-8"
+    )
+
+    result = runner.invoke(
+        app,
+        ["audit", "report", "--profile", str(profile), "--data-dir", str(data), "--format", "text"],
+    )
+
+    assert result.exit_code == 0, result.output
+    assert "\x07" not in result.output
+    assert "Calls" in result.output

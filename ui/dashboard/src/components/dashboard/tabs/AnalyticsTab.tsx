@@ -1,3 +1,4 @@
+import { useCopyText } from '../../../lib/useCopyText';
 import { useCallback, useEffect, useMemo, useRef, useState, useId } from 'react';
 import { api, type AnalyticsBucket, type AnalyticsSummary, type QueryPanelResult } from '../../../lib/api';
 import { isRefusal } from '../../../lib/freshness';
@@ -16,11 +17,15 @@ import { FIELD_EDGE } from '../../../lib/fieldClass';
 import SealCountNotice from '../../ui/SealCountNotice';
 import CaptureGapNotice from '../../ui/CaptureGapNotice';
 import UnusableCapsulesNotice from '../../ui/UnusableCapsulesNotice';
+import { splitAtGaps } from '../../../lib/chartFormat';
+import { everyDay } from '../../../lib/analyticsDays';
 import { useChartWidth } from '../../../lib/useChartWidth';
 import LoadError from '../../ui/LoadError';
 import EmptyState from '../../ui/EmptyState';
 import PartNotice from '../../ui/PartNotice';
 import OperationStatus from '@/components/ui/OperationStatus';
+import CliEquivalent from '@/components/ui/CliEquivalent';
+import { novaCommand, placeholder } from '../../../lib/shell';
 
 // Analytics tab — time-bucketed run metrics from /api/analytics/summary.
 // Charts are plain SVG on the dashboard tokens; series colors are
@@ -104,7 +109,7 @@ function RunVolumeBars({ buckets }: { buckets: AnalyticsBucket[] }) {
   const innerH = H - PAD_T - PAD_B;
   const slot = innerW / Math.max(1, buckets.length);
   const barW = Math.max(3, Math.min(28, slot - 2)); // ≥2px gap between bars
-  const yTicks = [0, Math.ceil(maxRuns / 2), maxRuns];
+  const yTicks = [...new Set([0, Math.ceil(maxRuns / 2), maxRuns])];
 
   return (
     <div ref={ref} className="relative">
@@ -189,11 +194,15 @@ function DurationLines({ buckets }: { buckets: AnalyticsBucket[] }) {
   const yOf = (v: number) => PAD_T + innerH * (1 - v / maxDur);
 
   const path = (key: 'duration_ms_p50' | 'duration_ms_p95') =>
-    buckets
-      .map((b, i) => (b[key] == null ? null : `${b[key] === null ? '' : ''}${xOf(i)},${yOf(b[key] as number)}`))
-      .filter(Boolean)
-      .map((pt, j) => `${j === 0 ? 'M' : 'L'}${pt}`)
+    splitAtGaps(buckets.map((b) => b[key]))
+      .map((run) => run.map((p, j) => `${j === 0 ? 'M' : 'L'}${xOf(p.i)},${yOf(p.v)}`).join(' '))
       .join(' ');
+  // Days with a percentile and none on either side: a path draws nothing for them.
+  const alone = new Set(
+    splitAtGaps(buckets.map((b) => b.duration_ms_p50))
+      .filter((run) => run.length === 1)
+      .map((run) => run[0].i),
+  );
 
   return (
     <div ref={ref} className="relative">
@@ -237,8 +246,8 @@ function DurationLines({ buckets }: { buckets: AnalyticsBucket[] }) {
         )}
         <path d={path('duration_ms_p95')} fill="none" stroke={C_P95} strokeWidth={2} strokeLinejoin="round" strokeDasharray={seriesDash(1)} />
         <path d={path('duration_ms_p50')} fill="none" stroke={C_PRIMARY} strokeWidth={2} strokeLinejoin="round" />
-        {/* One point draws no line: without these the chart of a single day looks empty. */}
-        {withDur.length === 1 && buckets.map((b, i) => (b.duration_ms_p50 == null ? null : (
+        {/* One point draws no line: without these a lone day is invisible. */}
+        {buckets.map((b, i) => (!alone.has(i) || b.duration_ms_p50 == null ? null : (
           <g key={b.bucket} data-testid="duration-single-point">
             {b.duration_ms_p95 != null && <SeriesPoint index={1} cx={xOf(i)} cy={yOf(b.duration_ms_p95)} r={4} color={C_P95} />}
             <circle cx={xOf(i)} cy={yOf(b.duration_ms_p50)} r={4} fill={C_PRIMARY} />
@@ -332,7 +341,8 @@ function QueryPanelBody() {
   const [waiting, setWaiting] = useState<string | null>(null);
   const shown = useRef(true);
   useEffect(() => { shown.current = true; return () => { shown.current = false; }; }, []);
-  const [copied, setCopied] = useState(false);
+  const clip = useCopyText();
+  const copyState = clip.stateOf();
 
   const run = useCallback(async () => {
     setLoading(true);
@@ -365,14 +375,8 @@ function QueryPanelBody() {
 
   const copyCli = useCallback(() => {
     if (!result) return;
-    navigator.clipboard
-      .writeText(result.cli_equivalent)
-      .then(() => {
-        setCopied(true);
-        setTimeout(() => setCopied(false), 1500);
-      })
-      .catch(() => {});
-  }, [result]);
+    void clip.copy(result.cli_equivalent);
+  }, [result, clip.copy]);
 
   return (
     <div className="space-y-3 rounded border border-[var(--color-border)] bg-[var(--color-bg-raised)] p-3">
@@ -408,10 +412,16 @@ function QueryPanelBody() {
             className="rounded border border-[var(--color-border)] px-2 py-1 text-[10px] font-mono text-[var(--color-text-muted)] hover:border-[var(--color-border-strong)]"
             title={result.cli_equivalent}
           >
-            {copied ? 'copied ✓' : `copy as CLI`}
+            {copyState === 'copied' ? 'copied ✓' : copyState === 'failed' ? 'copy failed' : `copy as CLI`}
           </button>
         )}
       </div>
+      {/* Before any run too: the CLI reads the same query document from a file. */}
+      <CliEquivalent
+        command={novaCommand('nova query', { options: [['--query-file', 'query.yaml'], ['--capsule-dir', placeholder('capsule_dir')]] })}
+        note={`save the query as query.yaml first${engine.trim() ? '; the CLI has no engine choice' : ''}`}
+      />
+      <span className="sr-only" aria-live="polite">{clip.message}</span>
       {waiting && <p role="status" className="text-[11px] text-[var(--color-text-muted)]">{waiting}</p>}
       <OperationStatus busy={loading} name="Query" done={result != null} />
       {error && <LoadError what="the query result" error={error} />}
@@ -544,7 +554,7 @@ export default function AnalyticsTab() {
                   </span>
                 }
               >
-                <RunVolumeBars buckets={data.buckets} />
+                <RunVolumeBars buckets={everyDay(data.buckets)} />
               </ChartCard>
               <ChartCard
                 title="run duration percentiles"
@@ -556,7 +566,7 @@ export default function AnalyticsTab() {
                   </span>
                 }
               >
-                <DurationLines buckets={data.buckets} />
+                <DurationLines buckets={everyDay(data.buckets)} />
               </ChartCard>
             </>
           )}

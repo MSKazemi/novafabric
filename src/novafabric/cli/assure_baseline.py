@@ -97,7 +97,7 @@ def pin(
         console.print(f"[green]Pinned[/green] {escape(baseline_id)} -> {escape(str(out))}")
     else:
         emit_json(json.dumps(payload))
-    err_console.print(f"[dim]{HONESTY_LINE}[/dim]")
+    err_console.print(f"[dim]{escape(HONESTY_LINE)}[/dim]")
 
 
 @app.command("verify")
@@ -149,7 +149,7 @@ def verify(
         raise typer.Exit(2)
 
     emit_json(json.dumps(result.model_dump()))
-    err_console.print(f"[dim]{HONESTY_LINE}[/dim]")
+    err_console.print(f"[dim]{escape(HONESTY_LINE)}[/dim]")
     if not result.matches:
         raise typer.Exit(1)
 

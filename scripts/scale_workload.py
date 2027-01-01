@@ -56,7 +56,7 @@ Usage::
     uv run python scripts/scale_workload.py --out /tmp/wl --runs 200 --seed 7
 
 Exit codes: 0 PASS, 1 FAIL, 2 usage error, 3 INCOMPLETE (a budget stopped
-generation; every run that did execute was still verified).
+generation, the check of the runs, the API read-back or a sweep size).
 """
 
 from __future__ import annotations
@@ -1012,7 +1012,10 @@ def verify(
         manifest_path = cap / "capsule.yaml"
         manifest: dict[str, Any] = {}
         if manifest_path.is_file():
-            loaded = _bounded_yaml.safe_load(manifest_path.read_text(encoding="utf-8"))
+            try:
+                loaded = _bounded_yaml.safe_load(manifest_path.read_text(encoding="utf-8"))
+            except Exception:  # noqa: BLE001 -- a damaged manifest fails the run, below
+                loaded = None
             manifest = loaded if isinstance(loaded, dict) else {}
         digests = manifest.get("evidence_digests")
         if manifest.get("run_id") != run_id or not isinstance(digests, dict):
@@ -1161,6 +1164,30 @@ def verify(
         )
         if len(failures) == before:
             counts["verified"] += 1
+
+    # What the plan did not ask for. Only when every executed run was looked at:
+    # after a stop the runs left over would read as unplanned.
+    if stopped_reason is None:
+        planned_stores = {_run_store(out_dir, index) for index in executed}
+        stores_root = out_dir / "capsules"
+        extra_stores = (
+            sorted(p.name for p in stores_root.iterdir() if p not in planned_stores)
+            if stores_root.is_dir()
+            else []
+        )
+        if extra_stores:
+            fail(None, "unexpected", f"{len(extra_stores)} unplanned capsule stores, "
+                 f"e.g. {extra_stores[:3]}")
+        captured_ids = {
+            capsule.name
+            for store in planned_stores
+            if store.is_dir()
+            for capsule in store.iterdir()
+        }
+        extra_rows = sorted(set(edges_by_run) - captured_ids)
+        if extra_rows:
+            fail(None, "lineage_unexpected", f"lineage rows of {len(extra_rows)} unplanned "
+                 f"runs, e.g. {extra_rows[:3]}")
 
     # Content protection outside the capsules: registry database (+ WAL) and the
     # audit log under the isolated home. Read-only, bounded per file.
@@ -1415,6 +1442,7 @@ def ingest_sweep(
                     "runs_per_s": (
                         round(len(gen.executed) / gen.elapsed_s, 2) if gen.elapsed_s > 0 else None
                     ),
+                    "readback_stopped_reason": summary["stopped_reason"],
                     "api_ids_matched": summary["ids_matched"],
                     "api_list_s": summary["list_s"],
                 }
@@ -1452,6 +1480,29 @@ def _git_sha() -> str:
     return sha if out.returncode == 0 and sha else os.environ.get("GITHUB_SHA", "unknown")
 
 
+def _git_dirty() -> bool | None:
+    """Whether the tree measured differs from the commit named; ``None`` when unknown."""
+    try:
+        out = subprocess.run(
+            ["git", "status", "--porcelain"],
+            cwd=Path(__file__).resolve().parent,
+            capture_output=True,
+            text=True,
+            timeout=30,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return bool(out.stdout.strip()) if out.returncode == 0 else None
+
+
+def _memory_bytes() -> int | None:
+    try:
+        return os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES")
+    except (AttributeError, OSError, ValueError):
+        return None
+
+
 def _nova_version() -> str:
     try:
         from importlib.metadata import version
@@ -1461,12 +1512,36 @@ def _nova_version() -> str:
         return "unknown"
 
 
-def verdict_of(plan: Plan, gen: GenerationResult, oracle: OracleResult) -> str:
+def _unfinished_checks(
+    api_readback_summary: dict[str, Any] | None, sweep: list[dict[str, Any]] | None
+) -> list[str]:
+    """What of the optional checks a budget stopped before it was done."""
+    unfinished: list[str] = []
+    if api_readback_summary is not None and api_readback_summary.get("stopped_reason"):
+        unfinished.append(str(api_readback_summary["stopped_reason"]))
+    for row in sweep or []:
+        size = row["runs"]
+        if row.get("stopped_reason") or row.get("generated", size) < size:
+            unfinished.append(f"sweep n={size}: {row.get('stopped_reason') or 'not all generated'}")
+        if row.get("readback_stopped_reason"):
+            unfinished.append(f"sweep n={size}: {row['readback_stopped_reason']}")
+    return unfinished
+
+
+def verdict_of(
+    plan: Plan,
+    gen: GenerationResult,
+    oracle: OracleResult,
+    *,
+    unfinished: Sequence[str] = (),
+) -> str:
     if not oracle.ok:
         return "FAIL"
     if gen.stopped_reason is not None or len(gen.executed) < len(plan.runs):
         return "INCOMPLETE"
     if oracle.stopped_reason is not None or oracle.counts.get("not_verified", 0):
+        return "INCOMPLETE"
+    if unfinished:
         return "INCOMPLETE"
     return "PASS"
 
@@ -1486,9 +1561,10 @@ def build_report(
 ) -> dict[str, Any]:
     """The reproducibility manifest: identity, environment, counts, samples, verdict."""
     durations = sorted(gen.durations_s)
+    unfinished = _unfinished_checks(api_readback_summary, sweep)
     return {
         "schema": REPORT_SCHEMA,
-        "verdict": verdict_of(plan, gen, oracle),
+        "verdict": verdict_of(plan, gen, oracle, unfinished=unfinished),
         "fixture": {"seed": plan.spec.seed, "plan_digest": plan.digest, "spec": asdict(plan.spec)},
         "harness": {
             "script_sha256": _sha256_file(Path(__file__).resolve()),
@@ -1497,6 +1573,8 @@ def build_report(
             "python": platform.python_version(),
             "platform": f"{platform.system()} {platform.machine()}",
             "cpu_count": os.cpu_count(),
+            "git_dirty": _git_dirty(),
+            "memory_bytes": _memory_bytes(),
         },
         "command": list(command),
         "limits": asdict(limits),
@@ -1518,6 +1596,7 @@ def build_report(
         ],
         "stopped_reason": gen.stopped_reason,
         "oracle_stopped_reason": oracle.stopped_reason,
+        "unfinished_checks": unfinished,
         "not_run": len(plan.runs) - len(gen.executed),
         "counts": oracle.counts,
         "content": {

@@ -92,11 +92,17 @@ _WithFacetsArg = Annotated[
 ]
 
 
+def _facet_console(output: LineageOutputFormat) -> Console:
+    """Where the facets go: not stdout when that is a JSON document."""
+    return Console(emoji=False, stderr=True) if output == "json" else console
+
+
 def _render_column_facets(
     store: LineageStore,
     ref: str,
     kind: str | None,
     results: list[dict[str, Any]],
+    out: Console,
 ) -> None:
     """Print column facets carried by edges within the traversal (ADR-0090)."""
     from novafabric.lineage._facets import COLUMN_FACET_KEY
@@ -105,20 +111,30 @@ def _render_column_facets(
     node_ids = [r["node_id"] for r in results if "node_id" in r]
     if start:
         node_ids.append(start)
-    faceted = [
-        (edge, edge["facets"][COLUMN_FACET_KEY])
-        for edge in store.edges_for_nodes(node_ids)
-        if edge.get("facets", {}).get(COLUMN_FACET_KEY)
-    ]
+    # The facets come from the capsule's lineage.jsonl, which may hold any shape.
+    faceted = []
+    for edge in store.edges_for_nodes(node_ids):
+        stored = edge.get("facets")
+        found = stored.get(COLUMN_FACET_KEY) if isinstance(stored, dict) else None
+        if not found:
+            continue
+        usable = [f for f in found if isinstance(f, dict)] if isinstance(found, list) else []
+        faceted.append((edge, usable, not isinstance(found, list) or len(usable) < len(found)))
     if not faceted:
-        console.print("[dim]No column facets on traversed edges[/dim]")
+        out.print("[dim]No column facets on traversed edges[/dim]")
         return
-    console.print("[bold]Column facets:[/bold]")
-    for edge, facets in faceted:
-        console.print(f"  edge [cyan]{safe(edge['edge_type'])}[/cyan] ({safe(edge['edge_id'])}):")
+    out.print("[bold]Column facets:[/bold]")
+    for edge, facets, unreadable in faceted:
+        out.print(f"  edge [cyan]{safe(edge['edge_type'])}[/cyan] ({safe(edge['edge_id'])}):")
+        if unreadable:
+            out.print("    [dim]a column facet of this edge is not readable[/dim]")
         for f in facets:
-            cols = ", ".join(f.get("columns", [])) or "(row-level)"
-            console.print(
+            columns = f.get("columns", [])
+            if isinstance(columns, list):
+                cols = ", ".join(str(c) for c in columns) or "(row-level)"
+            else:
+                cols = "(columns not readable)"
+            out.print(
                 f"    [yellow]{safe(f.get('table'))}[/yellow] "
                 f"{safe(f.get('access'))}/{safe(f.get('confidence'))}: {safe(cols)}"
             )
@@ -230,7 +246,7 @@ def provenance_cmd(
     if store.cut_by_depth(ref, kind, depth, filter_types, downstream=False):
         _warn_cut_by_depth(depth)
     if with_facets:
-        _render_column_facets(store, ref, kind, results)
+        _render_column_facets(store, ref, kind, results, _facet_console(output))
 
 
 @lineage_app.command("blast-radius")
@@ -281,7 +297,7 @@ def blast_radius_cmd(
     if store.cut_by_depth(ref, kind, depth, filter_types, downstream=True):
         _warn_cut_by_depth(depth)
     if with_facets:
-        _render_column_facets(store, ref, kind, results)
+        _render_column_facets(store, ref, kind, results, _facet_console(output))
 
 
 @lineage_app.command("replay-chain")
@@ -496,7 +512,7 @@ def _print_import_result(r: ImportResult) -> None:
         return
     console.print(
         f"[green]ok[/green] indexed {safe(run_id)}{safe(where)} "
-        f"({r.edges_indexed} edges, {r.nodes_indexed} nodes)",
+        f"({escape(r.edges_indexed)} edges, {escape(r.nodes_indexed)} nodes)",
         soft_wrap=True,
     )
     if r.edges_dropped:
@@ -581,7 +597,7 @@ def export_prov_cmd(
     # Encoded before the file is opened: a failure here leaves the earlier one.
     publish_bytes(out_path, rendered.encode("utf-8"), chosen=bool(output))
     label = "PROV-N" if fmt_norm == "prov-n" else "PROV-JSON"
-    console.print(f"[green]✓[/green] {label} written to {out_path}")
+    console.print(f"[green]✓[/green] {escape(label)} written to {escape(out_path)}")
 
 
 def _refuse_failed_seals(capsule_dirs: list[Path]) -> None:
@@ -757,7 +773,8 @@ def emit_openlineage_cmd(
         delivered += 1
         if target != "-":
             console.print(
-                f"[green]✓[/green] {capsule_dir.name} ({len(events)} events → {escape(shown)})"
+                f"[green]✓[/green] {escape(capsule_dir.name)} ({len(events)} events → "
+                f"{escape(shown)})"
             )
     if incomplete:
         raise typer.Exit(code=1)

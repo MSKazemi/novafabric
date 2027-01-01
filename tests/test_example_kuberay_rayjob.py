@@ -8,6 +8,8 @@ failure cases a real child process is killed; the mounts of the pods are stood i
 
 from __future__ import annotations
 
+import asyncio
+import contextlib
 import errno
 import importlib.util
 import itertools
@@ -204,10 +206,11 @@ faults.killed(nova_context=RayInvocation(sys.argv[1]))
 def _load_example(monkeypatch: pytest.MonkeyPatch, name: str) -> Any:
     """A module that imports its neighbour, as a script in that directory does."""
     monkeypatch.syspath_prepend(str(EXAMPLE))
-    for neighbour in ("job", "check_export"):
+    neighbours = ("job", "check_export", "check_faults")
+    for neighbour in neighbours:
         monkeypatch.delitem(sys.modules, neighbour, raising=False)
     module = _load(name)
-    for neighbour in ("job", "check_export"):
+    for neighbour in neighbours:
         monkeypatch.delitem(sys.modules, neighbour, raising=False)
     return module
 
@@ -458,6 +461,147 @@ def test_the_script_parses_and_names_its_files() -> None:
     dockerfile = (EXAMPLE / "Dockerfile").read_text()
     assert all(name in dockerfile for name in copied[1].split(",") if name != "Dockerfile")
     named = re.findall(r"\$EXAMPLE/([\w-]+\.\w+)", script)
-    assert "faults-rayjob.yaml" in named
+    assert {"faults-rayjob.yaml", "matrix-rayjob.yaml"} <= set(named)
     for name in [*named, *copied[1].split(",")]:
         assert (EXAMPLE / name).is_file(), name
+
+
+# ── the failure matrix: the job's Ray Core parts and the judge, without a cluster ───
+
+
+def _receipt(store: Path, request_id: str, chunks: list[Any]) -> None:
+    """One real Ray Serve receipt: a handler that returns a stream, read as Serve reads it."""
+    from novafabric.adapters.ray_serve import capture_request, flush
+
+    async def body() -> Any:
+        for chunk in chunks:
+            if isinstance(chunk, BaseException):
+                raise chunk
+            yield chunk
+
+    @capture_request("matrix-stream", data_dir=store, request_id=lambda: request_id)
+    async def handler() -> Any:
+        return types.SimpleNamespace(body_iterator=body())
+
+    async def read() -> None:
+        response = await handler()
+        with contextlib.suppress(asyncio.CancelledError):
+            async for _ in response.body_iterator:
+                pass
+
+    asyncio.run(read())
+    assert flush()
+
+
+def _interrupted_once(matrix: Any, monkeypatch: pytest.MonkeyPatch, name: str) -> dict[str, str]:
+    """Run the job's fault task: the first attempt is stopped while it waits, as by SIGTERM."""
+
+    def stopped(_seconds: float) -> None:
+        raise SystemExit(1)
+
+    # The example's own name for the module: patching ``time.sleep`` would stop every thread.
+    clock = types.SimpleNamespace(sleep=stopped, monotonic=time.monotonic)
+    monkeypatch.setattr(matrix, "time", clock)
+    task = matrix.capture_task(name, data_dir=matrix.MATRIX / name)(matrix.interrupted)
+    context = matrix.new_invocation()
+    with pytest.raises(SystemExit):
+        task(name, nova_context=context)
+    return {"logical_id": context.logical_id, "ran_again_on": task(name, nova_context=context)}
+
+
+@pytest.fixture
+def matrix_export(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """What the matrix job leaves on the volume, when the cluster does what is expected."""
+    _use_stand_in(monkeypatch)
+    volume = tmp_path / "matrix"
+    monkeypatch.setenv("NOVA_RAYJOB_MATRIX_DIR", str(volume))
+    matrix = _load_example(monkeypatch, "matrix")
+    monkeypatch.setattr(matrix, "CORE_TASKS", 3)
+    for name in ("core", "serve", "evicted", "scaled-down"):
+        (volume / name).mkdir(parents=True)
+    results: dict[str, Any] = {"core": matrix.core(sys.modules["ray"])}
+    _receipt(volume / "serve", "full", [b"x"])
+    _receipt(volume / "serve", "hangup", [b"x", asyncio.CancelledError()])
+    _receipt(volume / "serve", "seq-0", [b"x"])
+    results["serve"] = {
+        "client_saw": {"full": "complete", "hangup": "closed", "replica-cut": "broken: x"},
+        "sent": {"seq": 1, "burst": 2},
+        "written_after_ms": matrix.written_after(volume / "serve"),
+    }
+    results["faults"] = {
+        name: _interrupted_once(matrix, monkeypatch, name) for name in ("evicted", "scaled-down")
+    }
+    (volume / "results.json").write_text(json.dumps(results))
+    return volume
+
+
+def test_the_matrix_check_passes_and_reports_what_it_saw(
+    matrix_export: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert _load_example(monkeypatch, "check_matrix").main([str(matrix_export)]) == 0
+    out = capsys.readouterr().out
+    assert "Ray Core: 3 tasks, 3 capsules when the results were back" in out
+    assert "client left the stream: receipt [('partial', 'cancelled', 'stream_end')]" in out
+    assert "the client saw 'broken: x'; no receipt" in out
+    assert "seq: 1 receipts of 1 requests; written p50" in out
+    assert "burst: 0 receipts of 2 requests; no lag measured" in out
+    assert "worker pod evicted during a task" in out and "scaled-down during a task" in out
+
+
+def _change_results(change: Callable[[dict[str, Any]], None]) -> Callable[[Path], None]:
+    def apply(left: Path) -> None:
+        results = json.loads((left / "results.json").read_text())
+        change(results)
+        (left / "results.json").write_text(json.dumps(results))
+
+    return apply
+
+
+def _remove_one(folder: str) -> Callable[[Path], None]:
+    return lambda left: shutil.rmtree(sorted((left / folder).glob("[!.]*"))[0])
+
+
+@pytest.mark.parametrize(
+    ("change", "message"),
+    [
+        (_remove_one("core"), "core: not every call has its capsule"),
+        (
+            _change_results(lambda r: r["core"].update(present_at_return=2)),
+            "core: 2 of 3 capsules were there",
+        ),
+        (lambda e: _receipt(e / "serve", "replica-cut", [b"x"]), "a cut stream is recorded as a"),
+        (lambda e: _receipt(e / "serve", "full", [b"x"]), "more than one receipt"),
+        (
+            _change_results(lambda r: r["serve"]["client_saw"].update({"replica-cut": "complete"})),
+            "did not cut the stream",
+        ),
+        (_remove_one("evicted"), "evicted: not one interrupted and one successful attempt"),
+        (lambda e: (e / "results.json").unlink(), "the export cannot be read"),
+    ],
+    ids=["dropped", "late", "cut-success", "twice", "no-cut", "no-attempt", "no-results"],
+)
+def test_the_matrix_check_refuses_a_hidden_loss(
+    matrix_export: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    change: Callable[[Path], None],
+    message: str,
+) -> None:
+    check = _load_example(monkeypatch, "check_matrix")
+    change(matrix_export)
+    assert check.main([str(matrix_export)]) == 1
+    out = capsys.readouterr().out
+    assert message in out and "OK:" not in out
+
+
+def test_the_matrix_job_differs_only_in_name_entrypoint_and_minimum() -> None:
+    job, matrix = _ray_job("rayjob.yaml"), _ray_job("matrix-rayjob.yaml")
+    assert job["spec"].pop("entrypoint").endswith("/job.py")
+    assert matrix["spec"].pop("entrypoint").endswith("/matrix.py")
+    assert matrix["metadata"].pop("name") != job["metadata"].pop("name")
+    # Scaling one worker down needs a minimum below two.
+    workers = matrix["spec"]["rayClusterSpec"]["workerGroupSpecs"][0]
+    assert workers.pop("minReplicas") == 1
+    assert job["spec"]["rayClusterSpec"]["workerGroupSpecs"][0].pop("minReplicas") == 2
+    assert matrix == job
+

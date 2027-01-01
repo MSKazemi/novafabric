@@ -309,9 +309,12 @@ nova capture \
 | `extra_volumes` | no | List of `host:container[:opts]` mount strings |
 | `extra_env` | no | Dict of additional env vars for the container. Passed as `docker run -e NAME`, never `-e NAME=VALUE` — see below. A `PYTHONPATH` given here is kept behind the capture hook loader, so it does not turn capture off |
 
-**Security posture:** The DockerRunner never passes `--privileged`, does not
-mount the Docker socket, and does not enable host namespaces (`hostNetwork`,
-`hostPID`, `hostIPC`). These are hard restrictions in the runner code.
+**Security posture:** By default the runner passes no `--privileged`, no host PID or
+IPC namespace and no Docker-socket mount, and it has no option for `--privileged`,
+`--pid` or `--ipc`. It does **not** restrict `runner_options`: `network=host` shares
+the host's network, and `extra_volumes` mounts any host path, the Docker socket
+included. Whoever can set runner options can control the host's Docker daemon, so
+treat them as trusted input when a wrapper or a shared configuration passes them on.
 
 The runner only forwards `NOVAFABRIC_*` environment variables, except those named like a
 credential (`NOVAFABRIC_API_KEY`, a `..._PASSPHRASE`), and any keys
@@ -341,7 +344,18 @@ What is still visible:
   variables, and anything starting with `DOCKER_`, `BUILDKIT_` or `LD_` — cannot
   be placed in the client's environment without changing which daemon, binary
   or configuration the client uses, so such a name is still passed as
-  `-e NAME=VALUE`. Never put a credential in one of these names.
+  `-e NAME=VALUE`. A credential among them is not: a proxy URL with a login,
+  `DOCKER_AUTH_CONFIG`, and a `DOCKER_*`, `BUILDKIT_*` or `LD_*` name that says it
+  holds a login (`..._PASSWORD`, `..._TOKEN`, `..._PAT`) go in an env file that only
+  its owner can read and that is removed when `docker run` returns, or by name when
+  the client already has that value. The file is made in the system's temporary
+  folder. A Docker installed as a snap cannot read that, so for it the file is made
+  in your home folder; a `nova capture` that is killed outright (`SIGKILL`) can leave
+  a `nova-docker-env-*` file there. A multi-line `DOCKER_AUTH_CONFIG` is put on one
+  line. Another credential with a line break cannot go in an env file, so it is
+  passed by name, and the Docker client has it in its own environment. Any other
+  multi-line value stays on the command line. Do not rely on the name test for a
+  credential under another name.
 
 ### 3.3 SLURM cluster (SlurmRunner)
 
@@ -638,7 +652,7 @@ nova capture \
 |-----|----------|-------------|
 | `image` | yes | Fully-qualified image reference |
 | `namespace` | yes | Target namespace (must exist with RBAC) |
-| `service_account` | no | Pod `serviceAccountName` (recommended for least-privilege) |
+| `service_account` | no | Pod `serviceAccountName`; its token is mounted. Without it the pod runs under the namespace's default account and **no token is mounted**, so a workload that calls the Kubernetes API must name an account |
 | `node_selector` | no | Dict of node selector labels |
 | `resources` | no | Container resources block (requests and limits): a JSON object, `--runner-option resources='{"limits":{"memory":"4Gi"}}'`. Anything else is refused before the Job is submitted |
 | `poll_interval_s` | no | Job status poll interval in seconds. Default 2.0 |
@@ -1460,6 +1474,15 @@ The environment variable wins over the file.
   A proxy in front must pass the header through, as nginx does by default.
 - Bytes are counted as they arrive and given back when the request ends. A declared `Content-Length`
   reserves nothing; one that already does not fit is answered without reading the body.
+- A request that holds part of a total and then sends nothing for 60 seconds is answered **503**
+  `body_stalled`, and its bytes are given back. Only the silence is timed, not the whole body, so a
+  sender that keeps sending slowly is not cut off. With the total switched off (`0`) nothing is timed.
+- A caller whose role the route does not allow is answered **403** before its body is read, so it
+  takes no part of a total.
+- The requests of one caller (the subject of its token or API key) may hold three quarters of each
+  total together, so that one caller cannot take all of it; past that it gets the same **503**, with
+  that share in `details.limit_bytes`. A caller's only request is not held to it. The local token and
+  `insecure_no_auth` name no particular caller, and no share applies to them.
 - A request is never refused for its own size: with nothing else in hand it is served. So each total
   stays within the larger of the setting and the per-request limit, also when the setting is the
   smaller one. `0` switches a setting off.
@@ -1483,16 +1506,17 @@ guarantees.
 | 256 MiB upload, worst content measured | 6 | 1,679 MB | 1,178 MB (4 / 2) |
 
 Memory follows the content of a body, not only its size: parsed JSON can take many times the bytes
-received. An upload's file is spooled to disk, so size the temporary space under the capsule
-directory for `max_inflight_upload_bytes` plus what the archives unpack to
+received. An upload's file is spooled to disk, first to the system temporary directory
+(`TMPDIR`), so size that for `max_inflight_upload_bytes`, and the temporary space under the
+capsule directory for the same plus what the archives unpack to
 ([ingest limits](ops/server-deployment.md#ingest-limits-experimental)); anything else in the form is
 held in memory. Lower the settings on a small host.
 
 #### Connections and clients
 
 **A reverse proxy stays the recommended outer limit.** The two settings bound body bytes only.
-`nova server` does not limit connections, or requests per client, and sets no time limit on receiving
-a body or sending a response. Request rates can be limited with the
+`nova server` does not limit connections, or requests per client, and sets no limit on the total time
+spent receiving a body (only on silence, above) or sending a response. Request rates can be limited with the
 [rate limiter](ops/quotas-and-rate-limits.md) (opt-in).
 
 For any server reached beyond loopback, set those limits at the proxy. An nginx starting point, to
@@ -1664,6 +1688,7 @@ goes on.
 | `NOVAFABRIC_CAPTURE_SOCKET` | — | Capture daemon socket path override |
 | `NOVAFABRIC_FAST_EMIT` | off unless `1` | Fast-emit mode inside the captured process |
 | `NOVAFABRIC_CAPTURE_STRICT` | off | Truthy (`1`/`true`/`yes`/`on`): refuse a capture that would overlap another in the same process (`ConcurrentCaptureRefused`) instead of producing a contended capsule (ADR-0224 OQ-2, works today, opt-in) |
+| `NOVAFABRIC_REPLAY_MODE` | set by replay | Experimental. A mocked `nova replay` sets it to `mocked` for the command it runs: framework adapters then write no capsule of their own, and A2A calls and the executing operations of a wrapped Bedrock AgentCore client are refused. Not a setting: do not set it yourself |
 | `NOVA_OTLP_SPLIT_TRACES` | off | Experimental (ADR-0344): `1` makes `POST /api/otlp/v1/traces` write one capsule per trace instead of one per request (up to 32 traces per request). Each capsule is finalized on its own, so a split request takes longer; see the user guide, "Seal an OTLP trace export as evidence" |
 | `NOVAFABRIC_OTLP_LOG_DIR` | `$NOVAFABRIC_HOME/otlp-logs` | Experimental (ADR-0293): sidecar store for `POST /api/otlp/v1/logs`; outside every capsule, not sealed evidence — back it up separately |
 | `NOVAFABRIC_OTLP_LOGS_STORE_BODY` | off | Experimental: also store OTLP log body text and attribute values (secret-redacted, truncated); default stores metadata and a keyed body digest only (HMAC-SHA-256 under `$NOVAFABRIC_HOME/content-digest.key`; records from earlier versions keep a plain `sha256`) |
@@ -1687,9 +1712,12 @@ an **ECDSA P-256** DSSE signature, optionally timestamps it via **RFC 3161** (op
 set `tsa_url`, there is no default TSA, ADR-0292), and records an
 inclusion proof in an append-only **Merkle log** (the proof is also carried in the capsule's
 `log-entry.json`, so `nova verify` works on an auditor's machine with no config and no log).
-`nova verify` checks every layer present and exits `0` only if the capsule is unmodified
-since signing; a layer that was not requested prints `NOT PRESENT` rather than failing. This is what
-turns "here is a capsule" into "here is a capsule I can prove was not tampered with."
+`nova verify` checks every layer present and exits `0` only if every file the seal covers is
+unchanged since signing (a file added later is listed, and fails only with `--strict`); a layer
+that was not requested prints `NOT PRESENT` rather than failing. This is what turns
+"here is a capsule" into "here is a capsule in which a later edit shows". It does not stop the
+holder of the signing key from sealing an edited copy again: see
+[sealing and verification](architecture/sealing-and-verification.md).
 
 NovaSeal is **opt-in** — if `$NOVAFABRIC_HOME/novaseal.yaml`
 (`~/.novafabric/novaseal.yaml` when `NOVAFABRIC_HOME` is unset) and the
@@ -2155,7 +2183,7 @@ selected by `NOVA_MODE`:
 | `NOVA_MODE` | Runs | Auth |
 |---|---|---|
 | `dashboard` *(default)* | `nova serve --experimental --insecure --topology --tv5` — the experimental dashboard over HTTP; the token is in `$NOVAFABRIC_HOME/.serve-token` (`make dev-up` prints it) | Session token only; **put TLS in front of it** and never expose it directly |
-| `server` | `nova server start --backend postgres` — the multi-user REST API | On by default (OIDC via `NOVAFABRIC_SERVER_*`, else a generated local bearer token). The entrypoint never passes `--insecure-no-auth` |
+| `server` | `nova server start --backend postgres` — the multi-user REST API | On by default (OIDC from the `oidc:` block of a mounted `server.yaml`, else a generated local bearer token; no environment variable configures OIDC sign-in). The entrypoint never passes `--insecure-no-auth` |
 
 Both modes run an Alembic migration first and both expose `/livez`, which is
 what the Compose healthcheck probes. Server mode migrates both tracks: the

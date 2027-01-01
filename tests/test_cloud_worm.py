@@ -6,6 +6,7 @@ import hashlib
 import io
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import MagicMock
 
 import pytest
@@ -229,6 +230,50 @@ def test_azure_put_token_falls_back_to_etag() -> None:
     adapter = AzureWormAdapter(container_client=container)
     receipt = adapter.put("cap1", b"data", retention_days=7)
     assert receipt.backend_confirmation_token == "etag-only"
+
+
+def _azure_put(properties: object) -> tuple[MagicMock, AzureWormAdapter]:
+    container = MagicMock()
+    blob_client = container.get_blob_client.return_value
+    blob_client.upload_blob.return_value = {"version_id": None, "etag": "etag1"}
+    if isinstance(properties, Exception):
+        blob_client.get_blob_properties.side_effect = properties
+    else:
+        blob_client.get_blob_properties.return_value = properties
+    return blob_client, AzureWormAdapter(container_client=container)
+
+
+def _immutability(mode: str | None, expiry: datetime | None) -> SimpleNamespace:
+    return SimpleNamespace(
+        immutability_policy=SimpleNamespace(policy_mode=mode, expiry_time=expiry)
+    )
+
+
+@pytest.mark.parametrize(
+    "properties",
+    [
+        SimpleNamespace(immutability_policy=None),
+        _immutability(None, None),
+        _immutability("unlocked", datetime(2099, 1, 1, tzinfo=timezone.utc)),
+        _immutability("locked", None),
+        RuntimeError("read failed"),
+    ],
+    ids=["no-policy", "empty-policy", "unlocked", "no-expiry", "read-failed"],
+)
+def test_azure_put_claims_no_lock_it_did_not_read(properties: object) -> None:
+    _, adapter = _azure_put(properties)
+    receipt = adapter.put("cap1", b"data", retention_days=30)
+    assert receipt.locked_until is None
+    # Without blob versioning the SDK answers "version_id": None.
+    assert receipt.backend_confirmation_token == "etag1"
+
+
+def test_azure_put_reports_the_expiry_the_blob_holds() -> None:
+    # Shorter than requested: the receipt states what is there, not what was asked for.
+    blob_client, adapter = _azure_put(_immutability("Locked", datetime(2099, 1, 1)))
+    receipt = adapter.put("cap1", b"data", retention_days=36500)
+    assert receipt.locked_until == datetime(2099, 1, 1, tzinfo=timezone.utc)
+    blob_client.get_blob_properties.assert_called_once_with()
 
 
 def test_azure_lock_sets_legal_hold() -> None:

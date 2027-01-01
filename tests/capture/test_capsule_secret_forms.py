@@ -99,6 +99,19 @@ def test_no_plain_digest_of_a_value_only_the_item_before_it_names(
     assert target["hash_before_redaction"] != _plain(manifest)
 
 
+@pytest.mark.parametrize("key", ["token", "api_key", "client_secret"])
+def test_a_manifest_masks_a_value_under_a_plain_secret_key(tmp_path: Path, key: str) -> None:
+    """A JSON record keeps a bare ``token``; the manifest, stored as ``key: value``, may not."""
+    scanner = _scanner(tmp_path)
+    manifest = {"extensions": {key: _SHAPED}}
+
+    redacted, target, findings = scanner.redact_manifest(manifest)
+
+    assert _SHAPED not in scanner.assert_manifest_clean(redacted)
+    assert findings
+    assert target["hash_before_redaction"] != _plain(manifest)
+
+
 def test_a_sealed_capsule_holds_none_of_the_values(tmp_path: Path) -> None:
     manifest = {
         "run_id": RUN_ID,

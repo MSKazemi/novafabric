@@ -57,7 +57,7 @@ def test_fixture_shapes() -> None:
 
 
 def test_pack_version_and_new_rule_ids() -> None:
-    assert PACK_VERSION == "0.15.10"
+    assert PACK_VERSION == "0.15.11"
     assert {
         "aws-access-key-id",
         "aws-secret-access-key",
@@ -229,6 +229,7 @@ def test_drop_eligible_rules_are_exactly_the_anchored_ones() -> None:
     assert _BINARY_EXCLUDED_RULES == {
         "cohere-api-key", "together-api-key", "mistral-api-key", "named-secret-value",
         "password-field", "credential-field", "api-key-field",
+        "env-secret-value", "docker-auth", "npmrc-auth",
     }
     assert {str(r["id"]) for r in _DROP_RULES} == set(_BY_ID) - _BINARY_EXCLUDED_RULES
 

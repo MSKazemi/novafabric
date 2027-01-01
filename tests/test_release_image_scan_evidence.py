@@ -350,3 +350,23 @@ def test_the_imagetools_call_passes_a_positive_timeout(monkeypatch: pytest.Monke
     monkeypatch.setattr(ri.subprocess, "run", fake_run)
     ri._imagetools("inspect", "--raw", "localhost:5000/x@sha256:" + "0" * 64)
     assert isinstance(seen.get("timeout"), (int, float)) and 0 < seen["timeout"] <= 900
+
+
+@pytest.mark.parametrize("results", [None, []])
+def test_a_report_that_scanned_nothing_is_not_a_clean_one(
+    reports: Path, results: list[Any] | None
+) -> None:
+    _clean_arm64(reports)
+
+    def empty(data: dict[str, Any]) -> None:
+        if results is None:
+            del data["Results"]
+        else:
+            data["Results"] = results
+
+    _edit(reports / AMD64_REPORT, empty)
+    data = json.loads((reports / AMD64_REPORT).read_text())
+    with pytest.raises(ri.GateError, match="nothing that was scanned"):
+        ri.check_report_data(
+            data, data["ArtifactName"].rsplit("@", 1)[1], "linux/amd64", source=AMD64_REPORT
+        )

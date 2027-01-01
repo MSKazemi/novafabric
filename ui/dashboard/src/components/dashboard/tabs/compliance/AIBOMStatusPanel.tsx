@@ -106,7 +106,8 @@ export default function AIBOMStatusPanel() {
                 <span style={{ color: coverageColor }} className="font-semibold uppercase tracking-wider">
                   {result.coverage_status}
                 </span>
-                <span>{Math.round((result.capsules_with_aibom / result.total_capsules) * 100)}% covered</span>
+                {/* Rounded down: 199 of 200 is not 100%. */}
+                <span>{Math.floor((result.capsules_with_aibom * 100) / result.total_capsules)}% covered</span>
               </div>
             </div>
           )}

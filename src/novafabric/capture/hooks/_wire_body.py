@@ -38,7 +38,11 @@ from novafabric.capture._url_params import (
     innermost_name,
 )
 from novafabric.capture.hooks._ollama import RESPONSE_NOT_RECORDED_EXT
-from novafabric.capture.hooks._sdk_streams import API_SURFACE_EXT, ResponseNotRead
+from novafabric.capture.hooks._sdk_streams import (
+    API_SURFACE_EXT,
+    MAX_FOLDED_CHARS,
+    ResponseNotRead,
+)
 from novafabric.capture.hooks._wire_usage import apply_usage, note_reply_error
 from novafabric.capture.run_settings import WIRE_RESPONSES_ENV, run_settings
 
@@ -53,11 +57,12 @@ UNSERVED_SURFACE_EXT = "io.novafabric.unserved_sdk_surface"
 #: Reverse-DNS extension key: ``true`` on a wire record whose response body raised
 #: part-way. Replay reads it so that such a record takes no SDK queue position.
 STREAM_FAILED_EXT = "io.novafabric.stream_failed"
-#: The values capture writes there (the dispatcher's names for the refused methods).
+#: The values capture writes there (the dispatcher's names for the refused methods,
+#: and ``urllib.request``, which mocked replay does not intercept).
 UNSERVED_SDK_SURFACES: frozenset[str] = frozenset(
     f"anthropic.beta.messages.{method}"
     for method in ("create", "create (async)", "stream", "stream (async)")
-)
+) | {"urllib.request"}
 _unserved_surface: ContextVar[str | None] = ContextVar(
     "novafabric_unserved_sdk_surface", default=None)
 
@@ -85,7 +90,7 @@ WIRE_KEY_VERSION = 2
 WIRE_KEY_VERSIONS: frozenset[int] = frozenset({1, 2})
 
 #: Caps per response (fail closed: past either, the body is dropped, never truncated).
-MAX_WIRE_BODY_CHARS = 8 * 1024 * 1024
+MAX_WIRE_BODY_CHARS = MAX_FOLDED_CHARS
 MAX_WIRE_CHUNKS = 65_536
 #: Encodings capture inflates itself (``zlib``), with their window bits. ``br``/``zstd``
 #: need a decoder of the observing library: its own decoded bytes, or a second

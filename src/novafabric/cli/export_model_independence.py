@@ -136,6 +136,13 @@ def export_model_independence_cmd(
             )
             if rec is not None:
                 records.append(rec)
+            else:
+                # stderr: the file on stdout keeps its shape, and says nothing of this id.
+                err_console.print(
+                    "[yellow]Warning:[/yellow] no maker-checker record is stored for "
+                    f"--capsule-id {escape(capsule_ref)}; nothing about it is in this file.",
+                    soft_wrap=True,
+                )
     except ValueError as exc:
         err_console.print(f"[red]Invalid model id:[/red] {escape(str(exc))}")
         raise typer.Exit(2) from exc
@@ -155,7 +162,7 @@ def export_model_independence_cmd(
     # regime in parens, not "[...]", which rich would parse as markup.
     console.print(
         f"Model-validation independence ({escape(mif.regime)})  model: {escape(mif.model_id)}   "
-        f"records complete={s['complete']} missing={s['missing']}"
+        f"records complete={escape(s['complete'])} missing={escape(s['missing'])}"
     )
     reason = f"  ({escape(ind.reason)})" if ind.reason else ""
     console.print(

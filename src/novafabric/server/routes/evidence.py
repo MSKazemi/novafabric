@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import functools
+import logging
 import threading
 import uuid
 from collections.abc import AsyncIterator
@@ -21,7 +22,7 @@ from typing import Annotated, Any
 
 import anyio
 from fastapi import APIRouter, Depends
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, JSONResponse
 
 from novafabric import _paths as _nf_paths
 from novafabric._capsule_fs import CapsuleLinkError
@@ -48,10 +49,11 @@ from novafabric.server.errors import (
     ConflictError,
     ForbiddenError,
     NotFoundError,
+    error_response,
 )
 from novafabric.server.rbac import Role, require_role
 from novafabric.server.read_limits import hold_run
-from novafabric.server.route_audit import audited, note
+from novafabric.server.route_audit import UNAVAILABLE_CODE, UNWRITABLE, audited, note
 from novafabric.server.run_hold import hold_run_directory
 from novafabric.server.schemas import (
     ATTACHMENT_HEADERS,
@@ -63,6 +65,8 @@ from novafabric.server.schemas import (
 
 router = APIRouter(prefix="/evidence", tags=["evidence"])
 
+logger = logging.getLogger(__name__)
+
 # In-process bundle registry — maps bundle_id → metadata
 _BUNDLES: dict[str, dict[str, Any]] = {}
 _BUNDLES_LOCK = threading.Lock()
@@ -70,6 +74,9 @@ _BUNDLES_LOCK = threading.Lock()
 #: Bundles built at once; a request over this waits without holding a thread.
 _MAX_BUILDS = 2
 _BUILD_LIMITER = anyio.CapacityLimiter(_MAX_BUILDS)
+#: Copies lent from a store that does not keep capsules locally. A copy holds one of the
+#: store's download slots, so it is made only when its build can start.
+_LENT_LIMITER = anyio.CapacityLimiter(_MAX_BUILDS)
 
 
 @dataclass
@@ -99,7 +106,7 @@ async def _one_build_of(run_id: str) -> AsyncIterator[None]:
 
 async def _build_in_thread(
     body: dict[str, Any], run_id: str, capsule_path: Path, out_path: Path, auth: AuthContext
-) -> dict[str, Any]:
+) -> dict[str, Any] | JSONResponse:
     """:func:`_export_bundle` off the event loop. A cancelled request waits for its
     thread, so the run stays held and a lent capsule stays until the build ends."""
     build = functools.partial(_export_bundle, body, run_id, capsule_path, out_path, auth)
@@ -148,7 +155,7 @@ async def export_evidence(
     db_path: Annotated[Path | None, Depends(get_db_path)] = None,
     store: Annotated[CapsuleStore, Depends(get_capsule_store)] = None,  # type: ignore[assignment]
     auth: Annotated[AuthContext, Depends(require_role(Role.writer))] = None,  # type: ignore[assignment]
-) -> dict[str, Any]:
+) -> dict[str, Any] | JSONResponse:
     if store is None:  # called outside the app: the capsule directory is the store
         store = FilesystemCapsuleStore(capsule_dir)
     if keeps_capsules_locally(store):
@@ -161,7 +168,7 @@ async def export_evidence(
     # from the local capsule directory.
     run_id, out_path = _export_names(body)
     note(run_id=run_id)
-    async with _one_build_of(run_id):
+    async with _one_build_of(run_id), _LENT_LIMITER:
         try:
             lease = await lend_capsule(store, run_id)
         except CapsuleNotStoredError as exc:
@@ -172,7 +179,7 @@ async def export_evidence(
 
 def _export_bundle(
     body: dict[str, Any], run_id: str, capsule_path: Path, out_path: Path, auth: AuthContext
-) -> dict[str, Any]:
+) -> dict[str, Any] | JSONResponse:
     """Build the bundle of the capsule at *capsule_path* and register it."""
     from novafabric.capsule._manifest_write import check_export_directory  # noqa: PLC0415
 
@@ -206,6 +213,7 @@ def _export_bundle(
         from novafabric.evidence.bundle import (
             CapsuleValidationError,
             EvidenceBundleBuilder,
+            PolicyAuditUnavailableError,
             UnsafeSkipsError,
         )
         from novafabric.evidence.signing import LocalSigner, ensure_signing_key
@@ -288,6 +296,11 @@ def _export_bundle(
                 ),
             )
         )
+    except PolicyAuditUnavailableError as exc:
+        # The export policy's decision could not be recorded, so nothing was built.
+        _discard_bundle(bundle_id)
+        logger.error("evidence export refused: %s", exc)
+        return error_response(503, UNAVAILABLE_CODE, UNWRITABLE)
     except Exception:  # noqa: BLE001
         _discard_bundle(bundle_id)
         raise

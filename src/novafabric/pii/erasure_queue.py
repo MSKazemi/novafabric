@@ -139,6 +139,15 @@ def _escaped_forms(subject_id: str) -> list[str]:
     return sorted(forms, key=len, reverse=True)
 
 
+def mask_subject_id(text: str, subject_id: str) -> str:
+    """*text* with the raw subject id, plain or escaped, replaced by its hash prefix."""
+    if subject_id:
+        marker = "sha256:" + subject_sha256(subject_id)[:12]
+        for form in _escaped_forms(subject_id):
+            text = text.replace(form, marker)
+    return text
+
+
 def sanitize_error_detail(detail: str, subject_id: str) -> str:
     """Replace any occurrence of the raw subject id with its hash prefix.
 
@@ -146,11 +155,7 @@ def sanitize_error_detail(detail: str, subject_id: str) -> str:
     (e.g. ``KeyError: "No DEK found for subject_id='user@example.com'"``),
     escaped once or twice by ``repr`` -- every such form is replaced.
     """
-    if subject_id:
-        marker = "sha256:" + subject_sha256(subject_id)[:12]
-        for form in _escaped_forms(subject_id):
-            detail = detail.replace(form, marker)
-    return detail[:_ERROR_DETAIL_MAX_LEN]
+    return mask_subject_id(detail, subject_id)[:_ERROR_DETAIL_MAX_LEN]
 
 
 def parse_retention_months(value: object, *, default: int) -> int:

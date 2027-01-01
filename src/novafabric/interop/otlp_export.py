@@ -12,13 +12,16 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Opt-in export of one capsule to an OTLP/HTTP JSON traces endpoint (experimental).
+"""Opt-in export of one capsule to an OTLP/HTTP traces endpoint (experimental).
 
 :func:`export_capsule` sends one ``ExportTraceServiceRequest`` to the URL the
 caller names, with the headers the caller gives. Only
 :mod:`novafabric.interop.otlp_delivery` (bounded queue, retry, receipt) builds
 on this module. No environment variable turns either on or names a destination.
 Langfuse is one such receiver; nothing here is specific to it.
+
+The body is OTLP/HTTP JSON unless the caller asks for ``encoding="protobuf"``, which
+needs the optional ``otlp`` extra. Both carry the same request.
 
 Only call metadata is sent, at every capture level: the attributes in
 :data:`_STRING_KEYS`, :data:`_COUNT_KEYS` and the finish reasons, plus span
@@ -31,13 +34,14 @@ or drop them, and an ``accepted`` result says only that it replied with success.
 
 from __future__ import annotations
 
+import base64
 import contextlib
 import json
 import re
 import socket
 import threading
 import time
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Final, Literal, NamedTuple
@@ -57,6 +61,10 @@ from novafabric.otel.genai_emitter import (
     emit_spans,
 )
 from novafabric.registry.runs_cache import run_id_of
+
+#: How the request body is written. ``protobuf`` needs the ``otlp`` extra.
+OtlpEncoding = Literal["json", "protobuf"]
+_PROTOBUF_TYPE: Final = "application/x-protobuf"
 
 #: Most spans one request may hold; there is no batching.
 MAX_SPANS = 10_000
@@ -268,6 +276,47 @@ def build_trace_request(capsule_dir: str | Path) -> dict[str, Any]:
     return _request_for(directory)
 
 
+def _json_body(request: Mapping[str, Any]) -> bytes:
+    return json.dumps(request, separators=(",", ":")).encode("utf-8")
+
+
+def _protobuf_encoder() -> Callable[[Mapping[str, Any]], bytes]:
+    """The binary writer of the same request. Imported here: the extra is optional."""
+    try:
+        from google.protobuf import json_format
+        from opentelemetry.proto.collector.trace.v1.trace_service_pb2 import (
+            ExportTraceServiceRequest,
+        )
+    except ImportError as exc:
+        raise OtlpExportError(
+            "the protobuf encoding needs the otlp extra: pip install 'novafabric[otlp]'; "
+            "nothing was sent"
+        ) from exc
+
+    def encode(request: Mapping[str, Any]) -> bytes:
+        # OTLP/JSON writes ids as hex; protobuf's JSON mapping reads bytes as base64.
+        for span in request["resourceSpans"][0]["scopeSpans"][0]["spans"]:
+            for key in ("traceId", "spanId", "parentSpanId"):
+                if key in span:
+                    span[key] = base64.b64encode(bytes.fromhex(span[key])).decode("ascii")
+        try:
+            message = json_format.ParseDict(request, ExportTraceServiceRequest())
+        except json_format.ParseError:
+            raise ValueError("not an OTLP request") from None
+        return bytes(message.SerializeToString())
+
+    return encode
+
+
+def _encoder(encoding: str) -> Callable[[Mapping[str, Any]], bytes]:
+    """The writer for *encoding*, or a refusal before any capsule is read."""
+    if encoding == "json":
+        return _json_body
+    if encoding == "protobuf":
+        return _protobuf_encoder()
+    raise OtlpExportError('the encoding must be "json" or "protobuf"')
+
+
 def _check_endpoint(endpoint: str) -> None:
     """Refuse a URL that would send in clear off this machine or carry a secret."""
     try:
@@ -305,6 +354,27 @@ def _read_reply(reply: bytes) -> tuple[ExportStatus, int]:
         rejected = int(partial.get("rejectedSpans", 0))
     except (ValueError, TypeError, AttributeError, ArithmeticError, RecursionError):
         return "unconfirmed", 0
+    return ("partial" if rejected > 0 else "accepted"), rejected
+
+
+def _read_protobuf_reply(reply: bytes, content_type: str) -> tuple[ExportStatus, int]:
+    """:func:`_read_reply` for a protobuf request.
+
+    An accepted reply can be empty, so only the content type tells it from any other
+    empty success.
+    """
+    if content_type.partition(";")[0].strip().lower() != _PROTOBUF_TYPE:
+        return "unconfirmed", 0
+    from google.protobuf.message import DecodeError
+    from opentelemetry.proto.collector.trace.v1.trace_service_pb2 import (
+        ExportTraceServiceResponse,
+    )
+
+    try:
+        body = ExportTraceServiceResponse.FromString(reply)
+    except DecodeError:
+        return "unconfirmed", 0
+    rejected = int(body.partial_success.rejected_spans)
     return ("partial" if rejected > 0 else "accepted"), rejected
 
 
@@ -374,13 +444,20 @@ class _TimeLimit:
                     self._connection.shutdown(socket.SHUT_RDWR)
 
 
-def _post(endpoint: str, headers: Mapping[str, str], body: bytes, timeout_s: float) -> _Reply:
+def _post(
+    endpoint: str,
+    headers: Mapping[str, str],
+    body: bytes,
+    timeout_s: float,
+    *,
+    protobuf: bool = False,
+) -> _Reply:
     """Send once. No redirects, proxies or netrc: the caller's host is the only one.
 
     Once connected, it ends at most :data:`_STEPS` times *timeout_s* after it began.
     """
     merged = httpx.Headers(dict(headers))
-    merged["content-type"] = "application/json"
+    merged["content-type"] = _PROTOBUF_TYPE if protobuf else "application/json"
     merged["accept-encoding"] = "identity"
     status: int | None = None
     try:
@@ -400,6 +477,7 @@ def _post(endpoint: str, headers: Mapping[str, str], body: bytes, timeout_s: flo
             ) as response,
         ):
             status = response.status_code
+            content_type = response.headers.get("content-type", "")
             if status in _RETRYABLE:
                 return _Reply("retryable", status, retry_after=response.headers.get("retry-after"))
             if status != 200:
@@ -416,7 +494,10 @@ def _post(endpoint: str, headers: Mapping[str, str], body: bytes, timeout_s: flo
     except (httpx.HTTPError, httpx.InvalidURL):
         # Sent or partly sent, with no usable answer: delivery is unknown.
         return _Reply("unconfirmed", status)
-    outcome, rejected = _read_reply(reply)
+    if protobuf:
+        outcome, rejected = _read_protobuf_reply(reply, content_type)
+    else:
+        outcome, rejected = _read_reply(reply)
     return _Reply(outcome, status, rejected)
 
 
@@ -429,13 +510,15 @@ class _Prepared(NamedTuple):
     untimed_spans: int
 
 
-def _prepare(capsule_dir: Path) -> _Prepared:
+def _prepare(
+    capsule_dir: Path, encode: Callable[[Mapping[str, Any]], bytes] = _json_body
+) -> _Prepared:
     """The checked, size-bounded request for one capsule. Reads only; sends nothing."""
     skipped: dict[str, int] = {}
     try:
         run_id, seal = _capsule_identity(capsule_dir)
         request = _request_for(capsule_dir, skipped)
-        body = json.dumps(request, separators=(",", ":")).encode("utf-8")
+        body = encode(request)
     except (ValueError, OverflowError, RecursionError) as exc:
         # The type only, and not as the cause: the message can quote a record.
         raise OtlpExportError(
@@ -450,29 +533,39 @@ def _prepare(capsule_dir: Path) -> _Prepared:
     return _Prepared(run_id, seal, body, len(spans), sum(skipped.values()), untimed)
 
 
+def _wire_options(encoding: str) -> dict[str, bool]:
+    """What :func:`_post` needs beyond a JSON request."""
+    return {"protobuf": True} if encoding == "protobuf" else {}
+
+
 def export_capsule(
     capsule_dir: str | Path,
     endpoint: str,
     *,
     headers: Mapping[str, str] | None = None,
     timeout_s: float = 10.0,
+    encoding: OtlpEncoding = "json",
 ) -> OtlpExportResult:
     """Send the capsule's call metadata to *endpoint*, once.
 
     *endpoint* is the full traces URL; no path is appended. A delivery failure is
-    reported in ``status``, not raised.
+    reported in ``status``, not raised. *encoding* ``"protobuf"`` sends the same request
+    as binary OTLP, for a receiver that takes no JSON.
 
     Raises:
         OtlpExportError: not a capsule, a seal that fails, does not cover the records
             or could not be checked (NovaSeal configuration), a record stream that is
             there but cannot be read, unsafe endpoint or header, or a request over
-            :data:`MAX_SPANS`, :data:`MAX_HELD_BYTES` or :data:`MAX_REQUEST_BYTES`.
+            :data:`MAX_SPANS`, :data:`MAX_HELD_BYTES` or :data:`MAX_REQUEST_BYTES`,
+            an unknown encoding, or ``protobuf`` without the ``otlp`` extra.
             Nothing has been sent.
     """
     _check_endpoint(endpoint)
     _check_headers(headers or {})
-    prepared = _prepare(Path(capsule_dir))
-    reply = _post(endpoint, headers or {}, prepared.body, timeout_s)
+    prepared = _prepare(Path(capsule_dir), _encoder(encoding))
+    reply = _post(
+        endpoint, headers or {}, prepared.body, timeout_s, **_wire_options(encoding)
+    )
     return OtlpExportResult(
         status=reply.status,
         http_status=reply.http_status,

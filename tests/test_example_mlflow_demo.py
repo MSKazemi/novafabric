@@ -116,3 +116,26 @@ def test_an_existing_output_directory_is_refused(
     assert demo.main([str(tmp_path)]) == 2
     assert "exists already" in capsys.readouterr().err
     assert list(tmp_path.iterdir()) == []
+
+
+def test_the_compose_setup_runs_the_demo_with_no_network() -> None:
+    """Read from the files only: building the image needs Docker and downloads."""
+    import yaml
+
+    folder = REPO / "examples" / "mlflow-demo"
+    service = yaml.safe_load((folder / "compose.yaml").read_text("utf-8"))["services"]["demo"]
+    assert service["network_mode"] == "none"
+    assert service["build"] == {"context": "../..", "dockerfile": "examples/mlflow-demo/Dockerfile"}
+
+    dockerfile = (folder / "Dockerfile").read_text("utf-8")
+    product = (REPO / "deploy" / "docker" / "Dockerfile").read_text("utf-8")
+    images = [line.split()[1] for line in dockerfile.splitlines() if line.startswith("FROM ")]
+    # The same pinned base images as the product image, so one bump covers both.
+    assert images and all(f"FROM {image}" in product for image in images)
+    assert "USER demo" in dockerfile
+    # Every file the image copies from the example exists, and every module of it is copied.
+    copied = {
+        word for word in dockerfile.split()
+        if word.startswith("examples/mlflow-demo/") and word.endswith(".py")
+    }
+    assert {Path(word).name for word in copied} == {p.name for p in folder.glob("*.py")}

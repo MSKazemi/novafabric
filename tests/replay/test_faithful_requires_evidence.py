@@ -619,6 +619,26 @@ print('done')
     assert result.exit_code == 0, result.output
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="needs sh")
+def test_a_program_only_the_replay_starts_leaves_the_files_not_compared(
+    box: dict[str, Path],
+) -> None:
+    """The capture started nothing, so only the replayed process itself can say that a
+    program it started may have written files."""
+    body = PHASE + """open('report.csv', 'w').write('100')
+if REPLAY:
+    subprocess.run(['sh', '-c', 'echo 100 > extra.csv'], check=True)
+print('done')
+"""
+    capsule = _capture(box, sys.executable, _script(box, body))
+    result, replay = _replay(box, capsule)
+    assert (box["work"] / "extra.csv").exists()
+    check = _check(replay, "file_effects")
+    assert check["equal"] is None, replay["fidelity"]
+    assert "started a program" in check["note"]
+    assert result.exit_code == 4, result.output
+
+
 STILL_FAITHFUL = {
     "a python child with the usual environment and one more variable": """
 subprocess.run([sys.executable, '-c', "open('out.csv', 'w').write('100')"],

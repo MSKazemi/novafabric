@@ -37,12 +37,14 @@ from typing import Any
 from novafabric import _fast_yaml
 from novafabric._capsule_fs import count_capsule_lines as _count_lines
 from novafabric._capsule_version import CAPSULE_SCHEMA_VERSION
+from novafabric._error_text import bounded_error_text
 from novafabric._paths import current_dir, recorded_working_directory
 from novafabric.adapters._context import leave as leave  # re-exported for the adapters on this core
 from novafabric.capture._content_policy import withholds_content
 from novafabric.capture._content_projection import NOT_RECORDED_TEXT, WITHHELD_TEXT
 from novafabric.capture.env import capture_environment, dump_env_lock, host_info
 from novafabric.capture.finalize import finalize_in_process_capsule
+from novafabric.capture.hooks._fail_open import note_capture_failure
 from novafabric.capture.hooks._lifecycle import finaliser_safe
 from novafabric.capture.process_invocation import AdapterRun, attach_facet, begin_adapter_run
 
@@ -119,7 +121,7 @@ class AdapterCapture:
             message = WITHHELD_TEXT
         elif run_settings(self.writer).level in PAYLOAD_LEVELS:
             try:
-                message = str(exc)
+                message = bounded_error_text(str(exc))
             except Exception:  # noqa: BLE001 -- must not replace the caller's exception
                 message = "(could not be read)"
         self.error = {
@@ -324,9 +326,12 @@ def begin_capture(
     if run.replaying:
         return ReplayedRun(run=run)
     run_id = new_ulid()
-    writer = open_capsule_writer(
-        resolve_data_dir(data_dir), run_id, hook=f"adapter-{framework}"
-    )
+    try:
+        base_dir = resolve_data_dir(data_dir)
+    except OSError as exc:  # the default store is under a working directory that is gone
+        note_capture_failure(f"adapter-{framework}", "capsule", exc)
+        return UncapturedRun()
+    writer = open_capsule_writer(base_dir, run_id, hook=f"adapter-{framework}")
     if writer is None:
         return UncapturedRun()
     writer.record_identity({"framework": framework, **(identity or {})})

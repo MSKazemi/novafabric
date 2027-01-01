@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import base64
 import json
+import os
 import sys
 from collections.abc import Callable
 from datetime import datetime, timezone
@@ -34,6 +35,7 @@ import typer
 from rich.console import Console
 
 from novafabric.cli._markup import safe as escape
+from novafabric.cli._path_arg import require_writable_file
 
 app = typer.Typer(
     name="audit-log",
@@ -144,6 +146,30 @@ def _parse_cli_ts(value: str, flag: str) -> datetime:
     return ts
 
 
+def _refuse_an_audit_log(out: Path) -> None:
+    """Exit 2 when ``--out`` is one of the audit logs.
+
+    Opening it for the output would empty the log, or append the export to it.
+    Both logs are refused: an export of one must not overwrite the other.
+    """
+    from novafabric.audit.siem_export import KNOWN_SOURCES, default_source_path
+
+    for name in sorted(KNOWN_SOURCES):
+        log = default_source_path(name)
+        try:
+            same = os.path.realpath(out) == os.path.realpath(log) or (
+                out.exists() and log.exists() and out.samefile(log)
+            )
+        except OSError:
+            same = False  # a path that cannot be searched: opening --out reports it
+        if same:
+            err_console.print(
+                f"[red]✗[/red] --out is the {escape(name)} log ({escape(str(log))}); "
+                "name another file."
+            )
+            raise typer.Exit(code=2)
+
+
 @app.command("export")
 def export_cmd(
     source: Annotated[
@@ -183,7 +209,7 @@ def export_cmd(
         Optional[Path],
         typer.Option(
             "--out",
-            help="Output file (default: stdout).",
+            help="Output file (default: stdout); not an audit log.",
             show_default=False,
         ),
     ] = None,
@@ -224,6 +250,10 @@ def export_cmd(
     since_ts = _parse_cli_ts(since, "--since") if since else None
     until_ts = _parse_cli_ts(until, "--until") if until else None
 
+    if out is not None:
+        _refuse_an_audit_log(out)
+        require_writable_file(out, "--out")
+
     try:
         if out is not None:
             with out.open("w", encoding="utf-8") as fh:
@@ -239,9 +269,9 @@ def export_cmd(
         raise typer.Exit(code=2) from exc
 
     err_console.print(
-        f"[dim]exported {result.entries_exported} entr"
+        f"[dim]exported {escape(result.entries_exported)} entr"
         f"{'y' if result.entries_exported == 1 else 'ies'} "
-        f"(source={source}, format={fmt})[/dim]"
+        f"(source={escape(source)}, format={escape(fmt)})[/dim]"
     )
     if result.missing_source is not None:
         _say_missing_log(source, result.missing_source)
@@ -249,7 +279,7 @@ def export_cmd(
 
     if result.chain_errors:
         for error in result.chain_errors:
-            err_console.print(f"[red]✗ chain[/red] {error}")
+            err_console.print(f"[red]✗ chain[/red] {escape(error)}")
         err_console.print(
             "[red]✗ Chain verification FAILED — the export above is "
             "tamper-evidence, treat it accordingly[/red]"
@@ -305,7 +335,7 @@ def tail_cmd(
         typer.Option(
             "--out",
             help="Write to a size-bounded rotating file instead of stdout, "
-            "for a file shipper to pick up.",
+            "for a file shipper to pick up; not an audit log.",
             show_default=False,
         ),
     ] = None,
@@ -385,6 +415,9 @@ def tail_cmd(
     # after one drain rather than block forever on an idle log.
     stop = None if follow else _once()
 
+    if out is not None:
+        _refuse_an_audit_log(out)
+
     sink: RotatingFileSink | SyslogSink | None = None
     try:
         if out is not None:
@@ -425,10 +458,10 @@ def tail_cmd(
         raise typer.Exit(code=2) from exc
 
     err_console.print(
-        f"[dim]streamed {result.entries_emitted} entr"
+        f"[dim]streamed {escape(result.entries_emitted)} entr"
         f"{'y' if result.entries_emitted == 1 else 'ies'} "
-        f"(source={source}, format={fmt}"
-        f"{f', {result.rotations} rotation(s)' if result.rotations else ''})[/dim]"
+        f"(source={escape(source)}, format={escape(fmt)}"
+        f"{escape(f', {result.rotations} rotation(s)' if result.rotations else '')})[/dim]"
     )
     _say_unreadable(result.unreadable_count, result.unreadable_lines, "stream")
     if result.unterminated_line is not None:
@@ -441,9 +474,9 @@ def tail_cmd(
 
     if result.chain_errors:
         for error in result.chain_errors:
-            err_console.print(f"[red]✗ chain[/red] {error}")
+            err_console.print(f"[red]✗ chain[/red] {escape(error)}")
         err_console.print(
-            f"[red]✗ Chain verification FAILED ({result.chain_error_count} "
+            f"[red]✗ Chain verification FAILED ({escape(result.chain_error_count)} "
             "error(s)) — treat the stream above as tamper-evidence[/red]"
         )
         raise typer.Exit(code=3)

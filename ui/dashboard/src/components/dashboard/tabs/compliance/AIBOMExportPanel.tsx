@@ -3,7 +3,8 @@ import { api } from '../../../../lib/api';
 import { SuggestInput } from '../../../ui/SuggestInput';
 import CopyButton from '../../../ui/CopyButton';
 import { FIELD_EDGE } from '../../../../lib/fieldClass';
-import { novaCommand, placeholder } from '../../../../lib/shell';
+import { novaCommand } from '../../../../lib/shell';
+import { useCapsuleWord } from '../../../../lib/useCapsulePath';
 import { ErrorBox } from '../../helpers';
 import OperationStatus from '@/components/ui/OperationStatus';
 
@@ -18,6 +19,7 @@ export default function AIBOMExportPanel({ runIds }: { runIds: string[] }) {
   // that run, so one run's export never sits under another run's ID.
   const [resultFor, setResultFor] = useState('');
   const current = resultFor !== '' && resultFor === runId.trim();
+  const capsule = useCapsuleWord(runId, runIds, resultFor);
 
   function handleExport() {
     const id = runId.trim();
@@ -105,7 +107,7 @@ export default function AIBOMExportPanel({ runIds }: { runIds: string[] }) {
             serial: {result.serial_number} · generated: {result.generated_at}
           </p>
           <p className="text-[10px] font-mono text-[var(--color-text-faint)]">
-            $ {novaCommand('nova export-aibom', { args: [placeholder('capsule_dir')], options: [['--output', 'aibom.json']] })}
+            $ {novaCommand('nova export-aibom', { args: [capsule], options: [['--output', 'aibom.json']] })}
           </p>
         </div>
       )}

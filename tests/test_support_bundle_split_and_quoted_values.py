@@ -504,8 +504,22 @@ def test_a_library_name_and_a_short_word_after_a_quoted_prefix_stay(line: str) -
     _assert_unchanged(line)
 
 
+@pytest.mark.parametrize("sign", [": rejected", "=1", " -> x", "> x", "[0]"])
+@pytest.mark.parametrize("word", ["Key", "Token", "Secret", "Pwd"])
+@pytest.mark.parametrize("first", ["'sk-'", "sk-Abcd1234efgh'"], ids=["quoted", "long"])
+def test_a_rest_that_reads_like_a_secret_name_is_part_of_the_key(
+    first: str, word: str, sign: str
+) -> None:
+    """Such a rest was left readable when a sign followed it."""
+    head = "Zqxvmnp" + word  # over seven letters: a shorter rest after ``'sk-'`` stays
+    for text in (f"{first}{head}Placeholdr{sign}", f"{first}{head}{sign}Placeholdr"):
+        for mask in (redact_line, mask_record_text):
+            out = mask(f"rejected {text}")
+            assert "Zqxv" not in out, f"{mask.__name__}: {out!r}"
+
+
 def test_the_ruleset_version_says_so() -> None:
-    assert REDACTION_RULESET_VERSION == "v31"
+    assert REDACTION_RULESET_VERSION == "v32"
 
 
 @pytest.mark.parametrize(

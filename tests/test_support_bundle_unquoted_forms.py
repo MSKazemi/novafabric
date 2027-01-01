@@ -67,10 +67,10 @@ def test_a_name_after_a_split_key_goes_with_its_line(name: str) -> None:
     for text in (f"{_SK}ab'12345678'{name}={_X}",):
         _assert_masked(text)
         assert redact_line(text) == REDACTED
-    # ``sk-ab'`` before a name with a value of its own is no split key: the name rules read it.
+    # A rest that reads like a name may as well be the end of the key: the line goes too.
     text = f"{_SK}ab'{name}: {_X}"
     _assert_masked(text)
-    assert name in redact_line(text)
+    assert redact_line(text) == REDACTED
 
 
 @pytest.mark.parametrize(

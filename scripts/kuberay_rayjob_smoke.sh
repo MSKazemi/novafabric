@@ -15,11 +15,15 @@
 #   4. runs one RayJob on two worker pods and waits until it succeeded;
 #   5. runs a second RayJob with three faults: a capsule store that is read-only, one that
 #      is full, and a worker pod that this script deletes in the middle of a task;
-#   6. waits until the Ray cluster is deleted, then copies the capsules from the volume
+#   6. with NOVA_RAYJOB_MATRIX=1, runs a third RayJob, the failure matrix: during it this
+#      script deletes the pod of a streaming Ray Serve replica, evicts a worker pod and scales
+#      one down (not run on a cluster yet);
+#   7. waits until the Ray cluster is deleted, then copies the capsules from the volume
 #      and compares each file with the SHA-256 computed in the cluster;
-#   7. checks the copy with examples/kuberay-rayjob/check_export.py and check_faults.py in
-#      a container without a network; the first also prints what is NOT covered;
-#   8. ALWAYS deletes the cluster, the two image tags and the temp dir on exit.
+#   8. checks the copy with examples/kuberay-rayjob/check_export.py, check_faults.py and
+#      check_matrix.py in a container without a network; the first also prints what is NOT
+#      covered;
+#   9. ALWAYS deletes the cluster, the two image tags and the temp dir on exit.
 #
 # Requires: docker, kind (v0.33.0, the release helm-kind.yml pins), kubectl, helm 3 or 4,
 # curl; about 15 GB of free disk and 10 GB of free memory. The Ray base image is about
@@ -28,6 +32,7 @@
 # Environment:
 #   NOVA_RAYJOB_OUT=<dir>       copy the exported capsules and pip list there (must not exist)
 #   NOVA_KIND_VERSION_CHECK=0   allow a kind release other than KIND_VERSION
+#   NOVA_RAYJOB_MATRIX=1        also run the failure matrix and check it
 set -euo pipefail
 
 # Keep equal to .github/workflows/helm-kind.yml ("Create Kind cluster").
@@ -113,7 +118,7 @@ build_image() {
   docker create --name "$WHEEL_CONTAINER" "$WHEEL_IMAGE" >/dev/null
   mkdir "$context"
   docker cp "$WHEEL_CONTAINER:/build/dist/." "$WORK/dist" >/dev/null
-  cp "$WORK"/dist/novafabric-*.whl "$EXAMPLE"/{Dockerfile,job.py,check_export.py,faults.py,check_faults.py} "$context/"
+  cp "$WORK"/dist/novafabric-*.whl "$EXAMPLE"/{Dockerfile,job.py,check_export.py,faults.py,check_faults.py,matrix.py,check_matrix.py} "$context/"
   log "building the Ray image"
   BUILT=1
   docker build -t "$IMAGE" "$context" >&2
@@ -179,30 +184,80 @@ run_job() {
   wait_until_cluster_is_gone
 }
 
-run_faults() {
-  local deadline head pod="" uid
-  kubectl apply --validate=strict -f "$EXAMPLE/faults-rayjob.yaml" >&2
-  log "waiting until a task names the pod to delete"
+# Waits until a task of the RayJob $1 writes the name of its worker pod to $2, and sets POD.
+wait_for_pod() {
+  local job="$1" file="$2" deadline head
+  POD=""
+  log "waiting until $job names a pod in $file"
   deadline=$((SECONDS + JOB_TIMEOUT_S))
-  while [ -z "$pod" ]; do
-    [ "$SECONDS" -lt "$deadline" ] || die "no task named its pod in ${JOB_TIMEOUT_S}s"
-    case "$(job_state nova-faults)" in
-      Complete/* | Failed/*) die "the RayJob nova-faults ended before a pod was deleted" ;;
+  while [ -z "$POD" ]; do
+    [ "$SECONDS" -lt "$deadline" ] || die "no task of $job named its pod in ${JOB_TIMEOUT_S}s"
+    case "$(job_state "$job")" in
+      Complete/* | Failed/*) die "the RayJob $job ended before it wrote $file" ;;
     esac
     sleep 3
     head="$(kc get pods -l ray.io/node-type=head -o name | head -n 1)"
     [ -n "$head" ] || continue
-    pod="$(kc exec "$head" -c ray -- cat /capsules/faults/pod-to-delete 2>/dev/null || true)"
+    POD="$(kc exec "$head" -c ray -- cat "$file" 2>/dev/null || true)"
   done
-  [[ "$pod" =~ ^nova-faults-[a-z0-9-]+$ ]] || die "not a pod of this job: $pod"
-  [ "$(kc get pod "$pod" -o jsonpath='{.metadata.labels.ray\.io/node-type}')" = worker ] \
-    || die "$pod is not a worker pod"
-  uid="$(kc get pod "$pod" -o jsonpath='{.metadata.uid}')"
-  log "deleting worker pod $pod during its task"
-  kc delete pod "$pod" --force --grace-period=0 >&2
+  [[ "$POD" =~ ^${job}-[a-z0-9-]+$ ]] || die "not a pod of this job: $POD"
+  [ "$(kc get pod "$POD" -o jsonpath='{.metadata.labels.ray\.io/node-type}')" = worker ] \
+    || die "$POD is not a worker pod"
+}
+
+# The pod with the name $1 and the id $2 is gone: the fault really happened.
+wait_until_pod_is_gone() {
+  local deadline=$((SECONDS + 240))
+  while [ "$(kc get pod "$1" --ignore-not-found -o jsonpath='{.metadata.uid}')" = "$2" ]; do
+    [ "$SECONDS" -lt "$deadline" ] || die "the pod $1 is still there after 240s"
+    sleep 3
+  done
+}
+
+pod_uid() { kc get pod "$1" -o jsonpath='{.metadata.uid}'; }
+
+run_faults() {
+  local uid
+  kubectl apply --validate=strict -f "$EXAMPLE/faults-rayjob.yaml" >&2
+  wait_for_pod nova-faults /capsules/faults/pod-to-delete
+  uid="$(pod_uid "$POD")"
+  log "deleting worker pod $POD during its task"
+  kc delete pod "$POD" --force --grace-period=0 >&2
   wait_for_job nova-faults
-  [ "$(kc get pod "$pod" --ignore-not-found -o jsonpath='{.metadata.uid}')" != "$uid" ] \
-    || die "the pod $pod was not deleted"
+  wait_until_pod_is_gone "$POD" "$uid"
+  wait_until_cluster_is_gone
+}
+
+run_matrix() {
+  local uid cluster
+  kubectl apply --validate=strict -f "$EXAMPLE/matrix-rayjob.yaml" >&2
+
+  wait_for_pod nova-matrix /capsules/matrix/stream.pod
+  uid="$(pod_uid "$POD")"
+  log "deleting worker pod $POD while its replica streams an answer"
+  kc delete pod "$POD" --force --grace-period=0 >&2
+  wait_until_pod_is_gone "$POD" "$uid"
+
+  wait_for_pod nova-matrix /capsules/matrix/evicted.pod
+  uid="$(pod_uid "$POD")"
+  log "evicting worker pod $POD during its task"
+  printf '{"apiVersion":"policy/v1","kind":"Eviction","metadata":{"name":"%s","namespace":"%s"}}\n' \
+    "$POD" "$NAMESPACE" >"$WORK/eviction.json"
+  kubectl create --raw "/api/v1/namespaces/$NAMESPACE/pods/$POD/eviction" \
+    -f "$WORK/eviction.json" >&2
+  wait_until_pod_is_gone "$POD" "$uid"
+
+  wait_for_pod nova-matrix /capsules/matrix/scaled-down.pod
+  uid="$(pod_uid "$POD")"
+  cluster="$(kc get rayclusters -o name | head -n 1)"
+  log "scaling the workers down to one: KubeRay removes $POD"
+  kc patch "$cluster" --type=json -p "[
+    {\"op\": \"replace\", \"path\": \"/spec/workerGroupSpecs/0/replicas\", \"value\": 1},
+    {\"op\": \"add\", \"path\": \"/spec/workerGroupSpecs/0/scaleStrategy\",
+     \"value\": {\"workersToDelete\": [\"$POD\"]}}]" >&2
+  wait_until_pod_is_gone "$POD" "$uid"
+
+  wait_for_job nova-matrix
   wait_until_cluster_is_gone
 }
 
@@ -233,6 +288,7 @@ check_offline() {
   log "checking the copy without a network"
   run_offline check_export.py /export || failed=1
   run_offline check_faults.py /export/faults || failed=1
+  [ "${NOVA_RAYJOB_MATRIX:-}" != 1 ] || run_offline check_matrix.py /export/matrix || failed=1
   if [ -n "${NOVA_RAYJOB_OUT:-}" ]; then
     cp -R "$WORK/export" "$NOVA_RAYJOB_OUT"
     docker run --rm --network none "$IMAGE" cat /home/ray/nova-rayjob.freeze.txt \
@@ -248,6 +304,7 @@ create_cluster
 install_operator
 run_job
 run_faults
+[ "${NOVA_RAYJOB_MATRIX:-}" != 1 ] || run_matrix
 export_capsules
 check_offline
 log "OK"

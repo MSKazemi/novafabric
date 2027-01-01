@@ -41,16 +41,20 @@ err_console = Console(emoji=False, stderr=True)
 
 def _load(path: Path, what: str) -> dict[str, Any]:
     if not path.is_file():
-        err_console.print(f"[red]{what} not found:[/red] {escape(str(path))}", soft_wrap=True)
+        err_console.print(
+            f"[red]{escape(what)} not found:[/red] "
+            f"{escape(str(path))}",
+            soft_wrap=True
+        )
         raise typer.Exit(2)
     try:
         doc = json.loads(path.read_text(encoding="utf-8"))
     # ValueError covers bad JSON, bad UTF-8 and an oversized integer.
     except (OSError, ValueError, RecursionError) as exc:
-        err_console.print(f"[red]Could not read {what.lower()}:[/red] {escape(str(exc))}")
+        err_console.print(f"[red]Could not read {escape(what.lower())}:[/red] {escape(str(exc))}")
         raise typer.Exit(2) from exc
     if not isinstance(doc, dict):
-        err_console.print(f"[red]{what} must be a JSON object.[/red]")
+        err_console.print(f"[red]{escape(what)} must be a JSON object.[/red]")
         raise typer.Exit(2)
     return doc
 
@@ -104,7 +108,7 @@ def map_cmd(
     unmapped = sum(len(o.unmapped) for o in facet.all_objects())
     if unmapped:
         err_console.print(
-            f"[yellow]{unmapped} field(s) are not carried by this mapping[/yellow] "
+            f"[yellow]{escape(unmapped)} field(s) are not carried by this mapping[/yellow] "
             "— listed per object in `unmapped[]`, never dropped silently."
         )
 
@@ -136,6 +140,6 @@ def roundtrip_cmd(
         for d in result.diverging:
             err_console.print(
                 f"[red]diverged:[/red] {escape(d['kind'])} {escape(repr(d['identity']))} "
-                f"(fields: {', '.join(d['fields'])})"
+                f"(fields: {escape(', '.join(d['fields']))})"
             )
         raise typer.Exit(1)

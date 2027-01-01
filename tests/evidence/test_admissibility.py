@@ -11,9 +11,11 @@ from __future__ import annotations
 from pathlib import Path
 
 from mcp_evidence_server.conftest import seal
+from typer.testing import CliRunner
 
 from novafabric.audit._log import AuditLog
 from novafabric.audit._models import AuditEventType
+from novafabric.cli.main import app
 from novafabric.evidence.admissibility import (
     Custodian,
     admissibility_block,
@@ -615,3 +617,26 @@ def test_a_run_id_that_utf8_cannot_hold_keeps_its_events(tmp_path, monkeypatch):
     _rewrite(cap)
     coc = build_chain_of_custody(cap, audit_log_path=tmp_path / "audit.jsonl")
     assert (len(coc.custody_events), coc.unattributed_events) == (1, None)
+
+
+def test_cli_refuses_an_unknown_custodian_provenance(tmp_path):
+    """It reached the model and raised, and without --custodian it was dropped in silence."""
+    cap = tmp_path / "cap"
+    cap.mkdir()
+    _sealed(cap, tmp_path)
+    for custodian in ([], ["--custodian", "alice@corp"]):
+        result = CliRunner().invoke(
+            app, ["evidence", "bind-custody", str(cap), "--provenance", "nope", *custodian]
+        )
+        assert result.exit_code == 2, result.output
+        assert result.exception is None or isinstance(result.exception, SystemExit)
+        assert "operator_declared" in result.output
+
+
+def test_cli_says_when_custodian_fields_are_not_recorded(tmp_path):
+    cap = tmp_path / "cap"
+    cap.mkdir()
+    _sealed(cap, tmp_path)
+    result = CliRunner().invoke(app, ["evidence", "bind-custody", str(cap), "--role", "custodian"])
+    assert result.exit_code == 0, result.output
+    assert "not recorded" in result.output

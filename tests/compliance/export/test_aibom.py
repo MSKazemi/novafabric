@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 from typing import Any
 
@@ -473,7 +474,14 @@ class TestAibomStatusCli:
 
     @pytest.mark.parametrize(
         "content",
-        ["", "not json", "[]", '{"bomFormat":"CycloneDX"}', '{"metadata": []}'],
+        [
+            "",
+            "not json",
+            "[]",
+            '{"bomFormat":"CycloneDX"}',
+            '{"metadata": []}',
+            pytest.param("[" * 200_000 + "]" * 200_000, id="nested-too-deeply"),
+        ],
     )
     def test_status_counts_an_invalid_bom_as_not_covered(
         self, tmp_path: Path, content: str
@@ -490,6 +498,24 @@ class TestAibomStatusCli:
         assert "complete" not in result.output
         assert "0/1" in result.output
         assert "invalid" in result.output
+
+    @pytest.mark.skipif(
+        not hasattr(os, "geteuid") or os.geteuid() == 0, reason="root ignores permissions"
+    )
+    def test_status_passes_a_link_whose_target_cannot_be_searched(self, tmp_path: Path) -> None:
+        capsules_root = tmp_path / "capsules"
+        capsules_root.mkdir()
+        locked = tmp_path / "locked"
+        (locked / "run").mkdir(parents=True)
+        (capsules_root / "linked").symlink_to(locked / "run")
+        locked.chmod(0)
+        try:
+            result = CliRunner().invoke(
+                app, ["aibom", "status", "--capsules-dir", str(capsules_root)]
+            )
+        finally:
+            locked.chmod(0o700)
+        assert result.exit_code == 0, result.output
 
     def test_status_with_a_missing_capsules_dir_exits_1(self, tmp_path: Path) -> None:
         runner = CliRunner()

@@ -152,7 +152,7 @@ test('the blast radius asks for the chosen direction and says where the search s
   await p.getByRole('radio', { name: 'Blast radius' }).click();
   await field(p, 'Run').fill('run-1');
   await field(p, 'Entity').fill('model:gpt-4o');
-  await p.getByRole('radio', { name: 'Where it comes from' }).click();
+  await p.getByRole('radio', { name: 'What it affects' }).click();
   await field(p, 'Greatest depth').fill('3');
   await expect(p.getByTestId('analysis-command')).toHaveText(
     'nova kg blast-radius run-1 --entity model:gpt-4o --upstream --max-depth 3',
@@ -162,9 +162,9 @@ test('the blast radius asks for the chosen direction and says where the search s
   await p.getByRole('button', { name: 'Trace' }).click();
   expect(await body).toEqual({ capsule_path: 'run-1', entity: 'model:gpt-4o', upstream: true, max_depth: 3 });
 
-  await expect(p.getByText('model:gpt-4o comes from 2 entities.')).toBeVisible();
+  await expect(p.getByText('model:gpt-4o affects 2 entities.')).toBeVisible();
   await expect(p.getByTestId('lineage-analysis-part')).toHaveText('The search stopped at depth 3. There may be more beyond it.');
-  const table = p.getByRole('table', { name: 'Entities that model:gpt-4o comes from' });
+  const table = p.getByRole('table', { name: 'Entities that model:gpt-4o affects' });
   await expect(table.getByRole('row')).toHaveCount(3);
 });
 

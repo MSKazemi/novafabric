@@ -1,0 +1,93 @@
+{
+  "resourceSpans": [
+    {
+      "resource": {
+        "attributes": [
+          {"key": "service.name", "value": {"stringValue": "simulated-agent-sandbox"}}
+        ]
+      },
+      "scopeSpans": [
+        {
+          "scope": {"name": "simulated-agent-sandbox"},
+          "spans": [
+            {
+              "traceId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+              "spanId": "1111111111111111",
+              "name": "invoke_agent",
+              "kind": 1,
+              "startTimeUnixNano": "1767200001000000000",
+              "endTimeUnixNano": "1767200002000000000",
+              "attributes": [
+                {"key": "agenticrun.uid", "value": {"stringValue": "00000000-0000-4000-8000-00000000a911"}},
+                {"key": "agenticrun.phase", "value": {"stringValue": "analysis"}},
+                {"key": "gen_ai.operation.name", "value": {"stringValue": "invoke_agent"}},
+                {"key": "gen_ai.request.model", "value": {"stringValue": "simulated-model"}}
+              ],
+              "status": {}
+            },
+            {
+              "traceId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+              "spanId": "2222222222222222",
+              "parentSpanId": "1111111111111111",
+              "name": "execute_tool pods_get",
+              "kind": 1,
+              "startTimeUnixNano": "1767200002000000000",
+              "endTimeUnixNano": "1767200003000000000",
+              "attributes": [
+                {"key": "agenticrun.uid", "value": {"stringValue": "00000000-0000-4000-8000-00000000a911"}},
+                {"key": "agenticrun.phase", "value": {"stringValue": "analysis"}},
+                {"key": "gen_ai.operation.name", "value": {"stringValue": "execute_tool"}},
+                {"key": "gen_ai.tool.name", "value": {"stringValue": "pods_get"}},
+                {"key": "gen_ai.tool.call.id", "value": {"stringValue": "call-1"}}
+              ],
+              "status": {}
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "resource": {
+        "attributes": [
+          {"key": "service.name", "value": {"stringValue": "simulated-agent-operator"}}
+        ]
+      },
+      "scopeSpans": [
+        {
+          "scope": {"name": "simulated-agent-operator"},
+          "spans": [
+            {
+              "traceId": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+              "spanId": "3333333333333333",
+              "name": "agenticrun.human_approval",
+              "kind": 1,
+              "startTimeUnixNano": "1767200005000000000",
+              "endTimeUnixNano": "1767200006000000000",
+              "attributes": [
+                {"key": "agenticrun.uid", "value": {"stringValue": "00000000-0000-4000-8000-00000000a911"}},
+                {"key": "agenticrun.phase", "value": {"stringValue": "approval"}},
+                {"key": "agenticrun.name", "value": {"stringValue": "crashloop-web-0"}},
+                {"key": "agenticrun.namespace", "value": {"stringValue": "tenant-a"}}
+              ],
+              "events": [
+                {
+                  "timeUnixNano": "1767200006000000000",
+                  "name": "agenticrun.approval.completed",
+                  "attributes": [
+                    {"key": "agenticrun.name", "value": {"stringValue": "crashloop-web-0"}},
+                    {"key": "approval.decision", "value": {"stringValue": "Approved"}},
+                    {"key": "selected_option", "value": {"intValue": "0"}},
+                    {"key": "selected_option.title", "value": {"stringValue": "Restart the deployment"}},
+                    {"key": "approver.uid", "value": {"stringValue": "u-1"}},
+                    {"key": "approver.username", "value": {"stringValue": "sre-one"}}
+                  ]
+                }
+              ],
+              "status": {}
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

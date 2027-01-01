@@ -74,13 +74,13 @@ def _print_summary(experiment: Experiment) -> None:
 
     ok = sum(1 for r in experiment.runs if r.status.value == "ok")
     console.print(
-        f"[green]✓[/green] Experiment [bold]{experiment.experiment_id}[/bold] finalized"
+        f"[green]✓[/green] Experiment [bold]{escape(experiment.experiment_id)}[/bold] finalized"
     )
     console.print(
         f"  dataset: {safe(experiment.dataset_ref.name)}@{safe(experiment.dataset_ref.version)} "
-        f"({experiment.dataset_ref.dataset_hash[:19]}…)"
+        f"({escape(experiment.dataset_ref.dataset_hash[:19])}…)"
     )
-    console.print(f"  items: {ok}/{len(experiment.runs)} ok")
+    console.print(f"  items: {escape(ok)}/{len(experiment.runs)} ok")
     not_scored = sum(1 for r in experiment.runs if r.not_scored is not None)
     if not_scored:
         console.print(
@@ -91,14 +91,16 @@ def _print_summary(experiment: Experiment) -> None:
         )
     if experiment.score_config_digest is not None:
         console.print(
-            f"  score config: {experiment.score_config_ref} ({experiment.score_config_digest})"
+            f"  score config: {escape(experiment.score_config_ref)} "
+            f"({escape(experiment.score_config_digest)})"
         )
     for agg in experiment.aggregate:
         band = ""
         if agg.wilson is not None:
             band = f"  wilson=[{agg.wilson[0]:.3f}, {agg.wilson[1]:.3f}]"
         console.print(
-            f"  {safe(agg.metric)}: {agg.reducer}={agg.value:.3f}  n={agg.n}{band}"
+            f"  {safe(agg.metric)}: {escape(agg.reducer)}={agg.value:.3f}  "
+            f"n={escape(agg.n)}{escape(band)}"
         )
     counts = count_items(experiment.runs)  # from the runs, so older records show them too
     console.print(
@@ -152,13 +154,13 @@ def _print_comparison(comparison: ExperimentComparison, as_json: bool) -> None:
     )
     console.print(
         f"metric: {safe(comparison.metric)}  items: {len(comparison.per_item)} "
-        f"(changed={changed}, unmatched={unmatched})"
+        f"(changed={escape(changed)}, unmatched={escape(unmatched)})"
     )
     if comparison.significance.get("candidate", {}).get("n"):
         color = "red" if comparison.is_regression() else "green"
         console.print(
-            f"SPRT verdict: [{color}]{sprt.get('verdict')}[/{color}]  "
-            f"llr={sprt.get('llr', 0.0):.2f}  (exit {comparison.exit_code})"
+            f"SPRT verdict: [{escape(color)}]{escape(sprt.get('verdict'))}[/{escape(color)}]  "
+            f"llr={sprt.get('llr', 0.0):.2f}  (exit {escape(comparison.exit_code)})"
         )
     else:
         _print_numeric_comparison(comparison)
@@ -174,7 +176,10 @@ def _print_comparison(comparison: ExperimentComparison, as_json: bool) -> None:
         label = {True: "comparable", False: "NOT comparable", None: "not pinned"}[
             pin.comparable
         ]
-        console.print(f"score config: [{style}]{label}[/{style}] — {pin.message}")
+        console.print(
+            f"score config: [{escape(style)}]{escape(label)}[/{escape(style)}] — "
+            f"{escape(pin.message)}"
+        )
 
 
 def _enforce_comparable(comparison: ExperimentComparison, require: bool) -> None:
@@ -444,11 +449,11 @@ def experiment_list_cmd(
     for e in experiments:
         table.add_row(
             e.experiment_id,
-            f"{e.dataset_ref.name}@{e.dataset_ref.version}",
-            e.target.ref,
+            escape(f"{e.dataset_ref.name}@{e.dataset_ref.version}"),
+            escape(e.target.ref),
             str(len(e.runs)),
             e.status,
-            e.created_at,
+            escape(e.created_at),
         )
     console.print(table)
 
@@ -475,7 +480,10 @@ def experiment_show_cmd(
         return
     _print_summary(experiment)
     for run in experiment.runs:
-        console.print(f"  {run.item_id}: {run.status.value}  capsule={run.capsule_ref}")
+        console.print(
+            f"  {escape(run.item_id)}: {escape(run.status.value)}  "
+            f"capsule={escape(run.capsule_ref)}"
+        )
         if run.not_scored is not None:
             console.print(f"    not scored: {run.not_scored}", style="yellow", markup=False)
 

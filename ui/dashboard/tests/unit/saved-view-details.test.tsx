@@ -134,8 +134,23 @@ describe('the record of a saved view', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Show view Errors this week' }));
     listSavedViews.mockResolvedValue({ views_dir: '/v', views: [COST], warnings: [] });
     fireEvent.click(screen.getByRole('button', { name: 'Delete view Errors this week' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Delete' }));
     await waitFor(() => expect(screen.queryByRole('button', { name: 'Show view Errors this week' })).toBeNull());
     expect(screen.queryByRole('region', { name: /Saved view/ })).toBeNull();
+  });
+
+  it('deletes a server view only after the question, and says that it did', async () => {
+    deleteView.mockResolvedValue({ ok: true });
+    await bar();
+    const remove = screen.getByRole('button', { name: 'Delete view Errors this week' });
+    fireEvent.click(remove);
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+    expect(deleteView).not.toHaveBeenCalled();
+
+    fireEvent.click(remove);
+    fireEvent.click(screen.getByRole('button', { name: 'Delete' }));
+    expect(deleteView).toHaveBeenCalledWith('errs');
+    await screen.findByText('Deleted view "Errors this week".');
   });
 
   it('offers no record for a view saved in this browser only', async () => {
@@ -177,6 +192,7 @@ describe('a view whose id is withheld for this credential', () => {
     const calls = listSavedViews.mock.calls.length;
 
     fireEvent.click(remove);
+    fireEvent.click(screen.getByRole('button', { name: 'Delete' }));
 
     await waitFor(() => expect(listSavedViews.mock.calls.length).toBe(calls + 1));
     expect(screen.getByRole('alert').textContent).toContain('no saved view has this id');

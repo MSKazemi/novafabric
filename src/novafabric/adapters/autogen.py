@@ -8,9 +8,13 @@ capture every model call automatically.
 ``run_stream`` methods are not wrapped.
 
 AutoGen is an **optional** dependency — this module must be importable
-even when ``autogen`` / ``pyautogen`` is not installed.  The
-:func:`wrap_agent` function will raise :class:`ImportError` at call time
-if the framework is missing.
+even when ``autogen`` is not installed.  The :func:`wrap_agent` function
+will raise :class:`ImportError` at call time if the framework is missing.
+
+The module is ``autogen``, shipped by the ``autogen`` distribution.  The
+``pyautogen`` distribution is now a proxy for ``autogen-agentchat``, which this
+adapter does not support, and ``ag2`` 1.x ships no ``autogen`` module (package
+contents read 2026-12-31).
 """
 from __future__ import annotations
 
@@ -56,7 +60,7 @@ def wrap_agent(
             ``$NOVAFABRIC_HOME/runs`` or ``.novafabric/runs`` under CWD.
 
     Raises:
-        ImportError: If ``autogen`` / ``pyautogen`` is not installed.
+        ImportError: If ``autogen`` is not installed.
 
     Usage::
 
@@ -68,8 +72,8 @@ def wrap_agent(
         import autogen  # type: ignore[import-not-found]  # noqa: F401
     except ImportError:
         raise ImportError(
-            "autogen / pyautogen is not installed. "
-            "Install it with: pip install pyautogen"
+            "the autogen module is not installed. "
+            "Install it with: pip install autogen"
         )
 
     name = run_name or getattr(agent, "name", None) or "autogen-run"

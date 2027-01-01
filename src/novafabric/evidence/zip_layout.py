@@ -5,15 +5,18 @@ directory) and lets an archive carry bytes a given reader skips. A bundle may do
 every byte belongs to the header or data of a listed member, to the central directory or
 to the end record, and the two statements about a member agree. Nor may the directory mark
 a member as a link or another special file, or give it a setuid, setgid or sticky mode,
-because extraction tools act on those marks.
+because extraction tools act on those marks. And a member name must be a plain relative path:
+a tool that unpacks ``./a``, ``a//b`` or ``x/../a`` writes it over the member ``a``.
 This is what the NovaFabric builders write; the browser verifier applies the same rules,
 except that it reports a member with ZIP64 fields as not verified.
 """
 
 from __future__ import annotations
 
+import json
 import stat
 import struct
+import unicodedata
 import zipfile
 import zlib
 from typing import IO, Final
@@ -25,7 +28,12 @@ DISAGREE: Final = "bundle ZIP headers disagree" + _AGAIN
 METHOD: Final = "bundle uses a compression method no builder writes" + _AGAIN
 NOT_A_FILE: Final = "bundle marks a member as something other than a regular file" + _AGAIN
 SPECIAL_MODE: Final = "bundle gives a member a setuid, setgid or sticky mode" + _AGAIN
+NAME: Final = "bundle has a member name that is not a plain relative path" + _AGAIN
 _SPECIAL_BITS: Final = stat.S_ISUID | stat.S_ISGID | stat.S_ISVTX
+#: A warning, not a problem: a capsule made on Linux may hold such names.
+SAME_FILE: Final = "names that can land on one file when unpacked on macOS or Windows"
+OUTSIDE_ON_WINDOWS: Final = "names that can be unpacked outside the folder on Windows"
+_MAX_PAIRS: Final = 5
 
 _LOCAL: Final = struct.Struct("<4sHHHIIIIHH")
 _CENTRAL_SIZE: Final = 46
@@ -48,6 +56,8 @@ def layout_problems(zf: zipfile.ZipFile) -> list[str]:
     assert handle is not None, "the archive is closed"
     found: list[str] = []
     infos = sorted(zf.infolist(), key=lambda i: i.header_offset)
+    if not all(_plain_name(i.orig_filename) for i in infos):
+        found.append(NAME)
     position = 0
     for info in infos:
         if info.header_offset != position:
@@ -60,6 +70,48 @@ def layout_problems(zf: zipfile.ZipFile) -> list[str]:
         found.append(OUTSIDE)
     _check_directory(handle, zf.infolist(), directory, found)
     return list(dict.fromkeys(found))
+
+
+def name_warnings(zf: zipfile.ZipFile) -> list[str]:
+    """Names that an unpacking tool on macOS or Windows can take for something else.
+
+    Pairs that differ only in letter case, Unicode form, a trailing dot or space, or ``\\``
+    for ``/`` can land on one file, so the later member replaces the earlier. A ``\\`` can
+    also lead out of the folder. The browser verifier gives the same lines.
+    """
+    seen: dict[str, str] = {}
+    pairs: list[str] = []
+    outside: list[str] = []
+    for info in zf.infolist():
+        name = info.orig_filename
+        parts = name.replace("\\", "/").split("/")
+        # A plain relative path can only name ``..`` or a root through a backslash.
+        if _plain_name(name) and (".." in parts or name.startswith("\\")):
+            outside.append(f"{OUTSIDE_ON_WINDOWS}: {json.dumps(name, ensure_ascii=False)}")
+        folded = (
+            unicodedata.normalize("NFC", p).upper().lower().rstrip(". ")
+            for p in parts
+            if p not in ("", ".", "..")
+        )
+        first = seen.setdefault("/".join(folded), name)
+        if first != name:
+            pair = " and ".join(json.dumps(n, ensure_ascii=False) for n in (first, name))
+            pairs.append(f"{SAME_FILE}: {pair}")
+    return [*_cut(pairs, SAME_FILE, "pair"), *_cut(outside, OUTSIDE_ON_WINDOWS, "name")]
+
+
+def _cut(found: list[str], kind: str, noun: str) -> list[str]:
+    """The first lines of *found*, and how many more there are."""
+    if len(found) <= _MAX_PAIRS:
+        return found
+    return [*found[:_MAX_PAIRS], f"{kind}: {len(found) - _MAX_PAIRS} more {noun}(s)"]
+
+
+def _plain_name(name: str) -> bool:
+    """Whether *name* names one place: relative, no empty, ``.`` or ``..`` part, no NUL."""
+    return "\0" not in name and all(
+        part not in ("", ".", "..") for part in name.removesuffix("/").split("/")
+    )
 
 
 def _dos_stamp(info: zipfile.ZipInfo) -> int:

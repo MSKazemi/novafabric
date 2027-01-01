@@ -15,6 +15,16 @@ import type { AssetRecord, LineageEdgeRecord } from '../../../../lib/fixtures';
 import type { LineageNode } from '../../../../lib/lineage';
 import { useUrlState } from '../../../../lib/useUrlState';
 import {
+  investigationHref,
+  isValidRunId,
+  parseEventParam,
+  type InvestigationLinkContext,
+  type InvestigationTarget,
+} from '../../../../lib/investigationContext';
+import { isPlainLeftClick } from '../../InvestigationLinks';
+import { runEventsFor, unreadCallLines } from '../runs/eventModel';
+import { unloadedCalls } from '../runs/runPages';
+import {
   CALL_BUDGET,
   CALL_CEILING,
   ENTITY_NODE_BUDGET,
@@ -73,7 +83,15 @@ export interface LineageExplorerProps {
   /** True when a search or edge-type filter is narrowing `edges`. */
   filtered: boolean;
   onNodeSelect?: (node: LineageNode | null) => void;
+  /** In-app navigation. Without it an event link is a normal page load. */
+  onInvestigate?: OpenInvestigation;
 }
+
+type OpenInvestigation = (
+  target: InvestigationTarget,
+  ctx: InvestigationLinkContext,
+  opts?: { newEntry?: boolean },
+) => void;
 
 /** "N more — narrow the scope" control shared by the bounded levels. */
 function MoreControl({
@@ -211,6 +229,7 @@ export default function LineageExplorer({
   truncated,
   filtered,
   onNodeSelect,
+  onInvestigate,
 }: LineageExplorerProps) {
   const [focusRaw, setFocus] = useUrlState('lineage_focus', '', { push: true });
   const [depthRaw, setDepthRaw] = useUrlState('lineage_depth', '2', { push: true });
@@ -542,7 +561,7 @@ export default function LineageExplorer({
       )}
 
       {zoom === 'call' && runScope && (
-        <CallLevel runId={runScope} state={calls} retry={retryCalls} budget={callBudget} onShowMore={() => setCallBudget((b) => Math.min(CALL_CEILING, b + CALL_BUDGET))} />
+        <CallLevel runId={runScope} state={calls} retry={retryCalls} budget={callBudget} onShowMore={() => setCallBudget((b) => Math.min(CALL_CEILING, b + CALL_BUDGET))} onInvestigate={onInvestigate} />
       )}
     </section>
   );
@@ -554,17 +573,21 @@ function CallLevel({
   retry,
   budget,
   onShowMore,
+  onInvestigate,
 }: {
   runId: string;
   state: CallsState;
   retry: () => void;
   budget: number;
   onShowMore: () => void;
+  onInvestigate?: OpenInvestigation;
 }) {
-  const rows = useMemo(
-    () => (state.state === 'done' ? callRows(state.capsule.model_calls, state.capsule.tool_calls) : []),
-    [state],
-  );
+  const rows = useMemo(() => {
+    if (state.state !== 'done') return [];
+    // The Events view's own keys, so a row and its event cannot be keyed two ways.
+    const keys = new Map(runEventsFor(state.capsule).events.map((ev) => [ev.record, ev.key]));
+    return callRows(state.capsule.model_calls, state.capsule.tool_calls, (record) => keys.get(record));
+  }, [state]);
   if (state.state === 'loading' || state.state === 'idle') return <p role="status" className={NOTICE_INFO}>Loading the calls of run {runId}…</p>;
   if (state.state === 'error') {
     return (
@@ -576,6 +599,12 @@ function CallLevel({
   }
   const shown = rows.slice(0, budget);
   const unavailable = state.capsule.capsule_available === false;
+  const notLoaded = unloadedCalls(state.capsule);
+  const unread = unreadCallLines(state.capsule);
+  const missing = [
+    notLoaded > 0 && `${notLoaded} call record${notLoaded === 1 ? ' is' : 's are'} not loaded here`,
+    unread > 0 && `${unread} call record${unread === 1 ? '' : 's'} could not be read`,
+  ].filter(Boolean).join(' and ');
   return (
     <div className="space-y-3">
       <p className={NOTICE_INFO}>
@@ -595,16 +624,61 @@ function CallLevel({
         onShowMore={onShowMore}
         hint="Open the run in the Runs tab for its full trace."
       />
+      {missing && (
+        <p role="status" className={NOTICE_WARN} data-testid="lineage-calls-part">
+          This is not every call of the run: {missing}.
+        </p>
+      )}
       {rows.length === 0 && !unavailable ? (
-        <p className={NOTICE_INFO}>This run&apos;s capsule records no model or tool calls.</p>
+        !missing && <p className={NOTICE_INFO}>This run&apos;s capsule records no model or tool calls.</p>
       ) : (
-        <CallTable rows={shown} total={rows.length} />
+        <CallTable rows={shown} total={rows.length} runId={runId} onInvestigate={onInvestigate} />
       )}
     </div>
   );
 }
 
-function CallTable({ rows, total }: { rows: ReturnType<typeof callRows>; total: number }) {
+function EventLink({
+  runId,
+  eventKey,
+  id,
+  onInvestigate,
+}: {
+  runId: string;
+  eventKey: string | undefined;
+  id: string;
+  onInvestigate?: OpenInvestigation;
+}) {
+  // Fail closed: a key or run id a link cannot carry would land on another event, or none.
+  if (!isValidRunId(runId) || !parseEventParam(eventKey)) return <>—</>;
+  const ctx: InvestigationLinkContext = { runId, eventKey };
+  return (
+    <a
+      href={investigationHref('events', ctx)}
+      className="text-[var(--color-accent)] hover:underline focus-visible:outline focus-visible:outline-2 focus-visible:outline-[var(--color-accent)]"
+      onClick={(e) => {
+        if (!onInvestigate || !isPlainLeftClick(e)) return;
+        e.preventDefault();
+        // A new history entry, so Back returns to this call list.
+        onInvestigate('events', ctx, { newEntry: true });
+      }}
+    >
+      Open<span className="sr-only"> event of call {id}</span>
+    </a>
+  );
+}
+
+function CallTable({
+  rows,
+  total,
+  runId,
+  onInvestigate,
+}: {
+  rows: ReturnType<typeof callRows>;
+  total: number;
+  runId: string;
+  onInvestigate?: OpenInvestigation;
+}) {
   const TH = 'text-left font-medium text-[var(--color-text-faint)] uppercase tracking-wider text-[10px] px-2 py-1.5';
   return (
     <div className="rounded-lg border border-[var(--color-border)] bg-[var(--color-bg-raised)] overflow-x-auto">
@@ -620,17 +694,21 @@ function CallTable({ rows, total }: { rows: ReturnType<typeof callRows>; total: 
             <th scope="col" className={TH}>Started</th>
             <th scope="col" className={TH}>Duration (ms)</th>
             <th scope="col" className={TH}>Call id</th>
+            <th scope="col" className={TH}>Event</th>
           </tr>
         </thead>
         <tbody>
           {rows.map((r) => (
-            <tr key={`${r.kind}:${r.id}`} className="border-t border-[var(--color-border)]">
+            <tr key={r.eventKey ?? `${r.kind}:${r.id}`} className="border-t border-[var(--color-border)]">
               <td className="px-2 py-1.5 font-mono">{r.kind}</td>
               <td className="px-2 py-1.5 font-mono text-[var(--color-text)] break-all">{r.name}</td>
               <td className="px-2 py-1.5 font-mono">{r.status || '—'}</td>
               <td className="px-2 py-1.5 font-mono text-[var(--color-text-faint)]">{r.startedAt || '—'}</td>
               <td className="px-2 py-1.5 font-mono">{r.durationMs ?? '—'}</td>
               <td className="px-2 py-1.5 font-mono text-[var(--color-text-faint)] break-all">{r.id}</td>
+              <td className="px-2 py-1.5">
+                <EventLink runId={runId} eventKey={r.eventKey} id={r.id} onInvestigate={onInvestigate} />
+              </td>
             </tr>
           ))}
         </tbody>

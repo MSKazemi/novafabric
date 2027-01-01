@@ -19,9 +19,10 @@ can you. NovaFabric's response is to record the execution itself, as an artefact
 ## What a capsule gives a reviewer
 
 Wrapping the command produces a directory holding the command line, the environment lock,
-the model calls capture can see (model identifier, parameters, token counts, latency),
-tool invocations, the inputs and outputs, and a secret-scan record (rule-based scanning
-for known key and token patterns).
+the model calls capture can see (model identifier, parameters, messages, token counts,
+latency), tool invocations, the command's standard output and error, and a secret-scan
+record (rule-based scanning for known key and token patterns). Capture does not copy your
+input files into the capsule today.
 
 ```console
 $ nova capture python experiments/run_benchmark.py --config configs/main.yaml
@@ -85,7 +86,9 @@ is not evidence, and an artifact-evaluation committee should not have to install
 to believe your numbers.
 
 **4. Publish the capsules alongside the paper.** They are plain directories: archive them in
-Zenodo, figshare, or your institutional repository next to the code.
+Zenodo, figshare, or your institutional repository next to the code. Read them first: a
+capsule holds prompts, replies and command output in full, and the secret scan finds only
+known key formats.
 
 **5. Record the lineage** if outputs feed each other, so the dependency graph between runs
 and artifacts is explicit rather than implied by filenames:
@@ -214,7 +217,7 @@ repository" button produces BibTeX and APA directly. When you used the software,
 behaviour changes between releases, and a citation without a version is not reproducible
 either.
 
-A DOI is being minted via Zenodo; until it appears in `CITATION.cff`, cite the repository URL
+The software has no DOI yet; until one appears in `CITATION.cff`, cite the repository URL
 and the exact version, e.g. `novafabric 0.129.0`. `nova --version` also prints the commit a
 release build was made from, `novafabric 0.129.0 (build <commit>)`; a release candidate and the
 release cut from it share a version, so cite the commit too when it matters. A source checkout

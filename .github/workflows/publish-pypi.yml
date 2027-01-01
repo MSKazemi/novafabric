@@ -49,6 +49,8 @@ jobs:
       # SLSA build provenance attestation for the sdist + wheel.
       id-token: write
       attestations: write
+    outputs:
+      dist-sha256: ${{ steps.dist.outputs.sha256 }}
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -121,6 +123,16 @@ jobs:
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
           subject-path: "dist/*"
+
+      # One digest over every file that is uploaded (the upload skips dot files). A job
+      # output cannot be written by another job; an artifact can be replaced by any job
+      # of the run, and the smoke job runs the package.
+      - name: Record the distributions' digest
+        id: dist
+        run: |
+          set -euo pipefail
+          sha=$(cd dist && find . -type f ! -name '.*' -print0 | LC_ALL=C sort -z | xargs -0 sha256sum | sha256sum | cut -d' ' -f1)
+          echo "sha256=$sha" >> "$GITHUB_OUTPUT"
 
       - name: Upload distribution artifacts
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -219,6 +231,17 @@ jobs:
         with:
           name: dist
           path: dist/
+
+      - name: Refuse distributions that are not the ones built
+        env:
+          BUILT: ${{ needs.build.outputs.dist-sha256 }}
+        run: |
+          set -euo pipefail
+          got=$(cd dist && find . -type f ! -name '.*' -print0 | LC_ALL=C sort -z | xargs -0 sha256sum | sha256sum | cut -d' ' -f1)
+          if [ "$got" != "$BUILT" ]; then
+            echo "::error::the downloaded distributions are not the files the build job made" >&2
+            exit 1
+          fi
 
       - name: Publish to PyPI
         uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3

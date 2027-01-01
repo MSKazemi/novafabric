@@ -22,10 +22,12 @@ exit (`capture/workload_health.py`, M14), so they reach `capture-health.json`.
 """
 from __future__ import annotations
 
+import asyncio
 import functools
 import itertools
 import json
 import logging
+import sys
 import time
 from collections.abc import Callable
 from datetime import datetime, timezone
@@ -51,6 +53,7 @@ from novafabric.capture._ulid import new_ulid
 from novafabric.capture.event_recorder import get_current_recorder, get_current_writer
 from novafabric.capture.hooks._fail_open import exception_text
 from novafabric.capture.hooks._lifecycle import TOOL_CALLS, tracked
+from novafabric.capture.secrets import cut_after_redaction
 from novafabric.mcp.exchanges import (
     INPUT_REQUIRED_RESULT_TYPE,
     WITHHELD_TEXT,
@@ -193,6 +196,22 @@ _KNOWN_RESULT_TYPES = ("complete", INPUT_REQUIRED_RESULT_TYPE, MCP_TASK_RESULT_T
 _RETRY_PARAMS = (("input_responses", "inputResponses"), ("request_state", "requestState"))
 
 
+def _cancel_at_next_await(cancelled: asyncio.CancelledError) -> bool:
+    """Put off a cancellation caught after the answer arrived, so it can be returned.
+
+    The task is cancelled at its next await, as if the request had come just after the
+    call. False where that cannot be done cleanly: before Python 3.13 ``uncancel()``
+    does not withdraw a pending request, so a ``timeout`` block left with no further
+    await would leak it into the code after the block.
+    """
+    task = asyncio.current_task()
+    if sys.version_info < (3, 13) or task is None or not task.cancelling():
+        return False
+    task.uncancel()
+    task.cancel(*cancelled.args)
+    return True
+
+
 def _retry_params(kwargs: dict[str, Any]) -> dict[str, Any]:
     """The ``inputResponses`` and ``requestState`` a retrying ``call_tool`` sends,
     in wire form. One that cannot be serialized is left out, never the record."""
@@ -253,7 +272,8 @@ def mcp_tool_error(result: Any) -> dict[str, Any] | None:
             if isinstance(item, dict) and isinstance(item.get("text"), str)
         ]
         return {
-            "type": MCP_TOOL_ERROR, "message": " ".join(texts)[:2000], "traceback_ref": None,
+            "type": MCP_TOOL_ERROR, "message": cut_after_redaction(" ".join(texts), 2000),
+            "traceback_ref": None,
         }
     if result.get("resultType") == MCP_INPUT_REQUIRED_RESULT_TYPE:
         return {
@@ -432,7 +452,13 @@ class MCPHook:
                 definition = UNKNOWN_DEFINITION
                 try:
                     if offers is not None:
-                        definition = await offers.digest_async(name, before=ticket)
+                        try:
+                            definition = await offers.digest_async(name, before=ticket)
+                        except asyncio.CancelledError as cancelled:
+                            # The answer is here and only capture is still waiting.
+                            if not _cancel_at_next_await(cancelled):
+                                raise
+                            definition = offers.digest(name, before=ticket, wait_s=0.0)
                 finally:
                     hook_self._record_safely(
                         name,

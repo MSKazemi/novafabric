@@ -925,7 +925,9 @@ def _collect_keys(
 
     resolved_keyring = resolve_origin_root("keyring", home, keyring_dir=keyring_dir)
     if resolved_keyring.is_dir():
-        for f in sorted(resolved_keyring.glob("*.pem")):
+        # The .identity record beside a key says which name the key was made for.
+        wanted = [*resolved_keyring.glob("*.pem"), *resolved_keyring.glob("*.identity")]
+        for f in sorted(wanted):
             arc = f"{EXTERNAL_PREFIX}/keyring/{f.name}"
             dst = stage / arc
             dst.parent.mkdir(parents=True, exist_ok=True)

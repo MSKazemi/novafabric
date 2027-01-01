@@ -32,9 +32,11 @@ from pathlib import Path
 from typing import Any
 
 from novafabric._capsule_fs import CapsuleRequiredFileError
+from novafabric._capsule_incomplete import health_report_unwritten
 from novafabric._capsule_manifest import read_capsule_manifest
 from novafabric.capture.record_roles import (
     count_logical_model_calls_in_file,
+    count_unpaired_model_calls_in_file,
     read_logical_model_calls,
 )
 from novafabric.cost.pricing_catalog import (
@@ -170,6 +172,8 @@ def _lost_calls(capsule_dir: Path, manifest: Mapping[str, Any]) -> int | None:
     A run that lost nothing writes no report, so its absence means 0, unless the
     manifest's digests list the file: then it was written and has been removed.
     """
+    if health_report_unwritten(dict(manifest)) is not None:
+        return None
     try:
         lost = _health_drops(capsule_dir).get(_MODEL_CALLS, 0)
     except CapsuleRequiredFileError:
@@ -219,8 +223,12 @@ def read_captured_run(capsule_dir: Path) -> CapturedRun | None:
     path = capsule_dir / _MODEL_CALLS
     calls = read_logical_model_calls(path, required=True)
     recorded = count_logical_model_calls_in_file(path, required=True)
+    stated = _count(data.get("model_call_count"))
+    # An older manifest counted a proxied call twice; that is not a lost call.
+    if stated > recorded and stated == count_unpaired_model_calls_in_file(path, required=True):
+        stated = recorded
     # Lines that do not parse, and calls the manifest counts but the file lacks.
-    unread = max(recorded, _count(data.get("model_call_count"))) - len(calls)
+    unread = max(recorded, stated) - len(calls)
     lost = _lost_calls(capsule_dir, data)
     usage, unknown = _usage(calls, unread + (lost or 0), lost_unknown=lost is None)
     models = {_model_of(call) for call in calls}

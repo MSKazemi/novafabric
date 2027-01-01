@@ -47,6 +47,20 @@ describe('AggregateStrip', () => {
     expect(screen.getByRole('button', { name: 'runs' })).toBeEnabled();
   });
 
+  it('draws only the latest days of a long window, and says so', async () => {
+    analyticsSummary.mockResolvedValue({
+      buckets: [bucket('2025-06-10', 1, 0, 300, 1), bucket('2026-07-15', 1, 0, 200, 1)],
+      totals: { run_count: 2, failed_count: 0, model_call_count: 0, tool_call_count: 0 },
+      since: null, until: null,
+      aggregate: { computable: true, value: {}, notes: { source: 'runs_cache' } },
+    });
+    render(<AggregateStrip {...props} />);
+    const bars = await screen.findByRole('img', { name: 'runs per day' });
+    // Hundreds of bars with a gap between each leave no width for any of them.
+    expect(bars.children).toHaveLength(90);
+    expect(screen.getByText(/only the latest bars are drawn/i)).toBeInTheDocument();
+  });
+
   it('renders a refusal, not numbers, and disables the toggles with the reason', async () => {
     analyticsSummary.mockResolvedValue({
       buckets: [], totals: null, since: null, until: null,

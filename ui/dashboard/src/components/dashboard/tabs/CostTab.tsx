@@ -1,3 +1,4 @@
+import { useAskedFor } from '../../../lib/useAskedFor';
 import { useCallback, useEffect, useState } from 'react';
 import { clsx } from 'clsx';
 import { api, type CostAggregate } from '../../../lib/api';
@@ -12,6 +13,8 @@ import LoadError from '../../ui/LoadError';
 import { readFailureText } from '../../../lib/capabilityState';
 import PartNotice from '../../ui/PartNotice';
 import OperationStatus from '@/components/ui/OperationStatus';
+import CliEquivalent, { NoCliCommand } from '@/components/ui/CliEquivalent';
+import { novaCommand } from '../../../lib/shell';
 
 // DB-COST-1 — Cost report tab (v0.19.0, cap-002 / ADR-0066)
 // Stub-aware: degrades gracefully when NOVA_CLICKHOUSE_URL is unset.
@@ -220,7 +223,10 @@ export default function CostTab() {
 
   const [runId, setRunId] = useState('');
   const [days, setDays] = useState(7);
-  const [report, setReport] = useState<CostReport | null>(null);
+  // The first report is read for no run and seven days.
+  const asked = useAskedFor([runId.trim(), days], ['', 7]);
+  const [answer, setReport] = useState<CostReport | null>(null);
+  const report = asked.matches ? answer : null;
   const [loading, setLoading] = useState(false);
   const [err, setErr] = useState<string | null>(null);
 
@@ -242,6 +248,7 @@ export default function CostTab() {
     setErr(null);
     // A failed run must not leave the previous run's (or window's) cost on screen.
     setReport(null);
+    asked.remember();
     try {
       const r = await api.costReport({ run_id: runId.trim() || undefined, days });
       setReport(r);
@@ -317,6 +324,9 @@ export default function CostTab() {
           {loading ? 'loading…' : 'Run report'}
         </button>
 
+        {runId.trim()
+          ? <NoCliCommand>reports the cost of one run this way.</NoCliCommand>
+          : <CliEquivalent command={novaCommand('nova cost report', { options: [['--since-days', String(days)]] })} note="needs ClickHouse" />}
         <OperationStatus busy={loading} name="Cost report" done={report != null && report.ok !== false} />
         {err && (
           <LoadError what="the cost report" error={err} />

@@ -96,11 +96,12 @@ class Loaded:
     """What the store holds for one task instance."""
 
     receipts: tuple[Receipt, ...]
-    """Ordered by try number, not by arrival."""
+    """Ordered by loop iteration, rerun and try number, not by arrival."""
     rejected: int
     """Files that are not a well-formed receipt of the attempt they are filed under."""
     conflicting_tries: tuple[int, ...]
-    """Tries with more than one capsule. None of them is preferred."""
+    """Try numbers with more than one capsule at one position (see :func:`conflicts`).
+    None of them is preferred. Two iterations of a task loop are two positions."""
     shared_capsules: tuple[str, ...] = ()
     """Capsule run ids that a receipt of another task instance also claims."""
     unknown_deployment: tuple[Receipt, ...] = ()
@@ -369,17 +370,49 @@ def load_tasks(
     }, rejected
 
 
+#: Where in its task instance an attempt ran: the loop position, if any, and the try.
+Position = tuple[Loop | None, int]
+
+
+def position(receipt: Receipt) -> Position:
+    return receipt.loop, receipt.try_number
+
+
+def position_order(where: Position) -> tuple[int, int, str, int]:
+    """By loop iteration, rerun of the loop and try; outside a loop by try alone."""
+    loop, number = where
+    if loop is None:
+        return 0, 0, "", number
+    return loop.iteration, loop.trajectory, loop.region_id, number
+
+
+def conflicts(found: Iterable[Receipt]) -> set[Position]:
+    """The positions of one task instance that more than one capsule may belong to.
+
+    Two receipts at one position are two answers. A receipt with no loop position, beside
+    receipts of loop iterations for the same try, may belong to any of them, so that try
+    number is in conflict at every one of its positions.
+    """
+    per_position = Counter(position(r) for r in found)
+    looped = {number for loop, number in per_position if loop is not None}
+    unplaced = looped & {number for loop, number in per_position if loop is None}
+    return {
+        (loop, number)
+        for (loop, number), count in per_position.items()
+        if count > 1 or number in unplaced
+    }
+
+
 def _loaded(
     found: list[Receipt], unknown: list[Receipt], claims: Counter[str], rejected: int
 ) -> Loaded:
     for group in (found, unknown):
-        group.sort(key=lambda r: (r.try_number, r.receipt_id))
-    per_try = Counter(r.try_number for r in found)
+        group.sort(key=lambda r: (*position_order(position(r)), r.receipt_id))
     own = Counter(r.capsule_run_id for r in found)
     return Loaded(
         tuple(found),
         rejected,
-        tuple(sorted(t for t, n in per_try.items() if n > 1)),
+        tuple(sorted({number for _, number in conflicts(found)})),
         tuple(sorted(c for c, n in own.items() if claims[c] > n)),
         tuple(unknown),
     )

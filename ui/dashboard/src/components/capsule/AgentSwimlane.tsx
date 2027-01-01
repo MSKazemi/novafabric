@@ -135,13 +135,13 @@ function buildLanes(
     const key = m.agent ?? ROOT_LANE;
     if (!laneMap.has(key)) laneMap.set(key, []);
     laneMap.get(key)!.push({ kind: 'model', data: m });
-    maxEnd = Math.max(maxEnd, m.startedMs - t0 + m.durationMs);
+    if (m.startedMs > 0) maxEnd = Math.max(maxEnd, m.startedMs - t0 + m.durationMs);
   }
   for (const t of normTools) {
     const key = t.agent ?? ROOT_LANE;
     if (!laneMap.has(key)) laneMap.set(key, []);
     laneMap.get(key)!.push({ kind: 'tool', data: t });
-    maxEnd = Math.max(maxEnd, t.startedMs - t0 + t.durationMs);
+    if (t.startedMs > 0) maxEnd = Math.max(maxEnd, t.startedMs - t0 + t.durationMs);
   }
 
   const totalMs = maxEnd > 0 ? maxEnd : 1;
@@ -185,10 +185,17 @@ function Bar({
 }) {
   const startedMs = bar.kind === 'model' ? bar.data.startedMs : bar.data.startedMs;
   const durationMs = bar.kind === 'model' ? bar.data.durationMs : bar.data.durationMs;
-  const offset = startedMs > 0 ? startedMs - t0 : 0;
+  // A call with no recorded start sits at the left edge: dashed and named, as
+  // that place is not a time.
+  const untimed = !(startedMs > 0);
+  const offset = untimed ? 0 : startedMs - t0;
+  const noStart = untimed ? ', start time not recorded' : '';
+  const edge = untimed && 'border border-dashed border-[var(--color-text)]';
 
   const leftPct = totalMs > 0 ? (offset / totalMs) * 100 : 0;
-  const widthPct = totalMs > 0 ? Math.max((durationMs / totalMs) * 100, 0) : 0;
+  // The lane's width is the span of the timed calls: an untimed call cannot be measured
+  // against it, and a long one would cover the timed bars. It gets the minimum width.
+  const widthPct = !untimed && totalMs > 0 ? Math.max((durationMs / totalMs) * 100, 0) : 0;
   const minWidthPct = (MIN_BAR_PX / containerWidth) * 100;
   const finalWidthPct = Math.max(widthPct, minWidthPct);
 
@@ -206,17 +213,18 @@ function Bar({
         id={callRowId('Swimlane', event.key)}
         data-selected={isSelected ? 'true' : undefined}
         aria-current={isSelected ? 'true' : undefined}
-        aria-label={`${event.label}, ${outcomeWords(event.outcome)}${startedMs > 0 ? '' : ', start time not recorded'}`}
+        aria-label={`${event.label}, ${outcomeWords(event.outcome)}${noStart}`}
         tabIndex={event.key === tabKey ? 0 : -1}
         onClick={() => sync.onSelect(event.key)}
         className={clsx(
           'absolute top-1/2 -translate-y-1/2 h-5 rounded flex items-center px-1 overflow-hidden hover:brightness-110 text-[var(--color-bg)]',
           'focus:outline-none focus-visible:z-20 focus-visible:ring-2 focus-visible:ring-offset-1 focus-visible:ring-[var(--color-text)]',
           OUTCOME_FILL[outcome],
+          edge,
           isSelected && 'z-10 ring-2 ring-offset-1 ring-[var(--color-accent)]',
         )}
         style={{ left: `${leftPct}%`, width: `${finalWidthPct}%`, minWidth: `${MIN_BAR_PX}px` }}
-        title={`${barTitle(bar)} — select this event (also in Events)`}
+        title={`${barTitle(bar)}${noStart} — select this event (also in Events)`}
       >
         <span className="text-[9px] font-mono text-[var(--color-bg)] truncate leading-none">{label}</span>
       </button>
@@ -229,13 +237,14 @@ function Bar({
     <BarMark outcome={outcome} leftPct={leftPct} />
     <div
       role="img"
-      aria-label={`${label}, ${outcomeWords(outcome)}`}
+      aria-label={`${label}, ${outcomeWords(outcome)}${noStart}`}
       className={clsx(
         'absolute top-1/2 -translate-y-1/2 h-5 rounded flex items-center px-1 overflow-hidden cursor-default hover:brightness-110',
         OUTCOME_FILL[outcome],
+        edge,
       )}
       style={{ left: `${leftPct}%`, width: `${finalWidthPct}%`, minWidth: `${MIN_BAR_PX}px` }}
-      title={barTitle(bar)}
+      title={`${barTitle(bar)}${noStart}`}
     >
       <span className="text-[9px] font-mono text-[var(--color-bg)] truncate leading-none">{label}</span>
     </div>
@@ -415,6 +424,8 @@ export default function AgentSwimlane({ modelCalls, toolCalls, part, sync }: Age
     );
   }
 
+  const untimed = lanes.reduce((n, lane) => n + lane.bars.filter((bar) => !(bar.data.startedMs > 0)).length, 0);
+
   // Estimate container width for minimum bar width calculation.
   // We use a fixed estimate; CSS handles the actual rendering.
   const estimatedContainerWidth = 800;
@@ -424,6 +435,12 @@ export default function AgentSwimlane({ modelCalls, toolCalls, part, sync }: Age
   return (
     <div>
       {notes}
+      {untimed > 0 && (
+        <p className="px-2 mb-2 text-[10px] text-[var(--color-text-muted)]" data-testid="swimlane-untimed">
+          {untimed} call{untimed === 1 ? ' has' : 's have'} no recorded start time: the dashed bar{untimed === 1 ? '' : 's'} at
+          the left edge {untimed === 1 ? 'is' : 'are'} not placed in time, and wall-clock does not count {untimed === 1 ? 'it' : 'them'}.
+        </p>
+      )}
       {/* Stats */}
       <div className="flex items-center gap-4 px-2 py-2 mb-2 text-[10px] font-mono text-[var(--color-text-faint)]">
         <span>agents: <strong className="text-[var(--color-text)]">{lanes.length}</strong></span>

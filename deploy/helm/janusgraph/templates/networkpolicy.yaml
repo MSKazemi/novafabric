@@ -1,0 +1,31 @@
+{{- /*
+Gremlin Server, as the image ships it, asks a client for no password and runs the
+scripts it is sent, so the pod accepts connections from the release namespace
+only. A null or missing value keeps the policy; only an explicit false drops it.
+It is enforced only if the cluster's CNI plugin implements NetworkPolicy.
+*/ -}}
+{{- $policy := .Values.networkPolicy | default dict }}
+{{- if ne $policy.enabled false }}
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "janusgraph.fullname" . }}
+  labels:
+    {{- include "janusgraph.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "janusgraph.selectorLabels" . | nindent 6 }}
+  policyTypes:
+    - Ingress
+  ingress:
+    - ports:
+        - protocol: TCP
+          port: {{ .Values.gremlinPort }}
+      from:
+        {{- with $policy.ingressFrom }}
+        {{- toYaml . | nindent 8 }}
+        {{- else }}
+        - podSelector: {}
+        {{- end }}
+{{- end }}

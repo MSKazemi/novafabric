@@ -21,9 +21,10 @@ import type { RunSort, StatusFilter } from './types';
 import { FIELD_EDGE } from '../../../../lib/fieldClass';
 import { FEATURE_CAPABILITY } from '../../../../lib/featureGate';
 import { useActionAvailability } from '../../../ui/ActionGateNote';
-import SavedViewDetails, { idWithheld, viewsDirNote, viewsDirOption } from './SavedViewDetails';
+import SavedViewDetails, { idWithheld, viewsDirNote, viewsDirOption, viewRemoveCommand } from './SavedViewDetails';
 import PartNotice from '../../../ui/PartNotice';
 import CliEquivalent from '@/components/ui/CliEquivalent';
+import ConfirmDialog from '@/components/ui/ConfirmDialog';
 import { novaCommand, orPlaceholder, placeholder } from '../../../../lib/shell';
 
 /** The shape the pre-D4 local views stored (E2). */
@@ -61,6 +62,9 @@ export default function RunsSavedViewsBar({
   // The server view whose record is open (`nova view show`), by id; one at a time.
   const [shownId, setShownId] = useState<string | null>(null);
   const detailsId = useId();
+  // A server view is a file that others read too, so deleting one is asked first.
+  const [deleting, setDeleting] = useState<ServerSavedView | null>(null);
+  const nameRef = useRef<HTMLInputElement>(null);
 
   // #283: when /api/version says /api/views is not mounted, saving and
   // deleting server views are not offered at all (no call to an absent route):
@@ -147,6 +151,7 @@ export default function RunsSavedViewsBar({
     setMessage(null);
     try {
       await api.deleteView(v.view_id);
+      setMessage({ tone: 'info', text: `Deleted view "${v.name}".` });
       reload();
     } catch (e) {
       setMessage({ tone: 'error', text: (e as Error).message });
@@ -187,8 +192,8 @@ export default function RunsSavedViewsBar({
             >{shownId === v.view_id ? '▾' : '▸'}</button>
             <button
               type="button"
-              onClick={() => removeServer(v)}
-              title={idWithheld(v) ? `Delete view "${v.name}"` : `Delete view "${v.name}". CLI equivalent: ${novaCommand('nova view rm', { args: [v.view_id], options: [viewsDirOption(server.viewsDir)] })}`}
+              onClick={() => setDeleting(v)}
+              title={idWithheld(v) ? `Delete view "${v.name}"` : `Delete view "${v.name}". CLI equivalent: ${viewRemoveCommand(v.view_id, server.viewsDir)}`}
               aria-label={`Delete view ${v.name}`}
               className={`${pillControl} text-[var(--color-text-faint)] hover:text-[var(--color-status-failure)]`}
             >×</button>
@@ -217,6 +222,7 @@ export default function RunsSavedViewsBar({
           </span>
         )}
         <input
+          ref={nameRef}
           value={name}
           onChange={e => setName(e.target.value)}
           onKeyDown={e => e.key === 'Enter' && void save()}
@@ -237,6 +243,21 @@ export default function RunsSavedViewsBar({
           )}
         >Save</button>
       </div>
+      {deleting && (
+        <ConfirmDialog
+          title={`Delete view "${deleting.name}"?`}
+          body="The saved view is removed from the server, for everyone who uses it."
+          confirmLabel="Delete"
+          tone="danger"
+          onConfirm={() => {
+            const v = deleting;
+            setDeleting(null);
+            // The button that opened the dialog leaves with its view.
+            void removeServer(v).then(() => nameRef.current?.focus());
+          }}
+          onCancel={() => setDeleting(null)}
+        />
+      )}
       {server.kind === 'ok' && name.trim() && (
         <CliEquivalent
           command={novaCommand('nova view save', {

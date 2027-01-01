@@ -9,6 +9,7 @@ import { FIELD_EDGE } from '../../../../lib/fieldClass';
 import UnsealedBadge from '../runs/UnsealedBadge';
 import { CAPSULE_PLACEHOLDER, MISSING_SEAL_WORDS, buildTrustChecks, logInclusionOk, missingSeal } from '../../trust/checks';
 import { novaCommand, pathWord } from '../../../../lib/shell';
+import { useCapsulePath } from '../../../../lib/useCapsulePath';
 import OperationStatus from '@/components/ui/OperationStatus';
 
 function CheckRow({ id, label, ok, why }: { id: string; label: string; ok: boolean | null | undefined; why?: string }) {
@@ -40,6 +41,23 @@ function CheckRow({ id, label, ok, why }: { id: string; label: string; ok: boole
   );
 }
 
+/** What to say when the signer is not one a CA anchor of the verifier vouches for. */
+function signerNote(r: CapsuleVerifyResult): { gap: string; text: string } | null {
+  if (r.identity_trust === 'self-asserted') {
+    return {
+      gap: 'the signer is self-asserted',
+      text: 'Signer not anchored: the signature shows that this key sealed the capsule, not whose key it is. Nothing the verifier trusts vouches for it.',
+    };
+  }
+  if (r.identity_trust === 'local-ca-pinned') {
+    return {
+      gap: 'the signer is only the local seal CA',
+      text: 'The signer chains to this installation’s own seal CA: continuity with it, not an external identity.',
+    };
+  }
+  return null;
+}
+
 /** The verdict in one sentence, for the status line: a partial check is not a pass. */
 function capsuleVerdict(r: CapsuleVerifyResult): string {
   const say = (verdict: string) => `Capsule verification${verdict}.`;
@@ -51,6 +69,7 @@ function capsuleVerdict(r: CapsuleVerifyResult): string {
     r.timestamp_ok === null ? 'the timestamp was not checked'
       : r.timestamp_trust === 'unanchored' ? 'the timestamp is not anchored' : null,
     logInclusionOk(r) === null ? 'the Merkle log inclusion was not checked' : null,
+    signerNote(r)?.gap,
   ].filter(Boolean);
   return say(gaps.length ? ` passed, but ${gaps.join(' and ')}` : ' passed');
 }
@@ -84,8 +103,10 @@ export default function CapsuleVerifyPanel({ runIds }: { runIds: string[] }) {
   const inputClass =
     `${FIELD_EDGE} text-xs rounded bg-[var(--color-bg-sunken)] px-2 py-1.5 font-mono focus:outline-none w-full`;
 
-  // `nova verify` takes a capsule directory; a run id is not one.
-  const cliCmd = novaCommand('nova verify', { args: [pathWord(null)] });
+  // `nova verify` takes a capsule directory, not a run id: read it for a listed or asked-for run.
+  const id = runId.trim();
+  const capsulePath = useCapsulePath(askedFor === id || runIds.includes(id) ? id : null);
+  const cliCmd = novaCommand('nova verify', { args: [pathWord(capsulePath)] });
   const reasons = new Map(result ? buildTrustChecks(result).map(c => [c.id, c.reason]) : []);
 
   return (
@@ -136,7 +157,7 @@ export default function CapsuleVerifyPanel({ runIds }: { runIds: string[] }) {
         </div>
       </div>
       <p className="text-[10px] text-[var(--color-text-faint)]">
-        Reproduces these checks offline. Replace {CAPSULE_PLACEHOLDER} with the run’s capsule directory.
+        Reproduces these checks offline.{!capsulePath && ` Replace ${CAPSULE_PLACEHOLDER} with the run’s capsule directory.`}
       </p>
 
       <OperationStatus busy={loading} name="Capsule verification" done={result ? capsuleVerdict(result) : null} />
@@ -200,6 +221,11 @@ export default function CapsuleVerifyPanel({ runIds }: { runIds: string[] }) {
                   why={reasons.get('log-inclusion')}
                 />
               </div>
+              {result.valid && signerNote(result) && (
+                <p className="text-[10px] text-[var(--color-status-pending)]">
+                  ⚠ {signerNote(result)?.text}
+                </p>
+              )}
               {result.timestamp_trust === 'unanchored' && (
                 <p className="text-[10px] text-[var(--color-status-pending)]">
                   ⚠ The token's time is not trusted: no TSA trust anchor (tsa_ca_certs) validated

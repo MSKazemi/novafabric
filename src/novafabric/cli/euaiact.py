@@ -181,15 +181,20 @@ def euaiact_export_cmd(
         table.add_column("status")
         table.add_column("logging_event_types")
         for rec in records:
+            # Cells are markup to Rich, and these come from the capsules.
+            event_types = rec.get("logging_event_type", []) + [
+                f"unverified {hint['event_type']} ({hint['basis']})"
+                for hint in rec.get("unverified_event_types", [])
+            ]
             table.add_row(
-                str(rec.get("run_id", ""))[:26],
-                str(rec.get("created_at", "")),
-                str(rec.get("status", ""))
+                escape(str(rec.get("run_id", ""))[:26]),
+                escape(rec.get("created_at", "")),
+                escape(rec.get("status", ""))
                 + (" (capture_incomplete)" if "capture_incomplete" in rec else ""),
-                ", ".join(rec.get("logging_event_type", [])),
+                escape(", ".join(event_types)),
             )
         console.print(table)
-        console.print(f"[dim]{_retention_line(cfg)}[/dim]")
+        console.print(f"[dim]{escape(_retention_line(cfg))}[/dim]")
     elif not output:
         typer.echo(payload)
 

@@ -46,6 +46,7 @@ import json
 import logging
 import os
 import sys
+import threading
 import types
 import weakref
 from collections import deque
@@ -77,6 +78,7 @@ from novafabric.capture.hooks._reply_blocks import (
 from novafabric.capture.hooks._sdk_streams import (
     REFUSAL_EXT,
     RESPONSE_STATUS_EXT,
+    RESPONSE_TRUNCATED_EXT,
     STREAM_ERROR_EVENT_EXT,
     is_raw_response_call,
 )
@@ -143,6 +145,7 @@ from novafabric.replay._contract import (
     tool_result_messages,
     tool_surface,
 )
+from novafabric.replay._deployed_agent import block_remote_agent_clients
 from novafabric.replay._errors import (
     ReplayDivergenceError,
     ReplayHubLookupUnservedError,
@@ -173,6 +176,7 @@ from novafabric.replay._hub_lookup import (
     is_hub_agent_registry_request,
     is_hub_model_lookup,
 )
+from novafabric.replay._live_reach import observe_live_reach
 from novafabric.replay._model_errors import (
     UnreconstructableError,
     is_recorded_model_error,
@@ -367,6 +371,17 @@ def _arguments_json(arguments: Any) -> str:
 
 def _well_formed_ref(ref: Any) -> bool:
     return isinstance(ref, dict) and isinstance(ref.get("name"), str) and bool(ref["name"])
+
+
+def _warn_truncated(surface: str, idx: int, record: dict[str, Any]) -> None:
+    """Say so when the reply about to be served is only the start of the recorded one."""
+    extensions = record.get("extensions")
+    reason = extensions.get(RESPONSE_TRUNCATED_EXT) if isinstance(extensions, dict) else None
+    if reason:
+        logger.warning(
+            "novafabric replay: the served reply of %s call #%d is incomplete: %s",
+            surface, idx + 1, reason,
+        )
 
 
 def _malformed_tool_call_refs(stored: dict[str, Any]) -> int:
@@ -1386,6 +1401,9 @@ class MockModelDispatcher:
         self._stream_helper_recorded = any(made_by_stream_helper(r) for r in model_calls)
         self._index: dict[str, int] = dict.fromkeys(self._queues, 0)
         self._global_index = 0
+        #: Held from reading a queue position to advancing it (:meth:`_queue_guard`).
+        self._queue_lock = threading.RLock()
+        self._queue_lock_pid = os.getpid()
         #: Global recorded position of each queue record (queue -> [position]).
         self._global_pos: dict[str, list[int]] = {q: [] for q in self._queues}
         for position, queue in enumerate(self._order):
@@ -1994,48 +2012,50 @@ class MockModelDispatcher:
         surface = MODEL_SURFACES[queue]
         payload = body if isinstance(body, (bytes, bytearray, str)) or body is None else None
         system = str(self._registry.gen_ai_system(url))
-        records = self._queues[queue]
-        self._skip_covered(queue)
-        idx = self._index[queue]
-        stream = False
-        if idx < len(records):
-            record = records[idx]
-            stream = recorded_streamed(record)
-            if payload is None and body is not None:
-                differs: dict[str, Any] | None = {
-                    "method": method.upper(), "system": system, "path": "",
-                    "differs": ["body"],
-                }
-            else:
-                differs = request_mismatch(
-                    record, method=method, url=url,
-                    body=bytes(payload) if isinstance(payload, bytearray) else payload,
-                    system=system,
-                )
-            if differs is not None:
-                _report_divergence(self._events, self._live_policy, ReplayWireRequestMismatchError(
-                    f"call #{idx + 1} to {surface} ({differs['method']} {system} "
-                    f"{differs['path']}) differs from the recorded request "
-                    f"({', '.join(differs['differs'])} differ"
-                    f"{'s' if len(differs['differs']) == 1 else ''}); "
-                    + ("refusing to serve it" if self._refuses_live
-                       else self._let_through("running the call live")),
-                    provider=provider,
-                    call_index=idx,
-                    model_call_id=record.get("model_call_id"),
-                    **differs,
-                ))
-                self._index[queue] += 1
-                self._global_index += 1
-                self._emit_let_through(provider=provider, surface=surface, system=system)
-                return None
-        record, error = self._take(
-            queue, stream=stream, asynchronous=asynchronous,
-            request=request_json(
-                payload.encode() if isinstance(payload, str) else bytes(payload or b"")
-            ) or None,
-            unservable=wire_unservable_reason,
-        )
+        with self._queue_guard():  # the check and the take: one record
+            records = self._queues[queue]
+            self._skip_covered(queue)
+            idx = self._index[queue]
+            stream = False
+            if idx < len(records):
+                record = records[idx]
+                stream = recorded_streamed(record)
+                if payload is None and body is not None:
+                    differs: dict[str, Any] | None = {
+                        "method": method.upper(), "system": system, "path": "",
+                        "differs": ["body"],
+                    }
+                else:
+                    differs = request_mismatch(
+                        record, method=method, url=url,
+                        body=bytes(payload) if isinstance(payload, bytearray) else payload,
+                        system=system,
+                    )
+                if differs is not None:
+                    error_type = ReplayWireRequestMismatchError
+                    _report_divergence(self._events, self._live_policy, error_type(
+                        f"call #{idx + 1} to {surface} ({differs['method']} {system} "
+                        f"{differs['path']}) differs from the recorded request "
+                        f"({', '.join(differs['differs'])} differ"
+                        f"{'s' if len(differs['differs']) == 1 else ''}); "
+                        + ("refusing to serve it" if self._refuses_live
+                           else self._let_through("running the call live")),
+                        provider=provider,
+                        call_index=idx,
+                        model_call_id=record.get("model_call_id"),
+                        **differs,
+                    ))
+                    self._index[queue] += 1
+                    self._global_index += 1
+                    self._emit_let_through(provider=provider, surface=surface, system=system)
+                    return None
+            record, error = self._take(
+                queue, stream=stream, asynchronous=asynchronous,
+                request=request_json(
+                    payload.encode() if isinstance(payload, str) else bytes(payload or b"")
+                ) or None,
+                unservable=wire_unservable_reason,
+            )
         if error is not None:  # never the case for a wire record; fail closed anyway
             raise error
         if not record:
@@ -2170,25 +2190,32 @@ class MockModelDispatcher:
         is reported as ``model_covered``, so it is neither served nor left over.
         """
         count = 0
-        for queue, records in self._queues.items():
-            covered = self._covered[queue]
-            for idx in range(self._index[queue], len(records)):
-                record = records[idx]
-                within = nested_within(record)
-                if idx in covered or within not in boundary_ids:
-                    continue
-                covered.add(idx)
-                self._global_covered.add(self._global_pos[queue][idx])
-                count += 1
-                self._events.emit(
-                    "model_covered",
-                    provider=QUEUE_PROVIDER[queue],
-                    queue=queue,
-                    call_index=idx,
-                    model_call_id=record.get("model_call_id"),
-                    within_tool_call_id=within,
-                )
+        with self._queue_guard():
+            for queue, records in self._queues.items():
+                covered = self._covered[queue]
+                for idx in range(self._index[queue], len(records)):
+                    record = records[idx]
+                    within = nested_within(record)
+                    if idx in covered or within not in boundary_ids:
+                        continue
+                    covered.add(idx)
+                    self._global_covered.add(self._global_pos[queue][idx])
+                    count += 1
+                    self._events.emit(
+                        "model_covered",
+                        provider=QUEUE_PROVIDER[queue],
+                        queue=queue,
+                        call_index=idx,
+                        model_call_id=record.get("model_call_id"),
+                        within_tool_call_id=within,
+                    )
         return count
+
+    def _queue_guard(self) -> threading.RLock:
+        """The lock on the reply queues: parallel calls must not share a position."""
+        if self._queue_lock_pid != os.getpid():  # a fork can copy it held
+            self._queue_lock, self._queue_lock_pid = threading.RLock(), os.getpid()
+        return self._queue_lock
 
     def _skip_covered(self, queue: str) -> None:
         covered = self._covered[queue]
@@ -2466,6 +2493,18 @@ class MockModelDispatcher:
         request: dict[str, Any] | None = None,
         unservable: Callable[[dict[str, Any]], str | None] | None = None,
     ) -> tuple[dict[str, Any], BaseException | None]:
+        """:meth:`_take_next` as one step: no other thread reads the same position."""
+        with self._queue_guard():
+            return self._take_next(
+                queue, stream=stream, asynchronous=asynchronous, request=request,
+                unservable=unservable,
+            )
+
+    def _take_next(
+        self, queue: str, *, stream: bool, asynchronous: bool,
+        request: dict[str, Any] | None,
+        unservable: Callable[[dict[str, Any]], str | None] | None,
+    ) -> tuple[dict[str, Any], BaseException | None]:
         """The next recorded response on ``queue``; ``{}`` once a divergence is
         tolerated (``warn``). Raises under ``fail``, and for a queue with nothing left
         in any replay that sends no unanswered call: an empty reply made up for an
@@ -2535,6 +2574,7 @@ class MockModelDispatcher:
                 queue, idx, record, stream=stream, asynchronous=asynchronous
             )
             if stream and raised_mid_stream(record):
+                _warn_truncated(surface, idx, record)
                 return record, exc
             raise exc
         malformed = _malformed_tool_call_refs(record)
@@ -2584,6 +2624,7 @@ class MockModelDispatcher:
             stream=stream,
             asynchronous=asynchronous,
         )
+        _warn_truncated(surface, idx, record)
         if self._recorded_tool_names is not None:
             calls = undeclared_tool_calls(record, self._recorded_tool_names)
             if calls:
@@ -3579,6 +3620,10 @@ def install_from_env() -> None:
         or os.environ.get(LIVE_MODEL_CALLS_ENV) == LIVE_MODEL_CALLS_REFUSE
     )
     try:
+        # A remote agent has no recorded answer and a call would run it again, so its
+        # clients refuse, under every divergence policy. First: under ``warn`` the
+        # workload still runs when an install below fails.
+        block_remote_agent_clients()
         model_calls = json.loads(Path(model_path).read_text())
         tool_path = os.environ.get("NOVAFABRIC_REPLAY_TOOL_QUEUE_PATH", "")
         recorded_tools = json.loads(Path(tool_path).read_text()) if tool_path else []
@@ -3607,6 +3652,8 @@ def install_from_env() -> None:
             )
             tool_dispatcher.install()
             surfaces.extend(tool_dispatcher.installed_surfaces)
+        # What is neither served nor refused is named when the re-run reaches it.
+        observe_live_reach(events)
         if NetworkObserver(events).install():
             events.emit("network_observer_installed")
         # Native transports connect in native code, which the observer above cannot see:

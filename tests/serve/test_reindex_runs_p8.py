@@ -90,10 +90,65 @@ def test_is_idempotent(ctx: tuple[TestClient, Path]) -> None:
 # ---------------------------------------------------------------------------
 
 
+@pytest.fixture
+def unwatched(tmp_path: Path) -> tuple[TestClient, Path]:
+    """The app without its lifespan, so no background thread writes the runs index.
+
+    With the thread, a row could go before the reindex under test ran: a watcher
+    that indexes a capsule while its folder is being removed drops the row
+    (the test below), and a loaded machine made that overlap happen.
+    """
+    capsule_dir = tmp_path / "runs"
+    capsule_dir.mkdir()
+    app = create_app(
+        token=VALID_TOKEN, capsule_dir=capsule_dir, db_path=tmp_path / "r.db", static_dir=None
+    )
+    return TestClient(app), capsule_dir
+
+
+def test_a_watcher_that_reads_a_capsule_as_it_is_removed_drops_its_row(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The overlap that left a later prune with nothing to count; dropping is right."""
+    from novafabric.registry.runs_cache import count_cached_runs, ensure_runs_cache, index_runs
+    from novafabric.registry.store import get_connection, init_schema
+    from novafabric.serve import capsule_loader
+    from novafabric.serve.capsule_watcher import WatchdogBackend
+
+    capsule_dir = tmp_path / "runs"
+    capsule_dir.mkdir()
+    _write_capsule(capsule_dir, "run-vanishes")
+    conn = get_connection(tmp_path / "r.db")
+    init_schema(conn)
+    ensure_runs_cache(conn)
+    index_runs(capsule_dir, conn, incremental=False)
+    assert count_cached_runs(conn) == 1
+    content_rows = "SELECT COUNT(*) FROM capsule_docs WHERE run_id = 'run-vanishes'"
+    assert conn.execute(content_rows).fetchone()[0] > 0
+
+    load = capsule_loader.load_manifest_for_index
+
+    def load_then_remove(path: Path) -> dict[str, object]:
+        manifest = load(path)
+        shutil.rmtree(path)
+        return manifest
+
+    monkeypatch.setattr(capsule_loader, "load_manifest_for_index", load_then_remove)
+    # One event, as the watcher handles it; no observer is started.
+    watcher = WatchdogBackend.__new__(WatchdogBackend)
+    assert watcher._ingest_candidate(conn, capsule_dir / "run-vanishes") == 0
+    conn.commit()
+
+    assert count_cached_runs(conn) == 0
+    # No cache row is left for a prune to start from: the text goes with the row.
+    assert conn.execute(content_rows).fetchone()[0] == 0
+    conn.close()
+
+
 class TestOrphanPruning:
-    def test_default_run_keeps_orphans(self, ctx: tuple[TestClient, Path]) -> None:
+    def test_default_run_keeps_orphans(self, unwatched: tuple[TestClient, Path]) -> None:
         """Pruning is opt-in — a plain reindex must not delete index rows."""
-        client, capsule_dir = ctx
+        client, capsule_dir = unwatched
         _write_capsule(capsule_dir, "run-keep")
         _write_capsule(capsule_dir, "run-vanishes")
         client.post(
@@ -111,8 +166,8 @@ class TestOrphanPruning:
         assert body["pruned"] == 0
         assert body["total"] == 2  # orphan still listed
 
-    def test_prune_removes_only_the_orphan(self, ctx: tuple[TestClient, Path]) -> None:
-        client, capsule_dir = ctx
+    def test_prune_removes_only_the_orphan(self, unwatched: tuple[TestClient, Path]) -> None:
+        client, capsule_dir = unwatched
         _write_capsule(capsule_dir, "run-keep")
         _write_capsule(capsule_dir, "run-vanishes")
         client.post(
@@ -133,8 +188,8 @@ class TestOrphanPruning:
         ids = {r["run_id"] for r in listed["runs"]}
         assert ids == {"run-keep"}, "surviving capsule must stay indexed"
 
-    def test_prune_is_idempotent(self, ctx: tuple[TestClient, Path]) -> None:
-        client, capsule_dir = ctx
+    def test_prune_is_idempotent(self, unwatched: tuple[TestClient, Path]) -> None:
+        client, capsule_dir = unwatched
         _write_capsule(capsule_dir, "run-keep")
         payload = {"confirmed": True, "prune": True}
         client.post("/api/admin/reindex-runs", headers=AUTH_HEADERS, json=payload)

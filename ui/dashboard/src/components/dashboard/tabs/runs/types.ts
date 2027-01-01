@@ -59,5 +59,5 @@ export interface ValidationState {
   error: string | null;
 }
 
-export type StatusFilter = 'all' | 'running' | 'success' | 'failure' | 'error' | 'aborted';
+export type StatusFilter = 'all' | 'running' | 'success' | 'failure' | 'partial' | 'error' | 'aborted';
 export type RunSort = 'newest' | 'oldest' | 'longest' | 'shortest';

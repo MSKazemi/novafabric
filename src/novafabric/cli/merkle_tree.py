@@ -115,8 +115,9 @@ def merkle_tree_cmd(
         # node_type is rendered as plain text (no square brackets — rich would treat
         # "[seal-root]" as markup and strip it).
         console.print(
-            f"{indent}{mark} {node.node_type.value:<12} {node.hash_prefix} "
-            f"({node.verify_state.value}){label}"
+            f"{safe(indent)}{mark} {safe(format(node.node_type.value, '<12'))} "
+            f"{safe(node.hash_prefix)} "
+            f"({safe(node.verify_state.value)}){safe(label)}"
         )
 
     raise typer.Exit(1 if mismatch else 0)

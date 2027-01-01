@@ -401,6 +401,35 @@ def test_value_redaction_covers_every_prefixed_capsule_secret_rule() -> None:
     covered.add("api-key-field")
     for line in ('{"api_' + 'key": "NOTREAL0token1value"}', '"api' + 'Key": "NOTREAL0token1value"'):
         assert "NOTREAL" not in redact_line(line), line
+    # The HTTP credential carriers and webhook paths are line rules (v5, v9).
+    covered |= {"basic-auth-header", "cookie-header", "webhook-url-secret"}
+    for line in (
+        "Authorization: Basic " + "NOTREAL0token1value",
+        "Cookie: session=" + "NOTREAL0token1value",
+        "https://hooks.slack.com/services/" + "T000/B000/NOTREAL0token1value",
+    ):
+        assert "NOTREAL" not in redact_line(line), line
+    # Passwords given to a command, a `.pgpass` line and npmrc ``_auth`` are the capture side's
+    # own patterns (v32); the named ones are line rules.
+    covered |= {"curl-user-password", "mysql-password", "pgpass-line", "npmrc-auth",
+                "env-secret-value", "docker-auth"}
+    for line in (
+        "curl -sSu alice:" + "NOTREAL0token1value",
+        "mysql -u root -p" + "NOTREAL0token1value",
+        "localhost:5432:db:alice:" + "NOTREAL0token1value",
+        "//r.example/:_au" + "th=NOTREAL0token1value",
+        "DB_" + "PASS=NOTREAL0token1value",
+        '{"au' + 'th": "' + "NOTREAL0token1value" + '"}',
+    ):
+        assert "NOTREAL" not in redact_line(line), line
+    # So are cookies given to ``curl -b`` or held as data, and the ``sshpass`` password.
+    covered |= {"curl-cookie", "cookie-jar", "sshpass-password"}
+    for line in (
+        "curl -b 'sid=" + "NOTREAL0token1value" + "' https://h.example/",
+        "cookies={'session': '" + "NOTREAL0token1value" + "'}",
+        "sshpass -p " + "NOTREAL0token1value" + " ssh u@h",
+    ):
+        assert "NOTREAL" not in redact_line(line), line
     # An ``sk-`` key split by an apostrophe is a line rule of its own (v22).
     covered.add("split-api-key")
     assert "NOTREAL" not in redact_line("sk" + "-ab'" + "NOTREAL0token1value")

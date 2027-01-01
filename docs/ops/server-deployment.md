@@ -34,7 +34,7 @@ nova export-evidence ~/.novafabric/capsules/01HX.../ \
 ```
 
 The local SQLite registry is created automatically at
-`~/.novafabric/registry.db` on first use.
+`$NOVAFABRIC_HOME/registry.db` (by default under `~/.novafabric`) on first use.
 
 > **Changed in v0.99.0.** The default install is 113 MB / 42 packages instead of
 > 412 MB / 50 — `duckdb`, `pyarrow`, `python-louvain` and `clickhouse-connect`
@@ -75,6 +75,14 @@ routes read and write the same local files with either backend:
 | Run list (runs cache), assets, evaluation results, lineage | SQLite `registry.db` (`db_path`, `NOVAFABRIC_SERVER_DB_PATH`) |
 | API keys, roles, organizations, workspaces, SCIM users, webhooks, usage | the same `registry.db` |
 | Run metadata (`runs`, with row-level security) | the MetadataStore that `NOVAFABRIC_METADATA_BACKEND` selects, but an upload adds **no row**: it is written only for a caller with a tenant, and no credential carries one ([Tenancy and isolation](server-admin-guide.md#4-tenancy-and-isolation)) |
+
+**An upload adds no lineage.** `POST /v0/capsules` stores the capsule, its `lineage.jsonl` included,
+and writes no lineage rows. `/v0/lineage` answers from the rows in the server's `registry.db`: those
+written by a capture that used the same database, or by `nova lineage import`. For a run that was
+only uploaded it answers `known: false`, or `known: null` to a caller limited to a workspace. To add
+such runs, run `nova lineage import <capsule directory>` on the server host, with
+`NOVAFABRIC_DB_PATH` naming the server's database. With the S3 capsule store there is no server
+directory to import from: import from your own copy of the capsule.
 
 With `--backend postgres` the server checks the registry schema in Postgres when it starts and
 on `/readyz`, reports not ready when Postgres is down, and accepts `--workers` above 1. All
@@ -244,7 +252,7 @@ oidc:
   `kid` is not in the cache triggers a re-fetch, but the server fetches at most
   once every 30 s (failed fetches included), so a key the IdP has just rotated
   in is picked up within 30 s; flush the cache (below) to pick it up at once.
-- OIDC is configured **in YAML only** — there are no OIDC environment variables.
+- OIDC is configured **in YAML only** — no environment variable configures OIDC sign-in.
 
 ### Login from the CLI
 
@@ -446,7 +454,7 @@ deployment tiers.
 | *(stock)* | `nova server start`, no `--insecure`. Terminate TLS at the ingress. |
 | `mode: dashboard` | `nova serve`. A pod must bind `0.0.0.0` for its Service and probes, and `nova serve` refuses a non-loopback bind without `--insecure` (exit 2), so **`helm template` refuses to render** `mode: dashboard` unless `serve.insecure: true` and the acknowledgement below are also set — rather than rendering a pod that crash-loops. Terminate TLS at the ingress in front of it. |
 | `serve.insecure: true` | **`helm template` fails** unless `serve.acknowledgeInsecureExposure` is set to `i-accept-serving-evidence-over-plain-http`. |
-| upgrading from < v0.102.0 | **fails** until `upgradeAcknowledged: true`; the message carries the exact values that restore the old behaviour. |
+| upgrading from < v0.102.0 | **fails** until `upgradeAcknowledged: true`; the message carries the exact values that restore the old behaviour. Charts up to 0.129.0 fail on every upgrade without it, and so does a render that cannot read the running Deployment (`helm template --is-upgrade`, `helm upgrade --dry-run=client`). |
 
 The dashboard is **not** read-only and has not been since v0.8 — it exposes
 `DELETE /api/runs/{id}`, `POST /api/compliance/pii/erase`, `POST /api/seal/{id}/bypass` and
@@ -588,8 +596,8 @@ database migration since that release. Steps and local usage: the chart README's
 
 Runs the multi-user REST API (`nova server start`, OIDC/RBAC over Postgres)
 instead of the dashboard. Auth is **on** by default: configure OIDC through the
-`oidc:` block of a mounted `server.yaml` (there are no OIDC environment
-variables), or the server generates a local bearer token
+`oidc:` block of a mounted `server.yaml` (no environment variable configures
+OIDC sign-in), or the server generates a local bearer token
 (`--insecure-no-auth` is never used). Migrations always upgrade to the packaged
 schema **head** — the server refuses to start when stamped behind head, so a
 pinned-below revision breaks the deploy.
@@ -727,7 +735,7 @@ In server mode the chart's readiness/liveness probes hit `/readyz` and `/livez`
 schema-skew. The bundled evaluation Postgres reports ready only once it accepts TCP
 connections (`pg_isready -h 127.0.0.1`), not while its first-start init server is
 listening on the Unix socket alone. Provide OIDC config as a mounted `server.yaml` (the `oidc:` block) —
-`extraEnv` cannot enable OIDC, because no OIDC environment variables exist.
+`extraEnv` cannot enable OIDC, because no environment variable configures OIDC sign-in.
 
 ---
 
@@ -794,7 +802,9 @@ flowchart TD
     R["Request with<br/>Authorization: Bearer …"] --> K{"API key<br/>(nvfk_…)?"}
     K -- valid --> OK["authenticated"]
     K -- "not an API key" --> O{"OIDC configured?<br/>oidc.issuer_url + audience"}
-    O -- yes --> J["verify JWT against<br/>the IdP's JWKS"]
+    O -- yes --> N{"offline key set and<br/>iss = nova-offline?"}
+    N -- yes --> T
+    N -- no --> J["verify JWT against<br/>the IdP's JWKS"]
     J --> OK
     O -- no --> F{"JWT-shaped and server started with<br/>NOVAFABRIC_OFFLINE_KEY_PATH?"}
     F -- yes --> T["verify offline ed25519 token<br/>+ revocation record"]
@@ -973,19 +983,28 @@ refused with a `400`.
 - It also removes **all** of the subject's workspace and organization
   memberships, each audited as `revoke_membership`. Reactivation does not put
   them back; grant them again. (**Experimental.**)
-- De-provisioning matches an OIDC token when its `sub` equals the SCIM `userName`;
-  users deactivated before memberships were removed this way keep their old
+- De-provisioning matches a credential when its subject (the `sub` of a token, the
+  owner of an API key) equals the SCIM `userName`, or, for a subject that is no
+  stored `userName`, the SCIM `externalId` (below).
+  Users deactivated before memberships were removed this way keep their old
   memberships until you remove them.
 - `active: false` also makes every OIDC token whose `sub` is that `userName`,
   every offline token (`nova server issue-token`) and every API key (`nova server
   api-key create`) whose subject or owner is that `userName` fail with `401`,
   including credentials minted with their own roles, which never read
-  `role_assignments`. The `sub` match is exact: if your IdP puts a value in
-  `sub` that differs from the SCIM `userName`, the server cannot link the two,
-  so disable the account at the IdP as well. Re-activating the user
+  `role_assignments`. Re-activating the user
   (`active: true`) makes them valid again until they expire; revoke them with
   `nova server revoke-token` or `nova server api-key revoke` if they should
   stay dead.
+- Some identity providers put another value than the `userName` in `sub`, and
+  roles and API keys are then given to that value. An OIDC token, offline token or
+  API key whose subject is no stored `userName` is also refused when every user
+  with that `externalId` is deactivated or deleted; an active user with the same
+  `externalId` lets it through. Both matches are exact. Have the IdP send the
+  value it puts in `sub` as `externalId`; a `PUT` without `externalId` clears it
+  and the link with it. If `sub` is neither value, the server cannot link the
+  two, so disable the account at the IdP as well. A user deleted before this
+  match existed left no `externalId` behind. (**Experimental.**)
 - A hard `DELETE` blocks the subject the same way: it leaves a tombstone row
   (table `scim_user_tombstones`, created with the other SCIM tables), so the
   deleted `userName`'s OIDC tokens, offline tokens and API keys keep failing with `401`.
@@ -1004,6 +1023,9 @@ refused with a `400`.
   keeps its roles. The same holds for a Group `PATCH`, `PUT` or `DELETE` whose
   membership change would revoke the last admin: it is refused with `409`
   before the group changes, and for creating the last admin as an inactive user.
+  An admin role given to a user's `externalId` counts too: a deactivation, delete,
+  inactive create or `externalId` change that would refuse the only admin that way
+  is the same `409`.
   A `PATCH` applies all of its operations or none.
   The admin role of a de-provisioned subject does not count as another admin, and
   revoking it is never refused.
@@ -1043,7 +1065,7 @@ their defaults:
 ```yaml
 backend: sqlite          # "sqlite" (default) or "postgres"
 db_path: null            # SQLite registry for every server table (orgs, workspaces, roles,
-                         # API keys, SCIM, usage, webhooks); null = ~/.novafabric/registry.db
+                         # API keys, SCIM, usage, webhooks); null = $NOVAFABRIC_HOME/registry.db
 host: "127.0.0.1"
 port: 7433
 
@@ -1105,8 +1127,8 @@ ignored with a warning in the log. TLS paths or a step-up age without the block'
 
 **Secrets come from the environment only:** `NOVAFABRIC_POSTGRES_DSN`,
 `NOVAFABRIC_OFFLINE_KEY_PATH`, `NOVAFABRIC_SCIM_TOKEN`, `NOVAFABRIC_SERVER_TOKEN`
-(pins the local bearer token). If you put `postgres_dsn` or `offline_key_path` in
-the YAML file it is dropped silently — no warning is logged.
+(pins the local bearer token). If you put `postgres_dsn`, `offline_key_path`, `scim_token` or `local_token` in the YAML file it is
+ignored, and the server logs a warning naming the key.
 
 ---
 
@@ -1208,6 +1230,14 @@ What changes with `backend: s3`:
   per server process. It does not cover the list, and it bounds the number of
   copies, not their size. Env override:
   `NOVAFABRIC_SERVER_CAPSULE_STORE_MAX_CONCURRENT_DOWNLOADS`.
+- **Temporary copies of a killed server.** A request removes its copy when it
+  ends. A copy that a killed process left in the spool directory of the capsule
+  directory is removed at a later server start, once it is more than an hour
+  old.
+- **Asset promotion does not read the bucket.** The count of unsafe redaction
+  skips that a promotion gives the policy is taken from the local capsule
+  directory only. For a consuming capsule that is only in the bucket, the count
+  is unknown (`unsafe_skips` is `null`).
 - **Refused with `501 unsupported_with_object_store`:** delete and bulk delete,
   score submission, replay, registration suggestions and usage reports.
 - The server refuses to start with storage quotas or usage metering configured,
@@ -1243,8 +1273,12 @@ What changes with `backend: s3`:
 
 An upload writes its files first and its commit object last. If it stops in between, the files
 stay under `<prefix>/blobs/<run_id>/` without a commit. They are never served. No `nova` command
-lists or removes them (**planned**). This script lists them; it only reads, with the same
-credentials as the server, and needs list access only:
+lists or removes them (**planned**). The server does not delete them when an upload fails: a file's
+key carries its SHA-256, so another upload of the same files, such as a client's retry, may name
+them in its commit. A failed upload logs `capsule_store_publish_failed` with the folder, and one
+that lost to another upload of the same run id logs `capsule_store_publish_lost`. This script lists
+the runs that have no commit; it only reads, with the same credentials as the server, and needs
+list access only:
 
 ```python
 from datetime import datetime, timedelta, timezone
@@ -1355,6 +1389,8 @@ Env overrides: `NOVAFABRIC_SERVER_INGEST_MAX_UPLOAD_BYTES`,
 - A member name of more than 4,096 characters or 32 path segments is
   `422 unsafe_member_name`. An archive whose names make more directories than
   `zip_max_entries`, listed or not, is `422 entry_count`. Nothing is stored.
+- An archive's central directory may take at most 512 bytes for each of `zip_max_entries`
+  (5 MB with the default), checked before it is read; a larger one is `422 entry_count`.
 - Uploads larger than 256 MiB now require explicit operator config — raise
   `max_upload_bytes`, or set any key to `0` to disable that limit
   (escape hatch, discouraged).

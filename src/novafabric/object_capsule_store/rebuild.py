@@ -68,8 +68,8 @@ def require_durable_source(adapter: WormAdapter) -> None:
         raise RebuildSourceError(
             "the 'local' backend is an in-memory test adapter that is empty in a new "
             "process, so a rebuild from it can only find 0 capsules. Rebuild from the "
-            "WORM store that holds the chain log: --backend s3|minio|ceph_rgw|"
-            "azure_blob|gcs (configured through that backend's environment)."
+            "WORM store that holds the chain log: --backend s3|minio|ceph_rgw "
+            "(configured through that backend's environment)."
         )
 
 

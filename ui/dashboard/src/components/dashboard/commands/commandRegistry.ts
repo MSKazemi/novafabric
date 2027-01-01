@@ -859,8 +859,9 @@ const CURATED_COMMANDS: readonly CommandDef[] = [
     journey: 'infra',
     description: 'Disaster recovery: rebuild the metadata database from the WORM object store\'s manifest chain log (checkpoint + delta replay). The in-memory `local` backend is refused — rebuild from the store that holds the chain log.',
     fields: [
-      // Empty, not the CLI's `local` default, which the command refuses.
-      { key: 'backend', label: '--backend', type: 'select', options: ['', 's3', 'minio', 'ceph_rgw', 'azure_blob', 'gcs'], defaultValue: '', hint: 'WORM backend holding the chain log (env NOVA_OCS_BACKEND). `local` is an in-memory test adapter and exits 2.' },
+      // Empty, not the CLI's `local` default, which the command refuses. `azure_blob` and `gcs`
+      // have no bucket setting yet, so neither can run.
+      { key: 'backend', label: '--backend', type: 'select', options: ['', 's3', 'minio', 'ceph_rgw'], defaultValue: '', hint: 'WORM backend holding the chain log (env NOVA_OCS_BACKEND). `local` is an in-memory test adapter and exits 2.' },
       { key: 'prefix', label: '--prefix', type: 'text', hint: 'Tenant or tenant/run_id prefix to scan (empty = all tenants).' },
       { key: 'target-db', label: '--target-db', type: 'text', hint: 'Output SQLite database. Default: nova-metadata-rebuild.db.' },
     ],

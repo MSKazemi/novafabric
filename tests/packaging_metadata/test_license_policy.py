@@ -358,6 +358,22 @@ def test_declaration_corrects_wrong_upstream_metadata() -> None:
     assert noted and "owlrl" in noted[0]
 
 
+@pytest.mark.parametrize(("declared", "licence"), [("B", "MPL-2.0"), ("A", "MIT")])
+def test_a_declaration_cannot_carry_a_later_release_into_tier_d(
+    declared: str, licence: str
+) -> None:
+    """The declaration was written for an earlier release of the package."""
+    item = _resolved("dep", "D", "Hippocratic License")
+    declarations = {
+        "dep": gate.Declaration(
+            package="dep", license_id=licence, tier=declared, justification="x" * 25
+        )
+    }
+    blocking, noted = gate.evaluate([item], declarations)
+    assert len(blocking) == 1 and "Tier D" in blocking[0]
+    assert not noted
+
+
 def test_tier_a_needs_no_paperwork() -> None:
     blocking, noted = gate.evaluate([_resolved("nice", "A")], {})
     assert not blocking and not noted

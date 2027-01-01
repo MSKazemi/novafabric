@@ -16,6 +16,10 @@ import CapabilityGate from '../../../ui/CapabilityGate';
 import { FEATURE_CAPABILITY } from '../../../../lib/featureGate';
 import { FIELD_EDGE } from '../../../../lib/fieldClass';
 import { useSpokenEnd } from '@/components/ui/useStartAnnouncement';
+import { wholePercent } from '../../../../lib/chartFormat';
+import { useCapsulePath } from '../../../../lib/useCapsulePath';
+import { novaCommand, pathWord } from '../../../../lib/shell';
+import CliEquivalent from '../../../ui/CliEquivalent';
 
 const VERDICT_TONE: Record<RadarVerdict, BadgeTone> = {
   attested: 'success',
@@ -58,6 +62,9 @@ function TrustRadarPanelBody({ runIds }: { runIds: string[] }) {
   // The id the result on screen was asked for: hidden once the field names another.
   const [askedFor, setAskedFor] = useState('');
   const result = askedFor === runId.trim() ? radar.result : null;
+  // Read once the field names a listed run, or the one asked for.
+  const id = runId.trim();
+  const capsulePath = useCapsulePath(askedFor === id || runIds.includes(id) ? id : null);
   useSpokenEnd(radar.pending, radar.result && !radar.error ? `Trust radar: ${radar.result.verdict}.` : null);
   const ask = () => {
     const id = runId.trim();
@@ -72,7 +79,6 @@ function TrustRadarPanelBody({ runIds }: { runIds: string[] }) {
       title="Trust Radar"
       capBadge="ADR-0173"
       subtitle="Which trust guarantees this capsule can actually evidence. An unverifiable guarantee reads n/a — never fail."
-      cli="nova trust-radar --capsule CAPSULE_DIR"
       form={(submit) => (
         <SuggestInput
           aria-label="Run ID for the trust radar"
@@ -90,6 +96,7 @@ function TrustRadarPanelBody({ runIds }: { runIds: string[] }) {
       pending={radar.pending}
       error={radar.error}
     >
+      <CliEquivalent command={novaCommand('nova trust-radar', { options: [['--capsule', pathWord(capsulePath)]] })} />
       {result && (
         <div className="space-y-3">
           <div className="flex items-center gap-2">
@@ -130,7 +137,7 @@ function TrustRadarPanelBody({ runIds }: { runIds: string[] }) {
                   <tr key={axis.key} className="border-b border-[var(--color-border)] last:border-0">
                     <td className="py-1 text-[var(--color-text)]">{axis.label}</td>
                     <td className="py-1 text-right tabular-nums text-[var(--color-text-muted)]">
-                      {axis.value === null ? '—' : `${Math.round(axis.value * 100)}%`}
+                      {axis.value === null ? '—' : `${wholePercent(axis.value)}%`}
                     </td>
                     <td className="py-1 text-right">
                       <Badge tone={AXIS_STATE_TONE[axis.state] ?? 'neutral'}>

@@ -230,7 +230,8 @@ Follow the [Backup & Restore Runbook](backup-restore.md) — do not improvise:
 - To rehearse a single-host recovery without touching production, run the restore
   drill (runbook §1.8).
 - **A restore is not done until verification passes** (`nova doctor
-  --check-storage`, `nova seal log verify`, `nova ledger verify`,
+  --check-storage`, `nova seal log verify`, `nova ledger verify <capsule-dir>` (only for capsules anchored with
+  `nova ledger anchor`; others exit 10),
   spot-check `nova validate`).
 
 ---

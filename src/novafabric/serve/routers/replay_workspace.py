@@ -70,6 +70,7 @@ from novafabric._capsule_fs import (
     open_capsule_file,
     pin_capsule_root,
 )
+from novafabric.serve import off_loop
 from novafabric.serve.capsule_loader import load_capsule_manifest
 from novafabric.serve.safe_errors import client_error_text
 
@@ -911,20 +912,23 @@ def build_replay_workspace_router(
         responses={200: {"model": ReplayabilityResponse}},
         response_model=None,
     )
-    # A plain ``def``: FastAPI runs it in the threadpool, off the event loop.
-    def get_replayability(run_id: str, request: Request) -> dict[str, Any]:
+    async def get_replayability(run_id: str, request: Request) -> dict[str, Any]:
         from novafabric.serve.authz import held_credential  # noqa: PLC0415
         from novafabric.serve.shown_paths import full_paths, shown_fields  # noqa: PLC0415
 
-        cdir = resolve_capsule(run_id, capsule_dir)
+        cdir = await off_loop.in_thread(resolve_capsule, run_id, capsule_dir)
         held = held_credential(request)
         find = resolve_run_or_replay
-        view = replayability_view(
-            run_id,
-            cdir,
-            held_scope=None if held is None else held.scope,
-            opens=None if find is None else lambda replay_id: find(replay_id, capsule_dir),
-        )
+        # The view parses the manifest, so it takes its turn with the other readers.
+        async with off_loop.manifest_turn(request, cdir):
+            view = await off_loop.in_thread(
+                lambda: replayability_view(
+                    run_id,
+                    cdir,
+                    held_scope=None if held is None else held.scope,
+                    opens=None if find is None else lambda replay_id: find(replay_id, capsule_dir),
+                )
+            )
         full = full_paths(request)
         view["recorded_replays"] = [
             shown_fields(replay if full else _without_run_text(replay), "replay_dir", full=full)

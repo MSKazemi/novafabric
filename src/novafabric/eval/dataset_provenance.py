@@ -50,6 +50,7 @@ What counts as unreadable, so that a facet cannot be shaped to slip past the gat
 
 from __future__ import annotations
 
+import difflib
 import json
 import logging
 import os
@@ -164,12 +165,22 @@ class ContaminationRegistry(BaseModel):
     def from_path(cls, path: Path) -> ContaminationRegistry:
         """Load a registry file. Raises ``ValueError`` (incl. a duplicate key) on bad input.
 
-        A file with neither list is refused: a misspelled key would otherwise load
-        as an empty registry and report every dataset clean.
+        A file with neither list is refused, and so is a misspelling of a list the
+        file lacks: it would otherwise be ignored and its datasets reported clean.
+        Any other key is metadata.
         """
         data = _loads_strict(path.read_text(encoding="utf-8"))
-        if isinstance(data, dict) and not {"contaminated", "superseded"} & data.keys():
-            raise ValueError("registry has neither a 'contaminated' nor a 'superseded' list")
+        if isinstance(data, dict):
+            lists = ("contaminated", "superseded")
+            for key, value in data.items():
+                if key in lists or not isinstance(value, list):
+                    continue
+                for name in difflib.get_close_matches(key.lower(), lists, n=1, cutoff=0.8):
+                    # "superseded_at" is a name of its own, not a slip of the pen.
+                    if name not in data and abs(len(key) - len(name)) <= 2:
+                        raise ValueError(f"unknown key {key[:80]!r}: did you mean '{name}'?")
+            if not set(lists) & data.keys():
+                raise ValueError("registry has neither a 'contaminated' nor a 'superseded' list")
         return cls.model_validate(data)
 
     def resolve(self, facet: DatasetProvenanceFacet) -> Status:

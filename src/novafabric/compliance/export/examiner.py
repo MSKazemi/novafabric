@@ -1012,7 +1012,11 @@ class ISO42001Exporter:
                 ) or left_out_reason(child) == NO_MANIFEST:
                     omit(child, "no capsule.yaml")
                 continue
-            data = _bounded_yaml.safe_load(capsule_text)
+            try:
+                data = _bounded_yaml.safe_load(capsule_text)
+            except (yaml.YAMLError, ValueError, RecursionError):
+                omit(child, "capsule.yaml cannot be read as YAML")
+                continue
             if not isinstance(data, dict):
                 omit(child, "capsule.yaml is not a YAML mapping")
                 continue

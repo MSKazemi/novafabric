@@ -1,0 +1,28 @@
+# The gateway collector asks a sender for no authentication. This admits pods of the
+# novafabric namespace only (Fluent Bit among them). A sender or a scraper in another
+# namespace needs its own entry under `from`. Enforced only if the cluster's CNI
+# plugin implements NetworkPolicy.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: novafabric-gateway-collector
+  namespace: novafabric
+  labels:
+    app.kubernetes.io/name: novafabric
+    app.kubernetes.io/component: gateway-collector
+spec:
+  podSelector:
+    matchLabels:
+      app: novafabric-gateway-collector
+  policyTypes:
+    - Ingress
+  ingress:
+    - ports:
+        - protocol: TCP
+          port: 4317
+        - protocol: TCP
+          port: 4318
+        - protocol: TCP
+          port: 8888
+      from:
+        - podSelector: {}

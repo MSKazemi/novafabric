@@ -393,6 +393,33 @@ _SAMPLES = {
     "api-key-field": ('{"api' + 'Key": "', ALNUM40[:28]),
     "split-bearer-token": ("Authorization: Bearer ab'", ALNUM40[:28]),
     "split-api-key": ("", "sk" + "-ab'" + ALNUM40[:28]),
+    "langsmith-api-key": ("", "lsv2" + "_pt_" + ALNUM40),
+    "github-app-installation-token": (
+        "", "ghs" + "_123456_eyJ" + ALNUM40[:20] + ".eyJ" + ALNUM40[20:] + "." + ALNUM40[:28]
+    ),
+    "npm-token": ("", "npm" + "_" + ALNUM40[:36]),
+    "pypi-token": ("", "pypi-" + "AgE" + ALNUM40 + ALNUM40[:20]),
+    "databricks-token": ("", "da" + "pi" + HEX64[:32]),
+    "sendgrid-api-key": ("", "SG" + "." + ALNUM40[:22] + "." + (ALNUM40 * 2)[:43]),
+    "google-oauth-client-secret": ("", "GOC" + "SPX-" + ALNUM40[:28]),
+    "google-oauth-access-token": ("", "ya29" + "." + ALNUM40),
+    "vault-token": ("", "hvs" + "." + ALNUM40),
+    "age-secret-key": ("", "AGE-SECRET-" + "KEY-1" + "QPZRY9X8GF2TVDW0S3JN54KHCE6MUA7L" * 2),
+    "xai-api-key": ("", "xai" + "-" + ALNUM40 * 2),
+    "openai-userless-key": ("", "sk-" + "None-" + ALNUM40),
+    "basic-auth-header": ("Authorization: Basic ", "dXNlcjpwYXNzd29yZA" + ALNUM40[:14]),
+    "cookie-header": ("Cookie: sid=", ALNUM40[:28]),
+    "telegram-bot-token": ("https://api.telegram.org/bot", "123456789:" + ALNUM40[:35]),
+    "webhook-url-secret": ("https://hooks.slack.com/services/", "T000/B000/" + ALNUM40[:24]),
+    "curl-user-password": ("curl -u alice:", ALNUM40[:28]),
+    "curl-cookie": ("curl -b sid=", ALNUM40[:28]),
+    "cookie-jar": ("cookies={'session': '", ALNUM40[:28]),
+    "sshpass-password": ("sshpass -p ", ALNUM40[:28]),
+    "mysql-password": ("mysql -h db -p", ALNUM40[:28]),
+    "pgpass-line": ("localhost:5432:db:alice:", ALNUM40[:28]),
+    "env-secret-value": ("DB_PASS=", ALNUM40[:28]),
+    "docker-auth": ('{"au' + 'th": "', "dXNlcjpwYXNzd29yZGFiY2RlZmdo"),
+    "npmrc-auth": ("//r.example/:_au" + "th=", ALNUM40[:28]),
 }
 
 # SGR, erase, cursor, two-byte, charset, strings (OSC/DCS), shift-in, 8-bit CSI.
@@ -414,6 +441,8 @@ def test_every_rule_through_every_sequence() -> None:
         tail = "@h/0" if rule_id in ("url-password", "url-token-userinfo") else ""
         tail = "%40h" if rule_id == "encoded-url-password" else tail
         tail = '"}' if rule_id in ("password-field", "credential-field", "api-key-field") else tail
+        tail = '"}' if rule_id == "docker-auth" else tail
+        tail = "'}" if rule_id == "cookie-jar" else tail
         for sequence in _SEQUENCES:
             # A shape-only key is not joined across a cursor movement.
             parted = rule_id in _SHAPE_ONLY and sequence == "\x1b[5C"

@@ -184,6 +184,39 @@ prints `NOT CHECKED`, or fails with `--require-isolation`.
 The demo's receiver is a stand-in, so this does not replace the live check above. On 2026-12-24 it
 passed from a built wheel on one Linux machine, with the first run cut off from the network.
 
+## Run it yourself, with the released wheel
+
+A run by someone who did not write this is worth more than ours. It needs no model key and costs
+nothing; the machine is the one described in [Run it](#run-it). The scripts and the demo come from
+the release's tag, NovaFabric itself from the wheel on PyPI:
+
+```bash
+git clone --depth 1 --branch v0.129.0 https://github.com/MSKazemi/novafabric ~/novafabric-v0.129.0
+python3 -m venv ~/nova-download
+~/nova-download/bin/pip download --no-deps novafabric==0.129.0 --dest ~/nova-release
+cd ~/novafabric-v0.129.0
+python3 integrations/langfuse/live/check.py --work ~/nova-langfuse-live \
+  --nova-wheel ~/nova-release/novafabric-0.129.0-py3-none-any.whl
+python3 integrations/langfuse/live/demo_from_wheel.py --work ~/nova-langfuse-demo-check \
+  --nova-wheel ~/nova-release/novafabric-0.129.0-py3-none-any.whl
+```
+
+The first script is the one that gives a real trace and a capsule: its `coexist` check prints a
+`NOTE` line per run with the Langfuse trace id and the capsule's run id. The second one runs the
+offline demo with no network, where the machine allows it (it prints `NOT CHECKED` where not).
+
+To report it, open a [GitHub issue](https://github.com/MSKazemi/novafabric/issues) with the `PASS`,
+`FAIL` and `NOTE` lines of both scripts, the operating system, processors and memory, the Docker and
+Compose versions, and anything on this page that was wrong or unclear. A `FAIL` is as useful as a
+`PASS`. Do not attach the work folder: it holds the made-up credentials.
+
+To clean up, see [what it starts and what it leaves](#what-it-starts-and-what-it-leaves), then
+delete `~/nova-langfuse-live`, `~/nova-langfuse-demo-check`, `~/nova-release`, `~/nova-download` and
+`~/novafabric-v0.129.0`.
+
+The recorded run of 2026-12-30 built NovaFabric from source. No run with the released wheel, and no
+run by anyone outside the project, is recorded yet.
+
 ## Licences of what it downloads
 
 NovaFabric does not contain or redistribute any of this. The script downloads it from its

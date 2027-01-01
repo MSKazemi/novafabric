@@ -1,0 +1,1 @@
+var e=/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;function t(t){let n=/^name:[ \t]*(["']?)([^"'\r\n#]*?)\1[ \t\r]*(?:#.*)?$/m.exec(t)?.[2]??``;return e.test(n)?`${n}.yaml`:`spec.yaml`}function n(t){try{let n=JSON.parse(t)?.report_id;if(typeof n==`string`&&e.test(n))return`${n}.json`}catch{}return`audit-report.json`}var r=(e,t)=>`save ${e} as ${t} first`;export{r as n,t as r,n as t};

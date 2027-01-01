@@ -29,9 +29,11 @@ const ANALYSES: Segment<Analysis>[] = [
   { value: 'blast-radius', label: 'Blast radius' },
 ];
 
+// Captured lineage edges point from the dependent side to what it depends on
+// (run → asset, artifact → run), so what an entity affects is *upstream* of it.
 const DIRECTIONS: Segment<Direction>[] = [
-  { value: 'downstream', label: 'What it affects' },
-  { value: 'upstream', label: 'Where it comes from' },
+  { value: 'upstream', label: 'What it affects' },
+  { value: 'downstream', label: 'Where it comes from' },
 ];
 
 const ABOUT: Record<Analysis, string> = {
@@ -225,12 +227,12 @@ function Answer({ outcome }: { outcome: Outcome }) {
   return (
     <>
       <Sentence>
-        {a.entity} {upstream ? 'comes from' : 'affects'} {counted(entities.length, 'entity', 'entities')}.
+        {a.entity} {upstream ? 'affects' : 'comes from'} {counted(entities.length, 'entity', 'entities')}.
       </Sentence>
       {a.truncated && <PartNotice testId="lineage-analysis-part" shown={`The search stopped at depth ${a.max_depth}.`}>There may be more beyond it.</PartNotice>}
       {entities.length > 0 && (
         <ResultTable
-          label={`Entities that ${a.entity} ${upstream ? 'comes from' : 'affects'}`}
+          label={`Entities that ${a.entity} ${upstream ? 'affects' : 'comes from'}`}
           columns={['Kind', 'Name']}
           rows={entities.map((e) => [e.kind, e.ref])}
         />
@@ -258,7 +260,7 @@ export default function LineageAnalysisPanel({ runIds }: { runIds: string[] }) {
   const [from, setFrom] = useState('');
   const [to, setTo] = useState('');
   const [entity, setEntity] = useState('');
-  const [direction, setDirection] = useState<Direction>('downstream');
+  const [direction, setDirection] = useState<Direction>('upstream');
   const [depth, setDepth] = useState(String(DEFAULT_DEPTH));
   const [running, setRunning] = useState<string | null>(null);
   const [outcome, setOutcome] = useState<Outcome | null>(null);

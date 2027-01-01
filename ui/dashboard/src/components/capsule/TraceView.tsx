@@ -7,6 +7,7 @@ import Button from '../ui/primitives/Button';
 import PartNotice from '../ui/PartNotice';
 import { describeTracePart, type TracePart } from './tracePart';
 import { recordedDuration } from './callFacts';
+import { plainText } from '../../lib/traceUtils';
 
 type TraceTab = 'waterfall' | 'thread' | 'swimlane';
 
@@ -23,7 +24,7 @@ function ToolAnalyticsStrip({ toolCalls, partial }: { toolCalls: unknown[]; part
     const groups = new Map<string, { total: number; count: number; timed: number }>();
     for (const raw of toolCalls) {
       const rec = raw as Record<string, unknown>;
-      const name = (rec['tool_name'] as string) ?? 'unknown';
+      const name = plainText(rec['tool_name']) ?? 'unknown';
       const dur = recordedDuration(rec);
       const group = groups.get(name) ?? { total: 0, count: 0, timed: 0 };
       group.count += 1;

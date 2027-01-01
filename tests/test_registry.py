@@ -108,6 +108,11 @@ def _seed_assets(db_path: Path, n: int) -> None:
         conn.close()
 
 
+def test_an_offset_past_any_row_is_an_empty_page(tmp_db: Path) -> None:
+    _seed_assets(tmp_db, 2)
+    assert list_assets_paginated(None, None, offset=10**30, db_path=tmp_db) == ([], 2)
+
+
 def test_list_assets_paginated_returns_page_and_total(tmp_db: Path) -> None:
     _seed_assets(tmp_db, 25)
     page, total = list_assets_paginated(None, None, limit=10, offset=0, db_path=tmp_db)

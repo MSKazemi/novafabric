@@ -182,7 +182,7 @@ def _print_summary(outcome: ImportOutcome) -> None:
 
     if verification.status != "VALID":
         err_console.print(
-            f"[red]Import refused:[/red] verification {verification.status} — "
+            f"[red]Import refused:[/red] verification {escape(verification.status)} — "
             "nothing imported"
         )
         for problem in verification.problems:
@@ -190,9 +190,9 @@ def _print_summary(outcome: ImportOutcome) -> None:
     else:
         label = "[cyan]DRY RUN[/cyan] — would import" if receipt.dry_run else "Imported"
         console.print(
-            f"[green]✓[/green] {label} {counts.imported} capsule(s), "
-            f"{counts.skipped_existing} already present, "
-            f"{counts.collisions} collision(s), {counts.failed} failed"
+            f"[green]✓[/green] {label} {escape(counts.imported)} capsule(s), "
+            f"{escape(counts.skipped_existing)} already present, "
+            f"{escape(counts.collisions)} collision(s), {escape(counts.failed)} failed"
         )
         for member in receipt.members:
             if member.action == "collision":
@@ -210,9 +210,9 @@ def _print_summary(outcome: ImportOutcome) -> None:
             for error in receipt.reindex.errors:
                 err_console.print(f"  [yellow]reindex:[/yellow] {escape(error)}")
 
-    console.print(f"  import_id:    {receipt.import_id}")
+    console.print(f"  import_id:    {escape(receipt.import_id)}")
     if receipt.export_id:
         console.print(f"  export_id:    {escape(receipt.export_id)}")
-    console.print(f"  verification: {verification.mode} / {verification.status}")
+    console.print(f"  verification: {escape(verification.mode)} / {escape(verification.status)}")
     if outcome.receipt_path is not None:
         console.print(f"  receipt:      {escape(str(outcome.receipt_path))}", soft_wrap=True)

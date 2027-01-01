@@ -4,6 +4,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { api, type AdminApiKeysResult, type ApiKeyRow } from '../../../../lib/api';
 import { Panel, SectionHeading } from './helpers';
 import LoadError from '../../../ui/LoadError';
+import PartNotice from '../../../ui/PartNotice';
 
 // Decision A36: an unreadable key store answers 200 with `keys: null`,
 // `total: null` and an `error` naming it. Widened here, where it is rendered,
@@ -26,10 +27,13 @@ function ApiKeyStatusBadge({ status }: { status: ApiKeyRow['status'] }) {
 
 export default function ApiKeysPanel() {
   const [keys, setKeys] = useState<ApiKeyRow[] | null>(null);
+  // Set when the server left keys out: how many there are in all.
+  const [cutFrom, setCutFrom] = useState<number | null>(null);
   const [err, setErr] = useState<string | null>(null);
 
   const load = useCallback(async () => {
     setErr(null);
+    setCutFrom(null);
     try {
       const r: ApiKeysResponse = await api.adminApiKeys();
       if (r.keys === null || r.keys === undefined) {
@@ -39,6 +43,7 @@ export default function ApiKeysPanel() {
         return;
       }
       setKeys(r.keys);
+      setCutFrom(r.truncated ? r.total : null);
     } catch (e) {
       setErr((e as Error).message);
     }
@@ -62,6 +67,11 @@ export default function ApiKeysPanel() {
         <p className="text-xs text-[var(--color-text-faint)] py-2">
           No API keys. Create one with <code className="font-mono text-[10px]">nova server api-key create</code>.
         </p>
+      )}
+      {keys && cutFrom !== null && (
+        <PartNotice testId="api-keys-part" shown={`Showing ${keys.length.toLocaleString('en-US')} of ${cutFrom.toLocaleString('en-US')} keys.`}>
+          <code className="font-mono">nova server api-key list</code> lists all of them.
+        </PartNotice>
       )}
       {keys && keys.length > 0 && (
         <div className="overflow-x-auto">

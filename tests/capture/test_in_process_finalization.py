@@ -661,3 +661,27 @@ def test_every_in_process_writer_finalizes_through_the_shared_path(path: Path) -
     assert "SecretScannerV0" not in source, f"{name} runs its own scan"
     assert "scan_and_redact(" not in source, f"{name} runs its own scan"
     assert not _WRITES_CAPSULE_YAML.search(source), f"{name} writes capsule.yaml"
+
+
+# ── a health report that could not be written ────────────────────────────────
+
+
+def test_an_unwritten_health_report_is_recorded_in_the_sealed_manifest(
+    tmp_path: Path, seal_config: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Without the report the capsule would read as one that lost nothing."""
+    from novafabric.capture.event_recorder import EventRecorder
+
+    note = "capture-health.json could not be written (OSError); dropped events: model-calls.jsonl=2"
+    monkeypatch.setattr(EventRecorder, "finalize_health", lambda self, capsule_dir=None: note)
+
+    @agent(name="lossy", version="1", capsule_dir=tmp_path / "store")
+    def run() -> int:
+        return 1
+
+    run()
+    capsule = only_capsule(tmp_path / "store")
+
+    assert _manifest(capsule)["metadata"]["capture_health_not_written"] == note
+    verified = _verify(capsule, seal_config)
+    assert verified.exit_code == 0, verified.output

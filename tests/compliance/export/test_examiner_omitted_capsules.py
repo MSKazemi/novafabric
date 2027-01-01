@@ -131,13 +131,17 @@ def test_one_warning_per_export_with_the_count_and_the_first_ids(
     assert "run-0, run-1, run-2, run-3, run-4 and 3 more" in message
 
 
-def test_a_manifest_that_is_not_yaml_still_refuses_the_export(
+def test_a_manifest_that_is_not_yaml_is_named_as_omitted(
     store: Path, tmp_path: Path
 ) -> None:
     _capsule(store, "run-broken", "created_at: [unclosed\n")
-    with pytest.raises(yaml.YAMLError):
-        _export(store, tmp_path / "iso.zip")
-    assert not (tmp_path / "iso.zip").exists()
+    package, index, _readme = _export(store, tmp_path / "iso.zip")
+
+    assert {
+        "capsule_id": "run-broken",
+        "reason": "capsule.yaml cannot be read as YAML",
+    } in package["omitted_capsules"]
+    assert "run-broken" not in json.dumps(index)
 
 
 def test_the_cli_says_so_on_stderr(store: Path, tmp_path: Path) -> None:

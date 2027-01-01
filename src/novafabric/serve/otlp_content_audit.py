@@ -11,6 +11,8 @@ the content. This module makes that setting visible:
   record to the dashboard audit log (:func:`novafabric.serve.audit.append`) for
   each ingest that wrote a capsule at such a level. A default ingest appends
   nothing, so the audit volume stays bounded by the opt-in.
+- :func:`record_log_content_stored` does the same for OTLP log ingest, which
+  stores bodies and attribute values when ``NOVAFABRIC_OTLP_LOGS_STORE_BODY`` is on.
 
 The record holds identifiers and counts only: the capsule id, the capture level,
 how many content values were stored, the call counts and the outcome. It never
@@ -36,6 +38,7 @@ __all__ = [
     "FINALIZATION_FAILED",
     "content_fields_stored",
     "record_content_stored",
+    "record_log_content_stored",
     "warn_if_ingest_stores_content",
 ]
 
@@ -43,6 +46,9 @@ _log = logging.getLogger(__name__)
 
 #: Dashboard audit ``action`` of an OTLP trace ingest that stored content.
 CONTENT_STORED_ACTION: Final[str] = "otlp.ingest.content_stored"
+
+#: Dashboard audit ``action`` of an OTLP log ingest that stored content.
+LOGS_CONTENT_STORED_ACTION: Final[str] = "otlp.logs.ingest.content_stored"
 
 #: ``error`` of a record whose capsule was written but not finalized. Fixed
 #: text: the finalization reason stays in the capsule's
@@ -108,7 +114,7 @@ def record_content_stored(
                 "capsule_id": capsule_id,
                 "capture_level": level,
                 "content_fields_stored": content_fields_stored(result),
-                "model_call_count": len(result.model_calls),
+                "model_call_count": result.model_call_count,
                 "tool_call_count": len(result.tool_calls),
             },
             cli_equivalent=f"NOVA_CAPTURE_LEVEL={quote(level)} nova serve",
@@ -122,6 +128,37 @@ def record_content_stored(
         _log.warning(
             "dashboard audit append failed for %s: %s",
             CONTENT_STORED_ACTION,
+            type(exc).__name__,
+        )
+        return None
+
+
+def record_log_content_stored(
+    response: dict[str, Any], *, actor_token_fp: str
+) -> dict[str, Any] | None:
+    """Append the audit record of one log ingest that stored content.
+
+    *response* is what the ingest answers. ``None`` and nothing written unless it
+    stored records with their bodies. Counts only, and as for traces a failure to
+    append is logged and not raised: the data is already written.
+    """
+    if not response.get("store_body") or not response.get("records_stored"):
+        return None
+    try:
+        return audit.append(
+            action=LOGS_CONTENT_STORED_ACTION,
+            args={
+                "records_stored": response["records_stored"],
+                "redacted_fields": response.get("redacted_fields", 0),
+                "linked_run_count": len(response.get("linked_runs", [])),
+            },
+            cli_equivalent="NOVAFABRIC_OTLP_LOGS_STORE_BODY=1 nova serve",
+            actor_token_fp=actor_token_fp,
+        )
+    except Exception as exc:  # noqa: BLE001 — whatever it is, the data is written
+        _log.warning(
+            "dashboard audit append failed for %s: %s",
+            LOGS_CONTENT_STORED_ACTION,
             type(exc).__name__,
         )
         return None

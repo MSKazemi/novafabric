@@ -164,23 +164,19 @@ unit = "events/s"
 workload = "batch signing pipeline, p99 4.7 ms per batch (Phase 2 acceptance run)"
 source = "Demoted from measured (catalog rule): measured 2026-05-10 on a workstation with no re-measurement available before its 2026-11-01 revalidation date. ROADMAP Phase 2 row (BQ-011)"
 
-# --- measured: one full-capture figure from 2026-08-28 --------------------
-# It was measured on an Azure VM that no longer exists and that the project cannot
-# create again, so it cannot be renewed as it is. A new measurement on 2026-12-25 was
-# too noisy to replace it by the rules in scripts/measure_slo_catalog.py. Before
-# 2027-03-01 it is either measured again on other stated hardware or demoted to `target`.
+# --- target: the full-capture figure of 2026-08-28 ----------------------
+# It was measured on a VM that no longer exists and that the project cannot create
+# again, and a new measurement on 2026-12-25 was too noisy to replace it by the rules
+# in scripts/measure_slo_catalog.py. It is a target until it is measured again.
 
 [[entry]]
 id = "capture.absolute-overhead.mean"
-title = "Absolute wall-clock cost of full capture, independent of workload length"
-status = "measured"
+title = "Added wall-clock time of one sealed capture, with no trend over workload length resolved"
+status = "target"
 value = 4.56
 unit = "s"
 workload = "7-point compute sweep 3M-400M (61.8x baseline range), n=30 reps/point, ascending; sd 0.29 s, CV 0.064. Reverse-order control over the same 7 points agrees at 4.34 s (4.8% apart) with a tighter spread, so run order does not produce it. The machine was set to seal every capsule with a cloud key and to fetch a timestamp, so the figure includes those remote calls."
-hardware = "Azure Standard_D8s_v5 (8 vCPU), westeurope, nova-runner"
-measured_on = 2026-08-28
-revalidate_by = 2027-03-01
-source = "c1_asc.json + c1_desc.json from the 2026-08-28 campaign (private research record)"
+source = "Demoted from measured (catalog rule): measured 2026-08-28 on an 8-vCPU cloud VM that no longer exists, and the 2026-12-25 re-measurement was too noisy to replace it. Raw files c1_asc.json + c1_desc.json (private research record)"
 
 # --- measured: 2026-12-25, one AWS VM -------------------------------------
 # These entries, and query.persistent-index.speedup above, were measured in one run of

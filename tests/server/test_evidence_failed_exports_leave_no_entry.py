@@ -23,6 +23,7 @@ pytest.importorskip("httpx")
 
 from fastapi.testclient import TestClient  # noqa: E402
 
+from novafabric.evidence.bundle import PolicyAuditUnavailableError  # noqa: E402
 from novafabric.server.app import create_app  # noqa: E402
 from novafabric.server.config import ServerConfig  # noqa: E402
 
@@ -141,6 +142,17 @@ class TestFailedExportsAreForgotten:
     def test_an_invalid_capsule_leaves_no_entry(self, client: TestClient) -> None:
         resp = client.post("/v0/evidence", json={"run_id": BROKEN_RUN})
         assert resp.status_code == 422, resp.text
+        assert _registry() == {}
+
+    def test_an_unrecorded_policy_decision_is_a_503(self, client: TestClient) -> None:
+        with patch(
+            "novafabric.evidence.bundle.EvidenceBundleBuilder.build",
+            side_effect=PolicyAuditUnavailableError("cannot write /srv/nova/audit.jsonl"),
+        ):
+            resp = client.post("/v0/evidence", json={"run_id": CLEAN_RUN})
+        assert resp.status_code == 503, resp.text
+        assert resp.json()["error"]["code"] == "audit_unavailable"
+        assert "/srv/nova" not in resp.text
         assert _registry() == {}
 
     def test_a_crashing_build_leaves_no_entry(self, client: TestClient) -> None:

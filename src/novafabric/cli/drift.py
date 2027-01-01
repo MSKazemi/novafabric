@@ -47,7 +47,7 @@ def _honesty(json_out: bool) -> None:
     the output, not part of it, and printing it to stdout would make
     ``nova drift detect --json | jq`` fail.
     """
-    (err_console if json_out else console).print(f"[dim]{HONESTY_LINE}[/dim]")
+    (err_console if json_out else console).print(f"[dim]{escape(HONESTY_LINE)}[/dim]")
 
 
 @app.command("detect")
@@ -154,8 +154,8 @@ def detect(
 
     flag = "[red]DRIFTED[/red]" if record.drifted else "[green]stable[/green]"
     console.print(
-        f"Drift ({record.kind}) — {escape(label)}: {flag}\n"
-        f"  {stat} = {record.value:.4f}   threshold = {record.threshold}"
+        f"Drift ({escape(record.kind)}) — {escape(label)}: {flag}\n"
+        f"  {escape(stat)} = {record.value:.4f}   threshold = {escape(record.threshold)}"
     )
     _honesty(json_out=False)
 
@@ -229,14 +229,15 @@ def silent_failure(
         raise typer.Exit(0)
 
     console.print(
-        f"Silent-failure scan — {report.silent_failures} flagged of "
-        f"{report.total_reported_success} reported-success run(s), threshold {report.threshold}"
+        f"Silent-failure scan — {escape(report.silent_failures)} flagged of "
+        f"{escape(report.total_reported_success)} reported-success run(s), threshold "
+        f"{escape(report.threshold)}"
     )
     for rec in report.records:
         if rec.silent_failure:
             console.print(
                 f"  [red]silent-failure[/red] {escape(rec.run_id)} "
-                f"(status={escape(rec.status)}, quality={rec.quality_signal})"
+                f"(status={escape(rec.status)}, quality={escape(rec.quality_signal)})"
             )
 
     _honesty(json_out=False)
@@ -267,7 +268,7 @@ def root_cause(
       nova drift root-cause rc.json
       nova drift root-cause rc.json --json
     """
-    from novafabric.drift.root_cause import find_root_cause
+    from novafabric.drift.root_cause import DEFAULT_KINDS, find_root_cause
 
     if not document.exists():
         err_console.print(f"[red]Document not found:[/red] {escape(str(document))}", soft_wrap=True)
@@ -305,14 +306,23 @@ def root_cause(
         err_console.print(f"[red]Invalid root-cause input:[/red] {escape(str(exc))}")
         raise typer.Exit(2) from exc
 
+    compared = set(kwargs.get("kinds", DEFAULT_KINDS))
+    if not any(node["kind"] in compared for node in (*baseline, *drifted)):
+        err_console.print(
+            "[yellow]Note:[/yellow] neither run has an input of a compared kind "
+            f"({escape(', '.join(sorted(compared)))}), so no_change here means nothing was "
+            "compared.",
+            soft_wrap=True,
+        )
+
     if json_out:
         print(json.dumps(hypothesis.model_dump(mode="json"), indent=2))
         _honesty(json_out=True)
         raise typer.Exit(0)
 
     console.print(
-        f"Drift root-cause — confidence ({hypothesis.confidence}), "
-        f"correlation_only={hypothesis.correlation_only}"
+        f"Drift root-cause — confidence ({escape(hypothesis.confidence)}), "
+        f"correlation_only={escape(hypothesis.correlation_only)}"
     )
     for change in hypothesis.changes:
         console.print(
@@ -384,7 +394,7 @@ def fingerprint(
     for key in ("commutable", "idempotent"):
         value = doc.get(key, [])
         if not isinstance(value, list):
-            err_console.print(f"[red]`{key}` must be an array when present.[/red]")
+            err_console.print(f"[red]`{escape(key)}` must be an array when present.[/red]")
             raise typer.Exit(2)
         tool_lists[key] = [str(t) for t in value]
     commutable = tool_lists["commutable"]
@@ -429,13 +439,13 @@ def fingerprint(
 
     console.print(
         f"Behavioral fingerprint — {escape(record.run_id)}\n"
-        f"  signature = {record.signature}\n"
+        f"  signature = {escape(record.signature)}\n"
         f"  basis     = {escape(', '.join(record.basis))}"
     )
     if comparison is not None:
         if comparison.distance is None:
             console.print(
-                f"  vs baseline {comparison.baseline_signature}: "
+                f"  vs baseline {escape(comparison.baseline_signature)}: "
                 f"[yellow]unknown[/yellow] — {escape(str(comparison.note))}"
             )
         else:
@@ -443,9 +453,9 @@ def fingerprint(
                 "[red]SHIFTED[/red]" if comparison.shifted else "[green]stable[/green]"
             )
             console.print(
-                f"  vs baseline {comparison.baseline_signature}: {flag}\n"
+                f"  vs baseline {escape(comparison.baseline_signature)}: {flag}\n"
                 f"  distance = {comparison.distance:.4f}   "
-                f"threshold = {comparison.threshold}"
+                f"threshold = {escape(comparison.threshold)}"
             )
             for component in comparison.components:
                 console.print(
@@ -653,9 +663,11 @@ def collect(
             raise typer.Exit(0)
         meta = payload["collected"]
         console.print(
-            f"Collected provenance at depth {meta['depth']} — "
-            f"baseline {escape(meta['baseline_run'])}: {meta['baseline_ancestors']} ancestor(s), "
-            f"drifted {escape(meta['drifted_run'])}: {meta['drifted_ancestors']} ancestor(s)"
+            f"Collected provenance at depth {escape(meta['depth'])} — "
+            f"baseline {escape(meta['baseline_run'])}: {escape(meta['baseline_ancestors'])} "
+            f"ancestor(s), "
+            f"drifted {escape(meta['drifted_run'])}: {escape(meta['drifted_ancestors'])} "
+            f"ancestor(s)"
         )
         console.print("  Re-run with [bold]--json[/bold] for the document the detector reads.")
         _honesty(json_out=False)
@@ -750,7 +762,7 @@ def collect(
 
     console.print(
         f"Collected {len(runs)} run(s) from {escape(str(capsules))} — "
-        f"window {escape(window)}, emitting {emit!r}"
+        f"window {escape(window)}, emitting {escape(repr(emit))}"
     )
     collected = payload.get("collected")
     if isinstance(collected, dict):
@@ -758,13 +770,13 @@ def collect(
             block = collected.get(key)
             if isinstance(block, dict):
                 console.print(
-                    f"  {key}: {block['contributing']} contributing, "
-                    f"{block['missing']} missing of {block['runs']} run(s)"
+                    f"  {escape(key)}: {escape(block['contributing'])} contributing, "
+                    f"{escape(block['missing'])} missing of {escape(block['runs'])} run(s)"
                 )
         if "contributing" in collected:
             console.print(
-                f"  {collected['contributing']} contributing, "
-                f"{collected['missing']} missing of {collected['runs']} run(s)"
+                f"  {escape(collected['contributing'])} contributing, "
+                f"{escape(collected['missing'])} missing of {escape(collected['runs'])} run(s)"
             )
     console.print("  Re-run with [bold]--json[/bold] for the document the detector reads.")
 

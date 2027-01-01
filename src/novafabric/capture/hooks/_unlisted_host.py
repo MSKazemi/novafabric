@@ -3,9 +3,9 @@
 The wire hooks record requests to registry hosts only. A model call to any other
 address -- a self-hosted server, a gateway, a custom ``base_url`` -- passes through them,
 and unless an SDK hook records it the capsule used to hold no sign of it. Such a call is
-counted as a dropped ``model-calls.jsonl`` record, as a ``urllib.request`` one already is
-(:mod:`._urllib`): ``capture-health.json``, the replayability summary, ``nova capture``
-and ``nova evidence completeness`` then say a call is missing. **Only the count is kept**,
+counted as a dropped ``model-calls.jsonl`` record: ``capture-health.json``, the
+replayability summary, ``nova capture`` and ``nova evidence completeness`` then say a call
+is missing. **Only the count is kept**,
 never the host, path, headers or body, and nothing is registered or recorded.
 
 The rule is narrower than the one replay refuses by. Refusing one request too many is

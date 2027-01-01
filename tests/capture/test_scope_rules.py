@@ -423,7 +423,12 @@ class TestCallsInFlight:
         response.close()
         client.close()
         assert _digest(a.dir) == before
-        assert _wire(a.dir) == "scoped-truncated"
+        # The call is recorded at release, as partial and saying the reply was not read.
+        (call,) = _records(a.dir)
+        assert call["status"] == "partial"
+        assert "io.novafabric.response_not_recorded" in call["extensions"]
+        assert call["gen_ai.response.choices"] == []
+        assert _wire(a.dir) == "installed"
 
     def test_a_call_with_no_scope_still_open_at_release(self, tmp_path: Path) -> None:
         a = _Running(tmp_path, "A")

@@ -514,7 +514,7 @@ the capsule, and `lineage.jsonl` gets a `consumed` edge to the version.
 
 ### `record.wrap_retriever(fn, *, vector_store, collection=None, operation="query")`
 
-Wraps any sync callable retriever; emits `VectorRetrievalStarted` before the
+Wraps a callable retriever; emits `VectorRetrievalStarted` before the
 call, `…Completed` (with `returned_count`, `duration_ms`) on return,
 `…Failed` (with `error`) on exception — then re-raises. `error` always holds
 the exception type; its message is added only at `forensic`/`air_gapped`
@@ -533,7 +533,8 @@ retrieve.forward = record.wrap_retriever(retrieve.forward,
                                          vector_store="chroma")
 ```
 
-An async variant is future design. Default-path wirings that call this API
+An async retriever (`retriever.ainvoke`) is recorded when its coroutine is awaited. A retriever
+that returns another awaitable, or an async generator, leaves only `…Started`. Default-path wirings that call this API
 automatically (OpenAI Agents guardrail spans, LangGraph state transitions)
 are documented in the capture tutorial; file/memory/evaluator/reranker
 events have **no auto-capture** — they record only when you call the façade.
@@ -670,7 +671,10 @@ code runs.
 A plain function can return something still to be awaited, for example an `async` function under
 a wrapper that is not `async`. A coroutine, an `asyncio` future or a `concurrent.futures.Future`
 (what `executor.submit` returns) is then recorded when it has been awaited or has finished, and replay
-does not serve that record. A future that is cancelled is recorded as an error with that reason. A coroutine that is never awaited leaves no record. Under capture, reading a failed future's outcome also stops `asyncio` from
+does not serve that record. A future that is cancelled is recorded as an error with that reason. A coroutine that is never awaited leaves no record. A call whose body is cancelled or
+interrupted (`asyncio` cancellation, `KeyboardInterrupt`, `SystemExit`) is recorded as an error,
+and replay does not serve it: how much of the body ran is unknown. The record holds the arguments
+as they were when the call was made, also when the body changes them. Under capture, reading a failed future's outcome also stops `asyncio` from
 logging that its exception was never retrieved. Any other awaitable is handed back as it is, and
 its record says that how the call ended is unknown.
 
@@ -681,8 +685,10 @@ Limits:
   not held.
 - The record says who decided only as far as your decider does: no approver
   identity is recorded.
-- Your decider sees the arguments as they are, before any redaction and whatever
-  the capture level. What it logs or sends elsewhere is up to you.
+- Your decider sees a copy of the arguments as they are, before any redaction and
+  whatever the capture level. What it logs or sends elsewhere is up to you.
+- The body gets the arguments themselves. If your program changes one while the
+  decider decides, the body runs with the changed value.
 - Without `nova capture`, or if writing the record fails, the hold still applies
   and leaves no record. A captured call's `duration_ms` includes the wait.
 - A refused call does not show that its effect did not happen by another route,

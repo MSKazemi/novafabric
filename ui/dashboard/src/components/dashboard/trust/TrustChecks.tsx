@@ -12,7 +12,8 @@
  * copy: check names, statuses, digests and versions only, labelled as a copy of
  * what the server reported, not an independent proof.
  */
-import { useId, useState } from 'react';
+import { useCopyText } from '../../../lib/useCopyText';
+import { useId } from 'react';
 import { clsx } from 'clsx';
 import type { CapsuleVerifyResult } from '../../../lib/api';
 import CopyButton from '../../ui/CopyButton';
@@ -55,23 +56,19 @@ const VERDICT_TEXT = {
 } as const;
 
 function CopySummary({ text }: { text: string }) {
-  const [copied, setCopied] = useState(false);
-  async function copy() {
-    try {
-      await navigator.clipboard.writeText(text);
-      setCopied(true);
-      setTimeout(() => setCopied(false), 1600);
-    } catch {
-      // No clipboard (older browser, insecure context): the list stays readable.
-    }
-  }
+  const clip = useCopyText();
+  const copyState = clip.stateOf();
+  const copy = () => clip.copy(text);
   return (
     <>
       <button type="button" onClick={copy} className={ACTION_CLASS}>
-        {copied ? 'Summary copied' : 'Copy summary'}
+        {copyState === 'copied' ? 'Summary copied' : copyState === 'failed' ? 'Copy failed: use Download' : 'Copy summary'}
       </button>
       {/* Always present, so a screen reader announces the change; a focused button's new text is not spoken. */}
-      <span role="status" className="sr-only">{copied ? 'Verification summary copied to the clipboard.' : ''}</span>
+      <span role="status" className="sr-only">
+        {copyState === 'copied' ? 'Verification summary copied to the clipboard.'
+          : copyState === 'failed' ? 'Clipboard unavailable. Download the summary instead.' : ''}
+      </span>
     </>
   );
 }

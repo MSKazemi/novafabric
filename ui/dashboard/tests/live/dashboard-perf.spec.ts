@@ -467,7 +467,7 @@ test.describe('dashboard', () => {
       let idle = 0;
       await frames(info, page, 'Idle page (reference)', () => page.waitForTimeout(1_500), async () => String(idle++));
       const more = page.getByRole('button', { name: 'Load more' });
-      const heading = page.locator('h3', { hasText: /^Runs/ }).first();
+      const heading = page.getByRole('heading', { name: /^Runs\s*\(/ });
       for (let i = 0; i < 9; i++) { // 50 runs a page, up to the list's own limit of 500
         const before = (await heading.textContent()) ?? '';
         await more.click();

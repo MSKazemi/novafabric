@@ -178,8 +178,10 @@ def chargeback_rows(
 
     Finalized ``(workspace, period, metric)`` triples come from
     ``usage_rollups`` (``status='final'``); triples not yet finalized come
-    from ``usage_counters`` (``status='provisional'``, org denormalized from
-    the most recent ledger row — ``'default'`` when none remains). Optional
+    from ``usage_counters`` (``status='provisional'``). The totals of a
+    workspace slug that organizations share are divided between them
+    (:func:`usage.org_totals`); a total the ledger no longer explains keeps
+    one org, that of its latest ledger row or ``'default'``. Optional
     exact-match *workspace* / *org* filters; *only* keeps these workspaces.
 
     With ``read_only=True`` (the HTTP export, ADR-0208 P3) the registry is
@@ -216,32 +218,37 @@ def chargeback_rows(
             if most is not None and len(rows) > most:
                 raise TooManyUsageRowsError
 
-    try:
-        keep(
-            ChargebackRow(
+    parts: dict[tuple[str, str, str], dict[str, int]] = {}
+
+    def per_org(
+        r: sqlite3.Row, status: Literal["final", "provisional"]
+    ) -> Iterator[ChargebackRow]:
+        key = (r["workspace"], r["period"], r["metric"])
+        for owner, total in usage.split_by_org(parts.get(key), int(r["total"]), r["org"]):
+            yield ChargebackRow(
                 period=r["period"],
-                org=r["org"],
+                org=owner,
                 workspace=r["workspace"],
                 metric=r["metric"],
-                total=int(r["total"]),
-                status="final",
-                finalized_at=r["finalized_at"],
+                total=total,
+                status=status,
+                finalized_at=r["finalized_at"] if status == "final" else None,
             )
+
+    try:
+        conn.execute("BEGIN")  # one snapshot: the parts must add up to the totals
+        parts = usage.org_totals(conn, lo, hi)
+        keep(
+            row
             for r in conn.execute(
                 "SELECT org, workspace, period, metric, total, finalized_at"
                 " FROM usage_rollups WHERE period BETWEEN ? AND ?",
                 (lo, hi),
             )
+            for row in per_org(r, "final")
         )
         keep(
-            ChargebackRow(
-                period=r["period"],
-                org=r["org"],
-                workspace=r["workspace"],
-                metric=r["metric"],
-                total=int(r["total"]),
-                status="provisional",
-            )
+            row
             for r in conn.execute(
                 """
                 SELECT c.workspace, c.period, c.metric, c.total,
@@ -259,6 +266,7 @@ def chargeback_rows(
                 """,
                 (lo, hi),
             )
+            for row in per_org(r, "provisional")
         )
     except sqlite3.Error as exc:
         if not read_only:

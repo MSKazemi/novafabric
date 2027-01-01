@@ -64,7 +64,7 @@ These files appear only in some runs:
 | `state_transitions.jsonl`, `memory_operations.jsonl`, `guardrail_events.jsonl`, `evaluator_events.jsonl`, `reranker_events.jsonl`, `vector_retrievals.jsonl` | When such an event is recorded: by the workload through `novafabric.capture.record` (`state_transition`, `memory_operation`, `guardrail`, `evaluator`, `reranker`, `vector_retrieval`, `wrap_retriever`), or by an adapter or the OpenTelemetry import that has that event (`capture/event_recorder.py`) |
 | `gateway_receipts.jsonl` | Experimental: only when your code calls `novafabric.capture.record.gateway_receipt`; each line is an [AI gateway receipt](../gateway-receipts.md) |
 | `tool-permission-events.jsonl` | Only when an SDK or other writer calls `CapsuleWriter.append_tool_permission_event`. `nova capture` has no source of these decisions |
-| `a2a-tasks.jsonl`, `bedrock-traces.jsonl` | Written by the A2A and Amazon Bedrock AgentCore adapters (`adapters/a2a.py`, `adapters/bedrock_agentcore.py`): how much of each body is kept follows the capture level |
+| `a2a-tasks.jsonl`, `agentcore-invocations.jsonl`, `bedrock-traces.jsonl` | Written by the A2A adapter (`adapters/a2a.py`) and the Amazon Bedrock adapter (`adapters/bedrock_agentcore.py`: `agentcore-invocations.jsonl` for AgentCore, experimental, and `bedrock-traces.jsonl` for Bedrock Agents Classic): how much of each body is kept follows the capture level |
 | `capture-health.json` | When the recorder had to drop events, or when records were discarded because they came through an inherited thread scope while another run was live. Its absence means nothing was dropped and no such record was written, up to the residual pass. A framework-adapter or `@agent` capture writes its own when it is released, and lists under `unattributed_events` the dropped events that no single capture owned. It also lists under `discarded_ambiguous_events` (additive, optional, per stream, counts only; a subset of `unattributed_events`) the records that came through a thread scope that the thread only inherited when it was started inside a capture, while another run was live. A long-lived worker started inside one run that later serves another run's job cannot be told from the first run's own thread, so such a record is written to neither capsule, and every live run counts it and reads `scoped-truncated`. This covers model, tool, trace and other capsule-writer records and the recorder's own events, and it holds for a plain child thread of a run too while another run is live. Hand the job's context to such a worker (`contextvars.copy_context().run`), or use an executor, to file its records where they belong; neither is ever discarded. A capture that covers the whole process (`nova capture`) is not another run for this purpose, so it does not make a thread of a run ambiguous; but when a record is discarded, the whole-process capture is marked incomplete too (it may have been the process's own record), counts it in `dropped_events`. In one Python process its wire marker reads `scoped-truncated` (read before release); under `nova capture` the visible effect is that count, filed under the `workload` source, because the orchestrator does not read the wire marker and `discarded_ambiguous_events` is not handed over. Two limits are not detected and not fixable by this rule, because the check then sees one capture and takes it for the case where a capture is alone: a run B that queues a job to a worker started inside run A and ends before it runs has its content filed into A, which reads only `installed-contended` with no count; and with a whole-process capture and one run A, a worker started inside A that serves a job of the workload itself is filed into A and is missing from the whole-process capsule. The same holds for an `asyncio` consumer task or one copied context shared between runs. Written before that pass (since v0.105.0; v0.104.0 wrote it after sealing, unbound), so it is scanned and listed in `evidence_digests`; an event dropped after the digest map was computed cannot be added without breaking the seal, so capture logs a warning for it instead. `dropped_events` covers both processes of a `nova capture` run: the hooks run in the workload's own Python process, which writes its counts to a hidden `.capture-health.workload.<pid>.json` at exit (capsule stream names only: a loss an `@agent` or adapter inside the workload counts under another name, such as `capsule`, is logged but not handed off); `nova capture` merges and deletes those files just before writing `capture-health.json`. A `nova api-proxy` that runs in the capture keeps files of the same prefix (one for itself, one for each call it has not recorded yet and one for each answer whose client has not used its proof), which are merged and deleted with them. The additive optional `uncertain_events` object is the share of `dropped_events` that may have been recorded after all, because that proxy had to forget more than 10,000 unused proofs. When the workload dropped anything, the additive optional `sources` object splits the total into `orchestrator` and `workload`, and `sources_note` says the `workload` counts are self-reported and unverified. A hand-off is written by the recorded process, so it is untrusted: only the capsule's own stream names (`capture/streams.py:CAPSULE_STREAMS`) and counts up to 10⁹ are accepted (any other hand-off file is ignored and logged), each merged total is capped at 10⁹, and a hand-off can only add to the orchestrator's counts, never lower them. A workload process that ends with `os._exit` or is killed hands off nothing. When an opt-in emitter could not be set up at all (`--emit-spool` with an unusable spool directory), the additive optional `disabled_emitters` object maps its stream to the exception's type name, and `dropped_events` counts the one event already lost; nothing more was attempted. |
 | `file-effects.json` | `nova capture` of a Python workload (ADR-0321 amendment, works today): the paths the workload's Python processes opened for writing (a CPython audit hook on `open`) and each file's state after the run (`sha256:` digest, or `absent`, `not_regular`, `too_large`, `unreadable`) — never contents. `complete: false` with a `reason` when a process ended without handing off its writes, or a cap was hit (1,024 paths per process, 4,096 per run). A container or batch runner writes none (its paths name another filesystem). Each observed process writes hidden `.file-effects.workload.<pid>.started` / `.json` hand-off files, which `nova capture` merges and deletes; they are self-reported by the recorded process. Scanned and listed in `evidence_digests` like every other file. Mocked replay compares it ([Fidelity verdict](replay-modes.md#fidelity-verdict-adr-0321-experimental)) |
 | `replayability.json` | Every capsule finalized by `nova capture`, a framework adapter, the `@agent` decorator or OpenTelemetry import (experimental): what a strict mocked replay would do with the capsule — `replayable` (`full` · `partial` · `none`), `strict_mocked` (`start` · `refuse`), the refusal it would record, and per-surface counts and reason codes. Classified from the redacted streams by the replay's own predicates, before the residual pass, so it is scanned and listed in `evidence_digests`. Absent on older capsules (unknown); replay never reads it. See [Replayability at capture time](replay-modes.md#replayability-at-capture-time-experimental) |
@@ -460,7 +460,7 @@ that carries a key-shaped match is dropped
 ([which files count as binary](#text-with-bytes-that-are-not-utf-8)). A final residual pass rescans every
 file in the finished capsule before `evidence_digests` is computed, and the final
 manifest is checked again before it is sealed. The rule pack is `gitleaks-core-v0`
-0.15.10, which matches known key formats, URL passwords and values after a name such as `password=`. Its proof file records:
+0.15.11, which matches known key formats, URL passwords and values after a name such as `password=`. Its proof file records:
 
 - the SHA-256 of each scanned file before redaction and as finally written. Where a
   value a person chose was found (such as a URL password), the value recorded for
@@ -491,7 +491,7 @@ a capsule contains no secret: detection is by pattern, so a secret in a format o
 rule knows passes through unchanged and the proof shows zero findings for it. The known
 limits are listed below.
 
-**Detected** by `gitleaks-core-v0` 0.15.10 (40 rules, `capture/secrets.py:_RULES`):
+**Detected** by `gitleaks-core-v0` 0.15.11 (65 rules, `capture/secrets.py:_RULES`):
 API keys with a known prefix for OpenAI, Anthropic, Hugging Face, Replicate,
 LangFuse, LangSmith, Weaviate, Qdrant and Pinecone (`pckey_`/`pcsk_`); from pack 0.11.0
 Groq (`gsk_`) and Perplexity (`pplx-`) keys with 40 or more letters or digits; from pack 0.13.0
@@ -505,7 +505,25 @@ escaped, as in a JSON line), quotes and `: = , -`, such as `${AWS_SECRET_ACCESS_
 and from pack 0.12.5 (works today) also `>`, `|`, a backtick and `*`, as in XML
 (`<SecretAccessKey>…`), `=>` and Markdown tables, code spans and bold names; in a binary file
 the name and the value may be on two lines); GitHub tokens (`ghp_`, `gho_`, `ghu_`, `ghs_`, `ghr_`,
-`github_pat_`); NovaFabric's own API keys and webhook secrets; the password in a
+`github_pat_`; from pack 0.15.11 (works today) also an installation token written as
+`ghs_<app id>_<JSON Web Token>`); from pack 0.15.11 (works today) LangSmith keys that start
+`lsv2_pt_`, `lsv2_sk_` or `lsv2_tr_` (older packs know only the `ls__` form); also from pack
+0.15.11 (works today) npm (`npm_`), PyPI (`pypi-`), Databricks (`dapi`), SendGrid (`SG.`), Google
+OAuth (`GOCSPX-`, `ya29.`), Vault (`hvs.`, `hvb.`), age (`AGE-SECRET-KEY-1`), xAI (`xai-`) and
+`sk-None-` keys; a Telegram bot token, in a Bot API URL or, when its secret starts with `AA`, also
+on its own; the secret path of a Slack, Discord or Microsoft
+Teams webhook URL; the credential of an `Authorization: Basic` header; and the cookies of a
+`Cookie` or `Set-Cookie` header when one of them holds 8 characters or more; also from pack
+0.15.11 (works today) the cookies given to `curl` with `-b` or `--cookie`, and cookie values held
+as data, `cookies={"name": "value"}` or a list of `{"name": …, "value": …}` entries as a browser's
+storage state or a HAR file holds them (each value is replaced on its own, from the first one of
+8 characters or more); the password given to `curl` (`-u`, `-U`, `--user`, `--proxy-user`),
+attached to `-p` of a `mysql` or `mariadb` command, or given to `sshpass -p`, when the command's
+name stands within 512 characters before it (for `sshpass`, with only its own options between),
+up to the closing quote when it is quoted; the password of a `.pgpass` entry that names port 5432, 5433, 6432 or 6543,
+or port `*` after a host that is `*`, `localhost`, or a name or address with a dot; the value of an upper-case `…_PASS`, `…_PWD` or `…SIGNING_KEY` variable and of
+`AccountKey=` or `SharedAccessKey=`; the `auth`, `identitytoken` and `registrytoken` of a Docker
+configuration when the value is plain base64 of 16 characters or more; and an npmrc `_auth` or `_authToken`; NovaFabric's own API keys and webhook secrets; the password in a
 `scheme://user:password@host` URL (only the password is replaced, and the proof's
 `match_hash` for it is keyed, so it is not a plain SHA-256 of the password), and from pack
 0.12.1 (works today) a PostgreSQL, MySQL or MariaDB URL password that holds an unencoded
@@ -632,7 +650,12 @@ follows has 8 characters or more and a digit.
 **In the manifest and the recorded command** (works today). Under a key, or beside a `value`, whose name ends in a
 secret's name (`API_TOKEN`, `client_secret`), a list, an object or a `{name, value}` pair is masked like the value
 written after that name. Every string inside such a list or object is masked, also one that is no secret, such
-as the name of a Kubernetes object in `secret.secretName` or a time in `token.expires_at`. In a shell command line (`sh -c`) a secret flag is also read right after a written `\n`,
+as the name of a Kubernetes object in `secret.secretName` or a time in `token.expires_at`. Also (works today, not in
+v0.129.0 or earlier) a pair is also read when its name is an environment variable as above (`…_PASS`, `…_PWD`, `…SIGNING_KEY`,
+`AccountKey`) or ends in `Cookie`, and so is a list of two (`["password", "…"]`). What is kept after that name in
+text is kept here too; in a list of two, a value that repeats the name is kept, so is one that reads as an
+identifier (`sha256sum1`, `kubernetes.io/tls-v1`), also when it is a password, and unless the name is a cookie
+header the value needs 8 characters or more with a letter and a digit. In a shell command line (`sh -c`) a secret flag is also read right after a written `\n`,
 `\r` or `\t`.
 
 **Not detected** by the default pack (checked against pack 0.15.8):
@@ -643,7 +666,31 @@ as the name of a Kubernetes object in `secret.secretName` or a time in `token.ex
 - an `sk-` key that a line break splits, or that an apostrophe splits when what follows has fewer than 8 characters
   or no digit; a key with another prefix (`ghp_`, `hf_`, `AKIA`, …) split by an apostrophe;
 - a `Bearer` token split by an escaped apostrophe (`Bearer ab\'…`, `ab'\''…`);
-- an HTTP `Cookie` header, and `Authorization` schemes other than `Bearer` (such as `Basic`);
+- `Authorization` schemes other than `Bearer` and `Basic`, a `Basic` credential made of lower-case
+  letters only, and a cookie header whose values are all shorter than 8 characters (before pack
+  0.15.11: any `Cookie` header and any `Basic` credential);
+- a password given to a tool other than `curl`, `mysql`, `mariadb` and `sshpass` (`psql`,
+  `wget --password x`, …): `-p` and `-u` mean other things to most tools, so no general rule is
+  safe; a `curl` or `mysql` password of digits only (it reads as a `uid:gid` or a port), any of
+  these passwords of fewer than 3 characters, and one given as separate list items
+  (`["curl", "-u", "user:pass"]` as a structure, not as text), or one that follows a `|` on the same
+  command line, for `mysql` and `mariadb` also a `;` or `&`, even inside quotes; of a quoted password
+  that holds a backslash or is longer than 256 characters, only the first word is read;
+- cookies written another way (`session.cookies.set("name", value)`, pairs in a list of tuples, a
+  YAML block, or a structure inside the manifest, which is read one string at a time), a
+  `curl -b` argument that does not start with `name=` (it names a file), and `cookie name=value` in
+  running text, where the word is read as a header only with `:` or `=` after it, written `Cookie`,
+  or after `-` or `_`;
+- a `Cookie` header that does not start with `name=`, or where an empty part, a value with a space
+  or a quote outside `{…}`, `[…]` or `<…>`, or more than 64 parts stand before the first value of
+  8 characters or more; a value that itself starts with `{`, `[`, `<` or `$` is read as a template
+  and does not count, nor does that of `Domain`, `Path`, `Expires` or `Max-Age`;
+- a `.pgpass` entry that names another port, or port `*` after a host name without a dot: five
+  fields with colons are too common a shape (an AWS ARN with `*` fields is one);
+- a `…_PASS`, `…_PWD` or `…SIGNING_KEY` value that is lower-case letters only, digits only, shorter
+  than 6 characters, a path, a variable or a call, and such a name in lower or mixed case
+  (`db_pass = …` is mostly code); a quoted value that holds a space is read whole, unless it starts
+  like a variable, a template, a path or an operator;
 - a flag and its value in running text (`--token …`): flags are read in the recorded command of a run only;
 - a Cohere, Together or Mistral key, known by its shape alone, directly after a percent escape
   (`%2F<key>`). Encoded URLs hold many ids and digests of the same shape there, so the rule is not applied; a
@@ -690,7 +737,7 @@ as the name of a Kubernetes object in `secret.secretName` or a time in `token.ex
   key name (rules `password-field`, `credential-field` and `api-key-field`, above); one after another arrow (`password → …`, `~>`,
   `-->`), after `->` without quotes and without a space beside it, or after the name of a PHP property with its
   visibility (`["password":protected]=>`, `[password:protected] => …`); one after a name of a place
-  in a list (`next_token`, `page_token`, `continuation_token`); and one after any other name (`DB_PASS=…`, `pwd=…`);
+  in a list (`next_token`, `page_token`, `continuation_token`); and one after any other name (`db_pass=…`, `pwd=…`);
 - a value after a name in brackets with a plain `=` (`[password] = …`), or after a colon with a space before it and no
   quotes (`password : …`);
 - a value after a name when that name follows the value of another name with nothing between the two
@@ -762,10 +809,14 @@ captured output.
 the capture span in `trace.jsonl` and the OpenLineage events has the value after a
 `--password`, `--passwd`, `--passphrase`, `--token`, `--secret`, `--api-key` or `--access-key` style
 flag (also `--flag=value`, and inside the string of `sh -c`) recorded as
-`[REDACTED:secret-flag-value]`. The workload still receives the real value; a replay
+`[REDACTED:secret-flag-value]`. So is the password of `curl -u user:password` (also `-U`, `--user`,
+`--proxy-user`), of `mysql -ppassword` (also the other MySQL and MariaDB clients) and of
+`sshpass -p`, and the cookies of `curl -b` or `--cookie`, when the
+program is an earlier argument, named alone, in a `bin` directory or as a `.exe` file *(experimental)*. The workload
+still receives the real value; a replay
 that would re-run a recorded command holding the marker is refused
-(`error.guard: argv_redacted`). Short flags such as `-p`, and a secret passed as a bare
-positional argument, are not recognised.
+(`error.guard: argv_redacted`). Other short flags, such as `-p` of another program, and a secret
+passed as a bare positional argument, are not recognised.
 
 An option that names a tokenizer's marker or a count is not a secret, although it ends in `token`:
 `--eos-token`, `--max-token`, `--forced_bos_token`, `--image-start-token`. For that, every word before

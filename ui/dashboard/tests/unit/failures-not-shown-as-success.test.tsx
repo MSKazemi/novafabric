@@ -110,6 +110,17 @@ describe('knowledge graph re-ingest', () => {
   });
 });
 
+describe('knowledge graph re-ingest of an empty store', () => {
+  it('is not marked as done', async () => {
+    api.kgIngestAll.mockResolvedValue({ ok: true, total: 0, newly_ingested: 0, skipped: 0, failed: 0 });
+    render(<KGIngestAllPanel onDone={() => {}} />);
+    click('Re-ingest All');
+    const line = await screen.findByText(/No capsule found/);
+    expect(line.className).not.toContain('status-success');
+    expect(screen.queryByText(/capsule\(s\) scanned/)).toBeNull();
+  });
+});
+
 describe('MCP scan', () => {
   it('shows a failed scan as an error, not a report', async () => {
     api.mcpScan.mockResolvedValue({ ok: false, error: 'the manifest could not be scanned' });

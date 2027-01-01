@@ -131,8 +131,9 @@ and the strictest outcome wins:
   usage is invalidated. A metering error is logged and audited and never fails
   the upload.
 
-Known limit: counters are keyed by workspace slug, and slugs are unique only
-within an org, so two orgs that share a workspace slug share one counter.
+Counters are keyed by workspace slug, and slugs are unique only within an org.
+An org budget splits the counter of a shared slug by the ledger, so each org is
+held to its own uploads; a workspace budget is still one per slug.
 
 Code: `server/quotas.py:enforce_storage_quota`, `OrgQuotaChecker`;
 `server/routes/capsules.py:_record_usage_capsule_created`; `server/usage.py`.

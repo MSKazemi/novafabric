@@ -26,6 +26,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+import anyio
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from fastapi.responses import HTMLResponse, JSONResponse
 
@@ -46,6 +47,10 @@ _PDF_HINT = (
     "PDF export requires WeasyPrint — install the optional extra: "
     "pip install 'novafabric[compliance]'"
 )
+
+#: One PDF is drawn at a time, apart from the capsule jobs, so that a long one does
+#: not hold those up.
+_PDF_RENDERS = anyio.CapacityLimiter(1)
 
 #: Registry-only reports (R4) that get plain JSON/CSV data routes here; the
 #: pre-registry reports keep their legacy routes in ``app.py``.
@@ -203,7 +208,11 @@ def build_report_export_router(
             # when they are missing (pip cannot install them). The static hint carries
             # no loader text, so no library path on the server reaches the client.
             raise HTTPException(status_code=501, detail=PDF_LIBS_HINT) from exc
-        pdf_bytes = HTML(string=html).write_pdf()
+        # Drawing a long table takes seconds: off the event loop, so other requests
+        # are still answered, and one at a time.
+        pdf_bytes = await anyio.to_thread.run_sync(
+            lambda: HTML(string=html).write_pdf(), limiter=_PDF_RENDERS
+        )
         return Response(
             content=pdf_bytes,
             media_type="application/pdf",

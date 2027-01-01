@@ -29,7 +29,7 @@ process](governance/rfc-process.md), not an ADR. RFCs are public and live in
 | **rejected** | Considered and declined; kept as provenance. |
 
 
-**407 decisions recorded** — **349** accepted · **55** proposed · **3** superseded.
+**410 decisions recorded** — **352** accepted · **55** proposed · **3** superseded.
 
 | ADR | Title | Status | Date |
 |---|---|---|---|
@@ -398,7 +398,7 @@ process](governance/rfc-process.md), not an ADR. RFCs are public and live in
 | `ADR-0385` | Keep source trace ids and a keyed request digest, and report repeats | proposed | 2026-12-23 |
 | `ADR-0386` | Signed audit sample index over Evidence Bundles | proposed | 2026-12-23 |
 | `ADR-0387` | Airflow detached correlation receipts | proposed | 2026-12-23 |
-| `ADR-0388` | Ray Core, Ray Train and Ray Serve receipts | proposed | 2026-12-23 |
+| `ADR-0388` | Ray Core, Ray Train and Ray Serve receipts | accepted | 2026-12-23 |
 | `ADR-0389` | LangGraph wrapper is a Runnable; interrupted runs are partial | proposed | 2026-12-23 |
 | `ADR-0390` | Record stream limit for CLI readers | proposed | 2026-12-23 |
 | `ADR-0391` | Report and export commands refuse an empty or damaged capsule | proposed | 2026-12-23 |
@@ -420,6 +420,7 @@ process](governance/rfc-process.md), not an ADR. RFCs are public and live in
 | `ADR-0407` | Imported MLflow feedback is a mutable claim, recorded and never edited | accepted | 2026-12-24 |
 | `ADR-0408` | Tool calls are bound to Kubernetes API requests through audit IDs only | proposed | 2026-12-24 |
 | `ADR-0409` | A reviewer can state that captured text may enter a regression case | proposed | 2026-12-24 |
+| `ADR-0410` | Opt-in hold gate for recorded tool calls | proposed | 2026-12-24 |
 | `ADR-0411` | Langfuse import and export: optional, and what comes from Langfuse stays a claim | proposed | 2026-12-24 |
 | `ADR-0412` | The members statement's own manifest entries are checked, not signed | accepted | 2026-12-24 |
 | `ADR-0413` | A start of nova serve reads only changed manifests | accepted | 2026-12-24 |
@@ -427,7 +428,7 @@ process](governance/rfc-process.md), not an ADR. RFCs are public and live in
 | `ADR-0415` | The console runs read commands through one typed registry | accepted | 2026-12-25 |
 | `ADR-0416` | A crypto-shred and capsules captured under another pepper | proposed | 2026-12-25 |
 | `ADR-0417` | Repair or remove a key row that cannot be read | proposed | 2026-12-26 |
-| `ADR-0418` | Ray integration: scope, identity and trust | proposed | 2026-12-26 |
+| `ADR-0418` | Ray integration: scope, identity and trust | accepted | 2026-12-26 |
 | `ADR-0419` | OTLP import: a record of what was exported, with its provenance stated | accepted | 2026-12-26 |
 | `ADR-0420` | Comparing a capsule with another system: what a count may say | accepted | 2026-12-26 |
 | `ADR-0421` | Versions from outside the registry are bound at use, and say who reported them | accepted | 2026-12-26 |
@@ -439,4 +440,6 @@ process](governance/rfc-process.md), not an ADR. RFCs are public and live in
 | `ADR-0429` | Model-call records may carry Bedrock Converse content blocks | accepted | 2026-12-28 |
 | `ADR-0430` | MLflow Skill Registry: no adapter while its API is experimental | accepted | 2026-12-29 |
 | `ADR-0431` | Read-only server commands for workspaces, service accounts and webhooks | proposed | 2026-12-30 |
-| `ADR-0432` | A declared system identifier on the capsule, checked when assessment cycles are compared | proposed | 2026-12-30 |
+| `ADR-0432` | A declared system identifier on the capsule, checked when assessment cycles are compared | accepted | 2026-12-30 |
+| `ADR-0433` | Remote MCP evidence endpoint: stateless Streamable HTTP on nova server, one key, one tenant | proposed | 2026-12-30 |
+| `ADR-0434` | A detached receipt of which capsules belong to which Langfuse traces | proposed | 2026-12-31 |

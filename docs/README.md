@@ -158,7 +158,7 @@ implemented versus design intent.
 | [Offline browser verifier](browser-verifier/README.md) | **Experimental.** One static page that checks an Evidence Bundle with no install and no network; what it checks, what it does not, and its threat model |
 | [Monitoring & self-observability](ops/monitoring.md) | Prometheus `/metrics`, `/livez` vs `/readyz`, `/v0/version`, opt-in self-tracing (experimental) |
 | [Quotas & rate limits](ops/quotas-and-rate-limits.md) | API token-bucket rate limiting (429 contract) + warn-then-reject storage quotas (experimental, off by default) |
-| [Encryption at rest](ops/encryption-at-rest.md) | Opt-in envelope encryption for the object capsule store — KMS-wrapped DEKs, crypto-shred (experimental, never the default) |
+| [Encryption at rest](ops/encryption-at-rest.md) | Opt-in envelope encryption for the object capsule store library, not for `nova server`'s S3 capsule store — KMS-wrapped DEKs, crypto-shred (experimental, never the default) |
 | [Data residency](ops/data-residency.md) | Jurisdiction-aware capsule placement — fail-closed routing to the backend you register for each jurisdiction + the deny-by-default cross-border read gate (experimental), and what each does not prove about physical location |
 | [Cluster-scale migration](ops/cluster-scale-migration.md) | Migrating from SQLite + filesystem toward Postgres + object storage + graph DB |
 | [Synthetic workload & oracle](ops/synthetic-workload.md) | Seeded synthetic capsule/event/lineage workload written through the public SDK, checked by an independent oracle; PR-CI and nightly wiring, report format, honest limits (experimental) |

@@ -136,7 +136,8 @@ def _load_manifest(capsule: str, json_out: bool = False) -> dict[str, Any]:
         manifest = _bounded_yaml.safe_load(raw.decode("utf-8"))
     except CapsuleFileTooLargeError as exc:
         err_console.print(
-            f"[red]{_MANIFEST_NAME} exceeds the {_MAX_MANIFEST_BYTES}-byte cap.[/red]"
+            f"[red]{escape(_MANIFEST_NAME)} exceeds the {escape(_MAX_MANIFEST_BYTES)}-byte "
+            f"cap.[/red]"
         )
         raise typer.Exit(2) from exc
     except (OSError, UnicodeDecodeError, yaml.YAMLError, CapsuleEntryError) as exc:
@@ -150,10 +151,10 @@ def _load_manifest(capsule: str, json_out: bool = False) -> dict[str, Any]:
                 }
             )
             raise typer.Exit(2) from exc
-        err_console.print(f"[red]Could not read {_MANIFEST_NAME}:[/red] {escape(str(exc))}")
+        err_console.print(f"[red]Could not read {escape(_MANIFEST_NAME)}:[/red] {escape(str(exc))}")
         raise typer.Exit(2) from exc
     if not isinstance(manifest, dict):
-        err_console.print(f"[red]{_MANIFEST_NAME} is not a mapping.[/red]")
+        err_console.print(f"[red]{escape(_MANIFEST_NAME)} is not a mapping.[/red]")
         raise typer.Exit(2)
     return manifest
 
@@ -231,7 +232,10 @@ def _defect(json_out: bool, kind: str, exc: Exception) -> None:
     if json_out:
         _emit_json({"ok": False, "error": name, "detail": str(exc), "boundary": _boundary()})
     else:
-        err_console.print(f"[red]Defective {kind} record ({name}):[/red] {escape(str(exc))}")
+        err_console.print(
+            f"[red]Defective {escape(kind)} record ({escape(name)}):[/red] "
+            f"{escape(str(exc))}"
+        )
         console.print(_boundary())
     raise typer.Exit(1)
 
@@ -293,11 +297,11 @@ def odd_show_cmd(capsule: CapsuleOpt, json_out: JsonOpt = False) -> None:
     if json_out:
         _emit_json(odd_show_record(odd))
         return
-    console.print(f"odd_ref: {odd.odd_ref}")
+    console.print(f"odd_ref: {escape(odd.odd_ref)}")
     console.print(f"excursions: {len(odd.excursions)}")
     for index, excursion in enumerate(odd.excursions):
         console.print(
-            f"  [{index}] {escape(excursion.ts)}  {escape(excursion.condition)}: "
+            f"  [{escape(index)}] {escape(excursion.ts)}  {escape(excursion.condition)}: "
             f"{escape(excursion.observed)}  (in_odd: false)"
         )
     if not odd.excursions:
@@ -386,15 +390,17 @@ def trajectory_verify_cmd(capsule: CapsuleOpt, json_out: JsonOpt = False) -> Non
         _emit_json(trajectory_verify_record(report))
     else:
         status = "OK" if report.ok else "BROKEN"
-        console.print(f"trajectory: {report.hop_count} hop(s) — {status}")
+        console.print(f"trajectory: {escape(report.hop_count)} hop(s) — {escape(status)}")
         console.print(
-            f"  acyclic: {report.acyclic}  no_broken_parent: {report.no_broken_parent}  "
-            f"monotonic: {report.monotonic}  complete: {report.complete}"
+            f"  acyclic: {escape(report.acyclic)}  no_broken_parent: "
+            f"{escape(report.no_broken_parent)}  "
+            f"monotonic: {escape(report.monotonic)}  complete: {escape(report.complete)}"
         )
         for finding in report.findings:
             where = "chain" if finding.hop_index is None else f"hop {finding.hop_index}"
             console.print(
-                f"  {finding.severity.upper()} {finding.code} ({where}): {escape(finding.message)}"
+                f"  {escape(finding.severity.upper())} {escape(finding.code)} "
+                f"({escape(where)}): {escape(finding.message)}"
             )
         console.print(
             "The chain is declared/observed artifact digests; NovaFabric walked it "
@@ -544,7 +550,7 @@ def _not_recorded(json_out: bool, what: str, why: str, *, verify: bool = False) 
         _emit_json(not_recorded_record(verify=verify))
     else:
         printer = err_console if verify else console
-        printer.print(f"No {what} recorded in this capsule — {why}")
+        printer.print(f"No {escape(what)} recorded in this capsule — {escape(why)}")
         console.print(_boundary())
     if verify:
         raise typer.Exit(2)
@@ -646,11 +652,11 @@ def sim2real_show_cmd(capsule: CapsuleOpt, json_out: JsonOpt = False) -> None:
     if json_out:
         _emit_json(sim2real_show_record(lineage))
         return
-    console.print(f"sim_policy_ref:    {lineage.sim_policy_ref or '(none recorded)'}")
-    console.print(f"sim_env_ref:       {lineage.sim_env_ref}")
-    console.print(f"randomization_ref: {lineage.randomization_ref or '(none declared)'}")
+    console.print(f"sim_policy_ref:    {escape(lineage.sim_policy_ref or '(none recorded)')}")
+    console.print(f"sim_env_ref:       {escape(lineage.sim_env_ref)}")
+    console.print(f"randomization_ref: {escape(lineage.randomization_ref or '(none declared)')}")
     console.print(f"deployment_run_id: {escape(lineage.deployment_run_id)}")
-    console.print(f"unbound:           {str(lineage.unbound).lower()}")
+    console.print(f"unbound:           {escape(str(lineage.unbound).lower())}")
     if lineage.unbound:
         console.print(
             "  the policy's simulation origin is recorded but not pinned — recorded, not fatal"
@@ -721,7 +727,10 @@ def sim2real_verify_cmd(
         try:
             digests[field] = digest_artifact_file(path)
         except ArtifactReadError as exc:
-            err_console.print(f"[red]Could not hash {field} artifact:[/red] {escape(str(exc))}")
+            err_console.print(
+                f"[red]Could not hash {escape(field)} artifact:[/red] "
+                f"{escape(str(exc))}"
+            )
             raise typer.Exit(2) from exc
 
     report = sim2real_report_of(lineage, manifest, digests)
@@ -731,12 +740,15 @@ def sim2real_verify_cmd(
         status = "OK" if report.ok else "CONTRADICTED" if report.compared else "NOT CHECKED"
         console.print(f"sim2real: {escape(status)}")
         console.print(
-            f"  unbound: {str(report.unbound).lower()}  "
-            f"deployment_matches: {report.deployment_matches}  "
-            f"checkpoint_chain_bound: {str(report.checkpoint_chain_bound).lower()}"
+            f"  unbound: {escape(str(report.unbound).lower())}  "
+            f"deployment_matches: {escape(report.deployment_matches)}  "
+            f"checkpoint_chain_bound: {escape(str(report.checkpoint_chain_bound).lower())}"
         )
         for finding in report.findings:
-            console.print(f"  {finding.severity.upper()} {finding.code}: {escape(finding.message)}")
+            console.print(
+                f"  {escape(finding.severity.upper())} {escape(finding.code)}: "
+                f"{escape(finding.message)}"
+            )
         console.print(
             "Walked recorded digests only; no simulation was re-run and no policy was loaded."
         )
@@ -803,12 +815,15 @@ def teleop_list_cmd(
     console.print(f"teleop handoffs: {len(handoffs)} recorded, {len(shown)} shown")
     for index, handoff in shown:
         console.print(
-            f"  [{index}] {escape(handoff.ts)}  {handoff.direction}  "
+            f"  [{escape(index)}] {escape(handoff.ts)}  {escape(handoff.direction)}  "
             f"operator={escape(handoff.operator_ref)}  trigger={escape(handoff.trigger)}  "
             f"latency_ms={handoff.latency_ms:g}"
         )
     for finding in findings:
-        console.print(f"  WARNING {finding.code} (handoff {finding.index}): {finding.message}")
+        console.print(
+            f"  WARNING {escape(finding.code)} (handoff {escape(finding.index)}): "
+            f"{escape(finding.message)}"
+        )
     console.print(
         "Handoffs are recorded, not performed or evaluated; operator refs are pseudonymous."
     )
@@ -856,11 +871,12 @@ def timing_show_cmd(capsule: CapsuleOpt, json_out: JsonOpt = False) -> None:
     for entry in entries:
         offset = "unrecorded" if entry.offset_ms is None else f"{entry.offset_ms:g}"
         console.print(
-            f"  {escape(entry.clock_domain)}  source={entry.source}  offset_ms={offset}  "
+            f"  {escape(entry.clock_domain)}  source={escape(entry.source)}  "
+            f"offset_ms={escape(offset)}  "
             f"max_observed_latency_ms={entry.max_observed_latency_ms:g}"
         )
     for finding in findings:
-        console.print(f"  WARNING {finding.code}: {escape(finding.message)}")
+        console.print(f"  WARNING {escape(finding.code)}: {escape(finding.message)}")
     console.print(
         "Timing is declared/observed evidence; NovaFabric synchronized, steered or "
         "corrected no clock."

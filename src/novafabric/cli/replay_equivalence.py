@@ -150,10 +150,16 @@ def check(
 
     emit_json(json.dumps(payload, default=str))
 
+    if not base_calls and not replay_calls:
+        # Right for a run that calls no tool, and also what two wrong files look like.
+        err_console.print(
+            "[yellow]note:[/yellow] both trajectories are empty, so no call was compared"
+        )
+
     if not payload["equivalent"]:
         err_console.print(
-            f"[red]not equivalent:[/red] distance {payload['distance']} "
-            f"exceeds tolerance {payload['tolerance']}"
+            f"[red]not equivalent:[/red] distance {safe(payload['distance'])} "
+            f"exceeds tolerance {safe(payload['tolerance'])}"
         )
         raise typer.Exit(1)
 
@@ -197,12 +203,12 @@ def regime(
             record = json.loads(line)
         except json.JSONDecodeError as exc:
             err_console.print(
-                f"[red]model-calls.jsonl line {lineno} is not valid JSON:[/red] {safe(exc)}"
+                f"[red]model-calls.jsonl line {safe(lineno)} is not valid JSON:[/red] {safe(exc)}"
             )
             raise typer.Exit(2) from exc
         if not isinstance(record, dict):
             err_console.print(
-                f"[red]model-calls.jsonl line {lineno} is not an object.[/red]"
+                f"[red]model-calls.jsonl line {safe(lineno)} is not an object.[/red]"
             )
             raise typer.Exit(2)
         calls.append(record)

@@ -51,13 +51,16 @@ from novafabric._safe_path import atomic_write_bytes
 from novafabric.client._retry import RetryConfig, compute_backoff, parse_retry_after
 from novafabric.interop.otlp_export import (
     ExportStatus,
+    OtlpEncoding,
     OtlpExportError,
     _check_endpoint,
     _check_headers,
+    _encoder,
     _label,
     _post,
     _prepare,
     _Reply,
+    _wire_options,
 )
 
 #: Most sends of one request.
@@ -133,6 +136,7 @@ class _Destination:
     receipt_dir: Path
     max_attempts: int
     timeout_s: float
+    encoding: OtlpEncoding
 
 
 def _destination(
@@ -143,6 +147,7 @@ def _destination(
     headers: Mapping[str, str] | None,
     max_attempts: int,
     timeout_s: float,
+    encoding: OtlpEncoding,
 ) -> _Destination:
     """Refuse anything unsafe or unbounded before a capsule is read."""
     _check_endpoint(endpoint)
@@ -155,8 +160,9 @@ def _destination(
         raise OtlpExportError(f"max_attempts must be from 1 to {MAX_ATTEMPTS}")
     if not (math.isfinite(timeout_s) and timeout_s > 0):
         raise OtlpExportError("timeout_s must be a positive number of seconds")
+    _encoder(encoding)  # refused now, not once for each queued capsule
     return _Destination(
-        endpoint, dict(headers or {}), Path(receipt_dir), max_attempts, timeout_s
+        endpoint, dict(headers or {}), Path(receipt_dir), max_attempts, timeout_s, encoding
     )
 
 
@@ -212,7 +218,7 @@ def _worth_resending(reply: _Reply) -> bool:
 
 
 def _deliver(capsule_dir: Path, to: _Destination) -> DeliveryResult:
-    prepared = _prepare(capsule_dir)
+    prepared = _prepare(capsule_dir, _encoder(to.encoding))
     _check_outside_capsules(to.receipt_dir)
     delivery_id = uuid.uuid4().hex
     path = to.receipt_dir / f"{delivery_id}.json"
@@ -237,7 +243,13 @@ def _deliver(capsule_dir: Path, to: _Destination) -> DeliveryResult:
     arrived = False
     while True:
         # The host was allowlisted by name; TLS verification binds the name to the peer.
-        reply = _post(to.endpoint, to.headers, prepared.body, to.timeout_s)
+        reply = _post(
+            to.endpoint,
+            to.headers,
+            prepared.body,
+            to.timeout_s,
+            **_wire_options(to.encoding),
+        )
         # A resend after an attempt that may have arrived can leave two copies.
         receipt["possibly_duplicated"] = receipt["possibly_duplicated"] or (
             arrived and _may_have_arrived(reply)
@@ -278,6 +290,7 @@ def deliver_capsule(
     headers: Mapping[str, str] | None = None,
     max_attempts: int = 3,
     timeout_s: float = 10.0,
+    encoding: OtlpEncoding = "json",
 ) -> DeliveryResult:
     """Send one capsule's call metadata, retrying, and keep a receipt.
 
@@ -298,6 +311,7 @@ def deliver_capsule(
         headers=headers,
         max_attempts=max_attempts,
         timeout_s=timeout_s,
+        encoding=encoding,
     )
     return _deliver(Path(capsule_dir), to)
 
@@ -319,6 +333,7 @@ class ExportQueue:
         max_pending: int = 100,
         max_attempts: int = 3,
         timeout_s: float = 10.0,
+        encoding: OtlpEncoding = "json",
     ) -> None:
         self._to = _destination(
             endpoint,
@@ -327,6 +342,7 @@ class ExportQueue:
             headers=headers,
             max_attempts=max_attempts,
             timeout_s=timeout_s,
+            encoding=encoding,
         )
         if not 1 <= max_pending <= MAX_PENDING:
             raise OtlpExportError(f"max_pending must be from 1 to {MAX_PENDING}")

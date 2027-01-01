@@ -5521,6 +5521,31 @@ paths:
               schema:
                 type: object
           description: The stored document, byte-for-byte (ADR-0235 D6).
+        '403':
+          content:
+            application/json:
+              schema:
+                anyOf:
+                - properties:
+                    detail:
+                      type: string
+                  required:
+                  - detail
+                  type: object
+                - properties:
+                    error:
+                      const: host_not_localhost
+                      type: string
+                    host:
+                      anyOf:
+                      - type: string
+                      - type: 'null'
+                  required:
+                  - error
+                  - host
+                  type: object
+          description: The credential lacks the scope, the request names a path that the server does not
+            open, or the `Host` header is not an allowed name.
         '404':
           description: No such document.
         '422':
@@ -5719,6 +5744,31 @@ paths:
               schema:
                 type: object
           description: The stored document, byte-for-byte (ADR-0235 D6).
+        '403':
+          content:
+            application/json:
+              schema:
+                anyOf:
+                - properties:
+                    detail:
+                      type: string
+                  required:
+                  - detail
+                  type: object
+                - properties:
+                    error:
+                      const: host_not_localhost
+                      type: string
+                    host:
+                      anyOf:
+                      - type: string
+                      - type: 'null'
+                  required:
+                  - error
+                  - host
+                  type: object
+          description: The credential lacks the scope, the request names a path that the server does not
+            open, or the `Host` header is not an allowed name.
         '404':
           description: No such document.
         '422':
@@ -7639,9 +7689,11 @@ paths:
       description: 'Impact/blast-radius of an entity — mirrors `nova kg blast-radius` (UC3).
 
 
-        Read-only. ``downstream`` (default) lists what the entity affects; ``upstream``
+        Read-only. ``downstream`` (default) follows lineage edges forward, ``upstream``
 
-        lists its provenance. Requires the ``[spkg]`` extra.'
+        backward. On captured lineage ``upstream`` lists what depends on the entity.
+
+        Requires the ``[spkg]`` extra.'
       parameters:
       - in: query
         name: token
@@ -13479,6 +13531,31 @@ paths:
                 title: Response Storage Validate Endpoint Api Storage Validate Get
                 type: object
           description: Successful Response
+        '403':
+          content:
+            application/json:
+              schema:
+                anyOf:
+                - properties:
+                    detail:
+                      type: string
+                  required:
+                  - detail
+                  type: object
+                - properties:
+                    error:
+                      const: host_not_localhost
+                      type: string
+                    host:
+                      anyOf:
+                      - type: string
+                      - type: 'null'
+                  required:
+                  - error
+                  - host
+                  type: object
+          description: The credential lacks the scope, the request names a path that the server does not
+            open, or the `Host` header is not an allowed name.
         '422':
           content:
             application/json:

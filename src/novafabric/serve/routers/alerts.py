@@ -33,8 +33,10 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from novafabric._oneline import PATH_LIMIT, one_line
 from novafabric._safe_path import is_reserved_store_name
 from novafabric.serve import off_loop
+from novafabric.serve.hidden_names import HiddenNames
 from novafabric.serve.http_cache import conditional_json
 from novafabric.serve.safe_errors import client_error_text
+from novafabric.serve.shown_paths import full_paths, shown_path
 
 if TYPE_CHECKING:
     from novafabric.serve.audit import TailBudget
@@ -285,6 +287,20 @@ def emitted_rows(
     return rows
 
 
+def _below_admin(rows: list[dict[str, Any]]) -> None:
+    """Write *rows*, built for this request, as a caller without ``admin`` reads them.
+
+    The directory is shortened and a hidden file is not named. ``failed_run``, which
+    the dashboard links from, was worked out from the recorded directory and stays.
+    """
+    hidden = HiddenNames()
+    for row in rows:
+        if row["capsule_dir"] is not None:
+            row["capsule_dir"] = shown_path(row["capsule_dir"], full=False)
+        if row["first_divergence"] is not None:
+            row["first_divergence"]["path"] = hidden.capsule_file(row["first_divergence"]["path"])
+
+
 def build_alerts_router(
     verify_token: Callable[..., Any],
     *,
@@ -356,8 +372,11 @@ def build_alerts_router(
                 ) from exc
 
         rows.sort(key=lambda r: parse_alert_ts(r["timestamp"]), reverse=True)
+        answered = rows[:limit]
+        if not full_paths(request):
+            _below_admin(answered)
         payload = {
-            "alerts": rows[:limit],
+            "alerts": answered,
             "total": len(rows),
             "alerting_configured": alerts_cfg.enabled,
             # True when a log's byte window ran out before the row cap was met:

@@ -61,9 +61,10 @@ A deployment can say what it is configured to run. Both arguments are optional, 
 ```
 
 They are recorded **as declared**, as `configured_model_revision` and `declared_image_digest`.
-NovaFabric reads no model files and does not ask the registry, so neither shows which weights
-answered, and no verified model hash is recorded. A value of another shape is recorded as
-`unknown`, with a warning in the replica's log.
+A value of another shape is recorded as `unknown`, with a warning in the replica's log.
+NovaFabric checks neither of the two, against model files or against the registry, so neither
+shows which weights answered. For a digest of model files on the replica's disk, use
+[`model_files=`](#a-digest-of-the-model-files).
 
 ## Saying which deployment is the ingress
 

@@ -1,6 +1,9 @@
-"""NovaFabric adapter for AWS Bedrock AgentCore.
+"""NovaFabric adapter for AWS Bedrock AgentCore and Bedrock Agents Classic.
 
-Wraps a ``boto3`` ``bedrock-agent-runtime`` client. ``invoke_agent()`` is
+The two services have separate ``boto3`` clients and :func:`wrap_client` takes either.
+On a ``bedrock-agentcore`` client, ``invoke_agent_runtime()`` is captured (experimental,
+see :mod:`novafabric.adapters._bedrock_agentcore_runtime`). The rest of this module is
+about Bedrock Agents Classic, a ``bedrock-agent-runtime`` client: ``invoke_agent()`` is
 intercepted and its ``completion`` EventStream is passed through unchanged while
 each AgentCore trace part (every ``Trace`` kind: orchestration, pre-/post-
 processing, routing, custom orchestration, guardrail, failure) is appended to
@@ -16,12 +19,15 @@ from __future__ import annotations
 
 import contextvars
 import json
-from collections.abc import Iterator, Mapping
+import os
+from collections.abc import Callable, Iterator, Mapping
+from functools import wraps
 from pathlib import Path
 from typing import Any
 
 from novafabric.adapters._capsule import AdapterCapture, ReplayedRun, begin_capture
 from novafabric.adapters._streaming import (
+    ABANDONED,
     Closer,
     close_when_collected,
     guard_iterator,
@@ -33,6 +39,8 @@ from novafabric.capture._tool_codec import RESULT_DIGEST_MAX_BYTES, redact_for_d
 from novafabric.capture.content_digest import cached_digest_key, digest_key_id, keyed_digest
 from novafabric.capture.hooks._fail_open import note_capture_failure
 from novafabric.capture.record import _payloads_enabled
+from novafabric.replay._deployed_agent import refuse_deployed_agent_call
+from novafabric.replay._live_reach import note_live_reach
 
 _FRAMEWORK = "bedrock-agentcore"
 _TRACES_FILE = "bedrock-traces.jsonl"
@@ -61,7 +69,9 @@ def _canonical(value: Any) -> str:
     return json.dumps(value, sort_keys=True, separators=(",", ":"), default=json_default)
 
 
-def _digest_fields(body: Any) -> dict[str, str]:
+def _digest_fields(
+    body: Any, *, noun: str = "trace", domain: str = _DIGEST_DOMAIN
+) -> dict[str, str]:
     """What stands in for a trace *body* that is not kept.
 
     A keyed digest of the secret-redacted body and the key's id. A plain hash of a short
@@ -70,11 +80,11 @@ def _digest_fields(body: Any) -> dict[str, str]:
     """
     text = _canonical(body)
     if len(text.encode("utf-8", "surrogatepass")) > RESULT_DIGEST_MAX_BYTES:
-        return {"digest_omitted": f"the trace is over the {RESULT_DIGEST_MAX_BYTES}-byte limit"}
+        return {"digest_omitted": f"the {noun} is over the {RESULT_DIGEST_MAX_BYTES}-byte limit"}
     redacted = _canonical(redact_for_digest(json.loads(text)))
     try:
         key = cached_digest_key()
-        digest = keyed_digest(key, redacted, domain=_DIGEST_DOMAIN)
+        digest = keyed_digest(key, redacted, domain=domain)
         return {"digest": f"hmac-sha256:{digest}", "digest_key_id": digest_key_id(key)}
     except Exception as exc:  # noqa: BLE001 -- the record is still written
         return {"digest_omitted": key_failure_reason(exc)}
@@ -133,7 +143,7 @@ def _failure_trace(event: Any) -> tuple[BedrockAgentFailureTrace, bool] | None:
     return BedrockAgentFailureTrace(str(reason or "")), bool(part.get("collaboratorName"))
 
 
-def _judged(stream: Iterator[Any], cap: AdapterCapture | ReplayedRun) -> Iterator[Any]:
+def _judged(stream: Iterator[Any], cap: AdapterCapture) -> Iterator[Any]:
     """Yield *stream* unchanged; fail the run when its traces say the agent failed.
 
     A collaborator's failure that an answer ``chunk`` follows was handled by the
@@ -179,6 +189,125 @@ def _recorded(stream: Iterator[Any], cap: AdapterCapture) -> Iterator[Any]:
         yield event
 
 
+class _Completion:
+    """The ``completion`` the caller reads. ``close()`` closes the service's stream too,
+    as on the unwrapped one, also before the first read: a generator that never started
+    runs none of its own code when it is closed."""
+
+    def __init__(self, events: Iterator[Any], source: Any, closer: Closer) -> None:
+        self._events = events
+        self._source = source
+        self._closer = closer
+
+    def __iter__(self) -> Iterator[Any]:
+        return self
+
+    def __next__(self) -> Any:
+        return next(self._events)
+
+    def close(self) -> None:
+        try:
+            close = getattr(self._events, "close", None)
+            if callable(close):
+                close()
+        finally:
+            self._closer.close(partial=ABANDONED)  # nothing when the run already ended
+            close = getattr(self._source, "close", None)
+            if callable(close):
+                close()
+
+
+def _refused_in_replay(run: ReplayedRun, operation: str) -> Exception:
+    """The error to raise for a deployed-agent call in a replayed process.
+
+    The run is reported to the replay as failed; nothing reaches the service.
+    """
+    error = refuse_deployed_agent_call(operation)
+    run.fail(error)
+    run.finish()
+    return error
+
+#: The operations of the ``bedrock-agentcore`` and ``bedrock-agent-runtime`` clients that
+#: only return what the service holds. A re-run sends these and names them. Every other
+#: call is refused, an operation a service adds later too, as it may pay, delete, stop or
+#: start something. Not listed although named ``get_``: those that hand out a key or token.
+_READS = frozenset({
+    "check_ingested_document_acl",
+    "get_ab_test",
+    "get_agent_card",
+    "get_agent_insight",
+    "get_agent_memory",
+    "get_batch_evaluation",
+    "get_browser_session",
+    "get_code_interpreter_session",
+    "get_dataset_generation",
+    "get_document_content",
+    "get_event",
+    "get_execution_flow_snapshot",
+    "get_flow_execution",
+    "get_ingested_document_acl",
+    "get_invocation_step",
+    "get_memory_record",
+    "get_payment_instrument",
+    "get_payment_instrument_balance",
+    "get_payment_intent",
+    "get_payment_session",
+    "get_recommendation",
+    "get_session",
+    "list_ab_tests",
+    "list_actors",
+    "list_agent_insights",
+    "list_batch_evaluations",
+    "list_browser_sessions",
+    "list_code_interpreter_sessions",
+    "list_dataset_generations",
+    "list_events",
+    "list_flow_execution_events",
+    "list_flow_executions",
+    "list_invocation_steps",
+    "list_invocations",
+    "list_memory_extraction_jobs",
+    "list_memory_records",
+    "list_payment_instruments",
+    "list_payment_sessions",
+    "list_recommendations",
+    "list_sessions",
+    "list_tags_for_resource",
+    "retrieve",
+    "retrieve_memory_records",
+    "search_registry_records",
+})
+
+#: Client methods that send nothing to the service.
+_SENDS_NOTHING = frozenset({"can_paginate", "close"})
+
+_NOT_A_READ = "is not a known read, so a replay does not send it"
+
+
+def _named_when_called(operation: str, found: Callable[..., Any]) -> Callable[..., Any]:
+    """The read *found*, named in the replay output when the re-run calls it: it reaches
+    the service, as replay holds no answer for it."""
+
+    @wraps(found)
+    def called(*args: Any, **kwargs: Any) -> Any:
+        note_live_reach(f"Bedrock {operation}")
+        return found(*args, **kwargs)
+
+    return called
+
+
+def _paginators_of_reads(get_paginator: Callable[..., Any]) -> Callable[..., Any]:
+    """``get_paginator`` in a re-run: a paginator sends its operation, so only a read's."""
+
+    def paginator(operation_name: str) -> Any:
+        if operation_name not in _READS:
+            raise refuse_deployed_agent_call(operation_name, because=_NOT_A_READ)
+        note_live_reach(f"Bedrock {operation_name}")
+        return get_paginator(operation_name)
+
+    return paginator
+
+
 class _WrappedBedrockClient:
     """Thin wrapper around a boto3 bedrock-agent-runtime client."""
 
@@ -193,16 +322,18 @@ class _WrappedBedrockClient:
         (``success``, or ``failure`` when it reported a ``failureTrace``),
         raising (``failure``, the error still propagates), or closed, abandoned or
         garbage-collected unread (``partial``). The input text is never copied into
-        the manifest.
+        the manifest. In a process that a mocked or intervention replay re-runs, the
+        agent is not invoked: the call raises ``ReplayUnsupportedSurfaceError``.
         """
         if _in_flight.get():
             nested: dict[str, Any] = self._inner.invoke_agent(**kwargs)
             return nested
         agent_id = str(kwargs.get("agentId", "agent"))
         cap = begin_capture(framework=_FRAMEWORK, run_name=agent_id, data_dir=self._data_dir)
-        # An unusable capsule store runs uncaptured. A mocked replay writes no capsule
-        # either, but its run still has to be reported when the call ends.
-        if not isinstance(cap, AdapterCapture | ReplayedRun):
+        if isinstance(cap, ReplayedRun):
+            raise _refused_in_replay(cap, "invoke_agent")
+        # An unusable capsule store runs uncaptured.
+        if not isinstance(cap, AdapterCapture):
             uncaptured: dict[str, Any] = self._inner.invoke_agent(**kwargs)
             return uncaptured
         cap.tags["agent_id"] = str(kwargs.get("agentId", ""))
@@ -216,22 +347,47 @@ class _WrappedBedrockClient:
         closer = Closer(cap)
         stream = response.get("completion")
         events: Iterator[Any] = iter(stream if stream is not None else ())
-        if isinstance(cap, AdapterCapture):
-            events = _recorded(events, cap)
-        events = _judged(events, cap)
-        guarded = guard_iterator(events, closer, _in_flight)
-        close_when_collected(guarded, closer)
-        return {**response, "completion": guarded}
+        guarded = guard_iterator(_judged(_recorded(events, cap), cap), closer, _in_flight)
+        completion = _Completion(guarded, stream, closer)
+        close_when_collected(completion, closer)
+        return {**response, "completion": completion}
 
     def __getattr__(self, name: str) -> Any:
-        return getattr(self._inner, name)
+        found = getattr(self._inner, name)
+        if name != "invoke_agent_runtime":
+            if not os.environ.get("NOVAFABRIC_REPLAY_MODE") or not callable(found):
+                return found
+            if name in _SENDS_NOTHING:
+                return found
+            if name in _READS:
+                return _named_when_called(name, found)
+            if name == "get_paginator":
+                return _paginators_of_reads(found)
+            return _refusing(name)
+        from novafabric.adapters._bedrock_agentcore_runtime import invoke_agent_runtime
+
+        def captured(**kwargs: Any) -> dict[str, Any]:
+            return invoke_agent_runtime(found, self._data_dir, kwargs)
+
+        return captured
+
+
+def _refusing(operation: str) -> Callable[..., Any]:
+    """Stands in for *operation* in a process a replay re-ran."""
+
+    def refused(*_args: Any, **_kwargs: Any) -> Any:
+        raise refuse_deployed_agent_call(operation, because=_NOT_A_READ)
+
+    return refused
 
 
 def wrap_client(client: Any, data_dir: Path | None = None) -> _WrappedBedrockClient:
-    """Wrap a boto3 ``bedrock-agent-runtime`` client for NovaFabric capture.
+    """Wrap a boto3 Bedrock client for NovaFabric capture.
 
     Args:
-        client: A ``boto3.client('bedrock-agent-runtime')`` instance.
+        client: A ``boto3.client('bedrock-agentcore')`` instance (AgentCore,
+            experimental) or a ``boto3.client('bedrock-agent-runtime')`` instance
+            (Bedrock Agents Classic).
         data_dir: Base directory for capsules.
 
     Returns:

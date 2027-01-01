@@ -28,7 +28,9 @@ from novafabric import _fast_yaml  # noqa: E402
 from novafabric.capture.finalize import FINALIZATION_ERROR_KEY  # noqa: E402
 from novafabric.capture.orchestrator import CaptureOrchestrator  # noqa: E402
 from novafabric.policy import _opa_sandbox  # noqa: E402
-from novafabric.registry.store import get_connection  # noqa: E402
+from novafabric.query.content_index import fts5_available, maybe_index_capsule  # noqa: E402
+from novafabric.registry.runs_cache import build_runs_index  # noqa: E402
+from novafabric.registry.store import get_connection, init_schema  # noqa: E402
 from novafabric.serve import token_store  # noqa: E402
 from novafabric.serve.app import create_app  # noqa: E402
 from novafabric.serve.introspect import iter_routes  # noqa: E402
@@ -568,3 +570,48 @@ def test_an_ro_crate_gives_the_unsealed_reason_to_admin_only(
     expected = yaml.safe_load(stored)
     expected["metadata"][FINALIZATION_ERROR_KEY] = WITHHELD_REASON
     assert yaml.safe_load(data) == expected
+
+
+def _list_runs_in_the_registry(srv: Path) -> None:
+    conn = get_connection(srv / "registry.db")
+    init_schema(conn)
+    build_runs_index(srv / "runs", conn)
+    conn.commit()
+    conn.close()
+
+
+def test_a_search_of_every_scope_names_server_paths_to_admin_only(
+    client: TestClient, srv: Path, ran: str
+) -> None:
+    if not fts5_available():
+        pytest.skip("this SQLite has no FTS5")
+    _list_runs_in_the_registry(srv)
+
+    _assert_admin_only(client, srv, "GET", f"/api/runs/search?scope=all&q={ran}", "operate")
+
+
+def test_the_content_search_does_not_hold_the_reason_a_capsule_was_left_unsealed(
+    client: TestClient, srv: Path, ran: str
+) -> None:
+    if not fts5_available():
+        pytest.skip("this SQLite has no FTS5")
+    manifest_file = srv / "runs" / ran / "capsule.yaml"
+    manifest = yaml.safe_load(manifest_file.read_text(encoding="utf-8"))
+    manifest.setdefault("metadata", {}).update(
+        {FINALIZATION_ERROR_KEY: f"cannot read {srv}/zzreason.key", "team": "zzteam"}
+    )
+    manifest_file.write_text(_fast_yaml.dump(manifest), encoding="utf-8")
+    _list_runs_in_the_registry(srv)
+    # Content is indexed by the capsule watcher, which a test client does not start.
+    conn = get_connection(srv / "registry.db")
+    maybe_index_capsule(conn, srv / "runs" / ran, ran)
+    conn.commit()
+    conn.close()
+
+    def found(query: str) -> list[str]:
+        url = f"/api/runs/search?scope=content&q={query}"
+        body = client.get(url, headers=_headers(ADMIN)).json()
+        return [item["run_id"] for item in body["items"]]
+
+    assert found("zzteam") == [ran], "the rest of the metadata is still searched"
+    assert found("zzreason") == []

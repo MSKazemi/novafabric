@@ -333,10 +333,15 @@ class PreparedRegistration:
     git_sha: str | None
 
 
-def prepare_registration(spec: BaseAssetSpec) -> PreparedRegistration:
+def prepare_registration(
+    spec: BaseAssetSpec, *, from_checkout: bool = True
+) -> PreparedRegistration:
     """The part of :func:`register_asset` before the registry is opened.
 
     It takes no database lock, so an HTTP server can run it in a worker thread.
+
+    With *from_checkout* the commit of the working directory is recorded. ``nova
+    server`` turns it off: its directory says nothing about the caller's spec.
 
     Raises:
         RegistrationStatusError: the spec declares a status other than development.
@@ -348,7 +353,7 @@ def prepare_registration(spec: BaseAssetSpec) -> PreparedRegistration:
         notice=credential_warning(
             spec.model_dump(mode="json"), kept_in="the registry and every export of the asset"
         ),
-        git_sha=get_head_sha(),
+        git_sha=get_head_sha() if from_checkout else None,
     )
 
 
@@ -649,7 +654,8 @@ def list_assets_paginated(
                 "(SELECT COUNT(*) FROM eval_results WHERE asset_id = assets.id) "
                 f"AS eval_results_total FROM assets {where} "
                 f"ORDER BY {ASSET_KEYSET_ORDER} LIMIT ? OFFSET ?",
-                [*params, limit, offset],
+                # SQLite takes no larger number, and no table has that many rows.
+                [*params, limit, min(offset, 2**63 - 1)],
             ).fetchall()
         page = [{k: r[k] for k in r.keys()} for r in rows]
         return page, total

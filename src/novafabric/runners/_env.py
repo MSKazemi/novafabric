@@ -60,6 +60,7 @@ __all__ = [
     "LOCALE_KEYS",
     "SUBMIT_LOGIN_KEYS",
     "is_secret_name",
+    "name_says_credential",
     "forwardable_env",
     "is_forwardable",
     "scheduler_submit_env",
@@ -75,12 +76,16 @@ SUBMIT_LOGIN_KEYS = frozenset(
 )
 
 
+def name_says_credential(name: str) -> bool:
+    """True when a variable name says its value is a credential (see ``_SECRET_NAME``)."""
+    return bool(_SECRET_NAME.search(name) or credential_name_in(name, ordinary=_ORDINARY_NAMES))
+
+
 def is_secret_name(key: str) -> bool:
-    """True for a ``NOVAFABRIC_*`` name that holds a credential (see ``_SECRET_NAME``)."""
+    """True for a ``NOVAFABRIC_*`` name that holds a credential."""
     if not key.startswith(FORWARDABLE_PREFIX):
         return False
-    name = key[len(FORWARDABLE_PREFIX):]
-    return bool(_SECRET_NAME.search(name) or credential_name_in(name, ordinary=_ORDINARY_NAMES))
+    return name_says_credential(key[len(FORWARDABLE_PREFIX):])
 
 
 def is_forwardable(key: str, *, also_allow: frozenset[str] = frozenset()) -> bool:

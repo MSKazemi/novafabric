@@ -63,13 +63,15 @@ from novafabric._capsule_fs import (
 from novafabric._lines import MAX_JSONL_LINE_BYTES, iter_bounded_lines
 from novafabric._time_bounds import lower_bound, upper_bound
 from novafabric._utf8 import encodable
+from novafabric.capture.finalize import FINALIZATION_ERROR_KEY
 from novafabric.capture.secrets import SCAN_TARGETS
 
 logger = logging.getLogger(__name__)
 
 # ── constants (spec §"Size bounds", §"Snippet format") ───────────────────
 
-CORPUS_REV = "v0"
+# v1: the recorded reason why a capsule was left unsealed is no longer indexed.
+CORPUS_REV = "v1"
 DEFAULT_MAX_DOC_BYTES = 64 * 1024
 DEFAULT_MAX_DOCS_PER_CAPSULE = 10_000
 MAX_SOURCE_FILE_BYTES = 256 * 1024 * 1024
@@ -427,7 +429,13 @@ def _extract_capsule_yaml(manifest: dict[str, Any]) -> str | None:
         pieces.extend(str(t) for t in tags)
     metadata = manifest.get("metadata")
     if isinstance(metadata, dict):
-        pieces.extend(v for v in metadata.values() if isinstance(v, str) and v)
+        # The reason can name any file of the machine and is shown to admin only
+        # (serve.shown_paths), so it is not searchable either.
+        pieces.extend(
+            v
+            for k, v in metadata.items()
+            if k != FINALIZATION_ERROR_KEY and isinstance(v, str) and v
+        )
     return "\n".join(pieces) if pieces else None
 
 

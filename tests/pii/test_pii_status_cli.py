@@ -258,3 +258,20 @@ def test_status_help_contains_scope_and_examples() -> None:
     assert result.exit_code == 0
     assert "Scope:" in result.stdout
     assert "Examples:" in result.stdout
+
+
+def test_status_of_a_folder_that_is_no_capsule_says_it_checked_nothing(
+    tmp_path: Path, home: Path
+) -> None:
+    folder = tmp_path / "runs"
+    folder.mkdir()
+    result = runner.invoke(app, ["pii", "status", str(folder), "--json"])
+    assert result.exit_code == 0, result.output
+    json.loads(result.stdout)  # the warning is on stderr
+    assert "says nothing about its PII" in " ".join(result.stderr.split())
+
+    (folder / "capsule.yaml").write_text("run_id: runs\n", encoding="utf-8")
+    finished = runner.invoke(app, ["pii", "status", str(folder)])
+    assert finished.exit_code == 0, finished.output
+    assert "says nothing about its PII" not in " ".join(finished.stderr.split())
+

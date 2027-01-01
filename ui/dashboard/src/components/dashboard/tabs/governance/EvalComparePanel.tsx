@@ -1,5 +1,6 @@
 // Eval regression comparison panel (nova eval compare). Extracted verbatim
 // from GovernanceTab.tsx (dashboard-modernization split).
+import { useAskedFor } from '../../../../lib/useAskedFor';
 import { useCallback, useState } from 'react';
 import { clsx } from 'clsx';
 import { api } from '../../../../lib/api';
@@ -7,6 +8,7 @@ import CopyButton from '../../../ui/CopyButton';
 import { FIELD_EDGE } from '../../../../lib/fieldClass';
 import { ErrorBox } from '../../helpers';
 import OperationStatus from '@/components/ui/OperationStatus';
+import { novaCommand } from '../../../../lib/shell';
 
 interface MetricRow {
   name: string;
@@ -28,7 +30,8 @@ export default function EvalComparePanel() {
   const [minSamples, setMinSamples] = useState('5');
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [result, setResult] = useState<{
+  const asked = useAskedFor([baselineJson, candidateJson, alpha, minSamples]);
+  const [answer, setResult] = useState<{
     ok: boolean;
     suite_id?: string;
     regression_detected?: boolean;
@@ -39,11 +42,14 @@ export default function EvalComparePanel() {
     metrics?: MetricRow[];
   } | null>(null);
 
+  const result = asked.matches ? answer : null;
+
   const run = useCallback(async () => {
     if (!baselineJson.trim() || !candidateJson.trim()) return;
     setLoading(true);
     setError(null);
     setResult(null);
+    asked.remember();
     try {
       const res = await api.evalCompare(
         baselineJson.trim(),
@@ -59,7 +65,16 @@ export default function EvalComparePanel() {
     }
   }, [baselineJson, candidateJson, alpha, minSamples]);
 
-  const cliCmd = 'nova eval compare baseline.json candidate.json';
+  // The two results are pasted here, so the command names files to save them in.
+  const sentAlpha = parseFloat(alpha) || 0.05;
+  const sentMin = parseInt(minSamples) || 5;
+  const cliCmd = novaCommand('nova eval compare', {
+    args: ['baseline.json', 'candidate.json'],
+    options: [
+      sentAlpha !== 0.05 && ['--alpha', String(sentAlpha)],
+      sentMin !== 5 && ['--min-samples', String(sentMin)],
+    ],
+  });
   const textareaClass =
     `${FIELD_EDGE} w-full text-[10px] rounded bg-[var(--color-bg-sunken)] px-2.5 py-2 font-mono focus:outline-none resize-y min-h-[80px]`;
   const inputClass =

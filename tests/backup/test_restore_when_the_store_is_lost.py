@@ -420,3 +420,4 @@ def test_a_manifest_restore_with_a_log_that_cannot_be_read_fails_after_the_files
     assert not result.ok
     assert (target / "registry.db").exists()
     assert not next(s for s in result.steps if s.name == "crypto-shred-replay").ok
+    assert not next(s for s in result.steps if s.name == "capsule-erasure-replay").ok

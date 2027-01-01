@@ -20,7 +20,8 @@ class CaptureLevel(str, Enum):
     # statement. Only FORENSIC and AIR_GAPPED change capture today, and SDK/wire
     # model-call capture (``model-calls.jsonl``) stores full prompts and responses at
     # every level by default. Only FORENSIC also stores Anthropic thinking and other
-    # non-text, non-tool reply blocks, and aiohttp response bodies.
+    # non-text, non-tool reply blocks, aiohttp response bodies, and the prompt and
+    # reply text of urllib.request calls.
     MINIMAL = "minimal"       # Today: same as STANDARD. Planned (unscheduled): metadata only
     STANDARD = "standard"     # Today: the default; digests on adapter/tool paths
     FORENSIC = "forensic"     # Today: also keeps tool payloads, state dicts, document text
@@ -79,7 +80,7 @@ LEVEL_EFFECTS: dict[CaptureLevel, str] = {
     CaptureLevel.STANDARD: (
         "Default. Adapter, tool-hook and record-façade paths keep digests, not "
         "payloads. Wire-level model calls still store full prompts and responses "
-        "(aiohttp: not the responses); "
+        "(aiohttp: not the responses; urllib.request: neither text); "
         "the field allowlist is not applied (planned). OTLP trace ingest keeps span "
         "structure and keyed digests and withholds message content."
     ),
@@ -87,11 +88,13 @@ LEVEL_EFFECTS: dict[CaptureLevel, str] = {
         "Adapter, tool-hook and record-façade paths also keep payloads (tool "
         "arguments and results, state dicts, document text). OTLP trace ingest also "
         "stores message content. Anthropic SDK capture also stores thinking and other "
-        "reply blocks, and aiohttp model-call response bodies are stored."
+        "reply blocks, aiohttp model-call response bodies, and the prompt and reply "
+        "text of urllib.request model calls are stored."
     ),
     CaptureLevel.AIR_GAPPED: (
-        "Same as forensic, except that Anthropic thinking and other reply blocks and "
-        "aiohttp response bodies are not stored. External network calls are not blocked "
+        "Same as forensic, except that Anthropic thinking and other reply blocks, "
+        "aiohttp response bodies and urllib.request prompt and reply text are not "
+        "stored. External network calls are not blocked "
         "(planned), except those to the public Sigstore services (timestamp authority "
         "included), which are refused."
     ),

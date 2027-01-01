@@ -198,7 +198,7 @@ def card_new(
         emit_json(payload)
     else:
         out.write_text(payload + "\n", encoding="utf-8")
-        err_console.print(f"[green]Wrote[/green] {out}  digest={card_digest(card)}")
+        err_console.print(f"[green]Wrote[/green] {escape(out)}  digest={escape(card_digest(card))}")
 
 
 @card_app.command("sign")
@@ -220,7 +220,8 @@ def card_sign(
         check_chosen_output(target, flag="--out")
     target.write_text(signed.model_dump_json(exclude_none=True, indent=2) + "\n", encoding="utf-8")
     console.print(
-        f"[green]Signed[/green] {target}  key_id={fingerprint}  digest={card_digest(signed)}"
+        f"[green]Signed[/green] {escape(target)}  key_id={escape(fingerprint)}  "
+        f"digest={escape(card_digest(signed))}"
     )
 
 
@@ -235,7 +236,7 @@ def card_register(
     except EvalCardError as exc:
         console.print(f"[red]Registration refused:[/red] {escape(exc)}")
         raise typer.Exit(code=1) from exc
-    console.print(f"[green]Registered[/green] {asset_ref(card)}\n  digest={digest}")
+    console.print(f"[green]Registered[/green] {escape(asset_ref(card))}\n  digest={escape(digest)}")
 
 
 @card_app.command("show")
@@ -250,7 +251,7 @@ def card_show(
         console.print(f"[red]{escape(exc)}[/red]")
         raise typer.Exit(code=1) from exc
     emit_json(card.model_dump_json(exclude_none=True))
-    err_console.print(f"digest={card_digest(card)}")
+    err_console.print(f"digest={escape(card_digest(card))}")
 
 
 def _load_card(card_file: Path) -> EvalCard:
@@ -356,17 +357,17 @@ def card_verify(
         pinned_fp = fingerprint_of(pinned)
         pinned_result = verify_card(card, pinned)
         console.print(
-            f"signature_ok={pinned_result.signature_ok}  "
-            f"calibration_present={pinned_result.calibration_present}  "
-            f"digest={pinned_result.digest}"
+            f"signature_ok={escape(pinned_result.signature_ok)}  "
+            f"calibration_present={escape(pinned_result.calibration_present)}  "
+            f"digest={escape(pinned_result.digest)}"
         )
         if pinned_result.signature_ok:
-            console.print(f"valid under pinned key {pinned_fp}")
+            console.print(f"valid under pinned key {escape(pinned_fp)}")
         elif card.signature is None:
             console.print("card is unsigned")
         else:
             console.print(
-                f"signature does not verify under pinned key {pinned_fp} "
+                f"signature does not verify under pinned key {escape(pinned_fp)} "
                 f"(card names key_id {escape(card.signature.key_id)})",
                 soft_wrap=True,
             )
@@ -387,8 +388,8 @@ def card_verify(
         raise typer.Exit(code=2) from exc
     if card.signature is not None and card.signature.key_id != fingerprint:
         console.print(
-            f"[yellow]key_id mismatch[/yellow]: card signed by {card.signature.key_id}, "
-            f"local key is {fingerprint} — cannot verify locally"
+            f"[yellow]key_id mismatch[/yellow]: card signed by {escape(card.signature.key_id)}, "
+            f"local key is {escape(fingerprint)} — cannot verify locally"
         )
         raise typer.Exit(code=2)
     if as_json:
@@ -399,13 +400,14 @@ def card_verify(
         return
     result: CardVerification = verify_card(card, private_key.public_key())
     console.print(
-        f"signature_ok={result.signature_ok}  calibration_present={result.calibration_present}  "
-        f"digest={result.digest}"
+        f"signature_ok={escape(result.signature_ok)}  "
+        f"calibration_present={escape(result.calibration_present)}  "
+        f"digest={escape(result.digest)}"
     )
     if result.signature_ok:
         # A keyring key is not a trust anchor: say so rather than imply "verified".
         console.print(
-            f"valid under local key {fingerprint}, not pinned "
+            f"valid under local key {escape(fingerprint)}, not pinned "
             "(pass --trusted-key to verify against a pinned key)",
             soft_wrap=True,
         )
@@ -479,7 +481,7 @@ def score_add(
         raise typer.Exit(code=1) from exc
     digest = card_digest(eval_card)
     if not card_exists(digest):
-        console.print(f"[red]eval card digest {digest} not registered[/red]")
+        console.print(f"[red]eval card digest {escape(digest)} not registered[/red]")
         raise typer.Exit(code=1)
     try:
         score = Score(
@@ -514,7 +516,8 @@ def score_add(
         raise typer.BadParameter(str(exc)) from exc
     where = path if target is None else target.location
     console.print(
-        f"[green]Recorded[/green] {score.score_id}  {name}={score.value}  → {where}"
+        f"[green]Recorded[/green] {escape(score.score_id)}  "
+        f"{escape(name)}={escape(score.value)}  → {escape(where)}"
     )
 
 
@@ -560,5 +563,12 @@ def score_list(
     for s in scores:
         value = f"{s.value} (withdrawal)" if s.withdrawn else str(s.value)
         origin = f"{s.source.value} (imported)" if s.imported else s.source.value
-        table.add_row(s.score_id, s.name, value, s.value_type.value, origin, s.eval_card_digest)
+        table.add_row(
+            escape(s.score_id),
+            escape(s.name),
+            escape(value),
+            s.value_type.value,
+            origin,
+            s.eval_card_digest,
+        )
     err_console.print(table)

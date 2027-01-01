@@ -93,7 +93,9 @@ def test_revoke_token_shows_the_answer_of_a_server_on_one_line(
         color=True,  # else the runner removes the escape sequences itself
     )
     assert result.exit_code == (0 if isinstance(body, dict) else 1)
-    lines = result.output.splitlines()
+    # The first line says the token goes over plain HTTP; the server's answer is one more.
+    warning, *lines = result.output.splitlines()
+    assert warning.startswith("Warning: the token is sent unencrypted")
     assert len(lines) == 1
     assert lines[0].isprintable()
     assert "revoked." in lines[0]

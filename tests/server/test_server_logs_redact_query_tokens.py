@@ -16,7 +16,7 @@ from collections.abc import Iterator
 import pytest
 import uvicorn.config
 
-from novafabric.server.config import RateLimitsConfig, StepUpConfig, TlsConfig
+from novafabric.server.config import ApiKeysConfig, RateLimitsConfig, StepUpConfig, TlsConfig
 from novafabric.server.request_id import configure_logging
 
 CANARY = "nf-secret-0123456789abcdef"
@@ -88,6 +88,7 @@ class _Cfg:
     i_know_this_is_public = False
     i_accept_shared_capsule_store = False
     local_token = None
+    api_keys = ApiKeysConfig()
 
     class oidc:
         enabled = False

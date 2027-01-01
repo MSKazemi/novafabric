@@ -95,8 +95,8 @@ def test_verify_binding_refuses_a_path_outside_the_capsule(tmp_path: Path, bad: 
 
 def test_verify_binding_still_accepts_an_unchanged_file(tmp_path: Path) -> None:
     cap = _capsule(tmp_path)
-    (cap / "model-calls.jsonl").write_text("{}\n")
+    (cap / "model-calls.jsonl").write_text('{"model": "m"}\n')
     bindings = build_bindings(cap, PROFILE)
     assert all(verify_binding(cap, b) for b in bindings)
-    (cap / "model-calls.jsonl").write_text("{} \n")
+    (cap / "model-calls.jsonl").write_text('{"model": "m"} \n')
     assert not all(verify_binding(cap, b) for b in bindings)

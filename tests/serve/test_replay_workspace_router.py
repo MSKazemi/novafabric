@@ -12,8 +12,9 @@ from __future__ import annotations
 
 import json
 import shlex
+from contextlib import asynccontextmanager
 from pathlib import Path
-from typing import Any, Iterator
+from typing import Any, AsyncIterator, Iterator
 
 import pytest
 import yaml
@@ -27,6 +28,7 @@ from novafabric.replay._replayability_summary import (  # noqa: E402
     assess,
     render,
 )
+from novafabric.serve import off_loop  # noqa: E402
 from novafabric.serve.app import create_app  # noqa: E402
 from novafabric.serve.introspect import iter_routes  # noqa: E402
 from novafabric.serve.routers.replay_workspace import (  # noqa: E402
@@ -122,6 +124,24 @@ class TestAuthAndLookup:
 
     def test_unknown_run_is_404(self, client: TestClient) -> None:
         assert _get(client, "01KNOSUCHRUN00000000000000").status_code == 404
+
+
+def test_the_view_waits_its_turn_to_parse_the_manifest(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    taken: list[str] = []
+    real = off_loop.manifest_turn
+
+    @asynccontextmanager
+    async def recording(request: Any, *capsules: Path) -> AsyncIterator[bool]:
+        taken.extend(capsule.name for capsule in capsules)
+        async with real(request, *capsules) as large:
+            yield large
+
+    monkeypatch.setattr(off_loop, "manifest_turn", recording)
+
+    assert _get(client).status_code == 200
+    assert taken == [RUN_ID]
 
 
 class TestCurrentClassification:
@@ -249,16 +269,28 @@ class TestBoundedReads:
     def test_within_the_bound_reports_no_limit(self, client: TestClient) -> None:
         assert _get(client).json()["current_over_limit"] is None
 
-    def test_the_handler_runs_off_the_event_loop(self, client: TestClient) -> None:
-        """A plain ``def`` handler: FastAPI runs its file reads in the threadpool."""
-        import inspect
+    def test_the_capsule_is_read_off_the_event_loop(
+        self, client: TestClient, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """The handler is async for its reader turn; the file reads go to a worker thread."""
+        import asyncio
 
-        (route,) = [
-            info.route
-            for info in iter_routes(client.app)
-            if info.path == "/api/runs/{run_id}/replayability"
-        ]
-        assert not inspect.iscoroutinefunction(route.endpoint)
+        from novafabric.serve.routers import replay_workspace
+
+        on_the_loop: list[bool] = []
+        view = replay_workspace.replayability_view
+
+        def spy(*args: Any, **kwargs: Any) -> Any:
+            try:
+                asyncio.get_running_loop()
+                on_the_loop.append(True)
+            except RuntimeError:
+                on_the_loop.append(False)
+            return view(*args, **kwargs)
+
+        monkeypatch.setattr(replay_workspace, "replayability_view", spy)
+        assert _get(client).status_code == 200
+        assert on_the_loop == [False]
 
 
 class TestModeAccess:

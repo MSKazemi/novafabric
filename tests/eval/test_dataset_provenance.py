@@ -190,6 +190,36 @@ def test_a_registry_with_one_empty_list_loads(tmp_path: Path) -> None:
     assert ContaminationRegistry.from_path(reg).contaminated == []
 
 
+@pytest.mark.parametrize("key", ["superceded", "Contaminated", "contaminted"])
+def test_a_misspelled_registry_list_is_refused(tmp_path: Path, key: str) -> None:
+    reg = tmp_path / "known-bad.json"
+    other = "superseded" if key.lower().startswith("contam") else "contaminated"
+    reg.write_text(json.dumps({other: [], key: ["sha256:aa11"]}))
+    with pytest.raises(ValueError, match="did you mean"):
+        ContaminationRegistry.from_path(reg)
+
+
+@pytest.mark.parametrize(
+    ("key", "value"),
+    [
+        ("superseded_at", "2026-01-01"),
+        ("superseded_at", ["2026-01-01"]),
+        ("supersedes", "registry-v1"),
+        ("old_superseded", ["sha256:bb22"]),
+    ],
+)
+def test_a_metadata_key_near_a_list_name_loads(tmp_path: Path, key: str, value: object) -> None:
+    reg = tmp_path / "known-bad.json"
+    reg.write_text(json.dumps({"contaminated": ["sha256:aa11"], key: value}))
+    assert ContaminationRegistry.from_path(reg).contaminated == ["sha256:aa11"]
+
+
+def test_a_near_name_beside_the_list_itself_loads(tmp_path: Path) -> None:
+    reg = tmp_path / "known-bad.json"
+    reg.write_text(json.dumps({"superseded": [], "supersedes": ["registry-v1"]}))
+    assert ContaminationRegistry.from_path(reg).superseded == []
+
+
 @pytest.mark.parametrize("name", ["bench[/]", "[/bold]x", "[green]ok[/green]"])
 def test_cli_markup_in_a_dataset_name_is_shown_as_text(tmp_path: Path, name: str) -> None:
     """A facet name went into the table as Rich markup: "[/]" crashed the render."""

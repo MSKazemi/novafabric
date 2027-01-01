@@ -59,6 +59,7 @@ const NOT_A_STATE: Record<string, Counts & { reason: string }> = {
   'dashboard/tabs/infra/ComponentCards.tsx': { empty: 1, reason: 'a fact about one component in its card' },
   'dashboard/tabs/infra/MCPRiskReportPanel.tsx': { part: 1, reason: VERDICT },
   'dashboard/tabs/infra/MCPScanPanel.tsx': { part: 1, reason: VERDICT },
+  'dashboard/tabs/kg/KGIngestAllPanel.tsx': { empty: 1, reason: 'the result of an ingest action, not a list without rows' },
   'dashboard/tabs/lineage/LineageInvestigationBar.tsx': { empty: 1, reason: HELP },
   'dashboard/tabs/OpsTab.tsx': { empty: 1, reason: HELP },
   'dashboard/tabs/registry/CompareVersionsDialog.tsx': { empty: 1, reason: VERDICT },

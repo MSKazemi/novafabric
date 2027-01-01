@@ -17,6 +17,7 @@ workflow renders the chart with real Helm.
 from __future__ import annotations
 
 import json
+import re
 import shutil
 import subprocess
 from pathlib import Path
@@ -78,9 +79,12 @@ def test_the_guard_message_carries_the_fix_and_the_upgrade_warning() -> None:
 
 def test_the_chart_never_generates_a_password_with_lookup() -> None:
     for path in TEMPLATES.iterdir():
-        text = path.read_text(encoding="utf-8")
-        assert "lookup" not in text.replace("`lookup`", ""), path.name
+        text = path.read_text(encoding="utf-8").replace("`lookup`", "")
         assert "randAlphaNum" not in text, path.name
+        # The one lookup reads the running release's chart version for the upgrade
+        # check; none reads a Secret.
+        calls = re.findall(r"\blookup\b[^\n]*", text)
+        assert all(c.startswith('lookup "apps/v1" "Deployment" ') for c in calls), path.name
 
 
 def test_schema_types_the_new_keys() -> None:

@@ -61,6 +61,18 @@ passes only if the report on the attempts says `partial` and shows each loss:
 | The capsule store is full when the task ends | One directory without `capsule.yaml`, reported as `incomplete_capture`. The hidden lock file beside it names its call. |
 | The script deletes a worker pod during a task, and Ray runs the task again | Two attempts of one call. The first is `incomplete_capture`, or a failure if the worker had time to finish its capsule. The second succeeded and does not hide the first. |
 
+## A failure matrix (experimental, not run yet)
+
+A third RayJob
+([`matrix.py`](https://github.com/MSKazemi/novafabric/blob/main/examples/kuberay-rayjob/matrix.py))
+is written for more cases: a Ray Serve stream that is read to its end, left by the client, or cut
+because the replica's pod is deleted; how many requests get a receipt and how late; and a worker pod
+that is evicted or scaled down during a task.
+[`check_matrix.py`](https://github.com/MSKazemi/novafabric/blob/main/examples/kuberay-rayjob/check_matrix.py)
+judges what is left. **It has not run on a cluster**, so this page reports no result of it, and the
+list under "Not covered" stays as it is. Run it after the other two jobs with
+`NOVA_RAYJOB_MATRIX=1 scripts/kuberay_rayjob_smoke.sh`.
+
 ## Rights
 
 - The namespace enforces the Kubernetes `restricted` Pod Security Standard: the operator, Ray and export

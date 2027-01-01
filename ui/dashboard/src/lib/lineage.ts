@@ -10,6 +10,8 @@ export interface LineageNodeData extends Record<string, unknown> {
   label: string;
   subLabel?: string;
   status?: 'promoted' | 'development' | 'success' | 'failure';
+  /** The asset's lifecycle status as the registry recorded it; `status` only picks the mark. */
+  recorded_status?: string;
   asset_type?: AssetRecord['asset_type'];
 }
 
@@ -54,23 +56,27 @@ export function buildGraph(edges: LineageEdgeRecord[], assets: AssetRecord[]): {
     let label = ref;
     let subLabel: string | undefined;
     let status: LineageNodeData['status'];
+    let recorded_status: string | undefined;
     let asset_type: LineageNodeData['asset_type'];
 
     if (kind === 'run') {
       label = ref.slice(0, 10) + '…';
       subLabel = 'run';
     } else if (kind === 'asset') {
-      const [name, version] = ref.split('@');
+      // The store writes `<registry>:<name>@<version>`; the registry list holds the local names.
+      const [name, version] = ref.replace(/^local:/, '').split('@');
       label = name;
       subLabel = version;
       const asset = findAsset(assets, name, version ?? '');
       if (asset) {
         status = asset.status;
+        recorded_status = asset.recorded_status;
         asset_type = asset.asset_type;
       }
     } else if (kind === 'artifact') {
-      const [, path] = ref.split(':');
-      label = path ?? ref;
+      // `artifact:<run id>:<path>`, or `<run id>:<path>`; the path may contain a colon.
+      const rest = ref.replace(/^artifact:/, '');
+      label = rest.slice(rest.indexOf(':') + 1) || ref;
       subLabel = 'artifact';
     }
 
@@ -78,7 +84,7 @@ export function buildGraph(edges: LineageEdgeRecord[], assets: AssetRecord[]): {
       id,
       type: 'lineage',
       position: { x: 0, y: 0 },
-      data: { kind, ref, label, subLabel, status, asset_type },
+      data: { kind, ref, label, subLabel, status, recorded_status, asset_type },
     });
   };
 
@@ -196,11 +202,17 @@ export const EDGE_TYPE_COLOR: Record<LineageEdgeRecord['edge_type'], string> = {
   contains: 'var(--color-edge-contains)',
   delegated_to: 'var(--color-edge-delegated-to)',
   spawned: 'var(--color-edge-spawned)',
+  depends_on: 'var(--color-edge-depends-on)',
+  migration_source: 'var(--color-edge-migration-source)',
+  member_of_session: 'var(--color-edge-member-of-session)',
+  read_memory: 'var(--color-edge-read-memory)',
+  wrote_memory: 'var(--color-edge-wrote-memory)',
 };
 
 export const EDGE_TYPE_LABEL: Record<LineageEdgeRecord['edge_type'], string> = {
   consumed: 'consumed',
-  produced_by: 'produced',
+  // The arrow runs from the artifact to the run, so the label keeps the recorded name.
+  produced_by: 'produced_by',
   replayed_from: 'replayed_from',
   derived_from: 'derived_from',
   evaluated_by: 'evaluated_by',
@@ -208,4 +220,9 @@ export const EDGE_TYPE_LABEL: Record<LineageEdgeRecord['edge_type'], string> = {
   contains: 'contains',
   delegated_to: 'delegated_to',
   spawned: 'spawned',
+  depends_on: 'depends_on',
+  migration_source: 'migration_source',
+  member_of_session: 'member_of_session',
+  read_memory: 'read_memory',
+  wrote_memory: 'wrote_memory',
 };

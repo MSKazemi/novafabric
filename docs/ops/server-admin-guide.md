@@ -159,6 +159,19 @@ What a binding grants, when a credential's own roles fall short:
   request that fails part way can be sent again. Some of the members it removes may
   already have lost the role while the group still lists them.
 
+### Replays at once
+
+**Status: experimental.** Each running replay holds its run in memory, so one server process runs
+at most `replays.max_concurrent` of them at a time. While that many are running, `POST /v0/replays`
+answers `503 server_busy` with `Retry-After` and creates no job. With several workers, each has its
+own limit. A cancelled replay keeps its place until its work ends (for a run command, up to
+10 minutes).
+
+```yaml
+replays:
+  max_concurrent: 16   # 1-256; env NOVAFABRIC_SERVER_REPLAYS_MAX_CONCURRENT
+```
+
 ### Replays that run the capsule's command
 
 **Status: experimental.** A `mocked` replay runs the command recorded in the
@@ -329,7 +342,11 @@ server never gains an organization it would refuse to restart with.
 
 ## 5. Audit trails
 
-**Status: works today** (local + server).
+**Status:** the hash-chained log works today; server mode and the SCIM, retention,
+ledger and seal-log trails are **experimental**. The chain is unkeyed: it shows
+accidental or partial edits, not a rewrite by someone who can write the file. To detect
+that, ship the log to a system that account cannot write; `nova ledger` (experimental) anchors a
+capsule's event streams, not these logs.
 
 - Hash-chained append-only audit log; domain trails for SCIM
   (`scim_audit_events`), tokens (`token_audit`), SAML (redacted records), and
@@ -721,7 +738,7 @@ delivery through the ADR-0137 sink core.
 # ~/.config/novafabric/server.yaml
 webhooks:
   enabled: true                  # default false — off ⇒ no dispatch worker at all
-  queue_max: 1000                # bounded dispatch queue (overflow = drop-with-audit)
+  queue_max: 1000                # queued events, and per webhook waiting sends and retries
   max_attempts: 5                # POSTs per delivery chain (1–10); backoff 0s/30s/2m/10m/1h
   timeout_s: 5.0                 # per-POST timeout
   delivery_retention_days: 30    # delivery-log age cap
@@ -741,7 +758,8 @@ Operating notes:
 - **SSRF guard (v0.98.0, works today).** A webhook URL whose host resolves to a
   private, link-local, reserved, or unspecified address — or to any other
   address that is not globally reachable, such as the shared address space
-  `100.64.0.0/10` (carrier-grade NAT, the Alibaba Cloud metadata service) — is
+  `100.64.0.0/10` (carrier-grade NAT, the Alibaba Cloud metadata service), or to a
+  cloud platform address that is publicly routable (`168.63.129.16`) — is
   **rejected at create/update time** — the server refuses to be used as a probe of your
   internal network. The host is resolved and checked again before **every
   delivery attempt**, so a name that later resolves to an internal address
@@ -797,10 +815,20 @@ Operating notes:
 - **Delivery contract:** best-effort notification, not evidence transport —
   5 bounded attempts, then the row is terminal `failed` and visible in
   `GET /v0/webhooks/{id}/deliveries`; recover with
-  `POST /v0/webhooks/{id}/deliveries/{delivery_id}/redeliver`. A dead endpoint
+  `POST /v0/webhooks/{id}/deliveries/{delivery_id}/redeliver`. The log keeps only
+  the first 64 KiB of a payload, so a longer one is sent in full the first time and
+  cannot be redelivered (`409 not_redeliverable`, nothing is sent). A dead endpoint
   never delays or fails ingest (bounded queue, drop-with-audit on overflow).
-  Scheduled retries are in-memory (P1): rows left `pending`/`retrying` across
-  a restart are not auto-resumed — redeliver them manually.
+  Scheduled retries are in-memory (P1) and are not resumed after a restart.
+  A shutdown ends `failed` the rows waiting and the ones being sent, so redeliver
+  them. A process that was killed leaves them `pending`/`retrying`; redelivery
+  accepts those once they are more than an hour overdue. A process refuses one it
+  still holds itself; with several workers, another worker may still hold it.
+  Up to four webhooks are sent to at once, each one delivery at a time, so one slow
+  endpoint delays its own deliveries and not the others'. Each webhook has at most
+  `queue_max` deliveries waiting for their first attempt and `queue_max` waiting for
+  a retry; past that a delivery ends `failed` and can be redelivered. Four or more
+  slow endpoints at once can still delay the rest.
 - **Audit:** every lifecycle change, test ping and manual redelivery (each
   under the requesting principal), delivery attempt, and queue overflow
   appends to the hash-chained audit log (and flows to SIEM export as

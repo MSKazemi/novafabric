@@ -24,3 +24,10 @@ export function replayReportCounts(report: string | null | undefined): ReplayRep
   }
   return counts;
 }
+
+/** Why a report with no denied call is still not a pass; null when it is one. */
+export function replayReportGap(report: string | null | undefined): string | null {
+  if (!report) return 'no policy report to read';
+  if (report.includes('could not be read')) return 'not every call could be read';
+  return replayReportCounts(report).checked ? null : 'no tool call checked';
+}

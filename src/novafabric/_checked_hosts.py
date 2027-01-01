@@ -77,21 +77,42 @@ def is_loopback_name(host: str) -> bool:
         return False
 
 
-def _address_allowed(address: str, *, loopback: bool, allow_private: bool) -> bool:
-    # A zone suffix would make an address compare unequal to the listed one.
+def _judged_address(address: str) -> ipaddress.IPv4Address | ipaddress.IPv6Address:
+    """The address the rules apply to.
+
+    A zone suffix would make an address compare unequal to the listed one, and an IPv6
+    form that carries an IPv4 address is judged as that address.
+    """
     ip = ipaddress.ip_address(address.partition("%")[0])
-    # An IPv6 form that carries an IPv4 address is judged as that address.
     if isinstance(ip, ipaddress.IPv6Address):
         carried = ip.ipv4_mapped or ip.sixtofour
         if carried is None and ip in _NAT64:
             carried = ipaddress.IPv4Address(int(ip) & 0xFFFFFFFF)
-        ip = carried or ip
+        return carried or ip
+    return ip
+
+
+def _platform_or_site_local(ip: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
+    """A cloud platform service, or fec0::/10 (withdrawn; ``is_global`` is true for it)."""
+    return ip in _METADATA_ADDRESSES or (
+        isinstance(ip, ipaddress.IPv6Address) and ip.is_site_local
+    )
+
+
+def is_platform_address(address: str) -> bool:
+    """Whether *address* is refused although it may look publicly reachable.
+
+    For outbound callers that classify addresses themselves. Raises ``ValueError``
+    for a string that is not an IP address.
+    """
+    return _platform_or_site_local(_judged_address(address))
+
+
+def _address_allowed(address: str, *, loopback: bool, allow_private: bool) -> bool:
+    ip = _judged_address(address)
     if loopback:
         return ip.is_loopback
-    if ip in _METADATA_ADDRESSES:
-        return False
-    # fec0::/10, the withdrawn site-local range: ``is_global`` is true for it.
-    if isinstance(ip, ipaddress.IPv6Address) and ip.is_site_local:
+    if _platform_or_site_local(ip):
         return False
     if ip.is_global and not (ip.is_multicast or ip.is_reserved):
         return True

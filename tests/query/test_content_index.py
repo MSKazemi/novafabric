@@ -349,7 +349,7 @@ class TestIndexLifecycle:
             "SELECT doc_count, skipped, corpus_rev FROM capsule_index_state"
             " WHERE run_id='r1'"
         ).fetchone()
-        assert state == (4, 0, "v0")
+        assert state == (4, 0, "v1")
 
     def test_reindex_is_idempotent(
         self, tmp_path: Path, conn: sqlite3.Connection

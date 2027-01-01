@@ -129,6 +129,10 @@ _ANCHORS = (
     r"|(?i:token|secret|api[_\-]?key)\\{0,8}[\"']"
     r"|://[^\s/?#\"<>\\]*[:@]|%(?:25)*3[aA](?:%(?:25)*2[fF]|/){2}"
     r"|[A-Za-z0-9]{32}"
+    r"|lsv2_|npm_|pypi-|dapi|SG\.|GOCSPX-|ya29\.|hv[sb]\.|AGE-SECRET-KEY|xai-"
+    r"|(?i:basic|cookie)|api\.telegram\.org|[0-9]{6}:AA|hooks\.slack|discord|webhook\.office|outlook\.office"
+    r"|curl|mysql|mariadb|sshpass|:(?:5432|5433|6432|6543):|_(?:PASS|PWD)|SIGNING_KEY|AccountKey"
+    r"|(?i:auth|token)\\{0,8}[\"']|_auth"
 )
 _NEEDS_THE_PACK = re.compile(_SEQUENCE_STARTERS + "|" + _ANCHORS)
 
@@ -178,6 +182,31 @@ _POSITIVES = {
     "api-key-field": ('{"api' + 'Key": "Zq7Rt9Lm2Nb4Vc6Xz8Qw1"}'),
     "split-bearer-token": ("Auth" + "orization: Bearer ab'Zq7Rt9Lm2Nb4Vc6Xz8Qw1"),
     "split-api-key": ("s" + "k-ab'Zq7Rt9Lm2Nb4Vc6Xz8Qw1"),
+    "langsmith-api-key": ("lsv2" + "_pt_Zq7Rt9Lm2Nb4Vc6Xz8Qw1Er3Ty5U"),
+    "github-app-installation-token": ("gh" + "s_123456_eyJZq7Rt9Lm2Nb4.Vc6Xz8Qw1Er3.Ty5Ui0OpAs2Df4Gh"),
+    "npm-token": ("np" + "m_Zq7Rt9Lm2Nb4Vc6Xz8Qw1Er3Ty5Ui0OpAs2D"),
+    "pypi-token": ("pypi-" + "AgE" + "Zq7Rt9Lm2Nb4Vc6Xz8Qw1Er3Ty5Ui0OpAs2Df4Gh" * 2),
+    "databricks-token": ("da" + "pi" + "3fa9c1d27b8e4a6f" * 2),
+    "sendgrid-api-key": ("S" + "G.Zq7Rt9Lm2Nb4Vc6Xz8Qw1E.Zq7Rt9Lm2Nb4Vc6Xz8Qw1Er3Ty5Ui0OpAs2Df4GhJk3"),
+    "google-oauth-client-secret": ("GOC" + "SPX-Zq7Rt9Lm2Nb4Vc6Xz8Qw1Er3"),
+    "google-oauth-access-token": ("ya2" + "9.Zq7Rt9Lm2Nb4Vc6Xz8Qw1Er3Ty5Ui0OpAs2Df4Gh"),
+    "vault-token": ("hv" + "s.Zq7Rt9Lm2Nb4Vc6Xz8Qw1Er3Ty5U"),
+    "age-secret-key": ("AGE-SECRET-" + "KEY-1" + "QPZRY9X8GF2TVDW0S3JN54KHCE6MUA7L" * 2),
+    "xai-api-key": ("xa" + "i-" + "Zq7Rt9Lm2Nb4Vc6Xz8Qw1Er3Ty5Ui0OpAs2Df4Gh" * 2),
+    "openai-userless-key": ("sk-" + "None-Zq7Rt9Lm2Nb4Vc6Xz8Qw1Er3Ty5U"),
+    "basic-auth-header": ("Auth" + "orization: Basic dXNlcjpwYXNzd29yZA=="),
+    "cookie-header": ("Coo" + "kie: sid=Zq7Rt9Lm2Nb4Vc6Xz8Qw1"),
+    "telegram-bot-token": ("https://api.telegram.org/" + "bot123456789:Zq7Rt9Lm2Nb4Vc6Xz8Qw1Er3Ty5Ui0OpAs2D"),
+    "webhook-url-secret": ("https://hooks.slack.com/" + "services/T000/B000/Zq7Rt9Lm2Nb4Vc6Xz8Qw1"),
+    "curl-user-password": ("cu" + "rl -u alice:Zq7Rt9Lm2Nb4Vc6X"),
+    "curl-cookie": ("cu" + "rl -b 'sid=Zq7Rt9Lm2Nb4Vc6Xz8Qw1' https://h.example/"),
+    "cookie-jar": ("cook" + "ies={'session': 'Zq7Rt9Lm2Nb4Vc6Xz8Qw1'}"),
+    "sshpass-password": ("ssh" + "pass -p Zq7Rt9Lm2Nb4Vc6X ssh u@h"),
+    "mysql-password": ("my" + "sql -u root -pZq7Rt9Lm2Nb4Vc6X"),
+    "pgpass-line": ("localhost:5432:db:alice:" + "Zq7Rt9Lm2Nb4Vc6X"),
+    "env-secret-value": ("DB_" + "PASS=Zq7Rt9Lm2Nb4Vc6X"),
+    "docker-auth": ('{"au' + 'th": "dXNlcjpwYXNzd29yZGFiY2RlZmdo"}'),
+    "npmrc-auth": ("//r.example/:_au" + "th=Zq7Rt9Lm2Nb4Vc6X"),
 }
 
 

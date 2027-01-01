@@ -320,7 +320,12 @@ would mask it. Of tool arguments and results (`gen_ai.tool.call.arguments`, `.re
 type, item count, character count and digest are kept, with `encoding: json` for JSON sent as
 text: a `role` or a tool-call name in them is data, not a label, and a number or a boolean is
 withheld too. The same holds for each member of a payload a sender flattens into dotted keys
-under one of those two names; the key names themselves are recorded. **Digests are per
+under one of those two names, and (works today, not in v0.129.0 or earlier) for
+`gen_ai.tool.arguments`, `gen_ai.tool.result` and the arguments or result of a flattened tool call,
+function call or message part, such as `gen_ai.completion.0.tool_calls.0.arguments` or
+`gen_ai.input.messages.0.parts.0.response`, with their members; the key names themselves are
+recorded. A number or a boolean under any other member of a flattened message, instruction or tool
+definition (`gen_ai.prompt.0.content`, `gen_ai.system_instructions.0.content`) is withheld too. **Digests are per
 installation:** two digests can be compared only when their
 `key_id` is the same, and a digest is not a plain SHA-256 of the text. If the key cannot be
 read or created, ingest still succeeds and still withholds the content; each `digest` is then
@@ -518,7 +523,8 @@ the checked target's name are recorded.
   Compare against the exporter's own count if that matters.
 - Any check of record schemas: `nova validate` does not check call records (see "The
   record schemas" below). Calls stay in the order sent.
-- Span events, except for their severity. `metadata.otlp.span_events_not_kept` says how many
+- Span events, except for their severity and an agentic run's approval (below).
+  `metadata.otlp.span_events_not_kept` says how many others
   the spans had, marks and exception events among them. A mark is not read as a verdict, so an
   action that only a mark reports as refused does not change the run's status.
 - Workflow spans (`invoke_workflow`, and any other `invoke_…` operation than `invoke_agent`). Such a
@@ -562,6 +568,15 @@ says something about the importing step, not about the agent.
   `extensions["io.novafabric.mlflow"]`: `trace_id`, and `experiment_id` if a span of that trace states
   one. An id of another form is dropped, not cut. See
   [which trace a capsule came from](integrations/mlflow.md#which-trace-a-capsule-came-from)
+- the agentic run a span states (experimental): `agenticrun.uid`, `name`, `namespace` and `phase`,
+  in the call's `extensions["io.novafabric.agentic_run"]`, and the uids in
+  `metadata.otlp.agentic_run_uids`. An `agenticrun.approval.completed` span event that says
+  `Approved` or `Denied`, on a span with no `gen_ai.*` attribute, becomes a record in `human_approvals.jsonl`, with the approver the sender
+  named (`not-stated` without one) and `stated_by: otlp-sender`. NovaFabric did not see anyone
+  approve, so this record is no evidence of human oversight: the Annex IV export, the CAT audit trail
+  and the completeness counts show it apart and count it in nothing.
+  The option's title and the serialised approval object are
+  not kept. Tested with simulated spans, not with an export from a running system
 
 **Derived by NovaFabric from the export** (only as good as the input): `duration_ms`, each
 call's and the run's `status` (see the table below), `metadata.otlp.status_reasons`,
@@ -744,7 +759,7 @@ The HTTP response of `nova serve` repeats both for the whole request, as `schema
 With one capsule per trace (below), the response names a shared URL once and keeps the same 16
 entries; a URL that several capsules left unlisted is counted once for each in "and N more".
 
-**An export with no GenAI span** (experimental) writes no capsule. The answer is still `200`,
+**An export with no GenAI span** and no agentic-run approval (experimental) writes no capsule. The answer is still `200`,
 with `"spans_ingested": 0` and the OTLP field `partialSuccess`: `rejectedSpans` is the number of
 spans in the request and `errorMessage` says that none was imported. The server logs one warning
 with the counts, without span names. A collector that also sends ordinary spans to this endpoint
@@ -894,8 +909,9 @@ are always redacted; one over 4,096 characters, and each further one once a requ
 `names_withheld` (experimental). An e-mail address, a UUID and a run of hex digits in an
 attribute key are masked as trace ingest masks them (experimental). Bounds: 16 MiB per request, 10 000 records per
 request, 1,250,000 objects and arrays in a JSON body or 1,000,000 list items in a protobuf one,
-both counted before it is read, 64 MiB per stream file; records over the file cap come back as OTLP
-`partialSuccess.rejectedLogRecords`.
+both counted before it is read, 64 MiB per stream file, and 100,000 stream files or 4 GiB in the whole
+store; records over one of the last three come back as OTLP `partialSuccess.rejectedLogRecords`.
+Nothing is removed to make room: delete or move old stream files to receive more.
 
 Example (the ingest function the route calls, run against a temporary directory; a record
 carrying a `novafabric.run_id` resource attribute lands in that run's stream, metadata only):
@@ -915,7 +931,9 @@ same body, so do not compare them. If the key cannot be read or created, `digest
 with a `reason` and the record is still stored.
 
 The body text itself is absent (only its length and keyed digest) until you set
-`NOVAFABRIC_OTLP_LOGS_STORE_BODY=1`. Operator settings are in the
+`NOVAFABRIC_OTLP_LOGS_STORE_BODY=1`. With it on, each request that stores records appends one
+`otlp.logs.ingest.content_stored` record to the dashboard audit log, with counts only
+(experimental). Operator settings are in the
 [operator guide](operator-guide.md#capture); the route is in the
 [API reference](api-reference.md).
 
@@ -1119,7 +1137,7 @@ Adapters exist for twelve frameworks (the `smolagents` one is new in v0.109.0). 
 | Hugging Face smolagents (experimental, new in v0.109.0) | `wrap_smolagents(agent)` | a `CodeAgent` / `ToolCallingAgent` (`run`); see [Hugging Face](integrations/huggingface.md) |
 | OpenAI Agents SDK | `register_openai_agents()` | registers a trace processor |
 | Google ADK | `make_google_adk_plugin()` | returns a plugin |
-| AWS Bedrock AgentCore | `wrap_bedrock_agentcore(client)` | a boto3 `bedrock-agent-runtime` client (returns a wrapped client) |
+| AWS Bedrock AgentCore | `wrap_bedrock_agentcore(client)` | a boto3 `bedrock-agentcore` client (experimental) or a `bedrock-agent-runtime` client for Bedrock Agents Classic (returns a wrapped client) |
 | A2A SDK | `make_a2a_interceptor()` | returns an interceptor |
 
 The OpenAI Agents SDK, Google ADK and A2A entry points are not wrappers — they hook the framework's own extension point
@@ -1173,6 +1191,8 @@ since capture. Otherwise the replay is refused up front (`CapsuleNotReplayable`,
 command it would run. During the replay the adapters write no new capsule. The verdict
 compares the framework call's recorded outcome and the served call sequence; an
 adapter capsule records no process output, so the verdict is at best `not_compared`.
+A capsule of the A2A adapter or of a Bedrock agent adapter is the exception: it is never
+re-run, because that would call the remote agent again.
 Tested end to end with LangGraph only. An adapter capsule written before this change
 records no invocation and is refused exactly as before — re-capture it, or capture the
 script with `nova capture -- python agent.py`. Full reference: [Which capsules each
@@ -1252,8 +1272,9 @@ nova capture --runner docker \
 ```
 
 Optional options: `network`, `workdir`, `user`, `extra_volumes`, `extra_env`.
-The runner enforces no `--privileged`, no docker-socket mount, no host
-namespace defaults.
+By default the runner passes no `--privileged`, no docker-socket mount and no host
+namespace. It does not restrict the options: `network=host` shares the host network
+and `extra_volumes` mounts any host path, the Docker socket included.
 
 **`kubernetes`.** Runs the workload as a Kubernetes `Job` via `kubectl`. Required
 options: `image`, `namespace`. Optional: `service_account`, `node_selector`,
@@ -1548,6 +1569,9 @@ that records no command — written by a framework adapter or `@agent`
 before anything is spawned (`CapsuleNotReplayable`, exit 1, also under `--dry-run`),
 unless it is an adapter capsule whose recorded process invocation passes every guard
 (experimental, ADR-0306 Q7; see [Which capsules each mode accepts](architecture/replay-modes.md#which-capsules-each-mode-accepts)).
+Capsules of the A2A and Bedrock agent adapters are refused even then: a re-run would call
+the remote agent. A program a replay does re-run cannot call one through the A2A SDK
+client or LangGraph's `RemoteGraph` either.
 Recorded
 responses are served, in recorded order, for OpenAI `chat.completions.create`,
 OpenAI `responses.create` and Anthropic `messages.create` calls — sync or async,
@@ -1581,6 +1605,10 @@ still feeds them, so do not decorate tools that take credentials at the default
 level. Results must be
 JSON-native (no tuples or objects) and at most 1 MiB. See
 [Python API: `record.tool`](python-api.md#extended-event-recording-experimental).
+MCP requests other than a tool call (session set-up, tool, resource and prompt lists, resource
+and prompt reads), smolagents remote code executors and Ray submissions reach their service
+again; the replay names them in a `[LIVE] reached by the re-run` line
+([what is and is not intercepted](architecture/replay-modes.md#what-a-mocked-replay-and-a-re-run-reach)).
 The result lists the outbound connections the replay made
 (`replay_contract.network_connections_live`); they are reported, not blocked. Only
 IPv4/IPv6 `connect` calls on Python sockets are listed. Connections that native code opens
@@ -1674,7 +1702,7 @@ Results land in `$NOVAFABRIC_HOME/replays/<replay-ulid>/replay_result.yaml`. Use
 | `forensic` | No | From capsule (read-only) | Not re-executed | Inspection report | Audit / post-incident |
 | `semantic` | No | Read-only analysis | Not re-executed | `similarity_score` (0–1.0) | Drift detection |
 | `exact` | No | Read-only analysis | Not re-executed | `exact_eligible` + `exact_reasons[]` | Determinism / compliance check |
-| `mocked` | Yes (refused for a capsule with no command) | OpenAI Chat Completions / Responses API and Anthropic Messages, sync or async, streamed or not: from the capsule, recorded errors raised again; unsupported surfaces refused | MCP `call_tool`: from the capsule or refused; other tools **live** | Replay result + divergence report | CI / regression |
+| `mocked` | Yes (refused for a capsule with no command) | OpenAI Chat Completions / Responses API and Anthropic Messages, sync or async, streamed or not: from the capsule, recorded errors raised again; unsupported surfaces refused | MCP `call_tool`: from the capsule or refused; other MCP requests and other tools **live** ([full list](architecture/replay-modes.md#what-a-mocked-replay-and-a-re-run-reach)) | Replay result + divergence report | CI / regression |
 | `intervention` (experimental) | Yes, under mocked semantics | From the capsule, with one substituted event | Other tools **live**; a substituted tool result is not delivered | Replay result + counterfactual capsule | Counterfactual root cause |
 
 **Refusals** (works today). When an OpenAI chat model refuses, the record keeps `content: null`
@@ -2344,8 +2372,8 @@ OpenAI Responses (`/v1/responses`) and Anthropic Messages APIs are read into the
 reply text, tool calls, finish reason and token counts. For a Responses call, the
 request's `input` and `instructions` are not yet recorded. A stream that did not run to its end
 (the upstream failed part-way, or the client hung up, which closes the upstream
-stream) keeps what reached the client and is flagged
-`extensions."io.novafabric.stream_complete": false`. A stream that delivers an `error`
+stream) keeps what reached the client, without an unfinished last word that could start a
+secret, and is flagged `extensions."io.novafabric.stream_complete": false`. A stream that delivers an `error`
 event is recorded with `status: error`.
 
 **Stopping the proxy.** SIGINT, SIGTERM and SIGHUP record the calls still open, a call without
@@ -2966,7 +2994,7 @@ the operator's call. Each also takes `--json`.
   ledger (each agent's share, Gini coefficient, max/mean ratio) over per-dimension
   resource totals (`cost` / `energy` / `calls`) in a `{totals: {dimension: {agent:
   total}}}` document.
-- **`nova cost usage-breakdown <manifest.json>`** (ADR-0132) — token usage-type
+- **`nova cost usage-breakdown <capsule|usage.json>`** (ADR-0132) — token usage-type
   composition of a capsule (each usage type's share, cached-read ratio, reasoning /
   multimodal flags). Composition only — no cost, no verdict; honours "absent !=
   zero". The shares are of the sum of the reported categories, which can overlap:

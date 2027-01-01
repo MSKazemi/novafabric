@@ -173,7 +173,8 @@ def capture_cmd(
             help=(
                 "Experimental: name of the system this run belongs to, recorded on the "
                 "capsule as system_id so that nova diff --cycles can check it. "
-                "Never inferred. Overrides the NOVAFABRIC_SYSTEM_ID env var."
+                "Never inferred. Overrides the NOVAFABRIC_SYSTEM_ID env var. "
+                "A value that looks like a secret is refused."
             ),
         ),
     ] = None,
@@ -653,7 +654,7 @@ def capture_cmd(
         return
     console.print(
         f"{status_icon} Capsule written: {escape(str(result.capsule_dir))}  "
-        f"(run_id={result.run_id})",
+        f"(run_id={escape(result.run_id)})",
         # One line: a hard wrap splits the path (and the run id in it) for anyone who
         # copies it or reads it from a log.
         soft_wrap=True,
@@ -692,7 +693,7 @@ def capture_cmd(
             content_note = "with redacted content" if capture_content else "no content"
             console.print(
                 f"[green]✓[/green] OTel GenAI spans: {escape(str(spans_path))} "
-                f"({result.otel_genai_span_count} spans, {content_note})",
+                f"({escape(result.otel_genai_span_count)} spans, {escape(content_note)})",
                 soft_wrap=True,
             )
             if skipped := result.otel_genai_skipped_lines:
@@ -886,7 +887,7 @@ def _print_suggestion_hint(capsule_dir: Path, db_path: Path | None) -> None:
         for s in suggestions:
             by_type[s.asset_type] = by_type.get(s.asset_type, 0) + 1
         summary = "  ".join(f"{v} {k}{'s' if v > 1 else ''}" for k, v in sorted(by_type.items()))
-        console.print(f"[dim]Unregistered assets detected: {summary}[/dim]")
+        console.print(f"[dim]Unregistered assets detected: {escape(summary)}[/dim]")
         # The directory, not the run id: an id is looked up in the default store only.
         review = nova_command("nova suggest-register", capsule_dir)
         console.print(f"[dim]Run `{escape(review)}` to review.[/dim]", soft_wrap=True)
@@ -908,5 +909,5 @@ def _print_first_capsule_invite(capsule_dir: Path) -> None:
     """Point a first-time user at Discussions — once, on a terminal, no network."""
     if not (console.is_terminal and hint_enabled() and is_first_capsule(capsule_dir)):
         return
-    console.print(f"[dim]{FIRST_CAPSULE_INVITE}[/dim]")
-    console.print(f"[dim](Suppress with {HINT_ENV}=0)[/dim]")
+    console.print(f"[dim]{escape(FIRST_CAPSULE_INVITE)}[/dim]")
+    console.print(f"[dim](Suppress with {escape(HINT_ENV)}=0)[/dim]")

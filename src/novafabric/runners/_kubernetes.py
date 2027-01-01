@@ -33,14 +33,14 @@ from collections.abc import Callable
 from typing import Any
 
 from novafabric._capsule_incomplete import unreadable_record_reason
-from novafabric.capture._output_tail import note_stream
+from novafabric.capture._output_tail import LOOKAHEAD_BYTES, note_stream
 from novafabric.runners._env import forwardable_env, scrub_client_output
 from novafabric.runners._image import (
     IMAGE_PROVENANCE_KEY,
     image_block,
     parse_kubernetes_image_id,
 )
-from novafabric.runners._local import _incomplete
+from novafabric.runners._local import OUTPUT_CAP_BYTES, _incomplete
 from novafabric.runners._options import coerce_json_object, coerce_str_dict
 from novafabric.runners._poll import jittered_sleep
 from novafabric.runners._secret_env import SecretKeyRef, parse_secret_env
@@ -208,6 +208,9 @@ def _build_job_manifest(
         }
     if service_account:
         pod_spec["serviceAccountName"] = service_account
+    else:
+        # The namespace's default account was not asked for: the workload gets no token.
+        pod_spec["automountServiceAccountToken"] = False
     if node_selector:
         pod_spec["nodeSelector"] = node_selector
 
@@ -233,8 +236,9 @@ class KubernetesRunner:
 
     Optional ``runner_options``:
 
-    - ``service_account`` (str) — pod's serviceAccountName. Recommended
-      for least-privilege (default cluster ServiceAccount otherwise).
+    - ``service_account`` (str) — pod's serviceAccountName; its token is mounted.
+      Without the option the pod runs under the namespace's default account and
+      no token is mounted (``automountServiceAccountToken: false``).
     - ``node_selector`` (dict[str, str]) — node selector labels.
     - ``resources`` (dict or a JSON object string) — container resources block,
       e.g. ``{"requests": {"cpu": "1", "memory": "2Gi"},
@@ -759,18 +763,33 @@ class KubernetesRunner:
         # 4. Pull stdout/stderr via kubectl logs.
         stdout_bytes = b""
         stderr_bytes = b""
+        log_capped = False
         # Why the in-pod capsule was not copied back; None once it was.
         sync_error: str | None = no_pod
         # Why the workload's output was not read; None once it was.
         logs_error: str | None = no_pod
         if pod_name:
             try:
+                # The same cap as a local run. More than is kept is asked for, so that a
+                # log that was cut shows as one and a key at the cut can be masked: the
+                # kubelet stops near the limit, not exactly at it.
                 logs = subprocess.run(
-                    [self._kubectl, "logs", pod_name, "-n", namespace, "-c", _WORKLOAD],
+                    [self._kubectl, "logs", pod_name, "-n", namespace, "-c", _WORKLOAD,
+                     f"--limit-bytes={OUTPUT_CAP_BYTES + LOOKAHEAD_BYTES}"],
                     capture_output=True, timeout=30,
                 )
-                stdout_bytes = logs.stdout
-                note_stream("stdout", stdout_bytes, failed=logs.returncode != 0)
+                stdout_bytes = logs.stdout[:OUTPUT_CAP_BYTES]
+                log_capped = len(logs.stdout) > OUTPUT_CAP_BYTES
+                note_stream(
+                    "stdout", stdout_bytes,
+                    logs.stdout[OUTPUT_CAP_BYTES:][:LOOKAHEAD_BYTES],
+                    capped=log_capped, failed=logs.returncode != 0,
+                )
+                if log_capped:
+                    stdout_bytes += (
+                        "\n[novafabric] the pod's log goes on; capture keeps the first "
+                        f"{OUTPUT_CAP_BYTES} bytes\n"
+                    ).encode()
                 if logs.returncode == 0:
                     stderr_bytes, logs_error = logs.stderr, None
                     note_stream("stderr", stderr_bytes)
@@ -868,7 +887,9 @@ class KubernetesRunner:
         if pod_name:
             runner_metadata["pod_name"] = pod_name
         if logs_error or pods_seen > 1:
-            runner_metadata["output_capture"] = "incomplete"
+            runner_metadata["output_capture"] = "incomplete"  # both streams
+        elif log_capped:
+            runner_metadata.update(_incomplete("stdout"))
         if pods_seen > 1:
             runner_metadata["pods_seen"] = pods_seen
         if sync_error:

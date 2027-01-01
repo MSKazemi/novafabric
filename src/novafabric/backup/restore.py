@@ -93,6 +93,7 @@ from novafabric.backup.coverage import (
     CAPSULE_DIR_ARC,
     CAPSULE_DIR_ORIGIN,
     ERASURE_QUEUE_DB,
+    EXTERNAL_PREFIX,
     HOME_CAPSULE_TREES,
     LEGACY_HOLDS,
     PREVIOUS_LOGS,
@@ -473,6 +474,7 @@ def restore_backup(
         )
     for member in manifest.members:
         _reject_unsafe_member(member.path, allow_keys=manifest.includes_keys)
+        _reject_misplaced_member(member)
     _reject_non_regular_members(set_path, [m.path for m in manifest.members])
     _reject_member_path_collisions(manifest.members)
 
@@ -815,6 +817,40 @@ def _reject_unsafe_member(path: str, *, allow_keys: bool = False) -> None:
         raise RestoreError(
             f"Set lists excluded path {path!r} — key material must never be "
             "restored from a backup set"
+        )
+
+
+def _reject_misplaced_member(member: BackupMember) -> None:
+    """Refuse a member whose path and origin are not as ``create_backup`` writes them.
+
+    The listed path decides what is kept and what is moved aside first, and with the
+    origin it decides where the member lands, so the two must agree.
+    """
+    path = PurePosixPath(member.path)
+    if member.origin == "home":
+        if path.parts[:1] == (EXTERNAL_PREFIX,):
+            raise RestoreError(
+                f"Member {member.path!r} is under {EXTERNAL_PREFIX}/ but claims origin "
+                "'home' — refusing to restore"
+            )
+        return
+    if len(path.parts) < 3 or path.parts[:2] != (EXTERNAL_PREFIX, member.origin):
+        raise RestoreError(
+            f"Member {member.path!r} claims origin {member.origin!r} but is not under "
+            f"{EXTERNAL_PREFIX}/{member.origin}/"
+        )
+    if member.origin == "audit" and str(path) != AUDIT_ARC:
+        raise RestoreError(f"Member {member.path!r}: the only audit member is {AUDIT_ARC}")
+    # A seal configuration is restored beside the home's own stores: its files are
+    # keys, opted into with --restore-keys, and never named like a store.
+    if member.origin in ("keyring", "seal-config") and (
+        len(path.parts) != 3
+        or member.kind != "key_material"
+        or path.suffix.startswith((".db", ".duckdb", ".jsonl"))
+    ):
+        raise RestoreError(
+            f"Member {member.path!r} is not a key file of {member.origin!r} — refusing "
+            "to restore"
         )
 
 
@@ -4480,7 +4516,7 @@ def _read_receipt(logged: Path, home: Path) -> Optional[dict[str, object]]:
         if receipt_path.is_symlink() or not receipt_path.is_file():
             return None
         receipt = json.loads(receipt_path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
+    except (OSError, ValueError, RecursionError):  # not UTF-8, not JSON, or nested too deeply
         return None
     if not isinstance(receipt, dict):
         return None

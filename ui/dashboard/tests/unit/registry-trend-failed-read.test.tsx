@@ -52,6 +52,11 @@ describe('AssetList trend cell', () => {
     vi.spyOn(HTMLElement.prototype, 'offsetWidth', 'get').mockReturnValue(1024);
   });
 
+  it('offers no promotion for an archived asset', () => {
+    list({ visibleAssets: [{ ...asset, status: 'archived' }] });
+    expect(screen.getByRole('button', { name: /promote →/ })).toBeDisabled();
+  });
+
   it('says unknown and retries that asset', () => {
     const onRetrySparkline = vi.fn();
     list({ sparklineErrors: { 'a-1': '503' }, onRetrySparkline });

@@ -110,6 +110,35 @@ about advisories: the daily run covers `main`, and the waiver files still expire
 `npm-audit-ok` needs the five `npm-audit` jobs, runs even when one failed, and fails unless the
 matrix concluded `success`.
 
+## Scheduled checks and their owner (works today)
+
+A scheduled run fails when nobody is looking, so every scheduled workflow has a named owner and a
+first action. The owner of every one of them is the project's maintainer
+([MAINTAINERS](../MAINTAINERS.md)); there is one, so there is no second rota. A new scheduled
+workflow must get a row here before it merges
+(`tests/docs/test_scheduled_checks_have_an_owner.py`).
+
+A red scheduled run of any workflow below, except OpenSSF Scorecard, opens or updates one issue
+labelled `scheduled-failure` (`scheduled-run-alerts.yml`), and the next green scheduled run closes
+it. Times are UTC and are when GitHub is asked to start the run; GitHub often starts it hours later.
+
+| Workflow | Runs | What a red run means, and the first action |
+|---|---|---|
+| `pip-audit.yml` | daily 06:30 | An advisory in the locked Python dependencies, or an expired waiver in `.pip-audit-waivers.toml`: upgrade, or add a dated waiver with its exposure analysis |
+| `npm-audit.yml` | daily 06:45 | The same for the npm trees and `.npm-audit-waivers.toml` |
+| `license-policy.yml` | Tuesdays 07:00 | A dependency's license changed or cannot be resolved: decide its tier (ADR-0024) before the next release |
+| `scorecard.yml` | Mondays 06:30 | Informational only and not alerted: read the report; a red run is often an outage of the action's image |
+| `verify-release.yml` | daily 06:41 | A published channel is missing or differs from the release: follow "When a channel is missing or wrong" in the [release process](release-process.md) |
+| `nightly-scale-gates.yml` | daily 03:00 | A scale or concurrency gate failed: compare with the last green run before calling it noise |
+| `backup-restore-drill.yml` | daily 03:30 | A backup could not be restored or verified: treat as data-safety, do not release until it passes |
+| `helm-kind.yml` | daily 03:41 | The chart no longer installs on a fresh cluster: check the chart and the pinned image |
+| `compose-services.yml` | Mondays 04:30 | The Compose services no longer start or answer: check the pinned images first |
+| `optional-integrations.yml` | Wednesdays 05:17 | A real third-party library changed under an integration: pin or adapt, and say so in the integration's page |
+| `capture-action.yml` | Mondays 06:00 | The capture GitHub Action no longer captures with the released package |
+
+A waiver is the only way a blocking audit finding stays open: it is a reviewed file in the
+repository, it carries a justification and a last valid day, and an expired one fails the run.
+
 ## Emergency override of the main ruleset
 
 This is a manual procedure that works today; no workflow performs or checks it. Rulesets are a

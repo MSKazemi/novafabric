@@ -51,7 +51,8 @@ export interface RegistryFixture {
 
 export interface LineageEdgeRecord {
   edge_id: string;
-  edge_type: 'consumed' | 'produced_by' | 'replayed_from' | 'evaluated_by' | 'derived_from' | 'attested_by' | 'contains' | 'delegated_to' | 'spawned';
+  edge_type: 'consumed' | 'produced_by' | 'replayed_from' | 'evaluated_by' | 'derived_from' | 'attested_by' | 'contains' | 'delegated_to' | 'spawned'
+    | 'depends_on' | 'migration_source' | 'member_of_session' | 'read_memory' | 'wrote_memory';
   source: string;
   target: string;
   capsule_run_id: string;

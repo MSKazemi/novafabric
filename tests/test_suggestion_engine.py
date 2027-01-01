@@ -967,3 +967,19 @@ def test_write_drafts_keeps_each_release_of_a_model(tmp_path: Path) -> None:
 
     drafted = {yaml.safe_load(p.read_text())["spec"]["artifact_path"] for p in out.iterdir()}
     assert drafted == set(_TWO_RELEASES)
+
+
+def test_a_record_field_that_is_not_text_is_left_out(tmp_path: Path) -> None:
+    capsule = _write_capsule(
+        tmp_path,
+        model_calls=[
+            {"gen_ai.system": ["openai"], "gen_ai.request.model": "gpt-4o"},
+            {"gen_ai.system": "openai", "gen_ai.request.model": 7},
+        ],
+        tool_calls=[{"tool_name": ["search"]}, {"tool_name": 7}],
+    )
+    (capsule / "capsule.yaml").write_text(yaml.dump({"command": [["python"], 7]}))
+
+    suggestions = SuggestionEngine().analyze(capsule)
+
+    assert [(s.asset_type, s.detected_name) for s in suggestions] == [("model", "gpt-4o")]

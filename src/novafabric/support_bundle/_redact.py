@@ -30,7 +30,7 @@ from novafabric.capture._url_params import (
     flat_name,
     innermost_name,
 )
-from novafabric.capture.secrets import _NAMED_SECRET
+from novafabric.capture.secrets import _NAMED_SECRET, _RULES, _secret_spans
 
 #: Version of the redaction ruleset recorded in ``manifest.json``.
 #: v2 adds line-level redaction (:func:`redact_line`) for log members.
@@ -117,7 +117,12 @@ from novafabric.capture.secrets import _NAMED_SECRET
 #: the whole line that holds a split ``sk-`` key, as no rule can tell where the key ends.
 #: v31 masks a rest of letters after ``'sk-'`` also when ``:``, ``=``, ``>`` or a bracket
 #: follows it, and a rest such as ``s-abcd`` that only starts like an English ending.
-REDACTION_RULESET_VERSION = "v31"
+#: v32 adds the current LangSmith keys (``lsv2_pt_``, ``lsv2_sk_``, ``lsv2_tr_``) and GitHub
+#: App installation tokens written as ``ghs_<app id>_<JSON Web Token>``; also the npm,
+#: PyPI, Databricks, SendGrid, Google OAuth, Vault, age, xAI, account-wide OpenAI and
+#: Telegram bot keys. It also replaces the line of a split ``sk-`` key whose rest reads like
+#: the name of a secret with a sign after it.
+REDACTION_RULESET_VERSION = "v32"
 
 #: Placeholder written in place of any redacted value.
 REDACTED = "[REDACTED]"
@@ -778,21 +783,30 @@ _NO_SECRET_NAME_HERE = (
 _NOT_A_LIBRARY_ENDING = (
     r"""(?!(?:(?<=sk-learn')|(?<=sk-image')|(?<=sk-learn\\')|(?<=sk-image\\'))(?i:s)-)"""
 )
-_SPLIT_KEY_MIDDLE = rf"(?:[A-Za-z0-9_\-]{{0,7}}+{_APOSTROPHE}){{0,4}}" + _NO_SECRET_NAME_HERE
-_SPLIT_KEY_RE = re.compile(
-    _unjoined("sk-", r"[A-Za-z0-9_\-]")
-    + "sk-"
-    + r"[A-Za-z0-9_\-]*+"
-    + rf"(?:{_APOSTROPHE}{_SPLIT_KEY_MIDDLE}"
-    + r"(?:(?=[_\-]{0,16}+[A-Za-z0-9])[A-Za-z0-9_\-]{8,}+"
-    + r"|(?=[A-Za-z_\-]{0,6}+[0-9])[A-Za-z0-9_\-]{1,7}+)"
-    + rf"(?:{_APOSTROPHE}{_NO_SECRET_NAME_HERE}[A-Za-z0-9_\-]++)*+"
-    + rf"|(?<=[A-Za-z0-9]){_APOSTROPHE}{_SPLIT_KEY_MIDDLE}"
-    + r"(?!(?i:s|t|d|m|ll|re|ve)(?![A-Za-z_\-]))"
-    + _NOT_A_LIBRARY_ENDING
-    + r"(?=[_\-]{0,6}+[A-Za-z])"
-    + r"[A-Za-z_\-]{1,7}+(?![A-Za-z0-9_\-]))"
-)
+def _split_key_pattern(guard: str) -> re.Pattern[str]:
+    """The split-key pattern, with *guard* at the start of what follows an apostrophe."""
+    middle = rf"(?:[A-Za-z0-9_\-]{{0,7}}+{_APOSTROPHE}){{0,4}}" + guard
+    return re.compile(
+        _unjoined("sk-", r"[A-Za-z0-9_\-]")
+        + "sk-"
+        + r"[A-Za-z0-9_\-]*+"
+        + rf"(?:{_APOSTROPHE}{middle}"
+        + r"(?:(?=[_\-]{0,16}+[A-Za-z0-9])[A-Za-z0-9_\-]{8,}+"
+        + r"|(?=[A-Za-z_\-]{0,6}+[0-9])[A-Za-z0-9_\-]{1,7}+)"
+        + rf"(?:{_APOSTROPHE}{guard}[A-Za-z0-9_\-]++)*+"
+        + rf"|(?<=[A-Za-z0-9]){_APOSTROPHE}{middle}"
+        + r"(?!(?i:s|t|d|m|ll|re|ve)(?![A-Za-z_\-]))"
+        + _NOT_A_LIBRARY_ENDING
+        + r"(?=[_\-]{0,6}+[A-Za-z])"
+        + r"[A-Za-z_\-]{1,7}+(?![A-Za-z0-9_\-]))"
+    )
+
+
+_SPLIT_KEY_RE = _split_key_pattern(_NO_SECRET_NAME_HERE)
+#: The same without that exception: it says which line is replaced whole. A rest that reads
+#: like the name of a secret may as well be the end of the key, and a line that goes whole
+#: leaves no value of that name behind.
+_SPLIT_KEY_LINE_RE = _split_key_pattern("")
 
 #: Ruleset v5 — ``Basic <base64>`` outside a recognised header (an escaped or
 #: tuple-shaped header dump, a list of header pairs). The credential must hold a
@@ -874,8 +888,31 @@ _VALUE_SECRET_PATTERNS: tuple[tuple[str, str], ...] = (
     ("together-prefixed-key", r"tg[po]_v1_[A-Za-z0-9_\-]{40,}"),
     ("langfuse-key", r"[ps]k-lf-[A-Za-z0-9\-]{30,50}"),
     ("langsmith-key", r"ls__[A-Za-z0-9]{40,60}"),
+    ("langsmith-api-key", r"lsv2_(?:pt|sk|tr)_[A-Za-z0-9_]{20,}"),
     ("weaviate-api-key", r"wcs_[A-Za-z0-9]{30,50}"),
     ("qdrant-api-key", r"qdrant_[A-Za-z0-9]{30,50}"),
+    ("npm-token", r"npm_[A-Za-z0-9]{36,}"),
+    ("pypi-token", r"pypi-AgE[A-Za-z0-9_\-]{50,}"),
+    ("databricks-token", r"dapi[0-9a-f]{32}(?:-[0-9]{1,2})?(?![A-Za-z0-9])"),
+    ("sendgrid-api-key", r"SG\.[A-Za-z0-9_\-]{16,}+\.[A-Za-z0-9_\-]{32,}+"),
+    ("google-oauth-client-secret", r"GOCSPX-[A-Za-z0-9_\-]{20,}"),
+    ("google-oauth-access-token", r"ya29\.[A-Za-z0-9_\-]{30,}"),
+    ("vault-token", r"hv[sb]\.[A-Za-z0-9_\-]{24,}"),
+    ("age-secret-key", r"AGE-SECRET-KEY-1[0-9A-Z]{50,}"),
+    ("xai-api-key", r"xai-[A-Za-z0-9]{40,}"),
+    ("openai-userless-key", r"sk-None-[A-Za-z0-9_\-]{20,}"),
+    (
+        "telegram-bot-token",
+        r"(?:(?<=api\.telegram\.org/bot)|(?<=api\.telegram\.org/file/bot))"
+        r"[0-9]{5,20}:[A-Za-z0-9_\-]{30,}+"
+        # Also on its own, when the secret starts with ``AA``.
+        r"|[0-9]{6,20}:AA[A-Za-z0-9_\-]{30,}+",
+    ),
+    # Before `github-token`, which would take a long app id for a whole token.
+    (
+        "github-app-installation-token",
+        r"ghs_[0-9]+_eyJ[A-Za-z0-9_\-]{8,}(?:\.[A-Za-z0-9_\-]+)*",
+    ),
     ("github-token", r"gh[pousr]_[A-Za-z0-9]{16,80}"),
     ("github-fine-grained-pat", r"github_pat_[A-Za-z0-9_]{22,}"),
     (
@@ -1362,10 +1399,10 @@ _LINE_BREAK_RE: Final = re.compile(r"(\r\n|\r|\n)")
 
 def _holds_split_key(line: str) -> bool:
     """Whether *line* holds a split ``sk-`` key, as it is written or as it is read."""
-    if _SPLIT_KEY_RE.search(line):
+    if _SPLIT_KEY_LINE_RE.search(line):
         return True
     read = without_unseen(line)
-    return read != line and _SPLIT_KEY_RE.search(read) is not None
+    return read != line and _SPLIT_KEY_LINE_RE.search(read) is not None
 
 
 def _without_split_key_lines(text: str, mask: Callable[[str], str]) -> str:
@@ -1394,6 +1431,29 @@ def _without_split_key_lines(text: str, mask: Callable[[str], str]) -> str:
         if shown[at] != other[at] or _holds_split_key(parts[at]):
             shown[at] = REDACTED
     return "".join(shown)
+
+
+#: Ruleset v32: the capture side's own rules for a password given to ``curl``, ``mysql`` or
+#: ``sshpass``, cookies in a header, given to ``curl -b`` or held as data, a ``.pgpass`` line and
+#: an npmrc ``_auth``. The line rules above read other spellings.
+_COMMAND_RULES = tuple(
+    rule
+    for rule in _RULES
+    if rule["id"]
+    in (
+        "curl-user-password", "mysql-password", "sshpass-password", "curl-cookie", "cookie-jar",
+        "cookie-header", "pgpass-line", "npmrc-auth",
+    )
+)
+
+
+def _command_spans(text: str) -> list[tuple[int, int]]:
+    return [
+        (start, start + len(secret))
+        for rule in _COMMAND_RULES
+        for m in rule["pattern"].finditer(text)
+        for start, secret in _secret_spans(rule, m)
+    ]
 
 
 def redact_line(line: str) -> str:
@@ -1471,6 +1531,9 @@ def _redact_line_by_the_rules(line: str) -> str:
     header and flag rules right after a written escape. The callers replace the whole line of
     such a key (:func:`_without_split_key_lines`).
     """
+    # First, on the line as it came: a rule below that masked one word of a quoted
+    # password or of a list of cookies would leave the command rules nothing to read.
+    line = _mask_spans(line, _command_spans(line))
     line = _mask_key_blocks(line)
     line = decode_parameter_names(line, _names_a_secret)
     line = _HEADER_SECRET_RE.sub(lambda m: f"{m.group(1)}{m.group(2) or ''}{REDACTED}", line)
@@ -1567,6 +1630,7 @@ def _record_spans(text: str, cut: bool) -> list[tuple[int, int]]:
     ):
         spans += [(m.end(1), m.end()) for m in after_group.finditer(text)]
     spans += _flag_value_spans(text)
+    spans += _command_spans(text)
     for named in (_RECORD_FLAG_VALUE_RE, _BARE_PASSWORD_RE):
         spans += [m.span(m.lastindex) for m in named.finditer(text) if m.lastindex]
     for before_at in (_URL_USERINFO_RE, _URL_TOKEN_RE):

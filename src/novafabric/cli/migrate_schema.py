@@ -486,16 +486,17 @@ def migrate_schema_cmd(
     if dry_run:
         console.print(
             f"[yellow]Dry run complete.[/yellow] "
-            f"{report.migrated_count} capsule(s) would be migrated, "
-            f"{report.skipped_count} skipped."
+            f"{escape(report.migrated_count)} capsule(s) would be migrated, "
+            f"{escape(report.skipped_count)} skipped."
         )
     else:
         _fail_color = "red" if report.any_failed else "green"
         _failed_count = sum(1 for r in report.results if r.failed)
         console.print(
-            f"Migrated: [bold green]{report.migrated_count}[/bold green]  "
-            f"Skipped: [dim]{report.skipped_count}[/dim]  "
-            f"Failed: [bold {_fail_color}]{_failed_count}[/bold {_fail_color}]"
+            f"Migrated: [bold green]{escape(report.migrated_count)}[/bold green]  "
+            f"Skipped: [dim]{escape(report.skipped_count)}[/dim]  "
+            f"Failed: [bold {escape(_fail_color)}]{escape(_failed_count)}[/bold "
+            f"{escape(_fail_color)}]"
         )
 
     raise typer.Exit(code=1 if report.any_failed else 0)

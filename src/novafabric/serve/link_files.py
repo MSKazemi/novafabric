@@ -38,6 +38,8 @@ LINK_SCOPES: Final = ("read", "operate")
 SCOPED_LINK_LABEL: Final = "dashboard-link"
 #: The label of the short-lived token minted for a topology viewer on another origin.
 TOPOLOGY_VIEWER_LABEL: Final = "topology-viewer"
+#: ``--end-sessions`` revokes by these, so no token issued on request may carry one.
+RESERVED_LABELS: Final = (SCOPED_LINK_LABEL, TOPOLOGY_VIEWER_LABEL)
 
 _SCOPED_SUFFIX: Final = ".scoped"
 _SCOPED_DOMAIN: Final = b"novafabric/serve/scoped-link/v1\x00"

@@ -50,6 +50,7 @@ import yaml
 # ``novafabric.adapters.langgraph.<name>``.
 from novafabric._capsule_fs import count_capsule_lines as _count_lines
 from novafabric._capsule_version import CAPSULE_SCHEMA_VERSION
+from novafabric._error_text import bounded_error_text
 from novafabric._paths import current_dir, recorded_working_directory
 from novafabric.adapters._context import leave
 from novafabric.adapters._streaming import (
@@ -291,7 +292,7 @@ class _GraphRun:
         self.exit_code = 1
         self.error = {
             "type": type(exc).__name__,
-            "message": _error_message(exception_text(exc), self.writer),
+            "message": _error_message(bounded_error_text(exception_text(exc)), self.writer),
             "traceback_ref": None,
         }
 

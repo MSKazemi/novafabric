@@ -124,14 +124,16 @@ reported as `env_warnings`. For a third party, export a signed
 | Mode | Use when | Maturity |
 |---|---|---|
 | `forensic` | You want to inspect without executing anything — read-only, no network, no subprocess | works today |
-| `mocked` (default) | You want to re-run the command with recorded responses served from the capsule: OpenAI and Anthropic calls (sync or async, streamed or not; Anthropic: experimental, tested mostly against a stand-in SDK), MCP tool results, and — experimental — `record.tool` functions, framework tools through the adapters, and other registered model hosts. Anything else runs live; connections made by an IPv4/IPv6 `connect` on a Python socket are observed (not ones native code such as `grpcio` opens), and a strict replay fails on one past loopback after the fact | works today (Python workloads, supported surfaces only) |
+| `mocked` (default) | You want to re-run the command with recorded responses served from the capsule: OpenAI and Anthropic calls (sync or async, streamed or not; Anthropic: experimental, tested mostly against a stand-in SDK), MCP tool results, and — experimental — `record.tool` functions, framework tools through the adapters, and other registered model hosts. Anything else runs live, MCP requests other than a tool call included ([exact list](architecture/replay-modes.md#what-a-mocked-replay-and-a-re-run-reach)); connections made by an IPv4/IPv6 `connect` on a Python socket are observed (not ones native code such as `grpcio` opens), and a strict replay fails on one past loopback after the fact | works today (Python workloads, supported surfaces only) |
 | `semantic` | You want a text-similarity score over the capsule's recorded responses — it does not re-execute and makes no model call | works today |
 | `exact` | You want to know whether the run is *eligible* for a byte-exact re-run — it checks and reports reasons; it does not re-execute | works today |
 | `intervention` | You want to ask "if this one recorded event had been different, would the outcome change?" — substitutes one event from an `InterventionSpec` and re-runs under mocked semantics | experimental |
 
-To block the network and keep writes inside the working directory during a mocked
-replay, add `--hermetic` (experimental, Linux only; it uses `bwrap`, or Landlock + seccomp
-when `bwrap` is unavailable, chosen with `--hermetic-backend`). NovaFabric does
+To block IP networking during a mocked replay, and send its writes to a private copy of
+the working directory that is then discarded, add `--hermetic` (experimental, Linux only;
+it uses `bwrap`, or Landlock + seccomp when `bwrap` is unavailable, chosen with
+`--hermetic-backend`). Under `bwrap` a Unix socket file on a path that stays visible is
+still reachable. NovaFabric does
 **not** claim exact replay of remote LLM calls. A remote model is not deterministic;
 `mocked` replay and the `semantic` check exist precisely because pretending otherwise would be
 dishonest. Full contract: [Replay modes](architecture/replay-modes.md).
@@ -280,7 +282,11 @@ issue.
 
 No. Model-call capture stores the full request messages and response text in
 `model-calls.jsonl` at every capture level, including `minimal` and the default
-`standard` — mocked replay needs them. `NOVA_CAPTURE_LEVEL` changes what the
+`standard` — mocked replay needs them. Three paths keep less: a `urllib.request` call stores
+neither the prompt nor the reply below `forensic` (mocked replay does not serve it); a call made
+with `urllib3` directly records the request and no reply (a Bedrock `Converse` or
+`ConverseStream` reply is recorded); and an `aiohttp` call records its reply only at `forensic`.
+The last two store the request. `NOVA_CAPTURE_LEVEL` changes what the
 adapter, tool-hook and `record` paths keep (digests at `standard`, payloads at
 `forensic` and `air_gapped`) and what OTLP ingest keeps; only `forensic` also stores
 Anthropic `thinking` and other non-text, non-tool reply blocks. `minimal` behaves like

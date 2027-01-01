@@ -149,3 +149,10 @@ def test_an_empty_findings_list_is_clean(tmp_path: Path) -> None:
     result = _scan(_capsule(tmp_path, _proof([])), "--fail-on", "info")
     assert result.exit_code == 0, result.output
     assert "no findings" in result.stdout
+
+
+def test_markup_in_a_finding_is_printed_not_read(tmp_path: Path) -> None:
+    # A table cell is markup to Rich: "[/]" raised MarkupError, "[bold]" vanished.
+    result = _scan(_capsule(tmp_path, _proof([_finding(rule_id="[/]x[bold]")])))
+    assert result.exit_code == 0, result.output
+    assert "[/]x[bold]" in result.stdout

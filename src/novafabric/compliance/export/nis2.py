@@ -34,7 +34,7 @@ from pathlib import Path
 from typing import Any
 
 from novafabric import _bounded_yaml
-from novafabric._capsule_fs import read_capsule_member_or_none, read_required_capsule_member
+from novafabric._capsule_fs import read_required_capsule_member
 from novafabric._lines import split_lines
 from novafabric.compliance.capture_coverage import (
     TOOL_PERMISSION_EVENTS_FILE,
@@ -106,11 +106,9 @@ def _read_tool_permission_events(
     unreadable = 0
     legacy = 0
     for name in (TOOL_PERMISSION_EVENTS_FILE, TOOL_PERMISSION_EVENTS_LEGACY_FILE):
-        events_path = capsule_dir / name
-        if not events_path.exists():
-            continue
+        # Absent is no events; a link or special file refuses the report.
         capsule_text = (
-            read_capsule_member_or_none(events_path, operation="compliance export") or ""
+            read_required_capsule_member(capsule_dir / name, operation="compliance export") or ""
         )
         for line in split_lines(capsule_text):
             line = line.strip()

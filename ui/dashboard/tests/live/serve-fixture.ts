@@ -194,6 +194,9 @@ function cleanEnv(home: string): NodeJS.ProcessEnv {
   env.NOVAFABRIC_HOME = home;
   env.NOVAFABRIC_CAPSULE_DIR = join(home, 'capsules');
   env.NOVAFABRIC_DB_PATH = join(home, 'registry.db');
+  // Saved views default to the working directory: without this every server of the
+  // run lists the others' views, and they stay in the checkout.
+  env.NOVAFABRIC_VIEWS_DIR = join(home, 'views');
   // The audit-log path does not follow NOVAFABRIC_HOME: without this, a local
   // run appends the seeded captures and the server's actions to the developer's
   // real audit log.

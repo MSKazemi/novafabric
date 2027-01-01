@@ -39,10 +39,13 @@ from novafabric.cli._key_notice import print_warning
 from novafabric.cli._markup import literal, safe
 from novafabric.cli._markup import safe as escape
 from novafabric.cli._output import emit_json
+from novafabric.cli._path_arg import require_choice
 from novafabric.spec.models import AssetStatus
 from novafabric.spec.prompt_asset import PromptTemplate, variable_mismatch_warnings
 
 console = Console(emoji=False)
+# Errors go to stderr, so that ``--json`` output on stdout stays parseable.
+err_console = Console(emoji=False, stderr=True)
 
 prompt_app = typer.Typer(
     name="prompt",
@@ -258,7 +261,7 @@ def prompt_register_cmd(
         CompositionError,
         DuplicateAssetError,
     ) as exc:
-        console.print(f"[red]{escape(str(exc))}[/red]")
+        err_console.print(f"[red]{escape(str(exc))}[/red]")
         raise typer.Exit(code=1) from None
 
     # On stderr, before --json returns: the JSON on stdout stays parseable.
@@ -331,7 +334,7 @@ def prompt_get_cmd(
     try:
         record = get_prompt_version(prompt_id, version)
     except PromptNotFoundError as exc:
-        console.print(f"[red]{escape(str(exc))}[/red]")
+        err_console.print(f"[red]{escape(str(exc))}[/red]")
         raise typer.Exit(code=1) from None
 
     on_terminal = _stdout_is_terminal()
@@ -432,7 +435,7 @@ def prompt_list_cmd(
     try:
         records = list_prompt_versions(prompt_id, status=status)
     except PromptNotFoundError as exc:
-        console.print(f"[red]{escape(str(exc))}[/red]")
+        err_console.print(f"[red]{escape(str(exc))}[/red]")
         raise typer.Exit(code=1) from None
 
     table = Table(title=f"Versions of '{safe(prompt_id)}'")
@@ -470,7 +473,7 @@ def prompt_history_cmd(
     try:
         records = list_prompt_versions(prompt_id)
     except PromptNotFoundError as exc:
-        console.print(f"[red]{escape(str(exc))}[/red]")
+        err_console.print(f"[red]{escape(str(exc))}[/red]")
         raise typer.Exit(code=1) from None
 
     if json_output:
@@ -529,13 +532,14 @@ def prompt_diff_cmd(
         prompt_diff_record,
     )
 
+    require_choice(output_format, "--output-format", ("unified", "json"))
     records = []
     for ref in (ref_a, ref_b):
         prompt_id, version = _parse_ref(ref, require_version=True)
         try:
             records.append(get_prompt_version(prompt_id, version))
         except PromptNotFoundError as exc:
-            console.print(f"[red]{escape(str(exc))}[/red]")
+            err_console.print(f"[red]{escape(str(exc))}[/red]")
             raise typer.Exit(code=1) from None
 
     if output_format == "json":
@@ -625,7 +629,7 @@ def prompt_compose_cmd(
     try:
         manifest, assembled_template = resolve_composition(prompt_id, selector)
     except (PromptNotFoundError, CompositionError, ValueError) as exc:
-        console.print(f"[red]{escape(str(exc))}[/red]")
+        err_console.print(f"[red]{escape(str(exc))}[/red]")
         raise typer.Exit(code=1) from None
 
     if json_output:
@@ -656,7 +660,7 @@ def prompt_compose_cmd(
         )
     console.print(table)
     console.print(f"[bold]edges:[/bold] {len(manifest['edges'])}")
-    console.print(f"[bold]max_depth:[/bold] {manifest['max_depth']}")
+    console.print(f"[bold]max_depth:[/bold] {escape(manifest['max_depth'])}")
     console.print(
         f"[bold]assembled_prompt_hash:[/bold] {safe(manifest['assembled_prompt_hash'])}"
     )
@@ -698,7 +702,7 @@ def prompt_tree_cmd(
     try:
         manifest, _ = resolve_composition(prompt_id, selector)
     except (PromptNotFoundError, CompositionError, ValueError) as exc:
-        console.print(f"[red]{escape(str(exc))}[/red]")
+        err_console.print(f"[red]{escape(str(exc))}[/red]")
         raise typer.Exit(code=1) from None
 
     children: dict[str, list[dict[str, Any]]] = {}
@@ -724,7 +728,7 @@ def prompt_tree_cmd(
                 else ""
             )
             console.print(
-                f"{prefix}{connector}{safe(name)}  @{safe(selector_str)} → "
+                f"{escape(prefix)}{escape(connector)}{safe(name)}  @{safe(selector_str)} → "
                 f"v{safe(edge['resolved_version'])}  "
                 f"{safe(_short_hash(edge['resolved_hash']))}…{label_flag}"
             )

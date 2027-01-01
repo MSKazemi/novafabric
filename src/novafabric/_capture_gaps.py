@@ -14,6 +14,8 @@ from collections.abc import Iterable
 from pathlib import Path
 from typing import Any, Final
 
+from novafabric._capsule_incomplete import health_report_unwritten
+
 #: Additive optional field of a run summary and of the run detail.
 CAPTURE_GAPS_FIELD: Final[str] = "capture_gaps"
 #: Additive optional fields of an answer that sums runs, each present only when not
@@ -33,7 +35,11 @@ _WIRE_CAPTURE_GAPS: Final[frozenset[str]] = frozenset(
     {"unavailable", "not-reported", "none-active", "skipped-concurrent", "scoped-truncated"}
 )
 #: The keys that mean model or tool call records may be missing.
-_CALL_GAPS: Final[tuple[str, ...]] = ("wire_capture", "in_pod_capsule_sync", "manifest")
+_CALL_GAPS: Final[tuple[str, ...]] = (
+    "wire_capture", "in_pod_capsule_sync", "capture_health", "manifest",
+)
+#: Streams of a lost health report that leave the model and tool call records short.
+_CALL_STREAMS: Final[frozenset[str]] = frozenset({"model-calls.jsonl", "tool-calls.jsonl"})
 #: What a listed run says when its manifest could not be checked.
 _NOT_CHECKED: Final[dict[str, str]] = {"manifest": "not-checked"}
 
@@ -41,6 +47,7 @@ _NOT_CHECKED: Final[dict[str, str]] = {"manifest": "not-checked"}
 _MAYBE_GAP: Final[re.Pattern[bytes]] = re.compile(
     rb"""wire_capture["']?[ \t]*:(?![ \t]*(?:installed|installed-contended|scoped-concurrent)\s)"""
     rb"""|in_pod_capsule_sync["']?[ \t]*:|workload_output["']?[ \t]*:"""
+    rb"""|capture_health_not_written["']?[ \t]*:"""
 )
 #: ``tool_call_count`` as a manifest writes it. A complete manifest has it, and
 #: ``yaml.dump`` puts it after ``metadata``, ``status`` and ``tags``: a file without it
@@ -69,7 +76,17 @@ def capture_gaps(manifest: Any) -> dict[str, str]:
         gaps["in_pod_capsule_sync"] = sync
     if metadata.get("workload_output") == "incomplete":
         gaps["workload_output"] = "incomplete"
+    # Counts that name only other streams leave the call records whole; no counts
+    # (tampering only, or a value nothing here wrote) does not show that they are.
+    lost = health_report_unwritten(manifest)
+    if lost is not None and (not lost or _CALL_STREAMS & lost.keys()):
+        gaps["capture_health"] = "not-written"
     return gaps
+
+
+def call_record_gaps(manifest: Any) -> dict[str, str]:
+    """:func:`capture_gaps` without the entries that leave the call records whole."""
+    return {key: word for key, word in capture_gaps(manifest).items() if key in _CALL_GAPS}
 
 
 def capsule_capture_gaps(capsule_dir: Path) -> dict[str, str] | None:

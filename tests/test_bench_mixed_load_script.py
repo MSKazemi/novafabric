@@ -692,3 +692,12 @@ def test_a_reader_counts_a_request_without_an_answer_and_goes_on(
     reader.http = SimpleNamespace(request=lambda *a: answer)
 
     assert [op["outcome"] for op in reader.step()] == [outcome]
+
+
+def test_a_writing_lane_with_no_accepted_write_is_not_a_pass() -> None:
+    bench = _bench()
+    ops = [("capture", _op("a", "ok")[1]), ("upload", _op("b", "busy")[1])]
+
+    assert bench.silent_lanes(ops, ("capture", "otlp", "upload")) == ["otlp", "upload"]
+    # A lane that only reads has nothing to accept.
+    assert bench.silent_lanes([], ("dashboard", "lineage")) == []

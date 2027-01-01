@@ -11,6 +11,9 @@ Per RFC-0002 §Q4, full A2A protocol-aware capture was deferred until the
 spec stabilised.  This adapter is the implementation of that deferred work
 against A2A SDK 1.0.x.
 
+In a process a replay re-ran, the interceptor refuses every call instead of
+letting it reach the remote agent (:mod:`novafabric.replay._deployed_agent`).
+
 The SDK calls no interceptor hook when a call raises, so the interceptor also
 passes ``BaseClient``'s two execute methods through (:func:`_watch_client_errors`)
 to record the call as a ``failure`` when it happens.
@@ -24,6 +27,7 @@ import asyncio
 import contextvars
 import functools
 import json
+import os
 import time
 from collections.abc import AsyncIterator, Callable
 from contextlib import aclosing
@@ -36,6 +40,7 @@ import yaml
 
 from novafabric._capsule_fs import count_capsule_lines as _count_jsonl
 from novafabric._capsule_version import CAPSULE_SCHEMA_VERSION
+from novafabric._error_text import bounded_error_text
 from novafabric._paths import current_dir, recorded_working_directory
 from novafabric.capture import _tool_codec as codec
 from novafabric.capture._content_policy import allows_unkeyed_digests, withholds_content
@@ -47,6 +52,7 @@ from novafabric.capture.process_invocation import attach_facet, begin_adapter_ru
 from novafabric.capture.record import _payloads_enabled
 from novafabric.capture.record_roles import count_logical_model_calls_in_file
 from novafabric.capture.teardown import TeardownSteps, novafabric_version, open_capsule_writer
+from novafabric.replay._deployed_agent import refuse_deployed_agent_call
 
 _CAPTURE_METHODS = frozenset({"send_message", "send_message_streaming"})
 #: The capsule-root stream the A2A task envelopes are appended to.
@@ -269,6 +275,16 @@ def _watch_client_errors() -> None:
         setattr(BaseClient, name, wrapper)
 
 
+def _refused_in_replay(method: str) -> Exception:
+    """The error for an A2A call a replay must not send, reported to the replay."""
+    # Counted as the capture counted it, so the run numbers stay the same.
+    run = begin_adapter_run("a2a") if method in _CAPTURE_METHODS else None
+    error = refuse_deployed_agent_call(f"A2A {method}", provider="a2a")
+    if run is not None:
+        run.replay_finished(1, "failure")
+    return error
+
+
 class NovaA2AInterceptor:
     """A2A ClientCallInterceptor that captures send_message calls as capsules.
 
@@ -313,17 +329,18 @@ class NovaA2AInterceptor:
             note_capture_failure("a2a", "capsule", exc)
 
     async def _before(self, args: Any) -> None:
+        # Before the method filter: cancel_task and the push notification calls
+        # change the remote agent's state too.
+        if os.environ.get("NOVAFABRIC_REPLAY_MODE"):
+            raise _refused_in_replay(args.method)
         if args.method not in _CAPTURE_METHODS:
             return
 
         from novafabric.capture._ulid import new_span_id, new_ulid
         from novafabric.capture.hooks import install_all_or_discard
 
-        # ADR-0306 Q7: counted before the store is opened; under mocked replay
-        # the call is not captured.
+        # ADR-0306 Q7: counted before the store is opened.
         adapter_run = begin_adapter_run("a2a")
-        if adapter_run.replaying:
-            return
         run_id = new_ulid()
         span_id = new_span_id()
         key = f"{args.method}:{run_id}"
@@ -466,7 +483,7 @@ class NovaA2AInterceptor:
             message = WITHHELD_TEXT
         elif _payloads_enabled(call.writer):
             try:
-                message = str(exc)
+                message = bounded_error_text(str(exc))
             except Exception:  # noqa: BLE001 — must not replace the caller's exception
                 message = "(could not be read)"
         self._close(

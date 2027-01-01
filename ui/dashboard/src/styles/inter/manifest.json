@@ -1,41 +1,41 @@
 {
   "package": "@fontsource-variable/inter",
-  "version": "5.3.0",
+  "version": "6.0.2",
   "files": {
-    "inter-cyrillic-ext-wght400-700-normal.woff2": {
-      "source": "inter-cyrillic-ext-wght-normal.woff2",
-      "sourceSha256": "ca157063339ac4ad418f214f3abfed119b0798ab4d377386ce5c9e5a7a435ebd",
-      "sha256": "c335d37a2e465cc17e13f5510c57ccd85fb75dfca17cc308240b621cf8bdf0f6"
-    },
     "inter-cyrillic-wght400-700-normal.woff2": {
       "source": "inter-cyrillic-wght-normal.woff2",
-      "sourceSha256": "71d5ee93cc1e9f1d520a3a8b66456de18c7879d8df09d57fcd2eaff75fef0075",
-      "sha256": "dec85ab1dbb7309c2e545001ef328e5fda37f6e1486acc6ae4e65f4c444cd3af"
+      "sourceSha256": "0d5174e53fd0f68a521bda9803aaf8a0ad223f3093c2c7a7fc3c9e261b2f47e9",
+      "sha256": "16380126485c46662e39d1ae836e6611696a2dab635674489e88b84c37927421"
     },
-    "inter-greek-ext-wght400-700-normal.woff2": {
-      "source": "inter-greek-ext-wght-normal.woff2",
-      "sourceSha256": "6e9e020a25f9b56d418f2c085b1d3c09725a4da23fe693a5b463064606732190",
-      "sha256": "15672f4848bb52414bb1c31fbb8f5139a19874965aeb0c50449ff9dc97b16120"
+    "inter-cyrillic-ext-wght400-700-normal.woff2": {
+      "source": "inter-cyrillic-ext-wght-normal.woff2",
+      "sourceSha256": "72df9828b1f4f9188360171a63a4d799c4bbb90c9bb4aa0783ec0f639f48a578",
+      "sha256": "525c55811abc5e854f5c6014693019276253747d2d85bf5e30d8be7c5e6390e3"
     },
     "inter-greek-wght400-700-normal.woff2": {
       "source": "inter-greek-wght-normal.woff2",
-      "sourceSha256": "1be3448e292fbf05ffe176fe1e43f135013d50b1e7d324ad1a558f623d3bb6f6",
-      "sha256": "c6c85f94051ac1acc51adbc29b1f4af434d63fb2dd71e16d6de5ad3c136caef6"
+      "sourceSha256": "82e58a8dd5ed367f44a68d569ca5b1dbf8829881a6f2caf945961eedd59213c1",
+      "sha256": "9ee97ea55053a2cef5b0c7d752fa0166e42154c387764eca8148f826cf433ac9"
     },
-    "inter-vietnamese-wght400-700-normal.woff2": {
-      "source": "inter-vietnamese-wght-normal.woff2",
-      "sourceSha256": "5c66f9e07e90c6d4ac4922cc68d60de26c17b1858e677fb5e603fce3952b3ff2",
-      "sha256": "0e955ec1d8a92ba64e9f6a5559a915fcf84b40179bacd882e66c043a4fb2f545"
+    "inter-greek-ext-wght400-700-normal.woff2": {
+      "source": "inter-greek-ext-wght-normal.woff2",
+      "sourceSha256": "c6fe6df2ee08bcd8c79e2c50db965f03dcf12a63a49233402a2a8a6bdfce4f57",
+      "sha256": "de5c3e5214eac761f0762774ab46935b8274c06c1477c554e88022f7a31fe2cf"
     },
     "inter-latin-ext-wght400-700-normal.woff2": {
       "source": "inter-latin-ext-wght-normal.woff2",
-      "sourceSha256": "34b9c504cab7a73e37b746343a449132e56cf7b5481af2cb81dc74dcff25c956",
-      "sha256": "b3bc4e9c660f228f59098a0794b117b2e251c02f08861b8a161842576df0b5a4"
+      "sourceSha256": "35b75a84a2e9c82874ad9829b1248b70c939fe440f1a57658ba3c0843ceb9d29",
+      "sha256": "d1fb57e0322327f808d97b125059a852641bbe9cdcb8f49025957b641a4a8327"
+    },
+    "inter-vietnamese-wght400-700-normal.woff2": {
+      "source": "inter-vietnamese-wght-normal.woff2",
+      "sourceSha256": "30f0e4a1589dde4efc4c4390fe565652b4013a9ee21fff28459ac572955e0262",
+      "sha256": "e10ab8d65294d4834113d8f1b962943efc130919067e5a03a378cdea59d10311"
     },
     "inter-latin-wght400-700-normal.woff2": {
       "source": "inter-latin-wght-normal.woff2",
-      "sourceSha256": "3100e775e8616cd2611beecfa23a4263d7037586789b43f035236a2e6fbd4c62",
-      "sha256": "c8d9cbc6b869375fc91c4e04ceced18c69853c1d1eb2a721702728cdb32e0865"
+      "sourceSha256": "6b956daf69c81a610264f0898ea5ba954398ce3459d3bf20e17cfb2ebfd67258",
+      "sha256": "84cbd408f5a07ad7845e335ab5f8db0e5421db87dbde29bd2b25db2428e683c7"
     }
   }
 }

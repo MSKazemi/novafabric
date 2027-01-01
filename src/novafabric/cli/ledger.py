@@ -32,6 +32,7 @@ from novafabric._oneline import visible_verdict
 from novafabric._paths import EVIDENCE_KEY_NAME, nova_home
 from novafabric.capsule._manifest_write import sealed_capsule_containing
 from novafabric.cli._markup import safe
+from novafabric.cli._path_arg import require_choice
 from novafabric.compliance.export._seal_guard import StrictCoverageError, refuse_uncovered
 from novafabric.evidence.signing import LocalSigner, verify_with_pem
 from novafabric.trust.ledger._anchor import (
@@ -59,6 +60,8 @@ from novafabric.trust.ledger._verify import (
 )
 
 console = Console(emoji=False)
+# Errors go to stderr, so that ``--json`` output on stdout stays parseable.
+err_console = Console(emoji=False, stderr=True)
 
 _SIGNING_KEY = "signing key"
 
@@ -75,7 +78,7 @@ def _resolve_capsule(ref: str) -> Path:
     candidate = Path(ref)
     if candidate.is_dir() and (candidate / "capsule.yaml").exists():
         return candidate
-    console.print(f"[red]Not a valid capsule directory:[/red] {safe(ref)}")
+    err_console.print(f"[red]Not a valid capsule directory:[/red] {safe(ref)}")
     raise typer.Exit(code=1)
 
 
@@ -87,10 +90,10 @@ def _load_signer(path: Path, what: str) -> LocalSigner:
     try:
         return LocalSigner(path)
     except (OSError, ValueError) as exc:
-        console.print(f"[red]Failed to load {safe(what)}:[/red] {safe(exc)}", soft_wrap=True)
+        err_console.print(f"[red]Failed to load {safe(what)}:[/red] {safe(exc)}", soft_wrap=True)
         if isinstance(exc, FileNotFoundError) and what == _SIGNING_KEY:
             made = nova_home() / "keys" / EVIDENCE_KEY_NAME
-            console.print(
+            err_console.print(
                 f"`nova init` creates a signing key at {safe(made)}; pass it with --key.",
                 soft_wrap=True,
             )
@@ -102,13 +105,13 @@ def _read_public_key(path: Path, what: str) -> bytes:
         pem = read_regular_bytes(path)
         require_public_key(pem, what)
     except (OSError, ValueError) as exc:
-        console.print(f"[red]Failed to read {safe(what)}:[/red] {safe(exc)}", soft_wrap=True)
+        err_console.print(f"[red]Failed to read {safe(what)}:[/red] {safe(exc)}", soft_wrap=True)
         raise typer.Exit(code=1) from exc
     return pem
 
 
 def _advise_after_rotation(cause: Exception) -> None:
-    console.print(
+    err_console.print(
         "The rotation line is recorded. Fix what stopped the anchor "
         f"({safe(cause)}), then run the same command again.",
         soft_wrap=True,
@@ -193,7 +196,7 @@ def ledger_anchor_cmd(
     capsule_dir = _resolve_capsule(capsule)
     if rotate_from is not None and root_pubkey is None:
         # Without it a wrong --rotate-from key is accepted on a capsule with no lines.
-        console.print(
+        err_console.print(
             "[red]✗[/red] --rotate-from needs --root-pubkey: the first public key of this "
             "capsule's ledger, kept outside the capsule. Nothing was written.",
             soft_wrap=True,
@@ -203,11 +206,11 @@ def ledger_anchor_cmd(
         # A checkpoint is a signature over the capsule's streams; a broken seal exits 2.
         refuse_uncovered(capsule_dir, attesting=True)
     except StrictCoverageError as exc:
-        console.print(f"[red]✗[/red] {safe(exc)}", soft_wrap=True)
+        err_console.print(f"[red]✗[/red] {safe(exc)}", soft_wrap=True)
         raise typer.Exit(code=1) from exc
     streams = _discover_jsonl_streams(capsule_dir)
     if not streams:
-        console.print("[red]No .jsonl evidence streams to anchor.[/red]")
+        err_console.print("[red]No .jsonl evidence streams to anchor.[/red]")
         raise typer.Exit(code=1)
 
     signer = _load_signer(key, _SIGNING_KEY)
@@ -218,7 +221,7 @@ def ledger_anchor_cmd(
     try:
         root_pem = read_regular_bytes(root_pubkey) if root_pubkey is not None else None
     except OSError as exc:
-        console.print(f"[red]Failed to read --root-pubkey:[/red] {safe(exc)}")
+        err_console.print(f"[red]Failed to read --root-pubkey:[/red] {safe(exc)}")
         raise typer.Exit(code=1) from exc
 
     rotated: bool | None = None
@@ -245,7 +248,7 @@ def ledger_anchor_cmd(
             root_public_pem=root_pem,
         )
     except (OSError, ValueError) as exc:  # sealed or unwritable files, a line, a key
-        console.print(f"[red]✗[/red] {safe(exc)}", soft_wrap=True)
+        err_console.print(f"[red]✗[/red] {safe(exc)}", soft_wrap=True)
         if rotated:
             _advise_after_rotation(exc)
         raise typer.Exit(code=1) from exc
@@ -379,10 +382,10 @@ def ledger_verify_cmd(
                 merkle_db, read_only=not is_postgres_dsn(str(merkle_db))
             )
         except (MerkleError, sqlite3.DatabaseError) as exc:
-            console.print(f"[red]Merkle log cannot be read:[/red] {safe(exc)}")
+            err_console.print(f"[red]Merkle log cannot be read:[/red] {safe(exc)}")
             raise typer.Exit(code=2) from exc
         if merkle_log is None:
-            console.print(f"[red]Merkle log not found:[/red] {safe(shown_location(merkle_db))}")
+            err_console.print(f"[red]Merkle log not found:[/red] {safe(shown_location(merkle_db))}")
             raise typer.Exit(code=2)
 
     verify_fn = None
@@ -395,7 +398,7 @@ def ledger_verify_cmd(
         try:
             pub_pem = read_regular_bytes(pubkey)
         except OSError as exc:
-            console.print(f"[red]Failed to read public key:[/red] {safe(exc)}")
+            err_console.print(f"[red]Failed to read public key:[/red] {safe(exc)}")
             raise typer.Exit(code=1) from exc
 
         def verify_fn(pae: bytes, sig: bytes) -> bool:
@@ -439,7 +442,7 @@ def ledger_verify_cmd(
     elif verdict.ok and verify_fn is not None:
         console.print("[green]✓ ledger OK[/green]")
         console.print("  checkpoint signature verified (--pubkey)")
-        console.print(f"  {_MERKLE_INCLUSION_LINES[verdict.merkle_inclusion]}")
+        console.print(f"  {safe(_MERKLE_INCLUSION_LINES[verdict.merkle_inclusion])}")
     elif verdict.ok:
         # Review trust-evidence-10: without the key the check is structural, and a
         # ledger edited then re-anchored with ANY key passes it. Never print an
@@ -449,9 +452,9 @@ def ledger_verify_cmd(
             "  no --pubkey: chains, epoch and anchor are self-consistent, but an edited "
             "ledger re-anchored with any key also passes; verify with the signer's key"
         )
-        console.print(f"  {_MERKLE_INCLUSION_LINES[verdict.merkle_inclusion]}")
+        console.print(f"  {safe(_MERKLE_INCLUSION_LINES[verdict.merkle_inclusion])}")
     else:
-        console.print(f"[red]✗ {verdict.exit.name}[/red] (exit {code})")
+        console.print(f"[red]✗ {safe(verdict.exit.name)}[/red] (exit {safe(code)})")
         for reason in verdict.reasons:
             console.print(f"  - {safe(reason)}")
     note = unanchored_note(verdict)
@@ -506,11 +509,12 @@ def ledger_status_cmd(
       nova ledger status ./run
       nova ledger status ./run --format json
     """
+    require_choice(fmt, "--format", ("table", "json"))
     capsule_dir = _resolve_capsule(capsule)
     rows = [ledger_status_row(capsule_dir, s) for s in ledger_status_streams(capsule_dir)]
 
     if not rows:
-        console.print("[red]No sidecar chains found (run `nova ledger anchor`).[/red]")
+        err_console.print("[red]No sidecar chains found (run `nova ledger anchor`).[/red]")
         raise typer.Exit(code=1)
 
     if fmt == "json":
@@ -519,6 +523,6 @@ def ledger_status_cmd(
 
     for row in rows:
         console.print(
-            f"{safe(row['stream']):<18} seq_high={row['seq_high']:<4} "
-            f"records={row['record_count']:<4} status={row['status']}"
+            f"{safe(row['stream']):<18} seq_high={safe(format(row['seq_high'], '<4'))} "
+            f"records={safe(format(row['record_count'], '<4'))} status={safe(row['status'])}"
         )

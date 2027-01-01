@@ -14,6 +14,7 @@ import { AUDIT_PROFILE_IDS, DEFAULT_AUDIT_PROFILE } from './auditProfiles';
 import { FIELD_EDGE } from '../../../../lib/fieldClass';
 import { novaCommand } from '../../../../lib/shell';
 import { useSpokenEnd } from '@/components/ui/useStartAnnouncement';
+import { tenthPercent } from '../../../../lib/chartFormat';
 
 
 export default function AuditBundlePanel() {
@@ -25,7 +26,7 @@ export default function AuditBundlePanel() {
   );
   const result = bundle.result;
   useSpokenEnd(bundle.pending, result && !bundle.error
-    ? `Audit bundle: generated with a score of ${(result.overall_score * 100).toFixed(1)}%.` : null);
+    ? `Audit bundle: generated with a score of ${tenthPercent(result.overall_score)}%.` : null);
   const command = novaCommand('nova audit bundle', { options: [['--profile', profile], ['--output', 'audit-bundle.zip']] });
 
   const download = useCallback(() => {
@@ -83,7 +84,7 @@ export default function AuditBundlePanel() {
           <div className="flex-1 min-w-0">
             <p className="text-xs font-mono text-[var(--color-text)] truncate">{result.filename}</p>
             <p className="text-[10px] text-[var(--color-text-faint)]">
-              {(result.size_bytes / 1024).toFixed(1)} KB · score {(result.overall_score * 100).toFixed(1)}% · {result.profile}
+              {(result.size_bytes / 1024).toFixed(1)} KB · score {tenthPercent(result.overall_score)}% · {result.profile}
             </p>
           </div>
           <Button variant="primary" size="sm" onClick={download} className="font-mono">download</Button>

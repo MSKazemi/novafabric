@@ -70,8 +70,9 @@ class SystemCardGenerator:
         raises :class:`~novafabric._capsule_fs.CapsuleRequiredFileError`: a
         signed card never states facts read from an empty stand-in. A
         ``capsule.yaml`` that is not a YAML mapping, an ``eval_result.json``
-        that is not a JSON object, or a ``model-calls.jsonl`` line that is not
-        one, or a score log line that is not a Score, raises :class:`SystemCardError`:
+        that is not a JSON object, or a ``model-calls.jsonl`` or ``lineage.jsonl`` line
+        that is not one, or a score log line that is not a Score, raises
+        :class:`SystemCardError`:
         a corrupt input is not an absent one, so it is never signed as "run unknown",
         "no evaluation" or "no scores".
         """
@@ -198,7 +199,7 @@ class SystemCardGenerator:
         # for a run whose eval result could not be read (and a JSON list crashed on .get).
         try:
             data = json.loads(capsule_text)
-        except ValueError as exc:
+        except (ValueError, RecursionError) as exc:
             raise SystemCardError(
                 f"{capsule_dir}/eval_result.json is not valid JSON; "
                 "refusing to sign a card that omits its evaluation"
@@ -221,4 +222,18 @@ class SystemCardGenerator:
         capsule_text = read_required_capsule_member(
             capsule_dir / "lineage.jsonl", operation="compliance export"
         ) or ""
-        return sum(1 for line in split_lines(capsule_text) if line.strip())
+        count = 0
+        for number, line in enumerate(split_lines(capsule_text), start=1):
+            if not line.strip():
+                continue
+            try:
+                row = json.loads(line)
+            except (ValueError, RecursionError):
+                row = None
+            if not isinstance(row, dict):
+                raise SystemCardError(
+                    f"{capsule_dir}/lineage.jsonl line {number} is not a JSON object; "
+                    "refusing to sign a card that counts it as an edge"
+                )
+            count += 1
+        return count

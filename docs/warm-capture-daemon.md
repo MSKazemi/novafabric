@@ -137,7 +137,7 @@ There are **two** startup costs in a capture:
 | **#1** | the **orchestrator** process importing `novafabric` | ✅ yes — paid once at `daemon start` |
 | **#2** | the **workload** process importing `novafabric` via `sitecustomize` to install the in-process wire hooks (only for nova-instrumented **Python** agents) | ❌ no — runs in the agent's own process |
 
-Measured on a developer laptop (warm filesystem):
+Measured on a developer laptop (warm filesystem) in June 2026 and not repeated since:
 
 | workload | direct `nova capture` | `novacap` (warm daemon) | reduction |
 |---|---|---|---|
@@ -161,8 +161,9 @@ never imported by capture:
 | pure compute (imports no instrumented SDK) | ~2068 ms | ~464 ms | **−78 %** |
 | `import openai` (one SDK, used) | ~2223 ms | ~1509 ms | **−32 %** |
 
-The saving scales inversely with how many SDKs the workload uses; fidelity is
-unchanged. `--fast-emit` and the daemon cannot currently be combined: `--fast-emit`
+The saving scales inversely with how many SDKs the workload uses. It is meant to
+record the same calls; an SDK it could not patch, or patched late, is counted as a
+lost record in `capture-health.json`. `--fast-emit` and the daemon cannot currently be combined: `--fast-emit`
 forces an in-process run, and the daemon worker does not enable fast-emit. See [§3](#3-using-it) below for usage.
 
 ## 5. Safety and security

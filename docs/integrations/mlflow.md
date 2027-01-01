@@ -604,9 +604,11 @@ A span whose time the capsule does not record, or records in a form OTLP cannot 
 without it, and `result.untimed_spans` counts those spans. That count is fixture-tested only; how
 MLflow shows such a span was not checked.
 
-- The server must accept OTLP/HTTP **JSON**. In MLflow's source as read on 2026-12-23, 3.19.0 does
-  and 3.6.0 accepts protobuf only, so it answers `rejected` (HTTP 400). Which release in between
-  added JSON was not checked. MLflow also needs a SQL backend store for OTLP traces.
+- The request is OTLP/HTTP **JSON** by default. In MLflow's source as read on 2026-12-23, 3.19.0
+  accepts it and 3.6.0 accepts protobuf only, so it answers `rejected` (HTTP 400). Which release in
+  between added JSON was not checked. For such a server, `encoding="protobuf"`
+  ([details](langfuse.md#protobuf-instead-of-json-experimental)) is meant to work; it was not run
+  against any MLflow version. MLflow also needs a SQL backend store for OTLP traces.
 - MLflow 3.19.0 does not report partial success: it accepts or fails the whole request. A receiver
   that does report it gives `status="partial"` with `rejected_spans`.
 - MLflow 3.19.0 stores a trace that is sent twice once, because the ids are the same. NovaFabric
@@ -896,6 +898,40 @@ for trace_id, names in capsules.items():
 if skipped:
     print("skipped", skipped, "unreadable lines")
 ```
+
+#### What capsules and deliveries have in common
+
+**Status: experimental.** Python API only. `correlate` reads capsules, and the receipts of
+[the delivery queue](langfuse.md#retry-queue-and-receipt) if you give them, and lists what they share. It opens no
+connection, writes nothing and changes no capsule. The report holds ids, request digests and counts, no
+span text.
+
+```python
+from pathlib import Path
+
+from novafabric.interop.trace_correlation import correlate
+
+capsules = [m.parent for m in Path("CAPSULE_DIRECTORY").glob("*/capsule.yaml")]
+report = correlate(capsules, deliveries=Path("RECEIPT_DIRECTORY").glob("*.json"))
+for finding in report.findings:
+    print(finding.code, finding.trace_id or "", *finding.capsules)
+print(report.read)
+```
+
+| Finding | Meaning |
+|---|---|
+| `repeated_request` | Several capsules were made from the same request bytes. |
+| `received_again` | The request of one capsule arrived again. No second capsule was written. |
+| `same_id_unknown_scope` | Several capsules state the same trace id. They are listed, not joined: a sender chooses its ids and no capsule says who sent it. Do not add up their totals. |
+| `source_id_is_export_id` | A capsule states, as its source trace id, the id that an export of another capsule carries. |
+| `delivery_unknown` | A receipt does not say whether the data arrived. |
+| `possibly_duplicated` | The receiver of a delivery may hold two copies. |
+
+Source trace ids are known only for MLflow spans and for imports written with `keep_trace_ids=True`, so no
+finding does not mean no relation. A capsule that cannot be read, or whose seal does not verify, is counted
+in `report.read` and left out. A symbolic link, or more than 10,000 capsules or receipts, raises
+`TraceCorrelationError`. No finding says that two records describe one execution, or how often a tool's
+effect happened.
 
 **More than one capsule for a trace** means that it was imported twice, or in parts. The very same request
 [sent again](../user-guide.md#seal-an-otlp-trace-export-as-evidence-experimental) makes no second capsule.

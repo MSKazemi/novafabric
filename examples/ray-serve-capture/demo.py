@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import os
 import platform
 import signal
@@ -24,6 +25,7 @@ import time
 from collections import Counter
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timezone
 from importlib import metadata
 from pathlib import Path
 from typing import Any
@@ -94,6 +96,51 @@ def read_receipts(store: Path, seen: dict[Path, Receipt]) -> list[Receipt]:
         reason = (manifest.get("metadata") or {}).get("partial_reason")
         seen[path] = {"status": manifest["status"], "reason": reason, **facts}
     return [r for r in seen.values() if r["request_id"] != START_ID]
+
+
+def nearest_rank(values: list[float], q: float) -> float:
+    ordered = sorted(values)
+    return ordered[max(0, math.ceil(q / 100 * len(ordered)) - 1)]
+
+
+def receipt_costs(store: Path) -> dict[str, float]:
+    """What the receipts of *store* take on disk, how late they were, and repeated ids.
+
+    The delay is from the end of a request (``finished_at``) to the last write of its manifest,
+    so it means something only where the replica and this reader share a clock. The requests the
+    demo itself repeats with one id (while it waits for a server) are not counted as repeats.
+    """
+    sizes: list[float] = []
+    disk: list[float] = []
+    late: list[float] = []
+    ids: Counter[str] = Counter()
+    unfinished = 0
+    for capsule in (p for p in store.iterdir() if p.is_dir()):
+        path = capsule / "capsule.yaml"
+        if not path.is_file():
+            unfinished += 1  # a replica that was killed can leave one
+            continue
+        manifest = _bounded_yaml.safe_load(path.read_text(encoding="utf-8"))
+        if FACET not in manifest.get("extensions", {}):
+            continue
+        files = [p.stat() for p in capsule.rglob("*") if p.is_file()]
+        sizes.append(sum(f.st_size for f in files))
+        disk.append(sum(f.st_blocks * 512 for f in files))
+        ended = datetime.strptime(manifest["finished_at"], "%Y-%m-%dT%H:%M:%S.%fZ")
+        late.append((path.stat().st_mtime - ended.replace(tzinfo=timezone.utc).timestamp()) * 1000)
+        ids[manifest["extensions"][FACET]["request_id"]] += 1
+    costs: dict[str, float] = {"receipts": len(sizes), "unfinished": unfinished}
+    if not sizes:
+        return costs
+    repeated = [i for i, n in ids.items() if n > 1 and i not in ("unknown", START_ID)]
+    return costs | {
+        "bytes_p50": nearest_rank(sizes, 50),
+        "disk_bytes_p50": nearest_rank(disk, 50),
+        "delay_ms_p50": round(nearest_rank(late, 50), 1),
+        "delay_ms_p95": round(nearest_rank(late, 95), 1),
+        "delay_ms_max": round(max(late), 1),
+        "ids_with_several_receipts": len([i for i in repeated if i != "after-restart"]),
+    }
 
 
 def response_ids(capsule: Path) -> list[str]:
@@ -378,9 +425,16 @@ def main() -> int:
         print(f"\nA loopback request to a synthetic endpoint, {args.requests} per repeat, one at a "
               "time; median (lowest to highest repeat):\n")
         print(compare(samples))
+        rates = {mode: statistics.median(r["requests_per_s"] for r in repeats)
+                 for mode, repeats in samples.items()}
+        print("\nRequests per second, one at a time (median): "
+              + ", ".join(f"{mode} {rate:.1f}" for mode, rate in rates.items()))
+    costs = receipt_costs(demo.receipts) if demo.receipts.is_dir() else {}
+    if costs:
+        print("Receipts on disk: " + ", ".join(f"{key} {value}" for key, value in costs.items()))
     (out / "result.json").write_text(json.dumps(
         {"machine": machine, "requests": args.requests, "checks": demo.check.results,
-         "latency": samples}, indent=2) + "\n", encoding="utf-8")
+         "latency": samples, "receipts": costs}, indent=2) + "\n", encoding="utf-8")
     print(f"\n{'all checks passed' if demo.check.passed else 'A CHECK FAILED'}; "
           f"results in {out / 'result.json'}")
     return 0 if demo.check.passed else 1

@@ -60,8 +60,11 @@ test.describe('live nova serve', () => {
     await page.getByRole('button', { name: 'Save', exact: true }).click();
     await expect(page.getByRole('button', { name: /live-e2e-view/ }).first()).toBeVisible();
 
-    await row.hover();
-    await row.getByRole('button', { name: /to the evidence cart/ }).click();
+    // The row's actions show on hover, and the saved view can still move the rows.
+    await expect(async () => {
+      await row.hover();
+      await row.getByRole('button', { name: /to the evidence cart/ }).click({ timeout: 2_000 });
+    }).toPass();
     await expect(page.getByTestId('evidence-cart')).toContainText('(1)');
     await page.getByTestId('cart-export').click();
     await expect(page.getByRole('dialog', { name: 'Confirm cart export' })).toBeVisible();

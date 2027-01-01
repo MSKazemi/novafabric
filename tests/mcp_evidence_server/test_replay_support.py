@@ -47,6 +47,14 @@ def test_a_recorded_command_has_no_known_blocker_and_nothing_runs(runs: Path) ->
     assert PROMPT not in text and SECRET not in text and str(marker) not in text
 
 
+def test_a_call_the_health_report_counts_as_lost_blocks_exact(runs: Path) -> None:
+    capsule = _capsule(runs)
+    (capsule / "capture-health.json").write_text('{"dropped_events": {"model-calls.jsonl": 1}}')
+    result = _scope(runs).replay_support("r1")
+    assert "calls_not_captured" in _codes(result, "exact")
+    assert result["modes"]["forensic"]["status"] == "no_known_blocker"
+
+
 def test_an_imported_capsule_cannot_be_re_run(runs: Path) -> None:
     _capsule(runs, capture_mode="otel-import", command=[])
     result = _scope(runs).replay_support("r1")

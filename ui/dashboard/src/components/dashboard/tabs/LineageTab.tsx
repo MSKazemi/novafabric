@@ -1,4 +1,7 @@
+import { useAskedFor } from '../../../lib/useAskedFor';
+import { useCopyText } from '../../../lib/useCopyText';
 import { useState, useEffect, useCallback, useMemo, useRef } from 'react';
+import CliEquivalent from '@/components/ui/CliEquivalent';
 import { api } from '../../../lib/api';
 import type { AssetSummary, LineageEdgePayload, LineageRecord, TimeTravelEdge, OpenLineageExportResult } from '../../../lib/api';
 import SealStatusNotice from '../../ui/SealStatusNotice';
@@ -16,7 +19,8 @@ import ActionGateNote, { useActionAvailability } from '../../ui/ActionGateNote';
 import LoadError from '../../ui/LoadError';
 import PartNotice from '../../ui/PartNotice';
 import { FEATURE_CAPABILITY, mayRead } from '../../../lib/featureGate';
-import { novaCommand, orPlaceholder, pathWord, placeholder } from '../../../lib/shell';
+import { novaCommand, orPlaceholder, pathWord } from '../../../lib/shell';
+import { useCapsuleWord } from '../../../lib/useCapsulePath';
 import { readFailureText } from '../../../lib/capabilityState';
 import { isRefusal } from '../../../lib/freshness';
 import OperationStatus, { BusyDots } from '@/components/ui/OperationStatus';
@@ -418,6 +422,11 @@ export function LineageImportPanel({ runIds }: { runIds: string[] }) {
               </div>
             </div>
           )}
+          {!!result.invalid_runs?.length && (
+            <p role="alert" className="text-xs text-[var(--color-status-failure)] bg-[color-mix(in_oklab,var(--color-status-failure)_8%,transparent)] border border-[color-mix(in_oklab,var(--color-status-failure)_25%,transparent)] rounded px-3 py-2 break-all">
+              Lineage could not be imported from: {result.invalid_runs.join(', ')}.
+            </p>
+          )}
           {!!result.seal_invalid_runs?.length && (
             <p role="alert" className="text-xs text-[var(--color-status-failure)] bg-[color-mix(in_oklab,var(--color-status-failure)_8%,transparent)] border border-[color-mix(in_oklab,var(--color-status-failure)_25%,transparent)] rounded px-3 py-2 break-all">
               Seal does not verify: {result.seal_invalid_runs.join(', ')}. Do not rely on the lineage imported from these runs.
@@ -446,11 +455,13 @@ export function LineageImportPanel({ runIds }: { runIds: string[] }) {
 export function OpenLineageExportPanel({ runIds }: { runIds: string[] }) {
   const [runId, setRunId] = useState('');
   const [loading, setLoading] = useState(false);
-  const [result, setResult] = useState<OpenLineageExportResult | null>(null);
+  const asked = useAskedFor([runId.trim()]);
+  const [answer, setResult] = useState<OpenLineageExportResult | null>(null);
+  const result = asked.matches ? answer : null;
   const [error, setError] = useState<string | null>(null);
-  const [copied, setCopied] = useState(false);
-  const copiedTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  useEffect(() => () => { if (copiedTimerRef.current) clearTimeout(copiedTimerRef.current); }, []);
+  const clip = useCopyText();
+  const copyState = clip.stateOf();
+  const capsule = useCapsuleWord(runId, runIds, result ? runId.trim() : '');
 
   const emit = useCallback(async () => {
     const id = runId.trim();
@@ -458,6 +469,7 @@ export function OpenLineageExportPanel({ runIds }: { runIds: string[] }) {
     setLoading(true);
     setError(null);
     setResult(null);
+    asked.remember();
     try {
       const r = await api.lineageEmitOpenLineage(id);
       setResult(r);
@@ -470,16 +482,13 @@ export function OpenLineageExportPanel({ runIds }: { runIds: string[] }) {
 
   const copyJson = () => {
     if (!result) return;
-    navigator.clipboard.writeText(JSON.stringify(result.events, null, 2)).catch(() => {});
-    if (copiedTimerRef.current) clearTimeout(copiedTimerRef.current);
-    setCopied(true);
-    copiedTimerRef.current = setTimeout(() => setCopied(false), 1500);
+    void clip.copy(JSON.stringify(result.events, null, 2));
   };
 
   const inputClass =
     `${FIELD_EDGE} text-xs rounded bg-[var(--color-bg-sunken)] px-2 py-1.5 font-mono focus:outline-none w-full`;
 
-  const cliCmd = novaCommand('nova lineage emit-openlineage', { args: [placeholder('capsule_dir')] });
+  const cliCmd = novaCommand('nova lineage emit-openlineage', { args: [capsule] });
 
   return (
     <section className="rounded-lg border border-[var(--color-border)] bg-[var(--color-bg-raised)] p-4 space-y-4">
@@ -553,10 +562,11 @@ export function OpenLineageExportPanel({ runIds }: { runIds: string[] }) {
                 onClick={copyJson}
                 className="text-[10px] font-mono px-2 py-px rounded border border-current hover:underline"
               >
-                {copied ? 'copied!' : 'copy JSON'}
+                {copyState === 'copied' ? 'copied!' : copyState === 'failed' ? 'copy failed' : 'copy JSON'}
               </button>
             )}
           </div>
+          <span className="sr-only" aria-live="polite">{clip.message}</span>
           {!!result.skipped_lines && (
             <p className="text-xs text-[var(--color-status-pending)]">
               {result.skipped_lines} line{result.skipped_lines === 1 ? '' : 's'} of lineage.jsonl could not be read and{' '}
@@ -582,6 +592,7 @@ function ProvJsonExportPanel({ runIds }: { runIds: string[] }) {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [result, setResult] = useState<{ ok: boolean; run_id: string; document: object; note: string } | null>(null);
+  const capsule = useCapsuleWord(runId, runIds, result?.run_id);
 
   function handleExport() {
     const id = runId.trim();
@@ -627,6 +638,10 @@ function ProvJsonExportPanel({ runIds }: { runIds: string[] }) {
         </button>
         <OperationStatus busy={loading} name="PROV-JSON export" done={result != null} />
       </div>
+      {/* --output: the default is inside the capsule, which a sealed one refuses. */}
+      <CliEquivalent
+        command={novaCommand('nova lineage export-prov', { args: [capsule], options: [['--output', 'prov.json']] })}
+      />
 
       <p className="text-[10px] text-[var(--color-text-faint)]">
         W3C PROV-JSON — requires <code className="font-mono">lineage.jsonl</code> in the capsule
@@ -749,6 +764,7 @@ export default function LineageTab({
     version: a.version,
     asset_type: a.asset_type as AssetRecord['asset_type'],
     status: (a.status === 'production' || a.status === 'promoted' ? 'promoted' : 'development'),
+    recorded_status: a.status,
     description: '',
     spec: {},
   })), [assets]);
@@ -879,6 +895,7 @@ export default function LineageTab({
         truncated={truncated}
         filtered={filteredEdges.length !== adaptedEdges.length || nodeSearch.trim() !== '' || edgeTypeFilter !== 'all'}
         onNodeSelect={setSelectedNode}
+        onInvestigate={onInvestigate}
       />
 
       {/* Lineage import panel */}

@@ -11,6 +11,7 @@ import { useUrlState } from '../../../lib/useUrlState';
 import TabShell from './TabShell';
 import DataTable, { type Column } from '../../ui/DataTable';
 import ActionButton from '../../ui/ActionButton';
+import { useToast } from '../../../lib/ToastContext';
 import Button from '../../ui/primitives/Button';
 import ConfirmDialog from '../../ui/ConfirmDialog';
 import EmptyState from '../../ui/EmptyState';
@@ -177,10 +178,11 @@ export default function IncidentsTab({ onCountChange, serverReachable = true }: 
     return () => clearInterval(t);
   }, []);
 
+  const { announce } = useToast();
   // The list is read again after a refusal too: the row must show what the server holds.
   const transition = useMutation(
     (id: string, to: string, from: string) => api.incidentTransition(id, to, from),
-    { successMessage: 'Incident advanced', onSuccess: load, onError: load },
+    { successMessage: 'Incident advanced', onSuccess: () => { announce(''); load(); }, onError: () => { announce(''); load(); } },
   );
   // #276: the change awaiting confirmation. The dialog is rendered outside the table, whose
   // transformed rows would clip it.
@@ -199,7 +201,9 @@ export default function IncidentsTab({ onCountChange, serverReachable = true }: 
       ?.focus();
   }, [loading, transition.pending]);
   const confirmTransition = () => {
-    if (!confirming) return;
+    if (!confirming || !preview) return;
+    // The row's button shows only a spinner; the toast says how the change ended.
+    announce(`${preview.confirmLabel}: in progress.`);
     refocusRow.current = confirming.incident.id;
     void transition.run(confirming.incident.id, confirming.to, confirming.incident.status);
     setConfirming(null);

@@ -1663,7 +1663,7 @@ def capsule_dirs(root: Path) -> tuple[list[str], int]:
 def listed_ids(port: int, token: str, path: str, rows: str) -> set[str]:
     """Every run id of a paged list."""
     client, found = Http(port, token), set()
-    cursor = ""
+    cursor, seen = "", set()
     while True:
         status, page = client.request(
             "GET", f"{path}?limit=500" + (f"&cursor={cursor}" if cursor else "")
@@ -1675,6 +1675,9 @@ def listed_ids(port: int, token: str, path: str, rows: str) -> set[str]:
         if not cursor:
             client.close()
             return found
+        if cursor in seen:
+            raise BenchError(f"GET {path} gave the same next_cursor twice")
+        seen.add(cursor)
 
 
 def check_index(ids: set[str], read: Callable[[], set[str]], seconds: float) -> dict[str, Any]:
@@ -1772,6 +1775,19 @@ def postgres_rows(dsn: str) -> dict[str, int]:
     return rows
 
 
+#: The lanes whose checks compare what was written with what is stored.
+WRITING_LANES = ("capture", "otlp", "spool", "upload")
+
+
+def silent_lanes(ops: Iterable[tuple[str, Op]], lanes: Iterable[str]) -> list[str]:
+    """The writing lanes of *lanes* that had not one write accepted.
+
+    Their checks compare nothing with nothing, so their passing says nothing.
+    """
+    accepted = {lane for lane, op in ops if op["outcome"] == "ok"}
+    return [lane for lane in lanes if lane in WRITING_LANES and lane not in accepted]
+
+
 class Correctness:
     """The checks after the load; ``failures`` is empty when all passed."""
 
@@ -1786,6 +1802,9 @@ class Correctness:
 
     def _add(self, where: str, failures: dict[str, list[str]]) -> None:
         self.failures |= {f"{where}: {what}": found for what, found in failures.items() if found}
+
+    def _require_writes(self, where: str, lanes: Sequence[str]) -> None:
+        self._add(where, {"no write was accepted": silent_lanes(self._ops(lanes), lanes)})
 
     def _stored(self, root: Path) -> tuple[list[tuple[str, str, list[str]]], int]:
         runs, other = capsule_dirs(root)
@@ -1802,6 +1821,7 @@ class Correctness:
             self._ops(("capture", "otlp", "lineage", "dashboard")), stored
         )
         self._add("nova serve", failures)
+        self._require_writes("nova serve", ("capture", "otlp"))
         index = check_index(
             ids,
             lambda: listed_ids(services.serve_port, services.serve_token, "/api/runs", "runs"),
@@ -1830,6 +1850,7 @@ class Correctness:
         stored, other = self._stored(root)
         failures, counts, ids = compare(self._ops((*SERVER_LANES, ISOLATION)), stored)
         self._add("nova server", failures)
+        self._require_writes("nova server", ("upload",))
         # The archive's own bytes, not only the digests the manifest names.
         template = self.out / "template"
         manifest = (template / "capsule.yaml").read_text(encoding="utf-8")
@@ -1912,6 +1933,7 @@ class Correctness:
             seconds, events = 0.0, spool_events(services.spools)
         failures, counts = compare_spool(self._ops(("spool",)), events)
         self._add("spool", failures)
+        self._require_writes("spool", ("spool",))
         self.counts["spool"] = counts | {
             "stored_in": "the NATS stream"
             if services.nats_url

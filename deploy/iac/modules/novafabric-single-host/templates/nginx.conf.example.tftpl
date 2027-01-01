@@ -3,6 +3,12 @@
 # responsibility: install nginx yourself, provision a certificate and key at
 # the paths below (or change them), review this file, then place it in
 # /etc/nginx/conf.d/novafabric.conf.
+# No query string and no Referer in the access log: a client may put a token in
+# either. nginx's error log still writes the request line of a failed request.
+log_format novafabric_no_query
+    '$remote_addr - - [$time_local] "$request_method $uri $server_protocol" '
+    '$status $body_bytes_sent "-" "$http_user_agent"';
+
 server {
     listen 443 ssl;
     listen [::]:443 ssl;
@@ -11,6 +17,8 @@ server {
     ssl_certificate     /etc/ssl/novafabric/fullchain.pem;
     ssl_certificate_key /etc/ssl/novafabric/privkey.pem;
     ssl_protocols       TLSv1.2 TLSv1.3;
+
+    access_log /var/log/nginx/access.log novafabric_no_query;
 
     # Capsule uploads: matches the server's default ingest.max_upload_bytes
     # (256 MiB). Change both together.
@@ -25,7 +33,8 @@ server {
         # `nova server` does not check Host. The `nova serve` dashboard does: if you
         # point this at it, set NOVAFABRIC_SERVE_ALLOWED_HOSTS to the public name.
         proxy_set_header Host $host;
-        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        # Overwritten, not appended: rate limits are keyed on this address.
+        proxy_set_header X-Forwarded-For $remote_addr;
         proxy_set_header X-Forwarded-Proto $scheme;
         proxy_read_timeout 300s;
     }

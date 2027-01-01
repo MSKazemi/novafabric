@@ -83,12 +83,19 @@ def assemble_cmd(
         err_console.print(f"[red]Invalid DSAR record:[/red] {escape(str(exc))}")
         raise typer.Exit(2) from exc
 
+    if "records" not in doc:
+        err_console.print(
+            "[yellow]Warning:[/yellow] the document has no 'records' list, so no capsule "
+            "was read into the package.",
+            soft_wrap=True,
+        )
+
     if json_out:
         print(json.dumps(pkg.model_dump(mode="json"), indent=2))
         raise typer.Exit(0)
 
     console.print(
-        f"DSAR package: subject {pkg.subject_hmac}  "
+        f"DSAR package: subject {escape(pkg.subject_hmac)}  "
         f"({len(pkg.capsules)} capsule(s), {len(pkg.gaps)} gap(s))"
     )
     for cap in pkg.capsules:
@@ -166,8 +173,8 @@ def sla_cmd(
     days = record.turnaround_seconds / 86400
     flag = "[green]met deadline[/green]" if record.met_deadline else "[red]past deadline[/red]"
     console.print(
-        f"DSAR SLA — turnaround {days:.1f}d, deadline {record.deadline.isoformat()}: {flag}"
+        f"DSAR SLA — turnaround {days:.1f}d, deadline {escape(record.deadline.isoformat())}: {flag}"
     )
-    console.print(f"  basis: {record.basis}")
+    console.print(f"  basis: {escape(record.basis)}")
 
     raise typer.Exit(0)

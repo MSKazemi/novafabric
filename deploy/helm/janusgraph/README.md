@@ -29,12 +29,36 @@ store = JanusGraphLineageStore(
 | `image.tag` | `1.1.0` | JanusGraph Docker image tag |
 | `gremlinPort` | `8182` | Gremlin WebSocket port |
 | `service.type` | `ClusterIP` | Kubernetes service type |
+| `networkPolicy.enabled` | `true` | Restrict who may connect to the Gremlin port (see below) |
+| `networkPolicy.ingressFrom` | `[]` | NetworkPolicy peers that may connect; empty means the release namespace |
 | `persistence.size` | `10Gi` | PVC size for graph data |
 | `persistence.keepOnUninstall` | `true` | `helm uninstall` leaves the PVC in place |
 | `config.storageBackend` | `berkeleyje` | JanusGraph storage backend (`berkeleyje` for single-node; `cassandra` or `hbase` for cluster) |
 | `config.indexSearchBackend` | `lucene` | Index backend (`lucene` for single-node; `elasticsearch` for cluster) |
 | `resources.requests.memory` | `1Gi` | JVM heap request |
 | `resources.limits.memory` | `4Gi` | JVM heap limit |
+
+## Who can connect
+
+Gremlin Server, as the image ships it, **asks for no password**. A client that reaches port
+8182 can read and change the whole graph and have the server run Groovy scripts. The chart
+therefore installs a NetworkPolicy that admits pods of the release namespace only.
+
+- A client in another namespace needs an entry in `networkPolicy.ingressFrom`. The list
+  replaces the default, so name the release namespace too if its pods must keep access:
+
+  ```yaml
+  networkPolicy:
+    ingressFrom:
+      - podSelector: {}
+      - namespaceSelector:
+          matchLabels:
+            kubernetes.io/metadata.name: analytics
+  ```
+
+- The policy has effect only if the cluster's CNI plugin implements NetworkPolicy. Without
+  that, every pod in the cluster can connect.
+- Every pod the policy admits has full access. Do not expose the Service outside the cluster.
 
 ## Upgrade and uninstall (works today)
 

@@ -70,7 +70,7 @@ def _aibom_state(capsule: Path) -> str:
         return "missing"
     try:
         payload = json.loads(text)
-    except ValueError:
+    except (ValueError, RecursionError):  # RecursionError: nested too deeply to parse
         return "invalid"
     if not isinstance(payload, dict):
         return "invalid"
@@ -89,8 +89,10 @@ def _count_linked_capsules(capsules_dir: Path) -> int:
     """Links in *capsules_dir* to a capsule directory; the scan does not follow them."""
     if not capsules_dir.is_dir():
         return 0
+    # os.path: before Python 3.14 Path.is_file raises for a target that cannot be searched.
     return sum(
-        1 for e in capsules_dir.iterdir() if e.is_symlink() and (e / "capsule.yaml").is_file()
+        1 for e in capsules_dir.iterdir()
+        if e.is_symlink() and os.path.isfile(e / "capsule.yaml")
     )
 
 
@@ -314,8 +316,8 @@ def aibom_generate_cmd(
             )
         console.print(
             f"[green]✓[/green] AI-SBOM generate: "
-            f"{written} written, {skipped} skipped (already present), "
-            f"{sealed} sealed (not written), {failed} failed."
+            f"{safe(written)} written, {safe(skipped)} skipped (already present), "
+            f"{safe(sealed)} sealed (not written), {safe(failed)} failed."
         )
         if linked := _count_linked_capsules(resolved_dir):
             console.print(f"[dim]{safe(linked)} linked capsule(s) not followed.[/dim]")
@@ -343,10 +345,10 @@ def aibom_generate_cmd(
         console.print(f"[red]✗[/red] AI-SBOM generation failed: {safe(exc)}")
         raise typer.Exit(code=1) from exc
     if wrote:
-        console.print(f"[green]✓[/green] AI-SBOM written: {cap / _AIBOM_FILENAME}")
+        console.print(f"[green]✓[/green] AI-SBOM written: {safe(cap / _AIBOM_FILENAME)}")
     else:
         console.print(
-            f"[dim]AI-SBOM already exists at {cap / _AIBOM_FILENAME} "
+            f"[dim]AI-SBOM already exists at {safe(cap / _AIBOM_FILENAME)} "
             "(use --force to regenerate).[/dim]"
         )
 
@@ -417,7 +419,7 @@ def aibom_status_cmd(
     table.add_row("Regulation", _REGULATION)
     table.add_row("CRA SBOM duties apply from", f"[bold red]{_CRA_DEADLINE}[/bold red]")
     table.add_row("Export format", _SPEC_VERSION)
-    table.add_row("Capsule directory", str(resolved_dir))
+    table.add_row("Capsule directory", safe(resolved_dir))
     table.add_row("AIBOM coverage", coverage_str)
     console.print(table)
 
@@ -504,6 +506,6 @@ def aibom_validate_cmd(
         for err in errors:
             console.print(f"  [red]•[/red] {safe(err)}")
     else:
-        console.print(f"[green]✓[/green] Valid CycloneDX 1.7 AI-BOM: {bom_file}")
+        console.print(f"[green]✓[/green] Valid CycloneDX 1.7 AI-BOM: {safe(bom_file)}")
     if errors:
         raise typer.Exit(code=1)

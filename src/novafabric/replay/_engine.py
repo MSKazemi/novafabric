@@ -19,6 +19,7 @@ import yaml
 from novafabric import _bounded_yaml
 from novafabric._capsule_fs import read_required_capsule_member
 from novafabric._capsule_manifest import CapsuleManifestError
+from novafabric._capture_gaps import call_record_gaps
 from novafabric._oneline import printable, visible
 from novafabric._paths import default_replays_dir
 from novafabric._record_limit import check_record_count
@@ -55,6 +56,7 @@ from novafabric.replay._contract import (
     refused_surface,
     served_model_records,
     summarize,
+    without_retried_interruptions,
 )
 from novafabric.replay._dispatcher import (
     CONTACTED_URLS_FILE,
@@ -119,6 +121,7 @@ from novafabric.replay._replayability import (
     refusal_message,
     require_reexecution_plan,
 )
+from novafabric.replay._replayability_summary import calls_not_recorded
 from novafabric.replay._request_compare import (
     REQUEST_CHANGES_ENV,
     REQUEST_CHANGES_FAIL,
@@ -235,6 +238,8 @@ def _account_live_calls(
     )
     network = summarize([], [], events, divergence_policy="warn", substitute_tools=False)
     meta["network_connection_observed"] = network.network_connections_live > 0
+    if network.live_reach:
+        meta["live_reach"] = network.live_reach
     meta["child_process_unobserved"] = (
         network.child_processes_unobserved > 0 or network.child_processes_capped
     )
@@ -538,6 +543,32 @@ def _unread_line_warnings(mode: str, unreadable: dict[str, int]) -> list[EnvWarn
     ]
 
 
+# The modes that answer from the recorded calls. They report a gap and do not refuse:
+# what was recorded can still be inspected and served.
+_CALL_GAP_LIMIT: dict[str, str] = {
+    "forensic": "this inspection covers only the calls the capsule holds",
+    "mocked": "a call that was not captured has no recorded response here",
+}
+
+
+def _call_gap_warnings(mode: str, manifest: dict[str, Any]) -> list[EnvWarning]:
+    """One ``env_warnings`` entry when the capsule says calls may not have been captured."""
+    limit = _CALL_GAP_LIMIT.get(mode)
+    gaps = call_record_gaps(manifest)
+    if limit is None or not gaps:
+        return []
+    said = ", ".join(f"{key}: {word}" for key, word in sorted(gaps.items()))
+    return [
+        EnvWarning(
+            field="capture_gaps",
+            recorded=said,
+            current="",
+            severity="major",
+            message=f"the capsule says calls may be missing ({said}); {limit}",
+        )
+    ]
+
+
 def exact_findings(
     env_lock: dict[str, Any],
     model_calls: list[dict[str, Any]],
@@ -546,12 +577,14 @@ def exact_findings(
     *,
     drift_unchecked: bool = False,
     unreadable: Mapping[str, int] | None = None,
+    not_recorded: Mapping[str, int] | None = None,
 ) -> list[tuple[str, str]]:
     """Why a capsule is not eligible for ``--mode exact``, as ``(code, message)``.
 
     Empty when it is. Pure, so a caller that must not write a replay result (the
     MCP ``replay_support`` tool) applies the same rules as the engine. *unreadable*
-    is the number of lines per call stream that could not be read.
+    is the number of lines per call stream that could not be read, *not_recorded*
+    what :func:`~novafabric.replay._replayability_summary.calls_not_recorded` found.
     """
     findings: list[tuple[str, str]] = []
     # A byte-exact re-run needs something to re-run.
@@ -592,6 +625,23 @@ def exact_findings(
         findings.append((
             "schema_drift_not_checked",
             "tool schema drift was not checked: a declared schema was not evaluated",
+        ))
+    # A run whose calls could not all be recorded may hold none to find fault with.
+    gaps = {} if manifest is None else call_record_gaps(manifest)
+    if gaps:
+        named = ", ".join(f"{key}: {word}" for key, word in sorted(gaps.items()))
+        findings.append((
+            "calls_not_captured",
+            f"the capsule says calls may be missing ({named}) — "
+            "exact replay needs every recorded call",
+        ))
+    # Capture itself counts the calls it saw and could not write down.
+    if not_recorded:
+        counted = ", ".join(f"{name}: {count}" for name, count in sorted(not_recorded.items()))
+        findings.append((
+            "calls_not_captured",
+            f"capture-health.json does not show that every call was recorded ({counted}) — "
+            "exact replay needs every recorded call",
         ))
     # The same for a line nobody could read: it may be a call with no seed.
     if unreadable:
@@ -767,9 +817,9 @@ class ReplayEngine:
             # request echoes under exactly the recorded digest is servable.
             # Digests are compared under the secret rules they were taken with.
             self._recorded_pack = recorded_pack(load_proof(self._capsule_dir))
-            tool_calls = recover_tool_results_from_echo(
+            tool_calls = without_retried_interruptions(recover_tool_results_from_echo(
                 tool_calls, recorded_model_records, pack=self._recorded_pack
-            )
+            ))
 
         env_warnings = EnvironmentResolver().check(recorded_env_lock)
         run_id = _source_run_id(manifest, self._capsule_dir)
@@ -832,6 +882,9 @@ class ReplayEngine:
             )
             if not decision.allow:
                 raise PolicyDeniedError(decision.reason, decision.decision_id)
+
+        # Before the dry run, which must say it too.
+        env_warnings += _call_gap_warnings(self._flags.mode, manifest)
 
         if self._flags.dry_run:
             return self._dry_run(
@@ -1463,6 +1516,7 @@ class ReplayEngine:
                 env_lock, model_calls, schema_drift, manifest,
                 drift_unchecked=self._schema_drift_check is not None,
                 unreadable=unreadable,
+                not_recorded=calls_not_recorded(self._capsule_dir),
             )
         ]
         # Requests that carry inputs to hash, counted up to the first call with no seed.

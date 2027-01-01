@@ -262,8 +262,8 @@ family, carrying a first-class `severity` (`info | warning | critical`), and
 rides the exact same emitter stack (hygiene scan, optional HMAC signing,
 bounded-retry webhook delivery) — there is no second dispatcher.
 
-Wired sources today: **`ops.quota.breached`** — emitted (severity `critical`)
-when a capsule write is rejected by an ADR-0179 hard storage quota — plus the
+Wired sources today: **`ops.quota.breached`** — emitted (severity `critical`) when a capsule write is rejected by an ADR-0179 hard storage quota,
+and (severity `warning`) when an organization or workspace crosses its soft threshold — plus the
 other five `ops.*` types, all now wired: `ops.rate_limit.sustained`
 (`server/rate_limit.py`), `ops.policy.violation` (`registry/service.py`),
 `ops.drift.detected` (`cli/drift.py`), `ops.seal.verify_failed` (`cli/verify.py`),

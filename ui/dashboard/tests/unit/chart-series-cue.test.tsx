@@ -15,7 +15,7 @@ afterEach(cleanup);
 
 const NAMES = ['one', 'two', 'three', 'four', 'five', 'six'];
 const model: ChartModel = {
-  absent: 0,
+  absent: 0, ambiguous: false,
   categories: ['a', 'b'],
   series: NAMES.map((name, i) => ({ name, points: [{ x: 'a', y: i + 1, row: {} }, { x: 'b', y: i + 2, row: {} }] })),
 };

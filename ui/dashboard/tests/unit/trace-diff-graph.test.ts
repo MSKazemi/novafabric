@@ -19,6 +19,11 @@ describe('flattenSpans', () => {
     expect(flat.map((s) => [s.path, s.depth])).toEqual([['agent', 0], ['agent/model', 1]]);
   });
 
+  it('names a span whose name is not a text "?", so that no object is drawn', () => {
+    const [span] = flattenSpans([{ span_id: 'r', name: { a: 1 } as unknown as string }]);
+    expect([span.path, span.name]).toEqual(['root', '?']);
+  });
+
   it('still accepts the older `parent` spelling', () => {
     const flat = flattenSpans([
       { span_id: 'r', name: 'agent' },

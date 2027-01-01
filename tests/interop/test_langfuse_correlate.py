@@ -225,6 +225,16 @@ def test_a_read_that_stopped_early_is_partial(tmp_path: Path) -> None:
     assert _only([capsule], [_seen(TRACE, SPANS[0], complete=False)]).state == "partial"
 
 
+def test_a_read_that_stopped_early_is_partial_also_with_every_id_seen(tmp_path: Path) -> None:
+    """The unread pages may hold observations the exported run does not have."""
+    capsule = _native(tmp_path)
+    trace_id, spans = _exported(capsule)
+
+    found = _only([capsule], [_seen(trace_id, *spans, complete=False)])
+
+    assert (found.state, found.observations_missing) == ("partial", 0)
+
+
 @pytest.mark.parametrize("trace_id", ["user@example.com", "0" * 32, "g" * 32, "abc"])
 def test_a_trace_id_that_is_not_one_is_not_kept(tmp_path: Path, trace_id: str) -> None:
     capsule = _imported(tmp_path, SPANS[0], trace_id=trace_id)
@@ -283,3 +293,51 @@ def test_a_record_stream_that_cannot_be_read_is_refused(tmp_path: Path) -> None:
 def test_a_folder_that_is_no_capsule_is_refused(tmp_path: Path) -> None:
     with pytest.raises(LangfuseCorrelationError):
         correlate_traces([tmp_path], [])
+
+
+# ── golden fixture ───────────────────────────────────────────────────────
+
+_GOLDEN = Path(__file__).resolve().parents[1] / "fixtures" / "langfuse_correlate"
+
+
+def _golden_report() -> list[dict[str, object]]:
+    sightings = [
+        TraceSighting(**{**s, "observation_ids": tuple(s["observation_ids"])})
+        for s in json.loads((_GOLDEN / "sightings.json").read_text(encoding="utf-8"))
+    ]
+    report = correlate_traces(sorted((_GOLDEN / "capsules").iterdir()), sightings)
+    return report.model_dump(mode="json")["correlations"]
+
+
+def test_the_golden_capsules_and_sightings_give_the_recorded_receipts() -> None:
+    expected = json.loads((_GOLDEN / "expected.json").read_text(encoding="utf-8"))
+
+    found = _golden_report()
+
+    assert found == expected["correlations"]
+    for receipt in found:
+        Draft202012Validator(_SCHEMA).validate(receipt)
+
+
+def test_the_golden_cases_say_what_the_fixture_was_written_for() -> None:
+    """Said here by hand, so that a regenerated ``expected.json`` cannot change the meaning."""
+    cases = [
+        (
+            str(r["trace_id"])[0] if r["basis"] == "preserved_id" or not r["capsules"]
+            else r["capsules"][0]["run_id"][-2:],  # type: ignore[index]
+            str(r["source"] or "").removeprefix("https://").split(".")[0],
+            r["state"],
+            r["basis"],
+        )
+        for r in _golden_report()
+    ]
+
+    assert sorted(cases) == [
+        ("1", "one", "linked", "preserved_id"),  # two runs of one session,
+        ("2", "one", "linked", "preserved_id"),  # each on its own id; read twice
+        ("3", "one", "orphaned", None),
+        ("A1", "one", "linked", "derived_id"),  # one trace id on two servers
+        ("A1", "two", "partial", "derived_id"),
+        ("A2", "one", "linked", "derived_id"),  # sent in three batches
+        ("C1", "", "pending", "derived_id"),
+    ]

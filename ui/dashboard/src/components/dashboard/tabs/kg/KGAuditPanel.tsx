@@ -31,7 +31,9 @@ export default function KGAuditPanel() {
 
   // A graph that could not be read answers `ok: true` with `store_health: "error"` and no issues.
   const read = result?.ok === true && result.store_health === 'ok';
-  const clean = read && result.issues?.length === 0;
+  // A graph with no node has no issue either, and nothing was checked.
+  const empty = read && tableCounts(result, 'node_') === 0;
+  const clean = read && !empty && result.issues?.length === 0;
   const zeroCall = sum(Object.values(result?.zero_call_count_edges ?? {}));
 
   return (
@@ -69,7 +71,9 @@ export default function KGAuditPanel() {
               <div>Health: <span className="text-[var(--color-status-success)]">{result.store_health}</span></div>
               <div>Nodes: {tableCounts(result, 'node_') ?? '—'} | Edges: {tableCounts(result, 'edge_') ?? '—'}</div>
               <div>Zero-call: {zeroCall ?? '—'}</div>
-              {clean
+              {empty
+                ? <div className="text-[var(--color-status-pending)]">The graph holds no node: there was nothing to check</div>
+                : clean
                 ? <div className="text-[var(--color-status-success)]">✓ No issues found</div>
                 : <div className="text-[var(--color-status-pending)]">Issues: {result.issues?.join('; ') ?? 'unknown'}</div>
               }

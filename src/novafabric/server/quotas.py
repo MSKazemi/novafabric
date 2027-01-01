@@ -785,6 +785,7 @@ def _collect_decisions(
         if ws_checker is not None:
             decisions.append(ws_checker.check(attribution.workspace))
         if org_checker is not None:
+            # The uploader's own only: a shared slug's usage is split by org.
             decisions.append(org_checker.check(attribution.org))
     return decisions
 

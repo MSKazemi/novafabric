@@ -5,7 +5,9 @@ from __future__ import annotations
 import hashlib
 import io
 import json
+import os
 import shutil
+import time
 import zipfile
 from pathlib import Path
 
@@ -17,6 +19,7 @@ pytest.importorskip("httpx")
 from _sealed_capsule import seal_home, sealed_capsule, tree, verifies  # noqa: E402
 from fastapi.testclient import TestClient  # noqa: E402
 
+from novafabric._paths import default_capsule_dir  # noqa: E402
 from novafabric._safe_path import UnsafePathSegmentError  # noqa: E402
 from novafabric.server import deps  # noqa: E402
 from novafabric.server.app import create_app  # noqa: E402
@@ -34,6 +37,7 @@ from novafabric.server.config import (  # noqa: E402
     UnpartitionedStoreError,
     check_multi_org_shared_store,
 )
+from novafabric.server.ingest import SPOOL_DIR_NAME, SPOOL_REAP_GRACE_S  # noqa: E402
 from novafabric.server.pagination import encode_cursor  # noqa: E402
 from novafabric.server.s3_capsule_store import S3CapsuleStore  # noqa: E402
 from novafabric.storage.nova_object_store import NovaObjectStore  # noqa: E402
@@ -241,6 +245,55 @@ def test_bytes_that_read_back_wrong_are_never_committed(
         store.publish(staged, run_id)
 
     assert not any("/commits/" in key for key in bucket.objects)
+
+
+def test_a_capsule_too_large_for_one_commit_is_refused_before_any_upload(
+    tmp_path: Path, bucket: FakeS3, store: S3CapsuleStore, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    staged = _staged(tmp_path)
+    run_id = _run_id(staged)
+    monkeypatch.setattr("novafabric.server.s3_capsule_store._MAX_COMMIT_BYTES", 10)
+
+    with pytest.raises(CapsuleRejectedError, match="too many entries"):
+        store.publish(staged, run_id)
+
+    assert not any("/blobs/" in key for key in bucket.objects)
+    assert staged.is_dir()
+
+
+def test_a_failed_publish_says_where_files_may_be_left_and_deletes_none(
+    tmp_path: Path, bucket: FakeS3, store: S3CapsuleStore, caplog: pytest.LogCaptureFixture
+) -> None:
+    staged = _staged(tmp_path)
+    run_id = _run_id(staged)
+    bucket.fail = (
+        lambda op, key: ConnectionError("down") if op == "put" and "/commits/" in key else None
+    )
+
+    with pytest.raises(CapsuleStoreUnavailableError):
+        store.publish(staged, run_id)
+
+    assert any("/blobs/" in key for key in bucket.objects)
+    assert f"nova/blobs/{run_id}/" in caplog.text
+
+
+def test_an_upload_that_loses_to_another_does_not_promise_a_retry(
+    tmp_path: Path, bucket: FakeS3, store: S3CapsuleStore, caplog: pytest.LogCaptureFixture
+) -> None:
+    staged = _staged(tmp_path)
+    run_id = _run_id(staged)
+
+    def another_commits_first(op: str, key: str) -> None:
+        if op == "put" and "/commits/" in key:
+            bucket.objects.setdefault(key, b"{}")
+
+    bucket.fail = another_commits_first
+
+    with pytest.raises(CapsuleAlreadyStoredError):
+        store.publish(staged, run_id)
+
+    assert "capsule_store_publish_lost" in caplog.text
+    assert "capsule_store_publish_failed" not in caplog.text
 
 
 def test_an_unreachable_store_is_never_reported_as_an_absent_capsule(
@@ -526,6 +579,24 @@ def test_routes_that_work_on_a_capsule_directory_are_refused(
     assert answer.status_code == 501, answer.text
     assert answer.json()["error"]["code"] == "unsupported_with_object_store"
     assert (local / "capsule.yaml").exists()
+
+
+def test_a_copy_left_by_a_killed_server_is_removed_at_a_later_start(
+    tmp_path: Path, bucket: FakeS3, home: Path
+) -> None:
+    staging = default_capsule_dir() / SPOOL_DIR_NAME
+    old, new = staging / "materialized-old", staging / "materialized-new"
+    for copy in (old, new):
+        (copy / RUN_ID).mkdir(parents=True)
+        (copy / RUN_ID / "capsule.yaml").write_text("run_id: run-a\n", encoding="utf-8")
+    an_age_ago = time.time() - SPOOL_REAP_GRACE_S - 60
+    os.utime(old, (an_age_ago, an_age_ago))
+
+    with _app(tmp_path):
+        pass
+
+    assert not old.exists()
+    assert new.exists()  # another worker's request may still be reading it
 
 
 def test_a_bucket_that_cannot_be_reached_stops_the_start(

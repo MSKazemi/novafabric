@@ -534,6 +534,12 @@ def test_a_tab_after_a_telephone_word_is_a_separator_too() -> None:
         "'mobile' : ['3331234567', '3339876543']",
         '\\"phone\\": \\"5550104477\\"',
         '\\"phone\\" : [\\"5550104477\\"]',
+        # Columns aligned with many spaces.
+        "phone     5551234567",
+        "Phone:     5551234567",
+        "mobile      : 5551234567",
+        '"phone":        "5551234567"',
+        "fax" + " " * 64 + "02079460958",
     ],
 )
 def test_a_bare_number_after_a_telephone_word_is_refused(tmp_path: Path, value: str) -> None:
@@ -619,7 +625,7 @@ def test_a_telephone_number_is_refused_by_field_and_never_printed(
         "mobile build 1766750000",
         "mobile 20261230",
         "tel: 20260101.",
-        "phone     5551234567",
+        "phone " + " " * 64 + "5551234567",
     ],
 )
 def test_ids_times_versions_digests_and_addresses_are_not_telephone_numbers(

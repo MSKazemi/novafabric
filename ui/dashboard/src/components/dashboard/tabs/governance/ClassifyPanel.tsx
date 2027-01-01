@@ -1,5 +1,8 @@
 // Risk classification from a capsule (ADR-0056) + result display. Extracted
 // verbatim from GovernanceTab.tsx (dashboard-modernization split).
+import { useAskedFor } from '../../../../lib/useAskedFor';
+import { novaCommand, type CommandWord } from '../../../../lib/shell';
+import { useCapsuleWord } from '../../../../lib/useCapsulePath';
 import { useCallback, useState } from 'react';
 import { clsx } from 'clsx';
 import { api } from '../../../../lib/api';
@@ -8,6 +11,7 @@ import CopyButton from '../../../ui/CopyButton';
 import { EU_TIER_CONFIG, NIST_IMPACT_CONFIG, VOCAB_OPTIONS } from './tiers';
 import { FIELD_EDGE } from '../../../../lib/fieldClass';
 import { ErrorBox } from '../../helpers';
+import SealStatusNotice from '../../../ui/SealStatusNotice';
 import OperationStatus from '@/components/ui/OperationStatus';
 
 // ── Classification result display ─────────────────────────────────────────────
@@ -25,12 +29,14 @@ interface ClassifyResult {
 
 function ClassifyResultPanel({
   result,
+  capsule,
 }: {
   result: ClassifyResult;
+  capsule: CommandWord;
 }) {
   const euConfig = EU_TIER_CONFIG[result.eu_ai_act_tier] ?? { label: result.eu_ai_act_tier, colorClass: 'text-[var(--color-text-muted)]' };
   const nistConfig = NIST_IMPACT_CONFIG[result.nist_rmf_impact] ?? { label: result.nist_rmf_impact, colorClass: 'text-[var(--color-text-muted)]' };
-  const cliCmd = 'nova classify from-capsule <capsule_dir>';
+  const cliCmd = novaCommand('nova classify from-capsule', { args: [capsule] });
 
   return (
     <div className="space-y-3">
@@ -114,7 +120,12 @@ export default function ClassifyPanel({ runIds }: { runIds: string[] }) {
   const [vocabulary, setVocabulary] = useState('eu-ai-act/2024.1.0');
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [result, setResult] = useState<ClassifyResult | null>(null);
+  const asked = useAskedFor([runId, vocabulary]);
+  const [answer, setResult] = useState<ClassifyResult | null>(null);
+  const result = asked.matches ? answer : null;
+  const capsule = useCapsuleWord(runId, runIds, result ? runId.trim() : '');
+  // The answer's seal status, kept beside the tier it qualifies.
+  const [seal, setSeal] = useState<unknown>(null);
 
   const run = useCallback(async () => {
     const id = runId.trim();
@@ -122,9 +133,12 @@ export default function ClassifyPanel({ runIds }: { runIds: string[] }) {
     setLoading(true);
     setError(null);
     setResult(null);
+    asked.remember();
+    setSeal(null);
     try {
       const res = await api.classifyFromCapsule(id, vocabulary);
       setResult(res.result as unknown as ClassifyResult);
+      setSeal(res);
     } catch (e) {
       setError((e as Error).message);
     } finally {
@@ -199,8 +213,9 @@ export default function ClassifyPanel({ runIds }: { runIds: string[] }) {
         <ErrorBox size="compact" message={error} />
       )}
 
+      <SealStatusNotice source={asked.matches ? seal : null} />
       {result && (
-        <ClassifyResultPanel result={result} />
+        <ClassifyResultPanel result={result} capsule={capsule} />
       )}
     </section>
   );

@@ -15,6 +15,7 @@ import EmptyState from '../../ui/EmptyState';
 import { readFailureText } from '../../../lib/capabilityState';
 import OperationStatus from '@/components/ui/OperationStatus';
 import { useToast } from '../../../lib/ToastContext';
+import { NoCliCommand } from '@/components/ui/CliEquivalent';
 
 interface ReportDef {
   id: string;
@@ -352,6 +353,7 @@ export default function ReportsTab() {
               {loading ? 'Loading…' : 'Run report'}
             </button>
             <OperationStatus busy={loading} name="Report" done={rows != null && !error} />
+            <NoCliCommand>produces these catalog reports.</NoCliCommand>
           </div>
         </header>
 

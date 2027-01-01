@@ -371,7 +371,7 @@ outside a capture run every call is a silent no-op, so instrumented code runs
 unchanged in production. Two policies apply on the default path: NovaFabric's
 own wirings record **digests, counts, names, scores, and timings** at the
 default capture level and attach raw payloads (state dicts, document text)
-only at `forensic`/`air_gapped` (`NOVA_CAPTURE_LEVEL`); and all nine streams
+only at `forensic`/`air_gapped` (`NOVA_CAPTURE_LEVEL`); and all of these streams
 are covered by the finalize-time secret scanner, so free text in guardrail
 details or evaluator rationales is redacted with proof like everything else.
 There is **no heuristic auto-detection** — an event stream NovaFabric cannot

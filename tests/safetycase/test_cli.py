@@ -79,6 +79,21 @@ class TestVerify:
         )
         assert result.exit_code == 0, result.output
         assert "OK" in result.output
+        assert "case_hash is a self-hash, not a signature" in result.output
+        assert "capsule seal" in result.output
+
+    def test_verify_json_has_no_note(self, tmp_path: Path) -> None:
+        cap = _capsule(tmp_path)
+        out = tmp_path / "safety-case.json"
+        runner.invoke(
+            safety_case_app,
+            ["build", str(cap), "--template", "clymer-generic-v0", "-o", str(out)],
+        )
+        result = runner.invoke(
+            safety_case_app, ["verify", str(out), "--capsule", str(cap), "--json"]
+        )
+        assert result.exit_code == 0, result.output
+        assert json.loads(result.output)["ok"] is True
 
     def test_verify_tampered_artifact_nonzero(self, tmp_path: Path) -> None:
         cap = _capsule(tmp_path)

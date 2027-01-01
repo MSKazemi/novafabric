@@ -3,9 +3,11 @@ import { api } from '../../../../lib/api';
 import { SuggestInput } from '../../../ui/SuggestInput';
 import CopyButton from '../../../ui/CopyButton';
 import { FIELD_EDGE } from '../../../../lib/fieldClass';
-import { novaCommand, placeholder } from '../../../../lib/shell';
+import { novaCommand } from '../../../../lib/shell';
+import { useCapsuleWord } from '../../../../lib/useCapsulePath';
 import { ErrorBox } from '../../helpers';
 import OperationStatus from '@/components/ui/OperationStatus';
+import { wholePercent } from '../../../../lib/chartFormat';
 
 // ---------- NIST AI RMF report panel (nova export-nist-rmf — cap-009) ----------
 
@@ -18,6 +20,7 @@ export default function NISTRMFExportPanel({ runIds }: { runIds: string[] }) {
   // that run, so one run's risk score never sits under another run's ID.
   const [resultFor, setResultFor] = useState('');
   const current = resultFor !== '' && resultFor === runId.trim();
+  const capsule = useCapsuleWord(runId, runIds, resultFor);
 
   function handleExport() {
     const id = runId.trim();
@@ -123,7 +126,7 @@ export default function NISTRMFExportPanel({ runIds }: { runIds: string[] }) {
                   )}
                 </div>
                 <span className="w-16 text-right text-[var(--color-text-muted)]">
-                  {typeof score === 'number' ? `${(score * 100).toFixed(0)}%` : 'not scored'}
+                  {typeof score === 'number' ? `${wholePercent(score)}%` : 'not scored'}
                 </span>
               </div>
             ))}
@@ -139,7 +142,7 @@ export default function NISTRMFExportPanel({ runIds }: { runIds: string[] }) {
             </div>
           )}
           <p className="text-[10px] font-mono text-[var(--color-text-faint)]">
-            $ {novaCommand('nova export-nist-rmf', { args: [placeholder('capsule_dir')], options: [['--output', 'nist-rmf.json']] })}
+            $ {novaCommand('nova export-nist-rmf', { args: [capsule], options: [['--output', 'nist-rmf.json']] })}
           </p>
         </div>
       )}

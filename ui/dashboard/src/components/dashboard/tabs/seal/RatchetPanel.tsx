@@ -50,7 +50,7 @@ export default function RatchetPanel() {
           pending={rotate.pending}
           disabled={!id || !rotateGate.enabled}
           variant="danger"
-          confirm={{ title: 'Rotate signing epoch?', body: 'Advances to the next epoch and erases the previous chain key (irreversible).', confirmLabel: 'Rotate', tone: 'danger' }}
+          confirm={{ title: 'Rotate signing epoch?', body: `Advances node "${id}" to the next epoch and erases its previous chain key (irreversible).`, confirmLabel: 'Rotate', tone: 'danger' }}
         >
           Rotate
         </ActionButton>

@@ -307,7 +307,7 @@ jobs:
           set +e
           uv run python scripts/scale_workload.py --out "$RUNNER_TEMP/workload" \
             --runs 250 --seed 260 --max-seconds 720 --max-oracle-seconds 240 \
-            --max-bytes 536870912
+            --max-bytes 536870912 --seal
           code=$?
           if [ "$code" -eq 3 ]; then
             echo "::warning::synthetic workload INCOMPLETE: a generation or oracle budget stopped it; see the report"

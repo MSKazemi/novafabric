@@ -36,6 +36,7 @@ from novafabric._capsule_fs import (
     sha256_required_capsule_file,
 )
 from novafabric._capsule_incomplete import record_incomplete_reason
+from novafabric.capture.events import approval_stated_by
 from novafabric.compliance.capture_coverage import (
     TOOL_PERMISSION_EVENTS_FILE,
     TOOL_PERMISSION_EVENTS_LEGACY_FILE,
@@ -94,10 +95,22 @@ def _object_with(*keys: str) -> Callable[[bytes], bool]:
     return check
 
 
+_APPROVALS_FILE = "human_approvals.jsonl"
+_is_approval = _object_with("approver_id", "action")
+
+
+def _is_observed_approval(line: bytes) -> bool:
+    return _is_approval(line) and approval_stated_by(json.loads(line)) is None
+
+
+def _is_stated_approval(line: bytes) -> bool:
+    return _is_approval(line) and approval_stated_by(json.loads(line)) is not None
+
+
 #: The capsule files an element may count, each with what makes a line a record.
 _RECORD_CHECKS: dict[str, Callable[[bytes], bool]] = {
     SCORES_FILENAME: _is_score,
-    "human_approvals.jsonl": _object_with("approver_id", "action"),
+    _APPROVALS_FILE: _is_observed_approval,
     TOOL_PERMISSION_EVENTS_FILE: _object_with("decision"),
     TOOL_PERMISSION_EVENTS_LEGACY_FILE: _object_with("decision"),
 }
@@ -105,14 +118,27 @@ _RECORD_CHECKS: dict[str, Callable[[bytes], bool]] = {
 RECORD_FILES: tuple[str, ...] = tuple(_RECORD_CHECKS)
 
 
-def _count_records(capsule_dir: Path, name: str) -> int:
+def _count_records(
+    capsule_dir: Path, name: str, check: Callable[[bytes], bool] | None = None
+) -> int:
     """How many records capsule file *name* holds; 0 when it is absent or cannot be read."""
-    check = _RECORD_CHECKS[name]
+    check = check or _RECORD_CHECKS[name]
     try:
         with open_capsule_file(capsule_dir, name, operation="compliance export") as handle:
             return sum(1 for line in handle if check(line))
     except (CapsuleEntryError, OSError, ValueError):
         return 0
+
+
+def _unreadable(capsule_dir: Path, name: str) -> bool:
+    """Whether capsule file *name* is there but cannot be read."""
+    try:
+        with open_capsule_file(capsule_dir, name, operation="compliance export"):
+            return False
+    except FileNotFoundError:
+        return False
+    except (CapsuleEntryError, OSError, ValueError):
+        return True
 
 
 def _listed(manifest: dict[str, Any], capsule_dir: Path, name: str) -> bool:
@@ -125,19 +151,35 @@ def _listed(manifest: dict[str, Any], capsule_dir: Path, name: str) -> bool:
     return bool(entry.get("sha256") == f"sha256:{digest}")
 
 
-def _records_note(records: dict[str, int], completeness: str, unbound: bool) -> str:
-    """What the content of an element that counts record files says about them."""
+def _records_note(
+    records: dict[str, int],
+    completeness: str,
+    unbound: bool,
+    stated: int = 0,
+    unread: tuple[str, ...] = (),
+) -> str:
+    """What the content of an element that counts record files says about them.
+
+    *stated* approval records are named apart: they are in no count.
+    """
+    apart = (
+        f" {_APPROVALS_FILE} also holds {stated} approval record(s) stated by the sender, "
+        "not observed by NovaFabric; they are not counted."
+        if stated
+        else ""
+    )
+    if unread:
+        apart += f" Not read, so not counted: {', '.join(unread)}."
     if not records:
-        return (
-            " No such record is in the capsule."
-            if completeness == COMPLETENESS_MISSING
-            else ""
-        )
+        if unread or completeness != COMPLETENESS_MISSING:
+            return apart
+        kind = "observed" if stated else "such"
+        return f" No {kind} record is in the capsule.{apart}"
     found = ", ".join(f"{name} ({count})" for name, count in records.items())
     note = f" Records in the capsule: {found}."
     if unbound:
         note += " The capsule manifest does not list them as they are now."
-    return note
+    return note + apart
 
 
 def _capsule_ref(capsule_dir: Path, verified_at: str) -> EvidenceSourceRef | None:
@@ -332,6 +374,8 @@ class AnnexIVExporter:
             sha256_required_capsule_file(capsule_dir, name, operation="compliance export")
         incomplete = record_incomplete_reason(capsule_dir)
         counts = {name: _count_records(capsule_dir, name) for name in RECORD_FILES}
+        stated = _count_records(capsule_dir, _APPROVALS_FILE, _is_stated_approval)
+        unreadable = {name for name in RECORD_FILES if _unreadable(capsule_dir, name)}
 
         for spec in self._mapping:
             elem_id = spec["element_id"]
@@ -368,7 +412,14 @@ class AnnexIVExporter:
                 else:
                     content = _populate_template(template, manifest) if template else ""
                 if record_files:
-                    content = content.rstrip() + _records_note(records, completeness, unbound)
+                    apart = stated if _APPROVALS_FILE in record_files else 0
+                    content = content.rstrip() + _records_note(
+                        records,
+                        completeness,
+                        unbound,
+                        apart,
+                        tuple(name for name in record_files if name in unreadable),
+                    )
                 if method == POPULATION_OPERATOR:
                     content = f"[OPERATOR REQUIRED] {spec['element_title']}: {content}"
                 elif incomplete and method == POPULATION_CAPSULE:

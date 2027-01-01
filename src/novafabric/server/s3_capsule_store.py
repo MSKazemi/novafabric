@@ -323,25 +323,51 @@ class S3CapsuleStore:
         entries = []
         for name in names:
             sha256, size = _sha256_of(staged / name)
-            key = self._blob_key(run_id, sha256)
-            with self._reaching("a write"):
-                self._objects.put_object_from_file(key, staged / name)
-                stored = self._digest(key, size)
-            if stored != (sha256, size):
-                raise CapsuleStoreIntegrityError(f"{name!r} did not read back as written")
-            if self._require_lock:
-                self._require_locked(key)
             entries.append(_FileEntry(path=name, size=size, sha256=sha256))
-
-        commit = _Commit(
-            run_id=run_id,
-            publish_id=secrets.token_hex(16),
-            directories=directories,
-            files=entries,
-        ).model_dump_json().encode()
+        # Built and checked before anything is uploaded: a capsule refused here leaves
+        # nothing in the bucket.
+        try:
+            commit = _Commit(
+                run_id=run_id,
+                publish_id=secrets.token_hex(16),
+                directories=directories,
+                files=entries,
+            ).model_dump_json().encode()
+        except ValueError as exc:
+            raise CapsuleRejectedError("its files do not fit in one commit object") from exc
         if len(commit) > _MAX_COMMIT_BYTES:
             raise CapsuleRejectedError("the capsule has too many entries")
-        self._commit(run_id, commit)
+
+        try:
+            for entry in entries:
+                key = self._blob_key(run_id, entry.sha256)
+                with self._reaching("a write"):
+                    self._objects.put_object_from_file(key, staged / entry.path)
+                    stored = self._digest(key, entry.size)
+                if stored != (entry.sha256, entry.size):
+                    raise CapsuleStoreIntegrityError(
+                        f"{entry.path!r} did not read back as written"
+                    )
+                if self._require_lock:
+                    self._require_locked(key)
+            self._commit(run_id, commit)
+        except CapsuleAlreadyStoredError:
+            # A retry would be answered "already stored", so nothing reuses these.
+            logger.warning(
+                "capsule_store_publish_lost run_id=%r: another upload committed it first; "
+                "files its commit does not name may be left under %sblobs/%s/",
+                run_id, self._prefix, run_id,
+            )
+            raise
+        except CapsuleStoreError:
+            # Not deleted: a blob's key carries the file's SHA-256, so another upload of
+            # the same files, perhaps running now, may name it in its commit.
+            logger.warning(
+                "capsule_store_publish_failed run_id=%r: files may be left under "
+                "%sblobs/%s/; a retry of the upload reuses them",
+                run_id, self._prefix, run_id,
+            )
+            raise
         if self._require_lock:
             # The capsule is already committed: a failure here leaves it stored and
             # visible, answers 503, and a retry is 409. Never a 201 without retention.

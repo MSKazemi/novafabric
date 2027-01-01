@@ -55,6 +55,12 @@ Honesty rules (ADR-0021 §4, ADR-0009):
   and the run is ``partial`` (``guardrail_blocked``,
   ``guardrail_outcome_unknown``). Checks that report a pass, and action spans,
   are only counted.
+- A span's ``agenticrun.uid``, ``name``, ``namespace`` and ``phase`` are kept in the
+  call's ``extensions["io.novafabric.agentic_run"]``, and every uid in
+  ``metadata.otlp.agentic_run_uids``. An ``agenticrun.approval.completed`` span event
+  that says ``Approved`` or ``Denied`` becomes a ``human_approvals.jsonl`` record.
+  Both are the sender's claim; nothing checks them, and the record says
+  ``stated_by: otlp-sender``, so no report counts it as an approval.
 - ``success`` is never recorded for a failed or unknown outcome. A call whose span
   failed is ``error``; one whose span has no usable end time or an unrecognised
   status is ``partial`` (model) or ``error`` (tool, whose schema has no
@@ -136,6 +142,12 @@ from novafabric.capture.log_level import (
     from_otel_severity_text,
     most_severe,
     resolve_log_level,
+)
+from novafabric.capture.record_roles import (
+    LOGICAL_CALL_ID_EXT,
+    RECORD_ROLE_EXT,
+    ROLE_TRANSPORT,
+    count_logical_model_calls,
 )
 from novafabric.otel.content_gate import (
     DIGESTS_RECORD_KEY,
@@ -441,6 +453,34 @@ _MLFLOW_IDS = {
 _MLFLOW_SCOPE = "mlflow."
 #: Where a call record keeps the MLflow trace. The sender stated it; nothing checked it.
 MLFLOW_EXTENSION_KEY = "io.novafabric.mlflow"
+
+#: The attributes an agentic run's spans state about the run, and the name each is kept under.
+_AGENTIC_RUN_NAMES = {
+    "agenticrun.uid": "uid",
+    "agenticrun.name": "name",
+    "agenticrun.namespace": "namespace",
+    "agenticrun.phase": "phase",
+}
+#: The longest name a Kubernetes object can have.
+_MAX_AGENTIC_RUN_CHARS = 253
+#: The most run uids the manifest lists.
+_MAX_AGENTIC_RUN_UIDS = 32
+#: Where a record keeps the run. The sender stated it; nothing checked it.
+AGENTIC_RUN_EXTENSION_KEY = "io.novafabric.agentic_run"
+_APPROVAL_EVENT = "agenticrun.approval.completed"
+_APPROVAL_ACTIONS = {"Approved": "approved", "Denied": "rejected"}
+#: The approval event's attributes a record keeps.
+_APPROVAL_KEPT = frozenset(
+    {
+        "approval.decision",
+        "approver.username",
+        "approver.uid",
+        "agenticrun.name",
+        "selected_option",
+    }
+)
+#: Written where the approval record requires a name the event does not give.
+_NOT_STATED = "not-stated"
 
 _KNOWN_KEYS = _MODEL_KEYS | _CONTENT_KEYS | _TOOL_KEYS | _AGENT_KEYS | _MARKER_KEYS
 
@@ -998,6 +1038,11 @@ class GenAIIngestResult:
     tool_calls: list[dict[str, Any]] = field(default_factory=list)
     #: rails that blocked or whose verdict is unknown (name, type, outcome, time).
     guardrail_events: list[dict[str, Any]] = field(default_factory=list)
+    #: ``human_approvals.jsonl`` records made from approval span events, without the
+    #: ids the writer adds.
+    approval_events: list[dict[str, Any]] = field(default_factory=list)
+    #: every ``agenticrun.uid`` a span stated.
+    agentic_run_uids: set[str] = field(default_factory=set)
     #: manifest metadata from the first ``invoke_agent``/``create_agent`` span.
     agent: dict[str, Any] | None = None
     #: total spans in the payload, GenAI or not.
@@ -1070,6 +1115,11 @@ class GenAIIngestResult:
     filled_fields: set[str] = field(default_factory=set)
 
     @property
+    def model_call_count(self) -> int:
+        """Model calls made; one that two nested spans report counts once."""
+        return count_logical_model_calls(self.model_calls)
+
+    @property
     def genai_spans(self) -> int:
         """Spans that were actually consumed (call and guardrail records + agent metadata).
 
@@ -1082,6 +1132,7 @@ class GenAIIngestResult:
             + self.agent_span_count
             + len(self.guardrail_events)
             - self.guardrail_call_spans
+            + len(self.approval_events)
         )
 
 
@@ -1469,6 +1520,64 @@ def _airflow_identity(attrs: dict[str, Any], names: NameScan) -> dict[str, str |
     return found
 
 
+def _stated_name(value: Any, names: NameScan) -> str | None:
+    """*value* as a name to keep in clear: searched for secrets, dropped when too long."""
+    if not isinstance(value, str) or not 0 < len(value) <= _MAX_AGENTIC_RUN_CHARS:
+        return None
+    safe = names.redact(value)
+    return safe if safe and len(safe) <= _MAX_AGENTIC_RUN_CHARS else None
+
+
+def _agentic_run(attrs: dict[str, Any], names: NameScan) -> dict[str, str]:
+    """The agentic run *attrs* state, by attribute key."""
+    found: dict[str, str] = {}
+    for key in _AGENTIC_RUN_NAMES:
+        if (value := _stated_name(attrs.get(key), names)) is not None:
+            found[key] = value
+    return found
+
+
+def _approval_record(
+    span: dict[str, Any], run: dict[str, str], names: NameScan
+) -> tuple[dict[str, Any], list[str]] | None:
+    """The approval *span* reports, and the event's attribute keys that are not kept.
+
+    ``None`` without an approval event that says ``Approved`` or ``Denied``. The
+    option's title and the serialised approval object are free text and not kept.
+    """
+    raw_events = span["raw"].get("events")
+    for raw in raw_events[:MAX_SEVERITY_EVENTS] if isinstance(raw_events, list) else []:
+        if not isinstance(raw, dict) or raw.get("name") != _APPROVAL_EVENT:
+            continue
+        attrs = _decode_attributes(raw.get("attributes"))
+        decision = attrs.get("approval.decision")
+        action = _APPROVAL_ACTIONS.get(decision) if isinstance(decision, str) else None
+        if action is None:
+            continue
+        approver_uid = _stated_name(attrs.get("approver.uid"), names)
+        approver = _stated_name(attrs.get("approver.username"), names) or approver_uid
+        name = run.get("agenticrun.name") or _stated_name(attrs.get("agenticrun.name"), names)
+        extension: dict[str, Any] = {_AGENTIC_RUN_NAMES[key]: run[key] for key in sorted(run)}
+        if name is not None:
+            extension["name"] = name
+        if approver_uid is not None:
+            extension["approver_uid"] = approver_uid
+        option = attrs.get("selected_option")
+        if type(option) is int and option >= 0:
+            extension["selected_option"] = option
+        nanos = _span_time(raw.get("timeUnixNano"))[0]
+        nanos = nanos or _span_time(span["raw"].get("startTimeUnixNano"))[0]
+        record = {
+            "timestamp_utc": (_iso(nanos) if nanos else None) or "",
+            "approver_id": approver or _NOT_STATED,
+            "action": action,
+            "target_run_id": run.get("agenticrun.uid") or name or _NOT_STATED,
+            "extensions": {AGENTIC_RUN_EXTENSION_KEY: extension},
+        }
+        return record, sorted(attrs.keys() - _APPROVAL_KEPT)
+    return None
+
+
 def _is_mlflow_span(span: dict[str, Any]) -> bool:
     return (
         span["scope"][0].startswith(_MLFLOW_SCOPE)
@@ -1603,6 +1712,60 @@ def _repeats_framework_tool_call(
         return False
     failed = bool(span["error"] or span["unknown"])
     return not failed or bool(parent["error"] or parent["unknown"])
+
+
+#: Most ancestors searched for a span that reports the same model call.
+_MAX_ANCESTORS = 32
+
+
+def _usage_covers(record: dict[str, Any], other: dict[str, Any]) -> bool:
+    """True when *record* states every token count *other* states, with its value."""
+    return all(record.get(key) == other[key] for key in _USAGE_KEYS if key in other)
+
+
+def _link_repeated_calls(
+    records: list[dict[str, Any]], keys: list[tuple[str, str]], spans: list[dict[str, Any]],
+) -> None:
+    """Mark a model call that nested spans report twice, as a framework's
+    instrumentation and the SDK's under it do, so that it counts once.
+
+    Nested means one span is an ancestor of the other, and the same call means the
+    same ``gen_ai.response.id``, the same outcome and token counts that do not
+    disagree. Both records are kept: one is marked a transport record of the other
+    (ADR-0305), the inner one counting unless it states fewer token counts.
+    """
+    parents = {_span_key(span): span["parent_span_id"] for span in spans}
+    index = {key: i for i, key in enumerate(keys) if key[1].strip("0")}
+    counted_instead: dict[int, int] = {}
+    for i, (trace_id, span_id) in enumerate(keys):
+        reply = records[i].get("gen_ai.response.id")
+        if not reply:
+            continue
+        parent = parents.get((trace_id, span_id))
+        for _ in range(_MAX_ANCESTORS):
+            if not parent:
+                break
+            j = index.get((trace_id, parent))
+            if j is not None and records[j].get("gen_ai.response.id") == reply:
+                if records[i]["status"] == records[j]["status"]:
+                    if _usage_covers(records[i], records[j]):
+                        counted_instead[j] = i
+                    elif _usage_covers(records[j], records[i]):
+                        counted_instead[i] = j
+                break
+            parent = parents.get((trace_id, parent))
+
+    from novafabric.capture._ulid import new_ulid  # noqa: PLC0415
+
+    for i in counted_instead:
+        kept, seen = i, set()
+        while kept in counted_instead and kept not in seen:
+            seen.add(kept)
+            kept = counted_instead[kept]
+        records[i].setdefault("extensions", {}).update({
+            RECORD_ROLE_EXT: ROLE_TRANSPORT,
+            LOGICAL_CALL_ID_EXT: records[kept].setdefault("model_call_id", new_ulid()),
+        })
 
 
 def _as_count(value: Any) -> int | None:
@@ -1998,6 +2161,7 @@ def _map_spans(
     check = _TraceCheck()
     framework_tools = _framework_tool_spans(spans)
     mlflow_traces = _mlflow_traces(spans, names)
+    call_keys: list[tuple[str, str]] = []  # the span of each record of model_calls
     for span, origin in zip(spans, origins, strict=True):
         attrs = span["attributes"]
         # ADR-0098: translate the OpenInference vocabulary (LangChain,
@@ -2010,6 +2174,15 @@ def _map_spans(
         attrs = _fill_usage(_fill_provider(attrs))
         check.span(span, attrs)
         genai = any(k.startswith("gen_ai.") for k in attrs)
+        agentic = _agentic_run(attrs, names)
+        if "agenticrun.uid" in agentic:
+            result.agentic_run_uids.add(agentic["agenticrun.uid"])
+        # An approval span makes no call, so it is read only where nothing else is.
+        if not genai and (approval := _approval_record(span, agentic, names)) is not None:
+            record, unkept = approval
+            result.approval_events.append(record)
+            result.dropped_keys += sorted(attrs.keys() - agentic.keys()) + unkept
+            continue
         outcome = _guardrail_outcome(span, attrs)
         if outcome is not None:
             result.guardrail_events.append(_guardrail_record(span, attrs, outcome, names))
@@ -2044,7 +2217,9 @@ def _map_spans(
                     "agent_name": names.bound(str(agent_name) if agent_name else span["name"]),
                     "provider": attrs.get("gen_ai.system"),
                 }
-            _split_unknown(attrs, result)
+            # The uid is kept in the manifest; the rest of the run is not.
+            kept_uid = {"agenticrun.uid"} & agentic.keys()
+            _split_unknown({k: v for k, v in attrs.items() if k not in kept_uid}, result)
             continue
 
         if kind == "model" and result.agent is None and attrs.get("gen_ai.agent.name"):
@@ -2065,7 +2240,7 @@ def _map_spans(
             }
         airflow = _airflow_identity(attrs, names)
         mlflow = mlflow_traces.get(span["trace_id"], {}) if _is_mlflow_span(span) else {}
-        kept = airflow.keys() | {_MLFLOW_NAMES[field] for field in mlflow}
+        kept = airflow.keys() | agentic.keys() | {_MLFLOW_NAMES[field] for field in mlflow}
         attrs = {k: v for k, v in attrs.items() if k not in kept}
         tool_name = attrs.get("gen_ai.tool.name")
         tool_name = str(tool_name) if tool_name else span["name"]
@@ -2133,6 +2308,10 @@ def _map_spans(
             }
         if mlflow:
             event.setdefault("extensions", {})[MLFLOW_EXTENSION_KEY] = dict(mlflow)
+        if agentic:
+            event.setdefault("extensions", {})[AGENTIC_RUN_EXTENSION_KEY] = {
+                _AGENTIC_RUN_NAMES[key]: agentic[key] for key in sorted(agentic)
+            }
         if unmapped:
             event["otlp.unmapped"] = unmapped
         gate.attach(event)
@@ -2157,7 +2336,10 @@ def _map_spans(
             result.filled_fields.add("model_call.semconv_version")
             result.model_calls.append(event)
             result.model_call_origins.append(origin)
+            call_keys.append(_span_key(span))
 
+    _link_repeated_calls(result.model_calls, call_keys, spans)
+    result.span_events_not_kept -= len(result.approval_events)  # those are records now
     # Appended per span and made unique once: a search per key was quadratic.
     result.unmapped_keys = sorted(set(result.unmapped_keys))
     result.dropped_attributes = len(result.dropped_keys)
@@ -2486,7 +2668,7 @@ def write_ingest_capsule_finalized(
     from novafabric.capture._ulid import new_span_id, new_ulid
     from novafabric.capture.capsule import CapsuleWriter
     from novafabric.capture.env import capture_environment, dump_env_lock, host_info
-    from novafabric.capture.events import GuardrailEvent
+    from novafabric.capture.events import STATED_BY_KEY, GuardrailEvent, HumanApprovalEvent
     from novafabric.capture.finalize import finalize_in_process_capsule
     from novafabric.capture.orchestrator import _now
     from novafabric.capture.replay import minimal_replay_policy
@@ -2516,6 +2698,12 @@ def write_ingest_capsule_finalized(
         filled.add("manifest.duration_ms")
     if any(not record["timestamp_utc"] for record in result.guardrail_events):
         filled.add("guardrail_event.timestamp_utc")
+    for approved in result.approval_events:
+        if not approved["timestamp_utc"]:
+            filled.add("human_approval.timestamp_utc")
+        for key in ("approver_id", "target_run_id"):
+            if approved[key] == _NOT_STATED:
+                filled.add(f"human_approval.{key}")
 
     writer = CapsuleWriter(run_id, base_dir)
     writer.open()
@@ -2547,6 +2735,24 @@ def write_ingest_capsule_finalized(
             {
                 "event_type": "GuardrailEvaluated",
                 **rail.model_dump(),
+                "novafabric.mapping_version": MAPPING_VERSION,
+            },
+        )
+    for approved in result.approval_events:
+        approval = HumanApprovalEvent(
+            run_id=run_id,
+            capsule_id=run_id,
+            timestamp_utc=approved["timestamp_utc"] or now,
+            approver_id=approved["approver_id"],
+            action=approved["action"],
+            target_run_id=approved["target_run_id"],
+        )
+        writer.append_jsonl(
+            "human_approvals.jsonl",
+            {
+                **approval.model_dump(),
+                STATED_BY_KEY: "otlp-sender",
+                "extensions": approved["extensions"],
                 "novafabric.mapping_version": MAPPING_VERSION,
             },
         )
@@ -2622,6 +2828,9 @@ def write_ingest_capsule_finalized(
         metadata["otlp.producer_support"] = result.producer_support
     if reasons:
         metadata["otlp.status_reasons"] = ",".join(reasons)
+    if result.agentic_run_uids:
+        uids = sorted(result.agentic_run_uids)[:_MAX_AGENTIC_RUN_UIDS]
+        metadata["otlp.agentic_run_uids"] = json.dumps(uids)
     if result.agent and result.agent.get("agent_name"):
         metadata["otlp.agent_name"] = bound_name(str(result.agent["agent_name"]))
     if result.content_mode is not None:
@@ -2661,11 +2870,13 @@ def write_ingest_capsule_finalized(
         "assets_ref": "assets.jsonl",
         "inputs": [],
         "outputs": [],
-        "model_call_count": len(result.model_calls),
+        "model_call_count": result.model_call_count,
         "tool_call_count": len(result.tool_calls),
         "mutating_tool_count": 0,
         "metadata": metadata,
     }
+    if result.approval_events:
+        manifest["human_approvals_ref"] = "human_approvals.jsonl"
     # Main scan, manifest redaction, lineage, residual pass, evidence_digests,
     # gate and opt-in seal: the path `nova capture` uses. Never raises.
     finalized = finalize_in_process_capsule(

@@ -56,7 +56,7 @@ from novafabric.adapters._streaming import (
     guard_iterator,
 )
 from novafabric.capture import _tool_codec as codec
-from novafabric.capture._content_policy import allows_unkeyed_digests
+from novafabric.capture._content_policy import allows_unkeyed_digests, withholds_content
 from novafabric.capture._locks import CaptureLock
 from novafabric.capture._ulid import new_span_id, new_ulid
 from novafabric.capture.hooks._fail_open import TOOL_CALLS_STREAM, fail_open
@@ -153,7 +153,12 @@ class _Handle:
             self._cap.fail(exc)
             error = getattr(self._cap, "error", None)
             writer = getattr(self._cap, "writer", None)
-            if isinstance(error, dict) and not _payloads_enabled(writer):
+            # Under a content policy no capture level keeps it, and the core has said so.
+            if (
+                isinstance(error, dict)
+                and not withholds_content(writer)
+                and not _payloads_enabled(writer)
+            ):
                 # Provider errors often quote the prompt; like the step spans, keep the class only.
                 error["message"] = (
                     f"{type(exc).__name__} (message withheld; NOVA_CAPTURE_LEVEL=forensic keeps it)"
@@ -416,9 +421,14 @@ def _record_tool_call(
         if name == "python_interpreter":
             ext["io.novafabric.smolagents.code_execution"] = True
         record_arguments: dict[str, Any] = {}
+        kept = False
         if payloads and isinstance(arguments, dict):
-            record_arguments = codec.json_native(arguments, "arguments") if arguments else {}
-        else:
+            try:
+                record_arguments = codec.json_native(arguments, "arguments") if arguments else {}
+                kept = True
+            except codec.NotJSONRepresentable:
+                pass  # a NaN, say: the call is still recorded, with the digest
+        if not kept:
             ext[codec.ARGUMENTS_DIGEST_EXT] = codec.redacted_arguments_digest(arguments)
         cap.writer.append_tool_call({
             "schema_version": "0.1.0",

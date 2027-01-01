@@ -31,7 +31,7 @@ import json
 import re
 import secrets
 from pathlib import Path
-from typing import Annotated, Any
+from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import JSONResponse, Response
@@ -467,19 +467,55 @@ def _revoke_all_roles(
     return roles_before, sorted(rbac_store.get_roles(user_name, db_path=db_path))
 
 
+def _refuse_lockout(
+    request: Request,
+    *,
+    user_id: str | None,
+    user_name: str,
+    external_id: str | None,
+    after: Literal["active", "inactive", "deleted"],
+    db_path: Path | None,
+) -> None:
+    """409 before anything changes, when the change would leave no admin in force."""
+    if _oidc_configured(request):
+        return  # ADR-0060: an IdP is an admin path
+    subject = scim_store.admin_locked_out_by(
+        user_id=user_id,
+        user_name=user_name,
+        external_id=external_id,
+        after=after,
+        db_path=db_path,
+    )
+    if subject is not None:
+        raise _ScimError(
+            409,
+            f"refusing to lock out the last admin, {subject!r}: no other active admin "
+            "assignment remains and no OIDC issuer is configured",
+            "mutability",
+        )
+
+
 def _block_refused_name(
-    request: Request, name: str, actor: str, *, db_path: Path | None
+    request: Request, name: str, actor: str, *, external_id: str | None, db_path: Path | None
 ) -> None:
     """De-provision *name*, which no user may be created under, before the create is refused.
 
     A token or an API key can carry it, so refusing alone would keep access that the
     identity provider takes away. No User is stored.
     """
+    _refuse_lockout(
+        request,
+        user_id=None,
+        user_name=name,
+        external_id=external_id,
+        after="deleted",
+        db_path=db_path,
+    )
     roles_before, roles_after = _revoke_all_roles(
         name, actor, oidc_configured=_oidc_configured(request), db_path=db_path
     )
     _remove_memberships(name, actor, db_path=db_path)
-    scim_store.block_user_name(name, db_path=db_path)
+    scim_store.block_user_name(name, external_id=external_id, db_path=db_path)
     scim_store.append_audit_event(
         actor=actor,
         operation="user.deactivate",
@@ -702,11 +738,21 @@ async def create_user(request: Request, actor: _Actor, db_path: DbPath) -> JSONR
             _refuse_new_user_name(name)
         except _ScimError:
             if not fields["active"]:
-                _block_refused_name(request, name, actor, db_path=db_path)
+                _block_refused_name(
+                    request, name, actor, external_id=fields["external_id"], db_path=db_path
+                )
             raise
     if not fields["active"] and not taken:
         # The new row refuses the credentials of this subject, who can have roles already:
         # a de-provisioning like any other, so the last-admin guard comes first.
+        _refuse_lockout(
+            request,
+            user_id=None,
+            user_name=name,
+            external_id=fields["external_id"],
+            after="inactive",
+            db_path=db_path,
+        )
         roles_before, roles_after = _revoke_all_roles(
             name, actor, oidc_configured=_oidc_configured(request), db_path=db_path
         )
@@ -897,6 +943,15 @@ def _change_user(
     """
     reactivating = changes.get("active") is True and not user.active
     operation = "user.update"
+    if "active" in changes or "external_id" in changes:
+        _refuse_lockout(
+            request,
+            user_id=user.id,
+            user_name=user.user_name,
+            external_id=changes.get("external_id", user.external_id),
+            after="active" if changes.get("active", user.active) else "inactive",
+            db_path=db_path,
+        )
     if changes.get("active") is False:
         # Revoke first: if the last-admin guard refuses, nothing has mutated
         # (neither role assignments nor the stored user).
@@ -936,6 +991,14 @@ async def delete_user(user_id: str, request: Request, actor: _Actor, db_path: Db
     user = _get_user_or_404(user_id, need_emails=False, db_path=db_path)
     # De-provision before deleting: the last-admin guard can still refuse,
     # in which case the user row is untouched.
+    _refuse_lockout(
+        request,
+        user_id=user.id,
+        user_name=user.user_name,
+        external_id=user.external_id,
+        after="deleted",
+        db_path=db_path,
+    )
     roles_before, roles_after = _revoke_all_roles(
         user.user_name, actor, oidc_configured=_oidc_configured(request), db_path=db_path
     )

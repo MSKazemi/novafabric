@@ -42,7 +42,9 @@ from novafabric.capture.hooks._sdk_streams import (
     ANTHROPIC_MESSAGES_SURFACE,
     ANTHROPIC_RAW_SURFACE,
     API_SURFACE_EXT,
+    OPENAI_CHAT_RAW_SURFACE,
     OPENAI_CHAT_SURFACE,
+    OPENAI_RESPONSES_RAW_SURFACE,
     OPENAI_RESPONSES_SURFACE,
 )
 from novafabric.capture.hooks._wire_body import (
@@ -55,6 +57,7 @@ from novafabric.capture.hooks._wire_body import (
 from novafabric.capture.record_roles import (
     ROLE_LOGICAL,
     classify_model_calls,
+    is_api_proxy_record,
     is_transport_record,
 )
 from novafabric.mcp.exchanges import is_exchange_leg
@@ -79,6 +82,7 @@ from novafabric.replay._event_log_integrity import (
 )
 from novafabric.replay._hub_lookup import MAX_LISTED_SIDE_REQUESTS
 from novafabric.replay._launched_program import LaunchedProgram
+from novafabric.replay._live_reach import LIVE_REACH_EVENT
 from novafabric.replay._model_errors import is_recorded_model_error
 from novafabric.replay._recorded_pack import cannot_be_repeated, pack_of
 from novafabric.replay._undeclared_tools import (
@@ -215,6 +219,14 @@ MAX_LISTED_CHILD_PROCESSES = 10
 # ── model calls ──────────────────────────────────────────────────────────────
 
 
+#: API_SURFACE_EXT value of a raw-response call -> the queue of the parsed call.
+_RAW_SURFACES = {
+    ANTHROPIC_RAW_SURFACE: "anthropic",
+    OPENAI_CHAT_RAW_SURFACE: "openai",
+    OPENAI_RESPONSES_RAW_SURFACE: "openai.responses",
+}
+
+
 def refused_surface(record: Any) -> str | None:
     """The SDK method this call was made through, when the dispatcher refuses it
     (so no queue serves the record, whatever it holds), else ``None``.
@@ -224,8 +236,9 @@ def refused_surface(record: Any) -> str | None:
     ext = record.get("extensions") if isinstance(record, dict) else None
     if not isinstance(ext, dict):
         return None
-    if ext.get(API_SURFACE_EXT) == ANTHROPIC_RAW_SURFACE:
-        return (f"{MODEL_SURFACES['anthropic']} via with_raw_response / "
+    raw = ext.get(API_SURFACE_EXT)
+    if isinstance(raw, str) and raw in _RAW_SURFACES:
+        return (f"{MODEL_SURFACES[_RAW_SURFACES[raw]]} via with_raw_response / "
                 "with_streaming_response")
     marked = ext.get(UNSERVED_SURFACE_EXT)
     if not isinstance(marked, str) or not marked:
@@ -247,6 +260,11 @@ def model_queue_key(record: dict[str, Any]) -> str | None:
     if surface == GENERIC_WIRE_SURFACE:  # ADR-0324: any gen_ai.system
         return GENERIC_WIRE_SURFACE
     system = record.get("gen_ai.system")
+    # ``nova api-proxy`` answers a client replay does not intercept. Only its
+    # Ollama upstream call can be served (at the proxy's own transport, ADR-0320);
+    # an SDK queue would hold a record that nothing asks for.
+    if is_api_proxy_record(record) and system != "ollama":
+        return None
     if system not in ("openai", "anthropic", "ollama", BEDROCK_SYSTEM):
         return None
     if surface is None:
@@ -1135,6 +1153,42 @@ class ToolMatch:
     answer_uncertain: bool = False
 
 
+def without_retried_interruptions(tool_calls: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """*tool_calls* less each interrupted ``record.tool`` call that was made again.
+
+    An interrupted call has no answer to serve, and matched first it would stand
+    before its retry's. Releases up to v0.129.0 wrote no record of it, so a run
+    with a timeout and a retry replayed. A record is left out only when a later
+    one of the same tool and arguments can be served; an interrupted call that
+    was not made again stays, and is refused.
+    """
+    from novafabric.capture.hooks._python_tool import INTERRUPTED_REASON
+
+    def interrupted(record: dict[str, Any]) -> bool:
+        ext = record.get("extensions")
+        reason = ext.get(_tool_codec.NOT_SERVABLE_REASON_EXT) if isinstance(ext, dict) else None
+        return isinstance(reason, str) and INTERRUPTED_REASON in reason
+
+    if not any(interrupted(r) for r in tool_calls):
+        return tool_calls
+    answered: set[tuple[str, str, str | None]] = set()
+    kept: list[dict[str, Any]] = []
+    for record in reversed(tool_calls):
+        key = (
+            str(record.get("tool_name")),
+            record_arguments_digest(record),
+            record_raw_arguments_digest(record),
+        )
+        if interrupted(record):
+            if key in answered:
+                continue
+        elif not_servable_reason(record) is None:
+            answered.add(key)
+        kept.append(record)
+    kept.reverse()
+    return kept
+
+
 class ToolCallMatcher:
     """One-to-one matching of replayed tool calls to recorded ones.
 
@@ -1647,6 +1701,9 @@ class ReplayContractReport:
     network_connections_unserved: int = 0
     network_connections_unserved_children: int = 0
     network_destinations_unserved: list[str] = field(default_factory=list)
+    #: What the re-run reached that replay neither serves nor refuses, by name, in
+    #: first-seen order (``_live_reach``). Informational: not in the fidelity verdict.
+    live_reach: list[str] = field(default_factory=list)
     #: Informational, never a divergence: a client's background request answered locally
     #: instead of sent (``_hub_lookup``), per ``(method, host, path, status)``.
     side_requests_unserved: dict[tuple[str, str, str, int], int] = field(default_factory=dict)
@@ -1852,6 +1909,8 @@ class ReplayContractReport:
             "network_observation_coverage": self.network_observation_coverage,
             "divergences": listed,
         }
+        if self.live_reach:
+            out["live_reach"] = self.live_reach[:MAX_LISTED_LIVE_TOOLS]
         if self.network_connect_attempts:
             out["network_connect_outcomes"] = self.connect_outcomes_listed()
         if self.side_requests_unserved:
@@ -1982,12 +2041,14 @@ def _fold_observer_started(
     process that exec'd a Python program which reported in again. A Python
     grandchild behind an unobserved program (``sh -c python ...``) is observed
     itself -- its connections are counted -- but leaves that program unobserved.
+    So does an ``unannounced`` child (``multiprocessing`` spawn): no
+    ``child_process`` was counted for it, so it sets none off.
     """
     pid, role = ev.get("pid"), ev.get("role")
     if role == "root":
         observed_pids.add(pid)
         return pid if root_pid is None else root_pid
-    if ev.get("ppid") in observed_pids or pid in observed_pids:
+    if (ev.get("ppid") in observed_pids or pid in observed_pids) and not ev.get("unannounced"):
         report.child_processes_network_observed += 1
         if role == "fork":
             fork_instances.add(pid)
@@ -2145,6 +2206,15 @@ def summarize(
                 report.network_observation_gaps.add(path)
         elif kind == NAME_LOOKUP_EVENT:
             report.network_name_lookups += 1
+        elif kind == LIVE_REACH_EVENT:
+            # Read from a file the workload can write: keep it one short string.
+            what = ev.get("what")
+            if (
+                isinstance(what, str)
+                and len(report.live_reach) < MAX_LISTED_LIVE_TOOLS
+                and what[:120] not in report.live_reach
+            ):
+                report.live_reach.append(what[:120])
         elif kind == "side_request_unserved":
             side = (
                 str(ev.get("method") or ""), str(ev.get("host") or ""),

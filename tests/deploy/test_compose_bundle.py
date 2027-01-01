@@ -116,6 +116,13 @@ def test_rendered_files_carry_the_version_and_no_template_markers() -> None:
         assert not re.search(r"@[A-Z][A-Z0-9_]*@", text)
 
 
+def test_the_readme_keeps_the_data_directory_and_the_dumps_private() -> None:
+    readme = _files(_build().data)[cbb.README_NAME].decode()
+    assert "printf 'NOVA_DATA_DIR=%s\\n' \"$DATA\" >> .env" in readme
+    dumps = [line.strip() for line in readme.splitlines() if "pg_dump -U" in line]
+    assert dumps and all(line.startswith("(umask 077; ") for line in dumps)
+
+
 def test_sha256sums_matches_every_other_file() -> None:
     files = _files(_build().data)
     lines = files[cbb.SUMS_NAME].decode().splitlines()
@@ -604,3 +611,22 @@ def test_script_imports_nothing_that_can_fetch() -> None:
             imported.add(node.module.split(".")[0])
     forbidden = {"urllib", "http", "socket", "subprocess", "ssl", "requests", "httpx"}
     assert imported.isdisjoint(forbidden), imported & forbidden
+
+
+@pytest.mark.parametrize(
+    "ports",
+    [
+        'ports: ["0.0.0.0:4321:4321"]',
+        'ports: # the dashboard\n      - "0.0.0.0:4321:4321"',
+        'ports:\n    - "0.0.0.0:4321:4321"',
+        '"ports":\n      - "4321:4321"',
+    ],
+)
+def test_check_reads_a_public_port_however_it_is_written(ports: str) -> None:
+    text = f"services:\n  nova:\n    {ports}\n"
+    assert any("port" in p for p in cbb.check_compose(text)), text
+
+
+def test_check_reads_a_port_inside_a_flow_mapping() -> None:
+    text = 'services:\n  nova: {ports: ["4321:4321"]}\n'
+    assert any("block list" in p for p in cbb.check_compose(text))

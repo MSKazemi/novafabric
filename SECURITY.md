@@ -441,7 +441,9 @@ STRIDE analysis in the project's internal threat model:
   **default-deny allowlist** of environment variables (`NOVAFABRIC_*` except
   credential-shaped names such as `NOVAFABRIC_SERVER_TOKEN` or `NOVAFABRIC_POSTGRES_DSN`,
   plus `PATH` for `slurm` and any explicit `extra_env`), never the submitting shell's
-  environment (ADR-0270). Since v0.106.0, `sbatch` and `bsub` themselves also run
+  environment (ADR-0270). `pbs` is narrower: its job gets only `extra_env`,
+  `PYTHONPATH` and the capture variables (no other `NOVAFABRIC_*`), and `qsub` is run
+  without `-V`. Since v0.106.0, `sbatch` and `bsub` themselves also run
   with a minimal environment (ADR-0311), because both copy their own environment
   into the job by default. `--runner local` is the deliberate exception: it runs
   as you, on your machine, inside the existing trust boundary.
@@ -557,10 +559,10 @@ the seal like every other capture file (its message content is exported only
 with `--capture-content`, through that path's own redaction first). Files that
 other commands add to a capsule after capture are not covered by its seal; see
 [docs/architecture/run-capsule.md](docs/architecture/run-capsule.md). It does **not**
-prove that a capsule holds no secret: formats with no rule (`password=…`
-assignments and other passwords outside a `user:password@` URL or a recorded
-command's secret flag, Azure keys, an AWS secret key with no key name next to it,
-personal data) pass through. The
+prove that a capsule holds no secret: formats with no rule (a password with no
+name, URL or secret flag beside it, a named value shorter than 8 characters or made
+of only letters or only digits, Azure keys, an AWS secret key with no key name next
+to it, personal data) pass through. The
 full list is in
 [docs/architecture/run-capsule.md](docs/architecture/run-capsule.md#what-the-scanner-detects-and-what-it-does-not).
 A secret in a format the pack *claims* to detect that survives into a finished
@@ -655,12 +657,20 @@ recorded in the audit log under that token's fingerprint.
   their next check (15 seconds by default, 30 at most). It does not change the
   server token: if that token leaked, replace it and restart the server.
 - Revoking the issued token behind a session ends its access and its streams.
+  Revoking any issued token also revokes the topology-viewer tokens it asked for,
+  through a session or with a `Bearer` header. Viewer tokens asked for with the
+  server token cannot be traced back to one request; they end at their time limit or with
+  `nova serve --end-sessions`.
+  A viewer token asked for with a `Bearer` header is not ended by **Disconnect**,
+  which ends what a browser session asked for.
 
 **Records and the sign-in limit**
 
-- Signing in, signing out and a refused sign-in are written to the dashboard
-  audit log (`session.sign_in`, `session.sign_out`, `session.refused`), without
-  tokens, tickets, page keys, cookies or source addresses.
+- Signing in, signing out, a refused sign-in, `nova serve --new-link` and
+  `nova serve --end-sessions` are written to the dashboard audit log
+  (`session.sign_in`, `session.sign_out`, `session.refused`, `session.new_link`,
+  or `issue_token` for a scoped link, and `session.end_all`), without tokens,
+  tickets, page keys, cookies or source addresses.
 - After 10 refused sign-ins within 60 seconds from one address,
   `POST /api/session` answers `429` with `Retry-After`. A token is then not looked
   at. A fresh link still signs in, and open sessions are not affected.
@@ -746,7 +756,8 @@ docs for its own risk surface would have missed them.
 | `NOVAFABRIC_ALLOW_SEALED_DELETE` | the sealed-capsule delete refusal | `DELETE /v0/capsules`, `bulk-delete` and `nova serve`'s `DELETE /api/runs` may delete a NovaSeal-sealed capsule (`.seal/` present), destroying sealed evidence. It never overrides a legal hold or WORM lock; deletions stay audited (experimental, ADR-0206) |
 | `NOVAFABRIC_SERVER_CAPSULE_STORE_ALLOW_INSECURE_ENDPOINT` | the loopback-only rule for a plain `http` S3 endpoint (experimental capsule store) | capsules, and the S3 requests that carry them, may cross the network without TLS |
 
-Each accepts `1`/`true`/`yes`/`on`.
+Each on/off variable in the table accepts `1`/`true`/`yes`/`on`, except
+`NOVAFABRIC_ALLOW_SEALED_DELETE`, which accepts only `1`.
 
 Already documented elsewhere, listed here so this table is the complete set:
 `NOVAFABRIC_ALLOW_SCHEMA_SKEW`, `NOVAFABRIC_SELF_TRACE_ALLOW_REMOTE`,
@@ -758,7 +769,12 @@ accepted — development and tests only), `NOVAFABRIC_PROMOTE_BYPASS_AUDIT_OPTIO
 `NOVA_OBJECT_STORE_ALLOW_PLAINTEXT_READS` (an encrypted object store also returns
 non-envelope, plaintext objects; each such read is logged) and
 `NOVAFABRIC_SERVER_METRICS_EXEMPT` (`nova server`'s `/metrics` needs no
-authentication).
+authentication). Re-checked 2026-12-31, three more that relax a default:
+`NOVAFABRIC_SERVE_DEV_CORS` (`nova serve` allows cross-origin calls from four loopback
+development origins; off by default), `NOVAFABRIC_SERVE_ALLOWED_HOSTS` and
+`NOVAFABRIC_SERVER_ALLOWED_HOSTS` (comma-separated extra `Host` names that
+`nova serve`, and an unauthenticated `nova server`, accept past their DNS-rebinding
+guard; a listed name is also trusted as an `Origin`, on any port).
 
 **If you operate a NovaFabric server, grep your deployment for these names.** A
 set value is not a bug — it is a decision someone made, and it should appear in
@@ -774,16 +790,19 @@ is delegated to the `cryptography` package (which calls OpenSSL) and stdlib
 operates with a validated module is a property of the OpenSSL that deployment
 links, plus the algorithm caveat below.
 
-### Crypto inventory (verified against the tree, 2026-07-30)
+### Crypto inventory (verified against the tree, 2026-07-30; rows added 2026-12-31)
 
 | Primitive | Where used | FIPS approvability |
 |---|---|---|
 | Ed25519 | NovaSeal envelopes/ratchet (`trust/novaseal/`), trust keyring, offline tokens (`server/offline_tokens.py`), hybrid-signature envelope default algorithm (`trust/novaseal/hybrid_signature.py`, ADR-0072), did:key + Verifiable Credentials (`trust/did.py`, ADR-0075), delegation-chain grants (`trust/delegation.py`, ADR-0106), transparency-log witness cosigning (`trust/novaseal/witness.py`, ADR-0097), jurisdiction site-seals (`compliance/sovereignty.py`, ADR-0077) | Approved as an algorithm (FIPS 186-5); **module coverage caveat below** |
 | ECDSA P-256 (DSSE) | NovaSeal signing backend, RFC 3161 verification, x509 certificate-pinned signing identity's EC path (`trust/novaseal/x509_identity.py`, ADR-0055) | Approved (FIPS 186-4/186-5) |
 | RSA-PSS-SHA256 (2048+) | x509 certificate-pinned signing identity's RSA path (`trust/novaseal/x509_identity.py`, ADR-0055) — added v0.91.0 | Approved (FIPS 186-4/186-5, SP 800-56B for key sizes ≥2048) |
-| AES-256-GCM | Envelope encryption at rest (ADR-0185), key wrapping, cloud-KMS DEK wrap/unwrap (AWS KMS / Azure Key Vault / GCP KMS backends, `trust/novaseal/signing_backend.py`) | Approved (SP 800-38D) |
+| AES-256-GCM | Envelope encryption at rest (ADR-0185), key wrapping, cloud-KMS DEK wrap/unwrap (AWS KMS / Azure Key Vault / GCP KMS backends, `trust/novaseal/signing_backend.py`), encrypted PII values (`pii/envelope.py`) | Approved (SP 800-38D) |
 | SHA-256 | Merkle trees (RFC 6962 evidence log + pairwise NovaSeal log — two incompatible constructions, do not mix), Merkle Mountain Range accumulator (`trust/novaseal/mmr.py`, ADR-0110 §NF-051), ledger/audit hash chains, CAS addressing, RFC 3161 | Approved (FIPS 180-4) |
-| HMAC-SHA256 | Lifecycle-event/webhook signing (`events/signing.py`) | Approved (FIPS 198-1) |
+| HMAC-SHA256 | Lifecycle-event/webhook signing (`events/signing.py`), keyed content digests (`capture/content_digest.py`), secret and masking match digests (`capture/secrets.py`, `masking/_pipeline.py`), PII subject pseudonyms (`pii/envelope.py`) | Approved (FIPS 198-1) |
+| HKDF-SHA256 | Seal key ratchet (`trust/novaseal/ratchet.py`) | Approved (SP 800-56C) |
+| RSA-OAEP-256 | Default key-wrap algorithm of the Azure Key Vault signing backend (`trust/novaseal/signing_backend.py`) | Approved (SP 800-56B) |
+| RSA PKCS#1 v1.5 and PSS, ECDSA P-256/384/521, with SHA-256/384/512 (verification) | OIDC token verification in `nova server` (`server/auth.py`), RS256 delegation import (`trust/delegation_import.py`), RFC 3161 timestamp tokens (`trust/novaseal/tsa_trust.py`) | Approved (FIPS 186-4/186-5) |
 | BLAKE3 (optional) | `storage/dual_object_store.py` acceleration, SHA-256 fallback exists | **Not approved** — leave the optional `blake3` package uninstalled in FIPS deployments |
 | ML-DSA (post-quantum) | Registry slot only in the hybrid-signature envelope (`trust/novaseal/hybrid_signature.py`, ADR-0072 Phase 1) — **not implemented** there, so the "hybrid" envelope today signs Ed25519 only. Separately, `nova export-evidence --pq-key` can add an ML-DSA-65 signature beside an Evidence Bundle (experimental, via `cryptography`; `evidence/pq_signature.py`) | FIPS 204 algorithm; no claim of a validated module |
 

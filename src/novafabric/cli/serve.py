@@ -741,12 +741,64 @@ def _end_sessions() -> None:
     except OSError as exc:
         console.print(f"[red]error:[/red] could not end the sessions: {safe(exc)}", soft_wrap=True)
         raise typer.Exit(code=1) from None
+    _record_end_sessions(directory, revoked)
     console.print(
         f"Ended every dashboard session and unused link of {safe(directory.parent)} "
         f"and revoked {safe(revoked)} dashboard-link and topology-viewer token(s). "
         "Other tokens stay valid; revoke one to end its access.",
         soft_wrap=True,
     )
+
+
+def _record_end_sessions(directory: Path, revoked: int) -> None:
+    """Write the audit record of ``--end-sessions``.
+
+    The sessions have ended by now, so nothing here may make the command look
+    failed: a record that cannot be written is said, and the exit status stays 0.
+    """
+    from novafabric.serve import audit
+    from novafabric.serve.auth import read_stored_token, token_fingerprint
+
+    try:
+        server_token = read_stored_token(directory.parent / ".serve-token")
+        audit.append(
+            action="session.end_all",
+            args={"revoked_tokens": revoked},
+            cli_equivalent=nova_command("nova serve", options=["--end-sessions"]),
+            actor_token_fp=token_fingerprint(server_token),
+        )
+    except Exception as exc:  # noqa: BLE001
+        # The type only: the message of an error may quote a value.
+        console.print(
+            "[yellow]warning:[/yellow] the audit record of this was not written "
+            f"({safe(type(exc).__name__)})",
+            soft_wrap=True,
+        )
+
+
+def _record_new_link(directory: Path) -> None:
+    """Write the audit record of a link with admin rights; a scoped one has ``issue_token``.
+
+    As for ``--end-sessions``, a record that cannot be written is said and the command goes on.
+    """
+    from novafabric.serve import audit
+    from novafabric.serve.auth import read_stored_token, token_fingerprint
+
+    try:
+        server_token = read_stored_token(directory.parent / ".serve-token")
+        audit.append(
+            action="session.new_link",
+            args={},
+            cli_equivalent=nova_command("nova serve", options=["--new-link"]),
+            actor_token_fp=token_fingerprint(server_token),
+        )
+    except Exception as exc:  # noqa: BLE001
+        # The type only: the message of an error may quote a value.
+        console.print(
+            "[yellow]warning:[/yellow] the audit record of this link was not written "
+            f"({safe(type(exc).__name__)})",
+            soft_wrap=True,
+        )
 
 
 def _issued_link(directory: Path, scope: str) -> tuple[str, str]:
@@ -794,7 +846,9 @@ def _print_new_link(
     try:
         for label, page in pages:
             if scope is None:
-                typer.echo(f"{label}: {base_url}{page}?ticket={create_link(directory)}")
+                ticket = create_link(directory)
+                _record_new_link(directory)
+                typer.echo(f"{label}: {base_url}{page}?ticket={ticket}")
                 continue
             ticket, fingerprint = _issued_link(directory, scope)
             typer.echo(f"{label}: {base_url}{page}?ticket={ticket}")

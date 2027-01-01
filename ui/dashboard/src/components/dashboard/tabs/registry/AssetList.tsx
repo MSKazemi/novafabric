@@ -193,8 +193,9 @@ export default function AssetList({
                           >eval</button>
                           <button
                             onClick={() => onPromote(a)}
-                            disabled={!promoteGate.enabled}
-                            title="Promote to next lifecycle stage"
+                            // Nothing follows archived: the server refuses every move out of it.
+                            disabled={!promoteGate.enabled || a.status === 'archived'}
+                            title={a.status === 'archived' ? 'Archived is final: it cannot be promoted' : 'Promote to next lifecycle stage'}
                             className="px-2 py-1 rounded border border-[var(--color-accent)] hover:text-[var(--color-accent)] text-[var(--color-text-muted)] text-[10px] uppercase tracking-wider font-medium transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
                           >promote →</button>
                           {(versionsByName[a.name]?.length ?? 0) >= 2 && (

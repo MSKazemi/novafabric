@@ -36,7 +36,9 @@ from novafabric.capture.hooks._finish_reason import attach_provider_finish_reaso
 from novafabric.capture.hooks._otel_genai import record_usage
 from novafabric.capture.hooks._sdk_streams import (
     API_SURFACE_EXT,
+    RESPONSE_TRUNCATED_EXT,
     STREAMED_EXT,
+    FoldBudget,
     attach_stream_info,
 )
 from novafabric.capture.hooks._stream_body import STREAM_BODY_EXT, BodySignature
@@ -204,15 +206,20 @@ def _str(value: Any) -> str:
 
 
 class OllamaAccumulator:
-    """Fold Ollama response objects (one, or NDJSON chunks) into one response."""
+    """Fold Ollama response objects (one, or NDJSON chunks) into one response.
 
-    def __init__(self, surface: str) -> None:
+    ``bounded=False`` is for a caller that already holds the whole body (the API
+    proxy), which keeps all of it.
+    """
+
+    def __init__(self, surface: str, *, bounded: bool = True) -> None:
         self.surface = surface
         self.model: str | None = None
         self.role = "assistant"
         self.content: list[str] = []
         self.thinking: list[str] = []
         self.tool_calls: list[Any] = []
+        self._budget = FoldBudget(bounded=bounded)
         self.final: dict[str, Any] | None = None
         self.error: str | None = None
         #: Response objects delivered (error lines not included).
@@ -250,12 +257,12 @@ class OllamaAccumulator:
                 text, thinking = _str(message.get("content")), _str(message.get("thinking"))
                 calls = message.get("tool_calls")
                 if isinstance(calls, list):
-                    self.tool_calls.extend(calls)
+                    self.tool_calls.extend(self._kept_call(c) for c in calls)
                     named = sum(1 for c in calls if _call_name(c) is not None)
         else:
             text, thinking = _str(obj.get("response")), _str(obj.get("thinking"))
-        self.content.append(text)
-        self.thinking.append(thinking)
+        self._budget.keep(self.content, text)
+        self._budget.keep(self.thinking, thinking)
         if self.objects == 1:
             self.first_keys = _key_names(obj)
         stamp = obj.get("created_at")
@@ -272,6 +279,22 @@ class OllamaAccumulator:
                 self.chunks.append([len(text), len(thinking), named])
         if obj.get("done") is True:
             self.final = obj
+
+    def _kept_call(self, call: Any) -> Any:
+        """*call*, or its name and id alone when its arguments do not fit."""
+        name = _call_name(call)
+        if name is None or self._budget.admit(len(json.dumps(call, default=str))):
+            return call
+        return {"id": call.get("id"),
+                "function": {"name": name, "arguments": {"_unparsed": ""}}}
+
+    @property
+    def truncated(self) -> str | None:
+        return self._budget.truncated
+
+    def recorded(self, parts: list[str]) -> str:
+        """The recorded form of :attr:`content` or :attr:`thinking`."""
+        return self._budget.text(parts)
 
     def response(self) -> OllamaAccumulator:
         """For :class:`~novafabric.capture.hooks._sdk_streams._StreamState`."""
@@ -368,7 +391,7 @@ def apply_response(
     else:
         finish = "stop"
     if acc.objects:
-        message: dict[str, Any] = {"role": acc.role, "content": "".join(acc.content)}
+        message: dict[str, Any] = {"role": acc.role, "content": acc.recorded(acc.content)}
         if refs:
             message["tool_calls"] = refs
         record["gen_ai.response.choices"] = [
@@ -381,15 +404,20 @@ def apply_response(
     if final is not None:
         record_usage(record, usage_from_ollama(final))
         extensions[OLLAMA_FINAL_EXT] = _final_fields(final)
-    thinking = "".join(acc.thinking)
+    thinking = acc.recorded(acc.thinking)
     if thinking:
         extensions[OLLAMA_THINKING_EXT] = thinking
     note_dropped_tool_calls(record, dropped)
+    if acc.truncated:
+        extensions[RESPONSE_TRUNCATED_EXT] = acc.truncated
     if streamed:
         done = final is not None if complete is None else complete
         attach_stream_info(record, (chunk_count, first_ms, done))
-        extensions[STREAM_BODY_EXT] = _body_layout(acc)
-        if acc.chunks:
+        # A cut reply cannot be rebuilt line for line: no layout, no chunk map.
+        cut = RESPONSE_TRUNCATED_EXT in extensions
+        if not cut:
+            extensions[STREAM_BODY_EXT] = _body_layout(acc)
+        if acc.chunks and not cut:
             extensions[OLLAMA_CHUNKS_EXT] = acc.chunks
     elif record.get("gen_ai.response.choices"):
         extensions[STREAMED_EXT] = False

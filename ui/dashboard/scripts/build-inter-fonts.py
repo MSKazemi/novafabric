@@ -45,10 +45,13 @@ PACKAGE = ROOT / "node_modules/@fontsource-variable/inter"
 OUT = ROOT / "src/styles/inter"
 CSS = ROOT / "src/styles/inter.css"
 
-FACE = re.compile(
-    r"/\* inter-(?P<subset>[a-z-]+)-wght-normal \*/\n@font-face \{\n(?P<body>.*?)\n\}", re.S
-)
-SOURCE_URL = re.compile(r"url\(\./files/(?P<name>[^)]+)\)")
+# Inter 6 added this subset (math, arrows, box drawing). It holds no character that the
+# dashboard's copy of Inter 5 covered, and at about 70 KiB it does not fit the bundle budget,
+# so those characters stay with the system font. tests/unit/inter-fonts.test.ts skips it too.
+SKIPPED_SUBSETS = frozenset({"extra"})
+# The subset is read from the file's name: the package's CSS names it nowhere else.
+FACE = re.compile(r"@font-face \{\n(?P<body>.*?)\n\}", re.S)
+SOURCE_URL = re.compile(r"url\(\./files/(?P<name>inter-(?P<subset>[a-z-]+)-wght-normal\.woff2)\)")
 
 
 def sha256(path: Path) -> str:
@@ -72,14 +75,22 @@ def main() -> int:
         print("the package's index.css has no @font-face rule of the known shape", file=sys.stderr)
         return 1
 
+    if not all(SOURCE_URL.search(face["body"]) for face in faces):
+        print("an @font-face rule of the package names no file of the known shape", file=sys.stderr)
+        return 1
+
     shutil.rmtree(OUT, ignore_errors=True)
     OUT.mkdir(parents=True)
     files: dict[str, dict[str, str]] = {}
     rules: list[str] = []
     for face in faces:
         body = face["body"]
-        source_name = SOURCE_URL.search(body)["name"]  # type: ignore[index]
-        name = f"inter-{face['subset']}-wght{WEIGHTS[0]}-{WEIGHTS[1]}-normal.woff2"
+        url = SOURCE_URL.search(body)
+        assert url is not None  # every rule was checked above
+        if url["subset"] in SKIPPED_SUBSETS:
+            continue
+        source_name = url["name"]
+        name = f"inter-{url['subset']}-wght{WEIGHTS[0]}-{WEIGHTS[1]}-normal.woff2"
         source = PACKAGE / "files" / source_name
         cut(source, OUT / name)
         files[name] = {

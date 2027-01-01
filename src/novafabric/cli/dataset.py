@@ -150,6 +150,9 @@ def provenance_card_cmd(
     if out is not None:
         out.write_text(payload + "\n", encoding="utf-8")
         signed_note = " (signed)" if sign else ""
-        console.print(f"[green]✓[/green] Dataset provenance card written: {out}{signed_note}")
+        console.print(
+            f"[green]✓[/green] Dataset provenance card written: "
+            f"{escape(out)}{escape(signed_note)}"
+        )
     else:
         emit_json(payload)

@@ -885,6 +885,39 @@ class TestStatusHistory:
         assert _history_rows(target) == expected
         assert second.verification_passed is True
 
+    def test_a_second_registry_cannot_pass_with_its_history_left_out(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Both registries number their history from 1: the id alone proves nothing."""
+        first_source = tmp_path / "a.db"
+        first_rows = _make_registry_with_history(first_source)
+        second_source = tmp_path / "b.db"
+        conn = sqlite3.connect(str(second_source))
+        conn.executescript(_DDL + _LEGACY_HISTORY_DDL)
+        conn.execute(
+            "INSERT INTO asset_status_history (asset_name, version, from_status, "
+            "to_status, changed_at, changed_by, via) VALUES (?,?,?,?,?,?,?)",
+            ("model-b", "1.0", "staging", "production", "2026-02-01T00:00:00Z", "bob",
+             "promote"),
+        )
+        conn.commit()
+        conn.close()
+        target = tmp_path / "pg.db"
+        _install_sqlite_backed_psycopg(monkeypatch, target)
+
+        run_migration(first_source, target_dsn="postgresql://localhost/test")
+        second = run_migration(second_source, target_dsn="postgresql://localhost/test")
+
+        # The counts alone agree: 1 source row, 3 in Postgres, id 1 present.
+        assert second.postgres_counts["asset_status_history"] == 3
+        assert second.not_landed == {"asset_status_history": 1}
+        assert second.verification_passed is False
+        assert second.exit_code() == 1
+        results = {r.table: r for r in second.table_results}
+        error = results["asset_status_history"].error
+        assert error is not None and "numbered per source database" in error
+        assert _history_rows(target) == first_rows
+
     def test_history_from_a_registry_predating_the_binding_columns(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:

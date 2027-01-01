@@ -17,13 +17,19 @@
           "description": "Empty, or sha256:<64 lowercase hex>. The chart refuses to render when image.tag also carries a digest (tag@sha256:...).",
           "pattern": "^(sha256:[a-f0-9]{64})?$"
         },
+        "requireDigest": {"type": "boolean"},
         "pullPolicy": {"type": "string", "enum": ["Always", "IfNotPresent", "Never"]}
       }
     },
     "imagePullSecrets": {"type": "array"},
     "nameOverride": {"type": "string"},
     "fullnameOverride": {"type": "string"},
-    "replicaCount": {"type": "integer", "minimum": 0},
+    "replicaCount": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 1,
+      "description": "0 or 1. One pod owns the data volume and its SQLite registry; more pods are not supported."
+    },
     "serviceAccount": {
       "type": "object",
       "properties": {

@@ -60,6 +60,23 @@ Check that label against your cluster's router namespace before relying on it.
 - Mirrored or disconnected registries: set `image.repository`, `image.digest` and
   `imagePullSecrets`; not tested.
 
+## Pin and verify the image
+
+Set `image.digest` and `image.requireDigest=true`; the chart then refuses to render an image
+named by a tag alone. Take the digest from the
+[release manifest](../../../docs/release-manifest.md), which says how to verify it. For a site with no registry access,
+see [air-gapped installation](../../../docs/ops/air-gapped-install.md).
+
+## Not supported in this profile
+
+| Case | Why |
+|---|---|
+| The bundled Postgres | Untested under an assigned UID; use an external PostgreSQL |
+| `anyuid`, `privileged`, `cluster-admin` | The profile exists so that none is needed |
+| Egress restriction | The chart's network policy limits ingress only; restrict egress with your own policy |
+| More than one replica | The volume has one writer |
+| Proof of where data is held | A signature shows what was signed and by which key, not the location of a cluster |
+
 ## Not yet done (needs a real, approved non-production cluster)
 
 Cold install, readiness and migration, secret injection, PVC read and write, Route and

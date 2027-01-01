@@ -3,8 +3,12 @@
  * Extracted verbatim from the former RegistryTab monolith — behavior frozen
  * (including the by-id textarea read on submit).
  */
+import { useState } from 'react';
 import type { RegistrationSuggestion } from '../../../../lib/api';
 import { FIELD_EDGE } from '../../../../lib/fieldClass';
+import { saveNote, specFile } from '../../../../lib/savedFile';
+import { novaCommand } from '../../../../lib/shell';
+import CliEquivalent from '../../../ui/CliEquivalent';
 import OperationStatus from '../../../ui/OperationStatus';
 
 export default function SuggestionDraftDialog({
@@ -18,6 +22,7 @@ export default function SuggestionDraftDialog({
   onRegister: (yaml: string) => void;
   onClose: () => void;
 }) {
+  const [file, setFile] = useState(() => specFile(suggestion.draft_spec_yaml));
   return (
     <div className="fixed inset-0 z-50 flex overflow-y-auto bg-black/50">
       <div className="m-auto w-full max-w-lg rounded-lg border border-[var(--color-border)] bg-[var(--color-bg-raised)] shadow-xl p-5 space-y-4">
@@ -47,11 +52,13 @@ export default function SuggestionDraftDialog({
           <span className="text-[10px] uppercase tracking-wider text-[var(--color-text-faint)]">YAML spec</span>
           <textarea
             defaultValue={suggestion.draft_spec_yaml}
+            onChange={e => setFile(specFile(e.target.value))}
             id="suggestion-draft-yaml"
             rows={14}
             className={`${FIELD_EDGE} mt-1 w-full rounded bg-[var(--color-bg)] px-3 py-2 font-mono text-xs focus:outline-none`}
           />
         </label>
+        <CliEquivalent command={novaCommand('nova register', { args: [file] })} note={saveNote('the YAML', file)} />
         <div className="flex gap-2 justify-end">
           <OperationStatus busy={busy} name="Registration" />
           <button

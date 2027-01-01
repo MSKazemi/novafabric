@@ -410,7 +410,9 @@ def adapter_default_runs_dir() -> Path:
     An *empty* ``NOVAFABRIC_HOME`` is honoured as given (a relative ``runs``),
     exactly as the per-adapter expressions this replaced behaved.
     """
-    return Path(os.environ.get("NOVAFABRIC_HOME", str(project_runs_dir().parent))) / "runs"
+    # The working directory is read only when it is needed: it can have been removed.
+    home = os.environ.get("NOVAFABRIC_HOME")
+    return (project_runs_dir().parent if home is None else Path(home)) / "runs"
 
 
 def dashboards_dir() -> Path:

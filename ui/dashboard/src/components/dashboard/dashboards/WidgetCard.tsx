@@ -268,6 +268,17 @@ function WidgetBody({ data }: { data: WidgetDataResponse }) {
   }
 
   if (!measure || !model) return <DataTableView data={data} unit={unit} />;
+  if (model.ambiguous) {
+    return (
+      <div className="space-y-2">
+        <p role="note" className="text-2xs text-[var(--color-text-muted)]" data-testid="ambiguous-note">
+          Different rows may read the same here, for example where text is masked for this token, so a chart would
+          merge them. Every row is listed instead.
+        </p>
+        <DataTableView data={data} unit={unit} />
+      </div>
+    );
+  }
   const derived = derivedFor(data, measure);
   const stackedIgnored = presentation.stacked === true && chart === 'area' && model.series.length > 1;
 
@@ -416,7 +427,11 @@ export default function WidgetCard({
               </PartNotice>
             ))}
             <UnusableCapsulesNotice block={data.unusable_capsules} />
-            <p className="font-mono overflow-x-auto whitespace-nowrap">$ {data.cli_equivalent}</p>
+            {data.cli_equivalent === '[REDACTED]' ? (
+              <p>The command is not shown: it holds text that is masked for this token.</p>
+            ) : (
+              <p className="font-mono overflow-x-auto whitespace-nowrap">$ {data.cli_equivalent}</p>
+            )}
           </>
         ) : undefined
       }

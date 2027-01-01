@@ -413,6 +413,26 @@ def percentile(values: Sequence[float], percent: float) -> float | None:
     return sorted(values)[max(0, math.ceil(percent / 100 * len(values)) - 1)]
 
 
+def median_interval(values: Sequence[float], level: float = 0.95) -> tuple[float, float] | None:
+    """A distribution-free interval for the median, from two of the values (order statistics).
+
+    The narrowest pair of ranks, the same distance from each end, whose coverage is at least
+    *level*. It assumes independent samples, which runs on one machine are only roughly.
+    None if there are too few samples for any pair to reach *level*.
+    """
+    ordered, count = sorted(values), len(values)
+    below, rank = 0.0, 0
+    # P(Binomial(count, 1/2) < rank + 1) on each side must stay within (1 - level) / 2.
+    while rank < count // 2:
+        below += math.comb(count, rank) / 2**count
+        if 2 * below > 1 - level:
+            break
+        rank += 1
+    if rank == 0:
+        return None
+    return ordered[rank - 1], ordered[count - rank]
+
+
 def code_lines(source: str, name: str) -> int:
     """Lines of code between the ``# code: name`` and ``# end`` markers."""
     counting, total = False, 0

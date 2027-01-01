@@ -25,7 +25,11 @@ from novafabric._capsule_fs import (
     read_capsule_file,
     walk_capsule_modes,
 )
-from novafabric._capsule_incomplete import capsule_streams_present, capture_incomplete_note
+from novafabric._capsule_incomplete import (
+    capsule_streams_present,
+    capture_incomplete_note,
+    health_report_unwritten,
+)
 from novafabric._decode_error import without_document
 from novafabric._record_limit import TooManyRecordsError, check_record_count
 from novafabric.capture._request_digests import read_digests, without_credentials
@@ -1007,7 +1011,10 @@ class DiffEngine:
                 not manifest and capsule_streams_present(capsule)
             ):
                 report.incomplete_captures.append(side)
-            if lost := _calls_not_captured(capsule):
+            lost = _calls_not_captured(capsule)
+            if health_report_unwritten(manifest) is not None:
+                lost["report_unreadable"] = 1
+            if lost:
                 report.records_not_captured[side] = lost
 
         self._diff_run_outcome(manifest_a, manifest_b, report)

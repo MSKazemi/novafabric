@@ -2,9 +2,10 @@
 
 **Status: experimental.** A Python function writes the result of Evidence Bundle
 verification to a JSON or CSV file that you import into, or attach as evidence in, your
-GRC or compliance tool. NovaFabric uploads nothing, uses no network and reads no
-credential. The columns are NovaFabric's own: no platform-specific importer is shipped
-or tested, so you map the columns in your tool. There is no `nova` command for this yet.
+GRC or compliance tool. Writing the file uses no network and reads no credential. The
+columns are NovaFabric's own: no platform-specific importer is tested, so you map the
+columns in your tool. There is no `nova` command for this yet. Sending the file to
+[Probo](#upload-to-probo) is a separate function that you call yourself.
 
 ```python
 from pathlib import Path
@@ -46,3 +47,39 @@ Map only `passed` to a passing control test.
 
 The record holds no prompts, responses, environment values or local directory paths.
 Problem lines name files inside the bundle.
+
+## Upload to Probo
+
+**Status: experimental. Not run against a Probo server.** The request follows the
+source of Probo release `probod/v0.383.2`; Probo's GraphQL schema changes often, so try
+it on a test instance first.
+
+```python
+import os
+from pathlib import Path
+
+from novafabric.interop.grc_probo import upload_to_probo
+
+result = upload_to_probo(
+    records,                              # from build_grc_record
+    "https://probo.example.org",
+    internal_control_id="<id from Probo>",
+    token=os.environ["PROBO_TOKEN"],
+    allowed_hosts=["probo.example.org"],
+    receipt_dir=Path("receipts"),          # must exist
+)
+print(result.status, result.evidence_id)
+```
+
+- It sends one file, the JSON or CSV described above, as evidence of one internal
+  control. It takes records, not a path, so it cannot send another file.
+- It tells Probo nothing about the control being met. A `failed` result is sent as
+  `failed`.
+- The host must be in `allowed_hosts`; `http` works for this machine only; redirects and
+  proxy environment variables are ignored.
+- The request is sent once, because each call creates a new evidence item. After
+  `unconfirmed`, look in Probo before you send again. `rejected` means Probo refused
+  the request before it ran; any other error reply is `unconfirmed`.
+- A receipt is written to `receipt_dir` before and after the send. It holds no token.
+  It is a local note, not evidence.
+- The file is not signed, and Probo checks no signature. Keep the bundle.

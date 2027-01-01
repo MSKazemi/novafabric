@@ -12,6 +12,9 @@ image:
   # (e.g. `crane digest` or `docker buildx imagetools inspect`). Do not also put
   # a digest in `tag` ("x@sha256:..."): the chart refuses to render that pair.
   digest: ""
+  # Refuse to render when an image would be pulled by tag alone. With true, set
+  # `digest` above, and give the bundled Postgres image a digest too.
+  requireDigest: false
   pullPolicy: IfNotPresent
 
 # Secrets for pulling from a private registry, e.g. [{ name: ghcr-creds }].
@@ -117,7 +120,7 @@ serve:
 # local-token mode (auth still ON). Do not disable auth here.
 server:
   port: 7433
-  # uvicorn worker processes for horizontal scaling (requires Postgres).
+  # uvicorn worker processes inside the one pod (more than 1 requires Postgres).
   workers: 1
 
 service:
@@ -265,5 +268,7 @@ tolerations: []
 affinity: {}
 
 # ADR-0230 D5: set once when upgrading across v0.102.0, after reading the
-# message the chart prints. A fresh install never needs it.
+# message the chart prints. A fresh install never needs it. Neither does a later
+# upgrade, as long as the chart can read the running Deployment; `helm template`
+# and a client-side dry run cannot, and still ask for it.
 upgradeAcknowledged: false

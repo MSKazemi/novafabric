@@ -103,6 +103,15 @@ are not copied. User and object names can be sensitive; handle the statement acc
 
 `PASS` cannot detect whole lines removed from the log before it was ingested.
 
+## Compared with signing the files yourself
+
+A signature over the exported files already shows that they changed after signing, or that another
+key signed them. The statement also does not answer `PASS` for a request with no final stage, a
+truncated last line, a trace span whose request is not in the log, or records that contradict each
+other. Neither shows a request that was removed before signing and that no span names. Ten made-up
+cases, each with both answers, are in
+[`test_k8s_audit_review_cases.py`](../../tests/evidence/test_k8s_audit_review_cases.py).
+
 For a workload started through Run:ai, see the
 [comparison with the Run:ai records](../integrations/runai.md#compared-with-the-kubernetes-audit-log).
 No check compares the two statements.

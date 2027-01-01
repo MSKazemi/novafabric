@@ -1,0 +1,131 @@
+{
+  "correlations": [
+    {
+      "schema_version": "0.1.0",
+      "receipt_id": "sha256:cc16712bbf79d6504125edaef54235febccaa2b073b09f9b167376d9734147aa",
+      "state": "linked",
+      "source": "https://one.langfuse.example",
+      "project_id": "p1",
+      "trace_id": "11111111111111111111111111111111",
+      "basis": "preserved_id",
+      "capsules": [
+        {
+          "run_id": "01HZY0000000000000000000B1",
+          "digest": "sha256:debe098b34a09e005dc904f86aea535b3724bc66545ec05cbc9d7ca0edbe714a",
+          "basis": "preserved_id"
+        }
+      ],
+      "observations_seen": 1,
+      "observations_missing": null,
+      "observations_unexpected": null
+    },
+    {
+      "schema_version": "0.1.0",
+      "receipt_id": "sha256:173a8dc36a83cf4185fab5a463053c2fe5509ae3bca55d46cea13da4ccfffb29",
+      "state": "linked",
+      "source": "https://one.langfuse.example",
+      "project_id": "p1",
+      "trace_id": "22222222222222222222222222222222",
+      "basis": "preserved_id",
+      "capsules": [
+        {
+          "run_id": "01HZY0000000000000000000B2",
+          "digest": "sha256:f2657477420b5a9ffe50c52116b72ff64f65cf929e2c9e878479655184ad837a",
+          "basis": "preserved_id"
+        }
+      ],
+      "observations_seen": 1,
+      "observations_missing": null,
+      "observations_unexpected": null
+    },
+    {
+      "schema_version": "0.1.0",
+      "receipt_id": "sha256:ca7fe3317726fba1cb5d36233340643b7691322486ff5d1babe72958c33c4040",
+      "state": "orphaned",
+      "source": "https://one.langfuse.example",
+      "project_id": "p1",
+      "trace_id": "33333333333333333333333333333333",
+      "basis": null,
+      "capsules": [],
+      "observations_seen": 1,
+      "observations_missing": null,
+      "observations_unexpected": null
+    },
+    {
+      "schema_version": "0.1.0",
+      "receipt_id": "sha256:3d2ab04478947bdc85fe70d7d89f0db52942065be67b4fabbb5a824df8f6e9fe",
+      "state": "linked",
+      "source": "https://one.langfuse.example",
+      "project_id": "p1",
+      "trace_id": "7f717279e76e11c51b15627b508866ba",
+      "basis": "derived_id",
+      "capsules": [
+        {
+          "run_id": "01HZY0000000000000000000A1",
+          "digest": "sha256:324bea5274552d6f7d559f20fd5ee58a68a6b10df771fa46123ab224ea948b7b",
+          "basis": "derived_id"
+        }
+      ],
+      "observations_seen": 3,
+      "observations_missing": 0,
+      "observations_unexpected": 0
+    },
+    {
+      "schema_version": "0.1.0",
+      "receipt_id": "sha256:b8600931a16e45d25d689e6d26af26c43a81e63a5becc0a45d4f9f636caa8df9",
+      "state": "partial",
+      "source": "https://two.langfuse.example",
+      "project_id": "p1",
+      "trace_id": "7f717279e76e11c51b15627b508866ba",
+      "basis": "derived_id",
+      "capsules": [
+        {
+          "run_id": "01HZY0000000000000000000A1",
+          "digest": "sha256:324bea5274552d6f7d559f20fd5ee58a68a6b10df771fa46123ab224ea948b7b",
+          "basis": "derived_id"
+        }
+      ],
+      "observations_seen": 1,
+      "observations_missing": 2,
+      "observations_unexpected": 0
+    },
+    {
+      "schema_version": "0.1.0",
+      "receipt_id": "sha256:6eb26f23b4f0d1ddb98344838970c445ad329f2a2a241e8c95ca9f71dc9b6eb3",
+      "state": "pending",
+      "source": null,
+      "project_id": null,
+      "trace_id": "9bac5cfc751423356a877f38d7651bf7",
+      "basis": "derived_id",
+      "capsules": [
+        {
+          "run_id": "01HZY0000000000000000000C1",
+          "digest": "sha256:9cb573eba20f985459370655cb6522c41367cfc5b0038c169bc1f95c7d8506ee",
+          "basis": "derived_id"
+        }
+      ],
+      "observations_seen": 0,
+      "observations_missing": null,
+      "observations_unexpected": null
+    },
+    {
+      "schema_version": "0.1.0",
+      "receipt_id": "sha256:9fff16b6640cdb8125f49d94369fdddf13b0093715ba7487668ce711165e37fa",
+      "state": "linked",
+      "source": "https://one.langfuse.example",
+      "project_id": "p1",
+      "trace_id": "bc30690cf918ee045f15d42d8a6dc448",
+      "basis": "derived_id",
+      "capsules": [
+        {
+          "run_id": "01HZY0000000000000000000A2",
+          "digest": "sha256:2ea3cef7930e6737c057ecd1d1ec914ab4ba39cbb4a0a68d41878f3edc04043a",
+          "basis": "derived_id"
+        }
+      ],
+      "observations_seen": 3,
+      "observations_missing": 0,
+      "observations_unexpected": 0
+    }
+  ]
+}

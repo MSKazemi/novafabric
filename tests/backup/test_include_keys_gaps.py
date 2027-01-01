@@ -172,3 +172,31 @@ def test_include_keys_on_a_manifest_only_set_says_it_has_none(tmp_path: Path) ->
     assert row.status == "excluded"
     assert "--include-keys" in (row.detail or "")
     assert result.manifest.includes_keys is False
+
+
+def test_the_name_record_beside_a_key_travels_with_it(tmp_path: Path) -> None:
+    home = _home(tmp_path / "home")
+    keyring = tmp_path / "keyring"
+    _file(keyring / "team_a.pem", "the-key")
+    _file(keyring / "team_a.identity", "team/a\n")
+
+    result = create_backup(
+        tmp_path / "set.tar.gz",
+        home=home,
+        include_keys=True,
+        keyring_dir=keyring,
+        audit_log_path=tmp_path / "no-audit.jsonl",
+    )
+
+    assert verify_backup(result.archive_path).ok
+    restored = tmp_path / "restored-keyring"
+    restore_backup(
+        result.archive_path,
+        home=tmp_path / "restored",
+        restore_keys=True,
+        keyring_dir=restored,
+        audit_log_path=tmp_path / "dst-audit.jsonl",
+    )
+    assert (restored / "team_a.pem").read_text(encoding="utf-8") == "the-key"
+    assert (restored / "team_a.identity").read_text(encoding="utf-8") == "team/a\n"
+

@@ -3,6 +3,7 @@
  * PanelScaffold + useMutation pattern. Same API call and rendered result data
  * as the pre-split bespoke panel; only the chrome comes from the scaffold.
  */
+import { useAskedFor } from '../../../../lib/useAskedFor';
 import { useState } from 'react';
 import { clsx } from 'clsx';
 import { api } from '../../../../lib/api';
@@ -12,6 +13,7 @@ import { AUDIT_PROFILE_IDS, DEFAULT_AUDIT_PROFILE } from './auditProfiles';
 import { FIELD_EDGE } from '../../../../lib/fieldClass';
 import { novaCommand } from '../../../../lib/shell';
 import { useSpokenEnd } from '@/components/ui/useStartAnnouncement';
+import { tenthPercent, wholePercent } from '../../../../lib/chartFormat';
 
 type CoverageEntry = {
   control_id: string;
@@ -66,22 +68,25 @@ type CoverageResult = {
 export default function AuditCoveragePanel() {
   const [profile, setProfile] = useState<string>(DEFAULT_AUDIT_PROFILE);
   const [threshold, setThreshold] = useState(0.8);
+  const asked = useAskedFor([profile, threshold]);
 
   const coverage = useMutation(
     async (): Promise<CoverageResult> => {
+      asked.remember();
       const r = await api.auditCoverage(profile, threshold);
       return { ...r, coverages: r.coverages as CoverageEntry[] };
     },
     { silentSuccess: true, silentError: true },
   );
-  const result = coverage.result;
+  // A gate verdict belongs to the profile and threshold it was computed for.
+  const result = asked.matches ? coverage.result : null;
   // The verdict is the gate (score and no finding); `threshold_met` is only the fallback
   // for a server that does not send `gate_passed`.
   const gatePassed = result ? (result.gate_passed ?? result.threshold_met) : false;
   const findings = (result?.findings ?? []).filter(isBlockingFinding);
   const notices = (result?.findings ?? []).filter(f => !isBlockingFinding(f));
   useSpokenEnd(coverage.pending, result && !coverage.error
-    ? `Audit coverage: gate ${gatePassed ? 'passed' : 'failed'}, score ${(result.overall_score * 100).toFixed(1)}%.` : null);
+    ? `Audit coverage: gate ${gatePassed ? 'passed' : 'failed'}, score ${tenthPercent(result.overall_score)}%.` : null);
 
   return (
     <PanelScaffold
@@ -128,7 +133,7 @@ export default function AuditCoveragePanel() {
             <span>
               <span className="text-[var(--color-text-faint)]">score </span>
               <span className={clsx('font-bold', gatePassed ? 'text-[var(--color-status-success)]' : 'text-[var(--color-status-failure)]')}>
-                {(result.overall_score * 100).toFixed(1)}%
+                {tenthPercent(result.overall_score)}%
               </span>
               <span className="text-[var(--color-text-faint)]"> (threshold {(result.threshold * 100).toFixed(0)}%)</span>
             </span>
@@ -184,7 +189,7 @@ export default function AuditCoveragePanel() {
                       </td>
                       <td className="px-3 py-1.5 text-right text-[var(--color-text-faint)]">{c.capsule_count ?? '—'}</td>
                       <td className="px-3 py-1.5 text-right text-[var(--color-text-faint)]">
-                        {c.score !== undefined ? `${(c.score * 100).toFixed(0)}%` : '—'}
+                        {c.score !== undefined ? `${wholePercent(c.score)}%` : '—'}
                       </td>
                     </tr>
                   ))}

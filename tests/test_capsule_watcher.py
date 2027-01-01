@@ -404,6 +404,7 @@ class TestIngestCapsuleCLI:
         assert "indexed" in result.output
         assert "run_cli_001" in result.output
         assert "[new]" in result.output
+        assert "\\[new]" not in result.output
 
     def test_single_ingest_updated_label(self, tmp_path: Path) -> None:
         from typer.testing import CliRunner
@@ -421,6 +422,7 @@ class TestIngestCapsuleCLI:
         result = runner.invoke(ingest_app, args)
         assert result.exit_code == 0
         assert "[updated]" in result.output
+        assert "\\[updated]" not in result.output
 
     def test_single_ingest_not_found_exits_1(self, tmp_path: Path) -> None:
         from typer.testing import CliRunner
@@ -504,6 +506,7 @@ class TestIngestCapsuleCLI:
         from typer.testing import CliRunner
 
         from novafabric.cli.ingest_capsule import app as ingest_app
+        from novafabric.serve.capsule_watcher import CapsuleWatcher
 
         caps = tmp_path / "caps"
         caps.mkdir()
@@ -513,15 +516,17 @@ class TestIngestCapsuleCLI:
 
         call_count = 0
 
-        def _poll_once_then_stop() -> int:
+        def _poll_once_then_stop(watcher: CapsuleWatcher) -> int:
             nonlocal call_count
             call_count += 1
             if call_count == 1:
-                return 1  # signal a new capsule on first poll
+                watcher.ingest_one("run_watch_new")  # what a poll does on a new capsule
+                return 1
             raise KeyboardInterrupt
 
         with patch(
             "novafabric.serve.capsule_watcher.CapsuleWatcher.poll_once",
+            autospec=True,
             side_effect=_poll_once_then_stop,
         ):
             with patch("time.sleep"):
@@ -533,6 +538,7 @@ class TestIngestCapsuleCLI:
                 ])
         assert result.exit_code == 0
         assert "watching" in result.output
+        assert "[new]" in result.output
         assert "stopped" in result.output
 
     def test_watch_capsule_dir_missing_continues(self, tmp_path: Path) -> None:

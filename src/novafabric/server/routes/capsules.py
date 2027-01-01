@@ -518,6 +518,7 @@ def _unpack_and_publish(
     try:
         # Step 3 — open from disk; central-directory prechecks.
         try:
+            ingest.check_directory_size(spool_path, limits)
             zf = zipfile.ZipFile(spool_path)
         except zipfile.BadZipFile:
             raise BadRequestError("Uploaded file is not a valid ZIP archive.")

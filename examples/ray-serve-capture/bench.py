@@ -48,6 +48,8 @@ def main() -> int:
     ) as client:
         for index in range(args.warmup + args.requests):
             started = time.perf_counter()
+            if index == args.warmup:
+                first = started
             client.post("chat/completions", json=body).raise_for_status()
             if index >= args.warmup:
                 samples.append((time.perf_counter() - started) * 1000)
@@ -56,6 +58,8 @@ def main() -> int:
         "requests": len(samples),
         "p50_ms": round(percentile(samples, 50), 3),
         "p95_ms": round(percentile(samples, 95), 3),
+        # One request at a time: what this client got, not what the server can take.
+        "requests_per_s": round(len(samples) / (time.perf_counter() - first), 1),
         "machine": {
             "platform": platform.platform(),
             "python": platform.python_version(),

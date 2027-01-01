@@ -114,10 +114,10 @@ def _render_table(report: InsightsReport) -> None:
         console.print("[dim]Lineage graph is empty — nothing to report.[/dim]")
         return
     console.print(
-        f"[bold]Graph health:[/bold] {health['node_count']} nodes, "
-        f"{health['edge_count']} edges, "
+        f"[bold]Graph health:[/bold] {safe(health['node_count'])} nodes, "
+        f"{safe(health['edge_count'])} edges, "
         f"largest component {health['largest_component_fraction']:.0%}, "
-        f"orphans {report.orphan_total} ({health['orphan_ratio']:.0%})"
+        f"orphans {safe(report.orphan_total)} ({health['orphan_ratio']:.0%})"
     )
     table = Table(title="Top hubs")
     table.add_column("kind", style="cyan")
@@ -137,7 +137,7 @@ def _render_table(report: InsightsReport) -> None:
         )
         for i, members in enumerate(report.communities):
             preview = ", ".join(members[:4]) + (" …" if len(members) > 4 else "")
-            console.print(f"  [cyan]{i}[/cyan] ({len(members)}): {safe(preview)}")
+            console.print(f"  [cyan]{safe(i)}[/cyan] ({len(members)}): {safe(preview)}")
     if report.cost_hotspots:
         console.print("[bold]Cost hotspots:[/bold]")
         for h in report.cost_hotspots:

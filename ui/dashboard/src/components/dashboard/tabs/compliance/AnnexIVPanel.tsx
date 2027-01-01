@@ -4,7 +4,8 @@ import { SuggestInput } from '../../../ui/SuggestInput';
 import { useLocalMru } from './useLocalMru';
 import { FIELD_EDGE } from '../../../../lib/fieldClass';
 import SealStatusNotice from '../../../ui/SealStatusNotice';
-import { novaCommand, orPlaceholder, placeholder } from '../../../../lib/shell';
+import { novaCommand, orPlaceholder } from '../../../../lib/shell';
+import { useCapsuleWord } from '../../../../lib/useCapsulePath';
 import { ErrorBox } from '../../helpers';
 import OperationStatus, { BusyDots } from '@/components/ui/OperationStatus';
 
@@ -21,6 +22,7 @@ export default function AnnexIVPanel({ runIds }: { runIds: string[] }) {
   // names that run; its label and download name come from these, not the current fields.
   const [madeFor, setMadeFor] = useState<{ run: string; deployment: string } | null>(null);
   const current = madeFor !== null && madeFor.run === runId.trim();
+  const capsule = useCapsuleWord(runId, runIds, madeFor?.run);
 
   const run = useCallback(async () => {
     if (!runId.trim() || !deploymentId.trim()) return;
@@ -89,7 +91,7 @@ export default function AnnexIVPanel({ runIds }: { runIds: string[] }) {
       <div className="flex gap-2">
         <div className="flex-1 font-mono text-[10px] text-[var(--color-text-faint)] px-2 py-1 bg-[var(--color-bg-sunken)] rounded border border-[var(--color-border)]">
           $ {novaCommand('nova export-annex-iv', {
-            args: [placeholder('capsule_dir')],
+            args: [capsule],
             options: [['--output-dir', './out'], ['--deployment-id', orPlaceholder(deploymentId, 'id')]],
           })}
         </div>

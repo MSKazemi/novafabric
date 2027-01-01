@@ -217,9 +217,9 @@ def export_inspect_cmd(
 
     A run that NovaFabric captured itself is written as one sample, also when it
     has no scores. A capsule with no scores and no recorded outcome exports a
-    valid empty log; an empty directory or a damaged capsule.yaml exits 2. If
-    the capsule was itself imported from Inspect, the preserved header
-    (task/model/run id) is restored.
+    valid empty log. An empty directory, a damaged capsule.yaml or a line of
+    scores.jsonl that cannot be read exits 2. If the capsule was itself
+    imported from Inspect, the preserved header (task/model/run id) is restored.
 
     What the log leaves out or does not know is named on stderr and in the log's
     eval.metadata. An .eval output that already exists is left as it is (exit 2).
@@ -236,6 +236,7 @@ def export_inspect_cmd(
         InspectLogError,
         export_inspect_log,
     )
+    from novafabric.eval.scores import ScoreRecordError
 
     if not capsule.is_dir():
         raise typer.BadParameter(f"not a capsule directory: {capsule}")
@@ -264,7 +265,7 @@ def export_inspect_cmd(
         else:
             log = export_inspect_log(capsule, skipped=skipped)
             notes = log["eval"]["metadata"][EXPORT_NOTES_KEY]
-    except InspectLogError as exc:
+    except (InspectLogError, ScoreRecordError) as exc:
         typer.echo(f"error: {printable(exc)}", err=True)
         raise typer.Exit(code=2) from exc
     echo_skipped_lines(capsule, skipped, "the Inspect log")

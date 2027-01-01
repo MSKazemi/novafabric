@@ -97,3 +97,11 @@ def test_sla_fulfilled_before_open_exits_two(tmp_path):
     doc = {"request_open": "2026-06-10T12:00:00+00:00", "fulfilled_at": "2026-06-01T12:00:00+00:00"}
     result = runner.invoke(app, ["dsar", "sla", str(_write_named(tmp_path, "bad.json", doc))])
     assert result.exit_code == 2
+
+
+def test_assemble_says_when_the_document_has_no_records(tmp_path):
+    doc = {"subject_hmac": _HMAC, "record": [{"capsule_id": "run-a", "categories": []}]}
+    result = runner.invoke(app, ["dsar", "assemble", str(_write(tmp_path, doc)), "--json"])
+    assert result.exit_code == 0, result.output
+    assert json.loads(result.stdout)["capsules"] == []
+    assert "no 'records' list" in " ".join(result.stderr.split())

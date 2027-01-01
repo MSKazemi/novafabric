@@ -115,6 +115,31 @@ def test_complete_capture_is_supported(tmp_path: Path) -> None:
     assert _resolve(cap, "completeness_assertion").state is BackingState.SUPPORTED
 
 
+@pytest.mark.parametrize(
+    ("manifest", "expected_in_reason"),
+    [
+        ("metadata:\n  wire_capture: not-reported\n", "metadata.wire_capture: not-reported"),
+        ("tags:\n  wire_capture: unknown\n", "tags.wire_capture: unknown"),
+        ("metadata:\n  in_pod_capsule_sync: failed\n", "in_pod_capsule_sync: failed"),
+        ("model_call_count: 5\n", "model-calls.jsonl: 5 record(s) lost"),
+        ("capture_mode: otel-import\n", "did not export"),
+    ],
+    ids=["no-hook", "adapter-hook", "pod-sync", "short-stream", "import"],
+)
+def test_a_capsule_that_may_have_lost_records_is_not_supported(
+    tmp_path: Path, manifest: str, expected_in_reason: str
+) -> None:
+    cap = _capsule(tmp_path)
+    (cap / "capsule.yaml").write_text(f"run_id: {RUN}\n{manifest}")
+    _write(cap / "completeness.json", {
+        "run_id": RUN, "event_counts": {"trace.jsonl": 3}, "dropped_counts": {},
+        "generated_at": "2026-12-31T00:00:00Z",
+    })
+    resolved = _resolve(cap, "completeness_assertion")
+    assert resolved.state is BackingState.CONTESTED
+    assert expected_in_reason in (resolved.contest_reason or "")
+
+
 def test_a_completeness_file_that_is_not_one_is_unknown(tmp_path: Path) -> None:
     cap = _capsule(tmp_path)
     _write(cap / "completeness.json", {"anything": True})
@@ -293,3 +318,14 @@ def test_a_verdict_that_only_starts_with_a_passing_word_decides_nothing(
     cap = _capsule(tmp_path)
     _eval(cap, 100, 100, verdict=verdict)  # type: ignore[arg-type]
     assert _resolve(cap, "judge_aggregate").state is BackingState.UNKNOWN
+
+
+@pytest.mark.parametrize(
+    "odd", ["capture: null\n", "capture: [1]\n", "capture:\n  dropped_counts:\n    x: a\n"]
+)
+def test_a_manifest_of_an_odd_shape_leaves_completeness_unknown(tmp_path: Path, odd: str) -> None:
+    cap = _capsule(tmp_path)
+    (cap / "model-calls.jsonl").write_text('{"timestamp": "2026-10-24T00:00:00Z"}\n')
+    (cap / "completeness.json").write_text(compute_completeness(cap, RUN).model_dump_json())
+    (cap / "capsule.yaml").write_text(f"run_id: {RUN}\n{odd}")
+    assert _resolve(cap, "completeness_assertion").state is BackingState.UNKNOWN

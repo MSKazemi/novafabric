@@ -7,6 +7,8 @@ import { SuggestInput } from '../../../ui/SuggestInput';
 import { FIELD_EDGE } from '../../../../lib/fieldClass';
 import LoadError from '../../../ui/LoadError';
 import OperationStatus from '@/components/ui/OperationStatus';
+import CliEquivalent from '@/components/ui/CliEquivalent';
+import { novaCommand, orPlaceholder } from '../../../../lib/shell';
 
 export default function StorageOpsCard({ runIds }: { runIds: string[] }) {
   const [endpoint, setEndpoint] = useState('');
@@ -98,6 +100,9 @@ export default function StorageOpsCard({ runIds }: { runIds: string[] }) {
         >
           {valLoading ? 'validating…' : 'Validate'}
         </button>
+        <CliEquivalent
+          command={novaCommand('nova storage validate', { options: [!!endpoint && ['--endpoint', endpoint], ['--bucket', bucket || 'nova-capsules']] })}
+        />
         <OperationStatus
           busy={valLoading}
           name="Storage validation"
@@ -140,6 +145,9 @@ export default function StorageOpsCard({ runIds }: { runIds: string[] }) {
           </button>
           <OperationStatus busy={inspLoading} name="Storage split inspection" done={inspResult != null} />
         </div>
+        <CliEquivalent
+          command={novaCommand('nova storage inspect', { options: [['--run-id', orPlaceholder(runId.trim(), 'run_id')]] })}
+        />
         {inspErr && inspCurrent && (
           <LoadError what="the capsule in storage" error={inspErr} />
         )}

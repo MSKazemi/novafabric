@@ -710,7 +710,8 @@ def build_compliance_exports_router(
 
         run_id = str(body.get("run_id") or "").strip() or None
         if run_id is not None:
-            _resolve_run_id(run_id)
+            # Off the event loop: an id that names no folder reads the manifests.
+            await off_loop.in_thread(_resolve_run_id, run_id)
 
         values = _validate_fields(spec, body)
 

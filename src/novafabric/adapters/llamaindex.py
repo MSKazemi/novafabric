@@ -44,7 +44,7 @@ from pathlib import Path
 from typing import Any
 
 from novafabric.adapters._capsule import AdapterCapture, begin_capture, leave, require
-from novafabric.adapters._entry_points import bind_to
+from novafabric.adapters._entry_points import bind_to, set_method
 from novafabric.adapters._streaming import (
     CANCELLED,
     Closer,
@@ -285,10 +285,10 @@ def _defer_stream(cap: AdapterCapture, result: Any) -> bool:
         stream = fields.get(attr)
         if inspect.isgenerator(stream):
             closer = Closer(cap)
-            setattr(result, attr, guard_iterator(stream, closer, _in_flight))
+            set_method(result, attr, guard_iterator(stream, closer, _in_flight))
         elif inspect.isasyncgen(stream):
             closer = Closer(cap)
-            setattr(result, attr, guard_async_iterator(stream, closer, _in_flight))
+            set_method(result, attr, guard_async_iterator(stream, closer, _in_flight))
         else:
             continue
         close_when_collected(result, closer)

@@ -21,6 +21,8 @@ from __future__ import annotations
 import asyncio
 import concurrent.futures
 import contextvars
+import copy
+import dataclasses
 import functools
 import inspect
 import time
@@ -40,7 +42,12 @@ from novafabric.capture.hooks._fail_open import (
     fail_open,
     note_capture_failure,
 )
-from novafabric.capture.hooks._lifecycle import TOOL_CALLS, begin_call, tracked
+from novafabric.capture.hooks._lifecycle import (
+    TOOL_CALLS,
+    abandonment_safe,
+    begin_call,
+    tracked,
+)
 
 if TYPE_CHECKING:
     from novafabric.capture.capsule import CapsuleWriter
@@ -67,9 +74,15 @@ FUTURE_REASON = (
 #: An awaitable that is neither a coroutine nor a future is handed back untouched.
 UNWATCHED_REASON = "the function returned an awaitable object, so how the call ended is unknown"
 
-#: A returned task or future was cancelled. The function had already run.
+#: A returned coroutine, task or future was cancelled. The function had already run.
 CANCELLED_REASON = (
     "what the function returned was cancelled, so how the call ended is unknown"
+)
+
+#: The call ended in a ``BaseException`` that is not an ``Exception``.
+INTERRUPTED_REASON = (
+    "the call was cancelled or interrupted before it ended, so how much of it ran "
+    "is unknown"
 )
 
 #: Why a record is not servable when payload capture was off.
@@ -108,6 +121,19 @@ class _Pending:
     def close(self) -> int:
         _tool_scope.leave(self.token)
         return self.boundary.nested
+
+
+_UNREAD = object()
+
+
+def _error_of(future: asyncio.Future[Any] | concurrent.futures.Future[Any]) -> Any:
+    """What a finished, uncancelled future raised, or ``None``.
+
+    ``exception()`` on an asyncio future also marks the error as taken, and asyncio then
+    never reports one the workload did not look at. The stored value is read instead.
+    """
+    error = getattr(future, "_exception", _UNREAD)
+    return future.exception() if error is _UNREAD else error
 
 
 def _verdict(fn: Callable[..., Any]) -> Verdict | None:
@@ -156,8 +182,8 @@ class PythonToolHook:
         except Exception as exc:
             self._finish(pending, pending.close(), error=exc, verdict=_verdict(fn))
             raise
-        except BaseException:
-            pending.close()
+        except BaseException as exc:
+            self._interrupted_call(pending, pending.close(), exc, fn)
             raise
         return self._settle(pending, pending.close(), value, _verdict(fn))
 
@@ -174,8 +200,8 @@ class PythonToolHook:
         except Exception as exc:
             self._finish(pending, pending.close(), error=exc, verdict=_verdict(fn))
             raise
-        except BaseException:
-            pending.close()
+        except BaseException as exc:
+            self._interrupted_call(pending, pending.close(), exc, fn)
             raise
         return self._settle(pending, pending.close(), value, _verdict(fn))
 
@@ -190,7 +216,11 @@ class PythonToolHook:
         """
         if inspect.iscoroutine(value):
             pending.later = AWAITED_REASON
-            return self._when_awaited(pending, value, verdict)
+            # The call stays open from here: one that is never awaited, or awaited after
+            # the capture has ended, leaves its capsule marked incomplete.
+            done = begin_call(TOOL_CALLS_STREAM)
+            context = contextvars.copy_context()
+            return self._when_awaited(pending, value, verdict, done, context)
         threaded = isinstance(value, concurrent.futures.Future)
         if threaded or asyncio.isfuture(value):
             pending.later = FUTURE_REASON if threaded else AWAITED_REASON
@@ -207,22 +237,60 @@ class PythonToolHook:
         self._finish(pending, nested, value=value, verdict=verdict)
         return value
 
-    @tracked(TOOL_CALLS)
+    @abandonment_safe
     async def _when_awaited(
         self, pending: _Pending, coroutine: Coroutine[Any, Any, Any],
-        verdict: Verdict | None,
+        verdict: Verdict | None, done: Callable[[], bool], context: contextvars.Context,
     ) -> Any:
-        pending.resume()  # the body runs now, so what it records is inside the call
+        # The record goes to the capture that was current when the function returned,
+        # wherever the coroutine is awaited: that capture is the one holding the call open.
         try:
-            value = await coroutine
-        except Exception as exc:
-            self._finish(pending, pending.close(), error=exc, verdict=verdict)
-            raise
-        except BaseException:
-            pending.close()
-            raise
-        self._finish(pending, pending.close(), value=value, verdict=verdict)
-        return value
+            pending.resume()  # the body runs now, so what it records is inside the call
+            try:
+                value = await coroutine
+            except asyncio.CancelledError as exc:
+                # The function ran before it returned this: the call is not lost.
+                pending.later = CANCELLED_REASON
+                context.run(
+                    self._finish, pending, pending.close(), error=exc, verdict=verdict
+                )
+                raise
+            except Exception as exc:
+                context.run(
+                    self._finish, pending, pending.close(), error=exc, verdict=verdict
+                )
+                raise
+            except BaseException as exc:
+                context.run(self._interrupted, pending, pending.close(), exc, verdict)
+                raise
+            context.run(
+                self._finish, pending, pending.close(), value=value, verdict=verdict
+            )
+            return value
+        finally:
+            done()
+
+    # ── a call that did not end on its own ──────────────────────────────────
+
+    def _interrupted_call(
+        self, pending: _Pending, nested: int, error: BaseException,
+        fn: Callable[..., Any],
+    ) -> None:
+        verdict = _verdict(fn)
+        # Interrupted while still held: the body never started, so nothing to record.
+        if verdict is None and isinstance(getattr(fn, "__self__", None), Gate):
+            return
+        self._interrupted(pending, nested, error, verdict)
+
+    def _interrupted(
+        self, pending: _Pending, nested: int, error: BaseException,
+        verdict: Verdict | None,
+    ) -> None:
+        """A cancellation or an interrupt ended a body that had started."""
+        if isinstance(error, GeneratorExit):
+            return  # an unfinished coroutine being closed, not how a call ended
+        pending.later = INTERRUPTED_REASON
+        self._finish(pending, nested, error=error, verdict=verdict)
 
     def _finish_future(
         self, pending: _Pending, verdict: Verdict | None, done: Callable[[], bool],
@@ -237,7 +305,7 @@ class PythonToolHook:
                     error=asyncio.CancelledError(), verdict=verdict,
                 )
                 return
-            error = future.exception()
+            error = _error_of(future)
             self._finish(
                 pending, pending.boundary.nested,
                 value=None if error is not None else future.result(),
@@ -263,6 +331,15 @@ class PythonToolHook:
             call = codec.CanonicalCall(arguments=None, not_canonical=UNBOUND_REASON)
         except Exception:  # noqa: BLE001 -- capture must never block the workload
             call = codec.CanonicalCall(arguments=None, not_canonical="arguments could not be bound")
+        if call.arguments is not None:
+            # A list or dict argument is the caller's own object, and the record is
+            # written after the body, which may change it: keep what it was called with.
+            try:
+                call = dataclasses.replace(call, arguments=copy.deepcopy(call.arguments))
+            except Exception:  # noqa: BLE001 -- capture must never block the workload
+                call = codec.CanonicalCall(
+                    arguments=None, not_canonical="arguments could not be copied"
+                )
         try:
             return _Pending(spec, call, bound=bound)
         except Exception as exc:  # noqa: BLE001 -- counted, never raised into the workload

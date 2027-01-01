@@ -198,7 +198,7 @@ def _print_summary(summary: MigrationSummary) -> None:
     if summary.not_migrated:
         left = ", ".join(f"{t} ({n} rows)" for t, n in summary.not_migrated.items())
         console.print(
-            f"\n[red]✗ Tables not migrated:[/red] {left}. They have no Postgres "
+            f"\n[red]✗ Tables not migrated:[/red] {safe(left)}. They have no Postgres "
             "counterpart in this migration, so their rows would be lost — "
             "the migration is not complete (exit 1).",
             soft_wrap=True,
@@ -217,9 +217,10 @@ def _print_summary(summary: MigrationSummary) -> None:
     elif summary.not_landed:
         lost = ", ".join(f"{t} ({n} rows)" for t, n in summary.not_landed.items())
         console.print(
-            f"[bold red]FAIL[/bold red] — source rows not in Postgres: {lost}. Each "
-            "collided with a different Postgres row on a unique key (for assets, "
-            "the same name and version under another id), so the insert skipped it.",
+            f"[bold red]FAIL[/bold red] — source rows not in Postgres: {safe(lost)}. Each "
+            "collided with a different Postgres row, so the insert skipped it: for "
+            "assets, the same name and version under another id; for "
+            "asset_status_history, a row of another registry under the same id.",
             soft_wrap=True,
         )
         _print_mismatch_detail(summary)
@@ -236,6 +237,6 @@ def _print_mismatch_detail(summary: MigrationSummary) -> None:
         pg_count = summary.postgres_counts.get(table, 0)
         if pg_count < sqlite_count:
             console.print(
-                f"  [red]{table}[/red]: SQLite={sqlite_count} "
-                f"Postgres={pg_count}"
+                f"  [red]{safe(table)}[/red]: SQLite={safe(sqlite_count)} "
+                f"Postgres={safe(pg_count)}"
             )

@@ -93,7 +93,8 @@ def export_part11_cmd(
     s = record.summary
     console.print(
         f"\n{escape(record.standard)}  (capsule {escape(record.capsule_root[:12])}…)\n"
-        f"complete={s['complete']} partial={s['partial']} missing={s['missing']}"
+        f"complete={escape(s['complete'])} partial={escape(s['partial'])} "
+        f"missing={escape(s['missing'])}"
     )
     for field in record.fields:
         mark = _MARK.get(field.status, "?")

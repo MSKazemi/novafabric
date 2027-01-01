@@ -196,6 +196,15 @@ They are never served, because no commit names them.
   a file changed in place at the same size, nor a broken seal: only a read does.
 - Losing the index loses no evidence. The next list request rebuilds it.
 
+### Lineage
+
+**Works today (experimental).** Lineage is not part of the commit. An upload writes no lineage rows,
+with either store. `/v0/lineage/*` reads the rows in the server's `registry.db`, written by a capture
+that used the same database or by `nova lineage import`. For a run that was only uploaded, provenance
+and blast radius answer `known: false` (`known: null` to a caller limited to a workspace), so an
+empty list is not read as "nothing depends on it". Losing that database loses lineage rows, not
+capsules, and nothing rebuilds them from the bucket. A command that does is **future design**.
+
 ### What the store cannot detect
 
 - A deleted commit object reads as "not stored". A rollback of the whole bucket looks like a shorter

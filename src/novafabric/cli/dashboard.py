@@ -160,8 +160,8 @@ def apply_cmd(
     changed = sum(1 for _, was_changed, _ in results if was_changed)
     for path, was_changed, kind in results:
         state = "[green]written[/green]" if was_changed else "[dim]unchanged[/dim]"
-        console.print(f"{state} {kind} {escape(path.name)}", soft_wrap=True)
-    console.print(f"\n{len(results)} document(s), {changed} changed.")
+        console.print(f"{state} {escape(kind)} {escape(path.name)}", soft_wrap=True)
+    console.print(f"\n{len(results)} document(s), {escape(changed)} changed.")
 
 
 @dashboard_app.command("export")
@@ -201,7 +201,7 @@ def export_cmd(
             target.parent.mkdir(parents=True, exist_ok=True)
             # A name made from the identifier, in a directory, is not one the user typed.
             publish_text(target, payload, chosen=bool(out.suffix))
-            console.print(f"[green]wrote[/green] {target}")
+            console.print(f"[green]wrote[/green] {escape(target)}")
         return
     _fail_lookup(store, identifier, problem)
 
@@ -244,9 +244,9 @@ def validate_cmd(
             failures += 1
             console.print(f"[red]invalid[/red] {name}: {escape(str(exc))}")
         else:
-            console.print(f"[green]valid[/green]   {name} ({kind})")
+            console.print(f"[green]valid[/green]   {name} ({escape(kind)})")
 
     if failures:
-        console.print(f"\n{failures} of {len(paths)} file(s) invalid.")
+        console.print(f"\n{escape(failures)} of {len(paths)} file(s) invalid.")
         raise typer.Exit(code=1)
     console.print(f"\n{len(paths)} file(s) valid.")

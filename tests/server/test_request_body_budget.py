@@ -17,7 +17,7 @@ import yaml
 
 pytest.importorskip("fastapi")
 
-from novafabric.server import deps  # noqa: E402
+from novafabric.server import api_keys, body_budget, deps  # noqa: E402
 from novafabric.server.app import create_app  # noqa: E402
 from novafabric.server.config import ServerConfig, load_config  # noqa: E402
 
@@ -468,6 +468,60 @@ def test_an_over_cap_body_is_still_413_while_the_server_is_busy(tmp_path: Path) 
     asyncio.run(scenario())
 
 
+# ---------- one caller's share ----------
+
+
+def _key(tmp_path: Path, owner: str) -> dict[str, str]:
+    key, _ = api_keys.create_key(owner, ["admin"], actor="t", db_path=tmp_path / "server.db")
+    return {"authorization": f"Bearer {key}", "content-type": "application/json"}
+
+
+@pytest.mark.parametrize("declared", [True, False])
+def test_one_caller_cannot_take_the_whole_total(tmp_path: Path, declared: bool) -> None:
+    async def scenario() -> None:
+        app = _app(tmp_path)
+        one, other = _key(tmp_path, "one"), _key(tmp_path, "other")
+        share = BUDGET * 3 // 4
+        first = await _holding(app, BULK, one, 5 * KIB)
+
+        # The total has room for it; the caller's share has not.
+        if declared:
+            second = await _Call(app, BULK, one, declared=3 * KIB).answered()
+        else:
+            second = await _Call(app, BULK, one).finish(_bulk(3 * KIB))
+
+        assert second.status == 503
+        assert second.body["error"]["details"]["limit_bytes"] == share
+        assert "this caller" in second.body["error"]["message"]
+        assert (await _served(app, BULK, other, _bulk(3 * KIB))).status != 503
+
+        assert (await first.finish()).status != 503
+        assert (await _served(app, BULK, one, _bulk(3 * KIB))).status != 503
+
+    asyncio.run(scenario())
+
+
+def test_a_callers_only_request_is_not_held_to_the_share(tmp_path: Path) -> None:
+    async def scenario() -> None:
+        app = _app(tmp_path)
+        one = _key(tmp_path, "one")
+
+        assert (await _served(app, BULK, one, _bulk(CAP))).status != 503
+
+    asyncio.run(scenario())
+
+
+def test_the_local_token_has_no_share(tmp_path: Path) -> None:
+    async def scenario() -> None:
+        app = _app(tmp_path)
+        first = await _holding(app, BULK, JSON, 5 * KIB)
+
+        assert (await _served(app, BULK, JSON, _bulk(3 * KIB))).status != 503
+        assert (await first.finish()).status != 503
+
+    asyncio.run(scenario())
+
+
 # ---------- settings ----------
 
 
@@ -513,6 +567,46 @@ def test_a_negative_budget_is_refused(name: str, monkeypatch: pytest.MonkeyPatch
 
     with pytest.raises(ValueError, match="max_inflight"):
         ServerConfig()
+
+
+# ---------- a sender that stops ----------
+
+
+def test_a_body_that_stops_arriving_gives_its_room_back(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(body_budget, "BODY_IDLE_S", 0.2)
+
+    async def scenario() -> None:
+        app = _app(tmp_path)
+        stalled = await _holding(app, BULK, JSON, 6 * KIB)
+
+        await stalled.answered()
+
+        assert stalled.status == 503
+        assert stalled.body["error"]["code"] == "body_stalled"
+        assert (await _served(app, BULK, JSON, _bulk(6 * KIB))).status != 503
+
+    asyncio.run(scenario())
+
+
+def test_a_body_that_keeps_arriving_is_not_timed_as_a_whole(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(body_budget, "BODY_IDLE_S", 2.0)
+
+    async def scenario() -> None:
+        app = _app(tmp_path)
+        call = await _holding(app, BULK, JSON, KIB)
+        for _ in range(3):
+            await asyncio.sleep(0.8)  # together longer than the idle limit
+            await call.feed(b" " * KIB)
+
+        await call.finish()
+
+        assert call.status != 503
+
+    asyncio.run(scenario())
 
 
 # ---------- with rate limits ----------

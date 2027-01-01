@@ -142,7 +142,8 @@ def export_retention_cmd(
     s = att.summary
     console.print(
         f"Retention posture ({escape(att.regime)})  registry: {escape(att.registry or '-')}   "
-        f"complete={s['complete']} partial={s['partial']} missing={s['missing']}"
+        f"complete={escape(s['complete'])} partial={escape(s['partial'])} "
+        f"missing={escape(s['missing'])}"
     )
     for row in att.posture:
         console.print(_line(row.element, row.status, row.reason, indent="  "))

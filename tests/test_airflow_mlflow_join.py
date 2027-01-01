@@ -387,6 +387,25 @@ def test_missing_tries_of_a_task_loop_are_not_called_checked(
         assert [r.row.try_number for r in report.rows] == [1, 2, 3]
 
 
+def test_each_iteration_of_a_loop_joins_its_own_mlflow_run(tmp_path: Path) -> None:
+    capsules, store = _roots(tmp_path)
+    loop = evidence.Loop("0198c0de-0000-7000-8000-000000000001", 1, 1)
+    links = []
+    for iteration, mlflow_run in ((1, MLRUN), (2, OTHER_MLRUN)):
+        capsule = _capsule(capsules, _run_ids(iteration), f"i{iteration}")
+        _record(store, capsules, capsule,
+                replace(ATTEMPT, loop=replace(loop, iteration=iteration)))
+        links.append(_link(capsule, mlflow_run))
+    states = [completeness.TaskState("run", -1, 1, "success", i) for i in (1, 2, 3)]
+
+    run = mlflow_join.join_run(
+        str(store), str(capsules), links, dag_id="d", dag_run_id="r", states=states)
+
+    assert [(t.row.iteration, t.row.state, t.row.mlflow_run_id) for t in run.rows] == [
+        (1, "JOINED", MLRUN), (2, "JOINED", OTHER_MLRUN), (3, "UNKNOWN", None)]
+    assert run.missing_tries_checked is False
+
+
 def test_a_whole_run_and_a_single_task_give_the_same_rows(tmp_path: Path) -> None:
     capsules, store = _roots(tmp_path)
     first, second, shared = (_capsule(capsules, _run_ids(n), f"c{n}") for n in range(3))

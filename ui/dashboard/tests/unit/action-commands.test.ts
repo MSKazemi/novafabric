@@ -24,7 +24,7 @@ const ACTIONS: Record<string, Equivalent> = {
   submitScore: ['nova score submit', `${TABS}eval/SubmitScoreForm.tsx`],
   runQuery: ['nova query', `${TABS}AnalyticsTab.tsx`],
   saveView: ['nova view save', `${TABS}runs/RunsSavedViewsBar.tsx`],
-  deleteView: ['nova view rm', `${TABS}runs/RunsSavedViewsBar.tsx`],
+  deleteView: ['nova view rm', `${TABS}runs/SavedViewDetails.tsx`],
   validateDashboardDocument: ['nova dashboard validate', 'components/dashboard/dashboards/DashboardEditor.tsx'],
   applyDashboardDocument: ['nova dashboard apply', 'components/dashboard/dashboards/DashboardEditor.tsx'],
   costAttribute: ['nova cost attribute', 'components/dashboard/CostToolsPanel.tsx'],
@@ -51,7 +51,7 @@ const ACTIONS: Record<string, Equivalent> = {
   mintEvidenceDownloadTicket: 'part of the download itself: it makes the one-time link',
   createHold: ['nova hold create', `${TABS}HoldsTab.tsx`],
   releaseHold: ['nova hold release', `${TABS}HoldsTab.tsx`],
-  checkPolicy: ['nova policy test', `${TABS}PolicyTab.tsx`],
+  checkPolicy: 'one request checked as the form has it: no command does that (`nova policy test` runs the Rego tests)',
   issueToken: 'an access token of the running `nova serve`: no command issues one',
   revokeToken: 'an access token of the running `nova serve`: no command revokes one',
   sealVerify: ['nova seal verify', `${TABS}seal/ProposalsPanel.tsx`],
@@ -106,8 +106,17 @@ const ACTIONS: Record<string, Equivalent> = {
   ratchetRotate: ['nova seal ratchet rotate', `${TABS}seal/RatchetPanel.tsx`],
   exportSystemCard: ['nova export-system-card', `${TABS}StorageTab.tsx`],
   rebuildMetadataDb: ['nova rebuild-metadata-db', `${TABS}StorageTab.tsx`],
-  reindexRuns: 'rebuilds the run index of the running console: no command does that',
+  reindexRuns: ['nova ingest-capsule', `${TABS}infra/MaintenanceCard.tsx`],
   topologySeed: 'seeds the live topology view of the running console: no command does that',
+};
+
+/** For a button with no command: the file that says so to the person. */
+const SAID_IN: Record<string, string> = {
+  exportEvidenceCart: 'components/dashboard/EvidenceCartPanel.tsx',
+  checkPolicy: `${TABS}PolicyTab.tsx`,
+  issueToken: `${TABS}admin/TokensPanel.tsx`,
+  revokeToken: `${TABS}admin/TokensPanel.tsx`,
+  topologySeed: `${TABS}infra/MaintenanceCard.tsx`,
 };
 
 /** The helpers of `lib/api.ts` that send a POST or a DELETE. */
@@ -139,6 +148,12 @@ describe('every write of the console', () => {
   it('has a CLI equivalent or a reason for none', () => {
     expect(WRITES.filter((name) => !(name in ACTIONS))).toEqual([]);
     expect(Object.keys(ACTIONS).filter((name) => !WRITES.includes(name))).toEqual([]);
+  });
+
+  it('says on screen that there is none', () => {
+    const silent = Object.entries(SAID_IN).filter(([action, file]) =>
+      typeof ACTIONS[action] !== 'string' || !/<NoCliCommand\b|No CLI command/.test(readFileSync(join(SRC, file), 'utf8')));
+    expect(silent).toEqual([]);
   });
 
   it('shows the command where the action is', () => {

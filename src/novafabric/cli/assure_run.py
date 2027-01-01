@@ -86,7 +86,7 @@ def record(
         )
     else:
         emit_json(json.dumps(payload))
-    err_console.print(f"[dim]{HONESTY_LINE}[/dim]")
+    err_console.print(f"[dim]{escape(HONESTY_LINE)}[/dim]")
 
 
 @app.command("check")
@@ -125,10 +125,10 @@ def check(
         raise typer.Exit(2) from exc
 
     emit_json(json.dumps(verdict.model_dump()))
-    err_console.print(f"[dim]{HONESTY_LINE}[/dim]")
+    err_console.print(f"[dim]{escape(HONESTY_LINE)}[/dim]")
     if verdict.overdue:
         err_console.print(
             f"[red]overdue:[/red] {escape(verdict.schedule_id)} was due "
-            f"{escape(str(verdict.next_due))}, {verdict.late_by_seconds}s ago"
+            f"{escape(str(verdict.next_due))}, {escape(verdict.late_by_seconds)}s ago"
         )
         raise typer.Exit(1)

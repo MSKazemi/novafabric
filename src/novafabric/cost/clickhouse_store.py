@@ -60,12 +60,28 @@ def require_clickhouse_connect() -> None:
         ) from exc
 
 
+def connection_target(url: str) -> dict[str, Any]:
+    """Host, port and TLS for a ClickHouse URL.
+
+    ``clickhouse_connect`` is given these, not the URL, so it does not see the scheme:
+    without ``secure`` it uses TLS on ports 443 and 8443 only.
+    """
+    p = urlparse(url)
+    secure = p.scheme in ("https", "clickhouses")
+    target: dict[str, Any] = {
+        "host": p.hostname or "localhost",
+        "port": p.port or (8443 if secure else 8123),
+    }
+    if secure:
+        target["secure"] = True
+    return target
+
+
 def _parse_url(url: str) -> dict[str, Any]:
     """Parse NOVA_CLICKHOUSE_URL into clickhouse_connect kwargs."""
     p = urlparse(url)
     return {
-        "host": p.hostname or "localhost",
-        "port": p.port or 8123,
+        **connection_target(url),
         "username": p.username or "default",
         "password": p.password or "",
         "database": (p.path or "/nova").lstrip("/") or "nova",

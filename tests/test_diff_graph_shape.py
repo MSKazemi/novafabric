@@ -321,3 +321,49 @@ def test_document_roundtrips_through_model(tmp_path: Path) -> None:
     doc = compare_graph_shapes(a, b).to_document()
     assert GraphShapeDiff.model_validate(doc).to_document() == doc
     assert doc["version"] == gs.GRAPH_SHAPE_VERSION
+
+
+def _sibling_run(root: Path, name: str, *, model_at: int, tools_at: dict[str, int]) -> Path:
+    """One agent span holding a model call and tool calls with no link between them."""
+    cap = root / name
+    cap.mkdir()
+    (cap / "capsule.json").write_text(json.dumps({"run_id": name}), encoding="utf-8")
+    _jsonl(cap / "trace.jsonl", [{"span_id": "s1", "parent_span_id": None, "name": "agent.turn"}])
+    _jsonl(
+        cap / "model-calls.jsonl",
+        [
+            {
+                "model_call_id": "m1",
+                "parent_span_id": "s1",
+                "gen_ai.request.model": "m",
+                "started_at": f"2026-05-07T10:00:00.{model_at:03d}Z",
+            }
+        ],
+    )
+    _jsonl(
+        cap / "tool-calls.jsonl",
+        [
+            {
+                "tool_call_id": f"t-{tool}",
+                "parent_span_id": "s1",
+                "agent_call_id": None,
+                "tool_name": tool,
+                "started_at": f"2026-05-07T10:00:00.{at:03d}Z",
+            }
+            for tool, at in tools_at.items()
+        ],
+    )
+    return cap
+
+
+def test_order_between_a_model_call_and_a_tool_call_is_not_in_the_shape(tmp_path: Path) -> None:
+    # A documented limit of the gate, pinned so that changing it is a decision.
+    a = _sibling_run(tmp_path, "a", model_at=100, tools_at={"git": 200})
+    b = _sibling_run(tmp_path, "b", model_at=300, tools_at={"git": 200})
+    assert compare_graph_shapes(a, b).status == "same_shape"
+
+
+def test_start_order_of_two_sibling_tool_calls_is_in_the_shape(tmp_path: Path) -> None:
+    a = _sibling_run(tmp_path, "a", model_at=100, tools_at={"git": 200, "grep": 300})
+    b = _sibling_run(tmp_path, "b", model_at=100, tools_at={"git": 300, "grep": 200})
+    assert compare_graph_shapes(a, b).status == "shape_changed"

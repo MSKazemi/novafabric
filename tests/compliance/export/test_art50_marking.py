@@ -123,3 +123,45 @@ class TestDualLayerReceipt:
         assert verify_synthid_assertion(receipt.c2pa_manifest) is not None
         # Layer 2: the Art. 50 marking log.
         assert len(receipt.marking_log.events) == 1
+
+
+def _claim_manifest(assertions: object) -> dict:
+    return {"active_manifest": "m", "manifests": {"m": {"assertions": assertions}}}
+
+
+@pytest.mark.parametrize(
+    "data",
+    [{}, {"present": None}, {"present": "false"}, {"present": 0}, [], None],
+    ids=["no-verdict", "null", "text", "number", "list", "no-data"],
+)
+def test_a_claim_without_a_true_or_false_verdict_is_not_read_as_one(data: object) -> None:
+    manifest = _claim_manifest([{"label": SYNTHID_PRESENCE_LABEL, "data": data}])
+
+    assert verify_synthid_assertion(manifest) is None
+
+
+@pytest.mark.parametrize(
+    "manifest",
+    [
+        _claim_manifest(None),
+        _claim_manifest(["x"]),
+        {"active_manifest": "m", "manifests": {"m": []}},
+        {"active_manifest": {"a": 1}, "manifests": {}},
+    ],
+    ids=["no-list", "entry-not-object", "manifest-not-object", "id-not-text"],
+)
+def test_a_malformed_manifest_holds_no_claim(manifest: dict) -> None:
+    assert verify_synthid_assertion(manifest) is None
+
+
+def test_a_claim_with_a_verdict_is_read_past_one_without() -> None:
+    manifest = _claim_manifest(
+        [
+            {"label": SYNTHID_PRESENCE_LABEL, "data": {}},
+            {"label": SYNTHID_PRESENCE_LABEL, "data": {"present": False, "detector": "d"}},
+        ]
+    )
+
+    claim = verify_synthid_assertion(manifest)
+
+    assert claim is not None and (claim.present, claim.detector) == (False, "d")

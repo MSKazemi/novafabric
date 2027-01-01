@@ -75,7 +75,7 @@ describe('system card export preview', () => {
     expect(dialog).toHaveTextContent('one is created now and kept, also when the card then cannot be built');
     expect(dialog).toHaveTextContent('writes no card file. This page offers the signed card and the public key for download');
     expect(dialog).toHaveTextContent('The attempt is recorded in the dashboard audit log, also when it is refused or fails');
-    expect(dialog).toHaveTextContent('nova export-system-card CAPSULE_DIR --output system-card.intoto.json');
+    expect(dialog).toHaveTextContent("nova export-system-card '<capsule_dir>' --output system-card.intoto.json");
 
     fireEvent.click(within(dialog).getByRole('button', { name: 'Cancel' }));
     expect(exportSystemCard).not.toHaveBeenCalled();

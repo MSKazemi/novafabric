@@ -114,26 +114,67 @@ class TestInferLoggingEventTypes:
         (d / "model-calls.jsonl").write_bytes(body + b'\n{"model": "m"}\n')
         assert "output_record" in infer_logging_event_types({}, d)
 
-    def test_human_review_event_detected(self, tmp_path: Path) -> None:
+    @pytest.mark.parametrize("action", ["approved", "rejected"])
+    def test_a_recorded_decision_is_a_human_review(self, tmp_path: Path, action: str) -> None:
         d = _make_capsule(tmp_path, "run-004", "2024-01-01T00:00:00Z")
-        (d / "tool-calls.jsonl").write_text(
-            json.dumps({"tool_name": "human_approval", "approved": True}) + "\n"
+        (d / "human_approvals.jsonl").write_text(
+            json.dumps({"approver_id": "alice", "action": action}) + "\n"
         )
-        meta = yaml.safe_load((d / "capsule.yaml").read_text())
-        types = infer_logging_event_types(meta, d)
-        assert "human_review_event" in types
+        unverified: list[dict[str, str]] = []
+        assert "human_review_event" in infer_logging_event_types({}, d, unverified=unverified)
+        assert unverified == []
+
+    @pytest.mark.parametrize("action", ["proposed", "bypassed"])
+    def test_a_record_with_no_decision_is_not_a_review(
+        self, tmp_path: Path, action: str
+    ) -> None:
+        d = _make_capsule(tmp_path, "run-009", "2024-01-01T00:00:00Z")
+        (d / "human_approvals.jsonl").write_text(
+            json.dumps({"approver_id": "alice", "action": action}) + "\n"
+        )
+        unverified: list[dict[str, str]] = []
+        assert "human_review_event" not in infer_logging_event_types(
+            {}, d, unverified=unverified
+        )
+        assert unverified == []
+
+    def test_a_stated_approval_is_listed_and_not_counted(self, tmp_path: Path) -> None:
+        d = _make_capsule(tmp_path, "run-010", "2024-01-01T00:00:00Z")
+        (d / "human_approvals.jsonl").write_text(
+            json.dumps(
+                {"approver_id": "alice", "action": "approved", "stated_by": "otlp-sender"}
+            )
+            + "\n"
+        )
+        unverified: list[dict[str, str]] = []
+        assert "human_review_event" not in infer_logging_event_types(
+            {}, d, unverified=unverified
+        )
+        assert unverified == [{"event_type": "human_review_event", "basis": "stated_by_sender"}]
 
     @pytest.mark.parametrize(
         "tool_name",
-        ["human", "ask_human", "HumanReview", "human-in-the-loop", "mcp__ops__human_approval"],
+        [
+            "human",
+            "ask_human",
+            "HumanReview",
+            "human-in-the-loop",
+            "human_approval",
+            "mcp__ops__human_approval",
+        ],
     )
-    def test_human_oversight_tool_names_are_detected(
+    def test_a_tool_name_is_a_hint_and_not_a_review(
         self, tmp_path: Path, tool_name: str
     ) -> None:
         d = _make_capsule(tmp_path, "run-005", "2024-01-01T00:00:00Z")
-        (d / "tool-calls.jsonl").write_text(json.dumps({"tool_name": tool_name}) + "\n")
-        meta = yaml.safe_load((d / "capsule.yaml").read_text())
-        assert "human_review_event" in infer_logging_event_types(meta, d)
+        (d / "tool-calls.jsonl").write_text(
+            json.dumps({"tool_name": tool_name, "approved": True}) + "\n"
+        )
+        unverified: list[dict[str, str]] = []
+        assert "human_review_event" not in infer_logging_event_types(
+            {}, d, unverified=unverified
+        )
+        assert unverified == [{"event_type": "human_review_event", "basis": "tool_name"}]
 
     @pytest.mark.parametrize(
         "line",
@@ -150,7 +191,11 @@ class TestInferLoggingEventTypes:
         d = _make_capsule(tmp_path, "run-006", "2024-01-01T00:00:00Z")
         (d / "tool-calls.jsonl").write_text(line + "\n")
         meta = yaml.safe_load((d / "capsule.yaml").read_text())
-        assert "human_review_event" not in infer_logging_event_types(meta, d)
+        unverified: list[dict[str, str]] = []
+        assert "human_review_event" not in infer_logging_event_types(
+            meta, d, unverified=unverified
+        )
+        assert unverified == []
 
     def test_capsule_recording_nothing_has_no_event_types(self, tmp_path: Path) -> None:
         assert infer_logging_event_types({"run_id": "x"}, tmp_path) == []

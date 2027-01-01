@@ -181,7 +181,7 @@ export default function RunFilters({
       </div>
       {filterBar}
       <div className="flex gap-2 flex-wrap" role="group" aria-label="Run status">
-        {(['all', 'running', 'success', 'failure', 'error', 'aborted'] as StatusFilter[]).map(s => (
+        {(['all', 'running', 'success', 'failure', 'partial', 'error', 'aborted'] as StatusFilter[]).map(s => (
           <button
             key={s}
             type="button"

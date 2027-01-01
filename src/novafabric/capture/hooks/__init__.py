@@ -223,13 +223,18 @@ def wire_capture_state(token: str, *, final: bool = False) -> str:
 
     Read this **before** :func:`uninstall_all`, which forgets the contention
     record so it cannot accumulate across a long-lived process. Pass ``final=True``
-    when the answer goes into a capsule: nothing more is then written to it, so the
-    marker cannot be overtaken by a later record.
+    when the answer goes into a capsule: the records of replies still unread are
+    written first, and nothing more is then written to it, so the marker cannot be
+    overtaken by a later record.
     """
     if not token:
         return "skipped-concurrent"
     capture = _lifecycle.get(token)
     if capture is not None and final:
+        # A reply still unread is recorded now: after close() its record is refused.
+        if not _locks.holding():
+            with _lifecycle.ending_unread_replies():
+                _end_open_reads([capture])
         capture.close()
         # The recorder writes to the capsule too: stop it with the writer.
         if capture.recorder and capture.owns_recorder and not capture.process_wide:
@@ -295,8 +300,8 @@ _BUILT_IN_HOOKS: tuple[tuple[str, str, str], ...] = (
     ("httpx2",     "novafabric.capture.hooks._httpx",      "Httpx2Hook"),
     ("aiohttp",    "novafabric.capture.hooks._aiohttp",    "AiohttpHook"),
     ("urllib3",    "novafabric.capture.hooks._urllib3",    "Urllib3Hook"),
-    # Records nothing: counts the model calls urllib.request makes, which no
-    # hook records, so the capsule does not read as complete.
+    # Records a POST to a registry model host; a model call to any other host is
+    # counted as dropped, so the capsule does not read as complete.
     ("urllib.request", "novafabric.capture.hooks._urllib", "UrllibHook"),
 )
 
@@ -1159,7 +1164,8 @@ def _close_capture(capture: _lifecycle.LiveCapture) -> None:
     try:
         # A whole-process capture's losses are merged by the orchestrator.
         if not capture.process_wide:
-            recorder.finalize_health()
+            if unwritten := recorder.finalize_health():
+                capture.writer.health_unwritten = unwritten
     except Exception:
         _log.warning("capture: could not write capture-health.json", exc_info=True)
     recorder.close()

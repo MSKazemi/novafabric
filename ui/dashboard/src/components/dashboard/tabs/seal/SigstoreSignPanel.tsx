@@ -11,7 +11,9 @@ import { FEATURE_EXTRAS, installCommand, useExtraState } from '../../../../lib/c
 import { FIELD_EDGE } from '../../../../lib/fieldClass';
 import ActionGateNote, { useActionAvailability } from '../../../ui/ActionGateNote';
 import { FEATURE_CAPABILITY } from '../../../../lib/featureGate';
-import { novaCommand, orPlaceholder } from '../../../../lib/shell';
+import { novaCommand, orPlaceholder, pathWord } from '../../../../lib/shell';
+import { useCapsulePath } from '../../../../lib/useCapsulePath';
+import ConfirmDialog from '../../ConfirmDialog';
 import OperationStatus from '@/components/ui/OperationStatus';
 
 export default function SigstoreSignPanel({ runIds }: { runIds: string[] }) {
@@ -32,8 +34,15 @@ export default function SigstoreSignPanel({ runIds }: { runIds: string[] }) {
   const inputClass =
     `${FIELD_EDGE} w-full text-xs rounded bg-[var(--color-bg-sunken)] px-2 py-1.5 font-mono focus:outline-none`;
 
+  // Signing publishes to a public log that keeps the entry, so it is asked first.
+  const [confirming, setConfirming] = useState(false);
+  const ask = useCallback(() => {
+    if (capsuleId.trim()) setConfirming(true);
+  }, [capsuleId]);
+
   const sign = useCallback(async () => {
     const id = capsuleId.trim();
+    setConfirming(false);
     if (!id) return;
     setLoading(true);
     setError(null);
@@ -58,8 +67,9 @@ export default function SigstoreSignPanel({ runIds }: { runIds: string[] }) {
   // signs the first of manifest.json / capsule.json / capsule.yaml it finds
   // (sigstore_signing_payload), and `nova capture` writes capsule.yaml, so that
   // is the file whose signature `nova verify --backend sigstore` will check.
+  const dir = useCapsulePath(runIds.includes(capsuleId.trim()) ? capsuleId.trim() : null);
   const cliCmd = novaCommand('nova seal sign', {
-    args: [{ literal: '<capsule_dir>/capsule.yaml' }],
+    args: [dir ? pathWord(`${dir}/capsule.yaml`) : { literal: '<capsule_dir>/capsule.yaml' }],
     options: [['--backend', 'sigstore'], ['--capsule-id', orPlaceholder(capsuleId.trim(), 'capsule_id')]],
   });
 
@@ -105,11 +115,11 @@ export default function SigstoreSignPanel({ runIds }: { runIds: string[] }) {
             suggestions={runIds}
             placeholder="01KRK8..."
             className={inputClass}
-            onEnter={blocked ? undefined : sign}
+            onEnter={blocked ? undefined : ask}
           />
         </div>
         <button
-          onClick={sign}
+          onClick={ask}
           disabled={loading || !capsuleId.trim() || blocked}
           className={clsx(
             'text-xs font-mono px-4 py-1.5 rounded border transition-colors shrink-0',
@@ -122,6 +132,15 @@ export default function SigstoreSignPanel({ runIds }: { runIds: string[] }) {
         </button>
       </div>
       <ActionGateNote availability={gate} />
+      <ConfirmDialog
+        open={confirming}
+        title="Sign with Sigstore?"
+        description={`Signing ${capsuleId.trim()} adds an entry to Sigstore's public transparency log (Rekor), with the signing identity in its certificate. The entry cannot be removed.`}
+        cliEquivalent={cliCmd}
+        confirmLabel="Sign and publish"
+        onConfirm={sign}
+        onCancel={() => setConfirming(false)}
+      />
 
       {/* CLI reference */}
       <div className="relative rounded border border-[var(--color-border)] bg-[var(--color-bg-sunken)] pl-3 pr-24 py-2">

@@ -259,6 +259,10 @@ def test_diff_changed_versions_exit_1_unified_and_json() -> None:
     unified = runner.invoke(app, ["prompt", "diff", "triage@1", "triage@2"])
     assert unified.exit_code == 1
     assert "New body" in unified.output
+    # Both sides of the diff are its output: a removed line is red, not an error.
+    changed = [line for line in unified.stdout.splitlines() if line.startswith(("-", "+"))]
+    assert any(line.startswith("-") and not line.startswith("---") for line in changed)
+    assert unified.stderr == ""
 
     structured = runner.invoke(
         app, ["prompt", "diff", "triage@1", "triage@2", "--output-format", "json"]

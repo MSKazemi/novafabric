@@ -65,7 +65,8 @@ def eval_compare_cmd(
     for label, path in (("baseline", baseline_path), ("candidate", candidate_path)):
         if not path.exists():
             err_console.print(
-                f"[red]Error: {label} file not found: {escape(str(path))}[/red]", soft_wrap=True
+                f"[red]Error: {escape(label)} file not found: "
+                f"{escape(str(path))}[/red]", soft_wrap=True
             )
             raise typer.Exit(code=1)
 

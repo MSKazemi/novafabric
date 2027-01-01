@@ -18,7 +18,7 @@ signed evidence is produced.
   the asset registry cannot).
 - How **zero-code-change capture** works via a `sitecustomize.py` loader and
   per-SDK plus wire-level hooks, and what each **capture level** stores — model
-  prompts and responses are stored at every level.
+  prompts and responses are stored at every level ([some client paths keep less](faq.md#does-a-lower-capture-level-keep-my-prompts-out-of-the-capsule)).
 - The two **replay modes** (`mocked` and experimental `intervention`), which re-execute
   the workload, and the three **capsule checks** (`forensic`, `exact` and `semantic`),
   which execute nothing — and what each one honestly promises.
@@ -116,7 +116,8 @@ The manifest schema is closed at the top level (`additionalProperties: false`), 
 `nova validate` rejects a key it does not define. It grows in two ways without a new
 top-level format: optional fields added in a schema release, and two open
 containers — `extensions` for vendor data (keys reverse-DNS-prefixed, for example
-`com.amazonaws.bedrock`, which the Bedrock AgentCore adapter writes) and `facets` for
+`com.amazonaws.bedrock` and
+`com.amazonaws.bedrock_agentcore`, which the Bedrock AgentCore adapter writes) and `facets` for
 NovaFabric-recorded evidence ([below](#evidence-facets-experimental)). Changes so far
 have been additive and optional, so older capsules stay valid; the format is not
 frozen until the v1.0 schema freeze.
@@ -392,7 +393,8 @@ were missing under capture (**works today**). It patches:
 - **httpx2** — `httpx2.Client.send` / `httpx2.AsyncClient.send`, same classification and records as `httpx` (network events carry `library: "httpx2"`). `openai` 3.x builds its default client on `httpx2`, so without this hook an OpenAI call left no transport record and no network event. Installed only when `httpx2` is importable — never a NovaFabric dependency. Under an SDK call each attempt is still a `transport` record (ADR-0305), so one call counts once. **Works today.**
 - **requests** — `requests.Session.send`, same URL-registry classification (v0.5; RFC-0001 Option C wire-level layer). Covers LangChain HTTP adapters, LlamaIndex REST clients, and any SDK that ships over `requests`.
 - **aiohttp** — `aiohttp.ClientSession._request`, async wire-level capture (v0.6 / C-3.1). Catches LangChain async paths, FastAPI agents, streaming-first SDKs. It does not record the response unless the capture runs with `NOVA_CAPTURE_LEVEL=forensic`: then, for a registry model call, the response is copied as the workload reads it, mocked replay serves it back (**experimental**; see [replay modes](architecture/replay-modes.md)) and the model-call record is written when that read ends. `NOVAFABRIC_CAPTURE_WIRE_RESPONSES=off` records no response body.
-- **urllib.request** — **not recorded** (experimental count only). A `POST` to a URL-registry model host is counted as a dropped `model-calls.jsonl` record in `capture-health.json`, `replayability.json` says `partial` (`model_call_not_recorded`) and `nova capture` says so. `http.client` used directly is not seen.
+- **OpenAI SDK calls through `with_raw_response` / `with_streaming_response`** — **experimental**, on the SDK hook's record (this is how `langchain-openai` makes its non-streaming calls). When the call is not streamed and the SDK has already read the body, the record holds the response model, token counts, finish reason and response id, and **the reply text and tool-call requests only for a run started with `NOVA_CAPTURE_LEVEL=forensic`**. A body not yet read (`with_streaming_response`) is left alone and the record says so. Mocked replay does not serve either. Works today from a checkout; not in a release yet.
+- **urllib.request** — **experimental**. A `POST` to a URL-registry model host, through `urlopen` or an opener, is recorded as a generic-wire model call with a network event (`library: "urllib"`). **Unlike the other hooks, it stores no prompt or reply text by default.** The record keeps the model, host, status, timing, token counts, roles and character counts, with keyed commitments to the content when a content-digest key already exists (capture does not create one); a query is left out of its URLs. Only a run started with `NOVA_CAPTURE_LEVEL=forensic` stores the text. The reply is copied in memory as the workload reads it, to count its tokens, and nothing is read ahead, so a reply the workload never reads is `partial`. With `NOVAFABRIC_CAPTURE_WIRE_RESPONSES=off` no reply is kept in memory or in the capsule, so no token counts are recorded. A redirect the client follows makes one record, with the final status. A file or iterable request body is not read, so such a record has no request attributes. Mocked replay does not intercept `urllib.request`: these calls are not served, so a strict replay refuses to start (`--permissive` runs it, and the call goes live unless `--hermetic` blocks it). Other methods, and a call made inside an SDK call the SDK hook records, are not recorded here. `http.client` used directly is not seen.
 - **A model call to a host the registry does not list** (a self-hosted server, a gateway, a custom `base_url`) — **not recorded** unless an SDK hook above records it, but counted the same way (**experimental**), over `httpx`, `httpx2`, `requests`, `aiohttp`, `urllib3` and `urllib.request`. `nova evidence completeness` lists it under `dropped_counts`, and with `--coverage` the stream reads `missing`. Only the count is kept: not the host, path, headers or body. A `POST` counts when its path is one only a model API uses (such as `/chat/completions` or `:generateContent`) or its JSON body names a model and its input. Two such requests ask for no answer and do not count: one to a token counter or tokenizer (a path that ends in `/messages/count_tokens`, `/responses/input_tokens`, `/tokenize` or `/detokenize`), and, on a path no model API uses, an upload of a finished call, whose body also holds the answer (`output`, `completion` or `response`) and a measured number (`latency`, `latency_ms`, `duration_ms`, or a count in `usage`). A streamed or non-JSON body on another path is not recognised, so a count of 0 does not prove there was no such call. A call through [`nova api-proxy`](user-guide.md#nova-api-proxy-experimental) running in the same capture is recorded by the proxy and does not count; a call to any other loopback address does. The last answer decides when a redirect is followed. When `urllib3` (also below `requests`) repeats a request by itself, the call counts once unless the proxy recorded every answer (a `401` or `407` that asks for credentials is not one); an SDK's own retry is a request of its own. Four cases count one missing call although the proxy recorded it: `response.next` of `requests` sent after `pickle` or the `copy` module copied it (its own `.copy()` is fine), `Session.resolve_redirects` called by hand, a `urllib` redirect handler of your own that builds the next request itself, and an answer the client looks at more than an hour after the proxy sent it. The proxy remembers at most 10,000 answers that no client has looked at (one without capture hooks never does). Past that number it is not known whether a counted call was recorded: `capture-health.json` then gives the number of such calls under `uncertain_events`, `--coverage` reads `unknown` unless there is another sign of loss, and the `replay:` line says `up to` N. To record these calls, [add the host to the registry](operator-guide.md#4-url-registry-configuration).
 - **urllib3** — `urllib3.connectionpool.HTTPConnectionPool.urlopen`, lowest-tier wire-level capture (v0.6 / C-3.2). Sits below `requests` and `boto3`; transitively covers AWS Bedrock and any SDK that uses `urllib3` directly. Layered with the higher hooks via a context-local guard so a single `requests` call records exactly once. For Bedrock `Converse` / `ConverseStream` it also records the response (copied as botocore reads it), and mocked replay serves those calls back at this layer (**experimental**; see [replay modes](architecture/replay-modes.md)). A Bedrock endpoint set with `AWS_ENDPOINT_URL_BEDROCK_RUNTIME` / `AWS_ENDPOINT_URL_BEDROCK` is detected at call time. The model id in the request path is read for bare ids, cross-region inference profiles (`us.anthropic.…`, `global.…`) and model or inference-profile ARNs alike.
 - **MCP (Model Context Protocol)** — `mcp.client.session.ClientSession.call_tool`, recording every tool invocation as a `tool-calls.jsonl` entry with `transport=mcp` and a synthesized JSON-RPC envelope (v0.5; ADR-0015 §Primary). A result the server marks `isError: true` — how MCP reports a failing tool — is recorded as `status: error` with `error.type: McpToolError` and the result kept; mocked replay returns that result, as the original call did (releases up to v0.107.0 recorded it as a success). The same holds for `nova mcp-proxy`. A round the server answers with `resultType: "input_required"` (MCP 2026-07-28 Multi Round-Trip Requests) is likewise not a success: the tool has not completed, so the round is recorded as `status: error` with `error.type: McpInputRequired` and the answer kept, and the client's retry is a record of its own. **Works today (from a checkout; not in a release yet):** an answer with `resultType: "task"` is a handle of the [MCP Tasks extension](https://tasks.extensions.modelcontextprotocol.io/specification/2026-07-28/tasks), not the tool's result, so the call is recorded as `status: error` with `error.type: McpTaskCreated` and the handle kept, whatever `status` the handle has; the later `tasks/get` requests that fetch the result are not recorded as tool calls, and mocked replay hands the handle back when the installed `mcp` SDK can represent it and otherwise raises. **Works today (from a checkout; not in a release yet):** any other `resultType` that is present (another string, or not a string) is not known to NovaFabric. The 2026-07-28 basic specification lets extensions add values and has a client treat one it does not recognise as invalid, so the call is recorded as `status: error` with `error.type: McpUnknownResultType` and the answer kept; the proxy forwards it unchanged, and mocked replay refuses the call instead of serving it, under `--permissive` too. An absent `resultType` means complete. **Works today (from a checkout; not in a release yet):** each entry of the answer's `inputRequests` and of the retry's `inputResponses` also gets an exchange record in `tool-calls.jsonl` (`kind: mcp`, `mcp_method` such as `elicitation/create`, `mcp_exchange_id`, `round`, `direction`, a `payload_digest`, and the map key in `extensions["io.novafabric.mcp_input_key"]`), from the hook and from both `nova mcp-proxy` transports (over HTTP for `tools/call` only; over stdio also `prompts/get` and `resources/read`). It is not a tool call: `tool_call_count` and replay counts leave it out, while other readers of the stream may list it as a row with no tool name. The `tool-call` schema in this checkout describes it as a record of its own; copies from earlier releases reject it. The content is in the call records and goes through the same secret redaction as tool arguments, except what a person typed, which none of the three paths stores. In the retry's recorded request each `inputResponses` entry keeps its key and its `action` (`accept`, `decline` or `cancel`), and every other field, `content` included, reads `(withheld)`; sampling and roots answers are not typed by a person and are kept. The `payload_digest` of such a response is `hmac-sha256:` followed by a digest under this installation's content-digest key (`$NOVAFABRIC_HOME/content-digest.key`, created on first use), with the key id in `extensions["io.novafabric.mcp_digest_key_id"]`, because a plain hash of a short password can be guessed; with no usable key the record has no digest. If such a retry raises, the hook records the error type with `(withheld)` as its message. There is no option to store typed values. What the server sends back is not covered: a result, an error or a `requestState` that repeats or encodes a value is stored like other server output, under secret redaction only. So is a value a workload puts into the tool's `arguments`. Mocked replay matches a retry on the tool name and arguments, so it still matches. A retry is linked to its answer by the echoed `requestState` and the request's method and parameters; when more than one open answer matches, it gets an exchange id of its own. **Works today:** mocked replay hands the answer back when the installed `mcp` SDK can represent it (`InputRequiredResult`, `mcp` 2.x) and otherwise raises. Consumers that count non-success tool calls count one for each such round, also when the retry succeeds. **Works today — fail-open:** the hooked call returns, or raises, exactly what the un-hooked call would have. If the record cannot be built or written (a full disk, a removed capsule directory, a response object whose attributes raise), the record is dropped — never reported as a tool error — and the workload continues. The loss is counted (`MCPHook.dropped_records` and the capture's in-process drop counter) and logged once as a structured warning (`nova_event=capture.record_dropped`, exception type only). Under `nova capture` the hook runs in the workload's own process; that process hands its drop counts to `nova capture` when it exits, and they land in the capsule's `capture-health.json` under `sources.workload` (a process that ends with `os._exit` or is killed hands off nothing).
@@ -479,14 +481,35 @@ records. See [Model-call record roles](architecture/run-capsule.md#model-call-re
   partly read, without a `close`, is recorded the same way when Python collects it. So is one
   read to its last byte without the read that reports the end. A process that is killed by a
   signal or leaves through `os._exit` runs no exit handler: these records are lost.
+  Under `@agent` and the framework adapters, a record written this way because the capture
+  ended holds no prompt or reply text unless the run started at `NOVA_CAPTURE_LEVEL=forensic`
+  (**works today from a checkout; not in a release yet**: earlier, the record was refused and
+  only counted as dropped).
+- **A very long streamed reply is recorded from its start.** The OpenAI, Anthropic and Ollama
+  hooks keep at most 8 Mi characters of one streamed reply (text, thinking and tool
+  arguments). The workload still receives every chunk. A longer reply's record carries
+  `io.novafabric.response_truncated`, a tool call whose arguments did not fit is recorded
+  as unparsed rather than with empty arguments, and a mocked replay that serves the record
+  warns that the reply is incomplete. A part the limit cut is redacted first and also loses its
+  last 64 Ki characters, so that a secret cut in two leaves no start behind. A Responses API stream that reached its final event
+  is recorded whole, from the provider's own final object.
+- **A streamed reply that was not finished loses its unfinished last word.** When a stream
+  breaks, or you stop reading before the provider finished the reply, its end can be the start
+  of a secret that no redaction rule recognizes. That happens to the records of the OpenAI,
+  Anthropic, Ollama and Bedrock hooks and of `nova api-proxy`: a last word of more than three
+  characters is left out unless it reads as an ordinary word and no name such as `password`
+  or `token` stands just before it. Before the cut, the text is redacted. The record carries
+  `io.novafabric.response_truncated` and a mocked replay warns that the reply is incomplete. A
+  secret that holds spaces keeps the words before its last one, and the bodies the generic
+  wire hooks keep byte for byte are not cut.
 - **A stream that breaks part-way is a failed call.** When reading a response body raises,
   the record says `status: "error"` with an `error` block naming the exception and
   `io.novafabric.stream_failed: true`, whatever the HTTP status was. This holds for
-  `httpx`/`httpx2`, `requests`, `urllib3` and `aiohttp`, also when the body is not stored.
+  `httpx`/`httpx2`, `requests`, `urllib3`, `aiohttp` and `urllib.request`, also when the body is not stored.
   (Ollama and Bedrock records keep their own `error` block and may not carry the marker.)
   A workload that stops reading early, or cancels its own task, is not a provider error.
   Not covered:
-  - `urllib.request` calls (only counted) and `http.client` used directly (not seen);
+  - `http.client` used directly (not seen);
   - gRPC and websocket clients;
   - the per-attempt transport records under an OpenAI or Anthropic SDK call: they keep the
     HTTP status, and the SDK's own record carries the failure;
@@ -580,17 +603,19 @@ SDK run). Code that records outside any run reads them when it records.
 | `minimal` | Nothing: same behaviour as `standard` | a metadata-only capture |
 | `standard` (default) | Adapter, tool-hook and `record` façade paths keep digests, not payloads. An adapter or `@agent` run that fails records the error type, not the exception message | redacted model-call content |
 | `forensic` | Those paths also keep payloads (tool arguments and results, state, documents, A2A task input and result, the exception message of a failed adapter or `@agent` run) — which mocked replay needs to serve `record.tool` and framework tools. Anthropic SDK capture also stores `thinking` and other non-text, non-tool reply blocks; also `aiohttp` model-call response bodies (experimental) | — |
-| `air_gapped` | Same as `forensic`, without the Anthropic reply blocks and `aiohttp` response bodies. Refuses connections to the public Sigstore services only ([exact scope](ops/air-gapped-install.md#what-air_gapped-does-and-does-not-block)) | blocking other external network calls |
+| `air_gapped` | Same as `forensic`, without the Anthropic reply blocks, `aiohttp` response bodies and `urllib.request` text. Refuses connections to the public Sigstore services only ([exact scope](ops/air-gapped-install.md#what-air_gapped-does-and-does-not-block)) | blocking other external network calls |
 
 **No level keeps prompts out of a capsule.** Model-call capture writes the full
-request messages and the response text to `model-calls.jsonl` at every level (the one
-exception: `aiohttp` response text is stored only at `forensic`),
+request messages and the response text to `model-calls.jsonl` at every level (the
+exceptions: `aiohttp` response text, and both texts of a `urllib.request` call, are stored
+only at `forensic`, and a direct `urllib3` call stores no reply unless it is a Bedrock
+`Converse` call),
 including `minimal`; mocked replay serves those recorded responses. Since v0.109.0
 responses of every model-provider host in the URL registry are stored as well
 (experimental); `NOVAFABRIC_CAPTURE_WIRE_RESPONSES=off` stops storing those HTTP-layer
 response bodies (the dedicated OpenAI, Anthropic, Ollama and Bedrock surfaces are not
 affected, and a strict replay then refuses those calls). Request messages are stored
-either way. MCP tool calls are stored in full at every level too: the arguments, the result
+either way (`urllib.request` calls: only at `forensic`). MCP tool calls are stored in full at every level too: the arguments, the result
 and the error text of each `tools/call` go to `tool-calls.jsonl`, from the client hook and from
 `nova mcp-proxy` (values a person typed into an MCP elicitation are left out). The digests of
 the `standard` row apply to `record.tool` and framework tools, not to MCP.
@@ -689,7 +714,7 @@ Before a capsule is finalized, `SecretScannerV0` scans every capsule file agains
 `gitleaks-core-v0` rule pack — LLM provider keys (Anthropic, OpenAI, HuggingFace,
 Replicate, Langfuse, and others), since v0.105.0 AWS and GitHub credentials, and since
 v0.111.0 the password in a `user:password@` URL, and private keys, JWTs, bearer tokens and
-more vendor tokens (40 rules in pack 0.15.10; pack 0.14.0 added the value after a name such as `api_key=` or `password:`). Detected
+more vendor tokens (65 rules in pack 0.15.11; pack 0.14.0 added the value after a name such as `api_key=` or `password:`). Detected
 values are redacted in-place as `[REDACTED:rule-id]`. The scan is pattern-based: formats it does not detect (keys
 without a known shape or a name before them, passwords of only letters, …) are listed in
 [the Run Capsule reference](architecture/run-capsule.md). In one field, the `signature` of an
@@ -1627,7 +1652,8 @@ You now have the vocabulary NovaFabric is built on:
   **future design**.
 - **Capture levels** — `NOVA_CAPTURE_LEVEL` changes what tool, adapter and `record`
   paths keep; model prompts, response text and MCP tool arguments and results are
-  stored at every level, Anthropic `thinking` blocks only at `forensic`.
+  stored at every level, Anthropic `thinking` blocks and `urllib.request` prompts and
+  replies only at `forensic`.
 - **Local and server mode** — local mode needs nothing but the CLI; `nova serve`
   and `nova server start` are experimental and additive.
 

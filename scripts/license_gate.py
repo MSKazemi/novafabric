@@ -342,6 +342,17 @@ def evaluate(
     for item in resolved:
         declaration = declarations.get(_normalize(item.package))
 
+        # Tier D is forbidden outright (ADR-0024 §Tier D). It is judged on what the
+        # installed distribution says, before any declaration: a declaration was
+        # written for an earlier release, and must not carry a later one that
+        # added a field-of-use restriction.
+        if item.tier == "D":
+            blocking.append(
+                f"Tier D (forbidden by ADR-0024 — field-of-use restriction): {item.label}"
+                + ("  [declaration ignored — Tier D has no waiver path]" if declaration else "")
+            )
+            continue
+
         # A declaration states the human-verified license and overrides the
         # distribution's own metadata, which is sometimes simply wrong (owlrl
         # ships the W3C permissive license but classifies itself
@@ -355,14 +366,6 @@ def evaluate(
                 noted.append(
                     f"declared A (metadata corrected): {item.label} — {declaration.justification}"
                 )
-            continue
-        # Tier D is forbidden outright (ADR-0024 §Tier D) — the one verdict no
-        # declaration can reach, because "D" is not a declarable tier.
-        if tier == "D":
-            blocking.append(
-                f"Tier D (forbidden by ADR-0024 — field-of-use restriction): {item.label}"
-                + ("  [declaration ignored — Tier D has no waiver path]" if declaration else "")
-            )
             continue
         # Tier B, C, or unknown: allowed only when declared. Tier C additionally
         # required a migration path at load time.

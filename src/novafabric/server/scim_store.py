@@ -30,9 +30,10 @@ Schema:
         scim_request_id TEXT
     )
     CREATE TABLE IF NOT EXISTS scim_user_tombstones (
-        user_name  TEXT PRIMARY KEY,  -- RBAC subject of a hard-deleted User
-        user_id    TEXT NOT NULL,     -- the deleted SCIM id (provenance)
-        deleted_at TEXT NOT NULL      -- RFC 3339 UTC
+        user_name   TEXT PRIMARY KEY,  -- RBAC subject of a hard-deleted User
+        user_id     TEXT NOT NULL,     -- the deleted SCIM id (provenance)
+        deleted_at  TEXT NOT NULL,     -- RFC 3339 UTC
+        external_id TEXT               -- the deleted User's externalId, if it had one
     )
 
 A tombstone keeps a hard-deleted subject blocked: without it a DELETE left no
@@ -50,7 +51,7 @@ import sqlite3
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 from novafabric._stored_record import StoredRecordError, reading_stored_record, stored_json
 from novafabric.capture._ulid import new_ulid
@@ -100,9 +101,10 @@ CREATE TABLE IF NOT EXISTS scim_group_role_grants (
     PRIMARY KEY (subject, role)
 );
 CREATE TABLE IF NOT EXISTS scim_user_tombstones (
-    user_name  TEXT PRIMARY KEY,
-    user_id    TEXT NOT NULL,
-    deleted_at TEXT NOT NULL
+    user_name   TEXT PRIMARY KEY,
+    user_id     TEXT NOT NULL,
+    deleted_at  TEXT NOT NULL,
+    external_id TEXT
 );
 """
 
@@ -151,8 +153,24 @@ def _get_conn(
     if for_display:
         conn.text_factory = shown_text
     conn.executescript(_DDL)
+    _add_tombstone_external_id(conn)
     conn.commit()
     return conn
+
+
+def _tombstone_columns(conn: sqlite3.Connection) -> set[str]:
+    return {row[1] for row in conn.execute("PRAGMA table_info(scim_user_tombstones)")}
+
+
+def _add_tombstone_external_id(conn: sqlite3.Connection) -> None:
+    """An older registry has the tombstone table without ``external_id``."""
+    if "external_id" in _tombstone_columns(conn):
+        return
+    try:
+        conn.execute("ALTER TABLE scim_user_tombstones ADD COLUMN external_id TEXT")
+    except sqlite3.OperationalError as exc:  # another connection added it first
+        if "duplicate column" not in str(exc):
+            raise
 
 
 def _stored_emails(user_id: str, stored: str | None) -> list[dict[str, Any]]:
@@ -360,7 +378,13 @@ def is_deprovisioned(user_name: str, *, db_path: Path | None = None) -> bool:
     spec, "Deactivation semantics": a credential issued to a de-provisioned
     subject MUST fail validation). A hard DELETE leaves a tombstone row, so a
     deleted subject stays blocked until a User with that ``userName`` is
-    created again. Read-only: it never creates the SCIM tables, so a registry
+    created again.
+
+    A subject that is no stored ``userName`` is also matched against ``externalId``:
+    an identity provider may put that value in ``sub``, and roles and API keys are
+    then given to it. See :func:`_external_id_deprovisioned`.
+
+    Read-only: it never creates the SCIM tables, so a registry
     that never saw SCIM answers False with no schema change, and a registry
     from before the tombstone table answers from ``scim_users`` alone. Store
     errors propagate — the caller fails closed.
@@ -395,12 +419,43 @@ def is_deprovisioned_in(conn: sqlite3.Connection, user_name: str) -> bool:
         is not None
     ):
         return True
-    if "scim_users" not in tables:
+    if "scim_users" in tables:
+        row = conn.execute(
+            "SELECT active FROM scim_users WHERE user_name = ?", (user_name,)
+        ).fetchone()
+        if row is not None:  # a stored userName decides for itself
+            return not bool(row[0])
+    return _external_id_deprovisioned(conn, user_name, tables)
+
+
+def _external_id_deprovisioned(
+    conn: sqlite3.Connection, external_id: str, tables: set[Any]
+) -> bool:
+    """True when every user known under *external_id* is inactive or deleted.
+
+    An active user with this ``externalId`` wins, so an identity provider that
+    deletes a user and creates it again under another ``userName`` does not
+    stay blocked. An empty value matches nothing.
+    """
+    if not external_id:
         return False
-    row = conn.execute(
-        "SELECT active FROM scim_users WHERE user_name = ?", (user_name,)
-    ).fetchone()
-    return row is not None and not bool(row[0])
+    if "scim_users" in tables:
+        active = [
+            bool(row[0])
+            for row in conn.execute(
+                "SELECT active FROM scim_users WHERE external_id = ?", (external_id,)
+            )
+        ]
+        if active:
+            return not any(active)
+    if "scim_user_tombstones" not in tables or "external_id" not in _tombstone_columns(conn):
+        return False
+    return (
+        conn.execute(
+            "SELECT 1 FROM scim_user_tombstones WHERE external_id = ?", (external_id,)
+        ).fetchone()
+        is not None
+    )
 
 
 def delete_user(user_id: str, *, db_path: Path | None = None) -> bool:
@@ -412,14 +467,14 @@ def delete_user(user_id: str, *, db_path: Path | None = None) -> bool:
     conn = _get_conn(db_path)
     try:
         row = conn.execute(
-            "SELECT user_name FROM scim_users WHERE id = ?", (user_id,)
+            "SELECT user_name, external_id FROM scim_users WHERE id = ?", (user_id,)
         ).fetchone()
         if row is None:
             return False
         conn.execute(
-            "INSERT OR REPLACE INTO scim_user_tombstones (user_name, user_id, deleted_at)"
-            " VALUES (?, ?, ?)",
-            (row["user_name"], user_id, _now()),
+            "INSERT OR REPLACE INTO scim_user_tombstones"
+            " (user_name, user_id, deleted_at, external_id) VALUES (?, ?, ?, ?)",
+            (row["user_name"], user_id, _now(), row["external_id"]),
         )
         cursor = conn.execute("DELETE FROM scim_users WHERE id = ?", (user_id,))
         conn.commit()
@@ -428,7 +483,9 @@ def delete_user(user_id: str, *, db_path: Path | None = None) -> bool:
         conn.close()
 
 
-def block_user_name(user_name: str, *, db_path: Path | None = None) -> None:
+def block_user_name(
+    user_name: str, *, external_id: str | None = None, db_path: Path | None = None
+) -> None:
     """Tombstone *user_name*, so that its credentials are refused, without storing a User.
 
     For an inactive create under a name that no new user may have: offline tokens and API keys
@@ -437,9 +494,9 @@ def block_user_name(user_name: str, *, db_path: Path | None = None) -> None:
     conn = _get_conn(db_path)
     try:
         conn.execute(
-            "INSERT OR REPLACE INTO scim_user_tombstones (user_name, user_id, deleted_at)"
-            " VALUES (?, ?, ?)",
-            (user_name, f"refused:{new_ulid()}", _now()),
+            "INSERT OR REPLACE INTO scim_user_tombstones"
+            " (user_name, user_id, deleted_at, external_id) VALUES (?, ?, ?, ?)",
+            (user_name, f"refused:{new_ulid()}", _now(), external_id),
         )
         conn.commit()
     finally:
@@ -835,6 +892,67 @@ def last_admin_stranded(
         for a in rbac_store.list_assignments(db_path=db_path)
     )
     return None if remaining else losing[0]
+
+
+def admin_locked_out_by(
+    *,
+    user_id: str | None,
+    user_name: str,
+    external_id: str | None,
+    after: Literal["active", "inactive", "deleted"],
+    db_path: Path | None = None,
+) -> str | None:
+    """The admin subject a user change would leave without any admin, else None.
+
+    *after* is the state the user (*user_id*, None for one not stored) would be in.
+    Revoking the roles of *user_name* is not all that state does: it also decides for
+    an admin role given to the ``externalId``. So the change is written, the admin
+    subjects are asked of :func:`is_deprovisioned_in`, and it is rolled back.
+    """
+    from novafabric.server import rbac_store
+
+    admins = [
+        a["subject"]
+        for a in rbac_store.list_assignments(db_path=db_path)
+        if a["role"] == "admin"
+    ]
+    if not admins:
+        return None
+    conn = _get_conn(db_path)
+    try:
+        conn.execute("BEGIN IMMEDIATE")
+        in_force = [s for s in admins if not is_deprovisioned_in(conn, s)]
+        if not in_force:
+            return None
+        if user_id is not None:
+            conn.execute("DELETE FROM scim_users WHERE id = ?", (user_id,))
+        if after == "deleted":
+            conn.execute(
+                "INSERT OR REPLACE INTO scim_user_tombstones"
+                " (user_name, user_id, deleted_at, external_id) VALUES (?, ?, ?, ?)",
+                (user_name, "trial", _now(), external_id),
+            )
+        else:
+            conn.execute("DELETE FROM scim_user_tombstones WHERE user_name = ?", (user_name,))
+            conn.execute(
+                "INSERT OR REPLACE INTO scim_users"
+                " (id, user_name, external_id, active, emails, created, last_modified)"
+                " VALUES (?, ?, ?, ?, '[]', ?, ?)",
+                (
+                    user_id or "trial",
+                    user_name,
+                    external_id,
+                    int(after == "active"),
+                    _now(),
+                    _now(),
+                ),
+            )
+        if any(not is_deprovisioned_in(conn, s) for s in in_force):
+            return None
+        return in_force[0]
+    finally:
+        conn.rollback()
+        conn.close()
 
 
 def reconcile_subject_roles(

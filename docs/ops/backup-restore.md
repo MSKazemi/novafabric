@@ -184,7 +184,9 @@ $C run --rm --no-deps -T -v ~/novafabric-backups:/backup:ro --entrypoint nova no
 $C start nova
 ```
 
-The container runs as uid 1000, which must be able to read the set (mode 0600). Up to
+The container runs as uid 1000, which must be able to read the set (mode 0600). On a host where
+your account is not uid 1000, the data directory is not yours: put `sudo` before `mv`, which
+keeps the file owned by uid 1000. Up to
 v0.122.0 this restore fails: see the next paragraph.
 
 **Client and server versions (works today).** Restore with a `pg_restore` whose major
@@ -256,7 +258,7 @@ is *checkable*:
 ```bash
 nova doctor --check-storage        # backend, schema revision, migration state
 nova seal log verify               # Merkle log integrity
-nova ledger verify <run-dir>       # accountability ledger chains, per capsule (ADR-0094)
+nova ledger verify <run-dir>       # only for capsules anchored with `nova ledger anchor`; others exit 10 (nothing to check)
 nova validate <restored-run-dir>   # spot-check capsules
 nova verify --ca-bundle <ca.crt.pem> <restored-run-dir>   # sealed capsules: seal + log inclusion
 ```
@@ -468,6 +470,38 @@ If the whole location is away (storage not mounted), the restore is not refused:
 `hold-unread-…` hold described under [Part 2](#part-2--nova-backup-tooling), which keeps deletion
 refused. Before you release that hold, add the WORM locks found there as in step 2.
 
+### 1.9 Kubernetes (Helm chart)
+
+**Status: experimental. These commands have not been run in a cluster by this repository.**
+
+The image holds `nova` and `pg_dump`, and the chart sets the variables both need. With the
+production values `/tmp` is a small in-memory or node-disk volume (1 GiB), and
+`nova backup create` collects a set in the temporary directory before it writes the archive. Point
+`TMPDIR` and the output at the data volume:
+
+```bash
+# mode: server (PostgreSQL). For mode: dashboard (SQLite), leave out `--profile pg`.
+kubectl exec deploy/<release>-novafabric -- sh -c \
+  'umask 077 && mkdir -p /data/backups /data/backup-tmp &&
+   TMPDIR=/data/backup-tmp nova backup create --profile pg -o /data/backups'
+```
+
+The data volume needs free space for the staged copy and the archive together. The command prints
+the file it wrote. A backup on the volume it protects is not a backup: copy it out, check the
+copy, then delete it from the volume. It holds every capsule and a database dump, so keep it
+private.
+
+```bash
+(umask 077 && kubectl exec deploy/<release>-novafabric -- \
+  cat /data/backups/nova-backup-<set_id>.tar.gz > nova-backup-<set_id>.tar.gz)
+nova backup verify nova-backup-<set_id>.tar.gz
+```
+
+Signing keys are not in the set (§1.4). The chart has no restore job, and a restore on Kubernetes
+has not been rehearsed: `nova restore` needs the application stopped and write access to the data
+volume. A storage snapshot of the volume plus a PostgreSQL backup from your database service is
+the other route.
+
 ## Part 2 — `nova backup` tooling
 
 Governed by [ADR-0181](../decisions.md)
@@ -530,7 +564,9 @@ published.
   one per restore (works today: a second restore in the same second adds `-02`),
   never deleted) → path-traversal-safe extraction (a set that lists one path as
   both a file and the parent of another member, such as `registries` and
-  `registries/a.db`, is refused before the home is touched) → migrations to head →
+  `registries/a.db`, is refused before the home is touched, and so is a member whose path
+  and origin do not have the form `nova backup` writes, such as a home member under
+  `external/`) → migrations to head →
   **crypto-shred replay** (every applied `CRYPTO_SHRED` in the retention
   decision log is re-applied against the restored DEK store, so shredded data
   cannot be resurrected from an older backup) → the §1.5 verification chain
@@ -675,7 +711,9 @@ files aside together with it.
   A `nova capsule delete` or API delete is an ordinary delete: the restore brings the capsule
   back. A live capsule store that holds a newer capsule under a purged id is treated like any
   other data newer than the set. A restored PostgreSQL database may hold rows for a purged
-  run again; delete them there.
+  run again; delete them there. A manifest-only restore removes the same rows from its restored
+  `registry.db`. Its `nova-metadata-rebuild.db` lists what the bucket holds, and a purge deletes
+  nothing there.
   - **Shared runs.** Lineage and metadata rows stay when another capsule in a restored store has the
     purged `run_id`, as they did at the purge. If rows stay only because a capsule's manifest does
     not say which run it has, the `capsule-erasure-replay` step names that capsule and the restore

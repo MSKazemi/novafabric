@@ -252,9 +252,12 @@ function RunsView({
     const runId = selected.run_id;
     if (secretsState?.runId === runId && !secretsState.loading) return;
     setSecretsState({ runId, proof: null, loading: true, error: null });
+    // An answer for a run the reader has left must not replace the state of the open one,
+    // which would then read as loading with nothing left to answer it.
+    const settle = (next: SecretsState) => setSecretsState(prev => (prev?.runId === runId ? next : prev));
     api.getRedactionProof(runId)
-      .then(proof => setSecretsState({ runId, proof, loading: false, error: null }))
-      .catch(e => setSecretsState({ runId, proof: null, loading: false, error: readFailureText(e) }));
+      .then(proof => settle({ runId, proof, loading: false, error: null }))
+      .catch(e => settle({ runId, proof: null, loading: false, error: readFailureText(e) }));
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [detailView, selected?.run_id, secretsReloadTick]);
 
@@ -263,9 +266,10 @@ function RunsView({
     const runId = selected.run_id;
     if (childrenState?.runId === runId && !childrenState.loading) return;
     setChildrenState({ runId, loading: true, data: null, error: null });
+    const settle = (next: ChildrenState) => setChildrenState(prev => (prev?.runId === runId ? next : prev));
     api.getRunChildren(runId)
-      .then(r => setChildrenState({ runId, loading: false, data: r, error: null }))
-      .catch(e => setChildrenState({ runId, loading: false, data: null, error: (e as Error).message }));
+      .then(r => settle({ runId, loading: false, data: r, error: null }))
+      .catch(e => settle({ runId, loading: false, data: null, error: (e as Error).message }));
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [detailView, selected?.run_id]);
 
@@ -278,9 +282,10 @@ function RunsView({
     const runId = selected.run_id;
     if (forensicsState?.runId === runId && !forensicsState.loading) return;
     setForensicsState({ runId, loading: true, data: null, error: null });
+    const settle = (next: ForensicsState) => setForensicsState(prev => (prev?.runId === runId ? next : prev));
     api.getRunForensicsTimeline(runId)
-      .then(data => setForensicsState({ runId, loading: false, data, error: null }))
-      .catch(e => setForensicsState({ runId, loading: false, data: null, error: readFailureText(e) }));
+      .then(data => settle({ runId, loading: false, data, error: null }))
+      .catch(e => settle({ runId, loading: false, data: null, error: readFailureText(e) }));
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [detailView, selected?.run_id, forensicsReadable]);
 

@@ -7,6 +7,7 @@ import time
 from datetime import datetime, timezone
 from typing import TYPE_CHECKING, Any
 
+from novafabric.capture._content_opt_in import opted_in
 from novafabric.capture._ulid import new_ulid
 from novafabric.capture.event_recorder import get_current_writer
 from novafabric.capture.hooks._fail_open import MODEL_CALLS_STREAM, exception_text, fail_open
@@ -15,11 +16,14 @@ from novafabric.capture.hooks._finish_reason import (
     canonical_finish_reason,
 )
 from novafabric.capture.hooks._lifecycle import MODEL_CALLS, tracked
+from novafabric.capture.hooks._ollama import RESPONSE_NOT_RECORDED_EXT
 from novafabric.capture.hooks._otel_genai import (
     build_record_envelope,
     extract_request_attributes,
     record_usage,
+    request_snapshot,
 )
+from novafabric.capture.hooks._raw_response import parse_raw_response, parse_raw_response_async
 from novafabric.capture.hooks._sdk_errors import (
     SDK_ERROR_EXT,
     describe_sdk_error,
@@ -27,7 +31,9 @@ from novafabric.capture.hooks._sdk_errors import (
 )
 from novafabric.capture.hooks._sdk_streams import (
     API_SURFACE_EXT,
+    OPENAI_CHAT_RAW_SURFACE,
     OPENAI_CHAT_SURFACE,
+    OPENAI_RESPONSES_RAW_SURFACE,
     OPENAI_RESPONSES_SURFACE,
     REFUSAL_EXT,
     RESPONSE_STATUS_EXT,
@@ -226,6 +232,65 @@ def responses_choice(response: Any) -> tuple[dict[str, Any] | None, int]:
     return {"index": 0, "message": message, "finish_reason": finish}, dropped
 
 
+def _parsed_reply(surface: str, parsed: Any) -> Any:
+    """*parsed* when it is a reply of *surface*, else ``None``."""
+    field = "output" if surface == "responses" else "choices"
+    return parsed if isinstance(_get(parsed, field), list) else None
+
+
+def _finish_reasons(surface: str, reply: Any) -> list[str]:
+    """One finish reason per choice, or none unless every choice delivered one."""
+    if surface == "responses":
+        choice, _ = responses_choice(reply)
+        reasons = [choice["finish_reason"]] if choice else []
+    else:
+        reasons = [
+            canonical_finish_reason("openai", str(getattr(c, "finish_reason", None) or "") or None)
+            for c in reply.choices
+        ]
+    return [r for r in reasons if r is not None] if all(r is not None for r in reasons) else []
+
+
+def _note_raw_response(
+    record: dict[str, Any], surface: str, reply: Any, *, stored: bool
+) -> None:
+    """Put a ``with_raw_response`` record on its own API surface, which no replay queue
+    serves. When the reply was parsed and is not *stored*, add what holds none of its text."""
+    extensions = record["extensions"]
+    extensions[API_SURFACE_EXT] = (
+        OPENAI_RESPONSES_RAW_SURFACE if surface == "responses" else OPENAI_CHAT_RAW_SURFACE
+    )
+    if reply is None:
+        extensions[RESPONSE_NOT_RECORDED_EXT] = (
+            "the with_raw_response / with_streaming_response body was not parsed: "
+            "streamed, not read, or not a reply"
+        )
+        return
+    if stored:
+        return
+    extensions[RESPONSE_NOT_RECORDED_EXT] = (
+        "the reply of a with_raw_response call is stored only by a run at capture "
+        "level forensic"
+    )
+    record["gen_ai.response.model"] = _get(reply, "model") or record["gen_ai.request.model"]
+    if surface == "responses" and _get(reply, "status") == "failed":
+        # The provider's code, never its message: that is the reply's own text.
+        code = _get(_get(reply, "error"), "code")
+        record["status"] = "error"
+        record["error"] = {
+            "type": str(code or "ResponseFailed"), "message": "the response failed",
+            "traceback_ref": None,
+        }
+    usage = usage_from_openai_responses if surface == "responses" else usage_from_openai
+    record_usage(record, usage(_get(reply, "usage")))
+    if reasons := _finish_reasons(surface, reply):
+        record["gen_ai.response.finish_reasons"] = reasons
+    if response_id := _get(reply, "id"):
+        record["gen_ai.response.id"] = str(response_id)
+    if found := _request_id(reply):
+        record["provider_request_id"] = found
+
+
 class OpenAIHook:
     def __init__(self, writer: "CapsuleWriter", parent_span_id: str) -> None:
         self._writer = writer
@@ -313,6 +378,7 @@ class OpenAIHook:
         # ADR-0305: every wire record written inside the SDK call (one per HTTP
         # attempt, retries included) is transport for this logical call id.
         call_id = new_ulid()
+        sent = request_snapshot(kwargs)  # before the caller can change its lists
         try:
             with sdk_call_scope(call_id):
                 response = original_bound(**kwargs)
@@ -321,7 +387,7 @@ class OpenAIHook:
             # exception, which re-raises unchanged (same object, no chaining).
             with fail_open(_HOOK, MODEL_CALLS_STREAM):
                 self._record_error(started, _now(), int((time.monotonic() - t0) * 1000),
-                                   kwargs, exc, endpoint, surface=surface, call_id=call_id)
+                                   sent, exc, endpoint, surface=surface, call_id=call_id)
             raise
         if kwargs.get("stream") is True and is_sync_stream(response):
             with fail_open(_HOOK, MODEL_CALLS_STREAM):
@@ -329,15 +395,17 @@ class OpenAIHook:
                 return RecordingStream(
                     response, acc,
                     self._on_stream_done(
-                        surface, started, t0, kwargs, endpoint, call_id, acc,
+                        surface, started, t0, sent, endpoint, call_id, acc,
                         _request_id(response),
                     ),
                     CaptureBinding.capture(self.is_live),
                 )
             return response  # the recording wrapper failed: hand back the raw stream
+        raw = is_raw_response_call(kwargs)
+        reply = parse_raw_response(response, kwargs) if raw else response
         with fail_open(_HOOK, MODEL_CALLS_STREAM):
             self._record_for(surface, started, _now(), int((time.monotonic() - t0) * 1000),
-                             kwargs, response, endpoint, call_id=call_id)
+                             sent, reply, endpoint, call_id=call_id)
         return response
 
     @tracked(MODEL_CALLS)
@@ -347,13 +415,14 @@ class OpenAIHook:
         started = _now()
         t0 = time.monotonic()
         call_id = new_ulid()
+        sent = request_snapshot(kwargs)  # before the caller can change its lists
         try:
             with sdk_call_scope(call_id):
                 response = await original_bound(**kwargs)
         except BaseException as exc:  # cancelled (CancelledError, a wait_for timeout)
             with fail_open(_HOOK, MODEL_CALLS_STREAM):
                 self._record_error(started, _now(), int((time.monotonic() - t0) * 1000),
-                                   kwargs, exc, endpoint, surface=surface, call_id=call_id)
+                                   sent, exc, endpoint, surface=surface, call_id=call_id)
             raise
         if kwargs.get("stream") is True and is_async_stream(response):
             with fail_open(_HOOK, MODEL_CALLS_STREAM):
@@ -361,15 +430,17 @@ class OpenAIHook:
                 return AsyncRecordingStream(
                     response, acc,
                     self._on_stream_done(
-                        surface, started, t0, kwargs, endpoint, call_id, acc,
+                        surface, started, t0, sent, endpoint, call_id, acc,
                         _request_id(response),
                     ),
                     CaptureBinding.capture(self.is_live),
                 )
             return response
+        raw = is_raw_response_call(kwargs)
+        reply = await parse_raw_response_async(response, kwargs) if raw else response
         with fail_open(_HOOK, MODEL_CALLS_STREAM):
             self._record_for(surface, started, _now(), int((time.monotonic() - t0) * 1000),
-                             kwargs, response, endpoint, call_id=call_id)
+                             sent, reply, endpoint, call_id=call_id)
         return response
 
     @staticmethod
@@ -408,20 +479,24 @@ class OpenAIHook:
         accumulator: Any = None,
         request_id: str | None = None,
     ) -> None:
-        if is_raw_response_call(kwargs):
-            # An HTTP response wrapper, not a parsed response: nothing to fold,
-            # so the record carries no choices and replay never serves it.
-            response = None
+        raw, reply = is_raw_response_call(kwargs), None
+        if raw:
+            # *response* is what the wrapper's own parse() gave, or nothing of use.
+            reply = _parsed_reply(surface, response)
+            # Its text was never stored before, so only the content opt-in stores it.
+            keep = reply is not None and opted_in(get_current_writer(self._writer))
+            response = reply if keep else None
         if surface == "responses":
             self._record_responses(started, finished, duration_ms, kwargs, response,
                                    endpoint, stream_info=stream_info, call_id=call_id,
                                    stream_error=stream_error, error_event=error_event,
-                                   accumulator=accumulator, request_id=request_id)
+                                   accumulator=accumulator, request_id=request_id,
+                                   raw=raw, reply=reply)
         else:
             self._record(started, finished, duration_ms, kwargs, response, "success",
                          endpoint, stream_info=stream_info, call_id=call_id,
                          stream_error=stream_error, accumulator=accumulator,
-                         request_id=request_id)
+                         request_id=request_id, raw=raw, reply=reply)
 
     def _record_responses(
         self,
@@ -438,6 +513,8 @@ class OpenAIHook:
         error_event: Any = None,
         accumulator: Any = None,
         request_id: str | None = None,
+        raw: bool = False,
+        reply: Any = None,
     ) -> None:
         choice, dropped = responses_choice(response)
         returned_failed = _get(response, "status") == "failed"
@@ -500,6 +577,8 @@ class OpenAIHook:
             record["gen_ai.response.id"] = str(response_id)
         if found := request_id or _request_id(response):
             record["provider_request_id"] = found
+        if raw:
+            _note_raw_response(record, "responses", reply, stored=response is not None)
         stamp_logical_record(record)
         get_current_writer(self._writer).append_model_call(record)
 
@@ -518,6 +597,8 @@ class OpenAIHook:
         stream_error: BaseException | None = None,
         accumulator: Any = None,
         request_id: str | None = None,
+        raw: bool = False,
+        reply: Any = None,
     ) -> None:
         choices: list[dict[str, Any]] = []
         finish_reasons: list[str | None] = []
@@ -595,6 +676,8 @@ class OpenAIHook:
             record["gen_ai.response.id"] = str(response_id)
         if found := request_id or _request_id(response):
             record["provider_request_id"] = found
+        if raw:
+            _note_raw_response(record, "chat", reply, stored=response is not None)
         stamp_logical_record(record)
         get_current_writer(self._writer).append_model_call(record)
 

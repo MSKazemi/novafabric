@@ -195,6 +195,8 @@ in the registry DB (metrics: `capsules_created`, `bytes_stored` = unpacked
 size, `api_requests` via a bounded accumulator flushed at most once per
 `usage.flush_interval_s`). Attribution order: API-key workspace binding →
 the principal's single workspace membership → the `default` workspace —
+(a key records a workspace slug: where organizations share it, the usage is the
+one of the key owner's membership, else the first by organization slug)
 recorded on each row (`attribution = key|membership|default`), so
 unattributed usage is visible, not laundered. Counting is idempotent by
 construction: a retried upload hits the 409-duplicate path, and a replayed
@@ -225,6 +227,11 @@ per-workspace metric totals, org rollups, and — for admin/auditor only — the
 `global` store-derived figures plus a `drift` block (derived minus metered).
 `drift.truncated` is `true` when the store walk stopped at its 1,000,000-entry
 budget: the derived figures, and so the drift, are then a lower bound.
+Workspaces of the same slug in different organizations have one entry each, and
+one export row each. This is worked out from the ledger; once retention prunes
+the ledger rows of a month, the counts per organization are kept in
+`usage_pruned_org_totals` for as long as the month's rollup. A month whose rows
+were pruned by an earlier version stays under one organization.
 Other principals get a **filtered** response (their membership workspaces
 only) — filtering, not 403. Accounting is best-effort relative to the
 upload: a metering failure is logged + audited and never fails the write.
@@ -378,9 +385,14 @@ all run and the strictest wins. Soft ⇒ the warning header gains an
 an additive `org` field in `details`. Alerts use the subjects
 `quota:org:<org>:<kind>` (critical) and `…:soft` (warning), so an org breach
 never deduplicates against a workspace with the same slug. An unknown org
-slug in config is refused at startup. Limit: counters are keyed by workspace
-slug and slugs are unique only within an org, so two orgs that share a
-workspace slug share one counter (assigned to the first org by slug).
+slug in config is refused at startup. Slugs are unique only within an org:
+where two orgs share a workspace slug, each org's budget counts what its own
+principals uploaded, and an upload is checked against the uploader's org alone.
+Limits: a *workspace* budget is keyed by the slug, so such workspaces share one;
+an API key bound to a shared slug whose owner is a member of neither
+organization counts toward the first org by slug; usage that an earlier release
+no longer holds in its ledger stays with the first org by slug; and a
+reconciliation books a shared slug's difference to the first org by slug.
 
 ### API-key workspace-binding enforcement (experimental, ADR-0294)
 
@@ -389,7 +401,12 @@ api_keys:
   enforce_workspace_binding: true   # env NOVAFABRIC_SERVER_API_KEYS_ENFORCE_WORKSPACE_BINDING
 ```
 
-Off by default. When on, a request authenticated by an API key **with** a
+Off by default, so a key created with `--workspace` is not limited to that
+workspace until you turn it on; an `admin` one administers the whole server.
+`nova server start` and `nova doctor --check-server` warn when unrevoked keys
+name a workspace and the setting is off.
+
+When on, a request authenticated by an API key **with** a
 workspace binding gets `403`:
 
 - `workspace_binding_invalid` — the bound workspace does not exist (or the

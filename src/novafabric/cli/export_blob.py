@@ -14,6 +14,7 @@ a deviation in ADR-0141's implementation status.
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 from typing import Annotated, Optional
 
@@ -21,6 +22,7 @@ import typer
 from rich.console import Console
 
 from novafabric._command_line import gap, nova_command
+from novafabric._safe_path import publish_bytes, publish_text
 from novafabric.cli._markup import safe as escape
 from novafabric.cli._path_arg import require_local_path
 
@@ -328,14 +330,20 @@ def export_blob_cmd(
         raise typer.Exit(code=1)
 
     manifest = result.manifest
+    # The batch is at the destination by now: a local copy that cannot be written is
+    # named after the summary, which the caller still needs.
+    unwritten: list[str] = []
     if out is not None:
-        out.parent.mkdir(parents=True, exist_ok=True)
-        import json
-
-        out.write_text(json.dumps(manifest.to_json_dict(), indent=2) + "\n")
+        text = json.dumps(manifest.to_json_dict(), indent=2) + "\n"
+        try:
+            publish_text(out, text, chosen=True, encoding=None, parents=True)
+        except OSError as exc:
+            unwritten.append(f"--out {out}: {exc.strerror or exc}")
     if public_key_out is not None:
-        public_key_out.parent.mkdir(parents=True, exist_ok=True)
-        public_key_out.write_bytes(signer.public_pem)
+        try:
+            publish_bytes(public_key_out, signer.public_pem, chosen=True)
+        except OSError as exc:
+            unwritten.append(f"--public-key-out {public_key_out}: {exc.strerror or exc}")
 
     running = [name for name, reason in selection.left_out if reason == RUNNING]
     left_out = [(name, why) for name, why in selection.left_out if why != RUNNING]
@@ -386,5 +394,9 @@ def export_blob_cmd(
         )
         for content_hash, reason in result.unlocked.items():
             err_console.print(f"  {escape(content_hash)}: {escape(reason)}", soft_wrap=True)
+    for failure in unwritten:
+        err_console.print(f"[red]Error:[/red] not written: {escape(failure)}", soft_wrap=True)
+    if unwritten:
+        raise typer.Exit(code=2)  # as for any path that cannot be written
     if left_out or result.unlocked:
         raise typer.Exit(code=1)

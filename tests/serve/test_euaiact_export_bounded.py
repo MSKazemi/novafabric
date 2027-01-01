@@ -110,12 +110,25 @@ def _tool(name: str, pad: int = 0) -> str:
     return json.dumps({"tool_name": name, "pad": "x" * pad}) + "\n"
 
 
+def _approval(pad: int = 0) -> str:
+    return (
+        json.dumps({"approver_id": "alice", "action": "approved", "pad": "x" * pad}) + "\n"
+    )
+
+
 def test_large_record_files_are_read_in_pieces_and_answered_completely(
     tmp_path: Path, largest_read: dict[str, int]
 ) -> None:
     calls = json.dumps({"pad": "x" * 1000}) + "\n"
     tools = _tool("search", 1000) * (BIG // 1000) + _tool("human_approval")
-    _run(tmp_path, {"model-calls.jsonl": calls * (BIG // 1000), "tool-calls.jsonl": tools})
+    _run(
+        tmp_path,
+        {
+            "model-calls.jsonl": calls * (BIG // 1000),
+            "tool-calls.jsonl": tools,
+            "human_approvals.jsonl": _approval(),
+        },
+    )
     body = _bounded(tmp_path)
     [record] = body["records"]
     assert {"output_record", "human_review_event"} <= set(record["logging_event_type"])
@@ -131,7 +144,7 @@ def test_a_tool_call_line_over_the_limit_is_said_not_examined(
     _run(tmp_path, {"tool-calls.jsonl": _tool("human_review", 100_000) + _tool("search")})
     body = _bounded(tmp_path)
     [record] = body["records"]
-    assert "human_review_event" not in record["logging_event_type"]
+    assert "unverified_event_types" not in record
     assert "tool-calls.jsonl" in record["not_examined"][0]
     assert "--max-diff-bytes" in record["not_examined"][0]
     assert body["incomplete_records"] == 1
@@ -139,8 +152,8 @@ def test_a_tool_call_line_over_the_limit_is_said_not_examined(
 
 
 def test_a_review_found_after_an_oversize_line_needs_no_warning(tmp_path: Path) -> None:
-    tools = _tool("search", 100_000) + _tool("human_review")
-    _run(tmp_path, {"tool-calls.jsonl": tools})
+    approvals = _approval(100_000) + _approval()
+    _run(tmp_path, {"human_approvals.jsonl": approvals})
     body = _bounded(tmp_path)
     [record] = body["records"]
     assert "human_review_event" in record["logging_event_type"]
@@ -173,7 +186,7 @@ def test_a_manifest_over_the_limit_is_listed_and_not_read(
 
 
 def test_a_local_server_with_no_limit_examines_everything(tmp_path: Path) -> None:
-    _run(tmp_path, {"tool-calls.jsonl": _tool("human_review", 100_000)})
+    _run(tmp_path, {"human_approvals.jsonl": _approval(100_000)})
     body = _export(tmp_path, loopback_bind=True)
     [record] = body["records"]
     assert "human_review_event" in record["logging_event_type"]

@@ -5,7 +5,7 @@
 export type CaptureGaps = Record<string, string>;
 
 /** The gaps that concern model and tool call records; output gaps do not. */
-const CALL_GAPS = ['wire_capture', 'in_pod_capsule_sync'];
+const CALL_GAPS = ['wire_capture', 'in_pod_capsule_sync', 'capture_health'];
 /** `manifest` says it was not read: whether calls are missing is not known. */
 const notChecked = (gaps: CaptureGaps | undefined) => Boolean(gaps?.manifest);
 

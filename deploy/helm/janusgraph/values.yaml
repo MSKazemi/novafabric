@@ -15,6 +15,14 @@ service:
   type: ClusterIP
   port: 8182
 
+# Gremlin Server asks for no password, and a client that reaches it can read and
+# change the whole graph and have the server run Groovy. By default only pods of
+# the release namespace may connect. `ingressFrom` (NetworkPolicy peers) replaces
+# that default. Enforced only if the cluster's CNI plugin implements NetworkPolicy.
+networkPolicy:
+  enabled: true
+  ingressFrom: []
+
 resources:
   requests:
     cpu: "500m"

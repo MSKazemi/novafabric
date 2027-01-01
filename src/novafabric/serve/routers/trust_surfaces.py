@@ -32,6 +32,8 @@ from fastapi import APIRouter, Depends, Request
 
 from novafabric._capsule_fs import CapsuleEntryError, read_capsule_text
 from novafabric.serve import off_loop
+from novafabric.serve.hidden_names import HiddenNames
+from novafabric.serve.shown_paths import full_paths
 
 
 def build_trust_surfaces_router(
@@ -68,7 +70,13 @@ def build_trust_surfaces_router(
             radar = await off_loop.in_thread(
                 lambda: build_trust_radar(flags_from_capsule(cdir), capsule_id=run_id)
             )
-        return radar.model_dump(mode="json")
+        body = radar.model_dump(mode="json")
+        if not full_paths(request):
+            hidden = HiddenNames()
+            body["not_covered_by_seal"] = [
+                hidden.capsule_file(path) for path in body["not_covered_by_seal"]
+            ]
+        return body
 
     @router.get("/api/runs/{run_id}/redaction-xray")
     async def get_redaction_xray(run_id: str, request: Request) -> dict[str, Any]:

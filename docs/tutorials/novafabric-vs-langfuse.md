@@ -47,8 +47,11 @@ def run_agent():
 **NovaFabric** wraps the process instead — no code changes:
 
 ```bash
-nova capture -- python agent.py
+nova capture --output-dir capsules -- python agent.py
 ```
+
+`--output-dir capsules` writes the capsule under `./capsules`, where the commands below read
+it; without it, capsules go to `~/.novafabric/capsules`.
 
 For a Python workload it patches the OpenAI and Anthropic SDKs and the MCP client,
 and records HTTP calls to known model-provider endpoints at the `httpx` /
@@ -181,7 +184,8 @@ nova lineage blast-radius local:slurm-logs/job-42819-oom@v1   # asset refs carry
 **NovaFabric** produces cryptographically signed evidence bundles:
 
 ```bash
-nova export-evidence capsules/01KR9Q2AD… --output bundle.zip --key ed25519.pem
+nova export-evidence capsules/01KR9Q2AD… --output bundle.zip \
+  --key ~/.novafabric/keys/signing_key.pem   # created once by `nova init`
 # → signed ZIP: the capsule, its lineage, signed in-toto attestations, a hash manifest
 ```
 

@@ -13,6 +13,7 @@ import { clsx } from 'clsx';
 import type { ForensicsTimeline } from '../../lib/api';
 import EmptyState from '../ui/EmptyState';
 import LoadError from '../ui/LoadError';
+import SealStatusNotice from '../ui/SealStatusNotice';
 
 const KIND_COLOR: Record<string, string> = {
   run: 'var(--color-accent)',
@@ -45,6 +46,7 @@ export default function ForensicsTimelinePanel({
       <p className="text-[11px] leading-relaxed text-[var(--color-text-muted)] italic border-l-2 border-[var(--color-border)] pl-2">
         {data.honesty_line}
       </p>
+      <SealStatusNotice source={data} />
 
       {data.events.length === 0 ? (
         <EmptyState variant="inline" message="No timestamped events could be reconstructed from this capsule." />

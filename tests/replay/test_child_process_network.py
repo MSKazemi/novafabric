@@ -367,6 +367,37 @@ def _fold(events: list[dict[str, Any]]) -> dict[str, Any]:
     return report.as_dict()
 
 
+def test_a_worker_nobody_counted_does_not_excuse_an_unobserved_program() -> None:
+    """A ``multiprocessing`` spawn worker reports in, and no spawn was logged for it."""
+    out = _fold([
+        {"event": "child_process", "pid": 10, "audit_event": "subprocess.Popen",
+         "argv0": "curl"},
+        {**_started(11, 10, "child"), "unannounced": True},
+        {"event": "network_live", "pid": 11, "host": "10.0.0.1", "port": 443},
+    ])
+    assert (out["child_processes_spawned"], out["child_processes_unobserved"]) == (1, 1)
+    assert out["child_processes_network_observed"] == 0
+    assert out["network_connections_live_children"] == 1
+    assert out["network_observation_coverage"] == "partial"
+
+
+@pytest.mark.parametrize(("argv", "unannounced"), [
+    (["python", "-c", "from multiprocessing.spawn import spawn_main; spawn_main(pipe_handle=5)",
+      "--multiprocessing-fork"], True),
+    (["python", "-c", "from multiprocessing.resource_tracker import main;main(4)"], True),
+    (["python", "-c", "from multiprocessing.forkserver import main; main(3, 4, [])"], True),
+    (["python", "-c", "import sys; from multiprocessing.forkserver import main; main(3)"], True),
+    (["python", "-m", "joblib.externals.loky.backend.popen_loky_posix", "--pipe", "5"], True),
+    (["python", "-c", "from multiprocessing import Pool"], False),
+    (["python", "agent.py"], False),
+    ([], False),
+])
+def test_which_processes_were_started_without_a_spawn_event(
+    argv: list[str], unannounced: bool
+) -> None:
+    assert _child_observer._started_unannounced(argv) is unannounced
+
+
 def test_a_fork_child_that_execs_a_program_is_unobserved() -> None:
     out = _fold([
         {"event": "child_process", "pid": 10, "audit_event": "os.fork"},

@@ -16,6 +16,23 @@ when you need to go back. Labels follow the
 
 ---
 
+## After v0.129.0: not released yet
+
+**Status: experimental.** These changes are in the source and in no release. A release folds them into the list below.
+
+| What is different | Check |
+|---|---|
+| Support bundles, `nova serve` records and log lines and SIEM exports mask more (experimental): two more forms of an `sk-` key split by an apostrophe. What was written before is not changed. | make a support bundle again before you share it; a consumer that matches `redaction_ruleset` accepts `adr0187-v32` |
+| **Current LangSmith keys (`lsv2_pt_`, `lsv2_sk_`, `lsv2_tr_`) and GitHub installation tokens of the `ghs_<app id>_<JSON Web Token>` form are now masked** (rule pack 0.15.11, bundle ruleset `v32`). Earlier releases kept such a value readable where no name such as `api_key=` or `Bearer` covered it. Capsules written before are not changed. | search earlier capsules, support bundles and exports for `lsv2_` and `ghs_`; revoke any key you find; a consumer that matches `redaction_ruleset` accepts `adr0187-v32` |
+| **More credential shapes are masked** (same pack and ruleset): npm, PyPI, Databricks, SendGrid, Google OAuth, Vault, age, xAI and `sk-None-` keys, Telegram bot tokens (in Bot API URLs, or on their own when the secret starts with `AA`), the secret path of Slack, Discord and Teams webhook URLs, `Authorization: Basic` credentials, `Cookie` headers, `curl` and `mysql` passwords, `.pgpass` lines, `…_PASS`, `…_PWD`, `…SIGNING_KEY` and `AccountKey` values, Docker `auth` and npmrc `_auth` entries. A file in a capsule that is not text and holds one of these values is now dropped, except that the `…_PASS`, `…_PWD`, `…SIGNING_KEY`, `AccountKey`, Docker `auth` and npmrc `_auth` rules do not drop such a file. | a replay or a comparison of an earlier capsule leaves out the newer rules, and for a rule pack older than 0.15.10 (releases before v0.129.0) the old masking cannot be repeated exactly, so a kept digest may differ; search earlier capsules for the prefixes listed and revoke what you find |
+| **`nova diff --media --assert-no-regressions` now gates** (experimental). It exited 0 whatever the media showed; it now exits 1 when a media part differs and 2 when that cannot be established. | a pipeline that passed the flag with `--media` may now fail |
+| **Lineage blast radius** stated its direction the wrong way round for captured lineage. In the console, "What it affects" now asks upstream. The `nova kg blast-radius` flags and default are unchanged: on captured lineage `--upstream` lists what depends on the entity. | check any conclusion drawn from the console panel, and scripts that run the command without `--upstream` |
+| **`GET /api/holds` and the erasure receipts of `GET /api/compliance/erasure/status` clean hold reasons below `admin`** (experimental), with the rules of the other record views: known secrets, e-mail addresses and absolute paths are not shown as stored. | scripts that read a reason with a `read` or `operate` token |
+| **Dashboards and widgets are cleaned below `admin`** (experimental): the list, the detail and the widget data. A `read` or `audit` token is answered 403 for the export of a file that the cleaning would change; `operate` gets the stored file. | scripts that export or read dashboards with a token below `admin` |
+| **A password or cookie given to `curl`, `mysql` or `sshpass` on the command line is masked in the recorded command**, so `nova replay` in mocked mode refuses such a new capsule (exit 1, `argv_redacted`); v0.129.0 replayed it. Capsules captured before are not changed. Pass the value in a file the tool reads, or in an environment variable that you also set for the replay. | `nova capture` prints `strict mocked replay would refuse` |
+| **Below `admin`, the run detail names a hidden input or output file `(hidden file N)`** (experimental). `GET /api/runs/{run_id}` keeps the size. | scripts that match `inputs` or `outputs` names with a `read` or `audit` token need an `admin` token |
+| **The ISO 42001 audit-period export no longer stops at a `capsule.yaml` it cannot read as YAML** (experimental). It builds the package from the other capsules and names this one under `omitted_capsules`. | jobs that relied on the export failing check `omitted_capsules` in `iso42001-evidence.json` |
+
 ## This release: before, during, after, going back
 
 **Status: works today** for the upgrade itself; a feature marked experimental elsewhere stays experimental. This release
@@ -1168,9 +1185,15 @@ source table that holds rows, such as label protections, approvals or
 comments, has no Postgres counterpart in this migration: the command lists it
 under `Tables not migrated` and exits `1`, on `--dry-run` too.
 
-Exit codes: `0` success; `1` a row-count mismatch after the write, or a
+Migrate one registry into one Postgres database. A second registry numbers its
+`asset_status_history` rows from 1 as well; those rows cannot land, and the run
+says so and exits `1`.
+
+Exit codes: `0` success; `1` a row-count mismatch after the write, a source row
+that collided with a different row and is not in Postgres, or a
 source table with rows this migration does not carry (above); `2` a
-connection or driver error, a missing source database, or no target DSN
+connection or driver error, a `--source` that is missing, is not a readable
+database or holds no registry table, or no target DSN
 (`--target` or `NOVAFABRIC_POSTGRES_DSN`) on a non-dry run. Full
 walkthrough: [Server Deployment Guide](server-deployment.md). (A separate
 `nova db migrate-to-postgres` subcommand covers the MetadataStore tables.)
@@ -1288,8 +1311,10 @@ helm upgrade nova deploy/helm/novafabric -f <your values file> \
   --set postgres.auth.password=nova --set upgradeAcknowledged=true
 ```
 
-Every `helm upgrade` of this chart needs `upgradeAcknowledged: true`, here or in your values file.
-Without it the render stops with `Refusing to upgrade`.
+Charts up to 0.129.0 need `upgradeAcknowledged: true` on every `helm upgrade`, here or in your values
+file. A later chart needs it only when the running Deployment is older than chart 0.102.0 or cannot
+be read (`helm template --is-upgrade`, `helm upgrade --dry-run=client`). Without it the render stops with
+`Refusing to upgrade`.
 
 Do not pick a new password here. Postgres applies `POSTGRES_PASSWORD` only when
 it first creates its data directory, so a new value changes the Secret but not
@@ -1344,6 +1369,14 @@ set.
 server request limits and OTLP content capture also changed; see the release
 note.
 
+### Unreleased — the JanusGraph chart admits connections from its own namespace only
+
+Applies to `deploy/helm/janusgraph`. Gremlin Server asks for no password, so the chart now installs a
+NetworkPolicy, which takes effect only where the cluster's network plugin enforces it. **Before you upgrade**, if a client connects from another namespace, name it in
+`networkPolicy.ingressFrom`, which replaces the default, so name the release namespace there too
+([chart guide](../../deploy/helm/janusgraph/README.md#who-can-connect));
+`networkPolicy.enabled=false` keeps the old behaviour.
+
 ### Unreleased — some adapter runs that read `success` are now `partial` or `failure`
 
 Check scripts and dashboards that act on a capsule's `status`.
@@ -1354,6 +1387,82 @@ Check scripts and dashboards that act on a capsule's `status`.
 - **OpenAI Agents:** a run that raised is `failure`.
 
 The [adapter statuses](../cli-reference.md) say what each adapter counts.
+
+### Unreleased — replay, checks and deployments that now answer differently
+
+Check the rows that name something you use. Features marked experimental stay experimental.
+
+| What is different | Check |
+|---|---|
+| **Replay no longer reaches a remote agent through the A2A SDK client, LangGraph `RemoteGraph` or a Bedrock `wrap_client` client.** Mocked replay refuses an A2A or Bedrock Agents Classic capsule (`CapsuleNotReplayable`), and intervention replay emits their streams without re-running, also for capsules written earlier. In a replayed program an A2A SDK client or a `RemoteGraph` raises `ReplayUnsupportedSurfaceError` on a call, and a Bedrock `wrap_client` client sends only known reads: every other call, memory writes, payments and model generation among them, raises it, also under `--permissive`. An A2A transport or HTTP client, the LangGraph SDK client and an unwrapped `boto3` client are not covered. | pipelines that replay these capsules, or a program that uses such a client |
+| **`nova replay --mode exact` refuses a capsule that says calls may be missing**, or whose `capture-health.json` counts a lost call or cannot be read (blocker `calls_not_captured`), also through the MCP `replay_support` tool. | pipelines that expect such a run to be eligible |
+| **A safety case marks a completeness claim `CONTESTED`** when the capsule says records may be missing. | scripts that require `SUPPORTED` |
+| **The EU AI Act export counts `human_review_event` only for a decision NovaFabric recorded** in `human_approvals.jsonl`; the rest is listed in `unverified_event_types`. | compare with reports made by earlier versions |
+| **`nova export-hipaa-proof`** (experimental) counts a redaction toward a Safe Harbor category only when its rule is named for one; credential redactions are counted in a note under `limitations`. | compare with earlier proofs |
+| **`nova evidence sample-index` refuses a bundle whose signer is not on a configured evidence trust list.** | the trust list holds every signer you index |
+| **An Evidence Bundle with a member name that is not a plain relative path no longer verifies.** NovaFabric does not write such names. | bundles other tools packed |
+| **A keyring name whose key file belongs to another name is refused** (`a_at_b` and `a@b`). A key made before has no name record, so a name that contains `_at_` is refused until the record is written; the error names the file. | key names that differ only in that way, or contain `_at_` |
+| **SCIM de-provisioning also matches `externalId`** (experimental): an OIDC token, API key or offline token whose subject is no stored `userName` is refused when every user with that `externalId` is deactivated or deleted. | your identity provider's `externalId` values; API keys owned by such a value |
+| **A webhook URL that points at a cloud platform service address is refused**, also when the address is publicly routable. | configured webhook targets |
+| **`nova server` runs at most 16 replays at once** (`replays.max_concurrent`); while that many run, `POST /v0/replays` answers `503 server_busy` with `Retry-After`. | clients that start many replays retry on 503 |
+| **Webhook deliveries are bounded per webhook.** Past `webhooks.queue_max` waiting sends or retries a delivery ends `failed` and can be redelivered. Redelivering a payload over 64 KiB is refused with `409 not_redeliverable`. | the delivery log of a slow or failing endpoint |
+| **A streamed reply from the OpenAI, Anthropic or Ollama hooks is recorded up to 8 Mi characters** and marked `io.novafabric.response_truncated` past that; your code still receives every chunk. | a mocked replay of a longer reply warns that it is incomplete |
+| **With the S3 capsule store, a capsule too large for one commit object is refused with 400** before any file is uploaded. | publishers of very large capsules |
+| **Kubernetes runner** (experimental): the workload pod gets no service account token unless you name an account. | a workload that calls the Kubernetes API passes `--runner-option service_account=...` |
+| **The Helm chart refuses `replicaCount` above 1.** | set `replicaCount: 1` before you upgrade |
+| **The planned collector manifests in `deploy/k8s` admit their own namespace only.** | clients that send from another namespace |
+| **A spec registered over HTTP may declare at most 10,000 dependencies** (experimental): `POST /v0/assets`, `POST /api/assets` and `POST /api/assets/register-from-yaml` refuse more. `nova register` on the host has no such limit. | specs with very many dependencies; register those on the host |
+| **`nova server` records no commit for an asset registered over HTTP** (experimental): `git_commit_sha` is null there. It named the commit of the server's working directory. | consumers that read `git_commit_sha` of such assets |
+| **The dashboard audit log has a new action, `otlp.logs.ingest.content_stored`** (experimental): one entry for each `POST /api/otlp/v1/logs` that stores records while `NOVAFABRIC_OTLP_LOGS_STORE_BODY` is on. | consumers that list the expected audit actions; the growth of the log |
+| **`nova serve` runs at most four Evidence Bundle reads at once** (experimental); further reads wait their turn. | clients that read many bundles in parallel |
+| **`nova server` checks the role before it reads a request body** (experimental): a caller without the role gets `403` also when the body is invalid. A request that holds part of a body total and sends nothing for 60 seconds is answered `503 body_stalled`. | clients that upload slowly retry on 503 |
+| **Organizations that share a workspace name get their own rows** (experimental) in `GET /v0/usage`, `GET /v0/usage/export` and `nova server usage export`. | chargeback that expects one row per workspace |
+| **Without OIDC, a SCIM change that would refuse the only admin through `externalId` is answered `409`** (experimental). | identity providers that deactivate or rename that user |
+| **The OTLP log store has a total size** (experimental): at most 100,000 stream files and 4 GiB together. Records past that are reported as rejected in `partialSuccess`, and nothing is removed to make room. | the size of an existing log store; delete or move old stream files to receive more |
+| **`nova export-nis2` refuses a capsule whose tool-permission log, in either spelling, is a link or a special file.** Earlier versions reported no events from it. | capsules assembled or copied by other tools |
+| **Model calls made with `urllib.request` to a URL-registry model host are now recorded** (experimental), without prompt or reply text unless the run started with `NOVA_CAPTURE_LEVEL=forensic`. Mocked replay does not serve them, so a strict replay refuses such a capsule; `--permissive` runs it, and the call goes live unless `--hermetic` blocks it. | pipelines that replay runs of programs that call a model with `urllib.request` |
+| **A per-organization budget counts only its own organization's uploads to a workspace name that organizations share** (experimental). An organization can newly reach its own budget. | the `orgs` limits under `rate_limits.quota` |
+| **One caller holds at most three quarters of each request-body total on `nova server`** (experimental); past that it gets `503 server_busy` while room is left. A caller's only request is served, and the local token has no share. | clients that send many large requests at once with one token or key retry on 503 |
+| **`GET /api/compliance/erasure/status` gives the data subject's id to `admin` only** (experimental). Other scopes get its hash prefix, and a masked `reason`; `receipt_sha256` still hashes the stored receipt. | scripts that read the id with a `read` or `audit` token, or recompute the hash |
+| **`nova restore` refuses a set whose members are not laid out as `nova backup` writes them** (experimental). | sets assembled or repacked by other tools |
+| **A streamed reply that breaks or that you stop reading is recorded without its unfinished end** and marked `io.novafabric.response_truncated`. A mocked replay serves the shortened reply. | programs that stop reading a stream and act on the last word |
+| **A cancelled or interrupted `record.tool` call is recorded.** In a `forensic` run, a strict mocked replay refuses an interrupted call that was not made again. | replays of runs in which a tool timed out |
+
+### Unreleased — command line, console, capture and deployment changes
+
+| What is different | Check |
+|---|---|
+| **Some commands write errors to stderr, not stdout**: `nova annotate`, `label`, `ledger`, `prompt`, `retention`, `safety-case`, `session` and `pii status`. With `--json`, stdout now holds JSON or nothing. | scripts that search stdout for an error message, or capture stdout only |
+| **Three commands now exit 2** where they did not: `nova audit-log export` and `tail` with `--out` naming an audit log (it emptied the log), `nova evidence bind-custody --provenance` with an unknown value, and `nova kg ingest --all` with `--source nats` or a capsule directory (it ran a bulk ingest). | scripts that pass those arguments |
+| Recorded values are printed as written, and control characters in them as escapes. `nova safety-case verify` says that `case_hash` is a self-hash. | programs that match on report text |
+| `POST /api/kg/aliases` with an unknown `entity_type` answers `ok: false`. | clients that look only at the HTTP status |
+| Revoking a dashboard token also revokes the topology-viewer tokens it asked for. | open topology viewers |
+| For a credential below `admin`, dashboard widget groups that read the same after cleaning are numbered `(2)`, `(3)`. | programs that match on group names |
+| Up to four webhooks are sent to at once, so deliveries to different webhooks have no common order. | receivers that relied on one order |
+| `nova doctor --check-server` warns, and `nova server start` logs a warning, when API keys name a workspace and `api_keys.enforce_workspace_binding` is off. The exit code does not change. | monitoring that expects no warning |
+| `nova policy test` and `POST /api/policy/test` report exit code 2 for a bundle with no `test_` rule: nothing was tested. | pipelines that point at a bundle without tests |
+| `nova kg status` before any graph is built says so and exits 0. It reported an error about a missing table. | scripts that take a failure to mean "not built" |
+| **Compose bundle**: the install steps write `NOVA_DATA_DIR` to `.env`, database dumps are readable by their owner only, and the healthcheck also tries HTTPS. | jobs that read the dumps as another user |
+| The Fluent Bit DaemonSet in `deploy/k8s` drops every capability but the one that reads the spool, mounts no service account token and has a read-only root filesystem. | added plugins that write files or call the Kubernetes API |
+| The nginx example of the single-host provisioning module logs no query string or Referer and overwrites `X-Forwarded-For`. | log analysis, and a proxy in front of nginx |
+| The Kubernetes runner (experimental) keeps at most 64 MiB of the pod log. The Docker runner passes a proxy URL that holds a login, `DOCKER_AUTH_CONFIG` and other `DOCKER_*` credentials by name or in a private env file; a multi-line `DOCKER_AUTH_CONFIG` arrives on one line. | jobs with very long output; tools that read the `docker run` command line |
+| Replays: parallel threads no longer receive the same recorded model reply; forensic and mocked replay add a `capture_gaps` warning; `--hermetic` with Landlock (experimental) refuses Unix datagram socket pairs; a program not shown to report its file writes makes files read `not_compared`. | replay gates and alerts on warnings |
+| `nova evidence completeness --coverage` reads the hook state recorded under `tags` and gives no call-count verdict after a failed pod copy. Losses of a capture whose health report could not be written are reported, not read as none. | gates on coverage or capture gaps |
+| OTLP ingest (experimental): an export that holds only an agentic-run approval now writes a capsule. An approval stated by a sender counts in no report. | capsule counts and reports of such senders |
+| A streamed call records the messages as they were sent, and `record.tool` records arguments as they were at the call and keeps cancelled or interrupted calls. | comparisons with capsules of earlier releases |
+| `AzureWormAdapter.put` reports `locked_until` as `None` when the blob shows no locked policy. | code that requires a date |
+| Langfuse correlation (experimental) reads `partial` for a trace read only in part. The Airflow joins (experimental) give one row per loop iteration. | programs that count rows or states |
+| **Console**: bulk "Promote" leaves production and archived assets as they are (it archived production ones); deleting a server saved view asks first; run actions that the sign-in may not do are disabled; a policy check that evaluated nothing reads `NOT EVALUATED`; a `nova serve` link that carries another token than the sign-in still live in the browser forgets the resume list, the evidence cart and the last compared pair, and loads the other tabs again *(experimental)*. A resume list stored by an earlier version is removed, since it could hold part of a command line. | browser automation, and anyone who archived assets with bulk "Promote" |
+| **The token labels `dashboard-link` and `topology-viewer` are reserved** *(experimental)*: `POST /api/admin/tokens` answers 422 for them. `nova serve --end-sessions` revokes every token that has one. | scripts that issue a token under one of these labels; replace a token that already has one |
+| **An `https://` or `clickhouses://` `NOVA_CLICKHOUSE_URL` connects with TLS** (experimental), on port 8443 when the URL names none. | a ClickHouse server that speaks plain HTTP needs an `http://` URL |
+| `GET /api/storage/validate` needs `admin` for a bucket other than `nova-capsules` or `NOVA_S3_BUCKET` (experimental). The content-search index is read again at the next `nova serve` start or `nova search --reindex`. | scripts that validate another bucket with a lower scope |
+| `nova server revoke-token` and `flush-jwks-cache` warn on stderr, and the Python client logs a warning, when a credential goes to another host over plain HTTP (experimental). The request is still sent. | use an `https://` URL; jobs that treat any stderr output as failure |
+| `nova evidence bind` cites a record file only when it holds a record the audit counts, and a policy-events requirement needs a policy or deny record. | a control that read `satisfied` on an empty or unreadable stream now reads `partial` or `unsatisfied` |
+| The system card refuses a `lineage.jsonl` line that is not a JSON object; evidence completeness refuses a `capture.dropped_counts` that is not a whole number per stream; `nova dsar assemble` refuses `gaps` or `records` of the wrong shape. | runs and request files that were accepted before |
+| Run summaries in the dashboard API give `command` as a list of words, also when `capsule.yaml` holds a text, a number or a mapping there. | clients that read the recorded value from a run summary |
+| `nova lineage-store migrate` prints `diverged=not checked` for a dry run or `--no-validate` (was `diverged=0`). A SynthID-presence claim that states neither true nor false counts as no claim. | programs that parse this line, or count such a claim |
+| **After going back**, a release before this one does not refuse a key name that collides with another, and a validator that uses its audit sample index schema rejects the new `signer_trust` field. | keep this release for those checks |
+| **An unknown `--format`, `--output-format` or `--output` value exits 2** on `nova audit report`, `ledger status`, `mcp risk-report`, `energy report`, `prompt diff` and the `kg` query, audit and entity-queue commands. Earlier versions printed the default format and exited 0. | scripts that pass a format or output value to these commands |
 
 ### v0.122.0 — broader redaction and stricter evidence checks
 

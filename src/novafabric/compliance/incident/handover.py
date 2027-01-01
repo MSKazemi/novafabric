@@ -166,9 +166,10 @@ _PHONE = re.compile(
 _MARKED_PHONE = re.compile(
     r"(?<![A-Za-z])(?:telephone|phone|tel\.?|mobile|whatsapp|fax)"
     r"(?:[ _]?(?:number|no\.?|nr\.?))?"
-    r"""(?:[ \t:=#("']{1,4}"""
+    # Up to four marks, or none, each after as many spaces or tabs as aligned columns use.
+    r"""(?:(?:[ \t]{0,64}+[:=#("']){1,4}[ \t]{0,64}+|[ \t]{1,64}+"""
     # A quote that closes the name, ":" or "=", a list's bracket, a quote that opens.
-    r"""|(?:\\?["'])?[ \t]{0,2}[:=][ \t]{0,2}\[?[ \t]{0,2}(?:\\?["'])?)"""
+    r"""|(?:\\?["'])?[ \t]{0,64}+[:=][ \t]{0,64}+\[?[ \t]{0,64}+(?:\\?["'])?)"""
     r"(?!(?:19|20)\d\d(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\d|3[01])(?![A-Za-z0-9]))"
     r"\d{7,15}(?![A-Za-z0-9])(?![.:-]\d)",
     re.IGNORECASE,

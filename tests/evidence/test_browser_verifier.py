@@ -40,6 +40,7 @@ from seal.test_verify_evidence_bundle import _files, _make_bundle
 
 from evidence.test_bundle_repeated_keys import SEAL_CASES
 from novafabric.compliance.export import _seal_guard
+from novafabric.evidence import zip_layout
 from novafabric.evidence.bundle import (
     MEMBERS_STATEMENT_FILES,
     CapsuleSetBundleBuilder,
@@ -1010,6 +1011,39 @@ def test_added_bytes_fail_in_both_verifiers(built: dict[str, Any], name: str) ->
     assert result["verdict"] == "failed", result
     assert [p for p in result["problems"] if p.startswith((reason, "overlapping"))], result
     assert _python(bundle, None)[0] == "failed"
+
+
+def test_a_member_name_that_unpacks_onto_another_fails_in_both_verifiers(
+    built: dict[str, Any],
+) -> None:
+    bundle = built["root"] / "alias-name.zip"
+    with zipfile.ZipFile(built["corrected"]) as src, zipfile.ZipFile(bundle, "w") as dst:
+        for info in src.infolist():
+            dst.writestr(info, src.read(info))
+        dst.writestr("./run-capsule/capsule.yaml", b"other: true\n")
+
+    result = _browser(built, bundle)
+
+    assert result["verdict"] == "failed", result
+    reason = "bundle has a member name that is not a plain relative path"
+    assert [p for p in result["problems"] if p.startswith(reason)], result
+    assert _python(bundle, None)[0] == "failed"
+
+
+def test_names_that_can_land_on_one_file_are_warned_about_in_both_verifiers(
+    built: dict[str, Any],
+) -> None:
+    bundle = built["root"] / "case-alias.zip"
+    with zipfile.ZipFile(built["corrected"]) as src, zipfile.ZipFile(bundle, "w") as dst:
+        for info in src.infolist():
+            dst.writestr(info, src.read(info))
+        dst.writestr("run-capsule/CAPSULE.yaml", b"other: true\n")
+
+    result = _browser(built, bundle)
+
+    with zipfile.ZipFile(bundle) as zf:
+        assert result["warnings"] == zip_layout.name_warnings(zf)
+    assert len(result["warnings"]) == 1
 
 
 def test_a_member_marked_as_a_link_fails_in_both_verifiers(built: dict[str, Any]) -> None:

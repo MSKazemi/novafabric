@@ -1,5 +1,6 @@
 // MCP Supply-Chain Risk Scanner panel (nova mcp scan — E-9). Extracted
 // verbatim from InfraTab.tsx (dashboard-modernization split).
+import { useAskedFor } from '../../../../lib/useAskedFor';
 import { useCallback, useState } from 'react';
 import { clsx } from 'clsx';
 import { api } from '../../../../lib/api';
@@ -7,10 +8,14 @@ import { FIELD_EDGE } from '../../../../lib/fieldClass';
 import { ErrorBox } from '../../helpers';
 import PartNotice from '../../../ui/PartNotice';
 import OperationStatus, { BusyDots } from '@/components/ui/OperationStatus';
+import CliEquivalent from '@/components/ui/CliEquivalent';
+import { novaCommand, placeholder } from '@/lib/shell';
 
 export default function MCPScanPanel() {
   const [manifestJson, setManifestJson] = useState('{\n  "name": "my-server",\n  "version": "1.0.0",\n  "tools": []\n}');
-  const [result, setResult] = useState<Awaited<ReturnType<typeof api.mcpScan>> | null>(null);
+  const asked = useAskedFor([manifestJson]);
+  const [answer, setResult] = useState<Awaited<ReturnType<typeof api.mcpScan>> | null>(null);
+  const result = asked.matches ? answer : null;
   const [loading, setLoading] = useState(false);
   const [err, setErr] = useState<string | null>(null);
 
@@ -18,6 +23,7 @@ export default function MCPScanPanel() {
     setLoading(true);
     setErr(null);
     setResult(null);
+    asked.remember();
     try {
       const manifest = JSON.parse(manifestJson) as Record<string, unknown>;
       const r = await api.mcpScan(manifest);
@@ -73,6 +79,7 @@ export default function MCPScanPanel() {
       >
         {loading ? <BusyDots label="Scan Manifest" /> : 'Scan Manifest'}
       </button>
+      <CliEquivalent command={novaCommand('nova mcp scan', { args: [placeholder('manifest.json')] })} note="save the manifest to a file first" />
       <OperationStatus busy={loading} name="MCP manifest scan" done={result != null} />
       {err && (
         <ErrorBox size="compact" message={err} />

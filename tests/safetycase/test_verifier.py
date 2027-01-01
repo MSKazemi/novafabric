@@ -269,3 +269,17 @@ class TestTreeComesFromTheTemplate:
     def test_unknown_template(self, tmp_path: Path) -> None:
         cap, case = self._built(tmp_path)
         self._assert_i1(case.model_copy(update={"template_id": "other-v0"}), cap, "other-v0")
+
+
+def test_a_case_that_names_no_artifact_does_not_claim_to_have_verified_any(
+    tmp_path: Path,
+) -> None:
+    cap = tmp_path / "01HXAY7M5JZ8R7K4P9DPBYK2WX"
+    cap.mkdir()
+    (cap / "capsule.yaml").write_text("run_id: 01HXAY7M5JZ8R7K4P9DPBYK2WX\n")
+    case = SafetyCaseCompiler().build(cap, "clymer-generic-v0")
+    assert not [n for n in case.nodes if isinstance(n, Evidence)]
+    verdict = verify_safety_case(case, cap)
+    assert verdict.ok and verdict.checked_artifacts == 0
+    assert "artifacts verified" not in verdict.summary()
+    assert "none was checked" in verdict.summary()

@@ -8,6 +8,9 @@ import { FIELD_EDGE } from '../../../../lib/fieldClass';
 import ActionGateNote, { useActionAvailability } from '../../../ui/ActionGateNote';
 import { FEATURE_CAPABILITY } from '../../../../lib/featureGate';
 import OperationStatus from '@/components/ui/OperationStatus';
+import CliEquivalent from '@/components/ui/CliEquivalent';
+import { novaCommand, pathWord } from '@/lib/shell';
+import { SERVER_GRAPH, SERVER_STORE_NOTE } from './serverStores';
 
 export default function KGIngestPanel({ capsuleDirs }: { capsuleDirs: string[] }) {
   const [capsulePath, setCapsulePath] = useState('');
@@ -16,6 +19,13 @@ export default function KGIngestPanel({ capsuleDirs }: { capsuleDirs: string[] }
   const [result, setResult] = useState<{ ok: boolean; ingested?: number; written?: number; skipped?: number; novaseal_verified?: boolean; note?: string; error?: string } | null>(null);
 
   const inputClass = `${FIELD_EDGE} w-full text-xs rounded bg-[var(--color-bg-sunken)] px-2 py-1.5 font-mono focus:outline-none`;
+
+  // The field also takes a run id, which the command does not: it wants the directory.
+  const typed = capsulePath.trim();
+  const command = novaCommand('nova kg ingest', {
+    args: [pathWord(typed.includes('/') ? typed : '', 'capsule_to_ingest')],
+    options: [['--path', SERVER_GRAPH]],
+  });
 
   const handleIngest = useCallback(async () => {
     if (!capsulePath.trim()) return;
@@ -55,7 +65,8 @@ export default function KGIngestPanel({ capsuleDirs }: { capsuleDirs: string[] }
         </div>
         <p className="text-[10px] text-[var(--color-text-faint)]">
           Events are marked NovaSeal-verified only when the capsule's own seal verifies; the server
-          reads that from the seal, and the browser cannot assert it.
+          reads that from the seal, and the browser cannot assert it. The command line below does not
+          read the seal, so it marks nothing verified.
         </p>
       </div>
 
@@ -72,6 +83,7 @@ export default function KGIngestPanel({ capsuleDirs }: { capsuleDirs: string[] }
         {loading ? 'ingesting…' : 'Ingest'}
       </button>
       <ActionGateNote availability={gate} />
+      <CliEquivalent command={command} note={SERVER_STORE_NOTE} />
 
       <OperationStatus busy={loading} name="Ingest" done={result ? result.ok || 'Ingest failed.' : null} />
       {result && (

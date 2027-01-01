@@ -15,6 +15,7 @@ import argparse
 import json
 import os
 import platform
+import resource
 import shutil
 import subprocess
 import sys
@@ -257,6 +258,43 @@ class Deployment(check.Live):
                 "task_log_bytes": logs, "own_store_bytes": own, "attempts": len(tries)}
 
 
+# -- processor time ------------------------------------------------------------------
+
+
+def _cpu(argv: list[str], env: dict[str, str]) -> float:
+    """User and system seconds of *argv* and of every process it started and waited for."""
+    before = resource.getrusage(resource.RUSAGE_CHILDREN)
+    done = subprocess.run(argv, env=env, capture_output=True, check=False, timeout=120)
+    after = resource.getrusage(resource.RUSAGE_CHILDREN)
+    if done.returncode != 0:
+        raise RuntimeError(f"{' '.join(argv[:3])} ... exited {done.returncode}: "
+                           f"{done.stderr[-500:]!r}")
+    return round((after.ru_utime - before.ru_utime) + (after.ru_stime - before.ru_stime), 4)
+
+
+def cpu_times(live: Deployment, folder: Path) -> dict[str, list[float]]:
+    """Processor time of the program alone, under ``nova capture``, and of one offline check.
+
+    Airflow's own processes are not in it: only the program and what NovaFabric adds to it.
+    The two ways of running alternate, so that a drift of the machine reaches both.
+    """
+    folder.mkdir()
+    (folder / "stock.json").write_text('{"stock": 7}', encoding="utf-8")
+    program = [
+        live.nova_python, str(HERE / "workload.py"), "--truth", str(folder / "truth.ndjson"),
+        "--task", "cost", "--input", str(folder / "stock.json"), "--out", str(folder / "out.json")]
+    found: dict[str, list[float]] = {"alone": [], "captured": [], "verify": []}
+    for number in range(live.samples):
+        found["alone"].append(_cpu(program, live.env))
+        base = folder / f"capsules-{number}"
+        found["captured"].append(_cpu(
+            [live.nova, "capture", "--output-dir", str(base), "--", *program], live.env))
+        (capsule,) = (p.parent for p in base.glob("*/capsule.yaml"))
+        found["verify"].append(_cpu(
+            [live.nova, "verify", "--ca-bundle", live.ca, str(capsule)], live.env))
+    return found
+
+
 # -- the question about later changes ------------------------------------------------
 
 
@@ -401,6 +439,8 @@ def measure(live: Deployment) -> dict[str, Any]:
         exported[label] = live.export(f"incident_{variant}")
         result["cost"][label] = live.cost(variant)
     live.stop()  # everything below needs no Airflow
+    if live.arm == "novafabric":
+        result["cpu"] = cpu_times(live, live.work / "cpu")
     result["airflow_database_bytes"] = sum(
         p.stat().st_size for p in (live.work / "airflow-home").glob("airflow.db*"))
     for variant, label in VARIANTS[live.arm].items():
@@ -427,6 +467,38 @@ def measure(live: Deployment) -> dict[str, Any]:
                       for c in changes]
         result["cells"] += [score.jsonable(c) for c in cells]
     return result
+
+
+#: The rows of the processor-time table, as ``result.json`` names the measurements.
+CPU_ROWS = (("alone", "the program alone"), ("captured", "the program under `nova capture`"),
+            ("verify", "`nova verify` of one capsule"))
+
+
+def _interval(values: list[float], name: str) -> dict[str, float | None]:
+    low, high = score.median_interval(values) or (None, None)
+    return {f"{name}_ci95_low": low, f"{name}_ci95_high": high}
+
+
+def cpu_table(rounds: list[dict[str, Any]]) -> str:
+    """Median and p95 processor seconds, the median with its 95 % interval. Empty if none."""
+    found: dict[str, list[float]] = defaultdict(list)
+    for r in rounds:
+        for name, values in r.get("cpu", {}).items():
+            found[name] += values
+    if not found:
+        return ""
+
+    def text(value: float | None) -> str:
+        return "none" if value is None else f"{value:.3f}"
+
+    rows = ["| Processor time | samples | median s | 95 % interval | p95 s |",
+            "|---|---|---|---|---|"]
+    for name, label in CPU_ROWS:
+        low, high = score.median_interval(found[name]) or (None, None)
+        rows.append(f"| {label} | {len(found[name])} | {text(score.percentile(found[name], 50))} "
+                    f"| {text(low)} to {text(high)} "
+                    f"| {text(score.percentile(found[name], 95))} |")
+    return "\n".join(rows) + "\n"
 
 
 def summary(rounds: list[dict[str, Any]], installed: dict[str, Any]) -> tuple[dict[str, Any], str]:
@@ -460,12 +532,14 @@ def summary(rounds: list[dict[str, Any]], installed: dict[str, Any]) -> tuple[di
                      }[variant]
             costs[label] = {
                 "samples": count, "task_p50_s": score.percentile(seconds[label], 50),
+                **_interval(seconds[label], "task_p50_s"),
                 "task_p95_s": score.percentile(seconds[label], 95),
-                # How far the rounds differ: too few of them for an interval.
+                # How far the rounds differ: the interval above pools them.
                 "task_p50_s_lowest_round": min(medians[label]),
                 "task_p50_s_highest_round": max(medians[label]),
                 "offline_checks": len(checks[arm]),
                 "offline_check_p50_s": score.percentile(checks[arm], 50),
+                **_interval(checks[arm], "offline_check_p50_s"),
                 "own_bytes_per_attempt": round(own[label] / count),
                 "task_log_bytes_per_attempt": round(logs[label] / count),
                 "extra_packages": sum(steps[p]["packages"] for p in parts),
@@ -480,7 +554,8 @@ def summary(rounds: list[dict[str, Any]], installed: dict[str, Any]) -> tuple[di
             else f"{c[key]:.3f}" if "_p50_s" in key or "_p95_s" in key
             else str(c[key]) for c in costs.values())
             + " |" for key in next(iter(costs.values()))]
-    return costs, score.table(cells, [*STORES, *BESIDE]) + "\n" + "\n".join(rows) + "\n"
+    parts = [score.table(cells, [*STORES, *BESIDE]), "\n".join(rows) + "\n", cpu_table(rounds)]
+    return costs, "\n".join(part for part in parts if part)
 
 
 def _source() -> dict[str, Any]:

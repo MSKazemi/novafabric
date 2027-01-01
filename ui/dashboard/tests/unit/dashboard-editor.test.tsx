@@ -125,6 +125,17 @@ describe('editor model', () => {
 });
 
 describe('DashboardEditor', () => {
+  it('claims no change to a stored file that the server holds back', async () => {
+    mocks.validateDashboardDocument.mockResolvedValue(accepted({ existing: null, current_sha256: null }));
+    renderEditor();
+    await userEvent.type(box(), '{{}');
+    await userEvent.click(screen.getByRole('button', { name: 'Validate' }));
+    const preview = await screen.findByRole('region', { name: 'Preview of w1.widget.json' });
+    expect(preview).toHaveTextContent('not shown to this token');
+    expect(preview).not.toHaveTextContent('will be replaced');
+    expect(screen.getByTestId('accepted')).not.toHaveTextContent('changes an existing file');
+  });
+
   it('marks no line as changed in a long document with no stored bytes', async () => {
     // Long enough that lineDiff would give up comparing it with itself.
     const long = `{\n${'  "x": 1,\n'.repeat(1999)}}\n`;

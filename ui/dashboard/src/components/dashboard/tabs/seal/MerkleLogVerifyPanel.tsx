@@ -22,6 +22,7 @@ export default function MerkleLogVerifyPanel({ runIds }: { runIds: string[] }) {
   // The id the result on screen was asked for: hidden once the field names another.
   const [askedFor, setAskedFor] = useState('');
   const result = askedFor === capsuleId.trim() ? answer : null;
+  const empty = !!result?.consistent && result.entry_count === 0;
   const [error, setError] = useState<string | null>(null);
 
   const inputClass =
@@ -94,7 +95,7 @@ export default function MerkleLogVerifyPanel({ runIds }: { runIds: string[] }) {
         </div>
       </div>
 
-      <OperationStatus busy={loading} name="Merkle log verification" done={result ? (result.consistent ? 'Merkle log verification: the log is consistent.' : 'Merkle log verification: the log is inconsistent.') : null} />
+      <OperationStatus busy={loading} name="Merkle log verification" done={result ? (empty ? 'Merkle log verification: the log is empty, nothing was checked.' : result.consistent ? 'Merkle log verification: the log is consistent.' : 'Merkle log verification: the log is inconsistent.') : null} />
       {error && (
         <p role="alert" className="text-xs text-[var(--color-status-failure)]">Error: {error}</p>
       )}
@@ -103,7 +104,9 @@ export default function MerkleLogVerifyPanel({ runIds }: { runIds: string[] }) {
         <div
           className={clsx(
             'rounded border p-3 space-y-2',
-            result.consistent
+            empty
+              ? 'border-[var(--color-border)]'
+              : result.consistent
               ? 'border-[color-mix(in_oklab,var(--color-status-success)_30%,transparent)] bg-[color-mix(in_oklab,var(--color-status-success)_8%,transparent)]'
               : 'border-[color-mix(in_oklab,var(--color-status-failure)_30%,transparent)] bg-[color-mix(in_oklab,var(--color-status-failure)_8%,transparent)]',
           )}
@@ -112,10 +115,10 @@ export default function MerkleLogVerifyPanel({ runIds }: { runIds: string[] }) {
             <span
               className={clsx(
                 'text-xs font-mono font-bold',
-                result.consistent ? 'text-[var(--color-status-success)]' : 'text-[var(--color-status-failure)]',
+                empty ? 'text-[var(--color-status-pending)]' : result.consistent ? 'text-[var(--color-status-success)]' : 'text-[var(--color-status-failure)]',
               )}
             >
-              {result.consistent ? '✓ Log consistent' : '✗ Log inconsistent'}
+              {empty ? '○ Log empty: nothing was checked' : result.consistent ? '✓ Log consistent' : '✗ Log inconsistent'}
             </span>
             <span className="text-[10px] font-mono text-[var(--color-text-faint)]">
               {result.entry_count} entr{result.entry_count === 1 ? 'y' : 'ies'}

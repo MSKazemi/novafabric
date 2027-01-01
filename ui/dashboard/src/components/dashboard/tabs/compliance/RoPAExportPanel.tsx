@@ -4,7 +4,8 @@ import { api } from '../../../../lib/api';
 import { SuggestInput } from '../../../ui/SuggestInput';
 import CopyButton from '../../../ui/CopyButton';
 import { FIELD_EDGE } from '../../../../lib/fieldClass';
-import { novaCommand, placeholder } from '../../../../lib/shell';
+import { novaCommand } from '../../../../lib/shell';
+import { useCapsuleWord } from '../../../../lib/useCapsulePath';
 import { ErrorBox } from '../../helpers';
 import OperationStatus from '@/components/ui/OperationStatus';
 
@@ -21,6 +22,7 @@ export default function RoPAExportPanel({ runIds }: { runIds: string[] }) {
   // that run, so one run's RoPA entry never sits under another run's ID.
   const [resultFor, setResultFor] = useState('');
   const current = resultFor !== '' && resultFor === runId.trim();
+  const capsule = useCapsuleWord(runId, runIds, resultFor);
 
   function handleExport() {
     const id = runId.trim();
@@ -119,7 +121,7 @@ export default function RoPAExportPanel({ runIds }: { runIds: string[] }) {
           </pre>
           <p className="text-[10px] font-mono text-[var(--color-text-faint)]">
             $ {novaCommand('nova export-ropa', {
-              args: [placeholder('capsule_dir')],
+              args: [capsule],
               options: [['--output', 'ropa.json'], controllerName ? ['--controller-name', controllerName] : null],
             })}
           </p>

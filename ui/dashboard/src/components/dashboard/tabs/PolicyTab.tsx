@@ -1,3 +1,4 @@
+import { useAskedFor } from '../../../lib/useAskedFor';
 import { useState, useEffect, useCallback } from 'react';
 import { clsx } from 'clsx';
 import { api, type CaptureLevelInfo, type PolicyInput, type PolicyDecision } from '../../../lib/api';
@@ -14,8 +15,9 @@ import EmptyState from '../../ui/EmptyState';
 import PartNotice from '../../ui/PartNotice';
 import { readFailureText } from '../../../lib/capabilityState';
 import OperationStatus, { BusyDots } from '@/components/ui/OperationStatus';
-import CliEquivalent from '@/components/ui/CliEquivalent';
-import { novaCommand } from '../../../lib/shell';
+import ConfirmDialog from '../ConfirmDialog';
+import CliEquivalent, { NoCliCommand } from '@/components/ui/CliEquivalent';
+import { novaCommand, orPlaceholder, pathWord } from '../../../lib/shell';
 
 // DB-CAP-1 — Capture-level policy panel (v0.18.0, cap-004)
 function CaptureLevelPanel() {
@@ -165,6 +167,20 @@ function lintRego(src: string): string | null {
   return null;
 }
 
+/** Reasons the engine gives when it denies because it evaluated nothing (it fails closed). */
+const NOT_EVALUATED_REASONS = [
+  'no policy registered for action',
+  'invalid Rego package name',
+  'opa sandbox unavailable',
+  'opa eval timed out',
+  'opa eval error',
+  'opa response parse error',
+];
+
+function notEvaluated(decision: PolicyDecision): boolean {
+  return !decision.allow && NOT_EVALUATED_REASONS.some((r) => decision.reason.startsWith(r));
+}
+
 const ACTIONS = ['promote', 'replay_mutating', 'evidence_export', 'dataset_license'] as const;
 const RESOURCE_KINDS = ['asset', 'capsule', 'replay'] as const;
 
@@ -196,7 +212,11 @@ export default function PolicyTab() {
 
   // Result state
   const [submitting, setSubmitting] = useState(false);
-  const [decision, setDecision] = useState<PolicyDecision | null>(null);
+  const asked = useAskedFor([
+    action, user, roles, resourceKind, resourceRef, evalScore, unsafeSkips, policySource,
+  ]);
+  const [answer, setDecision] = useState<PolicyDecision | null>(null);
+  const decision = asked.matches ? answer : null;
   const [opaNotFound, setOpaNotFound] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [explainMode, setExplainMode] = useState(false);
@@ -208,6 +228,7 @@ export default function PolicyTab() {
     e.preventDefault();
     setSubmitting(true);
     setDecision(null);
+    asked.remember();
     setOpaNotFound(false);
     setError(null);
     setShowTrace(false);
@@ -255,7 +276,7 @@ export default function PolicyTab() {
       <OperationStatus
         busy={submitting}
         name="Policy check"
-        done={!decision ? null : opaNotFound ? 'Policy check: not run, the opa program was not found.' : `Policy check: ${decision.allow ? 'ALLOW' : 'DENY'}.`}
+        done={!decision ? null : opaNotFound ? 'Policy check: not run, the opa program was not found.' : notEvaluated(decision) ? 'Policy check: not evaluated, treated as a denial.' : `Policy check: ${decision.allow ? 'ALLOW' : 'DENY'}.`}
       />
 
       <div className="flex items-center justify-between text-xs">
@@ -419,6 +440,7 @@ export default function PolicyTab() {
             <span className="text-[10px] font-mono text-[var(--color-text-faint)] uppercase tracking-wider">explain</span>
           </label>
         </div>
+        <NoCliCommand>evaluates one request the way this form does.</NoCliCommand>
         <ActionGateNote availability={checkGate} />
       </form>
 
@@ -454,7 +476,9 @@ export default function PolicyTab() {
               'px-6 py-5 flex items-center gap-4 border-b border-[var(--color-border)]',
               decision.allow
                 ? 'bg-[color-mix(in_oklab,var(--color-status-success)_10%,var(--color-bg-raised))]'
-                : 'bg-[color-mix(in_oklab,var(--color-status-failure)_10%,var(--color-bg-raised))]',
+                : notEvaluated(decision)
+                  ? 'bg-[var(--color-pending-tint)]'
+                  : 'bg-[color-mix(in_oklab,var(--color-status-failure)_10%,var(--color-bg-raised))]',
             )}
           >
             <span
@@ -462,13 +486,18 @@ export default function PolicyTab() {
                 'text-2xl font-bold font-mono tracking-widest px-4 py-2 rounded',
                 decision.allow
                   ? 'text-[var(--color-status-success)] border border-[color-mix(in_oklab,var(--color-status-success)_40%,transparent)]'
-                  : 'text-[var(--color-status-failure)] border border-[color-mix(in_oklab,var(--color-status-failure)_40%,transparent)]',
+                  : notEvaluated(decision)
+                    ? 'text-[var(--color-status-pending)] border border-[var(--color-status-pending)]'
+                    : 'text-[var(--color-status-failure)] border border-[color-mix(in_oklab,var(--color-status-failure)_40%,transparent)]',
               )}
             >
-              {decision.allow ? 'ALLOW' : 'DENY'}
+              {notEvaluated(decision) ? 'NOT EVALUATED' : decision.allow ? 'ALLOW' : 'DENY'}
             </span>
             {decision.reason && (
               <p className="text-sm text-[var(--color-text-muted)] flex-1">{decision.reason}</p>
+            )}
+            {notEvaluated(decision) && (
+              <p className="text-xs text-[var(--color-text-muted)]">Treated as a denial.</p>
             )}
           </div>
 
@@ -519,7 +548,9 @@ export default function PolicyTab() {
 function PolicyTestPanel() {
   const [bundlePath, setBundlePath] = useState('');
   const [loading, setLoading] = useState(false);
-  const [result, setResult] = useState<{ ok: boolean; exit_code?: number; output: string; bundle_path?: string; backend?: string; reason?: string } | null>(null);
+  const asked = useAskedFor([bundlePath]);
+  const [answer, setResult] = useState<{ ok: boolean; exit_code?: number; output: string; bundle_path?: string; backend?: string; reason?: string } | null>(null);
+  const result = asked.matches ? answer : null;
   const [err, setErr] = useState<string | null>(null);
 
   const gate = useActionAvailability(FEATURE_CAPABILITY.policyTest);
@@ -528,6 +559,7 @@ function PolicyTestPanel() {
     setLoading(true);
     setErr(null);
     setResult(null);
+    asked.remember();
     try {
       const r = await api.policyTest(bundlePath.trim() || undefined);
       setResult(r);
@@ -537,6 +569,9 @@ function PolicyTestPanel() {
       setLoading(false);
     }
   }, [bundlePath]);
+
+  // `opa test` exits 0 for a bundle that holds no test, and then prints no PASS line.
+  const noTest = !!result?.ok && !/^PASS: /m.test(result.output);
 
   return (
     <section className="rounded-lg border border-[var(--color-border)] bg-[var(--color-bg-raised)] p-4 space-y-3">
@@ -564,7 +599,7 @@ function PolicyTestPanel() {
         >
           {loading ? <BusyDots label="Run tests" /> : 'Run tests'}
         </button>
-        <OperationStatus busy={loading} name="Policy tests" done={result ? (result.backend === 'stub' ? 'Policy tests: opa was not found.' : result.ok ? 'Policy tests passed.' : 'Policy tests failed.') : null} />
+        <OperationStatus busy={loading} name="Policy tests" done={result ? (result.backend === 'stub' ? 'Policy tests: opa was not found.' : result.exit_code === -1 ? 'Policy tests: not run.' : noTest ? 'Policy tests: no test ran.' : result.ok ? 'Policy tests passed.' : 'Policy tests failed.') : null} />
       </div>
       <ActionGateNote availability={gate} />
       {err && <ErrorBox message={err} />}
@@ -573,13 +608,13 @@ function PolicyTestPanel() {
           <div className="flex items-center gap-2">
             <span className={clsx(
               'text-[9px] font-mono uppercase tracking-wider px-1.5 py-0.5 rounded',
-              result.backend === 'stub'
+              result.backend === 'stub' || result.exit_code === -1 || noTest
                 ? 'text-[var(--color-status-pending)] bg-[color-mix(in_oklab,var(--color-status-pending)_10%,transparent)]'
                 : result.ok
                   ? 'text-[var(--color-status-success)] bg-[color-mix(in_oklab,var(--color-status-success)_10%,transparent)]'
                   : 'text-[var(--color-status-failure)] bg-[color-mix(in_oklab,var(--color-status-failure)_10%,transparent)]',
             )}>
-              {result.backend === 'stub' ? 'opa not found' : (result.ok ? 'pass' : 'fail')}
+              {result.backend === 'stub' ? 'opa not found' : result.exit_code === -1 ? 'not run' : noTest ? 'no test ran' : result.ok ? 'pass' : 'fail'}
             </span>
             {result.exit_code !== undefined && (
               <span className="text-[10px] text-[var(--color-text-faint)] font-mono">exit {result.exit_code}</span>
@@ -819,7 +854,10 @@ function PolicySignPanel() {
 
   const splitSubjects = (s: string) => s.split(',').map(x => x.trim()).filter(Boolean);
 
+  const [confirming, setConfirming] = useState(false);
+
   const sign = useCallback(async () => {
+    setConfirming(false);
     setSubmitting(true);
     setErr(null);
     setResult(null);
@@ -838,6 +876,17 @@ function PolicySignPanel() {
       setSubmitting(false);
     }
   }, [keyPath, certPath, proposers, approvers, bypassHours]);
+
+  const hours = bypassHours.trim();
+  const command = novaCommand('nova policy sign', {
+    options: [
+      ['--key', pathWord(keyPath.trim(), 'key.pem')],
+      ['--cert', pathWord(certPath.trim(), 'cert.pem')],
+      ['--proposer-subjects', orPlaceholder(splitSubjects(proposers).join(','), 'proposers')],
+      ['--approver-subjects', orPlaceholder(splitSubjects(approvers).join(','), 'approvers')],
+      hours && hours !== '24' ? ['--bypass-valid-hours', hours] : null,
+    ],
+  });
 
   const inputClass =
     `${FIELD_EDGE} w-full text-xs rounded bg-[var(--color-bg-sunken)] px-2 py-1.5 font-mono focus:outline-none`;
@@ -915,8 +964,18 @@ function PolicySignPanel() {
           />
         </div>
       </div>
+      <ConfirmDialog
+        open={confirming}
+        title="Replace the promotion policy?"
+        description="The new signed version decides who may propose and approve a promotion from now on."
+        cliEquivalent={command}
+        tone="destructive"
+        confirmLabel="Sign and replace"
+        onConfirm={sign}
+        onCancel={() => setConfirming(false)}
+      />
       <button
-        onClick={sign}
+        onClick={() => setConfirming(true)}
         disabled={submitting || !signGate.enabled}
         className={clsx(
           'text-xs font-mono px-4 py-1.5 rounded border transition-colors',
@@ -933,6 +992,7 @@ function PolicySignPanel() {
         done={result ? (result.ok === false ? 'Policy signing failed.' : `Policy signing: stored as version ${result.version}.`) : null}
       />
       <ActionGateNote availability={signGate} />
+      <CliEquivalent command={command} />
       {err && <ErrorBox message={err} />}
       {result && (
         <div className="rounded border border-[color-mix(in_oklab,var(--color-status-success)_35%,transparent)] bg-[color-mix(in_oklab,var(--color-status-success)_8%,transparent)] px-3 py-2 space-y-1">

@@ -322,14 +322,20 @@ def test_a_minimized_run_stores_no_content_from_any_client(
     _assert_nothing_stored(capsule, caplog)
 
 
-def test_urllib_calls_are_only_counted(
-    tmp_path: Path, base: str, policy: RunContentPolicy, caplog: pytest.LogCaptureFixture
+@pytest.mark.parametrize("minimized", [False, True], ids=["default", "minimized"])
+def test_urllib_calls_are_recorded_without_content(
+    tmp_path: Path, base: str, policy: RunContentPolicy, monkeypatch: pytest.MonkeyPatch,
+    minimized: bool,
 ) -> None:
-    with caplog.at_level(logging.DEBUG, logger="novafabric"):
-        capsule = _capture(tmp_path, policy, lambda: _urllib(base))
+    monkeypatch.delenv("NOVA_CAPTURE_LEVEL", raising=False)
 
-    assert _records(capsule) == []
+    capsule = _capture(tmp_path, policy if minimized else None, lambda: _urllib(base))
+
+    records = _records(capsule)
+    assert len(records) == 2
     assert _found(_capsule_bytes(capsule)) == []
+    for record in records:
+        assert record["extensions"][CONTENT_EXT]["content_stored"] is False
 
 
 @pytest.mark.parametrize(
@@ -372,3 +378,62 @@ def test_a_minimized_api_proxy_run_stores_no_content(
 
     assert len(_records(writer.capsule_dir)) == 2
     _assert_nothing_stored(writer.capsule_dir, caplog)
+
+
+# ── with no content policy, the default, the level does not remove content ────
+
+#: Every value ``NOVA_CAPTURE_LEVEL`` can take, plus unset and an unknown value.
+LEVELS: tuple[str | None, ...] = (None, "minimal", "standard", "forensic", "air_gapped", "bogus")
+
+
+def _set_level(monkeypatch: pytest.MonkeyPatch, level: str | None) -> None:
+    if level is None:
+        monkeypatch.delenv("NOVA_CAPTURE_LEVEL", raising=False)
+    else:
+        monkeypatch.setenv("NOVA_CAPTURE_LEVEL", level)
+
+
+@pytest.mark.parametrize("level", LEVELS)
+@pytest.mark.parametrize("client", CLIENTS)
+def test_the_default_stores_content_from_every_client(
+    tmp_path: Path, base: str, monkeypatch: pytest.MonkeyPatch, client: str, level: str | None
+) -> None:
+    _set_level(monkeypatch, level)
+
+    capsule = _capture(tmp_path, None, lambda: CLIENTS[client](base))
+
+    # A direct urllib3 call records its request only, and aiohttp keeps the reply only
+    # when the run started at ``forensic``. Everything else does not depend on the level.
+    replies = client != "urllib3" and (client != "aiohttp" or level == "forensic")
+    found = set(_found(_capsule_bytes(capsule)))
+    assert PROMPT in found
+    assert (REPLY in found) is replies
+
+
+@pytest.mark.parametrize("level", LEVELS)
+@pytest.mark.parametrize(
+    ("upstream", "path"),
+    [("https://api.anthropic.com", "/v1/messages"),
+     ("https://api.openai.com", "/v1/chat/completions")],
+    ids=["anthropic", "openai"],
+)
+def test_the_default_api_proxy_run_stores_content(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, upstream: str, path: str, level: str | None
+) -> None:
+    _set_level(monkeypatch, level)
+    writer = _writer(tmp_path, None)
+    proxy = ApiProxy(
+        listen_host="127.0.0.1", listen_port=0, upstream_url=upstream,
+        writer=writer, parent_span_id=SPAN,
+    )
+    response = MagicMock(
+        status_code=200, content=json.dumps(_answer(path)).encode(),
+        headers={"content-type": "application/json"},
+    )
+
+    with patch("httpx.Client.post", return_value=response):
+        proxy.serve_one_request_for_test(
+            method="POST", path=path, headers={}, body=json.dumps(_body("m")).encode()
+        )
+
+    assert {PROMPT, REPLY} <= set(_found(_capsule_bytes(writer.capsule_dir)))

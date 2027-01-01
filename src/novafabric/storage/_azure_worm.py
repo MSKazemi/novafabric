@@ -1,7 +1,8 @@
 from __future__ import annotations
 
 import hashlib
-from datetime import datetime, timedelta, timezone
+import logging
+from datetime import datetime, timezone
 from typing import Any
 
 from .worm import (
@@ -14,11 +15,14 @@ from .worm import (
     unverified_result,
 )
 
+log = logging.getLogger(__name__)
+
 
 class AzureWormAdapter:
     """Azure Blob Storage immutable blob WORM adapter.
 
-    Requires the container to have an immutability policy configured.
+    Requires the container to have an immutability policy configured. This adapter
+    sets none, and a receipt states a lock only when the blob reports its own.
     azure-storage-blob must be installed: pip install novafabric[worm-azure]
     """
 
@@ -27,7 +31,12 @@ class AzureWormAdapter:
         self._container = container_client
 
     def put(self, capsule_id: str, data: bytes, retention_days: int) -> WormReceipt:
-        locked_until = datetime.now(tz=timezone.utc) + timedelta(days=retention_days)
+        """Store *data* once. Retention is the container's policy, not *retention_days*.
+
+        The receipt's ``locked_until`` is the end of the ``Locked`` immutability policy
+        the blob reports, and ``None`` when it reports none or cannot be read. A
+        container-level policy is not shown on a blob, so it gives ``None`` too.
+        """
         blob_client = self._container.get_blob_client(capsule_id)
         # verify_integrity compares the content against this digest.
         resp = blob_client.upload_blob(
@@ -38,9 +47,36 @@ class AzureWormAdapter:
         return WormReceipt(
             capsule_id=capsule_id,
             backend_type="azure",
-            locked_until=locked_until,
-            backend_confirmation_token=resp.get("version_id", resp.get("etag", "")),
+            locked_until=self._read_back_lock(capsule_id, blob_client),
+            # The SDK sends "version_id": None when the account has no blob versioning.
+            backend_confirmation_token=resp.get("version_id") or resp.get("etag") or "",
         )
+
+    @staticmethod
+    def _read_back_lock(capsule_id: str, blob_client: Any) -> datetime | None:
+        """When the blob's own ``Locked`` policy ends, or ``None``.
+
+        An unlocked policy can be removed again, so it is not reported as a lock. A
+        failed read does not raise: the blob is stored and the put cannot be repeated.
+        """
+        try:
+            properties = blob_client.get_blob_properties()
+        except Exception as exc:  # noqa: BLE001 -- unread means unverified, never locked
+            log.warning(
+                "could not read back the immutability policy of %s: %s",
+                capsule_id,
+                type(exc).__name__,
+            )
+            return None
+        policy = getattr(properties, "immutability_policy", None)
+        mode = getattr(policy, "policy_mode", None)
+        expiry = getattr(policy, "expiry_time", None)
+        if not isinstance(mode, str) or mode.casefold() != "locked":
+            return None
+        if not isinstance(expiry, datetime):
+            return None
+        # The service reports UTC.
+        return expiry if expiry.tzinfo else expiry.replace(tzinfo=timezone.utc)
 
     def get(self, capsule_id: str) -> bytes:
         blob_client = self._container.get_blob_client(capsule_id)

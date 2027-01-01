@@ -294,3 +294,44 @@ def test_acknowledging_the_upgrade_lets_it_proceed() -> None:
 def test_a_fresh_install_never_sees_the_upgrade_gate() -> None:
     """A fresh install has no previous behaviour to lose."""
     assert _render().returncode == 0
+
+
+#: The read of the running Deployment. ``helm template`` has no cluster to answer it,
+#: so the test below puts a stated label in its place.
+RUNNING = 'lookup "apps/v1" "Deployment" .Release.Namespace (include "novafabric.fullname" .)'
+
+
+@helm_required
+@pytest.mark.parametrize(
+    ("label", "upgrades"),
+    [
+        ("novafabric-0.102.0", True),
+        ("novafabric-0.129.0", True),
+        ("novafabric-1.0.0", True),
+        ("novafabric-0.101.0", False),
+        # A checkout older than 0.110.0 carried this whatever the release.
+        ("novafabric-0.1.0", False),
+        ("another-chart-9.9.9", False),
+        ("", False),
+    ],
+)
+def test_only_an_upgrade_from_an_older_chart_is_refused(
+    tmp_path: Path, label: str, upgrades: bool
+) -> None:
+    chart = shutil.copytree(CHART, tmp_path / "chart")
+    helpers = chart / "templates" / "_helpers.tpl"
+    source = helpers.read_text(encoding="utf-8")
+    assert source.count(RUNNING) == 1
+    stated = f'dict "metadata" (dict "labels" (dict "helm.sh/chart" "{label}"))'
+    helpers.write_text(source.replace(RUNNING, stated), encoding="utf-8")
+
+    result = subprocess.run(
+        ["helm", "template", "t", str(chart), "--is-upgrade", *PASSWORD_ARGS],
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=60,
+    )
+
+    assert (result.returncode == 0) is upgrades, result.stderr
+    assert upgrades or "Refusing to upgrade" in result.stderr

@@ -7,6 +7,13 @@ import { BADGE_COLOR } from './badges';
 import { FEATURE_CAPABILITY, isUnavailable, unavailableProps, useCapabilityState } from '../../../../lib/featureGate';
 import FeatureUnavailable from '../../../ui/FeatureUnavailable';
 import { ActionGateNotes, useActionAvailability } from '../../../ui/ActionGateNote';
+import CliEquivalent, { NoCliCommand } from '../../../ui/CliEquivalent';
+import { novaCommand, placeholder } from '../../../../lib/shell';
+import { SERVER_GRAPH, SERVER_STORE_NOTE } from '../kg/serverStores';
+
+const KG_REINGEST = novaCommand('nova kg ingest', {
+  options: ['--all', ['--capsule-dir', placeholder('capsule_dir')], ['--path', SERVER_GRAPH]],
+});
 
 export default function MaintenanceCard() {
   // Each action is idempotent and lossless: reindex rebuilds a cache that is
@@ -25,7 +32,7 @@ export default function MaintenanceCard() {
   // (and it stays disabled while the first read is outstanding).
   const topology = useCapabilityState(FEATURE_CAPABILITY.liveTopology.capability);
   const kgRebuild = useMutation(() => api.kgIngestAll(), {
-    successMessage: 'Knowledge graph re-ingested',
+    successMessage: (r) => (r.total === 0 ? 'No capsule found: nothing was re-ingested' : 'Knowledge graph re-ingested'),
     failureOf: (r) => (r.failed > 0 ? `KG rebuild: ${r.failed} of ${r.total} capsule(s) failed` : null),
   });
   const reindexGate = useActionAvailability(FEATURE_CAPABILITY.runsReindex);
@@ -77,6 +84,9 @@ export default function MaintenanceCard() {
           {...unavailableProps({ ...FEATURE_CAPABILITY.liveTopology, feature: 'Re-seed topology' }, topology)}
         />
       )}
+      <CliEquivalent command="nova ingest-capsule --all" note="run index of the store this shell's NovaFabric settings name" />
+      <CliEquivalent command={KG_REINGEST} note={`knowledge graph; ${SERVER_STORE_NOTE}`} />
+      <NoCliCommand>re-seeds the topology store of a running console.</NoCliCommand>
       <ActionGateNotes gates={reseedGate.status === 'not-permitted' ? [reindexGate, reseedGate, kgGate] : [reindexGate, kgGate]} />
       {(reindex.result?.error || reseed.result?.errors?.length) && (
         <p className="text-[10px] font-mono text-[var(--color-status-failure)] break-all">

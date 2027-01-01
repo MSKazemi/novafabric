@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import sqlite3
 from pathlib import Path
 
 import pytest
@@ -86,3 +87,17 @@ def test_audit_refuses_a_data_dir_that_is_not_there(name: str, tmp_path: Path) -
 def test_audit_report_accepts_an_empty_data_dir(tmp_path: Path) -> None:
     result = runner.invoke(app, ["audit", "report", "--data-dir", str(tmp_path)])
     assert result.exit_code == 0, result.output
+
+
+@pytest.mark.parametrize("command", [["list"], ["report"], ["inspect", "x@1"]], ids=" ".join)
+def test_another_applications_database_is_refused(
+    command: list[str], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    db = tmp_path / "theirs.db"
+    conn = sqlite3.connect(db)
+    conn.execute("CREATE TABLE assets (something TEXT)")
+    conn.commit()
+    conn.close()
+    monkeypatch.setenv("NOVAFABRIC_DB_PATH", str(db))
+    _refused(command, "cannot use a database", "no such column")
+

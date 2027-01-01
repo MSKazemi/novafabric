@@ -92,7 +92,9 @@ def test_no_registry_and_unknown_capsule_is_missing(tmp_path: Path) -> None:
         app, _args(tmp_path, tmp_path / "absent.db", "--capsule-id", "cap-x", "--json")
     )
     assert result.exit_code == 0, result.output
-    assert json.loads(result.output)["independence"]["status"] == "missing"
+    # stdout only: the warning about cap-x is on stderr, so the JSON stays parseable.
+    assert json.loads(result.stdout)["independence"]["status"] == "missing"
+    assert "no maker-checker record is stored" in " ".join(result.stderr.split())
     assert not (tmp_path / "absent.db").exists()
 
 

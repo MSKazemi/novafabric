@@ -19,6 +19,9 @@ import SubmitScoreForm from './eval/SubmitScoreForm';
 import EvalEvidence from './eval/EvalEvidence';
 import { HEADING } from './eval/reads';
 import { useSpokenEnd } from '@/components/ui/useStartAnnouncement';
+import CliEquivalent from '@/components/ui/CliEquivalent';
+import { novaCommand, orPlaceholder, placeholder } from '@/lib/shell';
+import { useCapsuleWord } from '../../../lib/useCapsulePath';
 
 interface Suite {
   suite_id: string;
@@ -38,6 +41,8 @@ export default function EvalTab({ onOpenForm }: { onOpenForm?: (command: string)
   const [baseline, setBaseline] = useState('');
   const [candidate, setCandidate] = useState('');
   const [alpha, setAlpha] = useState('0.05');
+  const [ranFor, setRanFor] = useState('');
+  const capsule = useCapsuleWord(runId, [], ranFor);
 
   // Only a read that was asked for is spoken, not the one made when the page opens.
   const [asked, setAsked] = useState(false);
@@ -130,7 +135,7 @@ export default function EvalTab({ onOpenForm }: { onOpenForm?: (command: string)
             </select>
           </label>
           <ActionButton
-            onClick={() => runEval.run(runId.trim(), suite)}
+            onClick={() => { setRanFor(runId.trim()); runEval.run(runId.trim(), suite); }}
             pending={runEval.pending}
             disabled={!runId.trim() || !suite || !runGate.enabled}
             variant="secondary"
@@ -139,6 +144,12 @@ export default function EvalTab({ onOpenForm }: { onOpenForm?: (command: string)
           </ActionButton>
         </div>
         <ActionGateNote availability={runGate} />
+        <CliEquivalent
+          command={novaCommand('nova eval run', {
+            args: [capsule],
+            options: [['--suite', orPlaceholder(suite, 'suite_id')]],
+          })}
+        />
         {runEval.result && (
           <div className="mt-2 rounded border border-[var(--color-border)] bg-[var(--color-bg-sunken)] p-3 text-xs space-y-1">
             <div className="flex items-center gap-2">
@@ -202,6 +213,13 @@ export default function EvalTab({ onOpenForm }: { onOpenForm?: (command: string)
             Compare
           </ActionButton>
         </div>
+        <CliEquivalent
+          command={novaCommand('nova eval compare', {
+            args: [placeholder('baseline.json'), placeholder('candidate.json')],
+            options: [(Number(alpha) || 0.05) !== 0.05 && ['--alpha', String(Number(alpha))]],
+          })}
+          note="save the two results to files first"
+        />
         {compare.result?.metrics && (
           <div className="mt-2 rounded border border-[var(--color-border)] bg-[var(--color-bg-sunken)] p-3 text-[10px] font-mono space-y-1">
             <div className={compare.result.ok === false || compare.result.regression_detected || compare.result.comparable === false ? 'text-[var(--color-status-failure)]' : 'text-[var(--color-status-success)]'}>

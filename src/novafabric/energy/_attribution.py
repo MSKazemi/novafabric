@@ -26,6 +26,7 @@ from novafabric._capsule_fs import (
     read_required_capsule_member,
 )
 from novafabric._lines import parse_jsonl_text, split_lines
+from novafabric._safe_path import named_directory
 from novafabric.capsule.ulid_util import new_ulid
 from novafabric.capture.record_roles import logical_model_calls
 from novafabric.energy._readers import _RAPL_BASE, probe_counters
@@ -281,7 +282,7 @@ def attest_capsule_with_samples(
     """
     run_id = _read_run_id(capsule_dir)
     node = node_id or socket.gethostname()
-    capsule_id = f"capsule:{capsule_dir.name}"
+    capsule_id = f"capsule:{named_directory(capsule_dir).name}"
 
     integrated = _integrate_node_joules(capsule_dir)
     if integrated is None:

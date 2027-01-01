@@ -13,13 +13,17 @@ from novafabric.capture.hooks._finish_reason import (
     attach_provider_finish_reasons,
     canonical_finish_reason,
 )
-from novafabric.capture.hooks._httpx import _buffered_content
 from novafabric.capture.hooks._lifecycle import MODEL_CALLS, tracked
 from novafabric.capture.hooks._ollama import RESPONSE_NOT_RECORDED_EXT
 from novafabric.capture.hooks._otel_genai import (
     build_record_envelope,
     extract_request_attributes,
     record_usage,
+    request_snapshot,
+)
+from novafabric.capture.hooks._raw_response import (
+    parse_raw_response,
+    parse_raw_response_async,
 )
 from novafabric.capture.hooks._reply_blocks import keep_reply_blocks
 from novafabric.capture.hooks._sdk_errors import (
@@ -64,21 +68,6 @@ _HOOK = "anthropic"
 
 def _now() -> str:
     return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
-
-
-def _parse_raw(wrapper: Any, kwargs: dict[str, Any]) -> Any:
-    """``parse()`` of a ``with_raw_response`` wrapper whose body the SDK has already
-    read (an awaitable on the async client), else ``None``.
-
-    The SDK caches the result, so the workload gets the same object. A streamed or
-    unread body is never touched. Never raises.
-    """
-    try:
-        if kwargs.get("stream") or _buffered_content(wrapper.http_response) is None:
-            return None
-        return wrapper.parse()
-    except Exception:  # noqa: BLE001 -- the workload's own parse() reports it
-        return None
 
 
 def _mark_unserved(original: Any, surface: str) -> Any:
@@ -199,7 +188,8 @@ class AnthropicHook:
         def patched_stream(inner_self: Any, *args: Any, **kwargs: Any) -> Any:
             manager = original.__get__(inner_self, type(inner_self))(*args, **kwargs)
             with fail_open(_HOOK, MODEL_CALLS_STREAM):
-                return manager_class(manager, hook_self, kwargs)
+                # The SDK builds the request here; the record is written much later.
+                return manager_class(manager, hook_self, request_snapshot(kwargs))
             return manager
 
         return patched_stream
@@ -250,6 +240,7 @@ class AnthropicHook:
         t0 = time.monotonic()
         # ADR-0305: wire records written inside the call are transport for it.
         call_id = new_ulid()
+        sent = request_snapshot(kwargs)  # before the caller can change its lists
         try:
             with sdk_call_scope(call_id):
                 response = original_bound(**kwargs)
@@ -257,7 +248,7 @@ class AnthropicHook:
             # Fail-open: the SDK's own exception re-raises unchanged.
             with fail_open(_HOOK, MODEL_CALLS_STREAM):
                 self._record_error(started, _now(), int((time.monotonic() - t0) * 1000),
-                                   kwargs, exc, call_id=call_id)
+                                   sent, exc, call_id=call_id)
             raise
         if kwargs.get("stream") is True and is_sync_stream(response):
             with fail_open(_HOOK, MODEL_CALLS_STREAM):
@@ -265,15 +256,15 @@ class AnthropicHook:
                 return RecordingStream(
                     response, accumulator,
                     self._on_stream_done(
-                        started, t0, kwargs, call_id, accumulator=accumulator
+                        started, t0, sent, call_id, accumulator=accumulator
                     ),
                     CaptureBinding.capture(self.is_live),
                 )
             return response  # the recording wrapper failed: hand back the raw stream
         raw = is_raw_response_call(kwargs)
         with fail_open(_HOOK, MODEL_CALLS_STREAM):
-            self._record(started, _now(), int((time.monotonic() - t0) * 1000), kwargs,
-                         _parse_raw(response, kwargs) if raw else response, "success",
+            self._record(started, _now(), int((time.monotonic() - t0) * 1000), sent,
+                         parse_raw_response(response, kwargs) if raw else response, "success",
                          call_id=call_id, raw_response=raw)
         return response
 
@@ -283,6 +274,7 @@ class AnthropicHook:
         t0 = time.monotonic()
         # ADR-0305: wire records written inside the call are transport for it.
         call_id = new_ulid()
+        sent = request_snapshot(kwargs)  # before the caller can change its lists
         try:
             with sdk_call_scope(call_id):
                 response = await original_bound(**kwargs)
@@ -290,7 +282,7 @@ class AnthropicHook:
             # Fail-open: the SDK's own exception re-raises unchanged.
             with fail_open(_HOOK, MODEL_CALLS_STREAM):
                 self._record_error(started, _now(), int((time.monotonic() - t0) * 1000),
-                                   kwargs, exc, call_id=call_id)
+                                   sent, exc, call_id=call_id)
             raise
         if kwargs.get("stream") is True and is_async_stream(response):
             with fail_open(_HOOK, MODEL_CALLS_STREAM):
@@ -298,22 +290,15 @@ class AnthropicHook:
                 return AsyncRecordingStream(
                     response, accumulator,
                     self._on_stream_done(
-                        started, t0, kwargs, call_id, accumulator=accumulator
+                        started, t0, sent, call_id, accumulator=accumulator
                     ),
                     CaptureBinding.capture(self.is_live),
                 )
             return response  # the recording wrapper failed: hand back the raw stream
         raw = is_raw_response_call(kwargs)
-        reply = response
-        if raw:
-            reply = _parse_raw(response, kwargs)
-            if inspect.isawaitable(reply):
-                try:
-                    reply = await reply
-                except Exception:  # noqa: BLE001 -- the workload's own parse() reports it
-                    reply = None
+        reply = await parse_raw_response_async(response, kwargs) if raw else response
         with fail_open(_HOOK, MODEL_CALLS_STREAM):
-            self._record(started, _now(), int((time.monotonic() - t0) * 1000), kwargs,
+            self._record(started, _now(), int((time.monotonic() - t0) * 1000), sent,
                          reply, "success", call_id=call_id, raw_response=raw)
         return response
 

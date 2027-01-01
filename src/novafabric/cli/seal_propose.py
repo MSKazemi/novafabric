@@ -26,6 +26,7 @@ from novafabric._bounded_read import read_regular_bytes
 from novafabric._capsule_fs import CapsuleManifestTooLargeError, read_manifest_bytes
 from novafabric._command_line import gap, nova_command
 from novafabric._oneline import visible_text
+from novafabric._safe_path import is_safe_path_segment, named_directory
 from novafabric.cli._markup import safe as escape
 from novafabric.cli._path_arg import (
     policy_db_to_read,
@@ -213,7 +214,8 @@ def _promote_trust(ca_bundle: Path | None, insecure_self_signed: bool) -> Promot
 def _refuse_broken_seal(manifest_path: Path) -> None:
     """Exit 2, signing nothing, when *manifest_path* sits in a capsule whose seal fails."""
     capsule_dir = manifest_path.parent
-    if not manifest_path.is_file() or not os.path.lexists(capsule_dir / ".seal"):
+    # os.path: inline JSON is no file name, and Path.is_file raises on a long one.
+    if not os.path.isfile(manifest_path) or not os.path.lexists(capsule_dir / ".seal"):
         return
     from novafabric.compliance.export._seal_guard import (
         CapsuleSealInvalidError,
@@ -224,7 +226,7 @@ def _refuse_broken_seal(manifest_path: Path) -> None:
         seal_is_valid_or_refuse(capsule_dir)
     except CapsuleSealInvalidError as exc:
         err_console.print(
-            f"Refused: the seal of {capsule_dir.name} failed verification "
+            f"Refused: the seal of {named_directory(capsule_dir).name} failed verification "
             f"(reason: {exc.reason}); nothing was signed. "
             f"Run `{nova_command('nova verify', capsule_dir)}` to list the problem.",
             markup=False,
@@ -237,7 +239,7 @@ def _refuse_broken_seal(manifest_path: Path) -> None:
 def _say_trust_flags(manifest_path: Path) -> None:
     """Print the flags of the capsule the signed manifest sits in, if it sits in one."""
     capsule_dir = manifest_path.parent
-    if not manifest_path.is_file() or not (
+    if not os.path.isfile(manifest_path) or not (
         (capsule_dir / "capsule.yaml").exists() or os.path.lexists(capsule_dir / ".seal")
     ):
         console.print("  Capsule seal: not checked (the manifest is not in a capsule)")
@@ -307,7 +309,7 @@ def seal_sign_cmd(
 
     # -- Load manifest bytes ------------------------------------------------
     manifest_path = _Path(capsule_manifest)
-    if manifest_path.exists():
+    if os.path.exists(capsule_manifest):  # False, not an error, for a long inline JSON
         try:
             # A seal of a larger manifest could not be checked.
             manifest_bytes = read_manifest_bytes(manifest_path)
@@ -336,6 +338,13 @@ def seal_sign_cmd(
                 "nor valid JSON."
             )
             raise typer.Exit(code=1)
+
+    # It names the stored bundle, and a public log entry cannot be taken back.
+    if capsule_id and not is_safe_path_segment(capsule_id):
+        err_console.print(
+            "[red]Error:[/red] --capsule-id is a name, not a path; nothing was signed."
+        )
+        raise typer.Exit(code=1)
 
     effective_capsule_id = capsule_id or hashlib.sha256(manifest_bytes).hexdigest()
     home_path = _Path(home) if home else _nf_paths.nova_home()
@@ -406,17 +415,17 @@ def seal_sign_cmd(
         identity = _extract_identity(bundle_dict)
         rekor_log_index = _extract_rekor_log_index(bundle_dict)
 
-        console.print(f"[green]Sigstore bundle stored:[/green] {bundle_path}")
+        console.print(f"[green]Sigstore bundle stored:[/green] {escape(bundle_path)}")
         _say_trust_flags(manifest_path)
-        console.print(f"  capsule_id:      {effective_capsule_id}")
+        console.print(f"  capsule_id:      {escape(effective_capsule_id)}")
         if identity:
-            console.print(f"  identity:        {identity}")
+            console.print(f"  identity:        {escape(identity)}")
         if rekor_log_index is not None:
-            console.print(f"  rekor_log_index: {rekor_log_index}")
+            console.print(f"  rekor_log_index: {escape(rekor_log_index)}")
         from novafabric.trust.novaseal.sigstore_signer import SIGSTORE_PAYLOAD_FILES
 
         # `nova verify` takes a capsule directory, and reads these files of it.
-        in_capsule = manifest_path.name in SIGSTORE_PAYLOAD_FILES and manifest_path.is_file()
+        in_capsule = manifest_path.name in SIGSTORE_PAYLOAD_FILES and os.path.isfile(manifest_path)
         verify = nova_command(
             "nova verify",
             manifest_path.parent if in_capsule else gap("capsule_dir"),
@@ -540,10 +549,10 @@ def seal_propose_cmd(
     bundle_store = _bundle_store(data_dir)
     proposal_uuid = bundle_store.put_proposal(capsule_id, envelope)
 
-    console.print(f"[green]Proposal created:[/green] {proposal_uuid}")
-    console.print(f"  capsule: {capsule_id}")
+    console.print(f"[green]Proposal created:[/green] {escape(proposal_uuid)}")
+    console.print(f"  capsule: {escape(capsule_id)}")
     console.print(f"  proposer: {_shown(proposer_subject)}")
-    console.print(f"  policy version: {policy_version}")
+    console.print(f"  policy version: {escape(policy_version)}")
     approve = nova_command(
         "nova seal approve",
         proposal_uuid,
@@ -721,11 +730,11 @@ def seal_approve_cmd(
     from novafabric.promote.rekor_client import maybe_publish
     log_uuid = maybe_publish(approval_envelope)
 
-    console.print(f"[green]Approval recorded:[/green] {approval_uuid}")
-    console.print(f"  capsule: {capsule_id}")
+    console.print(f"[green]Approval recorded:[/green] {escape(approval_uuid)}")
+    console.print(f"  capsule: {escape(capsule_id)}")
     console.print(f"  approver: {_shown(approver_subject)}")
     if log_uuid:
-        console.print(f"  rekor log:  {log_uuid}")
+        console.print(f"  rekor log:  {escape(log_uuid)}")
     verify = nova_command(
         "nova seal verify",
         capsule_ref,
@@ -1040,8 +1049,8 @@ def seal_bypass_cmd(
         )
     elif hours > max_hours:
         err_console.print(
-            f"[red]Error:[/red] --duration is {hours}h but the latest promotion policy "
-            f"allows a bypass of at most {max_hours}h; nova seal verify would ignore it. "
+            f"[red]Error:[/red] --duration is {escape(hours)}h but the latest promotion policy "
+            f"allows a bypass of at most {escape(max_hours)}h; nova seal verify would ignore it. "
             "No bypass was created."
         )
         raise typer.Exit(code=1)
@@ -1135,12 +1144,12 @@ def seal_bypass_cmd(
     # Optionally push to Rekor
     log_uuid = maybe_publish(envelope)
 
-    console.print(f"[green]Bypass created:[/green] {bypass_uuid}")
-    console.print(f"  capsule:     {capsule_id}")
+    console.print(f"[green]Bypass created:[/green] {escape(bypass_uuid)}")
+    console.print(f"  capsule:     {escape(capsule_id)}")
     console.print(f"  authorized:  {_shown(authorized_by)}")
-    console.print(f"  valid until: {valid_until_str}")
+    console.print(f"  valid until: {escape(valid_until_str)}")
     if log_uuid:
-        console.print(f"  rekor log:   {log_uuid}")
+        console.print(f"  rekor log:   {escape(log_uuid)}")
     verify = nova_command(
         "nova seal verify",
         capsule_ref,
@@ -1341,10 +1350,10 @@ def log_verify_cmd(
     console.print(
         f"Merkle log: {escape(redact_location(resolved_db))}  \\[backend: {escape(backend)}]"
     )
-    console.print(f"  Leaves:      {result.leaf_count}")
-    console.print(f"  Root version: v{result.root_version}  (ADR-0313)")
+    console.print(f"  Leaves:      {escape(result.leaf_count)}")
+    console.print(f"  Root version: v{escape(result.root_version)}  (ADR-0313)")
     if result.root_hash:
-        console.print(f"  Root hash:   {result.root_hash[:32]}…")
+        console.print(f"  Root hash:   {escape(result.root_hash[:32])}…")
     elif result.leaf_count:
         console.print("  Root hash:   (none: an entry has an unreadable hash)")
     else:
@@ -1396,9 +1405,9 @@ def log_verify_cmd(
             )
         old_root = claimed_old
         console.print(
-            f"    scheme:    {proof['scheme']}"
+            f"    scheme:    {escape(proof['scheme'])}"
         )
-        console.print(f"    old root:  {old_root[:32]}…")
+        console.print(f"    old root:  {escape(old_root[:32])}…")
         if "path" in proof:
             console.print(f"    proof size: {len(proof['path'])} hashes (RFC 9162 path)")
         else:
@@ -1443,7 +1452,7 @@ def ratchet_init_cmd(
         raise typer.Exit(code=1) from exc
     console.print(
         f"[green]✓[/green] Ratchet initialised for node {escape(state.node_id)} "
-        f"(epoch {state.epoch})"
+        f"(epoch {escape(state.epoch)})"
     )
 
 
@@ -1472,7 +1481,7 @@ def ratchet_rotate_cmd(
         console.print(f"[red]✗[/red] {escape(str(exc))}")
         raise typer.Exit(code=1) from exc
     console.print(
-        f"[green]✓[/green] Rotated node {escape(state.node_id)} to epoch {state.epoch}; "
+        f"[green]✓[/green] Rotated node {escape(state.node_id)} to epoch {escape(state.epoch)}; "
         "previous chain key erased (best-effort)"
     )
 
@@ -1502,6 +1511,6 @@ def ratchet_status_cmd(
         console.print(f"[red]✗[/red] {escape(str(exc))}")
         raise typer.Exit(code=1) from exc
     console.print(f"node:    {escape(state.node_id)}")
-    console.print(f"epoch:   {state.epoch}")
+    console.print(f"epoch:   {escape(state.epoch)}")
     console.print(f"rotated: {escape(str(state.rotated_at))}")
-    console.print(f"registry epochs: {[r.epoch for r in records]}")
+    console.print(f"registry epochs: {escape([r.epoch for r in records])}")

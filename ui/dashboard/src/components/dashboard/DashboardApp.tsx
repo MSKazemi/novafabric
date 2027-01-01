@@ -1,6 +1,6 @@
 import { Fragment, useRef, useEffect, useState, useCallback, useMemo, lazy, Suspense } from 'react';
 import AuditRecordBanner from './AuditRecordBanner';
-import { api, getConnection, clearConnection, disconnect, followOtherTabs, ping, validateToken, onAuthChange, setConnection, ServeApiError, signInRefused } from '../../lib/api';
+import { api, getConnection, clearConnection, disconnect, followOtherTabs, ping, validateToken, onAuthChange, replaceSignIn, setConnection, ServeApiError, signInRefused } from '../../lib/api';
 import { isCookieSession } from '../../lib/bearer';
 import {
   endBrowserSession, linkRefusal, NEW_LINK_COMMAND, signInFromUrl, signInWithToken, type LinkSignIn,
@@ -241,7 +241,9 @@ function DashboardInner() {
       let link: LinkSignIn = { kind: 'none' };
       try {
         link = await signInFromUrl(window.location.origin, getConnection().token ?? '');
-        if (link.kind === 'connected') setConnection(link.token, window.location.origin);
+        if (link.kind === 'connected') {
+          (link.switched ? replaceSignIn : setConnection)(link.token, window.location.origin);
+        }
       } catch {
         // Blocked storage or history: go on with what is stored.
       }

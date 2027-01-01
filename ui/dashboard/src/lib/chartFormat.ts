@@ -46,6 +46,43 @@ function niceStep(rough: number): number {
   return nice * pow;
 }
 
+/**
+ * Runs of consecutive defined values. A line is drawn per run: a missing value
+ * breaks it and is never bridged, which would draw it as measured.
+ */
+export function splitAtGaps(
+  values: readonly (number | null | undefined)[],
+): { i: number; v: number }[][] {
+  const runs: { i: number; v: number }[][] = [];
+  let open = false;
+  values.forEach((v, i) => {
+    if (v === null || v === undefined) {
+      open = false;
+      return;
+    }
+    if (!open) runs.push([]);
+    runs[runs.length - 1].push({ i, v });
+    open = true;
+  });
+  return runs;
+}
+
+/**
+ * A fraction as a whole percentage. Only the whole reads as 100: 199 of 200 is 99.
+ * The margin keeps a weighted sum of full parts, which can fall short of 1 in the
+ * last digit, a whole.
+ */
+export function wholePercent(fraction: number): number {
+  const rounded = Math.round(fraction * 100);
+  return rounded === 100 && fraction < 1 - 1e-9 ? 99 : rounded;
+}
+
+/** A share as a percentage to one decimal; like {@link wholePercent}, 100 only for the whole. */
+export function tenthPercent(fraction: number): string {
+  const shown = (fraction * 100).toFixed(1);
+  return shown === '100.0' && fraction < 1 - 1e-9 ? '99.9' : shown;
+}
+
 /** "2026-07-30" / ISO timestamp → short day label ("Jul 30"). */
 export function formatDay(iso: string): string {
   const d = new Date(iso.length === 10 ? `${iso}T00:00:00Z` : iso);

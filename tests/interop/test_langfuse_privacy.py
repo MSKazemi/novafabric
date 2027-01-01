@@ -376,7 +376,7 @@ def test_a_receiver_that_answers_a_byte_at_a_time_does_not_hold_the_export(
 # -- nothing sends by itself ---------------------------------------------------------
 
 PACKAGE = Path(__file__).parents[2] / "src" / "novafabric"
-EXPORTERS = ("otlp_export", "otlp_delivery", "mlflow_otlp")
+EXPORTERS = ("otlp_export", "otlp_delivery", "mlflow_otlp", "grc_probo")
 
 
 def test_no_other_part_of_novafabric_calls_the_exporter() -> None:
@@ -392,4 +392,10 @@ def test_no_other_part_of_novafabric_calls_the_exporter() -> None:
                 continue
             if any(name.split(".")[-1] in EXPORTERS for name in names):
                 importers.add(path.relative_to(PACKAGE).as_posix())
-    assert importers == {"interop/otlp_delivery.py", "interop/mlflow_otlp.py"}
+    # grc_probo sends nothing to Langfuse: it reuses the endpoint and time-limit
+    # checks, and, being listed above, is itself imported by nothing.
+    assert importers == {
+        "interop/grc_probo.py",
+        "interop/otlp_delivery.py",
+        "interop/mlflow_otlp.py",
+    }

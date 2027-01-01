@@ -275,6 +275,12 @@ def _lines(path: Path) -> list[str]:
         os.close(fd)
 
 
+def names_a_workload(path: Path) -> bool:
+    """Whether the lock at *path* is of a run with a workload: a capture, not a proxy
+    recording on its own, whose lock names neither."""
+    return any(line == "detached" or line.startswith("pgid ") for line in _lines(path))
+
+
 def is_detached(path: Path) -> bool:
     """Whether the lock at *path* cannot show that its run is dead.
 

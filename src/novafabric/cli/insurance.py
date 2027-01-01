@@ -226,7 +226,7 @@ def _emit_json(key: str, body: Any, capsule_dir: Path) -> None:
 
 
 def _boundary() -> None:
-    console.print(f"[dim]{IN_MISSION_BOUNDARY}[/dim]", soft_wrap=True)
+    console.print(f"[dim]{escape(IN_MISSION_BOUNDARY)}[/dim]", soft_wrap=True)
 
 
 def _input_errors() -> tuple[type[BaseException], ...]:
@@ -400,13 +400,15 @@ def sla_verify(
         _emit_json("sla_breach", body, capsule_dir)
         raise typer.Exit(0)
     unit = f" {body['unit']}" if body.get("unit") else ""
-    console.print(f"sla_ref: {body['sla_ref']}")
+    console.print(f"sla_ref: {escape(body['sla_ref'])}")
     console.print(
-        f"metric: {body['metric']}  declared: {body['operator']} {body['threshold']}{unit}  "
-        f"observed: {body['observed_value']}{unit}  window: {body['window']}"
+        f"metric: {escape(body['metric'])}  declared: {escape(body['operator'])} "
+        f"{escape(body['threshold'])}{escape(unit)}  "
+        f"observed: {escape(body['observed_value'])}{escape(unit)}  window: "
+        f"{escape(body['window'])}"
     )
     console.print(
-        f"breach: {str(body['breach']).lower()} "
+        f"breach: {escape(str(body['breach']).lower())} "
         "[dim](numeric condition only — no remedy, credit or damages assessed)[/dim]"
     )
     if write:
@@ -471,15 +473,16 @@ def coverage_check(
     if json_out:
         _emit_json("coverage_trigger", body, capsule_dir)
         raise typer.Exit(0)
-    console.print(f"covered_event_kind: {body['covered_event_kind']}")
-    console.print(f"exclusion_set_ref: {body['exclusion_set_ref']}")
+    console.print(f"covered_event_kind: {escape(body['covered_event_kind'])}")
+    console.print(f"exclusion_set_ref: {escape(body['exclusion_set_ref'])}")
     console.print(f"trigger_facts: {len(body['trigger_facts'])}")
     matched = body["matched_exclusions"]
     if matched:
         for m in matched:
             console.print(
-                f"matched exclusion facts: {m['exclusion_id']} "
-                f"(markers: {', '.join(m['matched_markers'])}; {len(m['fact_refs'])} fact(s))"
+                f"matched exclusion facts: {escape(m['exclusion_id'])} "
+                f"(markers: {escape(', '.join(m['matched_markers']))}; {len(m['fact_refs'])} "
+                f"fact(s))"
             )
     else:
         console.print(
@@ -490,7 +493,8 @@ def coverage_check(
         met = cond.get("condition_met")
         state = "not observed" if met is None else f"condition_met={str(met).lower()}"
         console.print(
-            f"parametric: {cond['metric']} {cond['operator']} {cond['threshold']} → {state}"
+            f"parametric: {escape(cond['metric'])} {escape(cond['operator'])} "
+            f"{escape(cond['threshold'])} → {escape(state)}"
         )
     if write:
         console.print("[green]Wrote[/green] facets.risk_transfer.coverage_trigger")

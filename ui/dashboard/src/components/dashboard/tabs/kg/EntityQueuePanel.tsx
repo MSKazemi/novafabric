@@ -1,5 +1,6 @@
 // Entity review queue (nova kg entity-queue, Tier-3 human review). Extracted
 // verbatim from KGTab.tsx (dashboard-modernization split).
+import CliEquivalent from '@/components/ui/CliEquivalent';
 import { useCallback, useState } from 'react';
 import { api } from '../../../../lib/api';
 import EmptyState from '../../../ui/EmptyState';
@@ -10,6 +11,7 @@ import LoadError from '../../../ui/LoadError';
 import { FEATURE_CAPABILITY } from '../../../../lib/featureGate';
 import { readFailureText } from '../../../../lib/capabilityState';
 import OperationStatus, { BusyDots } from '@/components/ui/OperationStatus';
+import PartNotice from '../../../ui/PartNotice';
 import { novaCommand, orPlaceholder } from '../../../../lib/shell';
 import { SERVER_QUEUE_DB, SERVER_STORE_NOTE } from './serverStores';
 
@@ -20,8 +22,11 @@ export default function EntityQueuePanel() {
   const [items, setItems] = useState<Array<Record<string, unknown>>>([]);
   const [approveInputs, setApproveInputs] = useState<Record<string, string>>({});
   const [actionResult, setActionResult] = useState<string | null>(null);
+  const [shownCli, setShownCli] = useState<string | null>(null);
 
   const [loadError, setLoadError] = useState<string | null>(null);
+  // Set when the server left pending items out: how many are pending in all.
+  const [cutFrom, setCutFrom] = useState<number | null>(null);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -30,9 +35,11 @@ export default function EntityQueuePanel() {
       const [statsR, listR] = await Promise.all([api.kgEntityQueueStats(), api.kgEntityQueueList()]);
       setStats(statsR);
       setItems(listR.items);
+      setCutFrom(listR.truncated ? listR.total ?? null : null);
     } catch (e) {
       setStats(null);
       setItems([]);
+      setCutFrom(null);
       setLoadError(readFailureText(e));
     } finally {
       setLoading(false);
@@ -93,10 +100,20 @@ export default function EntityQueuePanel() {
       {!stats && !loading && loadError === null && (
         <p className="text-xs text-[var(--color-text-faint)]">Click Refresh to load queue.</p>
       )}
+      {cutFrom !== null && (
+        <PartNotice testId="entity-queue-part" shown={`Showing ${items.length.toLocaleString('en-US')} of ${cutFrom.toLocaleString('en-US')} pending items.`}>
+          More appear as you approve or reject these.
+        </PartNotice>
+      )}
       {items.length > 0 && (
         <div className="space-y-2 max-h-64 overflow-y-auto">
           {items.map((item) => {
             const id = String(item.item_id ?? '');
+            const approveCommand = novaCommand('nova kg entity-queue approve', {
+              args: [id],
+              options: [['--canonical', orPlaceholder(approveInputs[id]?.trim(), 'canonical')], ['--queue-db', SERVER_QUEUE_DB]],
+            });
+            const rejectCommand = novaCommand('nova kg entity-queue reject', { args: [id], options: [['--queue-db', SERVER_QUEUE_DB]] });
             return (
               <div key={id} className="rounded border border-[var(--color-border)] bg-[var(--color-bg-sunken)] px-3 py-2 text-xs space-y-1">
                 <div className="font-mono text-[var(--color-text-muted)]">{id}</div>
@@ -115,7 +132,7 @@ export default function EntityQueuePanel() {
                     variant="primary"
                     size="sm"
                     onClick={() => handleApprove(id)}
-                    title={`CLI equivalent: ${novaCommand('nova kg entity-queue approve', { args: [id], options: [['--canonical', orPlaceholder(approveInputs[id]?.trim(), 'canonical')], ['--queue-db', SERVER_QUEUE_DB]] })}\n${SERVER_STORE_NOTE}`}
+                    title={`CLI equivalent: ${approveCommand}\n${SERVER_STORE_NOTE}`}
                     disabled={!gate.enabled}
                     className="font-mono"
                   >Approve</Button>
@@ -123,11 +140,25 @@ export default function EntityQueuePanel() {
                     variant="danger"
                     size="sm"
                     onClick={() => handleReject(id)}
-                    title={`CLI equivalent: ${novaCommand('nova kg entity-queue reject', { args: [id], options: [['--queue-db', SERVER_QUEUE_DB]] })}\n${SERVER_STORE_NOTE}`}
+                    title={`CLI equivalent: ${rejectCommand}\n${SERVER_STORE_NOTE}`}
                     disabled={!gate.enabled}
                     className="font-mono"
                   >Reject</Button>
                 </div>
+                {/* The titles above need a pointer; this opens by touch and by keyboard. */}
+                <button
+                  type="button"
+                  aria-expanded={shownCli === id}
+                  onClick={() => setShownCli(shownCli === id ? null : id)}
+                  className="min-h-6 text-[10px] font-mono text-[var(--color-text-faint)] underline"
+                >In a terminal</button>
+                {shownCli === id && (
+                  <div className="space-y-1">
+                    <CliEquivalent command={approveCommand} note="approve" />
+                    <CliEquivalent command={rejectCommand} note="reject" />
+                    <p className="text-[10px] text-[var(--color-text-faint)]">{SERVER_STORE_NOTE}.</p>
+                  </div>
+                )}
               </div>
             );
           })}

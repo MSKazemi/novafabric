@@ -177,13 +177,14 @@ hooks plug in through the `novafabric.hooks` entry-point group.
 
 **Redaction is a precondition.** Before a capsule is finalized, NovaFabric
 secret-scans the event streams, the manifest, `env.lock` and every file under `inputs/`
-and `outputs/` (40 API-key and token rules, one of them for the password in a
+and `outputs/` (65 API-key and token rules, one of them for the password in a
 `user:password@` URL and one for a value after a name such as `api_key=`; PII masking is a separate opt-in). Detected
 values are redacted in place, and a hash-chained `redaction-proof.json` records what was
 checked. The scanner matches **known key formats** and a few **names**: a capsule is *secret-scanned*, not
 guaranteed secret-free. See [what the scan does not catch](docs/faq.md#what-does-the-secret-scan-not-catch).
 A capsule holds the full prompts, replies and MCP tool arguments and results that capture
-recorded, [at every capture level](docs/faq.md#does-a-lower-capture-level-keep-my-prompts-out-of-the-capsule):
+recorded, [at every capture level](docs/faq.md#does-a-lower-capture-level-keep-my-prompts-out-of-the-capsule)
+(the FAQ names the client paths that keep less):
 protect it as you would the conversation itself.
 
 **Replay** has **two replay modes and three capsule checks**, all selected with
@@ -192,7 +193,7 @@ the capsule.
 
 | `--mode` | Group | What it does | Use for |
 |---|---|---|---|
-| `mocked` (default) | Replay mode | Re-runs a Python workload. Recorded OpenAI and Anthropic replies (Anthropic: experimental, tested mostly against a stand-in SDK) and MCP tool results are served from the capsule; experimentally also other model hosts (Ollama and AWS Bedrock `Converse` among them), `record.tool` functions and framework tools through the adapters. Anything else runs live. Fails closed on an unmatched call on an intercepted surface | CI, regression testing |
+| `mocked` (default) | Replay mode | Re-runs a Python workload. Recorded OpenAI and Anthropic replies (Anthropic: experimental, tested mostly against a stand-in SDK) and MCP tool results are served from the capsule; experimentally also other model hosts (Ollama and AWS Bedrock `Converse` among them), `record.tool` functions and framework tools through the adapters. Anything else runs live ([what is and is not intercepted](docs/architecture/replay-modes.md#what-a-mocked-replay-and-a-re-run-reach)). Fails closed on an unmatched call on an intercepted surface | CI, regression testing |
 | `intervention` *(experimental)* | Replay mode | Mocked replay after substituting one captured model or tool event (tools run live, so only a model substitution reaches the workload) | Counterfactual root-cause analysis |
 | `forensic` | Capsule check | Read-only inspection. No subprocess, no network | Audit, post-incident review |
 | `exact` | Capsule check | Checks whether the run is eligible for a byte-exact re-run, and why. Does not re-execute | Local, on-premises and compliance runs |
@@ -290,9 +291,10 @@ record what shipped when.
 ## FAQ
 
 **Does NovaFabric send my data anywhere?**
-No. Data stays on your machine in local mode, or on your own server in server mode.
-There are no accounts and no telemetry. NovaFabric itself needs no network; `capture` and
-`mocked` replay run your workload, which may.
+Not unless you configure it to. Data stays on your machine in local mode, or on your own
+server in server mode. There are no accounts and no telemetry, and NovaFabric itself needs
+no network; `capture` and `mocked` replay run your workload, which may. Features you set
+up, such as a timestamp authority or an export destination, send what they need to send.
 
 **Do I have to change my code?**
 No. `nova capture <command>` wraps any command. Non-Python clients are captured through

@@ -89,11 +89,16 @@ OLLAMA_HOST=http://localhost:9900 nova capture python agent_a.py
 ```
 
 Both agents' LLM calls flow through the same proxy, which records them into **its
-own** capsule (`--capsule-dir`, else `$NOVAFABRIC_CAPSULE_DIR`, else an
-auto-allocated `./.novafabric/runs/<ulid>`). Each `nova capture` also writes its
+own** capsule (`--capsule-dir`, else a new capsule under a `$NOVAFABRIC_CAPSULE_DIR` you export,
+else one under `./.novafabric/runs/<ulid>`). Each `nova capture` also writes its
 own capsule for its process — so you get three directories in all. The proxy's holds only
 the recorded calls: it has no `capsule.yaml`, so `nova validate` calls it an incomplete
 capsule.
+
+The proxy reads Ollama's own `/api/chat` and `/api/generate` as well as its
+OpenAI-compatible `/v1` endpoint: prompt, reply text and token counts, streamed or not
+(the native API is experimental). An agent gets a native Ollama stream through the proxy in
+one piece, once it is complete ([details](../cli-reference.md#nova-api-proxy-v064)).
 
 ---
 

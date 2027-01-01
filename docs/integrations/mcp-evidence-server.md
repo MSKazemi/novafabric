@@ -103,8 +103,9 @@ No tool presents evidence as better than it is:
 - **Experimental.** `get_capsule_summary` and each side of `diff_capsules` return `capture_gaps`
   when the manifest says something was not captured: `wire_capture` (`unavailable`,
   `not-reported`, `none-active`, `skipped-concurrent`, `scoped-truncated`, or `unrecognised` for
-  any other value), `in_pod_capsule_sync` (`failed` or `damaged`) and `workload_output: incomplete`. With a
-  `wire_capture` gap, a `model_call_count` or `tool_call_count` of 0 does not mean that no call
+  any other value), `in_pod_capsule_sync` (`failed` or `damaged`), `workload_output: incomplete` and
+  `capture_health: not-written` (records were lost and `capture-health.json` could not be written). With a
+  `wire_capture` or `capture_health` gap, a `model_call_count` or `tool_call_count` of 0 does not mean that no call
   was made. The field is absent otherwise, and its absence does not show that capture was
   complete. The recorded reasons are not returned.
 - The same four tools and `replay_support` return `torn_streams`, the names of the capsule's
@@ -187,7 +188,10 @@ something else blocks it; `nova replay --mode exact` does the check. A line of a
 valid JSON is left out, as `nova replay` leaves it out: the answer then counts such lines per file
 in `skipped_lines`, and every mode carries the note `call_lines_not_read`, because a blocker that
 the lost call would have caused cannot be seen. `exact` also carries it as a blocker, because
-`nova replay --mode exact` finds such a capsule not eligible. `semantic` carries the note
+`nova replay --mode exact` finds such a capsule not eligible. It also finds a capsule whose
+manifest says calls may not have been captured not eligible (blocker `calls_not_captured`), and one
+whose `capture-health.json` counts a model or tool call as not recorded, or cannot be read.
+`semantic` carries the note
 `no_score_fewer_than_two_responses`, or `no_score_no_response_text` when no recorded response has
 text (tool-call-only turns), when a replay could give no similarity score. Its seal check is `nova replay`'s own,
 so it reads this host's NovaSeal configuration and log. When a file it needs cannot be read,

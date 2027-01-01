@@ -27,6 +27,7 @@ import { readFailureText } from '../../../lib/capabilityState';
 import { isRefusal } from '../../../lib/freshness';
 import { useLayout } from '../../../lib/layout';
 import EmptyState from '../../ui/EmptyState';
+import PartNotice from '../../ui/PartNotice';
 
 const GROUPS = ['Access', 'Diagnostics', 'Maintenance'] as const;
 const groupId = (name: string) => `admin-${name.toLowerCase()}`;
@@ -160,6 +161,12 @@ export default function AdminTab({ serverReachable = true }: { serverReachable?:
           </button>
         </div>
         <ActionGateNote availability={issueGate} />
+
+        {tokensData.truncated && (
+          <PartNotice testId="tokens-part" shown={`Showing the newest ${tokensData.tokens.length.toLocaleString('en-US')} tokens.`}>
+            Older tokens are not listed here and may still be valid.
+          </PartNotice>
+        )}
 
         {tokensData.tokens.length === 0 ? (
           <EmptyState variant="inline" message="No tokens issued yet." hint="Use the button above to issue a new local session token." />

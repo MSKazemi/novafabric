@@ -26007,7 +26007,7 @@ are behaviour changes; read the upgrade notes.** Full narrative:
   stored in cleartext (pre-ADR-0252). See the corresponding entry under *Fixed*.
 
 - **Seven measured performance numbers in the SLO catalog** (ADR-0248 mechanism, ADR-0255
-  measurements) — absolute capture overhead (4.56 s, independent of a 61.8x workload range),
+  measurements) — absolute capture overhead (4.56 s, no trend resolved over a 61.8x workload range),
   topology recluster cost per node and read-path p99, OPA policy decision p99, Postgres RLS
   cost on tenant-scoped reads, the collector's marginal per-event cost, and lineage bulk-copy
   throughput. The catalog now carries an objective we **miss**: bulk copy sustains 1340 edges/s
