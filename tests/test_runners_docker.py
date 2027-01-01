@@ -781,7 +781,7 @@ def test_a_proxy_login_is_not_put_on_the_command_line(monkeypatch: pytest.Monkey
     assert logins == {"HTTP_PROXY": proxy}
 
     _docker._run_with_env_file(
-        ["docker", "run", "--rm", "img"], timeout=1, env={}, private=logins
+        "docker run --rm img".split(), timeout=1, env={}, private=logins
     )
 
     assert "NOTREAL0pw" not in " ".join(seen["argv"])
