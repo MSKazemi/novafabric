@@ -332,9 +332,11 @@ class TestStoreSafety:
         store.mkdir()
         (tmp_path / "evil").mkdir()
         (store / "traces").symlink_to(tmp_path / "evil")
-        with pytest.raises(OTLPLogsIngestError, match="not a real directory"):
+        with pytest.raises(OTLPLogsIngestError, match="not a real directory") as refused:
             _ingest(_record(traceId=TRACE), store)
         assert list((tmp_path / "evil").iterdir()) == []
+        # The sender gets this text: it names no server folder.
+        assert str(tmp_path) not in str(refused.value)
 
     def test_symlinked_stream_file_refused(self, tmp_path: Path) -> None:
         store = tmp_path / "store"

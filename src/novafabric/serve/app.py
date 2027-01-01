@@ -5625,14 +5625,20 @@ def create_app(
             default=None, description="Exact-match filter on the audit action field"
         ),
     ) -> dict[str, Any]:
-        entries, next_cursor = audit.read_recent_tail(
-            limit,
-            before_offset=cursor,
-            action=action,
-            budget=audit.TailBudget(audit.MAX_AUDIT_SCAN_BYTES),
-        )
-        entries = shown_record(entries, full=full_paths(request))
-        return {"count": len(entries), "entries": entries, "next_cursor": next_cursor}
+        full = full_paths(request)
+
+        def read() -> dict[str, Any]:
+            entries, next_cursor = audit.read_recent_tail(
+                limit,
+                before_offset=cursor,
+                action=action,
+                budget=audit.TailBudget(audit.MAX_AUDIT_SCAN_BYTES),
+            )
+            entries = shown_record(entries, full=full)
+            return {"count": len(entries), "entries": entries, "next_cursor": next_cursor}
+
+        # Up to 8 MiB is read and parsed, so off the event loop and one at a time.
+        return await off_loop.one_at_a_time(read)
 
     # ---------- legal holds (ADR-0031) ----------
     # Migrated to serve/routers/holds.py in the first ADR-0183 strangler wave.

@@ -486,7 +486,9 @@ def _secure_dir(path: Path) -> None:
     path.mkdir(mode=0o700, parents=True, exist_ok=True)
     st = os.lstat(path)
     if stat.S_ISLNK(st.st_mode) or not stat.S_ISDIR(st.st_mode):
-        raise OTLPLogsIngestError(f"log store path {path} is not a real directory; refusing")
+        # The text answers the sender, who is not told where the server keeps its files.
+        _log.warning("log store folder %s is not a real directory", path)
+        raise OTLPLogsIngestError(f"log store folder '{path.name}' is not a real directory")
 
 
 def _append_lines(path: Path, lines: list[str]) -> int:

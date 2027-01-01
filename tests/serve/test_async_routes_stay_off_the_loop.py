@@ -65,8 +65,11 @@ SLOW = frozenset(
         # a run asked for by its manifest run_id reads every manifest of the store
         "_capsule_target",
         "_resolve_capsule",
+        "_resolve_run_id",
         "_resolve_run_or_replay",
         "_resolve_sealed_capsule",
+        # up to 8 MiB of the audit log, parsed
+        "read_recent_tail",
         "resolve_capsule",
         # exporters
         "build_aibom",
