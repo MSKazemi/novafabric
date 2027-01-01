@@ -17,9 +17,11 @@ What is recorded of the answer depends on the provider package:
 
 - With `langchain-anthropic`, this example's non-streaming replies, including
   tool-call requests and token counts, are recorded too.
-- With `langchain-openai` the reply is not recorded for a non-streaming call:
-  LangChain calls the SDK through `with_raw_response`, so the record holds the
-  request but no reply, tool-call requests or token counts.
+- With `langchain-openai` the reply is not recorded for a non-streaming call at
+  the default capture level: LangChain calls the SDK through
+  `with_raw_response`, and the record holds the request, the model, the token
+  counts and the finish reason, but no reply text or tool-call requests. A run
+  started with `NOVA_CAPTURE_LEVEL=forensic` records those too.
 
 With either provider package these non-streaming calls go through
 `with_raw_response`, which mocked replay does not serve, so default `mocked`

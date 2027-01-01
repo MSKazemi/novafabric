@@ -165,6 +165,9 @@ ANTHROPIC_MESSAGES_SURFACE = "anthropic.messages"
 #: A ``with_raw_response`` / ``with_streaming_response`` Messages call: recorded,
 #: and on no replay queue, so it is never served (replay cannot build the wrapper).
 ANTHROPIC_RAW_SURFACE = "anthropic.messages.with_raw_response"
+#: The same two for the OpenAI calls.
+OPENAI_CHAT_RAW_SURFACE = "openai.chat.completions.with_raw_response"
+OPENAI_RESPONSES_RAW_SURFACE = "openai.responses.with_raw_response"
 
 #: Reverse-DNS extension key naming the SDK helper that made the call, on a
 #: record of a helper that does not go through ``create``. Mocked replay serves

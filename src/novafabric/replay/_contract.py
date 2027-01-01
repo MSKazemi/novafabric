@@ -42,7 +42,9 @@ from novafabric.capture.hooks._sdk_streams import (
     ANTHROPIC_MESSAGES_SURFACE,
     ANTHROPIC_RAW_SURFACE,
     API_SURFACE_EXT,
+    OPENAI_CHAT_RAW_SURFACE,
     OPENAI_CHAT_SURFACE,
+    OPENAI_RESPONSES_RAW_SURFACE,
     OPENAI_RESPONSES_SURFACE,
 )
 from novafabric.capture.hooks._wire_body import (
@@ -217,6 +219,14 @@ MAX_LISTED_CHILD_PROCESSES = 10
 # ── model calls ──────────────────────────────────────────────────────────────
 
 
+#: API_SURFACE_EXT value of a raw-response call -> the queue of the parsed call.
+_RAW_SURFACES = {
+    ANTHROPIC_RAW_SURFACE: "anthropic",
+    OPENAI_CHAT_RAW_SURFACE: "openai",
+    OPENAI_RESPONSES_RAW_SURFACE: "openai.responses",
+}
+
+
 def refused_surface(record: Any) -> str | None:
     """The SDK method this call was made through, when the dispatcher refuses it
     (so no queue serves the record, whatever it holds), else ``None``.
@@ -226,8 +236,9 @@ def refused_surface(record: Any) -> str | None:
     ext = record.get("extensions") if isinstance(record, dict) else None
     if not isinstance(ext, dict):
         return None
-    if ext.get(API_SURFACE_EXT) == ANTHROPIC_RAW_SURFACE:
-        return (f"{MODEL_SURFACES['anthropic']} via with_raw_response / "
+    raw = ext.get(API_SURFACE_EXT)
+    if isinstance(raw, str) and raw in _RAW_SURFACES:
+        return (f"{MODEL_SURFACES[_RAW_SURFACES[raw]]} via with_raw_response / "
                 "with_streaming_response")
     marked = ext.get(UNSERVED_SURFACE_EXT)
     if not isinstance(marked, str) or not marked:

@@ -13,7 +13,6 @@ from novafabric.capture.hooks._finish_reason import (
     attach_provider_finish_reasons,
     canonical_finish_reason,
 )
-from novafabric.capture.hooks._httpx import _buffered_content
 from novafabric.capture.hooks._lifecycle import MODEL_CALLS, tracked
 from novafabric.capture.hooks._ollama import RESPONSE_NOT_RECORDED_EXT
 from novafabric.capture.hooks._otel_genai import (
@@ -21,6 +20,10 @@ from novafabric.capture.hooks._otel_genai import (
     extract_request_attributes,
     record_usage,
     request_snapshot,
+)
+from novafabric.capture.hooks._raw_response import (
+    parse_raw_response,
+    parse_raw_response_async,
 )
 from novafabric.capture.hooks._reply_blocks import keep_reply_blocks
 from novafabric.capture.hooks._sdk_errors import (
@@ -65,21 +68,6 @@ _HOOK = "anthropic"
 
 def _now() -> str:
     return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
-
-
-def _parse_raw(wrapper: Any, kwargs: dict[str, Any]) -> Any:
-    """``parse()`` of a ``with_raw_response`` wrapper whose body the SDK has already
-    read (an awaitable on the async client), else ``None``.
-
-    The SDK caches the result, so the workload gets the same object. A streamed or
-    unread body is never touched. Never raises.
-    """
-    try:
-        if kwargs.get("stream") or _buffered_content(wrapper.http_response) is None:
-            return None
-        return wrapper.parse()
-    except Exception:  # noqa: BLE001 -- the workload's own parse() reports it
-        return None
 
 
 def _mark_unserved(original: Any, surface: str) -> Any:
@@ -276,7 +264,7 @@ class AnthropicHook:
         raw = is_raw_response_call(kwargs)
         with fail_open(_HOOK, MODEL_CALLS_STREAM):
             self._record(started, _now(), int((time.monotonic() - t0) * 1000), sent,
-                         _parse_raw(response, kwargs) if raw else response, "success",
+                         parse_raw_response(response, kwargs) if raw else response, "success",
                          call_id=call_id, raw_response=raw)
         return response
 
@@ -308,14 +296,7 @@ class AnthropicHook:
                 )
             return response  # the recording wrapper failed: hand back the raw stream
         raw = is_raw_response_call(kwargs)
-        reply = response
-        if raw:
-            reply = _parse_raw(response, kwargs)
-            if inspect.isawaitable(reply):
-                try:
-                    reply = await reply
-                except Exception:  # noqa: BLE001 -- the workload's own parse() reports it
-                    reply = None
+        reply = await parse_raw_response_async(response, kwargs) if raw else response
         with fail_open(_HOOK, MODEL_CALLS_STREAM):
             self._record(started, _now(), int((time.monotonic() - t0) * 1000), sent,
                          reply, "success", call_id=call_id, raw_response=raw)

@@ -202,8 +202,10 @@ ROWS: tuple[SurfaceRow, ...] = (
             "1.8.8 and 1.9.0)"
         ),
         capture=(
-            "recorded without a response; Anthropic `messages.create` through "
-            "`with_raw_response`, not streamed, records the reply (experimental)"
+            "recorded on its own surface; when not streamed and already read, OpenAI calls "
+            "record the model, token counts and finish reason, plus the reply at capture level "
+            "`forensic` only, and Anthropic `messages.create` records the reply (experimental); "
+            "otherwise without a response"
         ),
         replay="refused",
         replay_note="the caller expects an HTTP response wrapper, which replay cannot build",
@@ -213,6 +215,8 @@ ROWS: tuple[SurfaceRow, ...] = (
         evidence=(
             f"{_CONTRACT}::test_s17_unsupported_model_surfaces_are_refused",
             f"{_CAPTURE}::test_raw_response_calls_are_recorded_without_choices",
+            "tests/capture/test_openai_raw_response.py::"
+            "test_a_raw_response_record_is_never_served",
             "tests/capture/test_anthropic_raw_response.py::"
             "test_a_raw_response_record_is_never_served",
         ),

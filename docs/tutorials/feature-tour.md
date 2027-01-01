@@ -450,8 +450,9 @@ needed. The tool's own execution is not a separate record.
 
 Both provider packages call the SDK through `with_raw_response` for a non-streaming
 call, which mocked replay does not serve, so default `mocked` replay refuses to start on
-this capsule. With `langchain-openai` the reply is not recorded either: the capsule holds
-the requests only.
+this capsule. With `langchain-openai` the reply is not recorded either at the default
+capture level: the capsule holds the requests, token counts and finish reasons, and the
+reply text and tool-call requests only for a run at `NOVA_CAPTURE_LEVEL=forensic`.
 Other frameworks are recorded only as far as the SDK calls they make are hooked.
 
 ---
