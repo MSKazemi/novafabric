@@ -253,7 +253,7 @@ and `exact` write none. To quantify
 what drifted between two executions, capture the run again and diff the two capsules:
 
 ```bash
-nova diff capsules/01KR9Q2AD… capsules/01KRB4F7…
+nova diff ~/.novafabric/capsules/01KR9Q2AD… ~/.novafabric/capsules/01KRB4F7…
 ```
 
 ---
@@ -465,7 +465,7 @@ For compliance, audits, or any situation where you need to keep evidence of what
 agent did — and verify the recorded run has not been altered since it was signed:
 
 ```bash
-nova export-evidence capsules/01KR9Q2AD… --output bundle.zip --key ~/.novafabric/keys/signing_key.pem
+nova export-evidence ~/.novafabric/capsules/01KR9Q2AD… --output bundle.zip --key ~/.novafabric/keys/signing_key.pem
 # ✓ evidence bundle written: bundle.zip (… bytes)
 ```
 
@@ -484,7 +484,7 @@ To also publish the DSSE envelope to the Rekor transparency log (requires
 
 ```bash
 export NOVA_REKOR_URL=https://rekor.sigstore.dev
-nova export-evidence capsules/01KR9Q2AD… --output bundle.zip --key ~/.novafabric/keys/signing_key.pem --sigstore
+nova export-evidence ~/.novafabric/capsules/01KR9Q2AD… --output bundle.zip --key ~/.novafabric/keys/signing_key.pem --sigstore
 # ✓ Rekor transparency log entry: 24296fb24b3c…
 # ✓ evidence bundle written: bundle.zip (… bytes)
 ```
@@ -503,7 +503,7 @@ opt-in; the bundle output is byte-for-byte unchanged without the flag):
 
 ```bash
 # Emit <bundle>.dsse.json alongside the ZIP (wraps the bundle manifest)
-nova export-evidence capsules/01KR9Q2AD… --output bundle.zip --key ~/.novafabric/keys/signing_key.pem --dsse
+nova export-evidence ~/.novafabric/capsules/01KR9Q2AD… --output bundle.zip --key ~/.novafabric/keys/signing_key.pem --dsse
 
 # Emit a SLSA v1 provenance attestation on a successful promotion (the asset must be registered)
 nova register examples/assets/model-basic.yaml
@@ -606,7 +606,7 @@ pip install 'novafabric[scale-kg]'   # adds kuzu>=0.11.3
 nova kg init                          # creates .nova/kg/nova_kg.kuzu
 
 # Ingest a captured run (positional capsule directory, not --capsule/capsule.yaml)
-nova kg ingest capsules/01KR9Q2AD…/
+nova kg ingest ~/.novafabric/capsules/01KR9Q2AD…/
 
 # Inspect what's in the graph
 nova kg status
@@ -876,14 +876,14 @@ or auditors.
 nova serve --experimental
 
 # OR use the CLI directly for automation
-nova export-ropa capsules/<run_id>/ \
+nova export-ropa ~/.novafabric/capsules/<run_id>/ \
   --output ropa.json \
   --controller-name "ACME Corp" \
   --controller-contact "dpo@acme.example"
 
-nova export-aibom capsules/<run_id>/ --output aibom.json
+nova export-aibom ~/.novafabric/capsules/<run_id>/ --output aibom.json
 
-nova export-nist-rmf capsules/<run_id>/ --output nist-rmf.json
+nova export-nist-rmf ~/.novafabric/capsules/<run_id>/ --output nist-rmf.json
 
 nova aibom status   # shows coverage across all capsules
 ```
