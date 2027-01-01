@@ -83,6 +83,13 @@ def assemble_cmd(
         err_console.print(f"[red]Invalid DSAR record:[/red] {escape(str(exc))}")
         raise typer.Exit(2) from exc
 
+    if "records" not in doc:
+        err_console.print(
+            "[yellow]Warning:[/yellow] the document has no 'records' list, so no capsule "
+            "was read into the package.",
+            soft_wrap=True,
+        )
+
     if json_out:
         print(json.dumps(pkg.model_dump(mode="json"), indent=2))
         raise typer.Exit(0)
