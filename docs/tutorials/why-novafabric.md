@@ -83,8 +83,12 @@ writing the report?
 **With NovaFabric:**
 
 ```bash
-nova capture python workloads/iot_detective/agent.py
+nova capture --output-dir capsules python workloads/iot_detective/agent.py
 ```
+
+The agent paths in this guide stand for your own agents; they are not files in this
+repository. `--output-dir capsules` writes the capsule under `./capsules`, where the
+commands below read it; without it, capsules go to `~/.novafabric/capsules`.
 
 No code changes are required. `nova capture` injects a `sitecustomize.py` over
 `PYTHONPATH` and installs monkey-patches that record the run as a capsule: for each model call
@@ -194,12 +198,13 @@ For the incident above, start read-only:
 nova replay --mode forensic capsules/01KR9Q2AD…
 ```
 
-This inspects the *exact same inputs* stored in the capsule — same log content, same
-model config, same recorded tool responses — with no subprocess and no network. To
+This reads what the capsule recorded: the prompts sent to the model (with any log lines
+the agent put in them), the model settings and the recorded tool results, with no
+subprocess and no network. The log file itself is not copied into the capsule. To
 re-drive the command with the recorded LLM responses (and recorded MCP tool results),
 use `--mode mocked`. If the agent produces the same diagnosis, the replay reports no
 divergence and its fidelity verdict is `faithful` (`nova replay --require-faithful`,
-experimental), every comparison that decides the verdict matched the
+experimental): every comparison that decides the verdict matched the
 recorded run; advisory differences (such as stderr or extra files written) are reported but do
 not change it, and some checks can be left unchecked (`fidelity.unchecked`). `faithful` does
 not mean the same prompts were sent, and it says nothing about calls replay does not see. If not, the result names the checks that differ, and `divergence_reason` when a call left the
@@ -270,12 +275,14 @@ lineage can flow into Marquez, Atlan, or OpenMetadata.
 
 **The situation:** An auditor asks you to demonstrate that your ML experiment reviewer
 agent actually read the baseline CSV before making a deployment recommendation — and
-that the output hasn't been tampered with since.
+that the output hasn't been tampered with since. The capsule shows that read only if it
+was recorded: a tool call that read the file, or its content in a prompt.
 
 **With NovaFabric:**
 
 ```bash
-nova export-evidence capsules/01KRB4F7… --output bundle.zip --key ed25519.pem
+nova export-evidence capsules/01KRB4F7… --output bundle.zip \
+  --key ~/.novafabric/keys/signing_key.pem   # created once by `nova init`
 ```
 
 > `--output`/`-o` and `--key` (a PEM-encoded ed25519 private key) are both
@@ -405,7 +412,7 @@ The system earns its value the first time you hit one of these:
 |---|---|---|
 | "Why did this agent output change?" | `nova diff` | Structured, aligned comparison in seconds |
 | "Which runs must I re-validate after a data update?" | `nova lineage blast-radius` | Exact downstream set, not "everything is suspect" |
-| "Can I reproduce this result from months ago?" | `nova replay --mode forensic` | Read-only inspection of the stored inputs (re-run them with `--mode mocked`) |
+| "Can I reproduce this result from months ago?" | `nova replay --mode forensic` | Read-only inspection of what was recorded (`--mode mocked` re-runs the command) |
 | "Prove to the auditor what happened." | `nova export-evidence` | Signed ZIP, verifiable offline with `nova verify`; stock tools check digests and signatures |
 
 Without NovaFabric, each of those questions costs hours of forensic work — if it's
