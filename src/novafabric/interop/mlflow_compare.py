@@ -574,7 +574,10 @@ def compare_run(
 
     git = manifest.get("git")
     _, hook_state = recorded_wire_capture(dict(manifest))
-    ours = _capsule_calls(directory, capsule_run_id, {"wire_capture": hook_state})
+    metadata = manifest.get("metadata")
+    # The hook state may stand under ``tags``; the pod copy's is under ``metadata``.
+    metadata = {**(metadata if isinstance(metadata, dict) else {}), "wire_capture": hook_state}
+    ours = _capsule_calls(directory, capsule_run_id, metadata)
     imported = str(manifest.get("capture_mode")) in _IMPORT_MODES
     return RunComparison(
         mlflow_run_id=mlflow_run_id,
