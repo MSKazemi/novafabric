@@ -1412,6 +1412,9 @@ Check the rows that name something you use. Features marked experimental stay ex
 | **`nova server` records no commit for an asset registered over HTTP** (experimental): `git_commit_sha` is null there. It named the commit of the server's working directory. | consumers that read `git_commit_sha` of such assets |
 | **The dashboard audit log has a new action, `otlp.logs.ingest.content_stored`** (experimental): one entry for each `POST /api/otlp/v1/logs` that stores records while `NOVAFABRIC_OTLP_LOGS_STORE_BODY` is on. | consumers that list the expected audit actions; the growth of the log |
 | **`nova serve` runs at most four Evidence Bundle reads at once** (experimental); further reads wait their turn. | clients that read many bundles in parallel |
+| **`nova server` checks the role before it reads a request body** (experimental): a caller without the role gets `403` also when the body is invalid. A request that holds part of a body total and sends nothing for 60 seconds is answered `503 body_stalled`. | clients that upload slowly retry on 503 |
+| **Organizations that share a workspace name get their own rows** (experimental) in `GET /v0/usage`, `GET /v0/usage/export` and `nova server usage export`. | chargeback that expects one row per workspace |
+| **Without OIDC, a SCIM change that would refuse the only admin through `externalId` is answered `409`** (experimental). | identity providers that deactivate or rename that user |
 
 ### Unreleased — command line, console, capture and deployment changes
 
@@ -1425,6 +1428,8 @@ Check the rows that name something you use. Features marked experimental stay ex
 | For a credential below `admin`, dashboard widget groups that read the same after cleaning are numbered `(2)`, `(3)`. | programs that match on group names |
 | Up to four webhooks are sent to at once, so deliveries to different webhooks have no common order. | receivers that relied on one order |
 | `nova doctor --check-server` warns, and `nova server start` logs a warning, when API keys name a workspace and `api_keys.enforce_workspace_binding` is off. The exit code does not change. | monitoring that expects no warning |
+| `nova policy test` and `POST /api/policy/test` report exit code 2 for a bundle with no `test_` rule: nothing was tested. | pipelines that point at a bundle without tests |
+| `nova kg status` before any graph is built says so and exits 0. It reported an error about a missing table. | scripts that take a failure to mean "not built" |
 | **Compose bundle**: the install steps write `NOVA_DATA_DIR` to `.env`, database dumps are readable by their owner only, and the healthcheck also tries HTTPS. | jobs that read the dumps as another user |
 | The Fluent Bit DaemonSet in `deploy/k8s` drops every capability but the one that reads the spool, mounts no service account token and has a read-only root filesystem. | added plugins that write files or call the Kubernetes API |
 | The nginx example of the single-host provisioning module logs no query string or Referer and overwrites `X-Forwarded-For`. | log analysis, and a proxy in front of nginx |
