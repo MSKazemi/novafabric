@@ -203,7 +203,10 @@ def kg_status_cmd(
         console.print(f"[red]Error:[/red] {escape(exc)}", highlight=False, soft_wrap=True)
         raise typer.Exit(1)
 
-    _store_is_built(ctx, path)
+    if not _store_is_built(ctx, path):
+        # Opening it would create it, and a new store has no tables to report on.
+        console.print(f"No graph built yet at {escape(path)}.", soft_wrap=True)
+        return
     try:
         store = KGStore(path, read_only=True)
         status = store.get_status()

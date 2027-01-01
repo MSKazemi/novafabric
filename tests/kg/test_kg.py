@@ -1293,3 +1293,19 @@ def test_get_audit_reads_a_store_older_than_the_attribution_edges(tmp_path: Path
     assert audit["edge_uses_server_count"] == 0
     assert audit["edge_attributed_tool_count"] == 0
     assert audit["issues"] == []
+
+
+def test_kg_status_before_any_graph_is_built_creates_none(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from typer.testing import CliRunner
+
+    from novafabric.cli.kg import kg_app
+
+    monkeypatch.chdir(tmp_path)  # the default graph path is relative
+    result = CliRunner().invoke(kg_app, ["status"])
+
+    assert result.exit_code == 0, result.output
+    assert "No graph built yet" in " ".join(result.output.split())
+    assert list(tmp_path.iterdir()) == []
+

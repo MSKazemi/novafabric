@@ -17152,8 +17152,8 @@ read-only, so they leave its files unchanged. If Kuzu refuses a read-only open f
 a reason other than another process holding the lock, they open the store for
 writing instead. A `--path` (or `NOVA_KG_PATH`) with no store is an error (exit 1) and
 nothing is created. With the default path and no graph yet, `nova kg audit` says there
-is nothing to audit and exits 0, `query` prints empty lists and creates nothing, and
-`status` creates an empty store.
+is nothing to audit and exits 0, `query` prints empty lists, and `status` says that no graph
+is built yet and exits 0. None of the three creates a store.
 
 ```
 nova kg status [--path PATH]
