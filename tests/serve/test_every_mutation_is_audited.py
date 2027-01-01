@@ -184,7 +184,10 @@ NOT_RECORDED = {
     "POST /api/policy/capture-level": "changes nothing: it answers with the setting to apply",
     "POST /api/db/upgrade": "changes nothing: it always answers 501",
     "POST /api/admin/flush-jwks-cache": "changes nothing: nova serve holds no JWKS cache",
-    "POST /api/otlp/v1/logs": "collector ingest, not a dashboard action; it stores no content",
+    "POST /api/otlp/v1/logs": (
+        "collector ingest, not a dashboard action; a record is written only when the "
+        "server is set to store bodies"
+    ),
     "POST /api/otlp/v1/traces": (
         "collector ingest, not a dashboard action; a record is written only when the "
         "server is set to store content"

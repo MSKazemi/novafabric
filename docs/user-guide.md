@@ -925,7 +925,9 @@ same body, so do not compare them. If the key cannot be read or created, `digest
 with a `reason` and the record is still stored.
 
 The body text itself is absent (only its length and keyed digest) until you set
-`NOVAFABRIC_OTLP_LOGS_STORE_BODY=1`. Operator settings are in the
+`NOVAFABRIC_OTLP_LOGS_STORE_BODY=1`. With it on, each request that stores records appends one
+`otlp.logs.ingest.content_stored` record to the dashboard audit log, with counts only
+(experimental). Operator settings are in the
 [operator guide](operator-guide.md#capture); the route is in the
 [API reference](api-reference.md).
 

@@ -717,13 +717,18 @@ def register_otlp_logs_route(app: Any, *, capsule_dir: Path, verify_token: Any) 
         storage: str
         partialSuccess: dict[str, Any] = Field(default_factory=dict)  # noqa: N815 — OTLP wire name
 
-    async def otlp_ingest_logs(request: Request) -> dict[str, Any]:
+    async def otlp_ingest_logs(
+        request: Request, actor_fp: str = Depends(verify_token)
+    ) -> dict[str, Any]:
         """Ingest an OTLP logs export into the sidecar log store (ADR-0293, experimental)."""
         import asyncio  # noqa: PLC0415
 
         from novafabric.serve.body_limits import (  # noqa: PLC0415
             finish_with_body,
             read_otlp_body,
+        )
+        from novafabric.serve.otlp_content_audit import (  # noqa: PLC0415
+            record_log_content_stored,
         )
 
         # Bounded read, 413 past the cap: ``await request.body()`` buffered the
@@ -732,7 +737,7 @@ def register_otlp_logs_route(app: Any, *, capsule_dir: Path, verify_token: Any) 
         body = await read_otlp_body(request, MAX_REQUEST_BYTES)
         try:
             # Off the event loop: decoding and the sidecar-store appends are sync IO.
-            return await finish_with_body(
+            response = await finish_with_body(
                 request,
                 asyncio.to_thread(
                     ingest_otlp_logs_body,
@@ -741,6 +746,10 @@ def register_otlp_logs_route(app: Any, *, capsule_dir: Path, verify_token: Any) 
                     capsule_dir=capsule_dir,
                 ),
             )
+            await asyncio.to_thread(
+                record_log_content_stored, response, actor_token_fp=actor_fp
+            )
+            return response
         except OTLPLogsIngestError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
 
