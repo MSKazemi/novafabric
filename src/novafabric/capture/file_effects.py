@@ -906,7 +906,7 @@ def _report_at_exit(
         REPLAY_WRITES_EVENT, paths=observer.paths, capped=observer.capped,
         renamed=observer.renamed, removed=observer.removed,
         remove_attempted=observer.remove_attempted, forked=observer.forked,
-        truncated=observer.truncated,
+        truncated=observer.truncated, unobserved_child=observer.unobserved_child,
     )
 
 
