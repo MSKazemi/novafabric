@@ -37,6 +37,7 @@ from novafabric.trust.novaseal.capsule_verify import (
 
 __all__ = [
     "HiddenNames",
+    "assurance_below_admin",
     "bundle_verify_below_admin",
     "cut_line",
     "run_verify_below_admin",
@@ -159,6 +160,17 @@ def bundle_verify_below_admin(
             hidden.member(name, signatures.capsule_copies)
             for name in fields["unsigned_members"]
         ],
+    }
+
+
+def assurance_below_admin(body: dict[str, Any]) -> dict[str, Any]:
+    """The ``GET /api/assure/{run_id}`` report without a hidden file's name."""
+    hidden = HiddenNames()
+    return {
+        **body,
+        "not_covered_by_seal": [hidden.capsule_file(p) for p in body["not_covered_by_seal"]],
+        "integrity_detail": [cut_line(line) for line in body["integrity_detail"]],
+        "completeness_detail": [cut_line(line) for line in body["completeness_detail"]],
     }
 
 

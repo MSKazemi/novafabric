@@ -213,6 +213,7 @@ from novafabric.serve.event_ids import next_event_index
 from novafabric.serve.evidence_download import detail_below_admin, refusal_below_admin
 from novafabric.serve.hidden_names import (
     HiddenNames,
+    assurance_below_admin,
     bundle_verify_below_admin,
     cut_line,
     run_verify_below_admin,
@@ -12857,11 +12858,11 @@ def create_app(
             from novafabric.assure.checker import AssuranceChecker
             # Off the event loop: the integrity check hashes every evidence file.
             report = await asyncio.to_thread(AssuranceChecker().check_all, cap)
-            return shown_fields(
-                encodable(report.model_dump(mode="json")),
-                "capsule_path",
-                full=full_paths(request),
+            full = full_paths(request)
+            body = shown_fields(
+                encodable(report.model_dump(mode="json")), "capsule_path", full=full
             )
+            return body if full else assurance_below_admin(body)
         except Exception as exc:  # noqa: BLE001
             return {"ok": False, "error": client_error_text(exc, where="assurance check")}
 

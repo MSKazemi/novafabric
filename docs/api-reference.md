@@ -55,7 +55,7 @@ path. It applies to `capsule_dir` (`GET /api/runs`), `db_path` (`/api/health`, `
 (`views_dir`, `path`, `deleted`, warnings and refusals) and the knowledge-graph notes.
 
 It also applies to `capsule_path` (the run listings, search, the live run stream,
-`GET /api/runs/{run_id}` and `/api/assure/{run_id}`), the `reasons` of
+`GET /api/runs/{run_id}` and `/api/assure/{run_id}`), `capsule_dir` (`/api/alerts/recent`), the `reasons` of
 `/api/runs/{run_id}/ledger`, `replay_dir` (`/api/runs/{run_id}/replayability`), `data_dir`
 (`POST /api/compliance/audit/report` and the `audit-report.json` of `POST /api/compliance/audit/bundle`), `path` (`POST /api/aibom/generate`), `kg_path` and
 `capsule_base` (`POST /api/kg/ingest`, `/api/kg/ingest-all`), `db_path` (`/v1/kg/audit`) and
@@ -77,7 +77,10 @@ as not checked. `GET /api/evidence/{bundle_id}` leaves hidden files out below `a
 Below `admin`, `POST …/evidence/{bundle_id}/verify`, `POST /api/runs/{run_id}/verify` and the
 `seal_notes` of `POST /api/evidence/{run_id}` write a hidden file as `(hidden file N)` under the folders
 above it, so the run's lists and `seal_notes` keep their length; a bundle `errors` line that names one
-keeps only which check failed, and equal lines are given once *(experimental)*. A file added after
+keeps only which check failed, and equal lines are given once *(experimental)*. So do
+`not_covered_by_seal` of `/api/runs/{run_id}/trust-radar` and of `/api/assure/{run_id}`, and
+`first_divergence.path` of `/api/alerts/recent`; a line of the assure report's `integrity_detail` or
+`completeness_detail` that names one keeps only which check failed *(experimental)*. A file added after
 sealing counts too: a bundle of a sealed run that `nova ledger anchor` wrote `.ledger/` into afterwards
 is refused with 403 below `admin`, also for `operate`. An `admin` token gets any bundle, and so does reading the file in the
 server's evidence folder on its host *(experimental)*.
