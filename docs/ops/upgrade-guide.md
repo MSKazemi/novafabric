@@ -22,7 +22,7 @@ when you need to go back. Labels follow the
 
 | What is different | Check |
 |---|---|
-| Support bundles, `nova serve` records and log lines and SIEM exports mask more (ruleset `v31`, experimental): two more forms of an `sk-` key split by an apostrophe. What was written before is not changed. | make a support bundle again before you share it; a consumer that matches `redaction_ruleset` accepts `adr0187-v32` |
+| Support bundles, `nova serve` records and log lines and SIEM exports mask more (experimental): two more forms of an `sk-` key split by an apostrophe. What was written before is not changed. | make a support bundle again before you share it; a consumer that matches `redaction_ruleset` accepts `adr0187-v32` |
 | **Current LangSmith keys (`lsv2_pt_`, `lsv2_sk_`, `lsv2_tr_`) and GitHub installation tokens of the `ghs_<app id>_<JSON Web Token>` form are now masked** (rule pack 0.15.11, bundle ruleset `v32`). Earlier releases kept such a value readable where no name such as `api_key=` or `Bearer` covered it. Capsules written before are not changed. | search earlier capsules, support bundles and exports for `lsv2_` and `ghs_`; revoke any key you find; a consumer that matches `redaction_ruleset` accepts `adr0187-v32` |
 | **More credential shapes are masked** (same pack and ruleset): npm, PyPI, Databricks, SendGrid, Google OAuth, Vault, age, xAI and `sk-None-` keys, Telegram bot tokens (in Bot API URLs, or on their own when the secret starts with `AA`), the secret path of Slack, Discord and Teams webhook URLs, `Authorization: Basic` credentials, `Cookie` headers, `curl` and `mysql` passwords, `.pgpass` lines, `…_PASS`, `…_PWD`, `…SIGNING_KEY` and `AccountKey` values, Docker `auth` and npmrc `_auth` entries. A file in a capsule that is not text and holds one of these values is now dropped, except that the `…_PASS`, `…_PWD`, `…SIGNING_KEY`, `AccountKey`, Docker `auth` and npmrc `_auth` rules do not drop such a file. | a replay or a comparison of an earlier capsule leaves out the newer rules, and for a rule pack older than 0.15.10 (releases before v0.129.0) the old masking cannot be repeated exactly, so a kept digest may differ; search earlier capsules for the prefixes listed and revoke what you find |
 | **`nova diff --media --assert-no-regressions` now gates** (experimental). It exited 0 whatever the media showed; it now exits 1 when a media part differs and 2 when that cannot be established. | a pipeline that passed the flag with `--media` may now fail |
@@ -1370,7 +1370,8 @@ note.
 
 Applies to `deploy/helm/janusgraph`. Gremlin Server asks for no password, so the chart now installs a
 NetworkPolicy, which takes effect only where the cluster's network plugin enforces it. **Before you upgrade**, if a client connects from another namespace, name it in
-`networkPolicy.ingressFrom` ([chart guide](../../deploy/helm/janusgraph/README.md#who-can-connect));
+`networkPolicy.ingressFrom`, which replaces the default, so name the release namespace there too
+([chart guide](../../deploy/helm/janusgraph/README.md#who-can-connect));
 `networkPolicy.enabled=false` keeps the old behaviour.
 
 ### Unreleased — some adapter runs that read `success` are now `partial` or `failure`
