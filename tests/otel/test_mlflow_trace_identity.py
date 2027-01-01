@@ -174,7 +174,8 @@ def test_the_guides_script_finds_a_trace_that_was_imported_twice(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     guide = (ROOT / "docs" / "integrations" / "mlflow.md").read_text(encoding="utf-8")
-    section = guide.partition("### Which trace a capsule came from")[2].partition("\n## ")[0]
+    section = guide.partition("### Which trace a capsule came from")[2]
+    section = section.partition("\n## ")[0].partition("\n#### ")[0]  # its own script only
     (script,) = re.findall(r"```python\n(.*?)```", section, re.S)
     assert script.count("CAPSULE_DIRECTORY") == 1
 

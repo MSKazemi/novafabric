@@ -338,10 +338,13 @@ def test_iso42001_period_listing_refuses_the_manifest(tmp_path: Path) -> None:
             datetime(2026, 1, 1, tzinfo=timezone.utc),
             datetime(2026, 12, 31, tzinfo=timezone.utc),
         )
-        return len(exporter._period_capsules())
+        found, omitted = exporter._scan_period()
+        if expanding:
+            assert [o["reason"] for o in omitted] == ["capsule.yaml cannot be read as YAML"]
+        return len(found)
 
-    with pytest.raises(_bounded_yaml.YamlLimitError, match=REFUSED):
-        listing(tmp_path / "big", expanding=True)
+    # Refused by the reader and named as left out, never expanded.
+    assert listing(tmp_path / "big", expanding=True) == 0
     assert listing(tmp_path / "ok", expanding=False) == 1
 
 
