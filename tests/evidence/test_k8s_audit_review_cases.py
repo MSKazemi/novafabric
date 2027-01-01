@@ -1,8 +1,9 @@
-"""Ten review cases: the derived audit statement next to a signature over the raw export.
+"""Review cases: the derived audit statement next to a signature over the raw export.
 
 A reviewer can also sign the exported files and check that signature. Each case says what that
 check answers and what the statement answers, so the difference is stated and kept honest,
-including the case that neither of them sees. All data is made up.
+including the cases that neither of them judges: a removal no span names, a principal other than
+the expected one, and an approval that fits more than one request. All data is made up.
 """
 
 from __future__ import annotations
@@ -27,6 +28,7 @@ from novafabric.evidence.signing import LocalSigner, generate_keypair
 
 FIXTURES = Path(__file__).resolve().parents[1] / "fixtures" / "k8s_audit"
 OTHER_ID = "33333333-3333-4333-8333-333333333333"
+OTHER_USER = "system:serviceaccount:agents:another"
 
 Events = list[dict[str, Any]]
 
@@ -52,6 +54,21 @@ def _refused(events: Events) -> Events:
 def _moved_to_another_namespace(events: Events) -> Events:
     moved = [{**e, "objectRef": {**e["objectRef"], "namespace": "other"}} for e in events[:2]]
     return [*moved, events[2], _second_request(events)]
+
+
+def _by_another_principal(events: Events) -> Events:
+    other = {"user": {"username": OTHER_USER}}
+    return [*({**e, **other} for e in events[:2]), events[2]]
+
+
+def _two_writes_one_approval(events: Events) -> Events:
+    """Two writes to one object. An approval kept elsewhere would fit either of them."""
+    writes = [{**e, "verb": "patch"} for e in events[:2]]
+    return [*writes, events[2], {**writes[1], "auditID": OTHER_ID}]
+
+
+def _in_an_unsupported_version(events: Events) -> Events:
+    return [{**e, "apiVersion": "audit.k8s.io/v1beta1"} for e in events]
 
 
 @dataclass(frozen=True)
@@ -115,6 +132,11 @@ CASES = [
         another_signer=True,
         raw_signature_holds=False,
     ),
+    # Neither check knows which principal was expected: the reviewer has to read the record.
+    Case("made-by-another-principal", _by_another_principal, "PASS", None),
+    Case("unsupported-source-version", _in_an_unsupported_version, "UNKNOWN", "invalid_events"),
+    # No approval is judged: both writes are listed and nothing says which one was approved.
+    Case("approval-fits-two-requests", _two_writes_one_approval, "PASS", None),
 ]
 
 
@@ -171,3 +193,29 @@ def test_a_refusal_is_a_recorded_decision_not_a_failed_check(tmp_path: Path) -> 
 
     (record,) = json.loads(base64.b64decode(envelope["payload"]))["predicate"]["records"]
     assert (record["authorization_decision"], record["response_code"]) == ("forbid", 403)
+
+
+@pytest.mark.parametrize(
+    ("change", "expected"),
+    [
+        (_by_another_principal, [("get", OTHER_USER)]),
+        (
+            _two_writes_one_approval,
+            [("patch", "system:serviceaccount:agents:worker")] * 2,
+        ),
+    ],
+    ids=["another-principal", "two-writes"],
+)
+def test_the_records_hold_what_the_reviewer_has_to_judge(
+    tmp_path: Path, change: Callable[[Events], Events], expected: list[tuple[str, str]]
+) -> None:
+    signer = LocalSigner(generate_keypair(tmp_path / "keys")[0])
+    audit = tmp_path / "audit.jsonl"
+    audit.write_text(
+        "".join(json.dumps(e) + "\n" for e in change(_fixture_events())), encoding="utf-8"
+    )
+
+    envelope = derive_k8s_audit_evidence(audit, namespaces=["agents"], signer=signer)
+
+    records = json.loads(base64.b64decode(envelope["payload"]))["predicate"]["records"]
+    assert [(r["verb"], r["user"]) for r in records] == expected
