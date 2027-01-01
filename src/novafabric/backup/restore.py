@@ -4516,7 +4516,7 @@ def _read_receipt(logged: Path, home: Path) -> Optional[dict[str, object]]:
         if receipt_path.is_symlink() or not receipt_path.is_file():
             return None
         receipt = json.loads(receipt_path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
+    except (OSError, ValueError, RecursionError):  # not UTF-8, not JSON, or nested too deeply
         return None
     if not isinstance(receipt, dict):
         return None
