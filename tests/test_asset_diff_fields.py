@@ -223,3 +223,16 @@ def test_label_list_marks_an_unregistered_target(db_path: Path) -> None:
     assert records["staging"]["registered"] is True
     assert records["latest"]["registered"] is True
     assert table.output.count("unregistered") == 1
+
+
+def test_many_empty_containers_beside_many_fields() -> None:
+    before: dict[str, object] = {f"empty{i}": {} for i in range(20_000)}
+    before["filled"] = {}
+    after: dict[str, object] = {f"field{i}": 1 for i in range(20_000)}
+    after["filled"] = {"x": 1}
+
+    added, removed, changed = spec_field_diff(before, after)
+
+    assert len(added) == 20_001 and added["filled.x"] == 1
+    assert len(removed) == 20_000 and "filled" not in removed
+    assert changed == {}

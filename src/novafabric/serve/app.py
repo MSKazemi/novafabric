@@ -4060,7 +4060,7 @@ def create_app(
         dependencies=[Depends(verify_token)],
         responses=documented_refusals(422),
     )
-    async def asset_spec_diff_endpoint(
+    def asset_spec_diff_endpoint(
         name: str,
         from_version: str = Query(..., alias="from_version"),
         to_version: str = Query(..., alias="to_version"),

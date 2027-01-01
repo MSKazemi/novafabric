@@ -44,10 +44,14 @@ def _one_sided(here: dict[_Path, Any], other: dict[_Path, Any]) -> dict[str, Any
     """Leaves only *here*. An empty container that the other side merely filled
     is left out: the members are reported, and the container itself still exists."""
     result: dict[str, Any] = {}
+    parents: set[_Path] | None = None
     for path in sorted(here.keys() - other.keys(), key=_dotted):
         value = here[path]
         if isinstance(value, (dict, list)) and not value:
-            if any(p[: len(path)] == path for p in other):
+            # Once for all: a spec can have as many empty containers as leaves.
+            if parents is None:
+                parents = {p[:end] for p in other for end in range(1, len(p))}
+            if path in parents:
                 continue
         result[_dotted(path)] = value
     return result
