@@ -41,6 +41,7 @@ __all__ = [
     "full_paths",
     "shown_bundle",
     "shown_erasure",
+    "shown_erasure_row",
     "shown_fields",
     "shown_manifest",
     "shown_manifest_text",
@@ -142,6 +143,42 @@ def _shown_hold(hold: Any, roots: Sequence[Path]) -> Any:
     shown = shown_erasure(hold, roots, full=False)
     if isinstance(shown, dict) and isinstance(shown.get("reason"), str):
         shown["reason"] = clean_text(shown["reason"])
+    return shown
+
+
+def shown_erasure_row(row: Any, subject_id: str | None, *, full: bool) -> Any:
+    """An erasure queue row without the data subject's id, unless *full*.
+
+    A receipt holds the plaintext id, and the request's reason is the requester's own
+    text. Both are for ``admin``, as ``pii status`` is; ``subject_sha256`` still names
+    the subject. The reason is also cleaned as a hold's reason is. Give the stored row,
+    before :func:`shown_erasure`, so that the id is matched as it was written.
+    """
+    if full:
+        return row
+    from novafabric.serve.reader_text import clean_text  # noqa: PLC0415 - it imports this module
+
+    shown = _without_subject(row, subject_id or "")
+    if isinstance(shown.get("reason"), str):
+        shown["reason"] = clean_text(shown["reason"])
+    return shown
+
+
+def _without_subject(value: Any, subject_id: str) -> Any:
+    from novafabric.pii.erasure_queue import mask_subject_id  # noqa: PLC0415
+
+    if isinstance(value, list):
+        return [_without_subject(item, subject_id) for item in value]
+    if not isinstance(value, dict):
+        return value
+    shown = {}
+    for key, item in value.items():
+        if key == "subject_id" and isinstance(item, str):
+            shown[key] = mask_subject_id(item, item)
+        elif key in _ERASURE_TEXT and isinstance(item, str):
+            shown[key] = mask_subject_id(item, subject_id)
+        else:
+            shown[key] = _without_subject(item, subject_id)
     return shown
 
 

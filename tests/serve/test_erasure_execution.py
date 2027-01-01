@@ -639,3 +639,33 @@ def test_below_admin_the_reason_of_a_hold_in_a_receipt_is_cleaned(
     (hold,) = read.json()["requests"][0]["receipt"]["holds"]
     assert hold["reason"].startswith("claim of ")
     assert "erin@x.example" in client.get("/api/compliance/erasure/status", headers=admin).text
+
+
+def test_the_subject_id_and_the_requesters_text_are_for_admin_only(
+    client: TestClient, nova_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from novafabric.serve import token_store
+
+    monkeypatch.setenv("NOVA_AI_ACT_RETENTION_MONTHS", "0")
+    _seed_dek(nova_home)
+    body = {"subject_id": SUBJECT, "reason": f"{SUBJECT} via bob@example.com", "confirmed": True}
+    assert _post(client, body).status_code == 200
+    secrets = {"read": "issued-read-" + "k" * 20, "audit": "issued-audit-" + "k" * 20}
+    for scope, secret in secrets.items():
+        token_store.issue(f"test-{scope}", secret, scope)
+
+    for secret in secrets.values():
+        res = client.get(
+            "/api/compliance/erasure/status",
+            headers={**HEADERS, "Authorization": f"Bearer {secret}"},
+        )
+        assert res.status_code == 200, res.text
+        assert SUBJECT not in res.text
+        assert "bob@example.com" not in res.text
+        (row,) = res.json()["requests"]
+        assert row["receipt"]["subject_id"] == "sha256:" + row["subject_sha256"][:12]
+        assert row["reason"].startswith("sha256:")
+
+    (row,) = _status(client)["requests"]  # the server token holds admin
+    assert row["receipt"]["subject_id"] == SUBJECT
+    assert row["reason"] == body["reason"]

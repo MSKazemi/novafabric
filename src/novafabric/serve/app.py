@@ -324,6 +324,7 @@ from novafabric.serve.shown_paths import (
     full_paths,
     shown_bundle,
     shown_erasure,
+    shown_erasure_row,
     shown_fields,
     shown_manifest,
     shown_manifest_text,
@@ -10345,7 +10346,15 @@ def create_app(
             return {
                 "cap003_enabled": _cap003_enabled(),
                 "crypto_shred_available": _crypto_shred_unavailable() is None,
-                "requests": [_shown_erasure(r.api_view(), request) for r in listing.requests],
+                "requests": [
+                    _shown_erasure(
+                        shown_erasure_row(
+                            r.api_view(), r.subject_id, full=full_paths(request)
+                        ),
+                        request,
+                    )
+                    for r in listing.requests
+                ],
                 "unreadable": listing.unreadable,
                 **({"not_erased": left} if left else {}),
             }
