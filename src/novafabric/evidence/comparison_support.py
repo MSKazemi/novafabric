@@ -202,8 +202,9 @@ def _evidence_problems(replay_capsule: Path, manifest: dict[str, Any]) -> list[s
     if not isinstance(recorded, dict) or not recorded:
         return ["the replay capsule's manifest names no evidence digests; its files are not bound"]
     current = evidence_digests(replay_capsule)
+    # A YAML key may be a number or a date: as text, it can be sorted and named.
     changed = sorted(
-        rel
+        str(rel)
         for rel, entry in recorded.items()
         if not isinstance(entry, dict)
         or not isinstance(current.get(rel), dict)
