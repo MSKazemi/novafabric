@@ -238,6 +238,8 @@ def docker_env_args(
     steers the client itself, so it keeps the literal ``-e NAME=VALUE`` form,
     unless the client already has that very value, which naming then copies. The
     caller takes the credentials among them out first (:func:`_env_file_values`).
+    One with a line break fits no env file, so it is named too: the client then
+    has it in its environment, and it is still not on the command line.
 
     Args:
         container_env: the variables the container must receive (already
@@ -251,8 +253,11 @@ def docker_env_args(
     flags: list[str] = []
     client_env = dict(client_base)
     for key, value in container_env.items():
-        if _by_name_only(key) or (
-            client_base.get(key) == value and ("@" in value or _holds_a_credential(key, value))
+        held = _holds_a_credential(key, value)
+        if (
+            _by_name_only(key)
+            or (held and ("\n" in value or "\r" in value))
+            or (client_base.get(key) == value and ("@" in value or held))
         ):
             flags.extend(["-e", key])
             client_env[key] = value

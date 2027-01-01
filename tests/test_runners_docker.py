@@ -843,6 +843,18 @@ def test_registry_logins_are_not_put_on_the_command_line() -> None:
     assert flags == ["-e", "DOCKER_HOST=tcp://docker:2375"]
 
 
+def test_a_credential_with_a_line_break_is_passed_by_name() -> None:
+    secret = "NOTREAL" + "0pass\n"
+    container = {"DOCKER_PASSWORD": secret}
+
+    private = _docker._env_file_values(container, {})
+    flags, client_env = _docker.docker_env_args(container, {})
+
+    assert private == {}  # an env file holds one line a variable
+    assert flags == ["-e", "DOCKER_PASSWORD"]
+    assert client_env["DOCKER_PASSWORD"] == secret
+
+
 def test_registry_logins_the_client_already_has_are_named_only() -> None:
     held = {"DOCKER_AUTH_CONFIG": '{\n"auths": {}\n}'}
 
