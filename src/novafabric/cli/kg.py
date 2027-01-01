@@ -265,7 +265,7 @@ def kg_ingest_cmd(
             help=(
                 "Ingest ALL capsule directories under --capsule-dir "
                 "(default: $NOVAFABRIC_CAPSULE_DIR or $NOVAFABRIC_HOME/capsules). "
-                "Mutually exclusive with CAPSULE_DIR positional argument."
+                "Takes neither CAPSULE_DIR nor --source nats."
             ),
         ),
     ] = False,
