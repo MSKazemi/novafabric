@@ -491,7 +491,7 @@ a capsule contains no secret: detection is by pattern, so a secret in a format o
 rule knows passes through unchanged and the proof shows zero findings for it. The known
 limits are listed below.
 
-**Detected** by `gitleaks-core-v0` 0.15.11 (62 rules, `capture/secrets.py:_RULES`):
+**Detected** by `gitleaks-core-v0` 0.15.11 (65 rules, `capture/secrets.py:_RULES`):
 API keys with a known prefix for OpenAI, Anthropic, Hugging Face, Replicate,
 LangFuse, LangSmith, Weaviate, Qdrant and Pinecone (`pckey_`/`pcsk_`); from pack 0.11.0
 Groq (`gsk_`) and Perplexity (`pplx-`) keys with 40 or more letters or digits; from pack 0.13.0
@@ -514,9 +514,13 @@ OAuth (`GOCSPX-`, `ya29.`), Vault (`hvs.`, `hvb.`), age (`AGE-SECRET-KEY-1`), xA
 on its own; the secret path of a Slack, Discord or Microsoft
 Teams webhook URL; the credential of an `Authorization: Basic` header; and the cookies of a
 `Cookie` or `Set-Cookie` header when one of them holds 8 characters or more; also from pack
-0.15.11 (works today) the password given to `curl` (`-u`, `-U`, `--user`, `--proxy-user`) or
-attached to `-p` of a `mysql` or `mariadb` command, when the command's name stands within 512
-characters before it; the password of a `.pgpass` entry that names port 5432, 5433, 6432 or 6543,
+0.15.11 (works today) the cookies given to `curl` with `-b` or `--cookie`, and cookie values held
+as data, `cookies={"name": "value"}` or a list of `{"name": …, "value": …}` entries as a browser's
+storage state or a HAR file holds them (each value is replaced on its own, from the first one of
+8 characters or more); the password given to `curl` (`-u`, `-U`, `--user`, `--proxy-user`),
+attached to `-p` of a `mysql` or `mariadb` command, or given to `sshpass -p`, when the command's
+name stands within 512 characters before it (for `sshpass`, with only its own options between),
+up to the closing quote when it is quoted; the password of a `.pgpass` entry that names port 5432, 5433, 6432 or 6543,
 or port `*` after a host that is `*`, `localhost`, or a name or address with a dot; the value of an upper-case `…_PASS`, `…_PWD` or `…SIGNING_KEY` variable and of
 `AccountKey=` or `SharedAccessKey=`; the `auth`, `identitytoken` and `registrytoken` of a Docker
 configuration when the value is plain base64 of 16 characters or more; and an npmrc `_auth` or `_authToken`; NovaFabric's own API keys and webhook secrets; the password in a
@@ -665,12 +669,18 @@ header the value needs 8 characters or more with a letter and a digit. In a shel
 - `Authorization` schemes other than `Bearer` and `Basic`, a `Basic` credential made of lower-case
   letters only, and a cookie header whose values are all shorter than 8 characters (before pack
   0.15.11: any `Cookie` header and any `Basic` credential);
-- a password given to a tool other than `curl`, `mysql` and `mariadb` (`sshpass -p`, `psql`,
+- a password given to a tool other than `curl`, `mysql`, `mariadb` and `sshpass` (`psql`,
   `wget --password x`, …): `-p` and `-u` mean other things to most tools, so no general rule is
-  safe; a `curl` or `mysql` password of digits only (it reads as a `uid:gid` or a port) or of
-  fewer than 3 characters, and one given as separate list items (`["curl", "-u", "user:pass"]`
-  as a structure, not as text), or one that follows a `|` on the same command line, for `mysql` and
-  `mariadb` also a `;` or `&`, even inside quotes;
+  safe; a `curl` or `mysql` password of digits only (it reads as a `uid:gid` or a port), any of
+  these passwords of fewer than 3 characters, and one given as separate list items
+  (`["curl", "-u", "user:pass"]` as a structure, not as text), or one that follows a `|` on the same
+  command line, for `mysql` and `mariadb` also a `;` or `&`, even inside quotes; of a quoted password
+  that holds a backslash or is longer than 256 characters, only the first word is read;
+- cookies written another way (`session.cookies.set("name", value)`, pairs in a list of tuples, a
+  YAML block, or a structure inside the manifest, which is read one string at a time), a
+  `curl -b` argument that does not start with `name=` (it names a file), and `cookie name=value` in
+  running text, where the word is read as a header only with `:` or `=` after it, written `Cookie`,
+  or after `-` or `_`;
 - a `Cookie` header that does not start with `name=`, or where an empty part, a value with a space
   or a quote outside `{…}`, `[…]` or `<…>`, or more than 64 parts stand before the first value of
   8 characters or more; a value that itself starts with `{`, `[`, `<` or `$` is read as a template
@@ -679,7 +689,8 @@ header the value needs 8 characters or more with a letter and a digit. In a shel
   fields with colons are too common a shape (an AWS ARN with `*` fields is one);
 - a `…_PASS`, `…_PWD` or `…SIGNING_KEY` value that is lower-case letters only, digits only, shorter
   than 6 characters, a path, a variable or a call, and such a name in lower or mixed case
-  (`db_pass = …` is mostly code);
+  (`db_pass = …` is mostly code); a quoted value that holds a space is read whole, unless it starts
+  like a variable, a template, a path or an operator;
 - a flag and its value in running text (`--token …`): flags are read in the recorded command of a run only;
 - a Cohere, Together or Mistral key, known by its shape alone, directly after a percent escape
   (`%2F<key>`). Encoded URLs hold many ids and digests of the same shape there, so the rule is not applied; a
@@ -799,12 +810,13 @@ the capture span in `trace.jsonl` and the OpenLineage events has the value after
 `--password`, `--passwd`, `--passphrase`, `--token`, `--secret`, `--api-key` or `--access-key` style
 flag (also `--flag=value`, and inside the string of `sh -c`) recorded as
 `[REDACTED:secret-flag-value]`. So is the password of `curl -u user:password` (also `-U`, `--user`,
-`--proxy-user`) and of `mysql -ppassword` (also the other MySQL and MariaDB clients) when the
+`--proxy-user`), of `mysql -ppassword` (also the other MySQL and MariaDB clients) and of
+`sshpass -p`, and the cookies of `curl -b` or `--cookie`, when the
 program is an earlier argument, named alone, in a `bin` directory or as a `.exe` file *(experimental)*. The workload
 still receives the real value; a replay
 that would re-run a recorded command holding the marker is refused
-(`error.guard: argv_redacted`). Other short flags such as `-p`, and a secret passed as a bare
-positional argument, are not recognised.
+(`error.guard: argv_redacted`). Other short flags, such as `-p` of another program, and a secret
+passed as a bare positional argument, are not recognised.
 
 An option that names a tokenizer's marker or a count is not a secret, although it ends in `token`:
 `--eos-token`, `--max-token`, `--forced_bos_token`, `--image-start-token`. For that, every word before

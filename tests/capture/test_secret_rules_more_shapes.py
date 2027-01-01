@@ -332,3 +332,74 @@ def test_a_binary_file_is_not_dropped_for_a_name_alone() -> None:
     names = {str(rule["id"]) for rule in _DROP_RULES}
     assert not names & {"env-secret-value", "docker-auth", "npmrc-auth"}
     assert {"curl-user-password", "mysql-password", "pgpass-line"} <= names
+
+
+# --- cookies given to curl or held as data, sshpass, and quoted passwords with spaces ---
+
+_SPACED = _PW + " two words"
+
+
+@pytest.mark.parametrize(
+    "rule, before, secret, after",
+    [
+        ("curl-cookie", "curl -b '", "theme=1; sid=" + _A[:20], "' https://h.example/"),
+        ("curl-cookie", "curl -b", "sid=" + _A[:20], " x"),
+        ("cookie-jar", "cookies={'session': '", _A[:20], "'}"),
+        ("cookie-jar", 'cookie = {"name": "sid", "value": "', _A[:20], '"}'),
+        ("curl-user-password", "curl -u 'alice:", _SPACED, "' https://h.example/"),
+        ("mysql-password", 'mysql -p"', _SPACED, '" shop'),
+        ("sshpass-password", "sshpass -p ", _PW, " ssh u@h"),
+        ("sshpass-password", "sshpass -v -P prompt -p", _PW, " ssh h"),
+        ("sshpass-password", "sshpass -p '", _SPACED, "' ssh h"),
+        ("env-secret-value", 'DB_PASS="', _SPACED, '"'),
+    ],
+)
+def test_a_cookie_or_quoted_password_is_masked(
+    rule: str, before: str, secret: str, after: str
+) -> None:
+    text = before + secret + after
+    assert redact_secrets_in_text(text) == f"{before}[REDACTED:{rule}]{after}"
+    assert secret not in redact_secrets_in_text(json.dumps({"m": text}))
+    assert secret not in redact_line(text)
+
+
+@pytest.mark.parametrize("indent", [None, 2])
+def test_each_cookie_of_a_list_is_masked_and_the_json_keeps_its_shape(
+    indent: int | None,
+) -> None:
+    jar = [{"name": "a", "value": "1", "domain": "x.example.com", "expires": -1},
+           {"name": "sid", "value": _A[:20], "path": "/"},
+           {"name": "t", "value": _A[20:40]}]
+    out = json.loads(redact_secrets_in_text(json.dumps({"cookies": jar}, indent=indent)))
+    mark = "[REDACTED:cookie-jar]"
+    assert [entry["value"] for entry in out["cookies"]] == ["1", mark, mark]
+    assert out["cookies"][0] == jar[0]
+
+
+def test_each_cookie_of_an_object_is_masked() -> None:
+    text = f"cookies={{'sid': '{_A[:20]}', 'csrf': '{_A[20:40]}', 'value': 'x'}}"
+    mark = "[REDACTED:cookie-jar]"
+    assert redact_secrets_in_text(text) == (
+        f"cookies={{'sid': '{mark}', 'csrf': '{mark}', 'value': '{mark}'}}"
+    )
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "the cookie name=sessionid is set",
+        "curl -b cookies.txt https://h/",
+        "curl -b 'theme=dark' x",
+        "cookies = {'session': session_id}",
+        "cookies={'sid': '${SID}'}",
+        json.dumps({"cookies": [{"name": "theme", "value": "dark", "domain": "a.example.com"}]}),
+        json.dumps({"cookies": {"domain": "a.example.com", "path": "/account/settings"}}),
+        "sshpass -e ssh -p 2222 h",
+        "sshpass -f file ssh -p2222 h",
+        'sshpass -p "$PASSWORD" ssh h',
+        'DB_PASS="" + password',
+        'LINT_PASS="${STATUS} of run"',
+    ],
+)
+def test_text_near_a_cookie_or_a_password_stays(text: str) -> None:
+    assert redact_secrets_in_text(text) == text

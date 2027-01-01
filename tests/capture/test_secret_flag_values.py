@@ -176,3 +176,36 @@ def test_the_password_of_curl_and_mysql_is_masked(
 )
 def test_other_arguments_of_that_shape_stay(argv: list[str]) -> None:
     assert mask_secret_flag_values(argv) == argv
+
+
+@pytest.mark.parametrize(
+    ("argv", "masked"),
+    [
+        (["curl", "-b", f"sid={PW}", "x"], ["curl", "-b", MARK, "x"]),
+        (["curl", f"-sSbtheme=1; sid={PW}"], ["curl", f"-sSb{MARK}"]),
+        (["curl", "--cookie", f"sid={PW}"], ["curl", "--cookie", MARK]),
+        (["curl", f"--cookie=sid={PW}"], ["curl", f"--cookie={MARK}"]),
+        (["sshpass", "-p", PW, "ssh", "h"], ["sshpass", "-p", MARK, "ssh", "h"]),
+        (["sshpass", f"-p{PW}", "ssh", "h"], ["sshpass", f"-p{MARK}", "ssh", "h"]),
+        (["/usr/bin/sshpass", "-f", "x", "-p", PW], ["/usr/bin/sshpass", "-f", "x", "-p", MARK]),
+    ],
+)
+def test_the_cookies_of_curl_and_the_password_of_sshpass_are_masked(
+    argv: list[str], masked: list[str]
+) -> None:
+    assert mask_secret_flag_values(argv) == masked
+
+
+@pytest.mark.parametrize(
+    "argv",
+    [
+        ["curl", "-b", "cookies.txt"],
+        ["curl", "-b", "theme=dark"],
+        ["ssh", "-p", "2222"],
+        ["sshpass", "-e", "ssh", "-p", "2222", "h"],
+        ["sshpass", "-e", "ssh", "-p2222", "h"],
+        ["sshpass", "-f", "/run/secrets/pw", "ssh", "-p", "2222"],
+    ],
+)
+def test_a_cookie_file_and_the_port_of_ssh_stay(argv: list[str]) -> None:
+    assert mask_secret_flag_values(argv) == argv

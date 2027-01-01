@@ -30,7 +30,7 @@ from novafabric.capture._url_params import (
     flat_name,
     innermost_name,
 )
-from novafabric.capture.secrets import _NAMED_SECRET, _RULES
+from novafabric.capture.secrets import _NAMED_SECRET, _RULES, _secret_spans
 
 #: Version of the redaction ruleset recorded in ``manifest.json``.
 #: v2 adds line-level redaction (:func:`redact_line`) for log members.
@@ -1433,17 +1433,27 @@ def _without_split_key_lines(text: str, mask: Callable[[str], str]) -> str:
     return "".join(shown)
 
 
-#: Ruleset v32: the capture side's own rules for a password given to ``curl`` or ``mysql``,
-#: a ``.pgpass`` line and an npmrc ``_auth``. The line rules above read other spellings.
+#: Ruleset v32: the capture side's own rules for a password given to ``curl``, ``mysql`` or
+#: ``sshpass``, cookies in a header, given to ``curl -b`` or held as data, a ``.pgpass`` line and
+#: an npmrc ``_auth``. The line rules above read other spellings.
 _COMMAND_RULES = tuple(
-    rule["pattern"]
+    rule
     for rule in _RULES
-    if rule["id"] in ("curl-user-password", "mysql-password", "pgpass-line", "npmrc-auth")
+    if rule["id"]
+    in (
+        "curl-user-password", "mysql-password", "sshpass-password", "curl-cookie", "cookie-jar",
+        "cookie-header", "pgpass-line", "npmrc-auth",
+    )
 )
 
 
 def _command_spans(text: str) -> list[tuple[int, int]]:
-    return [m.span(1) for pattern in _COMMAND_RULES for m in pattern.finditer(text)]
+    return [
+        (start, start + len(secret))
+        for rule in _COMMAND_RULES
+        for m in rule["pattern"].finditer(text)
+        for start, secret in _secret_spans(rule, m)
+    ]
 
 
 def redact_line(line: str) -> str:
@@ -1521,6 +1531,9 @@ def _redact_line_by_the_rules(line: str) -> str:
     header and flag rules right after a written escape. The callers replace the whole line of
     such a key (:func:`_without_split_key_lines`).
     """
+    # First, on the line as it came: a rule below that masked one word of a quoted
+    # password or of a list of cookies would leave the command rules nothing to read.
+    line = _mask_spans(line, _command_spans(line))
     line = _mask_key_blocks(line)
     line = decode_parameter_names(line, _names_a_secret)
     line = _HEADER_SECRET_RE.sub(lambda m: f"{m.group(1)}{m.group(2) or ''}{REDACTED}", line)
@@ -1534,7 +1547,6 @@ def _redact_line_by_the_rules(line: str) -> str:
     line = _FLAG_VALUE_RE.sub(lambda m: f"{m.group(1)}{m.group(2) or ''}{REDACTED}", line)
     line = _mask_spans(line, _named_spans(line))
     line = _WEBHOOK_URL_RE.sub(lambda m: f"{m.group(1)}{REDACTED}", line)
-    line = _mask_spans(line, _command_spans(line))
     line = _URL_USERINFO_RE.sub(lambda m: f"{m.group(1)}{REDACTED}@", line)
     line = _URL_TOKEN_RE.sub(lambda m: f"{m.group(1)}{REDACTED}@", line)
     line = _JWT_RE.sub(REDACTED, line)

@@ -13987,6 +13987,9 @@ it, and so is a rest that starts like an English ending and goes on (`sk-ab's-ab
 apostrophe ends in `-` or `_` and is too short to be read as a key (`sk-a-'abcd`, `sk-_'abcdefg`).
 From `v32` (experimental) the line is also replaced when such a rest holds a word such as `key`, `token`, `secret`
 or `pwd` and `:`, `=`, `>` or a bracket follows it; it was read as a key name and stayed.
+Also from `v32`, the password given to `curl -u`, to `mysql -p` or to `sshpass -p` is replaced, up to the closing
+quote when it is quoted, and so are cookies in a header, given to `curl -b` or held as data (`cookies={…}`, a
+browser's storage state), a `.pgpass` line and an npmrc `_auth` line.
 Also from `v30`, a line holding an `sk-` key split by an apostrophe, as described above, is replaced whole by one
 `[REDACTED]`, so nothing else on that line stays readable. In a text of several lines the other lines stay. More is
 replaced when a name on such a line stands for a value on another one, and the whole text when a rule joins lines,

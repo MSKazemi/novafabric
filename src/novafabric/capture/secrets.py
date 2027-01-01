@@ -149,7 +149,8 @@ PACK_NAME = "gitleaks-core-v0"
 # ls__ form), `github-app-installation-token` (ghs_<app id>_<JSON Web Token>), more prefixed
 # vendor keys, `telegram-bot-token` and `webhook-url-secret` (the path of a URL),
 # `basic-auth-header`, `cookie-header`, a password given to `curl` or `mysql`, a `.pgpass` line,
-# `env-secret-value` (`…_PASS`, `…_PWD`, `SIGNING_KEY`, `AccountKey`), `docker-auth`, `npmrc-auth`.
+# `env-secret-value` (`…_PASS`, `…_PWD`, `SIGNING_KEY`, `AccountKey`), `docker-auth`, `npmrc-auth`,
+# `curl-cookie` (`curl -b`), `cookie-jar` (`cookies={…}`, a JSON cookie list), `sshpass-password`.
 PACK_VERSION = "0.15.11"
 #                        0.4.0: + novafabric-webhook-secret (nvwh_, ADR-0205)
 
@@ -932,9 +933,12 @@ _COOKIE_PASSED = (
 _COOKIE = (
     # The word ends there: `cookie_secret=…` and `cookies=…` are names of their own.
     r"(?=(?i:set-cookie|cookie))(?i:(?:set-)?cookie)(?![A-Za-z0-9_.\-])"
-    # `Cookie: …`, `headers["Cookie"] = "…"`, and a name and value listed as a pair.
+    # `Cookie: …`, `headers["Cookie"] = "…"`, and a name and value listed as a pair. With only
+    # a space between, the word is `--cookie`, `HTTP_COOKIE`, `Cookie`, or the name a string is
+    # read under: "the cookie name=sessionid" is a sentence.
     r"(?:\\{0,8}[\"']\]?\s{0,8},\s{0,8}b?\\{0,8}[\"']"
-    r"|\\{0,8}[\"']?\]?\s{0,8}[:=]?\s{0,8}(?:b?\\{0,8}[\"'])?)"
+    r"|\\{0,8}[\"']?\]?\s{0,8}(?:[:=]\s{0,8}(?:b?\\{0,8}[\"'])?|b?\\{0,8}[\"'])"
+    r"|(?:(?<=\Acookie)|(?<=[_\-]cookie)|(?<=Cookie)|(?<=COOKIE))[ \t]{1,8})"
     # The list starts with `name=`. The count is bounded: a text of many `cookie=` in one
     # list is read once from each of them.
     rf"(?={_COOKIE_NAME}=)(?=(?:(?!{_COOKIE_TELLING}){_COOKIE_PASSED}){{0,64}}+{_COOKIE_TELLING})"
@@ -946,14 +950,64 @@ _COOKIE = (
 # `-u` and `-p` of other tools are not read. A variable (`$PASS`, `{pw}`, `<pw>`) stays.
 # Single character classes: an alternation tried at each character costs several times more.
 _SAME_COMMAND = r"[^\n|]{0,512}?(?:\\\r?\n[^\n|]{0,512}?){0,4}?"
+# `curl -b` takes the cookies themselves, or the name of a file that holds none of them.
+_CURL_SWITCHES = r"[sSkvfLiINgqOJ46#]{0,8}?"
+_CURL_COOKIE = (
+    r"""curl(?:\.exe)?(?=[\s"'\\])""" + _SAME_COMMAND +
+    rf"""-(?<=[\s"']-){_CURL_SWITCHES}b"""
+    r"""[ \t]{0,4}(?:\\{0,8}["'],[ \t]{0,4})?(?:\\{0,8}["'])?"""
+    rf"(?={_COOKIE_NAME}=)(?=(?:(?!{_COOKIE_TELLING}){_COOKIE_PASSED}){{0,64}}+{_COOKIE_TELLING})"
+    rf"({_COOKIE_ITEM}(?:;[ \t]?(?:{_COOKIE_ITEM}|{_COOKIE_NAME}))*+)"
+)
+# Cookies held as data: `cookies={"name": "value"}`, and the list `[{"name": …, "value": …}]`
+# of a browser's storage state or a HAR file. From the first value of 8 characters or more,
+# every value of the same container is replaced inside its quotes, and what stands between
+# two of them stays, so that the structure around them still reads. No part passes a bracket,
+# which keeps the scan linear.
+_JAR_QUOTE = r"""\\{0,8}["']"""
+#: Space between two parts, also written as ``\n`` in a serialized text.
+_JAR_GAP = r"(?:\s|\\{1,8}[nrt]){0,64}+"
+_JAR_TEXT = r"""[^"'\\\r\n]{0,4096}+"""
+_JAR_TELLING = r"""(?![$<{\[])[^"'\\\r\n]{8,4096}+"""
+_JAR_NAME = rf"""{_JAR_QUOTE}[^"'\\\r\n]{{0,128}}+{_JAR_QUOTE}{_JAR_GAP}:{_JAR_GAP}"""
+_JAR_VALUE_FIELD = rf"""{_JAR_QUOTE}value{_JAR_QUOTE}{_JAR_GAP}:{_JAR_GAP}{_JAR_QUOTE}"""
+#: What stands between two values of a list, and between two of an object.
+_JAR_IN_LIST = rf"""{_JAR_QUOTE}[^\[\]]{{0,512}}?{_JAR_VALUE_FIELD}"""
+_JAR_IN_OBJECT = rf"""{_JAR_QUOTE}{_JAR_GAP},{_JAR_GAP}{_JAR_NAME}{_JAR_QUOTE}"""
+_JAR_IN_LIST_RE, _JAR_IN_OBJECT_RE = re.compile(_JAR_IN_LIST), re.compile(_JAR_IN_OBJECT)
+#: Attributes of a cookie, which are no value of one.
+_JAR_ATTRIBUTE = (
+    rf"""{_JAR_QUOTE}(?i:domain|path|expires|max[-_]?age|same[-_]?site|url){_JAR_QUOTE}"""
+)
+_COOKIE_JAR = (
+    r"(?=(?i:cookie))(?i:cookies?)(?![A-Za-z0-9_.\-])"
+    rf"""(?:{_JAR_QUOTE}\]?)?{_JAR_GAP}[:=]{_JAR_GAP}"""
+    # The list: up to the first `"value": "` that holds enough.
+    rf"""(?:(?P<jar>\[){_JAR_GAP}\{{[^\[\]]{{0,4096}}?{_JAR_VALUE_FIELD}(?={_JAR_TELLING})"""
+    # The object: past the pairs whose value tells nothing.
+    rf"""|\{{{_JAR_GAP}(?:(?!(?!{_JAR_ATTRIBUTE}){_JAR_NAME}{_JAR_QUOTE}{_JAR_TELLING})"""
+    rf"""{_JAR_NAME}(?:{_JAR_QUOTE}{_JAR_TEXT}{_JAR_QUOTE}|[^,{{}}\[\]"'\\\r\n]{{1,64}}+)"""
+    rf"""{_JAR_GAP},{_JAR_GAP}){{0,64}}+"""
+    rf"""(?!{_JAR_ATTRIBUTE}){_JAR_NAME}{_JAR_QUOTE}(?={_JAR_TELLING}))"""
+    rf"""({_JAR_TEXT}(?={_JAR_QUOTE})"""
+    rf"""(?(jar)(?:{_JAR_IN_LIST}{_JAR_TEXT}(?={_JAR_QUOTE})){{0,512}}+"""
+    rf"""|(?:{_JAR_IN_OBJECT}{_JAR_TEXT}(?={_JAR_QUOTE})){{0,512}}+))"""
+)
+#: A password in one word; and after an opening quote `q` everything up to that quote, so
+#: that a password with spaces does not stay from its first one on.
+_ONE_WORD = r"""[^\s"'\\]{3,}+"""
+_QUOTED_OR_WORD = (
+    rf"""(?(q)(?:(?:(?!(?P=q))[^\\\r\n]){{3,256}}+(?=\\{{0,8}}(?P=q))|{_ONE_WORD})|{_ONE_WORD})"""
+)
 # `curl -u user:password`, `-sSu`, `-U`, `--user`, `--proxy-user`, also as list items written
 # as text (`"-u", "user:password"`). Digits alone are a `uid:gid`, as of `docker run -u`.
 _CURL_PASSWORD = (
     r"""curl(?:\.exe)?(?=[\s"'\\])""" + _SAME_COMMAND +
     r"""-(?<=[\s"']-)(?:[A-Za-z]{0,8}?[uU]|-(?:proxy-)?user(?![A-Za-z\-])=?)"""
-    r"""(?:[ \t]{0,4}\\{0,8}["'],[ \t]{0,4}\\{0,8}["']|[ \t]{0,4}(?:\\{0,8}["'])?)"""
+    r"""[ \t]{0,4}(?:\\{0,8}["'],[ \t]{0,4})?(?:\\{0,8}(?P<q>["']))?"""
     r"""[^\s:"'\\\-][^\s:"'\\]{0,127}+:"""
-    r"""(?![$<{\[%*])(?!\d{1,10}+(?![^\s"'\\]))([^\s"'\\]{3,}+)"""
+    r"""(?![$<{\[%*])(?!\d{1,10}+(?![^\s"'\\]))"""
+    rf"""({_QUOTED_OR_WORD})"""
 )
 # `mysql -p<password>`: attached only, as `-p name` asks for the password and names a
 # database. Digits alone are a port, as in `docker run -p3306:3306`. The whole words
@@ -963,7 +1017,18 @@ _MYSQL_PASSWORD = (
     r"(?:mysql(?:dump|admin|import|check|show|slap)?|mariadb(?:-dump|-admin|-import|-check)?)"
     r"""(?=[\s"'\\])[^\n|;&]{0,512}?(?:\\\r?\n[^\n|;&]{0,512}?){0,4}?"""
     r"""-(?<=[\s"']-)p(?!(?:rint[f0]?|ath|erm|rune)(?![^\s"'\\;|&<>)\]},`]))"""
-    r"""(?:\\{0,8}["'])?(?![$<{\[*])(?!\d{1,5}+(?::\d{1,5}+)?+(?![^\s"'\\]))([^\s"'\\]{3,}+)"""
+    r"""(?:\\{0,8}(?P<q>["']))?(?![$<{\[*])(?!\d{1,5}+(?::\d{1,5}+)?+(?![^\s"'\\]))"""
+    rf"""({_QUOTED_OR_WORD})"""
+)
+# `sshpass -p password`, attached or not. Only options of `sshpass` may stand before it: a
+# later `-p` is the port of `ssh`.
+_SSHPASS_GAP = r"""(?:\\{0,8}["'],)?[ \t]{1,4}(?:\\{0,8}["'])?"""
+_SSHPASS_PASSWORD = (
+    r"""sshpass(?:\.exe)?(?=[\s"'\\])"""
+    rf"""(?:{_SSHPASS_GAP}-(?:[ve]|[fdP](?:{_SSHPASS_GAP})?[^\s"'\\,]{{1,256}}+)){{0,4}}+"""
+    rf"""{_SSHPASS_GAP}-p"""
+    r"""(?:\\{0,8}["'],)?[ \t]{0,4}(?:\\{0,8}(?P<q>["']))?(?![$<{\[*])"""
+    rf"""({_QUOTED_OR_WORD})"""
 )
 # A `.pgpass` entry, `host:port:database:user:password`: five fields, the second one a usual
 # PostgreSQL or pooler port, which a `file:line:column:…` message seldom has. It starts at the
@@ -985,11 +1050,8 @@ _ENV_SECRET_NAME = (
     r"(?:(?:[A-Z][A-Z0-9]{0,32}+_){1,4}(?:PASS|PWD)|(?:[A-Z][A-Z0-9]{0,32}+_){0,4}SIGNING_KEY"
     r"|AccountKey|SharedAccessKey)"
 )
-_ENV_SECRET = (
-    r"(?=[A-Z])" + _not_inside("[A-Za-z0-9_]") +
-    # The second form is a name and its value in a structure, read together.
-    rf"(?:{_ENV_SECRET_NAME}" r"""(?:\\{0,8}["'])?[ \t]{0,4}[=:][ \t]{0,4}(?:\\{0,8}["'])?"""
-    rf"|\A{_ENV_SECRET_NAME} " r"""(?=[^\s]+\Z))"""
+#: A value of one word that is read as a secret after such a name.
+_ENV_WORD = (
     # Not a flag, a number, a path, a variable, a reference or a call.
     r"""(?!(?i:true|false|yes|no|none|null|undefined)(?![^\s"'\\,;]))"""
     # Nor what a build or test log says after a name ending `_PASS`: a status, or prose.
@@ -1000,8 +1062,20 @@ _ENV_SECRET = (
     r"""(?![a-z_.\-]++(?![^\s"'\\,;]))"""
     r"""(?!\d+(?![^\s"'\\,;]))(?!(?:vault|env|file|secret|arn|sha256|ssm|op|https?):)"""
     r"""(?![/.~$<{\[%*])(?![^\s"'\\,;(\[{]{0,128}+[(\[{])"""
-    r"""([^\s"'\\,;]{6,}+)"""
+    r"""[^\s"'\\,;]{6,}+"""
 )
+_ENV_SECRET = (
+    r"(?=[A-Z])" + _not_inside("[A-Za-z0-9_]") +
+    # The second form is a name and its value in a structure, read together.
+    rf"(?:{_ENV_SECRET_NAME}" r"""(?:\\{0,8}["'])?[ \t]{0,4}[=:][ \t]{0,4}(?:\\{0,8}(?P<q>["']))?"""
+    rf"|\A{_ENV_SECRET_NAME} " r"""(?=[^\s]+\Z))"""
+    # Quoted and with a space: everything up to that quote, unless it starts like a variable,
+    # a template, a path or code (`"DB_PASS=" + x`).
+    r"""((?(q)(?:(?![\s$<{\[%*/.~+])(?=(?:(?!(?P=q))[^\\\r\n \t]){0,256}+[ \t])"""
+    r"""(?:(?!(?P=q))[^\\\r\n]){6,256}+(?=\\{0,8}(?P=q))|"""
+    + _ENV_WORD + r""")|""" + _ENV_WORD + r"""))"""
+)
+
 # The `auth` of a Docker configuration (base64 of `user:password`) and its tokens.
 _DOCKER_AUTH = (
     r"""(?:"(?:auth|identitytoken|registrytoken)\\{0,8}"[ \t]{0,4}:[ \t]{0,4}\\{0,8}\""""
@@ -1163,13 +1237,20 @@ _RULES: list[dict[str, Any]] = [
      "pattern": re.compile(_TELEGRAM)},
     {"id": "webhook-url-secret", "severity": "high", "secret_group": 1,
      "pattern": re.compile(_WEBHOOK_URL)},
-    {"id": "curl-user-password", "severity": "high", "secret_group": 1,
+    {"id": "curl-cookie", "severity": "high", "secret_group": 1,
+     "pattern": _prefixed("curl", "[A-Za-z0-9_\\-]", _CURL_COOKIE)},
+    {"id": "cookie-jar", "severity": "high", "secret_group": 2,
+     "between": lambda m: _JAR_IN_LIST_RE if m["jar"] else _JAR_IN_OBJECT_RE,
+     "pattern": re.compile(_COOKIE_JAR)},
+    {"id": "curl-user-password", "severity": "high", "secret_group": 2,
      "pattern": _prefixed("curl", "[A-Za-z0-9_\\-]", _CURL_PASSWORD)},
-    {"id": "mysql-password", "severity": "high", "secret_group": 1,
+    {"id": "mysql-password", "severity": "high", "secret_group": 2,
      "pattern": _prefixed("m(?:ysql|ariadb)", "[A-Za-z0-9_\\-]", _MYSQL_PASSWORD)},
+    {"id": "sshpass-password", "severity": "high", "secret_group": 2,
+     "pattern": _prefixed("sshpass", "[A-Za-z0-9_\\-]", _SSHPASS_PASSWORD)},
     {"id": "pgpass-line", "severity": "high", "secret_group": 1,
      "pattern": re.compile(_PGPASS)},
-    {"id": "env-secret-value", "severity": "medium", "secret_group": 1,
+    {"id": "env-secret-value", "severity": "medium", "secret_group": 2,
      "pattern": re.compile(_ENV_SECRET)},
     {"id": "docker-auth", "severity": "high", "secret_group": 1,
      "pattern": re.compile(_DOCKER_AUTH)},
@@ -1307,7 +1388,8 @@ _RULE_SINCE: dict[str, tuple[int, ...]] = {
          "google-oauth-access-token", "vault-token", "age-secret-key", "xai-api-key",
          "openai-userless-key", "basic-auth-header", "cookie-header", "telegram-bot-token",
          "webhook-url-secret", "curl-user-password", "mysql-password", "pgpass-line",
-         "env-secret-value", "docker-auth", "npmrc-auth"), (0, 15, 11)),
+         "env-secret-value", "docker-auth", "npmrc-auth", "curl-cookie", "cookie-jar",
+         "sshpass-password"), (0, 15, 11)),
 }
 #: The last pack that changed what an existing rule reads. Leaving out newer rules gives
 #: exactly the rules of this pack and of later ones, and not those of an earlier one.
@@ -1458,7 +1540,7 @@ _GUESSABLE_RULES = frozenset(
      "named-secret-value", "password-field", "credential-field", "api-key-field",
      "encoded-url-credential", "encoded-url-password", "basic-auth-header", "cookie-header",
      "curl-user-password", "mysql-password", "pgpass-line", "env-secret-value", "docker-auth",
-     "npmrc-auth"}
+     "npmrc-auth", "curl-cookie", "cookie-jar", "sshpass-password"}
 )
 
 
@@ -2050,6 +2132,23 @@ def _secret_span(rule: dict[str, Any], m: re.Match[str]) -> tuple[int, str]:
     return start, m.string[start : m.end(group)]
 
 
+def _secret_spans(rule: dict[str, Any], m: re.Match[str]) -> list[tuple[int, str]]:
+    """Each ``(offset, secret)`` of a match to replace.
+
+    That is :func:`_secret_span`, cut where ``rule["between"]`` finds what stays.
+    """
+    start, secret = _secret_span(rule, m)
+    if "between" not in rule:
+        return [(start, secret)]
+    end = start + len(secret)
+    parts: list[tuple[int, str]] = []
+    for kept in rule["between"](m).finditer(m.string, start, end):
+        parts.append((start, m.string[start : kept.start()]))
+        start = kept.end()
+    parts.append((start, m.string[start:end]))
+    return [(at, part) for at, part in parts if part]
+
+
 #: One redaction: ``(start, end, rule, secret)`` -- the span of the text to
 #: replace, and the secret in it with any control sequence taken out.
 _Match = tuple[int, int, dict[str, Any], str]
@@ -2123,7 +2222,8 @@ def _view_spans(rule: dict[str, Any], view: View) -> Iterator[tuple[int, int, in
     shape_only = bool(rule.get("shape_only"))
     for m in _joined_matches(rule["pattern"], view):
         if not (shape_only and view.moves_between(*m.span())):
-            yield _after_escape(text, m.start(group)), m.end(group), m.start(), m.end()
+            for at, secret in _secret_spans(rule, m):
+                yield at, at + len(secret), m.start(), m.end()
     if "token" in rule:
         token_class, length = rule["token"]
         runs = _run_spans(view, token_class, length, rule["body"], shape_only=shape_only)
@@ -2179,10 +2279,10 @@ def _sequence_matches(text: str, rules: list[dict[str, Any]]) -> list[_Match]:
     for index, rule in enumerate(rules):
         checkpoint()
         for m in rule["pattern"].finditer(text):
-            start, secret = _secret_span(rule, m)
-            end = start + len(secret)
-            if not (rule.get("yields") and (start, end) in left):
-                spans.append((seen[0].past_sequence(start, end), end, len(rules), False))
+            for start, secret in _secret_spans(rule, m):
+                end = start + len(secret)
+                if not (rule.get("yields") and (start, end) in left):
+                    spans.append((seen[0].past_sequence(start, end), end, len(rules), False))
     spans.sort()
     clusters: list[list[tuple[int, int, int, bool]]] = []
     reach = 0
@@ -2390,10 +2490,10 @@ def _piece_matches(text: str, rules: list[dict[str, Any]]) -> list[_Match]:
         if rule.get("yields"):
             found = _left_by_others(rule["pattern"], found, out)
         for m in found:
-            at, secret = _secret_span(rule, m)
-            before = bisect.bisect_left(starts, at + len(secret))
-            if not before or ends[before - 1] <= at:
-                out.append((at, at + len(secret), rule, secret))
+            for at, secret in _secret_spans(rule, m):
+                before = bisect.bisect_left(starts, at + len(secret))
+                if not before or ends[before - 1] <= at:
+                    out.append((at, at + len(secret), rule, secret))
     return out
 
 
@@ -2482,16 +2582,15 @@ def _redact(
 def _sub_rule(rule: dict[str, Any], text: str, strategy: str) -> str:
     """Replace every match of one rule in ``text``; context outside ``secret_group`` stays."""
     rule_id = str(rule["id"])
-    group = int(rule.get("secret_group", 0))
 
     def _repl(m: re.Match[str]) -> str:
         whole, base = m.group(), m.start()
-        start, secret = _secret_span(rule, m)
-        return (
-            whole[: start - base]
-            + _replacement(rule_id, strategy, secret)
-            + whole[m.end(group) - base :]
-        )
+        parts: list[str] = []
+        done = 0
+        for start, secret in _secret_spans(rule, m):
+            parts += (whole[done : start - base], _replacement(rule_id, strategy, secret))
+            done = start - base + len(secret)
+        return "".join(parts) + whole[done:]
 
     text = str(rule["pattern"].sub(_repl, text))
     if rule.get("yields") and "[REDACTED:" in text:
@@ -2688,7 +2787,7 @@ _ARGV_KEYS = frozenset({"command", "argv"})
 _PROGRAM_DIR = r"(?:\A|(?:\A|[/\\])s?bin[/\\]|[/\\](?=[^/\\]+\.exe\Z))"
 _PROGRAM_RE = re.compile(
     _PROGRAM_DIR + r"(?:(?P<curl>curl)|(?P<mysql>mysql(?:dump|admin|import|check|show|slap)?"
-    r"|mariadb(?:-dump|-admin|-import|-check)?))(?:\.exe)?\Z"
+    r"|mariadb(?:-dump|-admin|-import|-check)?)|(?P<sshpass>sshpass))(?:\.exe)?\Z"
 )
 #: ``-u``, ``-sSu``, ``--user`` before its value, and the same with the value joined on.
 #: Only curl's switches may stand before the ``u``: ``-HAuth…`` holds another option.
@@ -2696,6 +2795,14 @@ _CURL_USER_FLAG = r"(?:-[sSkvfLiINgqOJ46#]{0,8}?[uU]|--(?:proxy-)?user)"
 _CURL_USER_FLAG_RE = re.compile(_CURL_USER_FLAG)
 _CURL_JOINED_RE = re.compile(r"-[sSkvfLiINgqOJ46#]{0,8}?[uU]|--(?:proxy-)?user=")
 _CURL_USER_NAME_RE = re.compile(r"[^\s:\-][^\s:]{0,127}+")
+#: ``-b`` or ``--cookie`` before the cookies, and with them joined on.
+_CURL_COOKIE_FLAG_RE = re.compile(rf"-{_CURL_SWITCHES}b|--cookie")
+_CURL_COOKIE_JOINED_RE = re.compile(rf"-{_CURL_SWITCHES}b|--cookie=")
+_COOKIE_ARG_RE = re.compile(
+    rf"(?={_COOKIE_NAME}=)(?=(?:(?!{_COOKIE_TELLING}){_COOKIE_PASSED}){{0,64}}+{_COOKIE_TELLING})"
+)
+#: The options of ``sshpass`` that take the next word.
+_SSHPASS_VALUE_FLAGS = frozenset({"-f", "-d", "-P", "-p"})
 #: What follows ``-p`` and is no password: a port, and the options of ``find``.
 _MYSQL_NO_PASSWORD_RE = re.compile(r"rint[f0]?|ath|erm|rune|\d{1,5}(?::\d{1,5})?")
 
@@ -2705,7 +2812,18 @@ def _command_password(program: str, previous: str, arg: str) -> tuple[str, str] 
 
     The text rules read one string holding the command; here each argument is its own.
     """
-    if program == "mysql":
+    if program == "curl":
+        flag, cookies = "", arg
+        if not _CURL_COOKIE_FLAG_RE.fullmatch(previous):
+            joined = _CURL_COOKIE_JOINED_RE.match(arg)
+            flag, cookies = (joined.group(), arg[joined.end():]) if joined else ("", "")
+        if _COOKIE_ARG_RE.match(cookies):
+            return flag, cookies
+    if program == "sshpass":
+        kept, password = ("", arg) if previous == "-p" else (arg[:2], arg[2:])
+        if previous != "-p" and kept != "-p":
+            return None
+    elif program == "mysql":
         kept, password = arg[:2], arg[2:]
         if kept != "-p" or _MYSQL_NO_PASSWORD_RE.fullmatch(password):
             return None
@@ -3145,7 +3263,9 @@ def _mask_flag_values(
         elif (
             program
             and (given := _command_password(program, previous, arg))
-            and not _left_to_the_pack(previous, given[1])
+            # Cookies are replaced here: the copies masked one argument at a time do not see
+            # the flag that names them.
+            and (_COOKIE_ARG_RE.match(given[1]) or not _left_to_the_pack(previous, given[1]))
         ):
             out.append(given[0] + replace(given[1]))
         elif (masked := _mask_json_values(body, replace)) != body:
@@ -3154,6 +3274,13 @@ def _mask_flag_values(
             out.append(_mask_shell_line(arg, replace, leaves))
         else:
             out.append(arg)
+        # The command that `sshpass` runs has a `-p` of its own.
+        if (
+            program == "sshpass"
+            and not arg.startswith("-")
+            and previous not in _SSHPASS_VALUE_FLAGS
+        ):
+            program = ""
         previous = arg
         if named := _PROGRAM_RE.search(arg):
             program = named.lastgroup or ""
@@ -3165,7 +3292,8 @@ def mask_secret_flag_values(argv: Sequence[str]) -> list[str]:
     flag masked, for a copy that is recorded -- never for the command that is run.
     So is the value of a key of such a name in a JSON object or list that is an argument
     or the value of any ``--name=``, also as a word of an ``sh -c`` command line. And so is
-    a password given to ``curl -u`` or ``mysql -p`` that follows the program in *argv*.
+    a password given to ``curl -u``, ``mysql -p`` or ``sshpass -p``, and the cookies given to
+    ``curl -b``, after the program in *argv*.
 
     A value the pack masks whole is left as it is, for the pack to mask and name.
     """
