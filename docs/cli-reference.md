@@ -19161,7 +19161,7 @@ directory or FIFO is refused before it is opened), unreadable, not UTF-8, not JS
 safety case. `nova safety-case export` reads the case file the same way.
 
 `--json` *(experimental)* prints the verdict as one object: `ok`, `intact`, `exit_code`, `summary`, `case_hash_ok`,
-`i1_ok`, the four lists of failures and `unchecked_artifacts`. The exit codes are the same.
+`i1_ok`, the four lists of failures, `unchecked_artifacts` and `checked_artifacts`. The exit codes are the same.
 
 Evidence that names only an external id is not in the capsule, so nothing is re-hashed for it: the verdict says how
 many such artifacts were not checked, and still exits `0` when all else holds. A failure message quotes at most the

@@ -101,6 +101,8 @@ class Verdict:
     stale_failures: list[str] = field(default_factory=list)
     #: Evidence that names nothing in the capsule, so no artifact of it was re-hashed.
     unchecked_artifacts: int = 0
+    #: Evidence that names a file of the capsule, which was looked up to be re-hashed.
+    checked_artifacts: int = 0
 
     @property
     def intact(self) -> bool:
@@ -125,6 +127,11 @@ class Verdict:
         if self.ok:
             if unchecked:
                 return f"safety case OK: case_hash matches, I1 holds{unchecked}"
+            if not self.checked_artifacts:
+                return (
+                    "safety case OK: case_hash matches, I1 holds; the case names no "
+                    "artifact, so none was checked"
+                )
             return "safety case OK: artifacts verified, case_hash matches, I1 holds"
         if self.intact:
             return (
@@ -206,6 +213,7 @@ def verify_safety_case(
         refused = (
             f"{_shown(node.id)}: artifact path {_shown(ref.path_in_bundle)!r} refused"
         )
+        verdict.checked_artifacts += 1
         if may_read is not None and not may_read(member):
             verdict.artifact_failures.append(refused)
             continue
