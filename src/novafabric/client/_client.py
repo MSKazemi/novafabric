@@ -81,15 +81,20 @@ def _log_if_unencrypted(base_url: str) -> None:
     A log record, not a :mod:`warnings` warning: a caller that turns warnings into
     errors must keep a client that worked before.
     """
-    parts = urlsplit(base_url)
-    if parts.scheme != "http" or not parts.hostname:
+    try:
+        parts = urlsplit(base_url)
+        host = parts.hostname
+    except ValueError:
+        # Not a URL at all: the first request refuses it, as it did before this check.
+        return
+    if parts.scheme != "http" or not host:
         return
     from novafabric.replay._child_observer import is_loopback_host  # noqa: PLC0415
 
-    if not is_loopback_host(parts.hostname):
+    if not is_loopback_host(host):
         _LOG.warning(
             "the credential is sent unencrypted over HTTP to %s; use an https:// URL",
-            parts.hostname,
+            host,
         )
 
 

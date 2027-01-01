@@ -211,6 +211,8 @@ class TestLifecycle:
         ("http://nova.example/v0", None, False),
         ("https://nova.example/v0", "t0ken", False),
         ("http://127.0.0.1:8000/v0", "t0ken", False),
+        # Not a URL: construction still succeeds, and a request refuses it.
+        ("http://[", "t0ken", False),
     ],
 )
 def test_a_credential_over_plain_http_to_another_host_is_logged(
