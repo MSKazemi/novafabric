@@ -54,6 +54,7 @@ from typing import Any
 
 from novafabric.capture._locks import CaptureLock, run_unblocked
 from novafabric.capture.event_recorder import current_scope, get_current_writer
+from novafabric.capture.hooks._broken_reply import trim_broken_reply
 from novafabric.capture.hooks._fail_open import MODEL_CALLS_STREAM
 from novafabric.capture.hooks._lifecycle import (
     CaptureWriter,
@@ -146,7 +147,8 @@ class FoldBudget:
                 "the record holds only its start")
 
 #: Reverse-DNS extension key: ``False`` when the workload stopped consuming a
-#: stream before the provider ended it (the record holds what was delivered).
+#: stream before the provider ended it (the record holds what was delivered,
+#: without an unfinished last word that could start a secret).
 STREAM_COMPLETE_EXT = "io.novafabric.stream_complete"
 
 #: Reverse-DNS extension key naming the API surface a record was captured on.
@@ -1115,10 +1117,23 @@ def note_not_streamed(record: dict[str, Any], request: dict[str, Any]) -> None:
 def attach_stream_info(
     record: dict[str, Any], stream_info: tuple[int, int | None, bool] | None
 ) -> None:
-    """Mark a record folded from a stream (``nova.streaming``; ADR-0304)."""
+    """Mark a record folded from a stream (``nova.streaming``; ADR-0304). Call it once
+    the reply is on the record: one that did not run to its end is trimmed here."""
     if stream_info is None:
         return
     count, first_ms, complete = stream_info
     record["nova.streaming"] = streaming_block(count, first_ms)
     if not complete:
-        record.setdefault("extensions", {})[STREAM_COMPLETE_EXT] = False
+        mark_broken_reply(record)
+
+
+def mark_broken_reply(record: dict[str, Any]) -> None:
+    """Flag a stream that did not run to its end, and leave out the end of a reply the
+    provider did not finish (``_broken_reply``); replay then says it is incomplete."""
+    extensions = record.setdefault("extensions", {})
+    extensions[STREAM_COMPLETE_EXT] = False
+    if trim_broken_reply(record, max_chars=CUT_TAIL_CHARS):
+        extensions.setdefault(RESPONSE_TRUNCATED_EXT, (
+            "the stream stopped before the reply was finished; "
+            "the record holds it without its unfinished last word"
+        ))

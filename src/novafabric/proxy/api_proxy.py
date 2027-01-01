@@ -90,6 +90,7 @@ from novafabric.capture.hooks._sdk_streams import (
     RESPONSE_STATUS_EXT,
     STREAM_ERROR_EVENT_EXT,
     OpenAIResponsesStreamAccumulator,
+    mark_broken_reply,
     response_status_detail,
     stream_error_event_detail,
 )
@@ -1185,9 +1186,6 @@ class ApiProxy:
         ext: dict[str, Any] = record["extensions"]
         ext["io.novafabric.capture_method"] = "api-proxy"
         ext["io.novafabric.transport_kind"] = "http"
-        if stream_complete is False:
-            ext["io.novafabric.stream_complete"] = False
-
         # Streaming responses (v0.6.5): walk the SSE delta stream,
         # synthesize a merged response envelope (content concatenation,
         # tool_calls accumulation, usage extraction), and treat the result
@@ -1350,6 +1348,8 @@ class ApiProxy:
                 "message": upstream_error,
                 "traceback_ref": None,
             }
+        if stream_complete is False:
+            mark_broken_reply(record)
 
         try:
             self._writer.append_model_call(record)

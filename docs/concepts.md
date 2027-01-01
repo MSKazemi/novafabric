@@ -488,6 +488,15 @@ records. See [Model-call record roles](architecture/run-capsule.md#model-call-re
   warns that the reply is incomplete. A part the limit cut is redacted first and also loses its
   last 64 Ki characters, so that a secret cut in two leaves no start behind. A Responses API stream that reached its final event
   is recorded whole, from the provider's own final object.
+- **A streamed reply that was not finished loses its unfinished last word.** When a stream
+  breaks, or you stop reading before the provider finished the reply, its end can be the start
+  of a secret that no redaction rule recognizes. That happens to the records of the OpenAI,
+  Anthropic, Ollama and Bedrock hooks and of `nova api-proxy`: a last word of more than three
+  characters is left out unless it reads as an ordinary word and no name such as `password`
+  or `token` stands just before it. Before the cut, the text is redacted. The record carries
+  `io.novafabric.response_truncated` and a mocked replay warns that the reply is incomplete. A
+  secret that holds spaces keeps the words before its last one, and the bodies the generic
+  wire hooks keep byte for byte are not cut.
 - **A stream that breaks part-way is a failed call.** When reading a response body raises,
   the record says `status: "error"` with an `error` block naming the exception and
   `io.novafabric.stream_failed: true`, whatever the HTTP status was. This holds for

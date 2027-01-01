@@ -41,7 +41,11 @@ from novafabric.capture.hooks._aws_eventstream import Decoder, Message
 from novafabric.capture.hooks._finish_reason import attach_provider_finish_reasons
 from novafabric.capture.hooks._ollama import RESPONSE_NOT_RECORDED_EXT
 from novafabric.capture.hooks._otel_genai import record_usage
-from novafabric.capture.hooks._sdk_streams import API_SURFACE_EXT, attach_stream_info
+from novafabric.capture.hooks._sdk_streams import (
+    API_SURFACE_EXT,
+    RESPONSE_TRUNCATED_EXT,
+    attach_stream_info,
+)
 from novafabric.capture.hooks._stream_body import (
     PADDING_FIELD,
     STREAM_BODY_EXT,
@@ -446,9 +450,11 @@ def apply_response(
     note_dropped_tool_calls(record, dropped)
     if streamed:
         attach_stream_info(record, (folded.delivered, first_ms, complete))
-        if folded.body_signature is not None:
+        # A reply trimmed there no longer adds up to the delivered events.
+        cut = RESPONSE_TRUNCATED_EXT in extensions
+        if folded.body_signature is not None and not cut:
             extensions[STREAM_BODY_EXT] = folded.body_signature
-        if folded.events is not None:
+        if folded.events is not None and not cut:
             extensions[BEDROCK_EVENTS_EXT] = folded.events
     if folded.exception is not None:
         headers_ = folded.exception["headers"]

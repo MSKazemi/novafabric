@@ -414,9 +414,10 @@ def apply_response(
         done = final is not None if complete is None else complete
         attach_stream_info(record, (chunk_count, first_ms, done))
         # A cut reply cannot be rebuilt line for line: no layout, no chunk map.
-        if not acc.truncated:
+        cut = RESPONSE_TRUNCATED_EXT in extensions
+        if not cut:
             extensions[STREAM_BODY_EXT] = _body_layout(acc)
-        if acc.chunks and not acc.truncated:
+        if acc.chunks and not cut:
             extensions[OLLAMA_CHUNKS_EXT] = acc.chunks
     elif record.get("gen_ai.response.choices"):
         extensions[STREAMED_EXT] = False

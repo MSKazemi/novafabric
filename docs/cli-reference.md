@@ -1193,8 +1193,9 @@ streaming (`text/event-stream`) and non-streaming responses are captured. A requ
 that asks for a stream (`"stream": true` in its JSON body, or `alt=sse` in its query)
 is relayed as the upstream sends it, so the client sees tokens as they arrive; its
 record is written when the stream ends, and a stream that did not run to its end is
-flagged `io.novafabric.stream_complete: false`. A stream that delivers an `error` event is
-recorded with `status: error`. Every other answer is sent whole.
+flagged `io.novafabric.stream_complete: false`; an unfinished reply is recorded without an
+[unfinished last word](concepts.md) that could start a secret. A stream that delivers an
+`error` event is recorded with `status: error`. Every other answer is sent whole.
 
 SIGINT, SIGTERM and SIGHUP stop the proxy: it records each call still open (a stream as far
 as the client got it, any other call as `NoResponse`) and exits with 128 plus the signal

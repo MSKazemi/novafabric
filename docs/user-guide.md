@@ -2372,8 +2372,8 @@ OpenAI Responses (`/v1/responses`) and Anthropic Messages APIs are read into the
 reply text, tool calls, finish reason and token counts. For a Responses call, the
 request's `input` and `instructions` are not yet recorded. A stream that did not run to its end
 (the upstream failed part-way, or the client hung up, which closes the upstream
-stream) keeps what reached the client and is flagged
-`extensions."io.novafabric.stream_complete": false`. A stream that delivers an `error`
+stream) keeps what reached the client, without an unfinished last word that could start a
+secret, and is flagged `extensions."io.novafabric.stream_complete": false`. A stream that delivers an `error`
 event is recorded with `status: error`.
 
 **Stopping the proxy.** SIGINT, SIGTERM and SIGHUP record the calls still open, a call without
