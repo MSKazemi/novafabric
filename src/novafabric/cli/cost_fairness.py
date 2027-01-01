@@ -61,6 +61,16 @@ def cost_fairness_cmd(
         err_console.print(f"[red]Invalid totals:[/red] {safe(exc)}")
         raise typer.Exit(2) from exc
 
+    empty = [m.dimension for m in report.metrics if not any(m.shares.values())]
+    if empty or not report.metrics:
+        # gini=0.000 is also what a perfectly equal split prints.
+        err_console.print(
+            "[yellow]Note:[/yellow] nothing to compare"
+            + (f" for {safe(', '.join(empty))}" if empty else "")
+            + ": no agent has a total above zero, so gini=0 is not a measured equality.",
+            soft_wrap=True,
+        )
+
     if json_out:
         print(json.dumps(report.model_dump(mode="json"), indent=2))
         raise typer.Exit(0)

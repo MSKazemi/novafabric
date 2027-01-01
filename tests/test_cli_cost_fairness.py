@@ -53,3 +53,13 @@ def test_malformed_exits_two(tmp_path):
     p.write_text("{nope")
     result = runner.invoke(app, ["cost", "fairness", str(p)])
     assert result.exit_code == 2
+
+
+def test_says_when_there_is_nothing_to_compare(tmp_path):
+    for totals in ({}, {"cost": {}}, {"cost": {"a": 0, "b": 0}}):
+        result = runner.invoke(
+            app, ["cost", "fairness", str(_write(tmp_path, {"totals": totals})), "--json"]
+        )
+        assert result.exit_code == 0, result.output
+        json.loads(result.stdout)  # the note is on stderr
+        assert "nothing to compare" in " ".join(result.stderr.split())
