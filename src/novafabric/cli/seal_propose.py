@@ -26,6 +26,7 @@ from novafabric._bounded_read import read_regular_bytes
 from novafabric._capsule_fs import CapsuleManifestTooLargeError, read_manifest_bytes
 from novafabric._command_line import gap, nova_command
 from novafabric._oneline import visible_text
+from novafabric._safe_path import is_safe_path_segment, named_directory
 from novafabric.cli._markup import safe as escape
 from novafabric.cli._path_arg import (
     policy_db_to_read,
@@ -213,7 +214,8 @@ def _promote_trust(ca_bundle: Path | None, insecure_self_signed: bool) -> Promot
 def _refuse_broken_seal(manifest_path: Path) -> None:
     """Exit 2, signing nothing, when *manifest_path* sits in a capsule whose seal fails."""
     capsule_dir = manifest_path.parent
-    if not manifest_path.is_file() or not os.path.lexists(capsule_dir / ".seal"):
+    # os.path: inline JSON is no file name, and Path.is_file raises on a long one.
+    if not os.path.isfile(manifest_path) or not os.path.lexists(capsule_dir / ".seal"):
         return
     from novafabric.compliance.export._seal_guard import (
         CapsuleSealInvalidError,
@@ -224,7 +226,7 @@ def _refuse_broken_seal(manifest_path: Path) -> None:
         seal_is_valid_or_refuse(capsule_dir)
     except CapsuleSealInvalidError as exc:
         err_console.print(
-            f"Refused: the seal of {capsule_dir.name} failed verification "
+            f"Refused: the seal of {named_directory(capsule_dir).name} failed verification "
             f"(reason: {exc.reason}); nothing was signed. "
             f"Run `{nova_command('nova verify', capsule_dir)}` to list the problem.",
             markup=False,
@@ -237,7 +239,7 @@ def _refuse_broken_seal(manifest_path: Path) -> None:
 def _say_trust_flags(manifest_path: Path) -> None:
     """Print the flags of the capsule the signed manifest sits in, if it sits in one."""
     capsule_dir = manifest_path.parent
-    if not manifest_path.is_file() or not (
+    if not os.path.isfile(manifest_path) or not (
         (capsule_dir / "capsule.yaml").exists() or os.path.lexists(capsule_dir / ".seal")
     ):
         console.print("  Capsule seal: not checked (the manifest is not in a capsule)")
@@ -307,7 +309,7 @@ def seal_sign_cmd(
 
     # -- Load manifest bytes ------------------------------------------------
     manifest_path = _Path(capsule_manifest)
-    if manifest_path.exists():
+    if os.path.exists(capsule_manifest):  # False, not an error, for a long inline JSON
         try:
             # A seal of a larger manifest could not be checked.
             manifest_bytes = read_manifest_bytes(manifest_path)
@@ -336,6 +338,13 @@ def seal_sign_cmd(
                 "nor valid JSON."
             )
             raise typer.Exit(code=1)
+
+    # It names the stored bundle, and a public log entry cannot be taken back.
+    if capsule_id and not is_safe_path_segment(capsule_id):
+        err_console.print(
+            "[red]Error:[/red] --capsule-id is a name, not a path; nothing was signed."
+        )
+        raise typer.Exit(code=1)
 
     effective_capsule_id = capsule_id or hashlib.sha256(manifest_bytes).hexdigest()
     home_path = _Path(home) if home else _nf_paths.nova_home()
@@ -416,7 +425,7 @@ def seal_sign_cmd(
         from novafabric.trust.novaseal.sigstore_signer import SIGSTORE_PAYLOAD_FILES
 
         # `nova verify` takes a capsule directory, and reads these files of it.
-        in_capsule = manifest_path.name in SIGSTORE_PAYLOAD_FILES and manifest_path.is_file()
+        in_capsule = manifest_path.name in SIGSTORE_PAYLOAD_FILES and os.path.isfile(manifest_path)
         verify = nova_command(
             "nova verify",
             manifest_path.parent if in_capsule else gap("capsule_dir"),
