@@ -34,6 +34,7 @@ import { isCookieSession, queryString, withBearer } from './bearer';
 import { bodyMessage } from './bodyMessage';
 import { DIFF_PAGE_ITEMS } from './diffPage';
 import { readFilterRuns } from './readFilterRuns';
+import { drawableRun } from './runUtils';
 import { forgetInputs, forgetWork } from './signOutMemory';
 
 /** The stored connection. The topology viewer reads the same keys (packages/nova-dashboard/src/auth/serveToken.ts). */
@@ -2203,7 +2204,8 @@ export const api = {
     }),
 
   listRuns: (q: { limit?: number; offset?: number; since?: string; until?: string; status?: string; q?: string } = {}) =>
-    request<{ count: number; total: number; has_more: boolean; limit: number; offset: number; capsule_dir: string; runs: RunSummary[] }>('/api/runs', q as Record<string, unknown>),
+    request<{ count: number; total: number; has_more: boolean; limit: number; offset: number; capsule_dir: string; runs: RunSummary[] }>('/api/runs', q as Record<string, unknown>)
+      .then(r => (Array.isArray(r.runs) ? { ...r, runs: r.runs.map(drawableRun) } : r)),
 
   // B-1: cursor-based search
   searchRuns: (q: { cursor?: string | null; limit?: number; q?: string; status?: string; since?: string; until?: string } = {}) => {
@@ -2213,7 +2215,8 @@ export const api = {
     if (q.status) params.status = q.status;
     if (q.since) params.since = q.since;
     if (q.until) params.until = q.until;
-    return request<RunSearchPage>('/api/runs/search', params);
+    return request<RunSearchPage>('/api/runs/search', params)
+      .then(r => (Array.isArray(r.items) ? { ...r, items: r.items.map(drawableRun) } : r));
   },
 
   /** `nova search <text>`: the stored text of runs, by relevance. Experimental (ADR-0204). */
