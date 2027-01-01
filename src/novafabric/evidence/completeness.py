@@ -218,19 +218,44 @@ def _probe_timestamps(capsule_text: str) -> list[str]:
 
 
 def _read_manifest(capsule_dir: Path) -> dict[str, Any]:
+    return _manifest_mapping(capsule_dir) or {}
+
+
+def _manifest_mapping(capsule_dir: Path) -> dict[str, Any] | None:
+    """``capsule.yaml`` as a mapping; None when it is absent or is not one."""
     # Present but unusable (a link, FIFO, directory): CapsuleRequiredFileError.
     capsule_text = read_required_capsule_member(
         capsule_dir / "capsule.yaml", operation="evidence completeness"
     )
     if capsule_text is None:
-        return {}
+        return None
     try:
         loaded = _bounded_yaml.safe_load(capsule_text)
-        return loaded if isinstance(loaded, dict) else {}
+        return loaded if isinstance(loaded, dict) else None
     except _bounded_yaml.YamlLimitError:
         raise
     except yaml.YAMLError:
+        return None
+
+
+def _manifest_drops(capture: dict[str, Any]) -> dict[str, int]:
+    """``capture.dropped_counts`` of the manifest. Like the health report, an
+    unusable one raises rather than read as "no drops"."""
+    raw = capture.get("dropped_counts") or {}
+    if not isinstance(raw, dict):
         return {}
+    dropped: dict[str, int] = {}
+    for stream, value in raw.items():
+        count = _recorded_int(value)
+        if count is None:
+            reason = "capture.dropped_counts is not {stream: count}"
+            raise CapsuleRequiredFileError(
+                f"capsule.yaml: {reason}; the drop counts cannot be asserted",
+                rel="capsule.yaml",
+                reason=reason,
+            )
+        dropped[str(stream)] = count
+    return dropped
 
 
 def _health_drops(capsule_dir: Path) -> dict[str, int]:
@@ -311,7 +336,8 @@ def compute_completeness(capsule_dir: Path, run_id: str) -> CompletenessAssertio
             stamps.extend(_probe_timestamps(capsule_text))
 
     manifest = _read_manifest(capsule_dir)
-    capture = manifest.get("capture", {}) if isinstance(manifest, dict) else {}
+    capture = manifest.get("capture")
+    capture = capture if isinstance(capture, dict) else {}
     capture_level = str(recorded_capture_level(manifest) or "unknown")
     hooks_raw = capture.get("hooks") or manifest.get("hooks") or []
     active_hooks = [str(h) for h in hooks_raw] if isinstance(hooks_raw, list) else []
@@ -321,12 +347,7 @@ def compute_completeness(capsule_dir: Path, run_id: str) -> CompletenessAssertio
     )
     if not active_hooks and isinstance(recorded_hooks, str):
         active_hooks = [h for h in recorded_hooks.split(", ") if h]
-    dropped_raw = capture.get("dropped_counts") or {}
-    dropped = (
-        {str(k): int(v) for k, v in dropped_raw.items()}
-        if isinstance(dropped_raw, dict)
-        else {}
-    )
+    dropped = _manifest_drops(capture)
     # A report capture could not write left its counts in the manifest.
     for stream, n in {
         **(health_report_unwritten(manifest) or {}), **_health_drops(capsule_dir)
@@ -464,6 +485,11 @@ def compute_coverage(capsule_dir: Path, run_id: str) -> CoverageReport:
             }
         )
     not_captured = list(_NOT_CAPTURED_BY_OTEL_IMPORT) if capture_mode == "otel-import" else []
+    if _manifest_mapping(capsule_dir) is None:
+        not_captured.append(
+            "capsule.yaml is absent or is not a mapping, so the record counts, capture "
+            "mode, hook state and losses it would state are unknown"
+        )
     field, wire_capture = recorded_wire_capture(manifest)
     gap = None
     if isinstance(wire_capture, str) and wire_capture in _NO_ACTIVE_HOOKS:
