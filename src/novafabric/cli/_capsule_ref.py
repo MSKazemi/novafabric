@@ -60,7 +60,7 @@ from novafabric._capsule_incomplete import (
 )
 from novafabric._command_line import Option, nova_command
 from novafabric._paths import adapter_default_runs_dir, default_capsule_dir, project_runs_dir
-from novafabric._safe_path import is_safe_path_segment
+from novafabric._safe_path import is_safe_path_segment, named_directory
 
 __all__ = [
     "AmbiguousCapsuleRefError",
@@ -161,7 +161,7 @@ def resolve_capsule_ref(
 
     # A usable path wins outright — never look up an id when the user gave a path.
     if _is_capsule_dir(candidate):
-        return candidate
+        return named_directory(candidate)
 
     # Only a single path segment can be a run id; "a/b" is a path the user got wrong,
     # and reporting it as an unknown id would be actively misleading.

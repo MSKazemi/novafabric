@@ -6,6 +6,7 @@ from typing import Annotated, Optional
 import typer
 from rich.console import Console
 
+from novafabric._safe_path import named_directory
 from novafabric.cli._capsule_check import require_readable_capsule
 from novafabric.cli._markup import safe
 
@@ -63,7 +64,8 @@ def export_rocrate_cmd(
     from novafabric.compliance.export._seal_guard import CapsuleSealInvalidError
     from novafabric.compliance.export.ro_crate import export_ro_crate
 
-    out_path = Path(output) if output else capsule_dir.parent / f"{capsule_dir.name}.rocrate.zip"
+    named = named_directory(capsule_dir)
+    out_path = Path(output) if output else named.parent / f"{named.name}.rocrate.zip"
 
     require_readable_capsule(capsule_dir, "nova export-rocrate", seal_checked=True)
     try:
