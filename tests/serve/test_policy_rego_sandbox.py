@@ -250,7 +250,7 @@ def test_policy_test_with_a_chosen_bundle_needs_admin(
     """A chosen bundle_path is Rego the server did not ship — same rule as policy_source."""
     bundle = home / ".novafabric" / "exports" / "planted"
     bundle.mkdir(parents=True)
-    (bundle / "x_test.rego").write_text(ENV_LEAK_REGO)
+    (bundle / "x_test.rego").write_text(ENV_LEAK_REGO + "test_allow if allow\n")
     r = client.post(
         "/api/policy/test",
         headers={**HEADERS, "Authorization": f"Bearer {_mint(scope)}"},

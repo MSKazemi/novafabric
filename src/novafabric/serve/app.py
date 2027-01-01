@@ -12421,6 +12421,7 @@ def create_app(
         """
         import subprocess
 
+        from novafabric.policy._bundle_tests import nothing_to_test
         from novafabric.policy._opa_sandbox import (
             OpaNotFoundError,
             OpaSandboxError,
@@ -12448,6 +12449,12 @@ def create_app(
         bundle_path = confined_bundle or default_bundle
         full = full_paths(request)
         shown_bundle = shown_path(bundle_path, full=full)
+        # opa exits 0 when it finds nothing to test: never answered as a pass.
+        if why := await asyncio.to_thread(nothing_to_test, bundle_path):
+            return {
+                "ok": False, "exit_code": 2, "bundle_path": shown_bundle,
+                "output": f"nothing was tested: {why} in {shown_bundle}",
+            }
         try:
             sandbox = await asyncio.to_thread(prepare)
         except OpaNotFoundError:

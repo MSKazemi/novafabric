@@ -14363,7 +14363,7 @@ nova policy test --bundle /path/to/custom-bundle
 Options:
 - `--bundle PATH` — override the default policy bundle path (also: `NOVAFABRIC_POLICY_BUNDLE_PATH` env var)
 
-Returns exit code 0 if all tests pass, 1 if any test fails or `opa` is not found.
+Returns exit code 0 if all tests pass, 1 if any test fails or `opa` is not found, and 2 when there is nothing to test: an empty `--bundle`, or a bundle with no `.rego` file or no `test_` rule (`opa` would exit 0 without running anything).
 
 `opa` runs sandboxed, as everywhere in NovaFabric: it inherits no environment variable except a fixed `PATH`, and the Rego cannot call `opa.runtime`, `http.send` or `net.lookup_ip_addr` (they are removed from the capabilities `opa` runs with, and network access is denied). A test that relies on one of them fails to compile. An `opa` too old to report its capabilities (`opa capabilities --current`) is refused with exit code 1.
 
