@@ -11040,7 +11040,8 @@ would never be checked), a facet that is a symlink, a FIFO or a device, a facet 
 **Exit codes:** `4` when any dataset is contaminated, superseded, or `invalid`, or when the capsule's seal does
 not verify (CI-gateable), `0` when all are current/unknown, `2` on a usage error or a seal that cannot be read. A `--registry` file with neither a `contaminated` nor a `superseded`
 key is a usage error (experimental): a misspelled key would otherwise load as an empty registry and report
-every dataset clean. One list on its own, empty or not, is enough.
+every dataset clean. One list on its own, empty or not, is enough. A misspelling of the other, absent list that
+holds a list (`superceded`) is a usage error too; other keys are accepted as metadata.
 
 ### nova eval import-inspect / export-inspect (experimental)
 
