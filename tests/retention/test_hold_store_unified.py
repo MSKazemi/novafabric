@@ -106,7 +106,7 @@ def _apply() -> dict[str, Any]:
         catch_exceptions=False,
     )
     assert r.exit_code == 0, r.output
-    return dict(json.loads(r.output))
+    return dict(json.loads(r.stdout))
 
 
 # ---------------------------------------------------------------------------
