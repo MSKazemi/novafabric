@@ -20,7 +20,6 @@ users are matched by name, so they are not compared.
 from __future__ import annotations
 
 import contextlib
-import shlex
 import sqlite3
 from collections import Counter
 from collections.abc import Callable, Iterator, Sequence
@@ -30,6 +29,7 @@ from functools import partial
 from pathlib import Path
 from typing import Any, Optional
 
+from novafabric._command_line import gap, nova_command
 from novafabric._oneline import printable
 from novafabric._sqlite_snapshot import read_without_writing
 from novafabric._stored_record import text_or_bytes
@@ -482,11 +482,14 @@ def replay_removed_access(
             "stay removed, before you start the server"
         )
     if no_admin:
-        db = shlex.quote(str(target))
+        db = ("--db-path", target)
+        assign = nova_command("nova server assign-role", gap("name"), "admin", options=[db])
+        owner = ("--owner", gap("name"))
+        role = ("--roles", "admin")
+        create = nova_command("nova server api-key create", options=[owner, role, db])
         parts.append(
             "WARNING: every subject with the admin role is de-provisioned. Without OIDC, make "
-            f"another person admin: `nova server assign-role NAME admin --db-path {db}`, then "
-            f"`nova server api-key create --owner NAME --roles admin --db-path {db}`"
+            f"another person admin: `{assign}`, then `{create}`"
         )
     if foreign:
         parts.append(
