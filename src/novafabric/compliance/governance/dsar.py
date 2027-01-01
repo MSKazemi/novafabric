@@ -21,6 +21,7 @@ from typing import Any
 
 from pydantic import BaseModel
 
+from novafabric.compliance.export._refs import require_str_list
 from novafabric.compliance.export.provenance import EvidenceSource
 
 #: ADR-0197 provenance of a DSAR gap: a capsule known to process the subject but
@@ -84,9 +85,14 @@ def assemble_dsar(
     byte-identical. ``gaps`` are deduplicated and sorted for the same reason.
 
     Raises:
-        ValueError: two records for one capsule disagree on any other field. Keeping one of
+        ValueError: ``records`` is not a list, ``gaps`` is not a list of non-empty strings,
+            or two records for one capsule disagree on any other field. Keeping one of
             them would drop what the other says was processed.
     """
+    # A mapping or a text is iterable too: "run-1" would list five gaps, {} no record.
+    if isinstance(records, (str, bytes, Mapping)):
+        raise ValueError(f"records must be a list, got {type(records).__name__}")
+    gap_ids = require_str_list("gaps", gaps)
     by_id: dict[str, DSARCapsuleRecord] = {}
     for rec in records:
         record = (
@@ -96,4 +102,4 @@ def assemble_dsar(
         if held != record:
             by_id[record.capsule_id] = _merge(held, record)
     capsules = [by_id[cid] for cid in sorted(by_id)]
-    return DSARPackage(subject_hmac=subject_hmac, capsules=capsules, gaps=sorted(set(gaps)))
+    return DSARPackage(subject_hmac=subject_hmac, capsules=capsules, gaps=sorted(set(gap_ids)))
