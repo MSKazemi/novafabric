@@ -66,7 +66,7 @@ the signed `evidence_digests`. Left out on purpose: `env.lock`, `capsule.yaml`,
   it. Dark mode, a screen reader, touch and other browsers were **not** checked.
 - **Asserted by the test** (`tests/test_example_hf_static_space.py`, text only): the viewport meta
   tag, no fixed width above 375 px, no `nowrap` or forced horizontal scroll, long tokens may wrap, and
-  every external link is on an allowed host (github.com, novafabric.ai, arxiv.org). The test never
+  every external link is on an allowed host (github.com, novafabric.ai, arxiv.org, huggingface.co). The test never
   fetches a link, so it does not prove that a link resolves.
 
 ## Reproduce the tamper detection with the CLI
@@ -127,7 +127,7 @@ Upload set, exactly: `space/README.md` and `space/index.html`. No scripts, no `f
 
 Before asking: run the test file above, check the page at 375 px and at desktop width, read both
 files once for claims and links, and confirm each link resolves (github.com/MSKazemi/novafabric,
-novafabric.ai, arxiv.org). After approval the owner creates a public **Static** Space on their own
+novafabric.ai, arxiv.org, huggingface.co). After approval the owner creates a public **Static** Space on their own
 Hugging Face account and uploads those two files. The Space card's `license` field is a standard
 Hub card field but is not on the Space configuration reference page; confirm the Space accepts it
 at upload.

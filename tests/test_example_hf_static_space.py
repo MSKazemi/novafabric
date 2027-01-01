@@ -32,7 +32,7 @@ sys.modules["space_build"] = build
 _spec.loader.exec_module(build)
 
 #: Hosts a link may point at. Everything else is a defect.
-ALLOWED_LINK_HOSTS = {"github.com", "novafabric.ai", "arxiv.org"}
+ALLOWED_LINK_HOSTS = {"github.com", "novafabric.ai", "arxiv.org", "huggingface.co"}
 
 
 def test_space_deploy_set_is_exactly_two_files() -> None:
