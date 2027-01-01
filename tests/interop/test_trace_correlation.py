@@ -146,6 +146,12 @@ def test_unreadable_capsules_and_lines_are_counted(tmp_path: Path) -> None:
     assert report.read.records_skipped == 1
 
 
+def test_a_path_the_system_cannot_look_at_ends_no_report(tmp_path: Path) -> None:
+    long_name = tmp_path / ("a" * 400)  # ``lstat`` fails with ENAMETOOLONG
+    read = correlate([long_name], deliveries=[long_name]).read
+    assert (read.capsules, read.deliveries_unreadable) == (0, 1)
+
+
 def test_a_linked_stream_makes_the_capsule_unreadable(tmp_path: Path) -> None:
     capsule = _capsule(tmp_path, 1)
     outside = tmp_path / "outside.jsonl"

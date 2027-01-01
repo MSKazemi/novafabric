@@ -241,10 +241,10 @@ def _bound_keys(db_path: str | None) -> int:
     from novafabric import _paths
     from novafabric._sqlite_snapshot import read_without_writing
 
-    database = (Path(db_path) if db_path else _paths.registry_db_path()).resolve()
-    if not database.is_file():
-        return 0
     try:
+        database = (Path(db_path) if db_path else _paths.registry_db_path()).resolve()
+        if not database.is_file():
+            return 0
         return int(
             read_without_writing(
                 database,
@@ -254,7 +254,9 @@ def _bound_keys(db_path: str | None) -> int:
                 ).fetchone()[0],
             )
         )
-    except (sqlite3.Error, OSError):  # no such table, or not readable: the start reports that
+    # No such table, not readable, or a link loop (RuntimeError before 3.13): the start
+    # reports that.
+    except (sqlite3.Error, OSError, RuntimeError):
         return 0
 
 

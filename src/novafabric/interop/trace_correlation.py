@@ -28,6 +28,7 @@ Rules:
 from __future__ import annotations
 
 import json
+import os
 import re
 from collections.abc import Iterable, Iterator
 from pathlib import Path
@@ -257,7 +258,8 @@ def _bounded(paths: Iterable[str | Path], limit: int, what: str) -> list[Path]:
     found: dict[Path, Path] = {}
     for raw in paths:
         path = Path(raw)
-        if path.is_symlink():
+        # Not ``Path.is_symlink``: before 3.14 it raises for a path that cannot be searched.
+        if os.path.islink(path):
             raise TraceCorrelationError(f"{what} {path.name} is a symbolic link")
         try:
             # One folder written two ways is one capsule, not two with the same ids.

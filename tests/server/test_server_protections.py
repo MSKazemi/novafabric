@@ -308,3 +308,9 @@ def test_a_workspace_bound_key_is_named_while_enforcement_is_off(
 
     api_keys.revoke_key(record["key_id"], actor="test", db_path=db)
     assert _bound_key_warnings(db) == []
+
+
+def test_a_database_path_that_cannot_be_looked_at_counts_no_keys(tmp_path: Path) -> None:
+    from novafabric.server._protections import _bound_keys
+
+    assert _bound_keys(str(tmp_path / ("a" * 400))) == 0
