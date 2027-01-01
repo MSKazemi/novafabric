@@ -10,6 +10,7 @@ import { FIELD_EDGE } from '../../../../lib/fieldClass';
 import ActionGateNote, { useActionAvailability } from '../../../ui/ActionGateNote';
 import { FEATURE_CAPABILITY } from '../../../../lib/featureGate';
 import { novaCommand, orPlaceholder } from '../../../../lib/shell';
+import ConfirmDialog from '../../ConfirmDialog';
 import OperationStatus from '@/components/ui/OperationStatus';
 
 export default function BypassSodPanel({ runIds }: { runIds: string[] }) {
@@ -30,7 +31,10 @@ export default function BypassSodPanel({ runIds }: { runIds: string[] }) {
   const reasonLen = reason.length;
   const canSubmit = capsuleId.trim() && reasonLen >= 50 && keyPem.trim() && certPem.trim() && !loading && gate.enabled;
 
+  const [confirming, setConfirming] = useState(false);
+
   const submit = useCallback(async () => {
+    setConfirming(false);
     if (!canSubmit) return;
     setLoading(true);
     setError(null);
@@ -167,7 +171,7 @@ export default function BypassSodPanel({ runIds }: { runIds: string[] }) {
       </div>
 
       <button
-        onClick={submit}
+        onClick={() => setConfirming(true)}
         disabled={!canSubmit}
         className={clsx(
           'text-xs font-mono px-4 py-2 rounded border transition-colors',
@@ -179,6 +183,16 @@ export default function BypassSodPanel({ runIds }: { runIds: string[] }) {
         {loading ? 'creating bypass…' : 'Create SoD bypass'}
       </button>
       <ActionGateNote availability={gate} />
+      <ConfirmDialog
+        open={confirming}
+        title="Create SoD bypass?"
+        description={`${capsuleId.trim()} can then be promoted to ${targetEnv} without maker-checker approval for ${durationHours} h. The bypass is recorded in the audit trail.`}
+        cliEquivalent={cliCmd}
+        tone="destructive"
+        confirmLabel="Create bypass"
+        onConfirm={submit}
+        onCancel={() => setConfirming(false)}
+      />
 
       <OperationStatus busy={loading} name="SoD bypass" done={result != null} />
       {error && (

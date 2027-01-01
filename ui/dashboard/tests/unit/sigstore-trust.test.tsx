@@ -36,6 +36,7 @@ async function sign() {
   render(<SigstoreSignPanel runIds={[]} />);
   fireEvent.change(screen.getByLabelText('Capsule ID to sign'), { target: { value: 'run-1' } });
   fireEvent.click(screen.getByRole('button', { name: 'Sign with Sigstore' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Sign and publish' }));
   await screen.findByText(/Sigstore bundle stored/);
 }
 

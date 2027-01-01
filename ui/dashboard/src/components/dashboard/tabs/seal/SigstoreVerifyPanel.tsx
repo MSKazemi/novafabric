@@ -131,7 +131,7 @@ export default function SigstoreVerifyPanel({ runIds }: { runIds: string[] }) {
       {/* The server stays authoritative: a 501 after the fact gets the same state. */}
       {notInstalled && !sigstoreMissing && unavailable}
 
-      <OperationStatus busy={loading} name="Sigstore verification" done={result ? (result.valid ? 'Sigstore verification: valid.' : result.ok ? 'Sigstore verification: invalid.' : 'Sigstore verification failed.') : null} />
+      <OperationStatus busy={loading} name="Sigstore verification" done={result ? (result.valid ? 'Sigstore verification: valid, signer identity not checked.' : result.ok ? 'Sigstore verification: invalid.' : 'Sigstore verification failed.') : null} />
       {error && (
         <p role="alert" className="text-xs text-[var(--color-status-failure)]">Error: {error}</p>
       )}
@@ -163,6 +163,12 @@ export default function SigstoreVerifyPanel({ runIds }: { runIds: string[] }) {
               {result.valid ? 'VALID' : 'INVALID'}
             </span>
           </div>
+          {result.valid && (
+            // Verification accepts any identity, so VALID says nothing about who signed.
+            <p className="text-[11px] text-[var(--color-status-pending)]">
+              Signer identity not checked against an expected one.
+            </p>
+          )}
           {result.ok && (
             <p className="text-[11px] font-mono text-[var(--color-text-muted)]">{sealLine(result)}</p>
           )}
