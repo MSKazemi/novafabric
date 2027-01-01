@@ -1,1 +1,0 @@
-import{r as e}from"./rolldown-runtime.BLXQ4ufn.js";import{Rr as t}from"./ui.Dbp-Rtwp.js";var n=e(t(),1);function r(){let[e,t]=(0,n.useState)(0),[r,i]=(0,n.useState)(!1),a=(0,n.useCallback)(()=>t(e=>e+1),[]);return{attempt:e,retrying:r,again:a,retry:(0,n.useCallback)(()=>{i(!0),a()},[a]),settled:(0,n.useCallback)(()=>i(!1),[])}}export{r as t};
