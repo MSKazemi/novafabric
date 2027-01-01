@@ -334,7 +334,7 @@ export function buildSpanAgentMap(spans: RawSpan[]): Map<string, string> {
   for (const s of spans) {
     if (!s.span_id) continue;
     if (s.parent_span_id) parentOf.set(s.span_id, s.parent_span_id);
-    nameOf.set(s.span_id, s.name ?? s.span_id.slice(0, 8));
+    nameOf.set(s.span_id, plainText(s.name) ?? s.span_id.slice(0, 8));
     const aid = s.attributes?.['nova.agent.id'];
     if (aid) agentAttr.set(s.span_id, String(aid));
   }
