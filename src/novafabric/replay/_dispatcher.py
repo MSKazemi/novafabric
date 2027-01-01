@@ -1237,7 +1237,8 @@ def _cut_urllib3_class(chunks: list[bytes], reason: str) -> type:
 
     ``read(amt)`` fills *amt* as on the network, across recorded pieces: the pieces are
     cut at character boundaries, not where the reads of the captured run ended.
-    ``read1`` and ``stream`` hand out one recorded piece at a time."""
+    ``read1`` and ``stream`` hand out one recorded piece at a time, completed to *amt* when
+    the captured read ended inside a character."""
     from urllib3 import HTTPResponse
     from urllib3.exceptions import ProtocolError
 
@@ -1250,6 +1251,14 @@ def _cut_urllib3_class(chunks: list[bytes], reason: str) -> type:
             if not left:
                 raise ProtocolError(reason)
             piece = left.popleft()
+            short = 0 if amt is None else amt - len(piece)
+            if short > 0 and left:
+                # The captured read filled *amt* and ended inside a character, which was
+                # recorded at the start of the next piece: fewer bytes short than it is wide.
+                lead = left[0][0]
+                width = 1 if lead < 0x80 else 2 if lead < 0xE0 else 3 if lead < 0xF0 else 4
+                if short < width:
+                    piece, left[0] = piece + left[0][:short], left[0][short:]
             if amt is not None and 0 < amt < len(piece):
                 left.appendleft(piece[amt:])
                 return piece[:amt]

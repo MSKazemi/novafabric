@@ -93,6 +93,20 @@ def test_urllib3_read_returns_what_is_left_when_asked_for_more() -> None:
         reply.read(10240)
 
 
+@pytest.mark.parametrize("method", ["stream", "read1", "read"])
+def test_urllib3_gives_back_a_character_that_straddled_a_read(method: str) -> None:
+    body = b"a" * 15 + "é".encode() + b"b" * 15
+    reply = _urllib3([body[:15], body[15:]])  # as recorded from two reads of 16
+
+    if method == "stream":
+        items = reply.stream(16)
+        seen = [next(items), next(items)]
+    else:
+        seen = [getattr(reply, method)(16), getattr(reply, method)(16)]
+
+    assert seen == [body[:16], body[16:]]
+
+
 def test_urllib3_reading_everything_fails() -> None:
     with pytest.raises(ProtocolError):
         _urllib3(PIECES).read()
