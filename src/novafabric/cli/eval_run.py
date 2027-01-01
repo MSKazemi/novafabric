@@ -314,12 +314,18 @@ def eval_list_cmd() -> None:
             instance = raw() if callable(raw) else raw
             suite_id = instance.suite_id()
             version = instance.version()
-            oci = instance.oci_digest() or "[dim]host-env[/dim]"
+            oci = instance.oci_digest()
         except Exception as exc:  # noqa: BLE001
             errors.append(f"{ep.name}: {exc}")
-            tbl.add_row(ep.name, "[red]error[/red]", "—", ep.value)
+            # An entry point value may end in "[extra]", which Rich reads as a style.
+            tbl.add_row(escape(ep.name), "[red]error[/red]", "—", escape(ep.value))
             continue
-        tbl.add_row(suite_id, version, oci, ep.value)
+        tbl.add_row(
+            escape(suite_id),
+            escape(version),
+            escape(oci) if oci else "[dim]host-env[/dim]",
+            escape(ep.value),
+        )
 
     console.print(tbl)
 

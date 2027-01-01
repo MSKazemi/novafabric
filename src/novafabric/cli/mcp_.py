@@ -119,7 +119,7 @@ def scan_cmd(
                 _shown(finding.tool_name),
                 finding.category.value,
                 finding.severity.value,
-                finding.message,
+                _shown(finding.message),  # may quote the manifest
                 style=style,
             )
 

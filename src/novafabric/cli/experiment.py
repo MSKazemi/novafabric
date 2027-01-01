@@ -449,11 +449,11 @@ def experiment_list_cmd(
     for e in experiments:
         table.add_row(
             e.experiment_id,
-            f"{e.dataset_ref.name}@{e.dataset_ref.version}",
-            e.target.ref,
+            escape(f"{e.dataset_ref.name}@{e.dataset_ref.version}"),
+            escape(e.target.ref),
             str(len(e.runs)),
             e.status,
-            e.created_at,
+            escape(e.created_at),
         )
     console.print(table)
 
