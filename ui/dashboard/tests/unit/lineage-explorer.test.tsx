@@ -203,6 +203,17 @@ describe('table view', () => {
     expect(within(edges).getByText(/not a claim of cause/)).toBeInTheDocument();
   });
 
+  // The other half of `tests/serve/test_lineage_edges_match_the_store.py`, which shows that the
+  // endpoint returns what the store recorded: a row must not turn the relationship around.
+  it('shows each recorded relationship as source, type and target, in the direction given', () => {
+    setUrl('lineage_view=table');
+    renderExplorer(SMALL);
+    const edges = screen.getByRole('table', { name: /Edges/ });
+    const shown = within(edges).getAllByRole('row').slice(1)
+      .map((row) => within(row).getAllByRole('cell').slice(0, 3).map((cell) => cell.textContent));
+    expect(shown.sort()).toEqual(SMALL.map((e) => [e.source, e.edge_type, e.target]).sort());
+  });
+
   it('switches between graph and table without losing the scope', () => {
     setUrl('lineage_focus=run:r1');
     renderExplorer(SMALL);
