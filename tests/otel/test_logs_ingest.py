@@ -364,6 +364,37 @@ class TestStoreSafety:
         assert resp["partialSuccess"]["rejectedLogRecords"] == result.rejected
         assert (tmp_path / "traces" / f"{TRACE}.jsonl").stat().st_size <= 900
 
+    @staticmethod
+    def _one_each(*traces: str) -> dict[str, Any]:
+        records = [{"traceId": trace} for trace in traces]
+        return {"resourceLogs": [{"scopeLogs": [{"logRecords": records}]}]}
+
+    def test_no_new_stream_past_the_file_cap(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr(logs_ingest, "MAX_STREAM_FILES", 2)
+        first, second, third = ("1" * 32, "2" * 32, "3" * 32)
+        assert _ingest(self._one_each(first), tmp_path).records_stored == 1
+
+        result = _ingest(self._one_each(first, second, third), tmp_path)
+
+        # The existing stream and one new one take their record; the third is refused.
+        assert (result.records_stored, result.rejected) == (2, 1)
+        assert not (tmp_path / "traces" / f"{third}.jsonl").exists()
+
+    def test_the_whole_store_has_a_byte_cap(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        assert _ingest(self._one_each("1" * 32), tmp_path).records_stored == 1
+        used = (tmp_path / "traces" / f"{'1' * 32}.jsonl").stat().st_size
+        monkeypatch.setattr(logs_ingest, "MAX_STORE_BYTES", used * 2 + used // 2)
+
+        result = _ingest(self._one_each("1" * 32, "2" * 32, "3" * 32), tmp_path)
+
+        assert (result.records_stored, result.rejected) == (1, 2)
+        assert sum(p.stat().st_size for p in (tmp_path / "traces").iterdir()) <= used * 2.5
+        assert [p.name for p in (tmp_path / "traces").iterdir()] == [f"{'1' * 32}.jsonl"]
+
     def test_empty_export_writes_nothing(self, tmp_path: Path) -> None:
         result = _ingest({"resourceLogs": []}, tmp_path / "store")
         assert result.records_seen == 0

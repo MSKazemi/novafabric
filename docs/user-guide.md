@@ -907,8 +907,9 @@ are always redacted; one over 4,096 characters, and each further one once a requ
 `names_withheld` (experimental). An e-mail address, a UUID and a run of hex digits in an
 attribute key are masked as trace ingest masks them (experimental). Bounds: 16 MiB per request, 10 000 records per
 request, 1,250,000 objects and arrays in a JSON body or 1,000,000 list items in a protobuf one,
-both counted before it is read, 64 MiB per stream file; records over the file cap come back as OTLP
-`partialSuccess.rejectedLogRecords`.
+both counted before it is read, 64 MiB per stream file, and 100,000 stream files or 4 GiB in the whole
+store; records over one of the last three come back as OTLP `partialSuccess.rejectedLogRecords`.
+Nothing is removed to make room: delete or move old stream files to receive more.
 
 Example (the ingest function the route calls, run against a temporary directory; a record
 carrying a `novafabric.run_id` resource attribute lands in that run's stream, metadata only):

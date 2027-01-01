@@ -54,8 +54,10 @@ same text never match, so the two fields cannot be compared.
 
 Bounds: :data:`MAX_REQUEST_BYTES`, :data:`MAX_RECORDS_PER_REQUEST` (over ⇒
 :class:`OTLPLogsIngestError`, nothing written), :data:`MAX_ATTRIBUTE_KEYS` per
-record, :data:`MAX_STREAM_BYTES` per sidecar file (records past it are rejected
-and reported in the OTLP ``partialSuccess``, never silently dropped).
+record, :data:`MAX_STREAM_BYTES` per sidecar file, :data:`MAX_STREAM_FILES` files and
+:data:`MAX_STORE_BYTES` in the whole store (records past any of them are rejected and
+reported in the OTLP ``partialSuccess``, never silently dropped). The store totals are
+counted once per export, so exports running at once can pass them by their own size.
 """
 
 from __future__ import annotations
@@ -105,7 +107,9 @@ __all__ = [
     "LOG_RECORD_SCHEMA",
     "MAX_RECORDS_PER_REQUEST",
     "MAX_REQUEST_BYTES",
+    "MAX_STORE_BYTES",
     "MAX_STREAM_BYTES",
+    "MAX_STREAM_FILES",
     "OTLPLogsIngestError",
     "LogIngestResult",
     "default_log_store_dir",
@@ -139,6 +143,10 @@ MAX_BODY_CHARS = 4096
 MAX_ATTRIBUTE_VALUE_CHARS = 512
 MAX_SEVERITY_TEXT_CHARS = 64
 MAX_STREAM_BYTES = 64 * 1024 * 1024
+#: The sender chooses the run and trace ids, so it chooses how many streams there are.
+MAX_STREAM_FILES = 100_000
+MAX_STORE_BYTES = 4 * 1024 * 1024 * 1024
+_STREAM_KINDS = ("runs", "traces", "unlinked")
 
 _RUN_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
 _TRACE_ID_RE = re.compile(r"^[0-9a-f]{32}$")
@@ -491,11 +499,29 @@ def _secure_dir(path: Path) -> None:
         raise OTLPLogsIngestError(f"log store folder '{path.name}' is not a real directory")
 
 
-def _append_lines(path: Path, lines: list[str]) -> int:
+def _store_usage(store_dir: Path) -> tuple[int, int]:
+    """How many stream files *store_dir* holds, and their bytes together."""
+    files = size = 0
+    for kind in _STREAM_KINDS:
+        try:
+            with os.scandir(store_dir / kind) as entries:
+                for entry in entries:
+                    try:
+                        size += entry.stat(follow_symlinks=False).st_size
+                    except FileNotFoundError:
+                        continue  # removed during the count
+                    files += 1
+        except (FileNotFoundError, NotADirectoryError):
+            continue
+    return files, size
+
+
+def _append_lines(path: Path, lines: list[str], room: int) -> tuple[int, int]:
     """Append *lines* to *path* while it stays under :data:`MAX_STREAM_BYTES`.
 
     One ``O_APPEND`` write under ``flock`` (where available); ``O_NOFOLLOW``
-    refuses a symlinked file. Returns how many lines were written (a prefix).
+    refuses a symlinked file. *room* is what the store may still take. Returns
+    how many lines were written (a prefix) and their bytes.
     :func:`~novafabric.capture._line_append.append_line` writes all of the chunk
     or none, and starts a new line after a record an earlier crash cut short.
     """
@@ -514,16 +540,18 @@ def _append_lines(path: Path, lines: list[str]) -> int:
         except ImportError:  # pragma: no cover - non-POSIX
             pass
         size = os.fstat(fd).st_size
+        most = min(MAX_STREAM_BYTES, size + room)
         chunk: list[bytes] = []
+        added = 0
         for line in lines:
             data = (line + "\n").encode("utf-8")
-            if size + len(data) > MAX_STREAM_BYTES:
+            if size + added + len(data) > most:
                 break
             chunk.append(data)
-            size += len(data)
+            added += len(data)
         if chunk:
             append_line(stream, b"".join(chunk))
-        return len(chunk)
+        return len(chunk), added
 
 
 @dataclass
@@ -560,7 +588,7 @@ class LogIngestResult:
         if self.rejected:
             body["partialSuccess"] = {
                 "rejectedLogRecords": self.rejected,
-                "errorMessage": "log stream size cap reached (ADR-0293 bound)",
+                "errorMessage": "log stream or log store size cap reached (ADR-0293 bound)",
             }
         else:
             body["partialSuccess"] = {}
@@ -632,14 +660,35 @@ def ingest_otlp_logs(
             )
             result.rejected = sum(len(lines) for lines in streams.values())
             streams = {}
+    files = used = 0
     if streams:
         _secure_dir(store_dir)
+        files, used = _store_usage(store_dir)
+    full = False
     for (kind, name), lines in sorted(streams.items()):
         sub = store_dir / kind
         _secure_dir(sub)
-        written = _append_lines(sub / f"{name}.jsonl", lines)
+        path = sub / f"{name}.jsonl"
+        new = not os.path.lexists(path)
+        room = max(0, MAX_STORE_BYTES - used)
+        # A stream that cannot take its first record is not created empty.
+        if new and (files >= MAX_STREAM_FILES or len(lines[0].encode("utf-8")) >= room):
+            full = True
+            result.rejected += len(lines)
+            continue
+        written, added = _append_lines(path, lines, room)
+        files += new
+        used += added
+        full = full or (written < len(lines) and added + len(lines[written]) >= room)
         result.records_stored += written
         result.rejected += len(lines) - written
+    if full:
+        _log.warning(
+            "the log store %s is at its limit of %d files or %d bytes; records were rejected",
+            store_dir,
+            MAX_STREAM_FILES,
+            MAX_STORE_BYTES,
+        )
     result.linked_runs = sorted(states)
     result.sealed_runs = sorted(r for r, s in states.items() if s == "sealed")
     result.linked_traces = len(traces)
