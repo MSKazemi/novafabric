@@ -136,3 +136,43 @@ def test_a_captured_run_holds_no_flag_value_anywhere(
     assert span["attributes"]["command"][-2:] == [MARK, f"--api-key={MARK}"]
     assert len(events) >= 2
     assert PW not in json.dumps(events, default=str)
+
+
+@pytest.mark.parametrize(
+    ("argv", "masked"),
+    [
+        (["curl", "-u", f"admin:{PW}", "x"], ["curl", "-u", f"admin:{MARK}", "x"]),
+        (["curl", f"-sSuadmin:{PW}"], ["curl", f"-sSuadmin:{MARK}"]),
+        (["curl", f"--user=admin:{PW}"], ["curl", f"--user=admin:{MARK}"]),
+        (["timeout", "5", "/usr/bin/curl", "--proxy-user", f"d\\u:{PW}"],
+         ["timeout", "5", "/usr/bin/curl", "--proxy-user", f"d\\u:{MARK}"]),
+        (["C:\\tools\\curl.exe", "-u", f"a:{PW}"], ["C:\\tools\\curl.exe", "-u", f"a:{MARK}"]),
+        (["mysql", "-h", "db", f"-p{PW}"], ["mysql", "-h", "db", f"-p{MARK}"]),
+        (["/usr/local/mysql/bin/mariadb-dump", f"-p{PW}"],
+         ["/usr/local/mysql/bin/mariadb-dump", f"-p{MARK}"]),
+    ],
+)
+def test_the_password_of_curl_and_mysql_is_masked(
+    argv: list[str], masked: list[str]
+) -> None:
+    assert mask_secret_flag_values(argv) == masked
+
+
+@pytest.mark.parametrize(
+    "argv",
+    [
+        ["find", "/var/lib/mysql", "-print"],
+        ["find", "mysql", "-print0"],
+        ["cp", "-r", "/etc/mysql", "-preserve"],
+        ["mysql", "-P", "3306", "-p", "shop"],
+        ["docker", "run", "mysql", "-p3306:3306"],
+        ["docker", "run", "-u", "root:wheel", "img"],
+        ["curl", "-u", "1000:1000"],
+        ["curl", "-u", "alice"],
+        ["curl", "-u", "$USER:$PASS"],
+        ["curl", "-u", "alice:${PASS}"],
+        ["curl", "-HAuthority:u:value", "x"],
+    ],
+)
+def test_other_arguments_of_that_shape_stay(argv: list[str]) -> None:
+    assert mask_secret_flag_values(argv) == argv

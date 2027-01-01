@@ -2678,6 +2678,49 @@ _DOUBLE_QUOTED_BODY_RE = re.compile(r"(?:\\.|[^\"\\])*+", re.DOTALL)
 _WHOLE_MARKER_RE = re.compile(r"\[REDACTED:[A-Za-z0-9:\-]+\]")
 #: Manifest keys whose list of strings is an argument vector.
 _ARGV_KEYS = frozenset({"command", "argv"})
+#: The programs of the ``curl-user-password`` and ``mysql-password`` rules, as an argument
+#: vector names them: alone, in a ``bin`` or ``sbin`` directory, or as a ``.exe`` file
+#: (so that the data directory of ``find /var/lib/mysql`` is none).
+_PROGRAM_DIR = r"(?:\A|(?:\A|[/\\])s?bin[/\\]|[/\\](?=[^/\\]+\.exe\Z))"
+_PROGRAM_RE = re.compile(
+    _PROGRAM_DIR + r"(?:(?P<curl>curl)|(?P<mysql>mysql(?:dump|admin|import|check|show|slap)?"
+    r"|mariadb(?:-dump|-admin|-import|-check)?))(?:\.exe)?\Z"
+)
+#: ``-u``, ``-sSu``, ``--user`` before its value, and the same with the value joined on.
+#: Only curl's switches may stand before the ``u``: ``-HAuth…`` holds another option.
+_CURL_USER_FLAG = r"(?:-[sSkvfLiINgqOJ46#]{0,8}?[uU]|--(?:proxy-)?user)"
+_CURL_USER_FLAG_RE = re.compile(_CURL_USER_FLAG)
+_CURL_JOINED_RE = re.compile(r"-[sSkvfLiINgqOJ46#]{0,8}?[uU]|--(?:proxy-)?user=")
+_CURL_USER_NAME_RE = re.compile(r"[^\s:\-][^\s:]{0,127}+")
+#: What follows ``-p`` and is no password: a port, and the options of ``find``.
+_MYSQL_NO_PASSWORD_RE = re.compile(r"rint[f0]?|ath|erm|rune|\d{1,5}(?::\d{1,5})?")
+
+
+def _command_password(program: str, previous: str, arg: str) -> tuple[str, str] | None:
+    """``(what stays, password)`` of an argument that gives *program* its password.
+
+    The text rules read one string holding the command; here each argument is its own.
+    """
+    if program == "mysql":
+        kept, password = arg[:2], arg[2:]
+        if kept != "-p" or _MYSQL_NO_PASSWORD_RE.fullmatch(password):
+            return None
+    else:
+        flag, value = "", arg
+        if not _CURL_USER_FLAG_RE.fullmatch(previous):
+            joined = _CURL_JOINED_RE.match(arg)
+            if joined is None:
+                return None
+            flag, value = joined.group(), arg[joined.end():]
+        user, colon, password = value.partition(":")
+        # Digits alone are a ``uid:gid``.
+        if not colon or not _CURL_USER_NAME_RE.fullmatch(user) or password.isdecimal():
+            return None
+        kept = f"{flag}{user}:"
+    # Not a variable, a template or a marker.
+    if len(password) < 3 or password[0] in "$<{[%*" or password[0].isspace():
+        return None
+    return kept, password
 
 
 def _is_secret_flag(name: str) -> bool:
@@ -3081,6 +3124,7 @@ def _mask_flag_values(
 
     out: list[str] = []
     previous = ""
+    program = ""
     for arg in argv:
         name, separator, inline = arg.partition("=")
         head, body = _json_part(arg)
@@ -3094,6 +3138,12 @@ def _mask_flag_values(
         elif separator and inline and _is_secret_flag(name):
             keep = _left_to_the_pack(name, inline)
             out.append(arg if keep else f"{name}={replace(inline)}")
+        elif (
+            program
+            and (given := _command_password(program, previous, arg))
+            and not _left_to_the_pack(previous, given[1])
+        ):
+            out.append(given[0] + replace(given[1]))
         elif (masked := _mask_json_values(body, replace)) != body:
             out.append(head + masked)
         elif _SHELL_C_RE.fullmatch(previous):
@@ -3101,6 +3151,8 @@ def _mask_flag_values(
         else:
             out.append(arg)
         previous = arg
+        if named := _PROGRAM_RE.search(arg):
+            program = named.lastgroup or ""
     return out, found, leaves
 
 
@@ -3108,7 +3160,8 @@ def mask_secret_flag_values(argv: Sequence[str]) -> list[str]:
     """*argv* with the value of every ``--password``/``--token``/``--api-key`` style
     flag masked, for a copy that is recorded -- never for the command that is run.
     So is the value of a key of such a name in a JSON object or list that is an argument
-    or the value of any ``--name=``, also as a word of an ``sh -c`` command line.
+    or the value of any ``--name=``, also as a word of an ``sh -c`` command line. And so is
+    a password given to ``curl -u`` or ``mysql -p`` that follows the program in *argv*.
 
     A value the pack masks whole is left as it is, for the pack to mask and name.
     """

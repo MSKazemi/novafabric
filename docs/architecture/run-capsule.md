@@ -798,9 +798,12 @@ captured output.
 the capture span in `trace.jsonl` and the OpenLineage events has the value after a
 `--password`, `--passwd`, `--passphrase`, `--token`, `--secret`, `--api-key` or `--access-key` style
 flag (also `--flag=value`, and inside the string of `sh -c`) recorded as
-`[REDACTED:secret-flag-value]`. The workload still receives the real value; a replay
+`[REDACTED:secret-flag-value]`. So is the password of `curl -u user:password` (also `-U`, `--user`,
+`--proxy-user`) and of `mysql -ppassword` (also the other MySQL and MariaDB clients) when the
+program is an earlier argument, named alone, in a `bin` directory or as a `.exe` file *(experimental)*. The workload
+still receives the real value; a replay
 that would re-run a recorded command holding the marker is refused
-(`error.guard: argv_redacted`). Short flags such as `-p`, and a secret passed as a bare
+(`error.guard: argv_redacted`). Other short flags such as `-p`, and a secret passed as a bare
 positional argument, are not recognised.
 
 An option that names a tokenizer's marker or a count is not a secret, although it ends in `token`:
