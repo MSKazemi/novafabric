@@ -285,10 +285,11 @@ def _render_human(proof: dict[str, Any], capsule_dir: Path) -> None:
     table.add_column("target")
     table.add_column("strategy")
     for finding in proof["findings"]:
+        # A cell is read as markup too, and these come from the capsule.
         table.add_row(
-            finding["rule_id"],
-            finding["severity"],
-            finding["target_ref"],
-            finding["redaction_strategy"],
+            safe(finding["rule_id"]),
+            safe(finding["severity"]),
+            safe(finding["target_ref"]),
+            safe(finding["redaction_strategy"]),
         )
     console.print(table)
