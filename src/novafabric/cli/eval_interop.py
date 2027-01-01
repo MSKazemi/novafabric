@@ -236,6 +236,7 @@ def export_inspect_cmd(
         InspectLogError,
         export_inspect_log,
     )
+    from novafabric.eval.scores import ScoreRecordError
 
     if not capsule.is_dir():
         raise typer.BadParameter(f"not a capsule directory: {capsule}")
@@ -264,7 +265,7 @@ def export_inspect_cmd(
         else:
             log = export_inspect_log(capsule, skipped=skipped)
             notes = log["eval"]["metadata"][EXPORT_NOTES_KEY]
-    except InspectLogError as exc:
+    except (InspectLogError, ScoreRecordError) as exc:
         typer.echo(f"error: {printable(exc)}", err=True)
         raise typer.Exit(code=2) from exc
     echo_skipped_lines(capsule, skipped, "the Inspect log")
