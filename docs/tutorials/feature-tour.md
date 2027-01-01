@@ -413,7 +413,7 @@ registry classifies known providers (OpenAI, Anthropic, Cohere, Together, Mistra
 Replicate, Bedrock, Ollama). Model calls seen by the hooks are recorded as JSONL using
 OTel GenAI attribute names, with `temperature`, `top_p` and `seed` when the request
 sets them. A call no hook sees — for example from a non-Python program or through
-`urllib.request` — is not recorded. A seed on every model call is one requirement of
+`http.client` used directly — is not recorded. A seed on every model call is one requirement of
 the `exact` mode, which checks eligibility and does not re-execute
 ([replay modes](../architecture/replay-modes.md#the-modes)).
 

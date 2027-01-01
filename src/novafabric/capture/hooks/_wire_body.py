@@ -57,11 +57,12 @@ UNSERVED_SURFACE_EXT = "io.novafabric.unserved_sdk_surface"
 #: Reverse-DNS extension key: ``true`` on a wire record whose response body raised
 #: part-way. Replay reads it so that such a record takes no SDK queue position.
 STREAM_FAILED_EXT = "io.novafabric.stream_failed"
-#: The values capture writes there (the dispatcher's names for the refused methods).
+#: The values capture writes there (the dispatcher's names for the refused methods,
+#: and ``urllib.request``, which mocked replay does not intercept).
 UNSERVED_SDK_SURFACES: frozenset[str] = frozenset(
     f"anthropic.beta.messages.{method}"
     for method in ("create", "create (async)", "stream", "stream (async)")
-)
+) | {"urllib.request"}
 _unserved_surface: ContextVar[str | None] = ContextVar(
     "novafabric_unserved_sdk_surface", default=None)
 

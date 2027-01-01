@@ -724,8 +724,8 @@ ROWS: tuple[SurfaceRow, ...] = (
     SurfaceRow(
         surface=(
             "Registry model calls over `urllib3` directly (e.g. Bedrock "
-            "`InvokeModel`) or over `aiohttp` captured below `forensic`, other providers' "
-            "gRPC SDKs, a generic-wire body not recorded "
+            "`InvokeModel`) or over `aiohttp` captured below `forensic`, over "
+            "`urllib.request`, other providers' gRPC SDKs, a generic-wire body not recorded "
             "(recording off, a `br`/`zstd` stream over `httpx`, binary, over the cap, the "
             "request raised), or a served surface whose response was not recorded"
         ),
@@ -738,8 +738,7 @@ ROWS: tuple[SurfaceRow, ...] = (
             "served (no network)]` when replay is sure to answer it without the "
             "network); `--permissive` runs the replay, where a call replay does not "
             "intercept goes **live**, and reports `model_calls_not_servable` per "
-            "`gen_ai.system` (ADR-0319); gRPC is not recorded at all, and a "
-            "`urllib.request` call is only counted (`model_call_not_recorded`)"
+            "`gen_ai.system` (ADR-0319); gRPC is not recorded at all"
         ),
         streaming="—",
         asynchronous="—",

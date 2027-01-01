@@ -517,7 +517,7 @@ def assess(
         reasons.append(_not_recorded_reason(
             MODEL_CALL_NOT_RECORDED, "model", unrecorded_model_calls, uncertain_model_calls,
             "a host the URL registry does not list, a client no hook records, such as "
-            "urllib.request, or a failed write",
+            "http.client used directly, or a failed write",
         ))
     if unrecorded_tool_calls > 0:
         reasons.append(_not_recorded_reason(

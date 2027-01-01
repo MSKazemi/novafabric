@@ -1,7 +1,8 @@
 """A call a hook cannot record must not read as a complete capsule.
 
-``urllib.request`` has no recording hook, and the ``aiohttp`` hook records no
-response; the capsule says so.
+The ``aiohttp`` hook records no response below the forensic level, and a dropped
+model call makes the capsule partial; the capsule says so. A ``urllib.request``
+call the hook does not record is not counted as lost unless it was a model call.
 """
 from __future__ import annotations
 
@@ -81,20 +82,6 @@ def _registry(url: str) -> UrlRegistry:
 def _post(url: str) -> bytes:
     with urllib.request.urlopen(urllib.request.Request(url, b"{}"), timeout=10) as response:
         return response.read()
-
-
-def test_urllib_model_call_is_counted_as_not_recorded(
-    url: str, writer: CapsuleWriter, recorder: EventRecorder
-) -> None:
-    hook = UrllibHook(writer, "0" * 16, registry=_registry(url))
-    hook.install()
-    try:
-        assert _post(url) == b'{"ok": true}'
-    finally:
-        hook.uninstall()
-    assert recorder.drop_counts == {"model-calls.jsonl": 1}
-    _post(url)  # uninstalled: nothing more is counted
-    assert recorder.drop_counts == {"model-calls.jsonl": 1}
 
 
 @pytest.mark.parametrize("case", ["get", "unknown host"])
@@ -188,7 +175,7 @@ def test_an_unreadable_health_file_does_not_read_as_nothing_dropped(
 def test_capture_does_not_call_a_urllib_run_fully_replayable(
     url: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The whole path: workload hook, hand-off, capture-health.json, summary line."""
+    """The whole path: workload hook, record, summary line. Replay does not serve it."""
     registry = tmp_path / "registry.yaml"
     registry.write_text(
         'schema_version: "0.1.0"\npatterns:\n'
@@ -207,4 +194,5 @@ def test_capture_does_not_call_a_urllib_run_fully_replayable(
         "--output-dir", str(tmp_path / "out"), sys.executable, str(agent),
     ])
     assert result.exit_code == REQUIRE_REPLAYABLE_EXIT, result.output
-    assert "1 model call not recorded" in " ".join(result.output.split())
+    assert "made through urllib.request, which mocked replay does not serve" in " ".join(
+        result.output.split())

@@ -237,6 +237,7 @@ CLIENTS: dict[str, Callable[[str], None]] = {
     "requests": _requests,
     "urllib3": _urllib3,
     "aiohttp": _aiohttp,
+    "urllib": _urllib,
 }
 
 
@@ -320,16 +321,6 @@ def test_a_minimized_run_stores_no_content_from_any_client(
 
     assert len(_records(capsule)) == len(_records(stored))
     _assert_nothing_stored(capsule, caplog)
-
-
-def test_urllib_calls_are_only_counted(
-    tmp_path: Path, base: str, policy: RunContentPolicy, caplog: pytest.LogCaptureFixture
-) -> None:
-    with caplog.at_level(logging.DEBUG, logger="novafabric"):
-        capsule = _capture(tmp_path, policy, lambda: _urllib(base))
-
-    assert _records(capsule) == []
-    assert _found(_capsule_bytes(capsule)) == []
 
 
 @pytest.mark.parametrize(
