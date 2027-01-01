@@ -331,6 +331,20 @@ def test_plan_human_output_table_and_nothing_due(workspace: Path) -> None:
     assert "Nothing due" in empty.output
 
 
+def test_plan_says_when_it_had_nothing_to_check_with(workspace: Path) -> None:
+    broken = workspace / "capsules" / "cap-broken"
+    broken.mkdir(parents=True, exist_ok=True)
+    (broken / "capsule.yaml").write_text("run_id: [\n")
+    result = runner.invoke(
+        app, ["retention", "plan", "--registry", "mistyped"], catch_exceptions=False
+    )
+    assert result.exit_code == 0
+    said = " ".join(result.output.split())
+    assert "no retention binding to apply" in said
+    assert "does not exist" in said
+    assert "could not be read and are not swept" in said
+
+
 def test_apply_yes_human_summary(workspace: Path) -> None:
     result = runner.invoke(
         app, ["retention", "apply", "--registry", REGISTRY, "--yes"],

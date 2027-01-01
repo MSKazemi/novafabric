@@ -824,6 +824,17 @@ def _left_behind(records: list[RetentionActionRecord]) -> list[str]:
     return sorted({store for r in records for store in r.not_erased or ()})
 
 
+def _nothing_to_check(sweep: _Sweep) -> list[str]:
+    """What the sweep could not check, so "nothing due" does not read as checked."""
+    lines: list[str] = []
+    if not sweep.bindings:
+        there = "lists none for this run" if sweep.files.policy.exists() else "does not exist"
+        lines.append(f"there is no retention binding to apply: {sweep.files.policy} {there}")
+    if sweep.unreadable:
+        lines.append(f"{len(sweep.unreadable)} capsule(s) could not be read and are not swept")
+    return lines
+
+
 def _emit_records(
     records: list[RetentionActionRecord],
     *,
@@ -854,6 +865,7 @@ def _emit_records(
             err=True,
         )
     notice = sweep.notice(registry)
+    unchecked = _nothing_to_check(sweep)
     if json_out:
         payload = plan_record(
             registry, mode, records, excluded, sweep.options, sweep.capture_capsules,
@@ -862,7 +874,11 @@ def _emit_records(
         if left := _left_behind([*records, *(late or [])]):
             payload["not_erased"] = left
         typer.echo(json.dumps(payload, indent=2))
+        for line in unchecked:
+            typer.echo(f"Warning: {line}", err=True)
         return
+    for line in unchecked:
+        console.print(f"[yellow]Warning:[/yellow] {escape(line)}", soft_wrap=True)
     if not records:
         console.print("[green]Nothing due:[/green] no binding matches a due item.")
     else:
