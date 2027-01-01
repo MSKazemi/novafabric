@@ -1,5 +1,6 @@
 import { clsx } from 'clsx';
 import { shortId } from '../../lib/shortId';
+import { plainText } from '../../lib/traceUtils';
 import EmptyState from '../ui/EmptyState';
 
 interface RawSpan {
@@ -43,8 +44,9 @@ export function flattenSpans(spans: RawSpan[]): FlatSpan[] {
   function walk(sp: RawSpan, parentPath: string, depth: number) {
     if (seen.has(sp)) return;
     seen.add(sp);
-    const path = parentPath ? `${parentPath}/${sp.name ?? '?'}` : (sp.name ?? 'root');
-    result.push({ path, name: sp.name ?? '?', duration_ms: sp.duration_ms ?? 0, kind: sp.kind ?? 'internal', depth });
+    const name = plainText(sp.name);
+    const path = parentPath ? `${parentPath}/${name ?? '?'}` : (name ?? 'root');
+    result.push({ path, name: name ?? '?', duration_ms: sp.duration_ms ?? 0, kind: sp.kind ?? 'internal', depth });
     for (const child of childrenOf.get(sp.span_id ?? '') ?? []) {
       walk(child, path, depth + 1);
     }
