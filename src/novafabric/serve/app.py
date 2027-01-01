@@ -3234,11 +3234,14 @@ def create_app(
             return {**found, "items": rows}
 
         if scope != "meta":
-            return await asyncio.to_thread(
+            found = await asyncio.to_thread(
                 _content_scope_search,
                 scope=scope, q=q, limit=limit,
                 since=since, until=until, status=status,
             )
+            # The metadata rows of scope=all carry capsule_path. A refusal is a
+            # response already.
+            return _shown(found) if isinstance(found, dict) else found
 
         def _fast_path() -> dict[str, Any] | None:
             # Whole sqlite lifecycle inside the worker thread (B4).
@@ -10319,6 +10322,7 @@ def create_app(
 
     @app.get("/api/storage/validate", dependencies=[Depends(verify_token)])
     async def storage_validate_endpoint(
+        request: Request,
         endpoint: str | None = Query(default=None),
         bucket: str = Query(default="nova-capsules"),
     ) -> dict[str, Any]:
@@ -10345,6 +10349,11 @@ def create_app(
                 "validated; the server's credentials are never sent to another host",
                 "error_class": "EndpointNotAllowed",
             }
+        if bucket not in ("nova-capsules", os.environ.get("NOVA_S3_BUCKET")):
+            # The server's credentials can reach buckets it does not use.
+            from novafabric.serve.authz import Scope, require_held_scope  # noqa: PLC0415
+
+            require_held_scope(request, Scope.admin, capability="validate another S3 bucket")
         endpoint_url = configured
         # The configured endpoint may hold credentials; the client gets it as it is.
         shown = redacted_url(endpoint_url) if endpoint_url else None
