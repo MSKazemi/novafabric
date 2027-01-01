@@ -70,6 +70,7 @@ from novafabric.capture.hooks._stream_fragments import (
     responses_event_kind,
 )
 from novafabric.capture.hooks._tool_call_refs import tool_delta_position
+from novafabric.capture.secrets import redact_secrets_in_text
 
 _log = logging.getLogger(__name__)
 
@@ -78,6 +79,10 @@ _log = logging.getLogger(__name__)
 #: start of the reply and says so (``RESPONSE_TRUNCATED_EXT``). The wire hooks'
 #: body cap is this same number.
 MAX_FOLDED_CHARS = 8 * 1024 * 1024
+
+#: Characters not recorded at the end of a field the cap cut. A secret cut in two
+#: keeps a start that no rule matches, so the end of what was kept is left out.
+CUT_TAIL_CHARS = 64 * 1024
 
 #: Reverse-DNS extension key: why the recorded reply is only the start of the
 #: delivered one. The record keeps its choices, so it keeps its replay position.
@@ -97,6 +102,8 @@ class FoldBudget:
         self.limit = MAX_FOLDED_CHARS if bounded else sys.maxsize
         self._left = self.limit
         self._exceeded = False
+        #: The part lists that lost text, by identity.
+        self._cut: dict[int, list[str]] = {}
 
     def keep(self, parts: list[str], text: str) -> bool:
         """Append *text* to *parts*, or as much of it as fits. False when cut."""
@@ -107,7 +114,19 @@ class FoldBudget:
         parts.append(text[: self._left])
         self._left = 0
         self._exceeded = True
+        self._cut[id(parts)] = parts
         return False
+
+    def text(self, parts: list[str]) -> str:
+        """The recorded form of one field. A cut field is redacted first and then
+        loses its last :data:`CUT_TAIL_CHARS` characters."""
+        joined = "".join(parts)
+        if id(parts) not in self._cut:
+            return joined
+        if len(joined) <= CUT_TAIL_CHARS:
+            return ""
+        redacted = redact_secrets_in_text(joined)
+        return redacted[: max(0, len(redacted) - CUT_TAIL_CHARS)]
 
     def admit(self, size: int) -> bool:
         """True when an item of *size* characters, kept whole or not at all, fits."""
@@ -221,10 +240,10 @@ def _token_counts(usage: Any) -> dict[str, int]:
     }
 
 
-def _arguments(slot: dict[str, Any]) -> Any:
+def _arguments(slot: dict[str, Any], budget: FoldBudget) -> Any:
     """A folded call's argument text. A cut one is marked unparsed: cut to
     nothing, it would otherwise be recorded as a call with no arguments."""
-    text = "".join(slot["arguments"])
+    text = budget.text(slot["arguments"])
     return {"_unparsed": text} if slot.get("cut") else text
 
 
@@ -329,7 +348,8 @@ class OpenAIChatStreamAccumulator:
                     id=slot["id"],
                     type="custom",
                     custom=types.SimpleNamespace(
-                        name=slot["custom_name"], input="".join(slot.get("input", []))
+                        name=slot["custom_name"],
+                        input=self._budget.text(slot.get("input", [])),
                     ),
                 )
                 if slot.get("custom_name")
@@ -337,7 +357,7 @@ class OpenAIChatStreamAccumulator:
                     id=slot["id"],
                     type="function",
                     function=types.SimpleNamespace(
-                        name=slot["name"], arguments=_arguments(slot)
+                        name=slot["name"], arguments=_arguments(slot, self._budget)
                     ),
                 )
                 for _, slot in sorted(state["tool_calls"].items())
@@ -347,12 +367,12 @@ class OpenAIChatStreamAccumulator:
                 index=index,
                 message=types.SimpleNamespace(
                     role=state["role"],
-                    content="".join(state["content"]) if state["content"] else None,
+                    content=self._budget.text(state["content"]) if state["content"] else None,
                     tool_calls=calls or None,
                     function_call=types.SimpleNamespace(
-                        name=legacy["name"], arguments=_arguments(legacy)
+                        name=legacy["name"], arguments=_arguments(legacy, self._budget)
                     ) if legacy["name"] else None,
-                    refusal="".join(state["refusal"]) or None,
+                    refusal=self._budget.text(state["refusal"]) or None,
                 ),
                 finish_reason=state["finish_reason"],
             ))
@@ -445,9 +465,8 @@ class AnthropicStreamAccumulator:
             regrouped=sum(1 for _, slot in blocks if slot["type"] == "text") > 1,
         )
 
-    @staticmethod
-    def _tool_input(slot: dict[str, Any]) -> Any:
-        raw = "".join(slot["partial_json"])
+    def _tool_input(self, slot: dict[str, Any]) -> Any:
+        raw = self._budget.text(slot["partial_json"])
         if slot.get("cut"):
             return {"_unparsed": raw}
         if raw.strip():
@@ -469,7 +488,7 @@ class AnthropicStreamAccumulator:
             return types.SimpleNamespace(type=slot["type"])
         for name in ("thinking", "signature"):
             if slot[name]:
-                fields[name] = (fields.get(name) or "") + "".join(slot[name])
+                fields[name] = (fields.get(name) or "") + self._budget.text(slot[name])
         if slot["partial_json"]:
             fields["input"] = self._tool_input(slot)
         return fields
@@ -484,7 +503,8 @@ class AnthropicStreamAccumulator:
                     input=self._tool_input(slot),
                 ))
             elif slot["type"] == "text":
-                content.append(types.SimpleNamespace(type="text", text="".join(slot["text"])))
+                recorded = self._budget.text(slot["text"])
+                content.append(types.SimpleNamespace(type="text", text=recorded))
             elif slot.get("block") is not None:
                 content.append(self._kept_block(slot))
             else:
@@ -599,9 +619,11 @@ class OpenAIResponsesStreamAccumulator:
         output: list[Any] = []
         parts = []
         if self._text:
-            parts.append(types.SimpleNamespace(type="output_text", text="".join(self._text)))
+            parts.append(types.SimpleNamespace(type="output_text",
+                                               text=self._budget.text(self._text)))
         if self._refusal:
-            parts.append(types.SimpleNamespace(type="refusal", refusal="".join(self._refusal)))
+            parts.append(types.SimpleNamespace(type="refusal",
+                                               refusal=self._budget.text(self._refusal)))
         if parts:
             output.append(types.SimpleNamespace(type="message", role="assistant", content=parts))
         output.extend(self._items)

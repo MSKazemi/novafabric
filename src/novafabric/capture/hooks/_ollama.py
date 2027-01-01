@@ -288,6 +288,10 @@ class OllamaAccumulator:
     def truncated(self) -> str | None:
         return self._budget.truncated
 
+    def recorded(self, parts: list[str]) -> str:
+        """The recorded form of :attr:`content` or :attr:`thinking`."""
+        return self._budget.text(parts)
+
     def response(self) -> OllamaAccumulator:
         """For :class:`~novafabric.capture.hooks._sdk_streams._StreamState`."""
         return self
@@ -383,7 +387,7 @@ def apply_response(
     else:
         finish = "stop"
     if acc.objects:
-        message: dict[str, Any] = {"role": acc.role, "content": "".join(acc.content)}
+        message: dict[str, Any] = {"role": acc.role, "content": acc.recorded(acc.content)}
         if refs:
             message["tool_calls"] = refs
         record["gen_ai.response.choices"] = [
@@ -396,7 +400,7 @@ def apply_response(
     if final is not None:
         record_usage(record, usage_from_ollama(final))
         extensions[OLLAMA_FINAL_EXT] = _final_fields(final)
-    thinking = "".join(acc.thinking)
+    thinking = acc.recorded(acc.thinking)
     if thinking:
         extensions[OLLAMA_THINKING_EXT] = thinking
     note_dropped_tool_calls(record, dropped)

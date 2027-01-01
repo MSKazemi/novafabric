@@ -485,7 +485,8 @@ records. See [Model-call record roles](architecture/run-capsule.md#model-call-re
   arguments). The workload still receives every chunk. A longer reply's record carries
   `io.novafabric.response_truncated`, a tool call whose arguments did not fit is recorded
   as unparsed rather than with empty arguments, and a mocked replay that serves the record
-  warns that the reply is incomplete. A Responses API stream that reached its final event
+  warns that the reply is incomplete. A part the limit cut is redacted first and also loses its
+  last 64 Ki characters, so that a secret cut in two leaves no start behind. A Responses API stream that reached its final event
   is recorded whole, from the provider's own final object.
 - **A stream that breaks part-way is a failed call.** When reading a response body raises,
   the record says `status: "error"` with an `error` block naming the exception and
