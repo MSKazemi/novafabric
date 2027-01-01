@@ -191,6 +191,9 @@ def test_a_number_a_tool_returned_is_kept_with_its_digest_where_content_is_kept(
         "gen_ai.completion.0.tool_calls.0.arguments.amount",
         "gen_ai.prompt.1.tool_calls.0.function.arguments.amount",
         "gen_ai.completion.0.function_call.arguments.amount",
+        "gen_ai.input.messages.0.parts.0.arguments.amount",
+        "gen_ai.output.messages.0.message.tool_calls.0.tool_call.function.arguments.amount",
+        "gen_ai.input.messages.0.parts.0.response.amount",
     ],
 )
 @pytest.mark.parametrize(
@@ -216,6 +219,29 @@ def test_a_dotted_key_under_a_tool_payload_is_tool_content(
     assert block == shape
     records = (write_ingest_capsule(result, tmp_path) / stream).read_text()
     assert not any(text in records for text in ("CANARY", "918273", "91.8273"))
+
+
+@pytest.mark.parametrize(
+    "key",
+    [
+        "gen_ai.input.messages.0.content",
+        "gen_ai.output.messages.0.parts.0.content",
+        "gen_ai.system_instructions.0.content",
+        "gen_ai.prompt.0.content",
+        "gen_ai.completion.0.content",
+        "gen_ai.tool.definitions.0.parameters.properties.a.default",
+    ],
+)
+def test_a_number_in_a_flattened_message_or_definition_is_withheld(key: str) -> None:
+    [call] = ingest_otlp_json(_export({"gen_ai.request.model": "m", key: 918273})).model_calls
+    assert "otlp.unmapped" not in call
+    assert call["otlp.content_withheld"][key]["type"] == "number"
+
+
+@pytest.mark.parametrize("key", ["gen_ai.usage.cost", "gen_ai.response.time_to_first_chunk"])
+def test_a_measurement_beside_the_messages_is_kept(key: str) -> None:
+    [call] = ingest_otlp_json(_export({"gen_ai.request.model": "m", key: 7})).model_calls
+    assert call["otlp.unmapped"][key] == 7
 
 
 def test_a_dotted_number_of_a_tool_is_kept_with_its_digest_where_content_is_kept() -> None:

@@ -321,9 +321,11 @@ type, item count, character count and digest are kept, with `encoding: json` for
 text: a `role` or a tool-call name in them is data, not a label, and a number or a boolean is
 withheld too. The same holds for each member of a payload a sender flattens into dotted keys
 under one of those two names, and (works today, not in v0.129.0 or earlier) for
-`gen_ai.tool.arguments`, `gen_ai.tool.result` and the arguments or result of a flattened tool or
-function call, such as `gen_ai.completion.0.tool_calls.0.arguments`, with their members; the key
-names themselves are recorded. **Digests are per
+`gen_ai.tool.arguments`, `gen_ai.tool.result` and the arguments or result of a flattened tool call,
+function call or message part, such as `gen_ai.completion.0.tool_calls.0.arguments` or
+`gen_ai.input.messages.0.parts.0.response`, with their members; the key names themselves are
+recorded. A number or a boolean under any other member of a flattened message, instruction or tool
+definition (`gen_ai.prompt.0.content`, `gen_ai.system_instructions.0.content`) is withheld too. **Digests are per
 installation:** two digests can be compared only when their
 `key_id` is the same, and a digest is not a plain SHA-256 of the text. If the key cannot be
 read or created, ingest still succeeds and still withholds the content; each `digest` is then
