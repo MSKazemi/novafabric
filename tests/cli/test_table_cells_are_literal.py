@@ -72,3 +72,27 @@ def test_eval_list_keeps_an_entry_point_extra(monkeypatch: pytest.MonkeyPatch) -
     said = _run("eval", "list").output
 
     assert "no_such_module:Suite [extra]" in said
+
+
+def test_experiment_list(tmp_path: Path) -> None:
+    from novafabric.eval.experiment import (
+        DatasetRef,
+        Experiment,
+        ExperimentTarget,
+        TargetKind,
+        save_experiment,
+    )
+
+    digest = "sha256:" + "a" * 64
+    experiment = Experiment(
+        dataset_ref=DatasetRef(name=TEXT, version="1", dataset_hash=digest, split_hash=digest),
+        target=ExperimentTarget(kind=TargetKind.PROMPT, ref="[/]t"),
+        runs=[],
+        aggregate=[],
+        status="running",
+    )
+    save_experiment(experiment, tmp_path)
+
+    said = _run("experiment", "list", "--experiments-dir", str(tmp_path)).output
+
+    assert f"{TEXT}@1" in said and "[/]t" in said

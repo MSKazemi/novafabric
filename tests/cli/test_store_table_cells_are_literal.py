@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 import pytest
@@ -53,3 +54,66 @@ def test_server_api_key_list(tmp_path: Path) -> None:
     said = _run("server", "api-key", "list", "--db-path", db).output
 
     assert TEXT in said
+
+
+def test_kg_detect_title(tmp_path: Path) -> None:
+    capsule = tmp_path / "c[b]"
+    capsule.mkdir()
+    edge = {
+        "edge_type": "consumed",
+        "source": {"kind": "run", "run_id": "r1"},
+        "target": {"kind": "asset", "asset_ref": "a@1", "registry": "local"},
+        "confidence": "observed",
+        "capsule_run_id": "r1",
+    }
+    (capsule / "lineage.jsonl").write_text(json.dumps(edge) + "\n")
+
+    said = _run("kg", "detect", str(capsule)).output
+
+    assert "c[b]" in said
+
+
+def test_server_scim_audit_trail(tmp_path: Path) -> None:
+    from novafabric.server.scim_store import append_audit_event
+
+    db = tmp_path / "registry.db"
+    append_audit_event(
+        actor="idp",
+        operation="user.create",
+        resource_type="User",
+        subject=TEXT,
+        roles_before=[],
+        roles_after=["[/]r"],
+        db_path=db,
+    )
+
+    said = _run("server", "list-scim-events", "--db-path", str(db)).output
+
+    assert TEXT in said and "[/]r" in said
+
+
+@pytest.mark.parametrize("command", ["status", "plan"])
+def test_retention_tables(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, command: str
+) -> None:
+    registry = "r[b]"
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("NOVAFABRIC_HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("NOVAFABRIC_AUDIT_LOG_PATH", str(tmp_path / "audit.jsonl"))
+    policy = tmp_path / "home" / "registries" / registry / "retention-policy.yaml"
+    policy.parent.mkdir(parents=True)
+    policy.write_text(
+        "version: 1\nregistry: 'r[b]'\nretention_days: 30\ndeletion_mode: defensible\n"
+        "bindings:\n  - id: '[/]x'\n    match: {tag: trade}\n    window: P90D\n"
+        "    action: purge\n"
+    )
+    capsule = tmp_path / "capsules" / "cap-old"
+    capsule.mkdir(parents=True)
+    record = {"run_id": "cap-old", "created_at": "2020-01-01T00:00:00Z"}
+    (capsule / "capsule.json").write_text(json.dumps(record | {"metadata": {"tags": "trade"}}))
+
+    said = _run(
+        "retention", command, "--registry", registry, "--capsule-dir", str(tmp_path / "capsules")
+    ).output
+
+    assert registry in said and "[/]x" in said
