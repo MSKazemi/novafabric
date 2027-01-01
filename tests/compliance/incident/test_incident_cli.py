@@ -67,6 +67,19 @@ class TestIncidentCli:
         assert "art73_2_standard" in status.output
         assert "not legal advice" in status.output
 
+    def test_control_codes_in_an_incident_are_shown_not_sent(self) -> None:
+        opened = runner.invoke(
+            incident_app,
+            ["open", "--title", "a\x1b[2Jb", "--classification", "c\x07", "--severity", "low",
+             "--occurred-at", "2026-06-10T08:00:00+00:00"],
+        )
+        assert opened.exit_code == 0, opened.output
+        incident_id = opened.output.split()[2]
+        for args in (["list"], ["status", incident_id]):
+            output = runner.invoke(incident_app, args).output
+            assert "\x1b" not in output and "\x07" not in output
+            assert "a\\x1b[2Jb" in output
+
     def test_status_unknown_id_exits_nonzero(self) -> None:
         result = runner.invoke(incident_app, ["status", "inc-missing"])
         assert result.exit_code == 1

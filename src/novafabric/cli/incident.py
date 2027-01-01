@@ -155,7 +155,7 @@ def incident_list_cmd() -> None:
         flag = "OVERDUE" if pressing.overdue else f"{pressing.days_remaining}d left"
         typer.echo(
             f"{inc.id}  [{inc.status.value:8}]  {inc.severity.value:8}  "
-            f"{flag:>10}  {inc.title}"
+            f"{flag:>10}  {visible(inc.title)}"
         )
     typer.echo(_DISCLAIMER)
 
@@ -180,8 +180,9 @@ def incident_status_cmd(
             typer.echo(f"Error: incident not found: {incident_id}", err=True)
             raise typer.Exit(1) from exc
     typer.echo(f"id:             {incident.id}")
-    typer.echo(f"title:          {incident.title}")
-    typer.echo(f"classification: {incident.classification}")
+    # Typed by whoever opened the incident, over the API too: no control codes to the terminal.
+    typer.echo(f"title:          {visible(incident.title)}")
+    typer.echo(f"classification: {visible(incident.classification)}")
     typer.echo(f"severity:       {incident.severity.value}")
     typer.echo(f"status:         {incident.status.value}")
     typer.echo(f"occurred_at:    {incident.occurred_at.isoformat()}")
@@ -191,8 +192,8 @@ def incident_status_cmd(
         else "(unset — clock falls back to occurred_at)"
     )
     typer.echo(f"aware_at:       {aware_text}")
-    typer.echo(f"run_ids:        {', '.join(incident.run_ids) or '(none)'}")
-    typer.echo(f"attestation:    {incident.attestation_ref or '(none)'}")
+    typer.echo(f"run_ids:        {', '.join(map(visible, incident.run_ids)) or '(none)'}")
+    typer.echo(f"attestation:    {visible(incident.attestation_ref or '(none)')}")
     typer.echo("")
     typer.echo("Art. 73 reporting deadlines:")
     for d in DeadlineClock.compute(incident, now=now):
