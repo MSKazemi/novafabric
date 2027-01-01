@@ -34,7 +34,7 @@ from novafabric._safe_path import (
 )
 from novafabric.cli._markup import safe
 from novafabric.cli._markup import safe as escape
-from novafabric.cli._path_arg import require_directory
+from novafabric.cli._path_arg import require_choice, require_directory
 from novafabric.compliance.audit import (
     BUILT_IN_PROFILES,
     AuditEngine,
@@ -356,6 +356,7 @@ def audit_report(
       # Plain text output
       nova audit report --format text
     """
+    require_choice(format, "--format", ("json-ld", "json", "text"))
     engine = _load_engine(data_dir, profile, require_seal=require_seal)
     report = engine.scan()
 

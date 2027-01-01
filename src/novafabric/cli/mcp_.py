@@ -12,6 +12,7 @@ from rich.console import Console
 from rich.table import Table
 
 from novafabric.cli._markup import safe as escape
+from novafabric.cli._path_arg import require_choice
 
 app = typer.Typer(
     name="mcp",
@@ -156,6 +157,7 @@ def risk_report_cmd(
     """
     from novafabric.mcp_scanner.scanner import ManifestError, RiskScanner
 
+    require_choice(format, "--format", ("rich", "json"))
     if not manifest.exists():
         err_console.print(f"[red]File not found:[/red] {escape(manifest)}")
         raise typer.Exit(2)

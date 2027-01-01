@@ -4301,7 +4301,7 @@ Options:
   `local:` form it tried.
 - `--kind` — `run`, `asset` or `artifact`. Any other value exits `2`; the same holds for `blast-radius`,
   `time-travel` and `export-graph`.
-- `--with-facets` — print column-level lineage facets carried by traversed edges (experimental, ADR-0090): table, column names (never values), read/write access, extraction confidence. Also available on `blast-radius`.
+- `--with-facets` — print column-level lineage facets carried by traversed edges (experimental, ADR-0090): table, column names (never values), read/write access, extraction confidence. Also available on `blast-radius`. With `--output json` the facets go to stderr, so stdout stays one JSON document.
 
 ```bash
 nova lineage provenance my-agent --edge-type spawned,delegated_to

@@ -92,11 +92,17 @@ _WithFacetsArg = Annotated[
 ]
 
 
+def _facet_console(output: LineageOutputFormat) -> Console:
+    """Where the facets go: not stdout when that is a JSON document."""
+    return Console(emoji=False, stderr=True) if output == "json" else console
+
+
 def _render_column_facets(
     store: LineageStore,
     ref: str,
     kind: str | None,
     results: list[dict[str, Any]],
+    out: Console,
 ) -> None:
     """Print column facets carried by edges within the traversal (ADR-0090)."""
     from novafabric.lineage._facets import COLUMN_FACET_KEY
@@ -115,20 +121,20 @@ def _render_column_facets(
         usable = [f for f in found if isinstance(f, dict)] if isinstance(found, list) else []
         faceted.append((edge, usable, not isinstance(found, list) or len(usable) < len(found)))
     if not faceted:
-        console.print("[dim]No column facets on traversed edges[/dim]")
+        out.print("[dim]No column facets on traversed edges[/dim]")
         return
-    console.print("[bold]Column facets:[/bold]")
+    out.print("[bold]Column facets:[/bold]")
     for edge, facets, unreadable in faceted:
-        console.print(f"  edge [cyan]{safe(edge['edge_type'])}[/cyan] ({safe(edge['edge_id'])}):")
+        out.print(f"  edge [cyan]{safe(edge['edge_type'])}[/cyan] ({safe(edge['edge_id'])}):")
         if unreadable:
-            console.print("    [dim]a column facet of this edge is not readable[/dim]")
+            out.print("    [dim]a column facet of this edge is not readable[/dim]")
         for f in facets:
             columns = f.get("columns", [])
             if isinstance(columns, list):
                 cols = ", ".join(str(c) for c in columns) or "(row-level)"
             else:
                 cols = "(columns not readable)"
-            console.print(
+            out.print(
                 f"    [yellow]{safe(f.get('table'))}[/yellow] "
                 f"{safe(f.get('access'))}/{safe(f.get('confidence'))}: {safe(cols)}"
             )
@@ -240,7 +246,7 @@ def provenance_cmd(
     if store.cut_by_depth(ref, kind, depth, filter_types, downstream=False):
         _warn_cut_by_depth(depth)
     if with_facets:
-        _render_column_facets(store, ref, kind, results)
+        _render_column_facets(store, ref, kind, results, _facet_console(output))
 
 
 @lineage_app.command("blast-radius")
@@ -291,7 +297,7 @@ def blast_radius_cmd(
     if store.cut_by_depth(ref, kind, depth, filter_types, downstream=True):
         _warn_cut_by_depth(depth)
     if with_facets:
-        _render_column_facets(store, ref, kind, results)
+        _render_column_facets(store, ref, kind, results, _facet_console(output))
 
 
 @lineage_app.command("replay-chain")

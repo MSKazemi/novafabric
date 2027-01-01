@@ -32,6 +32,7 @@ from novafabric._oneline import visible_verdict
 from novafabric._paths import EVIDENCE_KEY_NAME, nova_home
 from novafabric.capsule._manifest_write import sealed_capsule_containing
 from novafabric.cli._markup import safe
+from novafabric.cli._path_arg import require_choice
 from novafabric.compliance.export._seal_guard import StrictCoverageError, refuse_uncovered
 from novafabric.evidence.signing import LocalSigner, verify_with_pem
 from novafabric.trust.ledger._anchor import (
@@ -508,6 +509,7 @@ def ledger_status_cmd(
       nova ledger status ./run
       nova ledger status ./run --format json
     """
+    require_choice(fmt, "--format", ("table", "json"))
     capsule_dir = _resolve_capsule(capsule)
     rows = [ledger_status_row(capsule_dir, s) for s in ledger_status_streams(capsule_dir)]
 

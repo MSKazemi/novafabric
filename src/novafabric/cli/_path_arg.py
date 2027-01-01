@@ -89,6 +89,14 @@ def policy_db_to_read(value: str | Path) -> Path:
     return non_empty_path(value) if Path(value).is_file() else policy_db_to_write(value)
 
 
+def require_choice(value: str, option: str, choices: tuple[str, ...]) -> None:
+    """Exit 2 when *option* holds none of *choices*: it was taken for the default."""
+    if value not in choices:
+        listed = ", ".join(choices)
+        typer.echo(f"error: {option} must be one of {listed}, got {value!r}.", err=True)
+        raise typer.Exit(code=2)
+
+
 def require_local_path(path: str | Path | None, what: str) -> None:
     """Exit 2 when a URL was given as *what*. Taken for a path it would be created,
     or printed, as a directory named after it, password included."""

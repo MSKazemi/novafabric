@@ -248,6 +248,21 @@ class TestCli:
         assert result.exit_code == 0, result.output
         assert "Column facets:" in result.output
 
+    @pytest.mark.parametrize(
+        "args",
+        [["provenance", "run-x"], ["blast-radius", "local:agent@1.0", "--kind", "asset"]],
+        ids=["provenance", "blast-radius"],
+    )
+    def test_json_output_stays_one_document(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, args: list[str]
+    ) -> None:
+        store, _ = _store_with_faceted_edge(tmp_path / "lineage.db")
+        monkeypatch.setattr("novafabric.cli.lineage._get_store", lambda: store)
+        result = CliRunner().invoke(lineage_app, [*args, "--output", "json", "--with-facets"])
+        assert result.exit_code == 0, result.output
+        assert isinstance(json.loads(result.stdout), list)
+        assert "customers" in result.stderr
+
     def test_default_output_unchanged_without_flag(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:

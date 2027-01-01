@@ -33,7 +33,11 @@ from novafabric.cli._capsule_check import (
 from novafabric.cli._capsule_ref import CapsuleRefError, resolve_capsule_ref
 from novafabric.cli._extras import install_command
 from novafabric.cli._markup import safe as escape
-from novafabric.cli._path_arg import require_local_path, require_sqlite_database
+from novafabric.cli._path_arg import (
+    require_choice,
+    require_local_path,
+    require_sqlite_database,
+)
 from novafabric.kg.reports import agent_report
 
 console = Console(emoji=False)
@@ -616,6 +620,7 @@ def kg_query_cmd(
       nova kg query my-agent-id
       nova kg query my-agent-id --output text
     """
+    require_choice(output, "--output", ("json", "text"))
     require_local_path(path, "--path")
     try:
         from novafabric.kg.store import KGStore
@@ -693,6 +698,7 @@ def kg_audit_cmd(
       nova kg audit
       nova kg audit --output json
     """
+    require_choice(output, "--output", ("json", "text"))
     require_local_path(path, "--path")
     try:
         from novafabric.kg.store import KGStore
@@ -913,6 +919,7 @@ def kg_queue_list_cmd(
       nova kg entity-queue list
       nova kg entity-queue list --output json
     """
+    require_choice(output, "--output", ("json", "text"))
     require_sqlite_database(Path(queue_db), what="review queue database (--queue-db)")
     from novafabric.kg.review_queue import HumanReviewQueueWriter
 
@@ -1066,6 +1073,7 @@ def kg_queue_stats_cmd(
       nova kg entity-queue stats
       nova kg entity-queue stats --output json
     """
+    require_choice(output, "--output", ("json", "text"))
     require_sqlite_database(Path(queue_db), what="review queue database (--queue-db)")
     from novafabric.kg.review_queue import HumanReviewQueueWriter
 

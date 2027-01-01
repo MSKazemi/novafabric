@@ -39,6 +39,7 @@ from novafabric.cli._key_notice import print_warning
 from novafabric.cli._markup import literal, safe
 from novafabric.cli._markup import safe as escape
 from novafabric.cli._output import emit_json
+from novafabric.cli._path_arg import require_choice
 from novafabric.spec.models import AssetStatus
 from novafabric.spec.prompt_asset import PromptTemplate, variable_mismatch_warnings
 
@@ -531,6 +532,7 @@ def prompt_diff_cmd(
         prompt_diff_record,
     )
 
+    require_choice(output_format, "--output-format", ("unified", "json"))
     records = []
     for ref in (ref_a, ref_b):
         prompt_id, version = _parse_ref(ref, require_version=True)
