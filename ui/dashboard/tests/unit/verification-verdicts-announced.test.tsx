@@ -75,6 +75,14 @@ it('announces an inconsistent Merkle log', async () => {
   await waitFor(() => expect(said()).toContain('Merkle log verification: the log is inconsistent.'));
 });
 
+it('does not call an empty Merkle log consistent', async () => {
+  calls.sealLogVerify.mockResolvedValue({ consistent: true, entry_count: 0 });
+  render(<MerkleLogVerifyPanel runIds={[]} />);
+  fireEvent.click(screen.getByRole('button', { name: 'Verify log integrity' }));
+  await waitFor(() => expect(said()).toContain('Merkle log verification: the log is empty, nothing was checked.'));
+  expect(screen.queryByText(/Log consistent/)).toBeNull();
+});
+
 const ERASED = { ok: true, subject_id: 'subject_a', erased: true, receipt: {}, note: '' };
 
 function type(name: string, value: string) {

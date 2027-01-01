@@ -92,6 +92,16 @@ describe('policy', () => {
     await heard('Capture level forensic: not set yet. A restart is required, and the command is shown.');
   });
 
+  it.each([
+    ['PASS: 2/2\n', 'Policy tests passed.'],
+    ['', 'Policy tests: no test ran.'],
+  ])('announces what a test run with output %j checked', async (output, verdict) => {
+    answer('policyTest', { ok: true, exit_code: 0, output });
+    await show(<PolicyTab />);
+    await press('Run tests');
+    await heard(verdict);
+  });
+
   it('announces a signed policy', async () => {
     answer('policySign', { ok: true, version: 3, proposers: [], approvers: [], bypass_valid_hours: 24, policy_db: 'p' });
     await show(<PolicyTab />);

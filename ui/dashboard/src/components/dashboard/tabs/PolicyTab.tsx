@@ -569,6 +569,9 @@ function PolicyTestPanel() {
     }
   }, [bundlePath]);
 
+  // `opa test` exits 0 for a bundle that holds no test, and then prints no PASS line.
+  const noTest = !!result?.ok && !/^PASS: /m.test(result.output);
+
   return (
     <section className="rounded-lg border border-[var(--color-border)] bg-[var(--color-bg-raised)] p-4 space-y-3">
       <div className="flex items-center justify-between">
@@ -595,7 +598,7 @@ function PolicyTestPanel() {
         >
           {loading ? <BusyDots label="Run tests" /> : 'Run tests'}
         </button>
-        <OperationStatus busy={loading} name="Policy tests" done={result ? (result.backend === 'stub' ? 'Policy tests: opa was not found.' : result.exit_code === -1 ? 'Policy tests: not run.' : result.ok ? 'Policy tests passed.' : 'Policy tests failed.') : null} />
+        <OperationStatus busy={loading} name="Policy tests" done={result ? (result.backend === 'stub' ? 'Policy tests: opa was not found.' : result.exit_code === -1 ? 'Policy tests: not run.' : noTest ? 'Policy tests: no test ran.' : result.ok ? 'Policy tests passed.' : 'Policy tests failed.') : null} />
       </div>
       <ActionGateNote availability={gate} />
       {err && <ErrorBox message={err} />}
@@ -604,13 +607,13 @@ function PolicyTestPanel() {
           <div className="flex items-center gap-2">
             <span className={clsx(
               'text-[9px] font-mono uppercase tracking-wider px-1.5 py-0.5 rounded',
-              result.backend === 'stub' || result.exit_code === -1
+              result.backend === 'stub' || result.exit_code === -1 || noTest
                 ? 'text-[var(--color-status-pending)] bg-[color-mix(in_oklab,var(--color-status-pending)_10%,transparent)]'
                 : result.ok
                   ? 'text-[var(--color-status-success)] bg-[color-mix(in_oklab,var(--color-status-success)_10%,transparent)]'
                   : 'text-[var(--color-status-failure)] bg-[color-mix(in_oklab,var(--color-status-failure)_10%,transparent)]',
             )}>
-              {result.backend === 'stub' ? 'opa not found' : result.exit_code === -1 ? 'not run' : result.ok ? 'pass' : 'fail'}
+              {result.backend === 'stub' ? 'opa not found' : result.exit_code === -1 ? 'not run' : noTest ? 'no test ran' : result.ok ? 'pass' : 'fail'}
             </span>
             {result.exit_code !== undefined && (
               <span className="text-[10px] text-[var(--color-text-faint)] font-mono">exit {result.exit_code}</span>
