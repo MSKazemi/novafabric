@@ -53,6 +53,7 @@ from novafabric.capture._ulid import new_ulid
 from novafabric.capture.event_recorder import get_current_recorder, get_current_writer
 from novafabric.capture.hooks._fail_open import exception_text
 from novafabric.capture.hooks._lifecycle import TOOL_CALLS, tracked
+from novafabric.capture.secrets import cut_after_redaction
 from novafabric.mcp.exchanges import (
     INPUT_REQUIRED_RESULT_TYPE,
     WITHHELD_TEXT,
@@ -271,7 +272,8 @@ def mcp_tool_error(result: Any) -> dict[str, Any] | None:
             if isinstance(item, dict) and isinstance(item.get("text"), str)
         ]
         return {
-            "type": MCP_TOOL_ERROR, "message": " ".join(texts)[:2000], "traceback_ref": None,
+            "type": MCP_TOOL_ERROR, "message": cut_after_redaction(" ".join(texts), 2000),
+            "traceback_ref": None,
         }
     if result.get("resultType") == MCP_INPUT_REQUIRED_RESULT_TYPE:
         return {

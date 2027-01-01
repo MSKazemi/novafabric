@@ -51,6 +51,7 @@ from novafabric.capture.hooks._tool_call_refs import (
     note_dropped_tool_calls,
     parse_tool_arguments,
 )
+from novafabric.capture.secrets import cut_after_redaction
 from novafabric.cost.usage_types import usage_from_bedrock
 
 BEDROCK_SYSTEM = "aws.bedrock"
@@ -454,7 +455,7 @@ def apply_response(
         try:
             message_text = str(json.loads(folded.exception["payload"]).get("message", ""))
         except (ValueError, AttributeError):
-            message_text = folded.exception["payload"][:1024]
+            message_text = cut_after_redaction(folded.exception["payload"], 1024)
         record["status"] = "error"
         record["error"] = {
             "type": str(headers_.get(":exception-type") or headers_.get(":error-code")
