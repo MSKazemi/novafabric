@@ -548,7 +548,8 @@ the setting.
 `nova server` also bounds the body bytes of all requests together (**experimental**): one that would
 take the total past `server.max_inflight_body_bytes` (default 64 MiB), or for uploads past
 `server.ingest.max_inflight_upload_bytes` (default 1 GiB), is answered **503** `server_busy` with
-`Retry-After` and `details.limit_bytes`. The header `X-Nova-Admission: busy` is added when no handler
+`Retry-After` and `details.limit_bytes`. The requests of one token subject or API-key owner may hold
+three quarters of either total. The header `X-Nova-Admission: busy` is added when no handler
 saw the request, so that sending it again is safe. See
 [request bodies in hand](operator-guide.md#request-bodies-in-hand-nova-server).
 

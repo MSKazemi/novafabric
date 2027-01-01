@@ -1479,6 +1479,10 @@ The environment variable wins over the file.
   sender that keeps sending slowly is not cut off. With the total switched off (`0`) nothing is timed.
 - A caller whose role the route does not allow is answered **403** before its body is read, so it
   takes no part of a total.
+- The requests of one caller (the subject of its token or API key) may hold three quarters of each
+  total together, so that one caller cannot take all of it; past that it gets the same **503**, with
+  that share in `details.limit_bytes`. A caller's only request is not held to it. The local token and
+  `insecure_no_auth` name no particular caller, and no share applies to them.
 - A request is never refused for its own size: with nothing else in hand it is served. So each total
   stays within the larger of the setting and the per-request limit, also when the setting is the
   smaller one. `0` switches a setting off.

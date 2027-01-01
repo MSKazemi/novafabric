@@ -5,7 +5,8 @@ keeps its own bound, ``server.ingest.max_upload_bytes`` (``0`` disables it).
 
 The bodies in hand together are bounded too (:mod:`novafabric.server.body_budget`):
 uploads by ``server.ingest.max_inflight_upload_bytes``, other bodies by
-``server.max_inflight_body_bytes``. Routes that need no credential are counted
+``server.max_inflight_body_bytes``. One subject's requests may hold three
+quarters of either. Routes that need no credential are counted
 apart, under the same setting, so their callers cannot use up the others' room.
 """
 
@@ -18,10 +19,14 @@ from fastapi.responses import JSONResponse
 from starlette.datastructures import Headers
 from starlette.types import ASGIApp, Scope
 
-from novafabric.serve.admission import dependency_calls, install_admission
+from novafabric.serve.admission import (
+    ADMITTED_SCOPE_KEY,
+    dependency_calls,
+    install_admission,
+)
 from novafabric.serve.body_limits import BodyLimitMiddleware, BodyTooLargeError
 from novafabric.server import ingest
-from novafabric.server.auth import verify_token
+from novafabric.server.auth import LOCAL_AUTH, AuthContext, verify_token
 from novafabric.server.body_budget import (
     BodyBudget,
     BodyBudgetMiddleware,
@@ -30,6 +35,7 @@ from novafabric.server.body_budget import (
 )
 from novafabric.server.config import ServerConfig
 from novafabric.server.errors import error_response
+from novafabric.server.local_token import LOCAL_ADMIN_SUBJECT
 from novafabric.server.rbac import check_role
 from novafabric.server.routes.capsules import upload_capsule
 from novafabric.server.routes.scim import require_scim_token
@@ -73,6 +79,17 @@ async def _scim(request: Request, route: Any) -> object:
     return await require_scim_token(request)
 
 
+def _caller(admitted: object) -> str | None:
+    """The subject a body is counted under, or ``None`` where no share applies.
+
+    The local token, and no authentication at all, do not tell one caller from
+    another: a share would only shrink the total for all of them.
+    """
+    if not isinstance(admitted, AuthContext) or admitted is LOCAL_AUTH:
+        return None
+    return None if admitted.subject == LOCAL_ADMIN_SUBJECT else admitted.subject
+
+
 def _too_large_response(limit: int, setting: str | None) -> JSONResponse:
     return error_response(
         413,
@@ -87,13 +104,17 @@ async def _too_large_handler(request: Request, exc: BodyTooLargeError) -> JSONRe
 
 
 def _busy_response(refusal: BodyBusyError) -> JSONResponse:
-    response = error_response(
-        503,
-        "server_busy",
-        "the server holds as many request body bytes as it allows; retry later; "
-        f"the limit is {refusal.setting}",
-        {"limit_bytes": refusal.limit},
-    )
+    if refusal.one_caller:
+        message = (
+            "the server holds as many request body bytes for this caller as it allows; "
+            f"retry later; one caller may hold three quarters of {refusal.setting}"
+        )
+    else:
+        message = (
+            "the server holds as many request body bytes as it allows; retry later; "
+            f"the limit is {refusal.setting}"
+        )
+    response = error_response(503, "server_busy", message, {"limit_bytes": refusal.limit})
     response.headers.update(refusal.headers or {})
     return response
 
@@ -136,6 +157,7 @@ def install_server_admission(app: FastAPI, config: ServerConfig) -> None:
             # The framework reads a declared body before anything of the route's
             # runs; without one, only the handler can be the reader.
             read_before_handler=getattr(route, "body_field", None) is not None,
+            caller=_caller(scope.get(ADMITTED_SCOPE_KEY)),
         )
         if upload:
             # The declared length is refused with the route's own answer.
