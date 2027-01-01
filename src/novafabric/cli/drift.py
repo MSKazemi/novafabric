@@ -268,7 +268,7 @@ def root_cause(
       nova drift root-cause rc.json
       nova drift root-cause rc.json --json
     """
-    from novafabric.drift.root_cause import find_root_cause
+    from novafabric.drift.root_cause import DEFAULT_KINDS, find_root_cause
 
     if not document.exists():
         err_console.print(f"[red]Document not found:[/red] {escape(str(document))}", soft_wrap=True)
@@ -305,6 +305,15 @@ def root_cause(
     except (ValueError, TypeError) as exc:
         err_console.print(f"[red]Invalid root-cause input:[/red] {escape(str(exc))}")
         raise typer.Exit(2) from exc
+
+    compared = set(kwargs.get("kinds", DEFAULT_KINDS))
+    if not any(node["kind"] in compared for node in (*baseline, *drifted)):
+        err_console.print(
+            "[yellow]Note:[/yellow] neither run has an input of a compared kind "
+            f"({escape(', '.join(sorted(compared)))}), so no_change here means nothing was "
+            "compared.",
+            soft_wrap=True,
+        )
 
     if json_out:
         print(json.dumps(hypothesis.model_dump(mode="json"), indent=2))
