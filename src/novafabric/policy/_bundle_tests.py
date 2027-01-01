@@ -15,7 +15,9 @@
 
 from __future__ import annotations
 
+import os
 import re
+from collections.abc import Iterator
 from pathlib import Path
 from typing import Final
 
@@ -26,6 +28,25 @@ _TEST_RULE: Final = re.compile(
 )
 
 
+def _rego_files(root: Path) -> Iterator[Path]:
+    """The ``.rego`` files under *root*, those behind a directory link included.
+
+    ``Path.rglob`` does not go into one, and refusing a bundle whose tests sit
+    there is worse than letting ``opa`` look. Each real directory is read once.
+    """
+    seen: set[str] = set()
+    for folder, subfolders, names in os.walk(root, followlinks=True):
+        real = os.path.realpath(folder)
+        if real in seen:
+            subfolders.clear()  # a link back into the tree
+            continue
+        seen.add(real)
+        for name in names:
+            path = Path(folder, name)
+            if name.endswith(".rego") and path.is_file():
+                yield path
+
+
 def nothing_to_test(bundle: str) -> str | None:
     """Why ``opa test`` on *bundle* would pass without running a test, else ``None``.
 
@@ -34,7 +55,7 @@ def nothing_to_test(bundle: str) -> str | None:
     root = Path(bundle)
     try:
         if root.is_dir():
-            files = [path for path in root.rglob("*.rego") if path.is_file()]
+            files = list(_rego_files(root))
             if not files:
                 return "no .rego file"
         elif root.is_file() and root.suffix == ".rego":
