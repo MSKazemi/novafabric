@@ -480,6 +480,10 @@ records. See [Model-call record roles](architecture/run-capsule.md#model-call-re
   partly read, without a `close`, is recorded the same way when Python collects it. So is one
   read to its last byte without the read that reports the end. A process that is killed by a
   signal or leaves through `os._exit` runs no exit handler: these records are lost.
+  Under `@agent` and the framework adapters, a record written this way because the capture
+  ended holds no prompt or reply text unless the run started at `NOVA_CAPTURE_LEVEL=forensic`
+  (**works today from a checkout; not in a release yet**: earlier, the record was refused and
+  only counted as dropped).
 - **A very long streamed reply is recorded from its start.** The OpenAI, Anthropic and Ollama
   hooks keep at most 8 Mi characters of one streamed reply (text, thinking and tool
   arguments). The workload still receives every chunk. A longer reply's record carries

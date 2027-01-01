@@ -223,13 +223,18 @@ def wire_capture_state(token: str, *, final: bool = False) -> str:
 
     Read this **before** :func:`uninstall_all`, which forgets the contention
     record so it cannot accumulate across a long-lived process. Pass ``final=True``
-    when the answer goes into a capsule: nothing more is then written to it, so the
-    marker cannot be overtaken by a later record.
+    when the answer goes into a capsule: the records of replies still unread are
+    written first, and nothing more is then written to it, so the marker cannot be
+    overtaken by a later record.
     """
     if not token:
         return "skipped-concurrent"
     capture = _lifecycle.get(token)
     if capture is not None and final:
+        # A reply still unread is recorded now: after close() its record is refused.
+        if not _locks.holding():
+            with _lifecycle.ending_unread_replies():
+                _end_open_reads([capture])
         capture.close()
         # The recorder writes to the capsule too: stop it with the writer.
         if capture.recorder and capture.owns_recorder and not capture.process_wide:

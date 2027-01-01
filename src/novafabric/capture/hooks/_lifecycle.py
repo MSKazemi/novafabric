@@ -24,8 +24,17 @@ import logging
 import os
 import shutil
 import tempfile
+import threading
 import types
-from collections.abc import Awaitable, Callable, Collection, Coroutine, Generator
+from collections.abc import (
+    Awaitable,
+    Callable,
+    Collection,
+    Coroutine,
+    Generator,
+    Iterator,
+)
+from contextlib import contextmanager
 from contextvars import ContextVar
 from pathlib import Path
 from typing import Any, TypeVar
@@ -49,6 +58,21 @@ CLOSE_WAIT_S = 5.0
 LOCK = CaptureLock()
 
 _captures: dict[str, LiveCapture] = {}
+
+
+#: Set on the thread that is writing the records of a capture's unread replies.
+_ENDING = threading.local()
+
+
+@contextmanager
+def ending_unread_replies() -> Iterator[None]:
+    """The model-call records written meanwhile are of replies nothing read to their
+    end; they are stored without text unless the run opted in."""
+    _ENDING.unread = True
+    try:
+        yield
+    finally:
+        _ENDING.unread = False
 
 
 class LiveCapture:
@@ -94,6 +118,10 @@ class LiveCapture:
                 and self.span_id != self.layer_span_id
             ):
                 record["parent_span_id"] = self.span_id
+            if method == "append_model_call" and getattr(_ENDING, "unread", False):
+                from novafabric.capture._content_opt_in import without_text
+
+                args = (without_text(args[0], self.writer),)
             getattr(self.writer, method)(*args, **kwargs)
 
     @property
