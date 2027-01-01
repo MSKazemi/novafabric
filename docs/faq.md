@@ -282,11 +282,12 @@ issue.
 
 No. Model-call capture stores the full request messages and response text in
 `model-calls.jsonl` at every capture level, including `minimal` and the default
-`standard` — mocked replay needs them. Three paths keep less: a `urllib.request` call stores
+`standard` — mocked replay needs them. Four paths keep less: a `urllib.request` call stores
 neither the prompt nor the reply below `forensic` (mocked replay does not serve it); a call made
 with `urllib3` directly records the request and no reply (a Bedrock `Converse` or
-`ConverseStream` reply is recorded); and an `aiohttp` call records its reply only at `forensic`.
-The last two store the request. `NOVA_CAPTURE_LEVEL` changes what the
+`ConverseStream` reply is recorded); an `aiohttp` call records its reply only at `forensic`; and
+so does an OpenAI call made through `with_raw_response`, which includes non-streaming
+`langchain-openai` calls. The last three store the request. `NOVA_CAPTURE_LEVEL` changes what the
 adapter, tool-hook and `record` paths keep (digests at `standard`, payloads at
 `forensic` and `air_gapped`) and what OTLP ingest keeps; only `forensic` also stores
 Anthropic `thinking` and other non-text, non-tool reply blocks. `minimal` behaves like
