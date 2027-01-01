@@ -242,19 +242,19 @@ def _manifest_drops(capture: dict[str, Any]) -> dict[str, int]:
     """``capture.dropped_counts`` of the manifest. Like the health report, an
     unusable one raises rather than read as "no drops"."""
     raw = capture.get("dropped_counts") or {}
-    if not isinstance(raw, dict):
-        return {}
-    dropped: dict[str, int] = {}
-    for stream, value in raw.items():
-        count = _recorded_int(value)
-        if count is None:
-            reason = "capture.dropped_counts is not {stream: count}"
-            raise CapsuleRequiredFileError(
-                f"capsule.yaml: {reason}; the drop counts cannot be asserted",
-                rel="capsule.yaml",
-                reason=reason,
-            )
-        dropped[str(stream)] = count
+    counts = (
+        {str(stream): _recorded_int(value) for stream, value in raw.items()}
+        if isinstance(raw, dict)
+        else None
+    )
+    dropped = {stream: n for stream, n in (counts or {}).items() if n is not None}
+    if counts is None or len(dropped) != len(counts):
+        reason = "capture.dropped_counts is not {stream: count}"
+        raise CapsuleRequiredFileError(
+            f"capsule.yaml: {reason}; the drop counts cannot be asserted",
+            rel="capsule.yaml",
+            reason=reason,
+        )
     return dropped
 
 

@@ -43,6 +43,14 @@ def test_an_unusable_drop_count_is_refused_and_never_read_as_none(
             compute(capsule, "r")
 
 
+@pytest.mark.parametrize("counts", ["3", "many", "[1]"])
+def test_drop_counts_that_are_no_mapping_are_refused(tmp_path: Path, counts: str) -> None:
+    capsule = _capsule(tmp_path, f"run_id: r\ncapture:\n  dropped_counts: {counts}\n")
+
+    with pytest.raises(CapsuleRequiredFileError, match="dropped_counts"):
+        compute_completeness(capsule, "r")
+
+
 @pytest.mark.parametrize("manifest", [None, "", "a: [\n", "- a\n", "text\n"])
 def test_coverage_says_when_the_manifest_could_not_be_read(
     tmp_path: Path, manifest: str | None
