@@ -1417,6 +1417,7 @@ Check the rows that name something you use. Features marked experimental stay ex
 | **Without OIDC, a SCIM change that would refuse the only admin through `externalId` is answered `409`** (experimental). | identity providers that deactivate or rename that user |
 | **The OTLP log store has a total size** (experimental): at most 100,000 stream files and 4 GiB together. Records past that are reported as rejected in `partialSuccess`, and nothing is removed to make room. | the size of an existing log store; delete or move old stream files to receive more |
 | **`nova export-nis2` refuses a capsule whose tool-permission log, in either spelling, is a link or a special file.** Earlier versions reported no events from it. | capsules assembled or copied by other tools |
+| **Model calls made with `urllib.request` to a URL-registry model host are now recorded** (experimental), without prompt or reply text unless the run started with `NOVA_CAPTURE_LEVEL=forensic`. Mocked replay does not serve them, so a strict replay refuses such a capsule; `--permissive` runs it, and the call goes live unless `--hermetic` blocks it. | pipelines that replay runs of programs that call a model with `urllib.request` |
 
 ### Unreleased — command line, console, capture and deployment changes
 
