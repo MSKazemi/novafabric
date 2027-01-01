@@ -137,8 +137,8 @@ assets.jsonl          # assets this run consumed
 lineage.jsonl         # lineage edges derived at finalization
 replay.yaml           # per-tool replay policy used by `nova replay`
 redaction-proof.json  # proof secrets were scanned before storage
-inputs/               # stdin, files passed in
-outputs/              # stdout, stderr, files written out
+inputs/               # created empty; capture does not populate it
+outputs/              # stdout and stderr, not the files your command writes
 ```
 
 (Other files appear when a feature records them, for example `capture-health.json`,

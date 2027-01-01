@@ -101,8 +101,12 @@ That directory is the whole artifact:
   env.lock              ← the exact environment: packages, versions, platform
   redaction-proof.json  ← a secret-scan record: what the scan found and redacted
   lineage.jsonl         ← what this run consumed and produced
-  inputs/ outputs/      ← the actual data in and out
+  outputs/              ← the command's stdout and stderr
+  inputs/               ← created empty; capture does not populate it
 ```
+
+The files your command reads and writes are not copied into the capsule. If one of them is
+part of the answer, archive it next to the capsule.
 
 **Two properties matter for what comes next.** It is a plain folder, so you can
 `tar` it and put it in the same archive as everything else you retain. And it is
