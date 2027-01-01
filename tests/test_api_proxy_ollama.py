@@ -14,6 +14,7 @@ import httpx
 import pytest
 
 from novafabric.capture.capsule import CapsuleWriter
+from novafabric.capture.hooks import _sdk_streams
 from novafabric.cli._proxy_capsule import proxy_writer
 from novafabric.policies.capture_level import CaptureLevel
 from novafabric.proxy.api_proxy import ApiProxy
@@ -237,3 +238,24 @@ def test_a_capture_level_treats_ollama_as_it_treats_openai(
 
     for key in ("gen_ai.request.messages", "gen_ai.response.choices"):
         assert ollama[key] == other[key]
+
+
+@pytest.mark.parametrize("stream", [False, True])
+def test_a_reply_past_the_hooks_limit_is_kept_whole_and_still_redacted(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, stream: bool,
+) -> None:
+    monkeypatch.setattr(_sdk_streams, "MAX_FOLDED_CHARS", 64)
+    text = "a " * 100 + f"and {KEY}"
+    final = {**CHAT_REPLY, "message": {"role": "assistant", "content": text}}
+    reply = _ndjson(final) if stream else json.dumps(final).encode()
+    capsule = tmp_path / "cap"
+    proxy = _proxy(proxy_writer(capsule), LOCAL, reply)
+
+    proxy.serve_one_request_for_test(
+        method="POST", path="/api/chat", headers={},
+        body=json.dumps({**CHAT, "stream": stream}).encode())
+
+    record = _written(capsule)
+    content = record["gen_ai.response.choices"][0]["message"]["content"]
+    assert content == "a " * 100 + "and [REDACTED:anthropic-api-key]"
+    assert "io.novafabric.response_truncated" not in record["extensions"]

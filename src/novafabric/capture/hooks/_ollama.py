@@ -206,16 +206,20 @@ def _str(value: Any) -> str:
 
 
 class OllamaAccumulator:
-    """Fold Ollama response objects (one, or NDJSON chunks) into one response."""
+    """Fold Ollama response objects (one, or NDJSON chunks) into one response.
 
-    def __init__(self, surface: str) -> None:
+    ``bounded=False`` is for a caller that already holds the whole body (the API
+    proxy), which keeps all of it.
+    """
+
+    def __init__(self, surface: str, *, bounded: bool = True) -> None:
         self.surface = surface
         self.model: str | None = None
         self.role = "assistant"
         self.content: list[str] = []
         self.thinking: list[str] = []
         self.tool_calls: list[Any] = []
-        self._budget = FoldBudget()
+        self._budget = FoldBudget(bounded=bounded)
         self.final: dict[str, Any] | None = None
         self.error: str | None = None
         #: Response objects delivered (error lines not included).

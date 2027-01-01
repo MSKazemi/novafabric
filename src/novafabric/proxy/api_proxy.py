@@ -597,7 +597,7 @@ def _record_ollama_reply(
     status: int, upstream_error: str | None,
 ) -> None:
     """The response side of an Ollama record, as the wire hook writes it (ADR-0320)."""
-    acc = OllamaAccumulator(surface)
+    acc = OllamaAccumulator(surface, bounded=False)  # the whole body is here already
     if upstream_error or not 200 <= status < 300:
         apply_ollama_response(
             record, acc, streamed=False, chunk_count=0, first_ms=None,
