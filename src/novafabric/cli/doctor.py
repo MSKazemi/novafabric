@@ -661,7 +661,7 @@ def _print_storage_report(info: StorageInfo) -> None:
         tbl.add_column("Table")
         tbl.add_column("Rows", justify="right")
         for table, count in sorted(info.row_counts.items()):
-            tbl.add_row(escape(table), str(count))  # names as the database has them
+            tbl.add_row(table, str(count))
         console.print(tbl)
     elif info.db_path:
         console.print()
