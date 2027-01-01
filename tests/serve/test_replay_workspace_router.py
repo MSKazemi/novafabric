@@ -12,8 +12,9 @@ from __future__ import annotations
 
 import json
 import shlex
+from contextlib import asynccontextmanager
 from pathlib import Path
-from typing import Any, Iterator
+from typing import Any, AsyncIterator, Iterator
 
 import pytest
 import yaml
@@ -27,6 +28,7 @@ from novafabric.replay._replayability_summary import (  # noqa: E402
     assess,
     render,
 )
+from novafabric.serve import off_loop  # noqa: E402
 from novafabric.serve.app import create_app  # noqa: E402
 from novafabric.serve.introspect import iter_routes  # noqa: E402
 from novafabric.serve.routers.replay_workspace import (  # noqa: E402
@@ -122,6 +124,24 @@ class TestAuthAndLookup:
 
     def test_unknown_run_is_404(self, client: TestClient) -> None:
         assert _get(client, "01KNOSUCHRUN00000000000000").status_code == 404
+
+
+def test_the_view_waits_its_turn_to_parse_the_manifest(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    taken: list[str] = []
+    real = off_loop.manifest_turn
+
+    @asynccontextmanager
+    async def recording(request: Any, *capsules: Path) -> AsyncIterator[bool]:
+        taken.extend(capsule.name for capsule in capsules)
+        async with real(request, *capsules) as large:
+            yield large
+
+    monkeypatch.setattr(off_loop, "manifest_turn", recording)
+
+    assert _get(client).status_code == 200
+    assert taken == [RUN_ID]
 
 
 class TestCurrentClassification:
