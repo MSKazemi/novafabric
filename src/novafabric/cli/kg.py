@@ -31,7 +31,7 @@ from novafabric.cli._capsule_check import (
     unusable_seal_problem,
 )
 from novafabric.cli._capsule_ref import CapsuleRefError, resolve_capsule_ref
-from novafabric.cli._extras import rich_install_command
+from novafabric.cli._extras import install_command
 from novafabric.cli._markup import safe as escape
 from novafabric.cli._path_arg import require_local_path, require_sqlite_database
 from novafabric.kg.reports import agent_report
@@ -1164,7 +1164,7 @@ def kg_build_provenance_cmd(
     except ImportError as exc:
         console.print(
             f"[red]Error:[/red] {escape(exc)} — install the SPKG extra: "
-            f"{escape(rich_install_command('spkg'))}",
+            f"{escape(install_command('spkg'))}",
             highlight=False,
         )
         raise typer.Exit(1)
@@ -1258,7 +1258,7 @@ def kg_build_cmd(
     except ImportError as exc:
         console.print(
             f"[red]Error:[/red] {escape(exc)} — install the SPKG extra: "
-            f"{escape(rich_install_command('spkg'))}",
+            f"{escape(install_command('spkg'))}",
             highlight=False,
         )
         raise typer.Exit(1)
@@ -1458,7 +1458,7 @@ def _spkg_store(edges: list[dict[str, Any]]) -> SpkgGraphStore:
     except ImportError as exc:
         console.print(
             f"[red]Error:[/red] {escape(exc)} — install the SPKG extra: "
-            f"{escape(rich_install_command('spkg'))}",
+            f"{escape(install_command('spkg'))}",
             highlight=False,
         )
         raise typer.Exit(1)

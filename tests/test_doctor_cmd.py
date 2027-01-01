@@ -333,6 +333,7 @@ def test_doctor_check_extras_names_the_install_command_with_the_extra_intact() -
     assert result.exit_code == 0
     assert "incomplete" in result.stdout
     assert "novafabric[" in result.stdout, "the extra name was stripped from the hint"
+    assert "\\[" not in result.stdout, "the hint was escaped twice"
     assert "pip install 'novafabric'\n" not in result.stdout
 
 

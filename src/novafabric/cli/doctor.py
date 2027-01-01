@@ -14,8 +14,8 @@ from novafabric.capsule.env_contract import SchedulerEnvDiagnosis, diagnose_sche
 from novafabric.cli._extras import (
     declared_extras,
     extra_requirements,
+    install_command,
     missing_requirements,
-    rich_install_command,
 )
 from novafabric.cli._markup import safe as escape
 from novafabric.cli._path_arg import non_empty_path, require_local_path, require_text
@@ -761,7 +761,7 @@ def _print_extras_report() -> None:
     )
     console.print("  Install one with:")
     for extra in incomplete[:3]:
-        console.print(f"    {escape(rich_install_command(extra))}")
+        console.print(f"    {escape(install_command(extra))}")
     if len(incomplete) > 3:
         console.print(f"    [dim]… and {escape(len(incomplete) - 3)} more listed above[/dim]")
     console.print("  [dim]Developing on the repo? `uv sync --all-extras` installs every one.[/dim]")
