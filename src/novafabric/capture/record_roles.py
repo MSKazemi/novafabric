@@ -437,14 +437,17 @@ def counts_whatever_else(record: Mapping[str, Any]) -> bool:
     )
 
 
-def classify_model_calls(records: Sequence[Any]) -> list[RecordRole]:
+def classify_model_calls(
+    records: Sequence[Any], *, pair_proxy: bool = True
+) -> list[RecordRole]:
     """The role of every record, in order (see :class:`RecordRole`).
 
     A capsule in which any record carries the role marker is classified by
     markers alone (unmarked records there are logical: adapter and OTel-ingest
     records). A capsule with no marker at all predates ADR-0305 and goes through
     :func:`_legacy_transport_links`. In both, :func:`_proxy_links` then pairs
-    ``nova api-proxy`` records with the captured client's own.
+    ``nova api-proxy`` records with the captured client's own, unless *pair_proxy*
+    is false.
     """
     marked = any(marked_role(r) is not None for r in records)
     links: dict[int, str]
@@ -455,7 +458,7 @@ def classify_model_calls(records: Sequence[Any]) -> list[RecordRole]:
                 links[i] = str(_ext(r).get(LOGICAL_CALL_ID_EXT) or "")
     else:
         links = _legacy_transport_links(records)
-    proxied = _proxy_links(records, links)
+    proxied = _proxy_links(records, links) if pair_proxy else {}
     if proxied:
         # What the proxy's own HTTP client recorded belongs to the client's call too.
         client_of = {
@@ -623,6 +626,18 @@ def count_logical_model_calls_in_file(path: Path, *, required: bool = False) -> 
     Missing file -> 0. *required*: see :func:`_read_lines`.
     """
     return count_logical_model_calls(_read_lines(path, required=required))
+
+
+def count_unpaired_model_calls_in_file(path: Path, *, required: bool = False) -> int:
+    """``model_call_count`` as a version that did not pair proxy records stated it.
+
+    Up to v0.129.0 a call that ``nova api-proxy`` and its captured client both
+    recorded counted twice. A reader that holds a manifest's figure against the
+    file must not take that difference for lost calls. *required*: see
+    :func:`_read_lines`.
+    """
+    records = _read_lines(path, required=required)
+    return sum(role.counts for role in classify_model_calls(records, pair_proxy=False))
 
 
 def split_model_calls(records: Iterable[_T]) -> tuple[list[_T], list[_T]]:

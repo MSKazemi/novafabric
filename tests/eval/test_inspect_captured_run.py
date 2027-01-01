@@ -303,3 +303,28 @@ def test_native_scores_add_no_note_about_imports(tmp_path: Path) -> None:
     append_score(capsule / SCORES_FILENAME, _score("exact", 1.0, ScoreValueType.NUMERIC))
     notes = export_inspect_log(capsule)["eval"]["metadata"]["dev.novafabric.export_notes"]
     assert not any("imported" in note for note in notes)
+
+
+def test_a_proxied_call_an_older_manifest_counted_twice_is_not_a_lost_call(
+    tmp_path: Path,
+) -> None:
+    client = {
+        **_call(),
+        "model_call_id": "client",
+        "gen_ai.response.id": "r1",
+        "started_at": "2026-01-01T00:00:01+00:00",
+        "finished_at": "2026-01-01T00:00:08+00:00",
+    }
+    proxy = {
+        **client,
+        "model_call_id": "proxy",
+        "started_at": "2026-01-01T00:00:02+00:00",
+        "finished_at": "2026-01-01T00:00:09+00:00",
+        "extensions": {"io.novafabric.capture_method": "api-proxy"},
+    }
+    capsule = _capsule(tmp_path / "c", [client, proxy], model_call_count=2)
+    log = export_inspect_log(capsule)
+    (sample,) = log["samples"]
+    assert log["eval"]["metadata"]["dev.novafabric.token_usage"] == "recorded"
+    assert "dev.novafabric.unknown_usage" not in sample["metadata"]
+    assert sample["model_usage"]["m"]["total_tokens"] == 12
