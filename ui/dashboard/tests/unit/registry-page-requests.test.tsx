@@ -18,6 +18,7 @@ const assetName = (i: number) => `asset-${String(i).padStart(2, '0')}`;
 const FEW_ROWS = 10;
 let pageSize = FEW_ROWS;
 let withSummary = true;
+let nameOf = assetName;
 let requested: string[] = [];
 /** Per-asset detail override; a promise lets a test hold the answer back. */
 let detailAnswer: (id: string) => Response | Promise<Response>;
@@ -39,6 +40,7 @@ const detailRequests = () => requested.filter((p) => /^\/api\/assets\/[^/]+$/.te
 beforeEach(() => {
   pageSize = FEW_ROWS;
   withSummary = true;
+  nameOf = assetName;
   requested = [];
   detailAnswer = detail;
   setConnection('tok', 'http://127.0.0.1:4321');
@@ -51,7 +53,7 @@ beforeEach(() => {
         return json({
           count: pageSize, total: pageSize, has_more: false, limit: 50, offset: 0,
           assets: Array.from({ length: pageSize }, (_, i) => ({
-            id: assetId(i), name: assetName(i), version: '1', asset_type: 'agent',
+            id: assetId(i), name: nameOf(i), version: '1', asset_type: 'agent',
             status: 'development', ...(withSummary ? { eval_results_total: 2 } : {}),
           })),
         });
@@ -69,6 +71,17 @@ afterEach(() => {
 
 const mount = (refreshTick = 0) => render(<RegistryTab onFlash={() => {}} refreshTick={refreshTick} />);
 const pick = (i: number) => screen.getByRole('button', { name: new RegExp(`${assetName(i)}@1`) });
+
+describe('Registry asset names', () => {
+  // Names come from specs, so one may be a word every object already answers to.
+  it.each(['constructor', 'toString', '__proto__'])('lists an asset named %s', async (name) => {
+    pageSize = 1;
+    nameOf = () => name;
+    mount();
+    await settle();
+    expect(screen.getByRole('button', { name: new RegExp(`${name}@1`) })).toBeInTheDocument();
+  });
+});
 
 describe('Registry page requests', () => {
   it.each([1, 50])('reads one list and one detail for a page of %i assets', async (n) => {

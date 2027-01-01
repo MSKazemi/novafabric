@@ -130,7 +130,7 @@ export default function RegistryTab({
     if (!acc[a.name]) acc[a.name] = [];
     if (!acc[a.name].includes(a.version)) acc[a.name].push(a.version);
     return acc;
-  }, {});
+  }, Object.create(null)); // a name may be "constructor" or "__proto__"
 
   // Dialog state + confirm handlers for every lifecycle action.
   const actions = useRegistryActions({
