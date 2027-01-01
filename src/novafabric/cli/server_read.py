@@ -77,7 +77,7 @@ def _segment(value: str, name: str) -> str:
 
 def _warn_if_unencrypted(server_url: str) -> None:
     """Say on stderr that a token leaves this machine over plain HTTP."""
-    if not server_url.startswith("http://"):
+    if not server_url.lower().startswith("http://"):
         return
     from novafabric.replay._child_observer import is_loopback_host
 
