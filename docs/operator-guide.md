@@ -1495,8 +1495,9 @@ guarantees.
 | 256 MiB upload, worst content measured | 6 | 1,679 MB | 1,178 MB (4 / 2) |
 
 Memory follows the content of a body, not only its size: parsed JSON can take many times the bytes
-received. An upload's file is spooled to disk, so size the temporary space under the capsule
-directory for `max_inflight_upload_bytes` plus what the archives unpack to
+received. An upload's file is spooled to disk, first to the system temporary directory
+(`TMPDIR`), so size that for `max_inflight_upload_bytes`, and the temporary space under the
+capsule directory for the same plus what the archives unpack to
 ([ingest limits](ops/server-deployment.md#ingest-limits-experimental)); anything else in the form is
 held in memory. Lower the settings on a small host.
 
