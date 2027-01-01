@@ -164,6 +164,22 @@ def test_a_hard_linked_file_gets_a_private_copy_before_a_write(
     assert inside.read_bytes() == (ORIGINAL + b"NEW\n" if mode == "a" else b"NEW\n")
 
 
+def test_the_private_copy_is_whole_when_a_write_takes_only_part(
+    capsule: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    outside = tmp_path / "outside.txt"
+    outside.write_bytes(ORIGINAL)
+    os.link(outside, capsule / "outputs" / "linked.txt")
+    write = os.write
+    monkeypatch.setattr(os, "write", lambda fd, data: write(fd, data[:3]))
+
+    with open_capsule_file_for_write(capsule, "outputs/linked.txt", mode="a") as out:
+        out.write(b"more\n")
+
+    assert (capsule / "outputs" / "linked.txt").read_bytes() == ORIGINAL + b"more\n"
+    assert outside.read_bytes() == ORIGINAL
+
+
 def test_a_plain_file_is_still_written_in_place(capsule: Path) -> None:
     target = capsule / "trace.jsonl"
     target.write_bytes(b"one\n")
