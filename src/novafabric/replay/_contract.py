@@ -1153,6 +1153,42 @@ class ToolMatch:
     answer_uncertain: bool = False
 
 
+def without_retried_interruptions(tool_calls: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """*tool_calls* less each interrupted ``record.tool`` call that was made again.
+
+    An interrupted call has no answer to serve, and matched first it would stand
+    before its retry's. Releases up to v0.129.0 wrote no record of it, so a run
+    with a timeout and a retry replayed. A record is left out only when a later
+    one of the same tool and arguments can be served; an interrupted call that
+    was not made again stays, and is refused.
+    """
+    from novafabric.capture.hooks._python_tool import INTERRUPTED_REASON
+
+    def interrupted(record: dict[str, Any]) -> bool:
+        ext = record.get("extensions")
+        reason = ext.get(_tool_codec.NOT_SERVABLE_REASON_EXT) if isinstance(ext, dict) else None
+        return isinstance(reason, str) and INTERRUPTED_REASON in reason
+
+    if not any(interrupted(r) for r in tool_calls):
+        return tool_calls
+    answered: set[tuple[str, str, str | None]] = set()
+    kept: list[dict[str, Any]] = []
+    for record in reversed(tool_calls):
+        key = (
+            str(record.get("tool_name")),
+            record_arguments_digest(record),
+            record_raw_arguments_digest(record),
+        )
+        if interrupted(record):
+            if key in answered:
+                continue
+        elif not_servable_reason(record) is None:
+            answered.add(key)
+        kept.append(record)
+    kept.reverse()
+    return kept
+
+
 class ToolCallMatcher:
     """One-to-one matching of replayed tool calls to recorded ones.
 

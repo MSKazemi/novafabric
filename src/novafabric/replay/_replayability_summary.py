@@ -486,6 +486,7 @@ def assess(
     masked with, when it is older than the current one (``_recorded_pack``).
     """
     from novafabric.mcp.exchanges import is_exchange_leg
+    from novafabric.replay._contract import without_retried_interruptions
     from novafabric.replay._echo_recovery import recover_tool_results_from_echo
     from novafabric.replay._flags import ReplayFlags
     from novafabric.replay._policy import PolicyEvaluator
@@ -498,11 +499,11 @@ def assess(
     reexecution, reexec_reason, reexec_refusal = _reexecution(manifest)
     # Same step the engine runs before classifying (ADR-0306 r3): a payloads-off
     # tool result the next model request echoes under its digest is servable.
-    tool_calls = recover_tool_results_from_echo(
+    tool_calls = without_retried_interruptions(recover_tool_results_from_echo(
         [r for r in tool_calls if isinstance(r, dict) and not is_exchange_leg(r)],
         [r for r in model_records if isinstance(r, dict)],
         pack=pack,
-    )
+    ))
     # The coverage a strict mocked replay computes (ADR-0306 r3c), from the same
     # evaluator the engine and --dry-run use.
     coverage = PolicyEvaluator(

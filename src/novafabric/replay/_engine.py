@@ -56,6 +56,7 @@ from novafabric.replay._contract import (
     refused_surface,
     served_model_records,
     summarize,
+    without_retried_interruptions,
 )
 from novafabric.replay._dispatcher import (
     CONTACTED_URLS_FILE,
@@ -816,9 +817,9 @@ class ReplayEngine:
             # request echoes under exactly the recorded digest is servable.
             # Digests are compared under the secret rules they were taken with.
             self._recorded_pack = recorded_pack(load_proof(self._capsule_dir))
-            tool_calls = recover_tool_results_from_echo(
+            tool_calls = without_retried_interruptions(recover_tool_results_from_echo(
                 tool_calls, recorded_model_records, pack=self._recorded_pack
-            )
+            ))
 
         env_warnings = EnvironmentResolver().check(recorded_env_lock)
         run_id = _source_run_id(manifest, self._capsule_dir)
