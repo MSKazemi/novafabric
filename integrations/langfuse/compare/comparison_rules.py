@@ -123,7 +123,7 @@ def void_reasons(controls: Controls) -> list[str]:
     reasons = []
     if CORRECT in controls.empty_store.values():
         reasons.append("an empty store got a correct answer")
-    if controls.swapped_truth and set(controls.swapped_truth.values()) <= {CORRECT}:
+    if CORRECT in controls.swapped_truth.values():
         reasons.append("the scoring says correct with the truth of two runs exchanged")
     if "seen" in controls.imported_recorder_answers:
         reasons.append("an imported record was reported as seen")

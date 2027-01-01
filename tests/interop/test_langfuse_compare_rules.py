@@ -143,12 +143,13 @@ def test_controls_that_fail_as_they_must_leave_the_run_valid() -> None:
     [
         {"empty_store": _with("no_answer", q5="correct")},
         {"swapped_truth": _all("correct")},
+        {"swapped_truth": _with("wrong", q5="correct")},
         {"imported_recorder_answers": ["seen"]},
         {"imported": _with("no_answer", q1="correct")},
         {"fake_server_was_refused": False},
         {"untouched_store_called_altered": True},
     ],
-    ids=["empty", "swapped", "seen", "import-knows-more", "fake-server", "untouched"],
+    ids=["empty", "swapped", "swapped-in-part", "seen", "import-knows-more", "fake-server", "untouched"],
 )
 def test_a_control_that_does_not_fail_voids_the_run(change: dict[str, Any]) -> None:
     assert len(rules.void_reasons(_controls(**change))) == 1
