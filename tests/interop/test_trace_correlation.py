@@ -233,6 +233,37 @@ def test_a_resend_after_no_answer_may_be_duplicated(
     assert _codes(correlate([capsule], deliveries=[receipt])) == ["possibly_duplicated"]
 
 
+@pytest.mark.parametrize(
+    "last",
+    [_Reply("rejected", 400), _Reply("unreachable", None), _Reply("retryable", 503)],
+    ids=lambda reply: reply.status,
+)
+def test_a_failed_resend_after_no_answer_stays_unknown(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, last: _Reply
+) -> None:
+    replies = [_Reply("unconfirmed", None), last]
+    capsule, receipt = _deliver(tmp_path, monkeypatch, replies)
+    assert _codes(correlate([capsule], deliveries=[receipt])) == ["delivery_unknown"]
+
+
+def test_a_plain_refusal_is_not_unknown(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    capsule, receipt = _deliver(tmp_path, monkeypatch, [_Reply("rejected", 400)])
+    assert correlate([capsule], deliveries=[receipt]).findings == ()
+
+
+def test_a_path_that_cannot_be_searched_is_counted(tmp_path: Path) -> None:
+    locked = tmp_path / "locked"
+    locked.mkdir()
+    locked.chmod(0)
+    try:
+        report = correlate([locked / "capsule"], deliveries=[locked / "receipt.json"])
+    finally:
+        locked.chmod(0o700)
+    # The seal check may count the capsule first: it cannot verify what it cannot open.
+    assert report.read.unreadable + report.read.seal_broken == 1
+    assert (report.read.capsules, report.read.deliveries_unreadable) == (0, 1)
+
+
 def test_a_damaged_or_foreign_receipt_is_counted(tmp_path: Path) -> None:
     broken = tmp_path / "broken.json"
     broken.write_text("{", encoding="utf-8")

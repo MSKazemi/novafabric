@@ -28,7 +28,6 @@ Rules:
 from __future__ import annotations
 
 import json
-import os
 import re
 from collections.abc import Iterable, Iterator
 from pathlib import Path
@@ -57,11 +56,13 @@ _TRACE_ID = re.compile(r"[0-9a-f]{32}")
 _MLFLOW_TRACE_ID = re.compile(r"tr-([0-9a-f]{32})")
 _RUN_ID = re.compile(r"[A-Za-z0-9_-]{1,128}")
 _DIGEST = re.compile(r"[A-Za-z0-9:_=.-]{1,256}")
-#: Delivery outcomes after which the sender does not know whether the data arrived.
+#: Final outcomes that leave the sender not knowing whether the data arrived.
 _UNKNOWN_OUTCOMES: Final = frozenset({"sending", "unconfirmed"})
-_OUTCOMES: Final = _UNKNOWN_OUTCOMES | {
-    "accepted", "partial", "rejected", "retryable", "unreachable",
-}
+#: Final outcomes with an answer that the receiver took the data.
+_ARRIVED_OUTCOMES: Final = frozenset({"accepted", "partial"})
+_OUTCOMES: Final = (
+    _UNKNOWN_OUTCOMES | _ARRIVED_OUTCOMES | {"rejected", "retryable", "unreachable"}
+)
 
 LIMITS: Final[tuple[str, ...]] = (
     "spans that were never sent cannot be seen",
@@ -232,6 +233,8 @@ class _Delivery(BaseModel):
     delivery_id: str
     run_id: str
     outcome: str
+    #: True when any attempt may have arrived, not only the last one.
+    possibly_delivered: bool = False
     possibly_duplicated: bool
 
 
@@ -258,8 +261,11 @@ def _bounded(paths: Iterable[str | Path], limit: int, what: str) -> list[Path]:
     found: dict[Path, Path] = {}
     for raw in paths:
         path = Path(raw)
-        # Not ``Path.is_symlink``: before 3.14 it raises for a path that cannot be searched.
-        if os.path.islink(path):
+        try:
+            link = path.is_symlink()
+        except OSError:  # before 3.14: a folder above cannot be searched
+            link = False  # the read fails too, and is counted as unreadable
+        if link:
             raise TraceCorrelationError(f"{what} {path.name} is a symbolic link")
         try:
             # One folder written two ways is one capsule, not two with the same ids.
@@ -373,7 +379,10 @@ def correlate(
             )
         )
         codes: list[FindingCode] = []
-        if receipt.outcome in _UNKNOWN_OUTCOMES:
+        if receipt.outcome in _UNKNOWN_OUTCOMES or (
+            # A later refusal does not undo an earlier attempt that got no answer.
+            receipt.possibly_delivered and receipt.outcome not in _ARRIVED_OUTCOMES
+        ):
             codes.append("delivery_unknown")
         if receipt.possibly_duplicated:
             codes.append("possibly_duplicated")
