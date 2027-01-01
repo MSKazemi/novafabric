@@ -123,3 +123,27 @@ def test_a_parent_outside_the_root_is_still_refused(
     assert "outside the extraction root" in str(caught.value)
     assert not list(root.iterdir())
     assert [p.name for p in tmp_path.iterdir()] == ["root"]
+
+
+def test_a_directory_too_large_for_the_entry_limit_is_refused_unread(tmp_path: Path) -> None:
+    limits = IngestConfig(zip_max_entries=10)
+    many = tmp_path / "many.zip"
+    with zipfile.ZipFile(many, "w") as zf:
+        for index in range(200):
+            zf.writestr(str(index), b"")
+    with pytest.raises(ValidationError) as caught:
+        ingest.check_directory_size(many, limits)
+    assert caught.value.details is not None
+    assert caught.value.details["reason"] == ingest.REASON_ENTRY_COUNT
+    ingest.check_directory_size(many, IngestConfig(zip_max_entries=0))
+
+
+def test_an_ordinary_archive_and_a_non_zip_pass_the_directory_check(tmp_path: Path) -> None:
+    full = tmp_path / "full.zip"
+    with zipfile.ZipFile(full, "w") as zf:
+        for index in range(10):
+            zf.writestr(f"run-0000000000000000000000/outputs/file-{index:04d}.jsonl", b"x")
+    ingest.check_directory_size(full, IngestConfig(zip_max_entries=10))
+    other = tmp_path / "other.zip"
+    other.write_bytes(b"not a zip")
+    ingest.check_directory_size(other, IngestConfig(zip_max_entries=10))

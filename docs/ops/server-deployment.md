@@ -1389,6 +1389,8 @@ Env overrides: `NOVAFABRIC_SERVER_INGEST_MAX_UPLOAD_BYTES`,
 - A member name of more than 4,096 characters or 32 path segments is
   `422 unsafe_member_name`. An archive whose names make more directories than
   `zip_max_entries`, listed or not, is `422 entry_count`. Nothing is stored.
+- An archive's central directory may take at most 512 bytes for each of `zip_max_entries`
+  (5 MB with the default), checked before it is read; a larger one is `422 entry_count`.
 - Uploads larger than 256 MiB now require explicit operator config — raise
   `max_upload_bytes`, or set any key to `0` to disable that limit
   (escape hatch, discouraged).
