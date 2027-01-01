@@ -25,6 +25,7 @@ anti-pattern rules):
 """
 from __future__ import annotations
 
+import json
 import logging
 import os
 import re
@@ -37,7 +38,7 @@ from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
-from novafabric.runners._env import forwardable_env
+from novafabric.runners._env import forwardable_env, name_says_credential
 from novafabric.runners._image import (
     DOCKER_INSPECT_FORMAT,
     IMAGE_PROVENANCE_KEY,
@@ -121,14 +122,18 @@ _PODMAN_ERROR_LINE = re.compile(rb"^Error: ", re.MULTILINE)
 #: where its config lives, which binaries ``PATH`` finds, the proxy it dials
 #: through. A container value for one of these cannot ride in the client's
 #: environment without changing what the client does, so it is the one case
-#: still passed as ``-e NAME=VALUE`` (on the command line). A proxy URL may hold a
-#: login, and that one does not go there (:func:`_proxy_logins`).
+#: still passed as ``-e NAME=VALUE`` (on the command line). A credential does not go
+#: there (:func:`_env_file_values`).
 _DOCKER_CLIENT_KEYS = frozenset({
     "PATH", "HOME", "USER", "TMPDIR", "XDG_RUNTIME_DIR", "XDG_CONFIG_HOME",
     "SSH_AUTH_SOCK", "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "ALL_PROXY",
     "http_proxy", "https_proxy", "no_proxy", "all_proxy",
 })
 _DOCKER_CLIENT_PREFIXES = ("DOCKER_", "BUILDKIT_", "LD_")
+#: Ends of the names under those prefixes that hold a login, beside the names
+#: :func:`~novafabric.runners._env.name_says_credential` knows. ``DOCKER_AUTH_CONFIG``
+#: is the registry logins themselves.
+_LOGIN_NAME_ENDS = ("_AUTH", "_AUTH_CONFIG", "_CUSTOM_HEADERS", "_PASS", "_PAT")
 
 
 def _by_name_only(key: str) -> bool:
@@ -138,22 +143,43 @@ def _by_name_only(key: str) -> bool:
     return key not in _DOCKER_CLIENT_KEYS and not key.startswith(_DOCKER_CLIENT_PREFIXES)
 
 
-def _proxy_logins(
+def _holds_a_credential(key: str, value: str) -> bool:
+    """Whether a variable that steers the client has a value to keep off the command line."""
+    if key.lower() in ("http_proxy", "https_proxy", "all_proxy"):
+        return "@" in value
+    if not key.startswith(_DOCKER_CLIENT_PREFIXES):
+        return False
+    return key.endswith(_LOGIN_NAME_ENDS) or name_says_credential(key)
+
+
+def _one_line_json(value: str) -> str:
+    """*value* without its line breaks when it is JSON, else as it is."""
+    if "\n" not in value and "\r" not in value:
+        return value
+    try:
+        return json.dumps(json.loads(value), separators=(",", ":"))
+    except (ValueError, RecursionError):
+        return value
+
+
+def _env_file_values(
     container_env: Mapping[str, str], client_base: Mapping[str, str]
 ) -> dict[str, str]:
-    """The proxy variables whose value holds a login that the client does not already have.
+    """The credentials to hand over in an env file.
 
     One the client has with the same value is named only (:func:`docker_env_args`). A
-    value with a line break cannot be written to an env file and is not taken.
+    value with a line break cannot be written to an env file and is not taken;
+    ``DOCKER_AUTH_CONFIG`` is JSON, so it is put on one line first.
     """
-    return {
-        key: value
-        for key, value in container_env.items()
-        if key.lower() in ("http_proxy", "https_proxy", "all_proxy")
-        and "@" in value
-        and "\n" not in value and "\r" not in value
-        and client_base.get(key) != value
-    }
+    found: dict[str, str] = {}
+    for key, value in container_env.items():
+        if client_base.get(key) == value or not _holds_a_credential(key, value):
+            continue
+        if key == "DOCKER_AUTH_CONFIG":
+            value = _one_line_json(value)
+        if "\n" not in value and "\r" not in value:
+            found[key] = value
+    return found
 
 
 def _run_with_env_file(
@@ -192,7 +218,8 @@ def docker_env_args(
     Exception: a name in :data:`_DOCKER_CLIENT_KEYS` or starting with one of
     ``_DOCKER_CLIENT_PREFIXES`` (``PATH``, ``HOME``, ``DOCKER_*``, proxies...)
     steers the client itself, so it keeps the literal ``-e NAME=VALUE`` form,
-    unless the client already has that very value, which naming then copies.
+    unless the client already has that very value, which naming then copies. The
+    caller takes the credentials among them out first (:func:`_env_file_values`).
 
     Args:
         container_env: the variables the container must receive (already
@@ -206,7 +233,9 @@ def docker_env_args(
     flags: list[str] = []
     client_env = dict(client_base)
     for key, value in container_env.items():
-        if _by_name_only(key) or ("@" in value and client_base.get(key) == value):
+        if _by_name_only(key) or (
+            client_base.get(key) == value and ("@" in value or _holds_a_credential(key, value))
+        ):
             flags.extend(["-e", key])
             client_env[key] = value
         else:
@@ -456,9 +485,9 @@ class DockerRunner:
             env,
             also_allow={"PYTHONPATH", "PYTHONDONTWRITEBYTECODE", *extra_env},
         )
-        logins = _proxy_logins(forwarded, os.environ)
+        private = _env_file_values(forwarded, os.environ)
         env_flags, client_env = docker_env_args(
-            {key: value for key, value in forwarded.items() if key not in logins},
+            {key: value for key, value in forwarded.items() if key not in private},
             os.environ,
         )
         argv.extend(env_flags)
@@ -499,7 +528,7 @@ class DockerRunner:
 
         try:
             proc, truncated = _run_with_env_file(
-                argv, timeout=timeout, env=client_env, private=logins
+                argv, timeout=timeout, env=client_env, private=private
             )
         except (KeyboardInterrupt, SystemExit) as exc:
             # Ctrl-C / a forwarded SIGTERM killed the client, not the container
@@ -675,9 +704,9 @@ class DockerRunner:
         # ``docker run`` client leaves it running.
         container = f"novafabric-eval-{uuid.uuid4().hex[:12]}"
         argv: list[str] = [self._docker, "run", "--rm", "--name", container, "-v", mount]
-        logins = _proxy_logins(env or {}, os.environ)
+        private = _env_file_values(env or {}, os.environ)
         env_flags, client_env = docker_env_args(
-            {key: value for key, value in (env or {}).items() if key not in logins},
+            {key: value for key, value in (env or {}).items() if key not in private},
             os.environ,
         )
         argv.extend(env_flags)
@@ -688,7 +717,7 @@ class DockerRunner:
 
         try:
             proc, truncated = _run_with_env_file(
-                argv, timeout=timeout, env=client_env, private=logins
+                argv, timeout=timeout, env=client_env, private=private
             )
         except (KeyboardInterrupt, SystemExit):
             self._remove_container(container, client_env)

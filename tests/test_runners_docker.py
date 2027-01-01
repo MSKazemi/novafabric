@@ -777,7 +777,7 @@ def test_a_proxy_login_is_not_put_on_the_command_line(monkeypatch: pytest.Monkey
         return "done", {}
 
     monkeypatch.setattr(_docker, "_run_bounded", run)
-    logins = _docker._proxy_logins({"HTTP_PROXY": proxy, "NO_PROXY": "a@b", "A": "1"}, {})
+    logins = _docker._env_file_values({"HTTP_PROXY": proxy, "NO_PROXY": "a@b", "A": "1"}, {})
     assert logins == {"HTTP_PROXY": proxy}
 
     _docker._run_with_env_file(
@@ -790,6 +790,32 @@ def test_a_proxy_login_is_not_put_on_the_command_line(monkeypatch: pytest.Monkey
     assert seen["file"] == f"HTTP_PROXY={proxy}\n"
     assert seen["mode"] == 0o600
     assert not Path(seen["path"]).exists()
+
+
+def test_registry_logins_are_not_put_on_the_command_line() -> None:
+    secret = "NOTREAL" + "0auth"
+    logins = '{\n  "auths": {"r.invalid": {"auth": "' + secret + '"}}\n}'
+    container = {
+        "DOCKER_AUTH_CONFIG": logins,
+        "DOCKER_PASSWORD": secret,
+        "DOCKER_HOST": "tcp://docker:2375",
+    }
+
+    private = _docker._env_file_values(container, {})
+    flags, _ = _docker.docker_env_args(
+        {key: value for key, value in container.items() if key not in private}, {}
+    )
+
+    assert private["DOCKER_AUTH_CONFIG"] == '{"auths":{"r.invalid":{"auth":"' + secret + '"}}}'
+    assert private["DOCKER_PASSWORD"] == secret
+    assert flags == ["-e", "DOCKER_HOST=tcp://docker:2375"]
+
+
+def test_registry_logins_the_client_already_has_are_named_only() -> None:
+    held = {"DOCKER_AUTH_CONFIG": '{\n"auths": {}\n}'}
+
+    assert _docker._env_file_values(held, held) == {}
+    assert _docker.docker_env_args(held, held)[0] == ["-e", "DOCKER_AUTH_CONFIG"]
 
 
 def test_a_proxy_login_the_client_already_has_is_named_only() -> None:

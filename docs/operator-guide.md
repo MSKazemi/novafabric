@@ -344,7 +344,13 @@ What is still visible:
   variables, and anything starting with `DOCKER_`, `BUILDKIT_` or `LD_` — cannot
   be placed in the client's environment without changing which daemon, binary
   or configuration the client uses, so such a name is still passed as
-  `-e NAME=VALUE`. Never put a credential in one of these names.
+  `-e NAME=VALUE`. A credential among them is not: a proxy URL with a login,
+  `DOCKER_AUTH_CONFIG`, and a `DOCKER_*`, `BUILDKIT_*` or `LD_*` name that says it
+  holds a login (`..._PASSWORD`, `..._TOKEN`, `..._PAT`) go in an env file that only
+  its owner can read and that is removed when `docker run` returns, or by name when
+  the client already has that value. A multi-line `DOCKER_AUTH_CONFIG` is put on one
+  line; any other multi-line value cannot go in an env file and stays on the command
+  line. Do not rely on the name test for a credential under another name.
 
 ### 3.3 SLURM cluster (SlurmRunner)
 
