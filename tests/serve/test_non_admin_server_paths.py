@@ -28,7 +28,7 @@ from novafabric import _fast_yaml  # noqa: E402
 from novafabric.capture.finalize import FINALIZATION_ERROR_KEY  # noqa: E402
 from novafabric.capture.orchestrator import CaptureOrchestrator  # noqa: E402
 from novafabric.policy import _opa_sandbox  # noqa: E402
-from novafabric.query.content_index import fts5_available  # noqa: E402
+from novafabric.query.content_index import fts5_available, maybe_index_capsule  # noqa: E402
 from novafabric.registry.runs_cache import build_runs_index  # noqa: E402
 from novafabric.registry.store import get_connection, init_schema  # noqa: E402
 from novafabric.serve import token_store  # noqa: E402
@@ -602,6 +602,11 @@ def test_the_content_search_does_not_hold_the_reason_a_capsule_was_left_unsealed
     )
     manifest_file.write_text(_fast_yaml.dump(manifest), encoding="utf-8")
     _list_runs_in_the_registry(srv)
+    # Content is indexed by the capsule watcher, which a test client does not start.
+    conn = get_connection(srv / "registry.db")
+    maybe_index_capsule(conn, srv / "runs" / ran, ran)
+    conn.commit()
+    conn.close()
 
     def found(query: str) -> list[str]:
         url = f"/api/runs/search?scope=content&q={query}"
