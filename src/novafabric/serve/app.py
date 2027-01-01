@@ -2942,6 +2942,7 @@ def create_app(
             from urllib.parse import urlparse
 
             from novafabric.cost.clickhouse_store import (  # noqa: PLC0415
+                connection_target,
                 require_clickhouse_connect,
             )
 
@@ -2955,8 +2956,7 @@ def create_app(
             url = os.environ.get("NOVA_CLICKHOUSE_URL", "")
             p = urlparse(url)
             client = clickhouse_connect.get_client(
-                host=p.hostname or "localhost",
-                port=p.port or 8123,
+                **connection_target(url),
                 username=p.username or "default",
                 password=p.password or "",
                 database=(p.path or "/nova").lstrip("/") or "nova",

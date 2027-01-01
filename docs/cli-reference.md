@@ -14303,7 +14303,7 @@ create`, for example) also exit `1`.
 | `NOVA_NATS_SUBJECT` | `nova.evidence.>` | NATS subject filter for Evidence Fabric consumer (v0.29.0) |
 | `NOVA_NATS_CONSUMER` | `nova-evidence-consumer` | NATS durable consumer name for Evidence Fabric consumer (v0.29.0) |
 | `NOVA_NATS_MAX_DELIVER` | `10` | Deliveries of one event before the Evidence Fabric consumer dead-letters a failed ingest (`max_deliver_reached`) and terminates its redelivery; a positive integer, anything else fails the constructor. Set as `max_deliver` on a consumer it creates; an existing durable consumer is left unchanged and the bound is applied client-side (new in v0.111.0) |
-| `NOVA_CLICKHOUSE_URL` | — | ClickHouse HTTP URL for `ClickHouseAccumulator` (Evidence Fabric Tier 2); e.g. `http://clickhouse:8123`. Requires `pip install novafabric[clickhouse]`. Also enables `nova cost report` (v0.29.0) |
+| `NOVA_CLICKHOUSE_URL` | — | ClickHouse HTTP URL for `ClickHouseAccumulator` (Evidence Fabric Tier 2); e.g. `http://clickhouse:8123`. `https://` or `clickhouses://` connects with TLS, on port 8443 unless the URL names one. Requires `pip install novafabric[clickhouse]`. Also enables `nova cost report` (v0.29.0) |
 | `NOVA_CLICKHOUSE_DB` | `nova` | ClickHouse database name used by `ClickHouseAccumulator`. `nova cost report` takes user and password from `NOVA_CLICKHOUSE_URL`; its tables are always in the `nova` database. |
 | `NOVA_CLICKHOUSE_USER` | `default` | ClickHouse username for Evidence Fabric Tier 2 connection. |
 | `NOVA_CLICKHOUSE_PASSWORD` | `` | ClickHouse password for Evidence Fabric Tier 2 connection. |
