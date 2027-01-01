@@ -8,7 +8,7 @@
 FROM ghcr.io/astral-sh/uv:0.14.0@sha256:63f073253f2826c7776cfd6072c08003422c4ada0ed87c7edc734ad2358f2c7f AS uv
 
 # ── build the wheel of this tree ────────────────────────────────────────────
-FROM python:3.12-slim@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016 AS builder
+FROM python:3.15-slim@sha256:0f67aa500f18586fe4e9bb124c4431661e28e5254fddab76027fc8b8fc751b8a AS builder
 COPY --from=uv /uv /usr/local/bin/uv
 WORKDIR /build
 COPY pyproject.toml uv.lock README.md ./
@@ -21,7 +21,7 @@ RUN uv build --wheel --no-sources \
     && uv export --locked --no-hashes --no-emit-project --no-dev -o dist/constraints.txt
 
 # ── install it and run the demo as an ordinary user ─────────────────────────
-FROM python:3.12-slim@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016
+FROM python:3.15-slim@sha256:0f67aa500f18586fe4e9bb124c4431661e28e5254fddab76027fc8b8fc751b8a
 COPY --from=uv /uv /usr/local/bin/uv
 COPY --from=builder /build/dist/ /tmp/dist/
 RUN uv pip install --system --no-cache -c /tmp/dist/constraints.txt /tmp/dist/novafabric-*.whl \
