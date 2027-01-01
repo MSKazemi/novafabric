@@ -480,7 +480,8 @@ to have been recorded, or a capsule captured before the error detail was
 recorded — is the divergence `recorded_error_unreconstructable`.
 
 **Ollama `/api/chat` and `/api/generate`** (ADR-0320, **experimental**). There is no
-SDK hook for Ollama: the `httpx` wire hook records these calls, and since ADR-0320
+SDK hook for Ollama: the `httpx` wire hook records these calls (`nova api-proxy` reads
+them with the same reader for clients the hook cannot reach), and since ADR-0320
 it records the response too — the text (`message.content` or `response`),
 `message.tool_calls` as canonical `{id, name, arguments}` refs (`id` only when
 Ollama sent one), the finish reason (`tool_calls` when the turn has tool calls,

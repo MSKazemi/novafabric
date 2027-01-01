@@ -1123,10 +1123,26 @@ upstream provider, recording every request/response pair as a
 Use when the client cannot import Python hooks — Claude Code, Cursor,
 Continue.dev, or any Node/Go/Rust agent that uses a `*_BASE_URL` env var.
 
-Replies are read in the OpenAI (`chat.completions`, Responses) and Anthropic shapes. A call to
-another API gets an entry without the reply text and token counts, and may lack the prompt.
-With Ollama's own API, `/api/chat` keeps the messages and `/api/generate` does not keep the
-prompt.
+Requests and replies are read in the OpenAI (`chat.completions`, Responses), Anthropic and
+Ollama shapes. A call to another API gets an entry without the reply text and token counts, and
+may lack the prompt.
+
+Ollama's own `/api/chat` and `/api/generate` *(experimental)* are recorded as the `httpx`
+capture hook records them: prompt, reply text, tool calls, `thinking` text, finish reason and
+token counts, from one JSON reply or from the NDJSON stream that is Ollama's default. The proxy
+knows Ollama by the URL registry (port 11434 on `localhost` or `127.0.0.1`, or the address
+`OLLAMA_HOST` / `OLLAMA_BASE_URL` names). For any other address it goes by the wire shape: one
+of those two paths, a `model` with `messages` or `prompt`, and a reply that says `done`. Only a
+stream of server-sent events is relayed as it arrives, so the client gets an Ollama stream in
+one piece when it is complete.
+
+```bash
+nova api-proxy --upstream-url http://localhost:11434 --listen 127.0.0.1:9900
+OLLAMA_HOST=http://127.0.0.1:9900 python my_agent.py
+```
+
+What is kept does not depend on the provider: `NOVA_CAPTURE_LEVEL` does not remove prompts or
+replies, and secrets are redacted as for any other call.
 
 ```bash
 # Terminal 1 — start the proxy
