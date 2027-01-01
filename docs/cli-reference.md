@@ -5780,7 +5780,7 @@ no capture hook was active (`unavailable`, `not-reported`, `none-active`,
 `skipped-concurrent` or `unknown`) or that the capture may have a gap (`scoped-truncated`),
 and says whether calls were recorded all the same, and when a pod's capsule did not come
 back whole (`metadata.in_pod_capsule_sync`), and when `capture-health.json` could not be written
-(`metadata.capture_health_not_written`). Otherwise it is empty,
+(`metadata.capture_health_not_written`). It also says when `capsule.yaml` is absent or is not a mapping. Otherwise it is empty,
 which means nothing is stated, not that nothing was missed. The report is not signed
 (`--coverage` with `--key` exits 2), and it queries no other platform unless you
 add `--mlflow-run`.
@@ -18329,7 +18329,7 @@ for event in response["completion"]:
         print(event["chunk"]["bytes"].decode())
 ```
 
-The adapter wraps `invoke_agent()` and passes the `completion` EventStream through unchanged.
+The adapter wraps `invoke_agent()`. When the call is captured, `completion` is an iterator with `close()` that yields the service's events unchanged.
 Each trace part it carries (with `enableTrace=True`) becomes one record in
 `bedrock-traces.jsonl`, one per `Trace` kind present (orchestration, pre-/post-processing,
 routing classifier, custom orchestration, guardrail, failure). A record holds the agent
