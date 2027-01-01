@@ -10320,7 +10320,11 @@ def create_app(
 
     # ---------- DB-STG-1: Storage operations routes (v0.18.0) ----------
 
-    @app.get("/api/storage/validate", dependencies=[Depends(verify_token)])
+    @app.get(
+        "/api/storage/validate",
+        dependencies=[Depends(verify_token)],
+        responses=documented_refusals(403),
+    )
     async def storage_validate_endpoint(
         request: Request,
         endpoint: str | None = Query(default=None),

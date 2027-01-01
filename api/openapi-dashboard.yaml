@@ -13531,6 +13531,31 @@ paths:
                 title: Response Storage Validate Endpoint Api Storage Validate Get
                 type: object
           description: Successful Response
+        '403':
+          content:
+            application/json:
+              schema:
+                anyOf:
+                - properties:
+                    detail:
+                      type: string
+                  required:
+                  - detail
+                  type: object
+                - properties:
+                    error:
+                      const: host_not_localhost
+                      type: string
+                    host:
+                      anyOf:
+                      - type: string
+                      - type: 'null'
+                  required:
+                  - error
+                  - host
+                  type: object
+          description: The credential lacks the scope, the request names a path that the server does not
+            open, or the `Host` header is not an allowed name.
         '422':
           content:
             application/json:
