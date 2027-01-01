@@ -115,6 +115,14 @@ def is_damaged_database(exc: sqlite3.DatabaseError) -> bool:
     return "file is not a database" in text or "disk image is malformed" in text
 
 
+def is_mismatched_database(exc: sqlite3.OperationalError) -> bool:
+    """Whether *exc* says the database holds other tables than the query expects.
+
+    A file of another application, or of another release, at the database's path.
+    """
+    return str(exc).startswith(("no such table:", "no such column:"))
+
+
 def database_is_absent(db_path: Path) -> bool:
     """Whether *db_path* does not exist, so that a read has nothing to open.
 
