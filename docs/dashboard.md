@@ -91,7 +91,8 @@ Inside single quotes all of these are literal text and accepted. A closing `]` o
 text. Quote the character if it belongs to an argument, or put the shell logic in a script and capture
 the script.
 
-At every capture level, model-call capture stores full prompts and responses in the capsule, so treat the
+At every capture level, model-call capture stores full prompts and responses in the capsule, except on a
+few client paths ([FAQ](faq.md#does-a-lower-capture-level-keep-my-prompts-out-of-the-capsule)), so treat the
 capsule directory as sensitive. The panel never includes the session token in a command.
 
 After you run the command, **Check for runs** reads the run count again. When runs are found, the panel

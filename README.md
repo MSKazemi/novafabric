@@ -183,7 +183,8 @@ values are redacted in place, and a hash-chained `redaction-proof.json` records 
 checked. The scanner matches **known key formats** and a few **names**: a capsule is *secret-scanned*, not
 guaranteed secret-free. See [what the scan does not catch](docs/faq.md#what-does-the-secret-scan-not-catch).
 A capsule holds the full prompts, replies and MCP tool arguments and results that capture
-recorded, [at every capture level](docs/faq.md#does-a-lower-capture-level-keep-my-prompts-out-of-the-capsule):
+recorded, [at every capture level](docs/faq.md#does-a-lower-capture-level-keep-my-prompts-out-of-the-capsule)
+(the FAQ names the client paths that keep less):
 protect it as you would the conversation itself.
 
 **Replay** has **two replay modes and three capsule checks**, all selected with

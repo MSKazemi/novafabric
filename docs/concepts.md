@@ -18,7 +18,7 @@ signed evidence is produced.
   the asset registry cannot).
 - How **zero-code-change capture** works via a `sitecustomize.py` loader and
   per-SDK plus wire-level hooks, and what each **capture level** stores — model
-  prompts and responses are stored at every level (`urllib.request` calls excepted).
+  prompts and responses are stored at every level ([some client paths keep less](faq.md#does-a-lower-capture-level-keep-my-prompts-out-of-the-capsule)).
 - The two **replay modes** (`mocked` and experimental `intervention`), which re-execute
   the workload, and the three **capsule checks** (`forensic`, `exact` and `semantic`),
   which execute nothing — and what each one honestly promises.

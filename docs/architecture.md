@@ -277,8 +277,10 @@ because each one is load-bearing for a promise the project makes to users.
    `model-calls.jsonl` at every capture level (the SDK and wire hooks,
    `capture/hooks/`; `NOVAFABRIC_CAPTURE_WIRE_RESPONSES=off` drops only the
    generic wire hook's response bodies), and mocked replay depends on those
-   stored responses. The `urllib.request` hook is the exception: below `forensic` it
-   stores no prompt or reply text (mocked replay does not serve its calls). `--capture-content` governs only
+   stored responses. Three client paths keep less: below `forensic` the `urllib.request` hook
+   stores no prompt or reply text (mocked replay does not serve its calls), a direct `urllib3`
+   call records no reply (a Bedrock `Converse` reply is recorded), and `aiohttp` records one
+   only at `forensic`. `--capture-content` governs only
    what the OpenTelemetry span export carries. MCP is the same: the client hook
    (`capture/hooks/_mcp.py`) and `nova mcp-proxy` write the arguments, result and
    error text of each `tools/call` into `tool-calls.jsonl` at every capture level.
