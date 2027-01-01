@@ -26,9 +26,10 @@ record-facade paths consult:
   description of their shape (type, item count, roles, finish reasons, part
   types, tool-call ids and names, character counts) and a keyed digest
   (:func:`ContentDigester.block`). The values are not written anywhere.
-  Of tool arguments and results (:data:`TOOL_CONTENT_KEYS`, and every dotted key
-  under one, see :func:`is_tool_content`) only type, item count, character count and
-  digest are kept, and a number or a boolean is withheld too.
+  Of tool arguments and results (:data:`TOOL_CONTENT_KEYS`, ``gen_ai.tool.arguments``
+  and the flattened tool calls of a message, and every dotted key under one, see
+  :func:`is_tool_content`) only type, item count, character count and digest are kept,
+  and a number or a boolean is withheld too.
 - ``forensic`` or ``air_gapped``: :attr:`ContentMode.FULL`. Values are stored as
   sent, after the usual credential scan at finalization (ADR-0009), and the
   same fields also get a keyed digest, under :data:`DIGESTS_RECORD_KEY`.
@@ -205,6 +206,15 @@ TOOL_CONTENT_KEYS: Final[frozenset[str]] = frozenset(
 
 #: A sender that flattens a payload puts its members under ``<key>.<member>``.
 _TOOL_CONTENT_PREFIXES: Final[tuple[str, ...]] = tuple(f"{key}." for key in TOOL_CONTENT_KEYS)
+
+#: Other names that hold tool arguments or a result: ``gen_ai.tool.arguments`` and the
+#: flattened tool and function calls of a message (``gen_ai.completion.0.tool_calls.0.
+#: arguments``), the name itself and every dotted member of it.
+_OTHER_TOOL_CONTENT: Final = re.compile(
+    r"gen_ai\.(?:tool|(?:completion|prompt)(?:\.[0-9]+)?\."
+    r"(?:tool_calls(?:\.[0-9]+)?(?:\.function)?|function_call))"
+    r"\.(?:arguments|result)(?:\.|\Z)"
+)
 
 #: What stands in a recorded attribute name for an e-mail address, a UUID and a run of
 #: hex digits.
@@ -479,7 +489,11 @@ def without_identifiers(name: str, scan: NameScan) -> str:
 
 def is_tool_content(key: str) -> bool:
     """True when *key* holds tool arguments or a tool result, whole or in part."""
-    return key in TOOL_CONTENT_KEYS or key.startswith(_TOOL_CONTENT_PREFIXES)
+    return (
+        key in TOOL_CONTENT_KEYS
+        or key.startswith(_TOOL_CONTENT_PREFIXES)
+        or _OTHER_TOOL_CONTENT.match(key) is not None
+    )
 
 
 def keeps_value(key: str, value: Any) -> bool:

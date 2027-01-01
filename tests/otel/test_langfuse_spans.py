@@ -181,7 +181,18 @@ def test_a_number_a_tool_returned_is_kept_with_its_digest_where_content_is_kept(
         ({"gen_ai.request.model": "m"}, "model-calls.jsonl"),
     ],
 )
-@pytest.mark.parametrize("key", [f"{ARGUMENTS}.amount", f"{RESULT}.0"])
+@pytest.mark.parametrize(
+    "key",
+    [
+        f"{ARGUMENTS}.amount",
+        f"{RESULT}.0",
+        "gen_ai.tool.arguments",
+        "gen_ai.tool.result.amount",
+        "gen_ai.completion.0.tool_calls.0.arguments.amount",
+        "gen_ai.prompt.1.tool_calls.0.function.arguments.amount",
+        "gen_ai.completion.0.function_call.arguments.amount",
+    ],
+)
 @pytest.mark.parametrize(
     ("value", "shape"),
     [
