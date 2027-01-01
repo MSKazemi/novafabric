@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 
 import pytest
@@ -103,3 +104,20 @@ def test_manifest_without_usage_totals_is_unknown(tmp_path):
     assert text.exit_code == 0, text.output
     assert "unknown" in text.output
     assert "0 summed" not in text.output
+
+
+@pytest.mark.skipif(
+    not hasattr(os, "geteuid") or os.geteuid() == 0, reason="root ignores permissions"
+)
+@pytest.mark.parametrize("target", ["u.json", "capsule", "capsule/capsule.yaml"])
+def test_a_path_that_cannot_be_searched_is_one_error_line(tmp_path, target):
+    """Before Python 3.14 ``Path.exists`` raises here; the root group answers for it."""
+    locked = tmp_path / "locked"
+    locked.mkdir()
+    locked.chmod(0)
+    try:
+        result = runner.invoke(app, ["cost", "usage-breakdown", str(locked / target)])
+    finally:
+        locked.chmod(0o700)
+    assert result.exit_code == 2, result.output
+    assert isinstance(result.exception, SystemExit), result.exception
