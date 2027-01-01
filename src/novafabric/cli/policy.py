@@ -80,7 +80,7 @@ def policy_test(
     # opa exits 0 when it finds nothing to test.
     if why := nothing_to_test(bundle_path):
         err_console.print(
-            f"[red]Error:[/red] nothing was tested: {why} in {escape(bundle_path)}",
+            f"[red]Error:[/red] nothing was tested: {escape(why)} in {escape(bundle_path)}",
             soft_wrap=True,
         )
         raise typer.Exit(code=2)

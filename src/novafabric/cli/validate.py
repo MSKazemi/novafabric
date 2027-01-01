@@ -183,7 +183,7 @@ def _not_a_capsule_dir(path: Path) -> None:
     if proxy is not None:
         console.print(
             f"[red]✗[/red] incomplete capsule: {escape(str(path))} has no capsule.yaml — its "
-            f"records are from {proxy}, and a proxy writes no manifest, so there is no "
+            f"records are from {escape(proxy)}, and a proxy writes no manifest, so there is no "
             "finished run to validate",
             soft_wrap=True,
         )

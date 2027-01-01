@@ -171,7 +171,7 @@ def migrate_cmd(
     console.print(
         f"{'[yellow]incomplete[/yellow]' if not_carried else '[green]ok[/green]'} "
         f"loaded={safe(result['loaded'])} "
-        f"diverged={safe(result['diverged']) if compared else 'not checked'} "
+        f"diverged={safe(result['diverged'] if compared else 'not checked')} "
         f"committed={'yes' if committed else 'no (dry-run)'}"
     )
     if not_carried:

@@ -215,12 +215,13 @@ def verify_cmd(
     verdict = verify_safety_case(case, capsule_dir)
     if json_out:
         emit_json(json.dumps(verification_record(verdict)))
-    elif verdict.ok:
-        console.print(f"[green]✓[/green] {escape(verdict.summary())}")
     else:
-        console.print(f"[red]✗[/red] {escape(verdict.summary())}")
-    if not json_out and verdict.case_hash_ok:
-        console.print(_SELF_HASH_NOTE, soft_wrap=True, highlight=False)
+        if verdict.ok:
+            console.print(f"[green]✓[/green] {escape(verdict.summary())}")
+        else:
+            console.print(f"[red]✗[/red] {escape(verdict.summary())}")
+        if verdict.case_hash_ok:
+            console.print(_SELF_HASH_NOTE, soft_wrap=True, highlight=False)
     raise typer.Exit(code=verify_exit_code(verdict))
 
 
