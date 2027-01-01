@@ -2465,7 +2465,7 @@ request with no `SAMLResponse`, or one that is not base64, is not recorded.
   `nova-usage-<from>_<to>.<ext>`. Admin/auditor see every workspace; any other principal only
   its membership workspaces (filtered, not 403); a workspace slug used by more than one
   organization is shown to admin/auditor only, on this route and on `GET /v0/usage`, because
-  usage is metered by slug. Bad period/format or a range wider than 120
+  usage is counted by slug. Admin/auditor get one row per organization for such a slug. Bad period/format or a range wider than 120
   periods → `400` error envelope (`invalid_period` / `invalid_period_range` /
   `invalid_format`). Over 100,000 rows → `413` (`usage_too_large`), and nothing is exported. Read-only (registry opened `mode=ro`, membership lookup included); a
   locked/unreadable registry → `503` (`usage_store_unavailable`), never an empty 200; not

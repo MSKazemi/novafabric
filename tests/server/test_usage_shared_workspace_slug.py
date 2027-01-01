@@ -6,6 +6,7 @@ A non-privileged viewer therefore sees a slug's rows only when it names one work
 from __future__ import annotations
 
 from collections.abc import Iterator
+from datetime import datetime, timezone
 from pathlib import Path
 
 import pytest
@@ -18,7 +19,9 @@ from fastapi.testclient import TestClient  # noqa: E402
 from novafabric.server import usage, workspace_store  # noqa: E402
 from novafabric.server.api_keys import create_key  # noqa: E402
 from novafabric.server.app import create_app  # noqa: E402
+from novafabric.server.auth import AuthContext  # noqa: E402
 from novafabric.server.config import RateLimitsConfig, ServerConfig  # noqa: E402
+from novafabric.server.usage_export import chargeback_rows  # noqa: E402
 
 
 @pytest.fixture(autouse=True)
@@ -79,3 +82,62 @@ def test_slug_shared_between_organizations_is_not_shown(db_path: Path) -> None:
     for text in _seen(db_path, shared=True).values():
         assert "solo" in text
         assert "dev" not in text and "acme" not in text
+
+
+def _upload(db: Path, org: str, run_id: str, size: int, *, month: int) -> None:
+    usage.record_capsule_upload(
+        run_id=run_id,
+        size_bytes=size,
+        attribution=usage.Attribution(workspace="dev", org=org, source="membership"),
+        actor="t",
+        db_path=db,
+        now=datetime(2026, month, 15, tzinfo=timezone.utc),
+    )
+
+
+def _billed(db: Path, period: str) -> dict[tuple[str, str], int]:
+    return {
+        (r.org, r.metric): r.total
+        for r in chargeback_rows(period, period, db_path=db, read_only=True)
+    }
+
+
+def test_organizations_sharing_a_slug_are_billed_apart(db_path: Path) -> None:
+    _upload(db_path, "acme", "r-a", 10, month=1)
+    _upload(db_path, "globex", "r-g", 30, month=1)
+    expected = {
+        ("acme", "capsules_created"): 1,
+        ("acme", "bytes_stored"): 10,
+        ("globex", "capsules_created"): 1,
+        ("globex", "bytes_stored"): 30,
+    }
+    assert _billed(db_path, "2026-01") == expected  # from the counters
+
+    _upload(db_path, "acme", "r-feb", 1, month=2)  # finalizes January
+    assert _billed(db_path, "2026-01") == expected
+
+    _upload(db_path, "acme", "r-sep", 1, month=9)  # prunes January's ledger rows
+    assert _billed(db_path, "2026-01") == expected
+    shown = usage.usage_for_period("2026-01", db_path=db_path)
+    assert [(row["org"], row["metrics"]["bytes_stored"]) for row in shown] == [
+        ("acme", 10),
+        ("globex", 30),
+    ]
+
+
+def test_a_bound_key_is_metered_to_its_owners_organization(db_path: Path) -> None:
+    workspace_store.ensure_default(db_path=db_path)
+    acme = workspace_store.create_org("acme", "Acme", "t", db_path=db_path)
+    globex = workspace_store.create_org("globex", "Globex", "t", db_path=db_path)
+    workspace_store.create_workspace(acme["id"], "dev", "Dev", "t", db_path=db_path)
+    theirs = workspace_store.create_workspace(globex["id"], "dev", "Dev", "t", db_path=db_path)
+    workspace_store.add_membership(
+        "bob@x", "workspace", theirs["id"], "writer", "t", db_path=db_path
+    )
+
+    def org_of(subject: str) -> str:
+        auth = AuthContext(subject=subject, roles=["writer"], workspace="dev")
+        return usage.resolve_attribution(auth, db_path).org
+
+    assert org_of("bob@x") == "globex"
+    assert org_of("nobody@x") == "acme"  # no membership: the first by slug
