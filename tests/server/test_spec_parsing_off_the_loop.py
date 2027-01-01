@@ -73,6 +73,17 @@ def test_the_slow_work_is_off_the_event_loop(
     assert on_the_loop == [False]
 
 
+def test_a_registration_records_no_commit_of_the_server_directory(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(service, "get_head_sha", lambda: "0" * 40)
+
+    answer = _register(client, "no-commit")
+
+    assert answer.status_code == 201, answer.text
+    assert answer.json()["git_commit_sha"] is None
+
+
 def test_one_spec_is_parsed_at_a_time(
     client: TestClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:

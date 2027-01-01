@@ -202,7 +202,9 @@ async def create_asset(
 
             note(name=spec.name, version=spec.version)
             try:
-                prepared = await off_loop.in_thread(prepare_registration, spec)
+                prepared = await off_loop.in_thread(
+                    prepare_registration, spec, from_checkout=False
+                )
                 # On the loop, like the server's other writes: see off_loop.
                 result = write_registration(prepared, db_path, actor=f"server:{_auth.subject}")
             except RegistrationStatusError as exc:
