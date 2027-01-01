@@ -297,6 +297,14 @@ def test_a_password_or_named_credential_is_masked(
         "_authToken = this.token1234567",
         "_auth=${NPM_AUTH}",
         "_authToken = undefined",
+        # env-secret-value: what a build or test log says
+        "LINT_PASS: PASSED",
+        "LINT_PASS: PASSED.",
+        "UNIT_TEST_PASS: Success",
+        "E2E_PASS=Skipped",
+        "SECOND_PASS: Running optimizer",
+        "FIRST_PASS: Compiling the module.",
+        "AccountKey: Optional",
     ],
 )
 def test_a_look_alike_is_not_taken_for_a_credential(text: str) -> None:

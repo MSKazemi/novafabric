@@ -992,6 +992,10 @@ _ENV_SECRET = (
     rf"|\A{_ENV_SECRET_NAME} " r"""(?=[^\s]+\Z))"""
     # Not a flag, a number, a path, a variable, a reference or a call.
     r"""(?!(?i:true|false|yes|no|none|null|undefined)(?![^\s"'\\,;]))"""
+    # Nor what a build or test log says after a name ending `_PASS`: a status, or prose.
+    r"""(?!(?i:passed|failed|success|succeeded|failure|skipped|enabled|disabled|running|pending"""
+    r"""|completed?|optional|required|unknown)[.:!]?+(?![^\s"'\\,;]))"""
+    r"""(?!(?<=: )[A-Za-z][a-z]++[ \t]++[a-z]++(?![^\s"'\\,;.:]))"""
     # Nor a word in lower case (`release-key`, `changeme`), which is a name of something.
     r"""(?![a-z_.\-]++(?![^\s"'\\,;]))"""
     r"""(?!\d+(?![^\s"'\\,;]))(?!(?:vault|env|file|secret|arn|sha256|ssm|op|https?):)"""
