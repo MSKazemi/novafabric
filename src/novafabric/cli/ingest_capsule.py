@@ -153,7 +153,7 @@ def ingest_capsule_cmd(
                         if _row.get("run_id") in _new_ids:
                             console.print(
                                 f"[dim]{escape(_ts)}[/dim]  indexed  "
-                                f"run_id=[bold]{escape(_row['run_id'])}[/bold]  [new]"
+                                f"run_id=[bold]{escape(_row['run_id'])}[/bold]  \\[new]"
                             )
                     _prev_ids |= _new_ids
                 time.sleep(watcher.interval)
@@ -188,7 +188,7 @@ def ingest_capsule_cmd(
         console.print(f"[red]not found:[/red] no capsule {escape(where)}")
         raise typer.Exit(code=1)
 
-    label = r"\[new]" if is_new else r"\[updated]"
+    label = "[new]" if is_new else "[updated]"
     console.print(
         f"indexed  run_id=[bold]{escape(run_id)}[/bold]  "
         f"capsule={escape(resolved_dir / target)}  {escape(label)}"
