@@ -1295,7 +1295,7 @@ Disabled by default. This is the only path that leaves the trust boundary.
 | Variable | Default | Effect |
 |---|---|---|
 | `NOVAFABRIC_SERVER_WEBHOOKS_ENABLED` | `false` | Master switch |
-| `NOVAFABRIC_SERVER_WEBHOOKS_QUEUE_MAX` | `1000` | Bounded queue; beyond it deliveries are shed rather than buffered without limit |
+| `NOVAFABRIC_SERVER_WEBHOOKS_QUEUE_MAX` | `1000` | Bounds queued events, and each webhook's waiting sends and retries. Past it an event is dropped with an audit entry, or a delivery ends `failed` and can be redelivered unless its payload is over 64 KiB |
 | `NOVAFABRIC_SERVER_WEBHOOKS_MAX_ATTEMPTS` | `5` | Retries before a delivery is abandoned |
 | `NOVAFABRIC_SERVER_WEBHOOKS_TIMEOUT_S` | `5.0` | Per-attempt HTTP timeout |
 | `NOVAFABRIC_SERVER_WEBHOOKS_DELIVERY_RETENTION_DAYS` | `30` | Delivery-record age cap |
@@ -1571,6 +1571,8 @@ together:
   for its own size: with nothing else in hand it is served, and the per-request cap bounds it.
 - The check of the credential comes first for a body with no declared length; one whose declared
   length does not fit is refused before the credential is looked at, as for the per-request cap.
+- When the total is on, a request that holds part of it and then sends nothing for 60 seconds is
+  answered **503**, and its bytes are given back.
 - The total is per server process: with several processes, multiply by their number.
 - **The OTLP routes finish what they started.** When the sender hangs up or its request is cancelled,
   the ingest still runs to its end, and its body stays counted until then. A sender that keeps

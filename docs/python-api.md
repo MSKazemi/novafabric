@@ -671,11 +671,11 @@ code runs.
 A plain function can return something still to be awaited, for example an `async` function under
 a wrapper that is not `async`. A coroutine, an `asyncio` future or a `concurrent.futures.Future`
 (what `executor.submit` returns) is then recorded when it has been awaited or has finished, and replay
-does not serve that record. A future that is cancelled is recorded as an error with that reason. A coroutine that is never awaited leaves no record. A call whose body is cancelled or
+does not serve that record. A future that is cancelled is recorded as an error with that reason. A coroutine that is never awaited, or is awaited after the capture has ended, leaves no record, and the capsule is marked incomplete. A call whose body is cancelled or
 interrupted (`asyncio` cancellation, `KeyboardInterrupt`, `SystemExit`) is recorded as an error,
 and replay does not serve it: how much of the body ran is unknown. The record holds the arguments
-as they were when the call was made, also when the body changes them. Under capture, reading a failed future's outcome also stops `asyncio` from
-logging that its exception was never retrieved. Any other awaitable is handed back as it is, and
+as they were when the call was made, also when the body changes them. A returned task or future whose exception nobody reads is still reported by
+`asyncio`, as without capture. Any other awaitable is handed back as it is, and
 its record says that how the call ended is unknown.
 
 Limits:

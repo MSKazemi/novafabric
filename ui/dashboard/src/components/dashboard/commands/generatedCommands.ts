@@ -195,7 +195,7 @@ const COMPACT: readonly CompactCommand[] = [
     ["--data-dir", "Data root holding a capsules/ directory. Default: the capsules `nova capture` writes ($NOVAFABRIC_CAPSULE_DIR, else $NOVAFABRIC_HOME/capsules)."],
     ["--profile", "Compliance profile ID: nist-ai-rmf, eu-ai-act-high-risk, gdpr, soc2-type2, iso42001, scientific-reproducibility. Or a path to a custom profile YAML.", {"defaultValue": "nist-ai-rmf"}],
     ["--output", "Write report to file (default: stdout)"],
-    ["--format", "Output format: json-ld (default) or text", {"defaultValue": "json-ld"}],
+    ["--format", "Output format: json-ld (default), json or text", {"defaultValue": "json-ld"}],
     ["--require-seal", "Score only files a verifying seal covers, also where sealing is not configured (it is always so where it is)", {"type": "toggle"}],
   ]],
   ["audit verify", "audit", "Check that an audit report is well-formed, and say what that does not prove.", [

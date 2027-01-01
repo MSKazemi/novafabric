@@ -1579,7 +1579,7 @@ nova mcp risk-report mcp-server.json --format json
 ```
 
 JSON output includes per-tool risk scores and per-finding evidence strings.
-Exits 2 if the manifest file is not found.
+Exits 2 if the manifest file is not found, or `--format` holds another value.
 
 ### nova mcp card (experimental, NF-039 / SEP-1649)
 
@@ -11695,7 +11695,7 @@ nova prompt diff triage@6 triage@7 --output-format json
 Options:
 
 - `--unified, -U INT` — lines of context in unified diff output (default: `3`)
-- `--output-format unified|json` — `json` returns `added`/`removed`/`changed` dotted-path field maps and an `identical` boolean (same shape as `nova asset diff`)
+- `--output-format unified|json` — `json` returns `added`/`removed`/`changed` dotted-path field maps and an `identical` boolean (same shape as `nova asset diff`). Any other value exits `2`.
 
 **Promotion.** Prompt versions move through the standard lifecycle with the existing eval-gated
 machinery — `nova promote direct triage@2 --to staging` works unchanged (ADR-0112 D3). A
@@ -16382,7 +16382,7 @@ nova audit report --format text
 
 **Options:**
 - `--output PATH` / `-o` — write the report to a file (default: stdout)
-- `--format [json-ld|text]` — output format (default: `json-ld`)
+- `--format [json-ld|json|text]` — output format (default: `json-ld`); any other value exits `2`
 - `--require-seal` — score only files a verifying seal covers (always so where sealing is configured)
 - `--data-dir DIR` / `-d` — as for [`nova audit map`](#nova-audit-map)
 
@@ -17652,6 +17652,8 @@ Query models and tools called by a specific agent.
 nova kg query AGENT_ID [--path PATH] [--output json|text]
 ```
 
+Any other `--output` value exits `2`.
+
 ```bash
 nova kg query my-agent --output json
 # {
@@ -17693,6 +17695,8 @@ store does not let an edge exist without both of its nodes.
 ```
 nova kg audit [--path PATH] [--output json|text]
 ```
+
+Any other `--output` value exits `2`.
 
 | Flag | Default | Description |
 |---|---|---|
@@ -17838,7 +17842,7 @@ nova kg entity-queue list [--queue-db PATH] [--output json|text]
 | Flag | Default | Env var | Description |
 |---|---|---|---|
 | `--queue-db` | `.nova/kg/review_queue.db` | `NOVA_KG_QUEUE_DB` | SQLite path for the review queue |
-| `--output`, `-o` | `text` | — | Output format: `text` (Rich table) or `json` |
+| `--output`, `-o` | `text` | — | Output format: `text` (Rich table) or `json`; any other value exits `2` |
 
 ```bash
 nova kg entity-queue list
@@ -17903,7 +17907,7 @@ nova kg entity-queue stats [--queue-db PATH] [--output json|text]
 | Flag | Default | Env var | Description |
 |---|---|---|---|
 | `--queue-db` | `.nova/kg/review_queue.db` | `NOVA_KG_QUEUE_DB` | SQLite path for the review queue |
-| `--output`, `-o` | `text` | — | Output format: `text` or `json` |
+| `--output`, `-o` | `text` | — | Output format: `text` or `json`; any other value exits `2` |
 
 ```bash
 nova kg entity-queue stats
@@ -18921,7 +18925,7 @@ message on stderr.
 ### nova energy report
 
 Tabulate the receipts in a capsule (`--format table|json`), showing source, confidence,
-and joules per action.
+and joules per action. Any other `--format` value exits `2`.
 
 ```bash
 nova energy report ./my-capsule --format table
@@ -19137,7 +19141,7 @@ nova ledger status ./my-capsule
 nova ledger status ./my-capsule --format json
 ```
 
-Options: `--format table|json` (default: `table`).
+Options: `--format table|json` (default: `table`); any other value exits `2`.
 
 **Reference:** `src/novafabric/trust/ledger/`, ADR-0094 ([index](./decisions.md)).
 
