@@ -1159,7 +1159,8 @@ An Ollama call recorded by the proxy is served *(experimental)* when the replaye
 starts the proxy itself, at the proxy's own upstream request.
 
 **Outside `nova capture`** the proxy writes record streams only, without a `capsule.yaml`, so
-commands that need a finished run report an incomplete capsule. `nova doctor --recover` masks
+commands that need a finished run refuse it as incomplete and say that its records are a
+proxy's (the same holds for `nova mcp-proxy`). `nova doctor --recover` masks
 its secrets, after which `nova cost estimate` reads it; it stays incomplete. To get a capsule
 you can verify, diff and replay, run the proxy and its client under `nova capture`.
 

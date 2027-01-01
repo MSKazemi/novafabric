@@ -127,6 +127,46 @@ MAX_LINE_NUMBERS = 10
 _MARKER_BYTES = f"\n  {CAPTURE_INCOMPLETE_KEY}:".encode()
 
 
+#: ``io.novafabric.capture_method`` of the records a proxy writes, and the command.
+_PROXY_COMMANDS = {"api-proxy": "nova api-proxy", "proxy": "nova mcp-proxy"}
+#: The streams a proxy records into.
+_PROXY_STREAMS = ("model-calls.jsonl", "tool-calls.jsonl")
+_MAX_FIRST_RECORD_BYTES = 16 * 1024 * 1024
+
+
+def proxy_only_recorder(capsule_dir: Path) -> str | None:
+    """The proxy command whose records are what a manifest-less *capsule_dir* holds, else None.
+
+    ``nova api-proxy`` and ``nova mcp-proxy`` on their own write record streams and no
+    ``capsule.yaml``: nothing was killed and nothing failed, so a message must not say so.
+    Told apart from a stopped capture by the first record of each stream, and by the run's
+    lock, in which a capture names its workload. Only words a refusal; never raises.
+    """
+    from novafabric._capsule_fs import CapsuleEntryError, open_capsule_file  # noqa: PLC0415
+    from novafabric.capture import _run_lock  # noqa: PLC0415
+
+    commands: list[str] = []
+    try:
+        real = capsule_dir.resolve()
+        if os.path.lexists(real / "capsule.yaml") or _run_lock.names_a_workload(
+            _run_lock.lock_path(real.parent, real.name)
+        ):
+            return None
+        for name in _PROXY_STREAMS:
+            if not os.path.lexists(real / name):
+                continue
+            with open_capsule_file(real, name, operation="incomplete-capsule check") as handle:
+                line = handle.readline(_MAX_FIRST_RECORD_BYTES)
+            if not line.strip():
+                continue
+            method = json.loads(line)["extensions"]["io.novafabric.capture_method"]
+            commands.append(_PROXY_COMMANDS[method])
+    except (OSError, CapsuleEntryError, ValueError, KeyError, TypeError,
+            RecursionError, RuntimeError):
+        return None
+    return " and ".join(f"`{c}`" for c in commands) or None
+
+
 def capture_incomplete_note(manifest: Any) -> str | None:
     """``metadata.capture_incomplete`` of *manifest*, or None for a finished capsule."""
     metadata = manifest.get("metadata") if isinstance(manifest, dict) else None
@@ -371,6 +411,14 @@ def unredacted_capsule_message(command: str, capsule_dir: Path) -> str:
     recover = "`nova doctor --recover`"
     if recovery_needs_legacy(capsule_dir):
         recover = "`nova doctor --recover --legacy`, once nothing writes to it any more,"
+    proxy = proxy_only_recorder(capsule_dir)
+    if proxy is not None:
+        return (
+            f"this capsule has no capsule.yaml (its records are from {proxy}, and a proxy "
+            f"writes none) and was not scanned for secrets as a whole, so `{command}` will "
+            f"not read it. {recover} scans it; the capsule stays incomplete, and a command "
+            "that needs a finished one still refuses it."
+        )
     return (
         f"this capsule's capture stopped before it was finished and its streams are not "
         f"redacted, so `{command}` will not read it. {recover} redacts them; the capsule "
@@ -445,6 +493,12 @@ def incomplete_capsule_message(kind: IncompleteKind, capsule_dir: Path | None = 
     if call is not None:
         return f"{incomplete_capsule_message(kind)}; the call recorded at its start: {call}"
     if kind == "no-manifest":
+        proxy = None if capsule_dir is None else proxy_only_recorder(capsule_dir)
+        if proxy is not None:
+            return (
+                f"incomplete capsule: no capsule.yaml — its records are from {proxy}, and a "
+                "proxy writes no manifest (only a `nova capture` that finishes does)"
+            )
         return (
             "incomplete capsule: no capsule.yaml — the capture stopped before it "
             "wrote the manifest (its process was killed, or a write failed)"

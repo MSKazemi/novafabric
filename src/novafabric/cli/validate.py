@@ -21,6 +21,7 @@ from novafabric._capsule_incomplete import (
     STRICT_STREAM_FILES,
     capsule_streams_present,
     manifest_marks_incomplete,
+    proxy_only_recorder,
     scan_lines,
     scan_whole_lines,
     streams_to_check,
@@ -178,7 +179,15 @@ def _not_a_capsule_dir(path: Path) -> None:
     Without this it fell through to the asset-spec check, which crashed on a
     directory with a traceback.
     """
-    if capsule_streams_present(path):
+    proxy = proxy_only_recorder(path)
+    if proxy is not None:
+        console.print(
+            f"[red]✗[/red] incomplete capsule: {escape(str(path))} has no capsule.yaml — its "
+            f"records are from {proxy}, and a proxy writes no manifest, so there is no "
+            "finished run to validate",
+            soft_wrap=True,
+        )
+    elif capsule_streams_present(path):
         console.print(
             f"[red]✗[/red] incomplete capsule: {escape(str(path))} has no capsule.yaml — the "
             "capture stopped before it wrote the manifest (its process was killed, "
