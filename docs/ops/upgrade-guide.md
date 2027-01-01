@@ -1415,6 +1415,8 @@ Check the rows that name something you use. Features marked experimental stay ex
 | **`nova server` checks the role before it reads a request body** (experimental): a caller without the role gets `403` also when the body is invalid. A request that holds part of a body total and sends nothing for 60 seconds is answered `503 body_stalled`. | clients that upload slowly retry on 503 |
 | **Organizations that share a workspace name get their own rows** (experimental) in `GET /v0/usage`, `GET /v0/usage/export` and `nova server usage export`. | chargeback that expects one row per workspace |
 | **Without OIDC, a SCIM change that would refuse the only admin through `externalId` is answered `409`** (experimental). | identity providers that deactivate or rename that user |
+| **The OTLP log store has a total size** (experimental): at most 100,000 stream files and 4 GiB together. Records past that are reported as rejected in `partialSuccess`, and nothing is removed to make room. | the size of an existing log store; delete or move old stream files to receive more |
+| **`nova export-nis2` refuses a capsule whose tool-permission log, in either spelling, is a link or a special file.** Earlier versions reported no events from it. | capsules assembled or copied by other tools |
 
 ### Unreleased — command line, console, capture and deployment changes
 
