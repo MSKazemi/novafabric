@@ -4386,7 +4386,7 @@ taken as UTC.
 **Experimental (ADR-0214).**
 
 ```bash
-nova lineage export-graph [--format graphml|gexf|cypher] [-o FILE] [--ref R [--kind K] [--depth N]]
+nova lineage export-graph [--format graphml|gexf|cypher] [-o|--out FILE] [--ref R [--kind K] [--depth N]]
 ```
 
 Byte-stable export of the lineage graph (whole graph, or one node's provenance +
@@ -6588,7 +6588,7 @@ nova evidence sample-index --population runs.txt --size 2 --seed s1 \
 
 Each `--bundle` is checked against the operator's evidence trust list, as
 [incident handover](#nova-incident-handover-experimental) does: with a list, a bundle signed by another key is
-refused and `signer_trust` is `anchored`; without one it is `unanchored` and the command warns.
+refused (exit `1`) and `signer_trust` is `anchored`; without one it is `unanchored` and the command warns.
 `signer_trust` is the exporter's statement; `verify-sample` pins its own keys.
 
 With no `--bundle`, the output names the sampled runs as having none. Export a bundle for
@@ -15683,7 +15683,7 @@ Mandatory flag: `--experimental`. Without it the command prints the gate banner 
 | `--max-diff-values N` | none on a local server, `2400000` on a shared one (env `NOVA_SERVE_MAX_DIFF_VALUES`) | Most values `GET /api/diff` parses for one comparison, counted before parsing ([how](api-reference.md#long-runs-paging-and-the-comparison-limits)); more is a 413. |
 | `--max-diff-depth N` | none on a local server, `100` on a shared one (env `NOVA_SERVE_MAX_DIFF_DEPTH`) | Deepest nesting `GET /api/diff` parses; deeper is a 413. |
 | `--max-diff-manifest-bytes N` | none on a local server, `4000000` on a shared one (env `NOVA_SERVE_MAX_DIFF_MANIFEST_BYTES`) | Largest `capsule.yaml` or `env.lock` that `GET /api/diff` and `GET /api/runs/{id}` read; larger is a 413. |
-| `--new-link` | off | Print a new single-use dashboard link for the server already running on `--port` (with `--topology`, a topology link too), then exit; nothing is started. A link works once, within 10 minutes. Run it with the server's `NOVAFABRIC_HOME`, as the same user; it exits `1` when nothing listens on the port or no server has used that home (**experimental**). |
+| `--new-link` | off | Print a new single-use dashboard link for the server already running on `--port` (with `--topology`, a topology link too), then exit; nothing is started. A link works once, within 10 minutes. Run it with the server's `NOVAFABRIC_HOME`, as the same user; it exits `1` when nothing listens on the port or no server has used that home. Each link is recorded in the dashboard audit log: `session.new_link`, or `issue_token` with `--scope` (**experimental**). |
 | `--scope read\|operate` | unset: the link holds `admin` | With `--new-link` only (else exit `2`): issue a token of that scope and make the link stand for it; the token's fingerprint is printed, and revoking it ends the session ([API reference](api-reference.md#browser-sessions-the-dashboard-link-and-its-cookie), **experimental**). |
 | `--end-sessions` | off | End every dashboard session and unused link of the server that uses this `NOVAFABRIC_HOME`, without restarting it, and revoke the `dashboard-link` tokens of scoped links and the `topology-viewer` tokens, then exit. The event streams and WebSockets those sessions opened are closed within 15 seconds (`NOVA_SERVE_STREAM_RECHECK_SECONDS`). Other tokens stay valid, and a stream opened with a token and no session stays open. Exits `1` when no server has used that home; not with `--new-link` (exit `2`) (**experimental**). |
 | `FORWARDED_ALLOW_IPS` (environment) | unset: no proxy is trusted | Addresses of the reverse proxies whose `X-Forwarded-Proto` / `X-Forwarded-For` `nova serve` believes. A TLS proxy on the same host needs `127.0.0.1`, or the session cookie is not marked `Secure` and redirects use `http`. |
@@ -16149,6 +16149,9 @@ with one line naming the file and the field — before the L25 fix it raised a b
 
 ### nova audit map
 
+`--data-dir DIR` / `-d` — a data root holding a `capsules/` directory (default: the capsules
+`nova capture` writes: `$NOVAFABRIC_CAPSULE_DIR`, else `$NOVAFABRIC_HOME/capsules`). `report`, `bundle` and `coverage` take it too.
+
 Map capsule evidence to a profile's regulatory controls and report coverage gaps. Exits 1
 if any required control has no evidence (with or without `--json`; releases up to v0.107.0
 always exited 0). The `seal_signature` evidence type means
@@ -16326,6 +16329,8 @@ nova audit report --format text
 **Options:**
 - `--output PATH` / `-o` — write the report to a file (default: stdout)
 - `--format [json-ld|text]` — output format (default: `json-ld`)
+- `--require-seal` — score only files a verifying seal covers (always so where sealing is configured)
+- `--data-dir DIR` / `-d` — as for [`nova audit map`](#nova-audit-map)
 
 ### nova audit verify
 
@@ -16374,6 +16379,9 @@ nova audit bundle --profile eu-ai-act-high-risk --output audit.zip
 ```
 
 **Options:** `--output PATH` / `-o` — output ZIP (default: `audit-bundle.zip`).
+`--data-dir DIR` / `-d` — as for [`nova audit map`](#nova-audit-map).
+`--require-seal` — score only files a verifying seal covers (always so where sealing is
+configured).
 `--allow-unsafe-skips` — include capsules the
 [redaction gate](#redaction-gate-of-the-capsule-exports) refuses.
 
@@ -16394,6 +16402,7 @@ nova audit coverage --profile eu-ai-act-high-risk --threshold 0.9
 ```
 
 **Options:** `--threshold FLOAT` — minimum required coverage score, 0.0–1.0 (default: `0.8`).
+`--data-dir DIR` / `-d` — as for [`nova audit map`](#nova-audit-map).
 `--require-seal` — score only files a verifying seal covers (always so where sealing is
 configured).
 
@@ -19222,6 +19231,10 @@ Further options: `--role TEXT` — the custodian's role; `--timestamp-ok / --no-
 anchor (FRE-902(14) point 4; check first with `nova verify --tsa-ca-bundle`, which must report
 `timestamp_trust=anchored` — an unanchored token is not trusted time); `--output, -o PATH` —
 output file (default: stdout).
+
+`--provenance` takes `novaseal-identity`, `oidc` or `operator_declared`; another value exits `2`.
+`--role` and `--provenance` describe the custodian, so without `--custodian` they are not
+recorded, and a note on stderr says so.
 
 ### nova evidence check-admissibility
 

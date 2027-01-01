@@ -738,9 +738,9 @@ route table in `src/novafabric/serve/authz.py`.* User-facing behaviour is in
 | `DELETE` | `/api/views/{view_id}` | `operate` | Remove one saved view; audited. |
 | `GET` | `/api/dashboards` | `read` | List dashboards and widgets under `$NOVAFABRIC_HOME/dashboards`; refused files are listed with the reason (ADR-0235). |
 | `GET` | `/api/dashboards/{dashboard_id}` | `read` | One dashboard (422 with the reason if the stored file is refused). |
-| `GET` | `/api/dashboards/{dashboard_id}/export` | `read` | The stored JSON, byte for byte. |
+| `GET` | `/api/dashboards/{dashboard_id}/export` | `read` | The stored JSON, byte for byte; **403** for a `read` or `audit` token when the cleaning for credentials below `admin` would change it (experimental). |
 | `GET` | `/api/dashboard-widgets/{widget_id}/data` | `read` | Run only the query stored in the widget file; the request carries no query text (ADR-0236 `ratio()` included). A capsule that cannot be indexed is left out and named in the optional `unusable_capsules` field. A capsule store the index cannot read is a 500 whose `detail` is `indexing the capsule store failed (details in the server log, error ref …)`. |
-| `GET` | `/api/dashboard-widgets/{widget_id}/export` | `read` | The stored widget JSON, byte for byte. |
+| `GET` | `/api/dashboard-widgets/{widget_id}/export` | `read` | The stored widget JSON, byte for byte; **403** as for a dashboard export (experimental). |
 | `POST` | `/api/dashboards/validate` | `read` | Dry run: the verdict and diff inputs; writes nothing. Body over 256 KiB is a 413; a body or document that does not decode (including an integer over 4,300 digits or a document nested more than 512 levels deep) is `ok: false` with the reason. So is a document whose stored (indented) form is over 2 MiB; `apply` refuses it with 422. A stored file over 2 MiB is not returned in `existing` (a warning says so), and a long refusal reason keeps its head and tail. |
 | `POST` | `/api/dashboards/apply` | `operate` | Validate then store atomically; 409 if the file changed since the preview digest; refuses `builtin`, symlinked targets, bad ids and undecodable JSON (422); audited as `dashboard_apply` whatever the outcome, an unexpected 500 included. |
 | `POST` | `/api/evidence/cart/preview` | `admin` | What an export of the cart would do (**experimental**); writes nothing. `capsules[]`: `run_id`, the `capsule_hash` and the predicate types (`statements`) that would be signed, files `left_out` because the seal does not cover them, and the `problem` when the export would refuse the capsule. `signing_key`: `action` `use` with its `key_id`, or `create` with the paths the new pair gets. Also `creates`, `appends_to`, `bundle_statements`, `unresolved`, the legal holds, `not_checked` (the export policy is evaluated only at the export) and `exportable`. Send `expect` back with the export to have it refused if anything differs. One export or preview at a time (429). |
@@ -1231,7 +1231,8 @@ mapping where text belongs, an exit code or duration past 64 bits, bytes (`!!bin
 long number, a `run_id` with an unpaired surrogate or one that is a list or a mapping) is listed
 the same way (under the name of its directory when that value is the `run_id`), and the server log
 names the field. `POST /v0/capsules` answers **400** for a `run_id` that is not
-a string.
+a string, and, with the S3 capsule store, for a capsule that does not fit in one commit object,
+before any file is uploaded *(experimental)*.
 
 **Large runs on `nova server`** *(works today)*. `POST /v0/evidence`, `POST /v0/replays`,
 `POST /v0/capsules/{run_id}/scores` and `GET /v0/runs/suggest-register` load capsule files whole, so
@@ -1278,6 +1279,17 @@ sends the final event, and answers **204** when the client comes back with `end`
 all four `/v0/replays` routes, as the console read `jobs-status` gives it below `admin`: its `error`
 reads `[REDACTED]`, and in the report an event carries, what comes from the run (errors, reasons,
 warnings, check details) reads `[REDACTED]` too, while types, verdicts, counts and digests stay.
+
+**Webhook delivery** *(experimental)*. Past `webhooks.queue_max` sends or retries waiting for one
+webhook, a further delivery ends `failed`; it can be redelivered.
+`POST /v0/webhooks/{hook_id}/deliveries/{delivery_id}/redeliver` answers **409** `not_redeliverable`
+for a delivery that is neither closed (`failed`, or `dropped` with its payload) nor left pending by a
+stopped process for over an hour, and for one whose payload the delivery log holds only in part
+(over 64 KiB); nothing is then sent.
+
+**De-provisioned identities** *(experimental)*. A credential whose subject SCIM de-provisioned is
+answered **401**. An OIDC token is also refused when its `sub` is no stored `userName` and every user
+with that `externalId` is deactivated or deleted.
 
 **SCIM lists** *(works today)*. `GET /scim/v2/Users` and `/scim/v2/Groups` are paged with `startIndex`
 (from 1) and `count` (RFC 7644, section 3.4.2.4). One answer holds at most 200 resources, also when
