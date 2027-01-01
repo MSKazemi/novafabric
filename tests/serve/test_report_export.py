@@ -7,8 +7,11 @@ format 422s, and the WeasyPrint-absent 501 degradation path.
 """
 from __future__ import annotations
 
+import asyncio
 import builtins
 import sqlite3
+import sys
+import types
 from pathlib import Path
 
 import pytest
@@ -178,6 +181,33 @@ def test_html_export_unaffected_when_weasyprint_system_libraries_are_missing(
     assert r.status_code == 200
     assert r.headers["content-disposition"].endswith('filename="throughput.html"')
     assert "<svg" in r.text
+
+
+def test_a_pdf_is_drawn_off_the_event_loop(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    on_loop: list[bool] = []
+
+    class _Html:
+        def __init__(self, string: str) -> None:
+            pass
+
+        def write_pdf(self) -> bytes:
+            try:
+                asyncio.get_running_loop()
+            except RuntimeError:
+                on_loop.append(False)
+            else:
+                on_loop.append(True)
+            return b"%PDF-1.7 stub"
+
+    monkeypatch.setitem(sys.modules, "weasyprint", types.SimpleNamespace(HTML=_Html))
+
+    r = client.get("/api/reports/throughput/export?format=pdf", headers=AUTH_HEADERS)
+
+    assert r.status_code == 200
+    assert r.content == b"%PDF-1.7 stub"
+    assert on_loop == [False]
 
 
 def test_pdf_happy_path_when_weasyprint_present(
