@@ -709,7 +709,9 @@ files aside together with it.
   A `nova capsule delete` or API delete is an ordinary delete: the restore brings the capsule
   back. A live capsule store that holds a newer capsule under a purged id is treated like any
   other data newer than the set. A restored PostgreSQL database may hold rows for a purged
-  run again; delete them there.
+  run again; delete them there. A manifest-only restore removes the same rows from its restored
+  `registry.db`. Its `nova-metadata-rebuild.db` lists what the bucket holds, and a purge deletes
+  nothing there.
   - **Shared runs.** Lineage and metadata rows stay when another capsule in a restored store has the
     purged `run_id`, as they did at the purge. If rows stay only because a capsule's manifest does
     not say which run it has, the `capsule-erasure-replay` step names that capsule and the restore

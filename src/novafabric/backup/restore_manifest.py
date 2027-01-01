@@ -25,6 +25,11 @@ from novafabric.backup._archive import (
     manifest_limits,
     open_set,
 )
+from novafabric.backup.coverage import (
+    CAPSULE_DIR_ORIGIN,
+    HOME_CAPSULE_TREES,
+    resolve_origin_root,
+)
 from novafabric.backup.models import (
     RestoreResult,
     RestoreStepResult,
@@ -40,6 +45,7 @@ from novafabric.backup.restore import (
     RestoreError,
     _CarriedHolds,
     _decision_logs_or_refuse,
+    _erased_since,
     _extract_members,
     _prepare_home,
     _refusal,
@@ -47,6 +53,7 @@ from novafabric.backup.restore import (
     _reject_misplaced_member,
     _reject_non_regular_members,
     _reject_unsafe_member,
+    _replay_capsule_erasures,
     _replay_destructions,
     _run_migrations,
     _stopped_restore,
@@ -158,7 +165,9 @@ def restore_manifest_backup(
     from novafabric.backup.coverage import default_audit_log_path
 
     log = decision_log_path or audit_log_path or default_audit_log_path()
-    _decision_logs_or_refuse(home, log)
+    decision_logs = _decision_logs_or_refuse(home, log)
+    # Read before anything is moved aside, which can take a log with it.
+    erased = _erased_since(set_path, manifest, decision_logs)
     moved: list[Path] = []
     moved_aside: Optional[Path] = None
     # Files are moved and written from here on: an error has to become a report.
@@ -185,6 +194,17 @@ def restore_manifest_backup(
             )
         )
         steps.append(_run_migrations(home))
+        # The set's registry snapshot is older than a purge: its rows of the run go again.
+        index_dbs = {m.path for m in home_members} & {"registry.db", "metadata.db"}
+        if erased and index_dbs:
+            stores = {home / name for name in HOME_CAPSULE_TREES} | {
+                resolve_origin_root(CAPSULE_DIR_ORIGIN, home)
+            }
+            steps.append(
+                _replay_capsule_erasures(
+                    home, sorted(erased), index_dbs, is_pg=False, stores=sorted(stores)
+                )
+            )
 
         # --- 5. verify every pinned chain head against the live bucket -----------
         steps.append(_verify_chains(adapter, listing))
@@ -228,6 +248,7 @@ def restore_manifest_backup(
             steps,
             home=home,
             carried=_CarriedHolds({}),
+            purged=bool(erased),
             decision_log=log,
             record_log=audit_log_path or default_audit_log_path(),
             set_taken_at=(

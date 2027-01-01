@@ -972,6 +972,9 @@ def drop_index_rows(
         for store in stores
         if store.is_dir()
         for i in ids
+        # A capsule folder has a plain name. Another id, as a damaged record can hold,
+        # would make an unrelated directory the "store" and fail every id's removal.
+        if Path(i).name == i and i != ".." and "\0" not in i
     ]
     known = RunIdDirs(entries)
     kept, doubt = known.kept(entries), known.in_doubt(entries)
