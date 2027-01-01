@@ -37,9 +37,9 @@ from novafabric.trust.novaseal.capsule_verify import named_files, uncovered_file
 
 BINDING_PREDICATE_TYPE = "https://novafabric.io/criterion-binding/v0"
 
-#: evidence_type → capsule-relative file evidencing it (mirrors the audit
-#: engine's checkers; a binding is only emitted when the file exists — and, for
-#: ``seal_signature``, only when the seal verifies)
+#: evidence_type → capsule-relative file evidencing it. A file is cited only when the
+#: audit engine's checker counts it — a record in it, and for ``seal_signature`` a
+#: seal that verifies — so a binding never claims more than the audit does.
 _OPERATION = "evidence binding"
 
 _EVIDENCE_FILES: dict[str, str] = {
@@ -208,13 +208,16 @@ def build_bindings(
             if req.evidence_type == "pii_scan" and not held("pii_scan"):
                 continue  # compliance-privacy-04: the PII manifest, parsed
             ref = ref_for(rel)  # first: it refuses a linked stream
-            if (
-                control.asks_about == "evaluation"
-                and req.evidence_type == "model_calls"
-                and not held("answered_model_calls")
-            ):
+            if ref is None:
                 continue
-            if ref is not None and rel not in uncovered:
+            # Capture creates streams empty: a file that holds no record shows nothing.
+            if req.evidence_type not in ("pii_scan", "seal_signature"):
+                evidence_type = req.evidence_type
+                if control.asks_about == "evaluation" and evidence_type == "model_calls":
+                    evidence_type = "answered_model_calls"
+                if not held(evidence_type):
+                    continue
+            if rel not in uncovered:
                 refs.append(ref)
         if wanted and len(refs) == wanted:
             status: Literal["satisfied", "partial", "unsatisfied"] = "satisfied"
