@@ -26,7 +26,7 @@ const KEPT: Record<string, Record<string, string>> = {
   'components/capsule/CapsuleInspector.tsx': { setPickerRuns: RETRY },
   'components/dashboard/ConnectPanel.tsx': { setConnection: 'the credential being tried' },
   'components/dashboard/DashboardApp.tsx': {
-    setConnection: 'the credential; a refused one clears it', setServerInfo: 'version and address; signing out clears them',
+    setServerInfo: 'version and address; signing out clears them',
   },
   'components/dashboard/dashboards/DashboardEditor.tsx': {
     setSaved: ACTION, setText: 'a file the reader chose', setVerdictInput: "the reader's own text",

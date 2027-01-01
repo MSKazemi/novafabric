@@ -272,7 +272,8 @@ describe('from a call to its recorded event', () => {
     setUrl('lineage_focus=run:r1&lineage_zoom=call');
     const onInvestigate = vi.fn();
     renderExplorer(SMALL, { onInvestigate });
-    const link = await screen.findByRole('link', { name: 'Open event of call tc-1' });
+    // jsdom joins the visible word and the hidden rest of the name without the space.
+    const link = await screen.findByRole('link', { name: /^Open ?event of call tc-1$/ });
     const href = new URLSearchParams(link.getAttribute('href')!.split('?')[1]);
     expect([href.get('tab'), href.get('run'), href.get('view'), href.get('event')])
       .toEqual(['runs', 'r1', 'events', 'tool:tc-1']);
