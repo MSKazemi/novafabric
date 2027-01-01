@@ -1123,6 +1123,11 @@ upstream provider, recording every request/response pair as a
 Use when the client cannot import Python hooks — Claude Code, Cursor,
 Continue.dev, or any Node/Go/Rust agent that uses a `*_BASE_URL` env var.
 
+Replies are read in the OpenAI (`chat.completions`, Responses) and Anthropic shapes. A call to
+another API gets an entry without the reply text and token counts, and may lack the prompt.
+With Ollama's own API, `/api/chat` keeps the messages and `/api/generate` does not keep the
+prompt.
+
 ```bash
 # Terminal 1 — start the proxy
 nova api-proxy \

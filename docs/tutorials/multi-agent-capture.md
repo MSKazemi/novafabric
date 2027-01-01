@@ -95,6 +95,12 @@ own capsule for its process — so you get three directories in all. The proxy's
 the recorded calls: it has no `capsule.yaml`, so `nova validate` calls it an incomplete
 capsule.
 
+The proxy reads requests and replies in the OpenAI and Anthropic shapes. For a call to
+Ollama's own API it records the model name and that the call happened, but not the reply
+text or the token counts: `/api/chat` keeps the messages, `/api/generate` not even the
+prompt. To have all of it, point the agent at Ollama's OpenAI-compatible `/v1` endpoint
+through the proxy.
+
 ---
 
 ## Linking capsules: parent/child (primitive shipped — ADR-0039)
