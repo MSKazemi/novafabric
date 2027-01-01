@@ -59,6 +59,7 @@ from novafabric._capsule_fs import (
     read_required_capsule_member,
     remove_capsule_file,
     replace_capsule_file,
+    sha256_required_capsule_file,
 )
 from novafabric._lines import parse_jsonl_text, split_lines
 
@@ -560,17 +561,18 @@ def verify_media_blobs(capsule_dir: Path) -> list[str]:
         # blob_ref comes from the capsule: opened inside it only, never through
         # a link and never a FIFO (a present-but-unusable blob is an error).
         try:
-            blob = read_required_capsule_file(
+            # Hashed in pieces: the size of a received capsule's blob is not ours to trust.
+            digest = sha256_required_capsule_file(
                 capsule_dir, blob_ref, operation="media integrity check"
             )
         except CapsuleRequiredFileError as exc:
             errors.append(f"{where}: unusable media blob: {blob_ref} ({exc.reason})")
             continue
-        if blob is None:
+        if digest is None:
             errors.append(f"{where}: missing media blob: {blob_ref}")
             continue
         recorded = media.get("content_hash")
-        actual = "sha256:" + hashlib.sha256(blob).hexdigest()
+        actual = "sha256:" + digest
         if recorded != actual:
             errors.append(
                 f"{where}: media blob integrity error: {blob_ref} "

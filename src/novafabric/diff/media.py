@@ -77,6 +77,10 @@ MIN_LOW_FREQUENCY_COMPONENTS = 4
 #: the caller's data — but it is reported with every pair so the call can be disagreed with.
 DEFAULT_HAMMING_THRESHOLD = 10
 
+#: The largest stored blob the perceptual comparison reads into memory. Capture stores
+#: 10 MiB a part by default; a capsule from elsewhere may name a file of any size.
+MAX_BLOB_BYTES = 64 * 1024 * 1024
+
 MediaVerdict = Literal["identical", "near-duplicate", "changed", "added", "removed"]
 
 #: A decoder turns raw bytes into ``(width, height, greyscale_pixels)``. Injected so this package
@@ -264,7 +268,9 @@ def _blob_bytes(capsule_dir: Path, part: dict[str, Any]) -> bytes | None:
     # blob_ref comes from the capsule: an absolute path, a ``..`` or a link must
     # not make the diff read a file outside it (novafabric._capsule_fs).
     try:
-        return read_capsule_file(capsule_dir, blob_ref, operation="nova diff")
+        return read_capsule_file(
+            capsule_dir, blob_ref, max_bytes=MAX_BLOB_BYTES, operation="nova diff"
+        )
     except (ValueError, OSError, CapsuleEntryError):
         return None
 
@@ -281,7 +287,10 @@ def _perceptual_pair(
     raw_a, raw_b = _blob_bytes(capsule_a, part_a), _blob_bytes(capsule_b, part_b)
     if raw_a is None or raw_b is None:
         missing = "A" if raw_a is None else "B"
-        return None, f"no stored bytes for side {missing} (blob_ref absent or file missing)"
+        return None, (
+            f"no stored bytes for side {missing} (blob_ref absent or file missing, "
+            "unreadable or over 64 MiB)"
+        )
     try:
         _, _, pixels_a = decoder(raw_a)
         _, _, pixels_b = decoder(raw_b)

@@ -11268,7 +11268,8 @@ than left implicit.
 one is unavailable, `--perceptual` exits `2` rather than returning exact-only results — that
 would report "no near-duplicates" about a check that never ran. A pair that could not be
 compared stays `changed` and carries the reason in `perceptual_unavailable`; it is never
-promoted to `near-duplicate` on missing evidence.
+promoted to `near-duplicate` on missing evidence. A stored blob over 64 MiB is not read for this
+comparison.
 
 ⚠ **An image with too little low-frequency structure is not compared perceptually.** A flat
 fill or a purely high-frequency pattern hashes like every other one, so any answer would be a
