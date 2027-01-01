@@ -76,14 +76,21 @@ def test_urllib3_stream_delivers_what_was_read_and_then_fails(amt: int | None) -
     assert not is_fp_closed(reply._fp)
 
 
-def test_urllib3_read_hands_out_one_recorded_piece_at_a_time() -> None:
+def test_urllib3_read_fills_the_amount_across_recorded_pieces() -> None:
     reply = _urllib3(PIECES)
 
-    assert reply.read(10240) == PIECES[0]
-    assert reply.read(4) == PIECES[1][:4]
-    assert reply.read1() == PIECES[1][4:]
+    assert reply.read(16) == b"".join(PIECES)[:16]
+    assert reply.read1() == PIECES[1][5:]
     with pytest.raises(ProtocolError):
         reply.read(1)
+
+
+def test_urllib3_read_returns_what_is_left_when_asked_for_more() -> None:
+    reply = _urllib3(PIECES)
+
+    assert reply.read(10240) == b"".join(PIECES)
+    with pytest.raises(ProtocolError):
+        reply.read(10240)
 
 
 def test_urllib3_reading_everything_fails() -> None:

@@ -883,6 +883,22 @@ def _amount(args: tuple[Any, ...], kwargs: dict[str, Any]) -> Any:
     return args[0] if args else kwargs.get("amt")
 
 
+def _delivered_all(response: Any) -> bool:
+    """Whether a reply of known length has handed out all of it. The read that takes the
+    last byte closes the connection's file, so ``while not raw.isclosed()`` never makes
+    the empty read that otherwise marks the end."""
+    try:
+        decoder = getattr(response, "_decoder", None)
+        return (
+            getattr(response, "length_remaining", None) == 0
+            # urllib3 2 can still hold decoded bytes of a compressed body.
+            and not len(getattr(response, "_decoded_buffer", b""))
+            and not getattr(decoder, "has_unconsumed_tail", False)
+        )
+    except Exception:  # noqa: BLE001 -- capture must never fail the workload
+        return False
+
+
 @functools.lru_cache(maxsize=16)
 def _copying_class(base: type) -> type:
     """*base* with body-reading methods that report to the instance's ``_Reads``.
@@ -898,7 +914,7 @@ def _copying_class(base: type) -> type:
         reads.mode(self, args, kwargs)
         reads.copy(data)
         amt = _amount(args, kwargs)
-        if amt is None or (amt != 0 and not data):
+        if amt is None or (amt != 0 and not data) or _delivered_all(self):
             reads.end(exhausted=True)
         return data
 
@@ -907,7 +923,7 @@ def _copying_class(base: type) -> type:
         data = reads.reading(lambda: base.read1(self, *args, **kwargs))  # type: ignore[attr-defined]
         reads.mode(self, args, kwargs)
         reads.copy(data)
-        if not data and _amount(args, kwargs) != 0:
+        if (not data and _amount(args, kwargs) != 0) or _delivered_all(self):
             reads.end(exhausted=True)
         return data
 

@@ -1231,10 +1231,13 @@ def _urlopen_arguments(
 
 
 def _cut_urllib3_class(chunks: list[bytes], reason: str) -> type:
-    """``HTTPResponse`` for a body that is only the start of the reply: each read hands
-    out at most one recorded piece, and asking for more raises as a broken connection
-    does. urllib3's own ``read(amt)`` fills *amt* to the end of the body and closes,
-    which would end a cut reply like a whole one."""
+    """``HTTPResponse`` for a body that is only the start of the reply: a read past it
+    raises as a broken connection does. urllib3's own ``read(amt)`` fills *amt* to the
+    end of the body and closes, which would end a cut reply like a whole one.
+
+    ``read(amt)`` fills *amt* as on the network, across recorded pieces: the pieces are
+    cut at character boundaries, not where the reads of the captured run ended.
+    ``read1`` and ``stream`` hand out one recorded piece at a time."""
     from urllib3 import HTTPResponse
     from urllib3.exceptions import ProtocolError
 
@@ -1255,7 +1258,12 @@ def _cut_urllib3_class(chunks: list[bytes], reason: str) -> type:
         def read(self, amt: int | None = None, *args: Any, **kwargs: Any) -> bytes:
             if amt is None or amt < 0:  # everything, which nobody recorded
                 raise ProtocolError(reason)
-            return self._nf_take(amt)
+            pieces = [self._nf_take(amt)]
+            wanted = amt - len(pieces[0])
+            while wanted > 0 and left:
+                pieces.append(self._nf_take(wanted))
+                wanted -= len(pieces[-1])
+            return b"".join(pieces)
 
         def read1(self, amt: int | None = None, *args: Any, **kwargs: Any) -> bytes:
             return self._nf_take(amt)
