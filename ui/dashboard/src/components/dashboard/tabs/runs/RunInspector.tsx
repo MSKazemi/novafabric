@@ -43,6 +43,7 @@ import SealInvalidBadge from './SealInvalidBadge';
 import SealStatusNotice from '../../../ui/SealStatusNotice';
 import LoadError from '../../../ui/LoadError';
 import { shortId } from '../../../../lib/shortId';
+import { textList } from '../../../../lib/runUtils';
 import EmptyState from '../../../ui/EmptyState';
 import OperationStatus from '@/components/ui/OperationStatus';
 import CliEquivalent from '../../../ui/CliEquivalent';
@@ -219,8 +220,8 @@ export default function RunInspector({
           {(() => {
             const manifest = capsule.manifest as Record<string, unknown>;
             const capsuleType = manifest.capsule_type as string | undefined;
-            const parentRunId = manifest.parent_run_id as string | undefined;
-            const workerRunIds = manifest.worker_run_ids as string[] | undefined;
+            const [parentRunId] = textList(manifest.parent_run_id);
+            const workerRunIds = textList(manifest.worker_run_ids);
 
             if (capsuleType === 'worker' && parentRunId) {
               const parentRun = runs?.find(r => r.run_id === parentRunId) ?? null;
@@ -248,7 +249,7 @@ export default function RunInspector({
               );
             }
 
-            if (capsuleType === 'parent' && workerRunIds && workerRunIds.length > 0) {
+            if (capsuleType === 'parent' && workerRunIds.length > 0) {
               return (
                 <ValidateDistributedBlock runId={capsule.run_id} capsulePath={capsule.capsule_path} workerCount={workerRunIds.length} runs={runs ?? []} workerRunIds={workerRunIds} onJump={(r) => { const found = runs?.find(x => x.run_id === r); if (found) onSelect(found); }} />
               );

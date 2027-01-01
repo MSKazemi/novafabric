@@ -3,11 +3,12 @@
  * any JSON value. The run list, Home and the comparison screens call array methods
  * on `command` and draw the other fields as text.
  */
+import { render, screen } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { api, setConnection } from '@/lib/api';
+import RunInspector from '@/components/dashboard/tabs/runs/RunInspector';
+import { api, setConnection, type FullCapsule, type RunSummary } from '@/lib/api';
 import { drawableRun, runLabel } from '@/lib/runUtils';
-import type { RunSummary } from '@/lib/api';
 
 const odd = (fields: Record<string, unknown>) =>
   ({ run_id: 'run-odd-fields', ...fields }) as unknown as RunSummary;
@@ -54,5 +55,29 @@ describe('the run lists', () => {
   it('answer summaries that can be drawn', async () => {
     expect((await api.listRuns()).runs[0].command).toEqual(['python train.py']);
     expect((await api.searchRuns()).items[0].command).toEqual(['python train.py']);
+  });
+});
+
+describe('the run detail', () => {
+  const show = (manifest: Record<string, unknown>) => {
+    const run = drawableRun(odd({}));
+    return render(
+      <RunInspector
+        selected={run} capsule={{ manifest, capsule_path: '/c' } as unknown as FullCapsule}
+        detailError={null} runs={[run]} isDistributed detailView="children" setDetailView={() => {}}
+        replayResult={null} secretsState={null} forensicsState={null} childrenState={null}
+        onSelect={() => {}} onAction={() => {}}
+      />,
+    );
+  };
+
+  it('lists a worker id that is a text, not a list', () => {
+    show({ capsule_type: 'parent', worker_run_ids: 'run-2' });
+    expect(screen.getByText('1 worker')).toBeInTheDocument();
+  });
+
+  it('shows a parent id that is a number', () => {
+    show({ capsule_type: 'worker', parent_run_id: 7 });
+    expect(screen.getByText('Parent run:')).toBeInTheDocument();
   });
 });

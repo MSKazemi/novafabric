@@ -1,8 +1,8 @@
 import type { RunSummary } from './api';
 import { plainText } from './traceUtils';
 
-/** A manifest's command as the console draws it: the record can hold any JSON value. */
-export const commandWords = (command: unknown): string[] =>
+/** A manifest list of texts (a command, worker ids): the record can hold any JSON value. */
+export const textList = (command: unknown): string[] =>
   [command ?? []].flat().map(w => (typeof w === 'string' ? w : JSON.stringify(w)));
 
 const oneValue = <T,>(v: T) => (typeof v === 'object' ? null : v) as T;
@@ -10,7 +10,7 @@ const oneValue = <T,>(v: T) => (typeof v === 'object' ? null : v) as T;
 /** A run summary repeats the manifest; without an index the server passes it on as it is. */
 export const drawableRun = (r: RunSummary): RunSummary => ({
   ...r,
-  command: commandWords(r.command),
+  command: textList(r.command),
   status: plainText(r.status) ?? null,
   duration_ms: oneValue(r.duration_ms),
   exit_code: oneValue(r.exit_code),

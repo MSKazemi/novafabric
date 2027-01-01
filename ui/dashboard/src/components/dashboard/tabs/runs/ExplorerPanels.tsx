@@ -28,7 +28,7 @@ import { CaptureIncompleteBadge, isCaptureIncomplete } from './CaptureIncomplete
 import { callCountText, callGapReason } from './captureGaps';
 import SkippedLineageNote from './SkippedLineageNote';
 import { totalOf } from './runPages';
-import { commandWords } from '../../../../lib/runUtils';
+import { textList } from '../../../../lib/runUtils';
 import SealInvalidBadge from './SealInvalidBadge';
 import SealStatusNotice from '../../../ui/SealStatusNotice';
 import LoadError from '../../../ui/LoadError';
@@ -75,7 +75,7 @@ export function CapsuleSummary({
   const mutating = pick<number>('mutating_tool_count') ?? 0;
   const gaps = capsule.capture_gaps ?? run.capture_gaps;
   const gapReason = callGapReason(gaps);
-  const command = commandWords(run.command?.length ? run.command : m.command);
+  const command = textList(run.command?.length ? run.command : m.command);
   // Never a token-bearing link, even if start-up left ?token= in the address bar (#278).
   const link = typeof window === 'undefined' ? '' : shareableUrl(window.location.href);
   // Disabled, with the reason and the CLI equivalent, only when /api/version
