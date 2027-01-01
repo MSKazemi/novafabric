@@ -13983,7 +13983,8 @@ is `;`, any spaces and then one word of eight characters or more is replaced wit
 From `v31` (experimental) the rest after a quoted `'sk-'` is also replaced when `:`, `=`, `>` or a bracket follows
 it, and so is a rest that starts like an English ending and goes on (`sk-ab's-abcd`; `sk-learn's-style` and
 `sk-image's-based` stay). What stays readable: a rest of up to seven letters when no key character stands between
-`sk-` and the apostrophe (`'sk-'prod`, `sk-'word'`), and an ending that stands alone (`sk-ab's`, `sk-ab'll`).
+`sk-` and the apostrophe (`'sk-'prod`, `sk-'word'`), and an ending that stands alone (`sk-ab's`, `sk-ab'll`). Such a rest also stays when the part before the
+apostrophe ends in `-` or `_` and is too short to be read as a key (`sk-a-'abcd`, `sk-_'abcdefg`).
 From `v32` (experimental) the line is also replaced when such a rest holds a word such as `key`, `token`, `secret`
 or `pwd` and `:`, `=`, `>` or a bracket follows it; it was read as a key name and stayed.
 Also from `v30`, a line holding an `sk-` key split by an apostrophe, as described above, is replaced whole by one
