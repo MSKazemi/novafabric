@@ -206,10 +206,19 @@ def _request_key(record: Mapping[str, Any]) -> str:
     )
 
 
+#: Token counts of a reply. The wire copies written before ADR-0305 hold zeros.
+_TOKEN_COUNT_KEYS = ("gen_ai.usage.input_tokens", "gen_ai.usage.output_tokens")
+
+
 def _is_wire_shaped(record: Mapping[str, Any]) -> bool:
-    """The pre-ADR-0305 wire record: no response, no SDK markers, no error."""
+    """The pre-ADR-0305 wire record: no response, no SDK markers, no error.
+
+    A record that counts tokens had a response. An imported trace can state them and
+    nothing else of the reply, and must not be read as a copy of another call."""
     ext = _ext(record)
     if _API_SURFACE_EXT in ext:
+        return False
+    if any(record.get(key) for key in _TOKEN_COUNT_KEYS):
         return False
     if record.get("gen_ai.response.choices"):
         return False
@@ -529,6 +538,9 @@ def role_projection(record: Mapping[str, Any]) -> dict[str, Any]:
         parsed = _parse_ts(record.get(key))
         if parsed is not None:
             slim[key] = parsed.isoformat()
+    for key in _TOKEN_COUNT_KEYS:
+        if record.get(key):
+            slim[key] = True
     if record.get("gen_ai.response.choices"):
         slim["gen_ai.response.choices"] = True
     for key in ("gen_ai.response.id", "error", "nova.streaming",
