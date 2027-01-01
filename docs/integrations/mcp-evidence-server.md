@@ -189,7 +189,8 @@ valid JSON is left out, as `nova replay` leaves it out: the answer then counts s
 in `skipped_lines`, and every mode carries the note `call_lines_not_read`, because a blocker that
 the lost call would have caused cannot be seen. `exact` also carries it as a blocker, because
 `nova replay --mode exact` finds such a capsule not eligible. It also finds a capsule whose
-manifest says calls may not have been captured not eligible (blocker `calls_not_captured`).
+manifest says calls may not have been captured not eligible (blocker `calls_not_captured`), and one
+whose `capture-health.json` counts a model or tool call as not recorded, or cannot be read.
 `semantic` carries the note
 `no_score_fewer_than_two_responses`, or `no_score_no_response_text` when no recorded response has
 text (tool-call-only turns), when a replay could give no similarity score. Its seal check is `nova replay`'s own,

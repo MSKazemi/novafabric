@@ -140,6 +140,9 @@ def test_no_private_or_secret_material_reaches_the_published_files() -> None:
         text = (SPACE / name).read_text()
         for digest in known:
             text = text.replace(digest, "DIGEST")
+        # The two public paper pages; any other ``papers/`` path still fails below.
+        for paper in ("2609.12582", "2610.34594"):
+            text = text.replace(f"https://huggingface.co/papers/{paper}", "PAPER-PAGE")
         assert scan_text_rule_ids(text) == [], name
         for needle in ("/home/", "/tmp/", "/Users/", ".claude", "design/",
                        "HF_TOKEN", "BEGIN ", "PRIVATE KEY", "Bearer ", "papers/"):
