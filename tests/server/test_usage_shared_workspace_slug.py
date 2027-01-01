@@ -62,7 +62,7 @@ def _seen(db: Path, *, shared: bool) -> dict[str, str]:
     config = ServerConfig(
         db_path=str(db),
         insecure_no_auth=True,
-        allow_shared_capsule_store=True,
+        i_accept_shared_capsule_store=True,
         rate_limits=RateLimitsConfig(enabled=False),
     )
     client = TestClient(create_app(config), base_url="http://127.0.0.1")
