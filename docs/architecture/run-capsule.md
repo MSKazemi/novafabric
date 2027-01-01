@@ -664,7 +664,9 @@ as the name of a Kubernetes object in `secret.secretName` or a time in `token.ex
   `wget --password x`, …): `-p` and `-u` mean other things to most tools, so no general rule is
   safe; a `curl` or `mysql` password of digits only (it reads as a `uid:gid` or a port) or of
   fewer than 3 characters, and one given as separate list items (`["curl", "-u", "user:pass"]`
-  as a structure, not as text);
+  as a structure, not as text), or one that follows a `|` on the same command line, for `mysql` and
+  `mariadb` also a `;` or `&`, even inside quotes;
+- a `Cookie` header in which a part without `=` or an empty part stands before the other values;
 - a `.pgpass` entry that names another port, or port `*` after a host name without a dot: five
   fields with colons are too common a shape (an AWS ARN with `*` fields is one);
 - a `…_PASS`, `…_PWD` or `…SIGNING_KEY` value that is lower-case letters only, digits only, shorter

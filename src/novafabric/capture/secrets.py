@@ -427,7 +427,7 @@ _TELEGRAM = (
 # An incoming-webhook URL is the credential: whoever has its path can post. The host stays.
 _WEBHOOK_URL = (
     r"(?:hooks\.slack(?:-gov)?\.com/(?:services|workflows|triggers)/"
-    r"|discord(?:app)?\.com/api/webhooks/"
+    r"|discord(?:app)?\.com/api(?:/v[0-9]{1,2})?/webhooks/"
     r"|webhook\.office\.com/webhookb2/|outlook\.office(?:365)?\.com/webhook(?:b2)?/)"
     r"""([^\s"'<>?#\[\\]{16,}+)"""
 )
@@ -896,22 +896,30 @@ _SPLIT_BEARER = (
 # no digit, `+`, `/`, `=` or second capital.
 _BASIC_AUTH = (
     r"(?=(?i:authorization|basic))"
-    r"(?:(?i:authorization)\\{0,8}[\"']?\s{0,8}[:=,]?\s{0,8}(?:\\{0,8}[\"'])?(?i:basic)[ \t]{1,8}"
+    r"(?:(?i:authorization)\\{0,8}[\"']?\]?\s{0,8}[:=,]?\s{0,8}"
+    r"(?:b?\\{0,8}[\"'])?(?i:basic)[ \t]{1,8}"
     r"|\A(?i:basic)[ \t]{1,8}(?=[A-Za-z0-9+/]{8,}+={0,2}\Z))"
     r"(?=[A-Za-z0-9+/][A-Za-z0-9+/]*[0-9+/=A-Z])([A-Za-z0-9+/]{8,}+={0,2})"
 )
 # The cookies of a `Cookie` or `Set-Cookie` header, when one of them holds 8 characters or
 # more. The whole list goes: which of them is the session is not known. A template
 # (`${SID}`, `{sid}`, `<sid>`) and a masked value are left.
-_COOKIE_NAME = r"[A-Za-z0-9_.\-]{1,128}"
+_COOKIE_NAME = r"[A-Za-z0-9_.\-%~!+^]{1,128}"
 _COOKIE_VALUE = r"""[^;\s"'\\\[\]<{$]"""
-_COOKIE_PAIR = rf"{_COOKIE_NAME}={_COOKIE_VALUE}"
+#: A value may stand in double quotes (RFC 6265), as they are or escaped.
+_COOKIE_QUOTE = r'''(?:\\{0,8}")'''
+_COOKIE_PAIR = rf"{_COOKIE_NAME}={_COOKIE_QUOTE}?{_COOKIE_VALUE}"
+_COOKIE_ITEM = (
+    rf"""{_COOKIE_NAME}=(?:{_COOKIE_QUOTE}[^;,\s"'\\]++{_COOKIE_QUOTE}|[^;\s"'\\]*+)"""
+)
 _COOKIE = (
     # The word ends there: `cookie_secret=…` and `cookies=…` are names of their own.
     r"(?=(?i:set-cookie|cookie))(?i:(?:set-)?cookie)(?![A-Za-z0-9_.\-])"
-    r"\\{0,8}[\"']?\s{0,8}[:=]?\s{0,8}(?:\\{0,8}[\"'])?"
-    rf"(?=(?:{_COOKIE_PAIR}{{0,7}};[ \t]?){{0,16}}{_COOKIE_PAIR}{{8}})"
-    rf"""({_COOKIE_NAME}=[^;\s"'\\]*+(?:;[ \t]?{_COOKIE_NAME}(?:=[^;\s"'\\]*+)?)*+)"""
+    # `Cookie: …`, `headers["Cookie"] = "…"`, and a name and value listed as a pair.
+    r"(?:\\{0,8}[\"']\]?\s{0,8},\s{0,8}b?\\{0,8}[\"']"
+    r"|\\{0,8}[\"']?\]?\s{0,8}[:=]?\s{0,8}(?:b?\\{0,8}[\"'])?)"
+    rf"(?=(?:{_COOKIE_PAIR}{{0,7}}{_COOKIE_QUOTE}?;[ \t]?){{0,16}}{_COOKIE_PAIR}{{8}})"
+    rf"({_COOKIE_ITEM}(?:;[ \t]?(?:{_COOKIE_ITEM}|{_COOKIE_NAME}))*+)"
 )
 
 # A password given to a command. Only the password is replaced. The word of the command must

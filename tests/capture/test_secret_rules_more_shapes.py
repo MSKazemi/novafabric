@@ -53,6 +53,15 @@ def test_a_bare_key_is_masked_in_a_capsule_and_in_a_bundle(rule: str) -> None:
         ("Cookie: ", "a=b; session=" + _A[:20], "", "cookie-header"),
         ("Set-Cookie: ", "sid=" + _A[:20] + "; Path=/; HttpOnly", "", "cookie-header"),
         ('curl --cookie "', "sid=" + _A[:20], '" http://h/', "cookie-header"),
+        ("Cookie: ", 'session="' + _A[:20] + '"', "", "cookie-header"),
+        ("Cookie: ", 'a="1"; my%20s=' + _A[:20], "", "cookie-header"),
+        ('["cookie", "', "session=" + _A[:20], '"]', "cookie-header"),
+        ('headers["Cookie"] = "', "session=" + _A[:20], '"', "cookie-header"),
+        ('headers["Authorization"] = "Basic ', "dXNlcjpwYXNz" + "d29yZA==", '"',
+         "basic-auth-header"),
+        ("b'authorization', b'Basic ", "dXNlcjpwYXNz" + "d29yZA==", "'", "basic-auth-header"),
+        ("https://discord.com/api/v10/webhooks/", "1234567890/" + _A[:60], "",
+         "webhook-url-secret"),
     ],
 )
 def test_only_the_secret_part_is_replaced(
