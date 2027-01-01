@@ -88,6 +88,7 @@ from novafabric._safe_path import file_is_there, fsync_dir, leads_through_broken
 from novafabric._sqlite_util import read_database, refuse_database_in_sealed_capsule
 from novafabric._stored_record import text_or_bytes
 from novafabric.backup._archive import open_set
+from novafabric.backup.access_replay import replay_removed_access
 from novafabric.backup.coverage import (
     AUDIT_ARC,
     CAPSULE_DIR_ARC,
@@ -679,6 +680,8 @@ def restore_backup(
 
         # --- 4. migrations to head ----------------------------------------------
         steps.append(_run_migrations(home))
+        if any(m.path == "registry.db" for m in restorable):
+            steps.extend(_replay_access_removals(home, moved_aside, manifest.created_at))
         index_dbs = {m.path for m in restorable} & {"registry.db", "metadata.db"}
         if erased and (index_dbs or is_pg):
             stores = {home / name for name in HOME_CAPSULE_TREES} | {
@@ -1423,6 +1426,38 @@ def _replay_capsule_erasures(
             "them there"
         )
     return RestoreStepResult(name=name, ok=True, detail=detail)
+
+
+def _replay_access_removals(
+    home: Path, moved_aside: Optional[Path], set_taken_at: str
+) -> list[RestoreStepResult]:
+    """Keep the keys, tokens and users that were removed since the set was taken removed.
+
+    Read from the registry this restore replaced, from those that earlier restores moved
+    aside, and from the deployment's present one (a restore into another directory).
+    """
+    from novafabric._paths import nova_home  # noqa: PLC0415
+    from novafabric.registry.store import get_db_path  # noqa: PLC0415
+
+    target = home / "registry.db"
+    replaced = [moved_aside / "registry.db"] if moved_aside is not None else []
+    replaced += [get_db_path(), nova_home() / "registry.db"]
+    # _decision_logs_or_refuse listed these directories before anything was changed.
+    earlier = [
+        aside / "registry.db" for root in (home, nova_home()) for aside in _aside_dirs(root)
+    ]
+    sources: dict[str, Path] = {}
+    for db in (*replaced, *earlier):
+        if file_is_there(db) and os.path.realpath(db) != os.path.realpath(target):
+            sources.setdefault(os.path.realpath(db), db)
+    current = next(
+        (sources[os.path.realpath(db)] for db in replaced if os.path.realpath(db) in sources),
+        None,
+    )
+    step = replay_removed_access(
+        target, list(sources.values()), current=current, set_taken_at=set_taken_at
+    )
+    return [] if step is None else [step]
 
 
 def _new_aside_dir(home: Path) -> Path:

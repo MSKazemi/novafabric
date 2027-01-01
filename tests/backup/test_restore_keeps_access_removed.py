@@ -1,0 +1,86 @@
+"""A restore does not give back access that was removed since the set was taken.
+
+The set's ``registry.db`` replaces the one a server keeps its API keys, token revocations and
+SCIM users in, so without a replay a revoked key works again.
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import pytest
+
+from novafabric.backup import create_backup, restore_backup
+from novafabric.registry.store import get_connection, init_schema
+from novafabric.server import api_keys, offline_revocations, rbac_store, scim_store, workspace_store
+
+
+@pytest.fixture()
+def home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    monkeypatch.setattr("novafabric.backup.create.load_signing_profile", lambda: None)
+    monkeypatch.delenv("NOVAFABRIC_CAPSULE_DIR", raising=False)
+    monkeypatch.delenv("NOVAFABRIC_DB_PATH", raising=False)
+    monkeypatch.setenv("NOVAFABRIC_AUDIT_LOG_PATH", str(tmp_path / "audit.jsonl"))
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setenv("NOVAFABRIC_HOME", str(home))
+    conn = get_connection(home / "registry.db")
+    init_schema(conn)
+    conn.commit()
+    conn.close()
+    return home
+
+
+@pytest.mark.parametrize("elsewhere", [False, True], ids=["in-place", "another-directory"])
+def test_what_was_removed_since_the_set_stays_removed(home: Path, elsewhere: bool) -> None:
+    db = home / "registry.db"
+    revoked, record = api_keys.create_key("mallory", ["writer"], actor="t", db_path=db)
+    rotated, old = api_keys.create_key("ci", ["writer"], actor="t", db_path=db)
+    gone = scim_store.create_user("mallory", db_path=db)
+    idle = scim_store.create_user("carol", db_path=db)
+    account = workspace_store.create_service_account("robot", "", "t", db_path=db)
+    rbac_store.assign_role("eve", "admin", "t", db_path=db)
+    rbac_store.assign_role("root", "admin", "t", db_path=db)
+    archive = create_backup(home.parent / "set.tar.gz", home=home).archive_path
+
+    api_keys.revoke_key(record["key_id"], actor="t", db_path=db)
+    api_keys.rotate_key(old["key_id"], actor="t", db_path=db, overlap_seconds=0)
+    offline_revocations.revoke("tok-1", revoked_by="t", db_path=db)
+    scim_store.delete_user(gone.id, db_path=db)
+    scim_store.update_user(idle.id, changes={"active": False}, db_path=db)
+    workspace_store.disable_service_account(account["id"], db_path=db)
+    rbac_store.revoke_role("eve", "admin", db_path=db)
+    target = home.parent / "restored" if elsewhere else home
+
+    result = restore_backup(archive, home=target, force=True)
+
+    assert result.ok, [s for s in result.steps if not s.ok]
+    restored = target / "registry.db"
+    assert api_keys.verify_key(revoked, db_path=restored) is None
+    assert api_keys.verify_key(rotated, db_path=restored) is None
+    assert offline_revocations.is_revoked("tok-1", db_path=restored)
+    assert scim_store.is_deprovisioned("mallory", db_path=restored)
+    assert scim_store.is_deprovisioned("carol", db_path=restored)
+    conn = get_connection(restored)
+    assert conn.execute("SELECT disabled FROM service_accounts").fetchone()[0] == 1
+    conn.close()
+    detail = next(s.detail for s in result.steps if s.name == "access-revocation-replay")
+    # A removed role leaves no record: it is back, and named.
+    assert "eve admin" in detail
+
+
+def test_a_damaged_older_registry_is_named_and_stops_nothing(home: Path) -> None:
+    db = home / "registry.db"
+    key, record = api_keys.create_key("bob", ["writer"], actor="t", db_path=db)
+    archive = create_backup(home.parent / "set.tar.gz", home=home).archive_path
+    api_keys.revoke_key(record["key_id"], actor="t", db_path=db)
+    earlier = home / ".pre-restore-20000101T000000Z"
+    earlier.mkdir()
+    (earlier / "registry.db").write_bytes(b"not a database" * 200)
+
+    result = restore_backup(archive, home=home, force=True)
+
+    assert result.ok, [s for s in result.steps if not s.ok]
+    assert api_keys.verify_key(key, db_path=db) is None
+    detail = next(s.detail for s in result.steps if s.name == "access-revocation-replay")
+    assert str(earlier / "registry.db") in detail
