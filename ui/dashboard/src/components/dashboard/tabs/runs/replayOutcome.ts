@@ -10,7 +10,7 @@
  * `failure`, `aborted`, `dry_run`. Anything else, or none, is not a success.
  */
 import { refusalStatus } from '../../../../lib/capabilityState';
-import { replayReportCounts } from './replayReport';
+import { replayReportCounts, replayReportGap } from './replayReport';
 import type { ReplayResult, RunAction } from './types';
 import { tenthPercent } from '../../../../lib/chartFormat';
 
@@ -71,9 +71,10 @@ export function replayActionFlash(action: ReplayAction, r: ReplayResult): Replay
     }
     if (r.status !== 'dry_run') return notCompleted(action, r);
     const denied = replayReportCounts(r.dry_run_report).denied;
+    const gap = denied ? null : replayReportGap(r.dry_run_report);
     return {
-      tone: denied > 0 ? 'error' : 'success',
-      text: `Dry-run: ${denied} tool(s) would be denied`,
+      tone: denied > 0 ? 'error' : gap ? 'info' : 'success',
+      text: gap ? `Dry-run: ${gap}` : `Dry-run: ${denied} tool(s) would be denied`,
     };
   }
   if (r.status !== 'success') return notCompleted(action, r);

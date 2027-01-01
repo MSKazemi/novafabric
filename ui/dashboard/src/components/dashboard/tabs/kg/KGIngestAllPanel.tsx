@@ -68,11 +68,15 @@ export default function KGIngestAllPanel({ onDone }: { onDone: () => void }) {
       {result && (
         <div className={clsx(
           'rounded px-3 py-2 text-xs font-mono space-y-0.5',
-          result.ok && !result.failed
+          result.ok && !result.total
+            ? 'border border-[var(--color-border)]'
+            : result.ok && !result.failed
             ? 'bg-[color-mix(in_oklab,var(--color-status-success)_8%,transparent)] border border-[color-mix(in_oklab,var(--color-status-success)_25%,transparent)]'
             : 'bg-[color-mix(in_oklab,var(--color-status-failure)_8%,transparent)] border border-[color-mix(in_oklab,var(--color-status-failure)_25%,transparent)]',
         )}>
-          {result.ok ? (
+          {result.ok && !result.total ? (
+            <div className="text-[var(--color-text-faint)]">No capsule found: nothing was ingested</div>
+          ) : result.ok ? (
             <>
               <div className={result.failed ? 'text-[var(--color-status-failure)]' : 'text-[var(--color-status-success)]'}>
                 {result.failed ? '✗' : '✓'} {result.total} capsule(s) scanned · {result.newly_ingested} newly ingested

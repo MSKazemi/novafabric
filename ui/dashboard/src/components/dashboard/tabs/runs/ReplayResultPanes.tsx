@@ -4,7 +4,7 @@
  * Extracted verbatim from the former RunsTab monolith — behavior frozen.
  */
 import { clsx } from 'clsx';
-import { replayReportCounts } from './replayReport';
+import { replayReportCounts, replayReportGap } from './replayReport';
 import type { ReplayResult } from './types';
 import { wholePercent } from '../../../../lib/chartFormat';
 
@@ -13,9 +13,10 @@ export function ForensicResultPane({ result }: { result: ReplayResult }) {
   const ok = result.status === 'success' || isDryRun;
   const reportCounts = replayReportCounts(isDryRun ? result.dry_run_report : null);
   const blockedCount = reportCounts.denied;
-  const statusColor = ok && (!isDryRun || blockedCount === 0)
+  const gap = isDryRun && !blockedCount ? replayReportGap(result.dry_run_report) : null;
+  const statusColor = ok && !gap && (!isDryRun || blockedCount === 0)
     ? 'text-[var(--color-status-success)]'
-    : isDryRun && blockedCount > 0
+    : gap || (isDryRun && blockedCount > 0)
     ? 'text-[var(--color-status-pending)]'
     : 'text-[var(--color-status-failure)]';
 
@@ -24,7 +25,7 @@ export function ForensicResultPane({ result }: { result: ReplayResult }) {
       {/* Header row */}
       <div className={clsx(
         'rounded-lg border p-4',
-        isDryRun && blockedCount > 0
+        gap || (isDryRun && blockedCount > 0)
           ? 'border-[color-mix(in_oklab,var(--color-status-pending)_30%,transparent)] bg-[color-mix(in_oklab,var(--color-status-pending)_6%,transparent)]'
           : ok
           ? 'border-[color-mix(in_oklab,var(--color-status-success)_30%,transparent)] bg-[color-mix(in_oklab,var(--color-status-success)_6%,transparent)]'
@@ -33,7 +34,7 @@ export function ForensicResultPane({ result }: { result: ReplayResult }) {
         <div className="flex items-center justify-between">
           <div className="flex items-center gap-3">
             <span className={clsx('text-lg font-mono font-medium', statusColor)}>
-              {ok && !isDryRun ? '✓' : isDryRun ? (blockedCount > 0 ? `⚠ ${blockedCount} blocked` : '✓ all pass') : '✗'}{' '}
+              {ok && !isDryRun ? '✓' : isDryRun ? (blockedCount > 0 ? `⚠ ${blockedCount} blocked` : gap ? `○ ${gap}` : '✓ all pass') : '✗'}{' '}
               {result.status}
             </span>
             <span className="text-xs text-[var(--color-text-faint)] font-mono uppercase tracking-wider">{result.mode}</span>

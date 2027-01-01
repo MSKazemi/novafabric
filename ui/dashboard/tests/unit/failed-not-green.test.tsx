@@ -64,6 +64,15 @@ describe('the KG audit panel', () => {
     expect(result.outerHTML).toContain('status-success');
   });
 
+  it('does not call a graph with no node free of issues', async () => {
+    const result = await audit({
+      ...AUDIT, node_agent_count: 0, node_model_count: 0, edge_calls_count: 0,
+      edge_uses_tool_count: 0, zero_call_count_edges: {},
+    });
+    expect(result).toHaveTextContent('The graph holds no node: there was nothing to check');
+    expect(result).not.toHaveTextContent('No issues found');
+  });
+
   it('does not turn missing fields into zeros or a pass', async () => {
     const result = await audit({ ok: true, store_health: 'ok' });
     expect(result).toHaveTextContent('Nodes: — | Edges: —');

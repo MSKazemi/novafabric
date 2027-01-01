@@ -32,7 +32,7 @@ export default function MaintenanceCard() {
   // (and it stays disabled while the first read is outstanding).
   const topology = useCapabilityState(FEATURE_CAPABILITY.liveTopology.capability);
   const kgRebuild = useMutation(() => api.kgIngestAll(), {
-    successMessage: 'Knowledge graph re-ingested',
+    successMessage: (r) => (r.total === 0 ? 'No capsule found: nothing was re-ingested' : 'Knowledge graph re-ingested'),
     failureOf: (r) => (r.failed > 0 ? `KG rebuild: ${r.failed} of ${r.total} capsule(s) failed` : null),
   });
   const reindexGate = useActionAvailability(FEATURE_CAPABILITY.runsReindex);

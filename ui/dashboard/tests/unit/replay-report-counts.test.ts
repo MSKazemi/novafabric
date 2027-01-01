@@ -1,7 +1,7 @@
 /** Review frontend-dashboard-05 — the dry-run pane counted "BLOCK", a word the report never contains. */
 import { describe, expect, it } from 'vitest';
 
-import { replayReportCounts } from '@/components/dashboard/tabs/runs/replayReport';
+import { replayReportCounts, replayReportGap } from '@/components/dashboard/tabs/runs/replayReport';
 
 const EXACT_REPORT = `[dry-run: no execution]
 Tool call policy report:
@@ -26,5 +26,19 @@ describe('replayReportCounts', () => {
   it('a capsule with no tool calls checked nothing', () => {
     expect(replayReportCounts('[dry-run] No tool calls in this capsule.\n')).toEqual({ checked: 0, denied: 0 });
     expect(replayReportCounts(undefined)).toEqual({ checked: 0, denied: 0 });
+  });
+});
+
+describe('replayReportGap', () => {
+  it('is null only when every call that was read has a decision', () => {
+    expect(replayReportGap(EXACT_REPORT)).toBeNull();
+  });
+
+  it('says why nothing can be called a pass', () => {
+    expect(replayReportGap(undefined)).toBe('no policy report to read');
+    expect(replayReportGap('')).toBe('no policy report to read');
+    expect(replayReportGap('[dry-run] No tool calls in this capsule.\n')).toBe('no tool call checked');
+    expect(replayReportGap(`tool-calls.jsonl: 1 line could not be read; not part of this report\n${EXACT_REPORT}`))
+      .toBe('not every call could be read');
   });
 });

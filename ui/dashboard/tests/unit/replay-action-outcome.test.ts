@@ -65,6 +65,14 @@ describe('replayActionFlash: dry-run', () => {
     expect(f.tone).toBe('success');
   });
 
+  it('a dry-run that checked no call is not a success', () => {
+    const f = replayActionFlash('dry-run', result({
+      status: 'dry_run', dry_run_report: '[dry-run] No tool calls in this capsule.\n',
+    }));
+    expect(f.tone).toBe('info');
+    expect(f.text).toContain('no tool call checked');
+  });
+
   it('a denied tool is an error toast', () => {
     const f = replayActionFlash('dry-run', result({ status: 'dry_run', dry_run_report: '  [DENY] rm_rf\n' }));
     expect(f.tone).toBe('error');
