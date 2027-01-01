@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import json
+import sys
 from pathlib import Path
 
 import pytest
+from rich.console import Console
 from typer.testing import CliRunner, Result
 
 from novafabric.cli.main import app
@@ -17,6 +19,12 @@ TEXT = "[/]x[b]"
 @pytest.fixture(autouse=True)
 def _wide(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("COLUMNS", "250")
+    # A console keeps the width it was created with, so a module that an earlier test imported
+    # at 80 columns would still cut these tables.
+    for name, module in list(sys.modules.items()):
+        console = getattr(module, "console", None) if name.startswith("novafabric.cli") else None
+        if isinstance(console, Console):
+            monkeypatch.setattr(console, "_width", 250)
 
 
 def _run(*args: str) -> Result:

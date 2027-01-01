@@ -228,5 +228,10 @@ def test_require_digest_refuses_an_image_named_by_tag_alone() -> None:
 def test_require_digest_covers_the_bundled_postgres() -> None:
     args = ["helm", "template", "nova", str(CHART), *_EVAL, "--set", "image.requireDigest=true",
             "--set", f"image.digest={_DIGEST}"]
+    # The chart's default postgres.image names a digest, so it renders.
+    pinned = subprocess.run(args, capture_output=True, text=True, timeout=60, check=False)
+    assert pinned.returncode == 0, pinned.stderr
+
+    args += ["--set", "postgres.image=postgres:16-alpine"]
     proc = subprocess.run(args, capture_output=True, text=True, timeout=60, check=False)
     assert proc.returncode != 0 and "postgres.image names no digest" in proc.stderr
