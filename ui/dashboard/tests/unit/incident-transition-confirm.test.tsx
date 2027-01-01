@@ -22,6 +22,7 @@ vi.mock('@/lib/api', async (orig) => ({
 
 import IncidentsTab from '@/components/dashboard/tabs/IncidentsTab';
 import { transitionPreview } from '@/components/dashboard/incidents/transitionPreview';
+import { ToastProvider } from '@/lib/ToastContext';
 
 const incident = (over: Partial<IncidentView> = {}): IncidentView => ({
   id: 'inc-1',
@@ -100,6 +101,13 @@ describe('IncidentsTab transition confirm', () => {
     fireEvent.click(within(await openDialog()).getByRole('button', { name: 'Mark reported' }));
     await waitFor(() => expect(incidentTransition).toHaveBeenCalledWith('inc-1', 'reported', 'open'));
     expect(incidentTransition).toHaveBeenCalledTimes(1);
+  });
+
+  it('announces the start of a confirmed change', async () => {
+    incidentTransition.mockReturnValue(new Promise(() => {}));
+    render(<ToastProvider><IncidentsTab /></ToastProvider>);
+    fireEvent.click(within(await openDialog()).getByRole('button', { name: 'Mark reported' }));
+    expect(screen.getByTestId('announcer')).toHaveTextContent('Mark reported: in progress.');
   });
 
   it.each([

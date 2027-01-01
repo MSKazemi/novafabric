@@ -15,6 +15,7 @@ import CliEquivalent from '../../../ui/CliEquivalent';
 import PanelScaffold from '../../PanelScaffold';
 import { FIELD_EDGE } from '../../../../lib/fieldClass';
 import OperationStatus from '@/components/ui/OperationStatus';
+import { tenthPercent } from '../../../../lib/chartFormat';
 
 export default function AuditVerifyPanel() {
   const [reportJson, setReportJson] = useState('');
@@ -72,7 +73,7 @@ export default function AuditVerifyPanel() {
             {result.report_id && <span className="text-[10px] font-mono text-[var(--color-text-faint)]">{result.report_id}</span>}
             {result.profile && <span className="text-[10px] font-mono text-[var(--color-text-faint)]">{result.profile}</span>}
             {result.overall_score !== undefined && (
-              <span className="text-[10px] font-mono text-[var(--color-text-faint)]">{(result.overall_score * 100).toFixed(1)}%</span>
+              <span className="text-[10px] font-mono text-[var(--color-text-faint)]">{tenthPercent(result.overall_score)}%</span>
             )}
           </div>
           {result.status_meaning && (

@@ -15,7 +15,8 @@ import { FEATURE_CAPABILITY, mayRead } from '../../../lib/featureGate';
 import { useSuggestions } from '../../../lib/useSuggestions';
 import { readFailureText } from '../../../lib/capabilityState';
 import { isRefusal } from '../../../lib/freshness';
-import { novaCommand } from '../../../lib/shell';
+import { novaCommand, orPlaceholder } from '../../../lib/shell';
+import CliEquivalent from '../../ui/CliEquivalent';
 import OperationStatus from '@/components/ui/OperationStatus';
 import { useToast } from '../../../lib/ToastContext';
 
@@ -214,6 +215,15 @@ function PlaceHoldForm({
           {submitting ? 'placing…' : 'place hold'}
         </button>
       </div>
+      <CliEquivalent
+        command={novaCommand('nova hold create', {
+          args: [orPlaceholder(registry.trim(), 'registry')],
+          options: [
+            ['--reason', orPlaceholder(reason.trim(), 'reason')],
+            !!days.trim() && ['--duration-days', String(parseInt(days, 10))],
+          ],
+        })}
+      />
       <ActionGateNote availability={gate} />
       <OperationStatus busy={submitting} name="Placing the hold" done={!error} />
       {error && (

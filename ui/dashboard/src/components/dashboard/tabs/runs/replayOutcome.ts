@@ -12,6 +12,7 @@
 import { refusalStatus } from '../../../../lib/capabilityState';
 import { replayReportCounts } from './replayReport';
 import type { ReplayResult, RunAction } from './types';
+import { tenthPercent } from '../../../../lib/chartFormat';
 
 export type ReplayAction = Extract<RunAction, 'replay' | 'dry-run' | 'semantic' | 'exact'>;
 
@@ -88,7 +89,7 @@ export function replayActionFlash(action: ReplayAction, r: ReplayResult): Replay
     }
     return {
       tone: 'success',
-      text: `Semantic analysis complete — similarity: ${(r.similarity_score * 100).toFixed(1)}%`,
+      text: `Semantic analysis complete — similarity: ${tenthPercent(r.similarity_score)}%`,
     };
   }
   if (action === 'exact') {

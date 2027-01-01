@@ -50,6 +50,17 @@ async function release() {
   await waitFor(() => expect(listHolds).toHaveBeenCalledTimes(2));
 }
 
+describe('HoldsTab place form', () => {
+  it('shows the command that places the same hold', async () => {
+    render(<HoldsTab refreshTick={0} />);
+    await screen.findByText('hold-77');
+    fireEvent.change(screen.getByLabelText('Registry'), { target: { value: 'main' } });
+    fireEvent.change(screen.getByLabelText('Reason'), { target: { value: 'SEC exam' } });
+    fireEvent.change(screen.getByLabelText('Days (optional)'), { target: { value: '30' } });
+    expect(screen.getByText("nova hold create main --reason 'SEC exam' --duration-days 30")).toBeInTheDocument();
+  });
+});
+
 describe('HoldsTab change without an audit record', () => {
   it('says that a hold was placed and its audit record was not written', async () => {
     createHold.mockResolvedValue({ ...HOLD, hold_id: 'hold-99', audit_recorded: false });

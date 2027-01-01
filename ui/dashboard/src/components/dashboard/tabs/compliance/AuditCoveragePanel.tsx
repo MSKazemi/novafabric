@@ -13,7 +13,7 @@ import { AUDIT_PROFILE_IDS, DEFAULT_AUDIT_PROFILE } from './auditProfiles';
 import { FIELD_EDGE } from '../../../../lib/fieldClass';
 import { novaCommand } from '../../../../lib/shell';
 import { useSpokenEnd } from '@/components/ui/useStartAnnouncement';
-import { wholePercent } from '../../../../lib/chartFormat';
+import { tenthPercent, wholePercent } from '../../../../lib/chartFormat';
 
 type CoverageEntry = {
   control_id: string;
@@ -86,7 +86,7 @@ export default function AuditCoveragePanel() {
   const findings = (result?.findings ?? []).filter(isBlockingFinding);
   const notices = (result?.findings ?? []).filter(f => !isBlockingFinding(f));
   useSpokenEnd(coverage.pending, result && !coverage.error
-    ? `Audit coverage: gate ${gatePassed ? 'passed' : 'failed'}, score ${(result.overall_score * 100).toFixed(1)}%.` : null);
+    ? `Audit coverage: gate ${gatePassed ? 'passed' : 'failed'}, score ${tenthPercent(result.overall_score)}%.` : null);
 
   return (
     <PanelScaffold
@@ -133,7 +133,7 @@ export default function AuditCoveragePanel() {
             <span>
               <span className="text-[var(--color-text-faint)]">score </span>
               <span className={clsx('font-bold', gatePassed ? 'text-[var(--color-status-success)]' : 'text-[var(--color-status-failure)]')}>
-                {(result.overall_score * 100).toFixed(1)}%
+                {tenthPercent(result.overall_score)}%
               </span>
               <span className="text-[var(--color-text-faint)]"> (threshold {(result.threshold * 100).toFixed(0)}%)</span>
             </span>

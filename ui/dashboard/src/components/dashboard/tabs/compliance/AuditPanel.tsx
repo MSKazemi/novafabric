@@ -50,18 +50,16 @@ export default function AuditPanel({ runIds }: { runIds: string[] }) {
   const coverages = Array.isArray(report?.coverages) ? report!.coverages as Array<Record<string, unknown>> : null;
   // The engine's `not_applicable`: evidence this version does not capture. Not in the score.
   const notCaptured = coverages?.filter((c) => c.status === 'not_applicable').length ?? 0;
-  // The gate is the score against the threshold and no blocking finding. The score alone
-  // is not a pass: a run whose seal fails verification can score in full.
+  // The exit decision of `nova audit map`, the command shown below. The score alone is not
+  // a pass: a run whose seal fails verification can score in full.
   const gate = typeof report?.gate_passed === 'boolean' ? report.gate_passed : null;
-  const thresholdMet = report?.threshold_met === true;
-  const threshold = typeof report?.threshold === 'number' ? report.threshold as number : null;
   const findings = Array.isArray(report?.findings)
     ? report!.findings as Array<{ code: string; capsule_id: string; message: string }>
     : [];
   // Nothing to score is not a score of 0.
   const unscored = totalControls !== null && totalControls > 0 && notCaptured === totalControls;
   const tone = gate === true ? 'success'
-    : gate === false && thresholdMet ? 'failure'
+    : gate === false ? 'failure'
     : overallScore !== null && overallScore >= 0.5 ? 'pending' : 'failure';
   // `nova audit report` always covers every capsule; `map` is the one that takes a single run.
   const cliCmd = novaCommand('nova audit map', {
@@ -160,13 +158,12 @@ export default function AuditPanel({ runIds }: { runIds: string[] }) {
             </div>
           </div>
 
-          {gate !== null && !unscored && (
+          {gate !== null && (
             <p
               data-testid="audit-gate"
               className={clsx('text-[10px] font-mono font-bold', gate ? 'text-[var(--color-status-success)]' : 'text-[var(--color-status-failure)]')}
             >
-              {gate ? 'gate passed' : thresholdMet ? 'gate failed: see the findings' : 'gate failed: below the threshold'}
-              {threshold !== null && ` (threshold ${wholePercent(threshold)}%)`}
+              {gate ? 'gate passed' : 'gate failed: a control is missing or a finding blocks'}
             </p>
           )}
 

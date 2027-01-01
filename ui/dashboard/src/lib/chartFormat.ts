@@ -77,6 +77,12 @@ export function wholePercent(fraction: number): number {
   return rounded === 100 && fraction < 1 - 1e-9 ? 99 : rounded;
 }
 
+/** A share as a percentage to one decimal; like {@link wholePercent}, 100 only for the whole. */
+export function tenthPercent(fraction: number): string {
+  const shown = (fraction * 100).toFixed(1);
+  return shown === '100.0' && fraction < 1 - 1e-9 ? '99.9' : shown;
+}
+
 /** "2026-07-30" / ISO timestamp → short day label ("Jul 30"). */
 export function formatDay(iso: string): string {
   const d = new Date(iso.length === 10 ? `${iso}T00:00:00Z` : iso);
