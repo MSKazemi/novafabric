@@ -601,9 +601,10 @@ SDK run). Code that records outside any run reads them when it records.
 | `air_gapped` | Same as `forensic`, without the Anthropic reply blocks, `aiohttp` response bodies and `urllib.request` text. Refuses connections to the public Sigstore services only ([exact scope](ops/air-gapped-install.md#what-air_gapped-does-and-does-not-block)) | blocking other external network calls |
 
 **No level keeps prompts out of a capsule.** Model-call capture writes the full
-request messages and the response text to `model-calls.jsonl` at every level (two
+request messages and the response text to `model-calls.jsonl` at every level (the
 exceptions: `aiohttp` response text, and both texts of a `urllib.request` call, are stored
-only at `forensic`),
+only at `forensic`, and a direct `urllib3` call stores no reply unless it is a Bedrock
+`Converse` call),
 including `minimal`; mocked replay serves those recorded responses. Since v0.109.0
 responses of every model-provider host in the URL registry are stored as well
 (experimental); `NOVAFABRIC_CAPTURE_WIRE_RESPONSES=off` stops storing those HTTP-layer
