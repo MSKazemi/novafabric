@@ -143,6 +143,12 @@ from novafabric.capture.log_level import (
     most_severe,
     resolve_log_level,
 )
+from novafabric.capture.record_roles import (
+    LOGICAL_CALL_ID_EXT,
+    RECORD_ROLE_EXT,
+    ROLE_TRANSPORT,
+    count_logical_model_calls,
+)
 from novafabric.otel.content_gate import (
     DIGESTS_RECORD_KEY,
     MAX_NAME_CHARS,
@@ -1109,6 +1115,11 @@ class GenAIIngestResult:
     filled_fields: set[str] = field(default_factory=set)
 
     @property
+    def model_call_count(self) -> int:
+        """Model calls made; one that two nested spans report counts once."""
+        return count_logical_model_calls(self.model_calls)
+
+    @property
     def genai_spans(self) -> int:
         """Spans that were actually consumed (call and guardrail records + agent metadata).
 
@@ -1703,6 +1714,60 @@ def _repeats_framework_tool_call(
     return not failed or bool(parent["error"] or parent["unknown"])
 
 
+#: Most ancestors searched for a span that reports the same model call.
+_MAX_ANCESTORS = 32
+
+
+def _usage_covers(record: dict[str, Any], other: dict[str, Any]) -> bool:
+    """True when *record* states every token count *other* states, with its value."""
+    return all(record.get(key) == other[key] for key in _USAGE_KEYS if key in other)
+
+
+def _link_repeated_calls(
+    records: list[dict[str, Any]], keys: list[tuple[str, str]], spans: list[dict[str, Any]],
+) -> None:
+    """Mark a model call that nested spans report twice, as a framework's
+    instrumentation and the SDK's under it do, so that it counts once.
+
+    Nested means one span is an ancestor of the other, and the same call means the
+    same ``gen_ai.response.id``, the same outcome and token counts that do not
+    disagree. Both records are kept: one is marked a transport record of the other
+    (ADR-0305), the inner one counting unless it states fewer token counts.
+    """
+    parents = {_span_key(span): span["parent_span_id"] for span in spans}
+    index = {key: i for i, key in enumerate(keys) if key[1].strip("0")}
+    counted_instead: dict[int, int] = {}
+    for i, (trace_id, span_id) in enumerate(keys):
+        reply = records[i].get("gen_ai.response.id")
+        if not reply:
+            continue
+        parent = parents.get((trace_id, span_id))
+        for _ in range(_MAX_ANCESTORS):
+            if not parent:
+                break
+            j = index.get((trace_id, parent))
+            if j is not None and records[j].get("gen_ai.response.id") == reply:
+                if records[i]["status"] == records[j]["status"]:
+                    if _usage_covers(records[i], records[j]):
+                        counted_instead[j] = i
+                    elif _usage_covers(records[j], records[i]):
+                        counted_instead[i] = j
+                break
+            parent = parents.get((trace_id, parent))
+
+    from novafabric.capture._ulid import new_ulid  # noqa: PLC0415
+
+    for i in counted_instead:
+        kept, seen = i, set()
+        while kept in counted_instead and kept not in seen:
+            seen.add(kept)
+            kept = counted_instead[kept]
+        records[i].setdefault("extensions", {}).update({
+            RECORD_ROLE_EXT: ROLE_TRANSPORT,
+            LOGICAL_CALL_ID_EXT: records[kept].setdefault("model_call_id", new_ulid()),
+        })
+
+
 def _as_count(value: Any) -> int | None:
     """A token count: a non-negative integer of at most 18 digits, or those digits.
 
@@ -2096,6 +2161,7 @@ def _map_spans(
     check = _TraceCheck()
     framework_tools = _framework_tool_spans(spans)
     mlflow_traces = _mlflow_traces(spans, names)
+    call_keys: list[tuple[str, str]] = []  # the span of each record of model_calls
     for span, origin in zip(spans, origins, strict=True):
         attrs = span["attributes"]
         # ADR-0098: translate the OpenInference vocabulary (LangChain,
@@ -2270,7 +2336,9 @@ def _map_spans(
             result.filled_fields.add("model_call.semconv_version")
             result.model_calls.append(event)
             result.model_call_origins.append(origin)
+            call_keys.append(_span_key(span))
 
+    _link_repeated_calls(result.model_calls, call_keys, spans)
     result.span_events_not_kept -= len(result.approval_events)  # those are records now
     # Appended per span and made unique once: a search per key was quadratic.
     result.unmapped_keys = sorted(set(result.unmapped_keys))
@@ -2802,7 +2870,7 @@ def write_ingest_capsule_finalized(
         "assets_ref": "assets.jsonl",
         "inputs": [],
         "outputs": [],
-        "model_call_count": len(result.model_calls),
+        "model_call_count": result.model_call_count,
         "tool_call_count": len(result.tool_calls),
         "mutating_tool_count": 0,
         "metadata": metadata,

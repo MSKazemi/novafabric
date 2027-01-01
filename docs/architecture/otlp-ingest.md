@@ -106,6 +106,15 @@ If appending that record fails with an I/O error, the server logs a WARNING
 ingest request is not failed because of it. The failure is not counted: there is no
 counter or metric for failed audit appends, so the server log is the only trace of it.
 
+**One call reported by two nested spans (works today, OTLP trace ingest).** A framework's
+instrumentation and the SDK's instrumentation under it can each emit a span for the same call.
+When one model span is an ancestor of the other and both carry the same `gen_ai.response.id`,
+the same outcome and token counts that do not disagree, both records are kept and one is marked
+a transport record of the other (`io.novafabric.record_role`, ADR-0305), so calls, tokens and
+cost count it once. The inner record counts, unless it states fewer token counts. Spans with
+no response id, spans that are not nested and spans that disagree all count as separate calls
+(`otel/genai_ingest.py:_link_repeated_calls`). A capsule ingested earlier is not changed.
+
 **Capsules ingested earlier are not modified.** Changing the default rewrote, re-sealed or
 deleted nothing. A capsule ingested before the content default has `capture_mode: otel-import`
 and no `metadata.otlp.content` key, and may hold message content; the user guide gives a

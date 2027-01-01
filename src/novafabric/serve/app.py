@@ -5194,7 +5194,7 @@ def create_app(
             "capsule_id": capsule_id,
             "status": manifest.get("status"),
             "status_reasons": str(reasons).split(",") if reasons else [],
-            "model_call_count": len(result.model_calls),
+            "model_call_count": result.model_call_count,
             "tool_call_count": len(result.tool_calls),
             "sealed": sealed,
         }
@@ -5437,7 +5437,7 @@ def create_app(
                 "capsules": capsules,
                 "spans_ingested": sum(r.genai_spans for r in stored),
                 "spans_skipped": skipped,
-                "model_call_count": sum(len(r.model_calls) for r in stored),
+                "model_call_count": sum(r.model_call_count for r in stored),
                 "tool_call_count": sum(len(r.tool_calls) for r in stored),
                 "capture_level": CAPTURE_LEVEL,
                 "unmapped_attribute_keys": unmapped_keys,

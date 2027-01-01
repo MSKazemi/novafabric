@@ -114,7 +114,7 @@ def record_content_stored(
                 "capsule_id": capsule_id,
                 "capture_level": level,
                 "content_fields_stored": content_fields_stored(result),
-                "model_call_count": len(result.model_calls),
+                "model_call_count": result.model_call_count,
                 "tool_call_count": len(result.tool_calls),
             },
             cli_equivalent=f"NOVA_CAPTURE_LEVEL={quote(level)} nova serve",
