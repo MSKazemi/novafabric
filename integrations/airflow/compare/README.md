@@ -180,8 +180,8 @@ samples no such interval exists and the cell says `none`.
 
 **Processor time** (user and system) is measured apart from Airflow, after it is stopped: the same
 program alone and under `nova capture`, alternating, and one `nova verify` per capsule, as many
-times as `--samples`, in each round of the `novafabric` arm. It counts the process and the ones it
-waited for. It is not the processor time of an Airflow task: what Airflow's own processes use, and
+times as `--samples`, in each round of the `novafabric` arm. The table gives its median, the
+interval and the p95 by nearest rank. It counts the process and the ones it waited for. It is not the processor time of an Airflow task: what Airflow's own processes use, and
 what the OpenLineage listener adds inside them, is not measured.
 
 ## Settings and their sources
@@ -226,6 +226,8 @@ status is 0 when every round was measured, whoever does better, and 1 when one w
 - One machine, `airflow standalone`, a small synthetic program: no other executor, no load.
 - The "agent" is a program that prints one tool call. No model is called, and the agent
   tracing and durable retries of Airflow's Common AI provider are not covered.
+- Replay is not measured for any store. The program calls no model, so no recorded answer could
+  be served: `nova replay` is not run, and no result here says what it can repeat.
 - Processor time only of the program and of NovaFabric's two commands, not of Airflow's tasks.
   What a store leaks of a prompt or key is not measured.
 - NovaFabric is tested without author code, the other two with and without it.

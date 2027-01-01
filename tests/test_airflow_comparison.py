@@ -249,10 +249,10 @@ def test_the_processor_time_has_its_own_table() -> None:
     assert run.cpu_table([{"arm": "airflow"}]) == ""
     rounds = [{"cpu": {"alone": [0.02] * 3, "captured": [0.5] * 3, "verify": [0.2] * 3}}] * 2
     text = run.cpu_table(rounds)
-    assert "| the program under `nova capture` | 6 | 0.500 | 0.500 to 0.500 |" in text
-    assert "| `nova verify` of one capsule | 6 | 0.200 | 0.200 to 0.200 |" in text
+    assert "| the program under `nova capture` | 6 | 0.500 | 0.500 to 0.500 | 0.500 |" in text
+    assert "| `nova verify` of one capsule | 6 | 0.200 | 0.200 to 0.200 | 0.200 |" in text
     few = run.cpu_table([{"cpu": {"alone": [0.1], "captured": [0.1], "verify": [0.1]}}])
-    assert "| the program alone | 1 | 0.100 | none to none |" in few
+    assert "| the program alone | 1 | 0.100 | none to none | 0.100 |" in few
 
 
 def test_the_processor_time_of_a_command_and_of_its_failure() -> None:

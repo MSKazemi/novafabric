@@ -480,7 +480,7 @@ def _interval(values: list[float], name: str) -> dict[str, float | None]:
 
 
 def cpu_table(rounds: list[dict[str, Any]]) -> str:
-    """Median processor seconds with its 95 % interval, over every round. Empty if none."""
+    """Median and p95 processor seconds, the median with its 95 % interval. Empty if none."""
     found: dict[str, list[float]] = defaultdict(list)
     for r in rounds:
         for name, values in r.get("cpu", {}).items():
@@ -491,11 +491,13 @@ def cpu_table(rounds: list[dict[str, Any]]) -> str:
     def text(value: float | None) -> str:
         return "none" if value is None else f"{value:.3f}"
 
-    rows = ["| Processor time | samples | median s | 95 % interval |", "|---|---|---|---|"]
+    rows = ["| Processor time | samples | median s | 95 % interval | p95 s |",
+            "|---|---|---|---|---|"]
     for name, label in CPU_ROWS:
         low, high = score.median_interval(found[name]) or (None, None)
         rows.append(f"| {label} | {len(found[name])} | {text(score.percentile(found[name], 50))} "
-                    f"| {text(low)} to {text(high)} |")
+                    f"| {text(low)} to {text(high)} "
+                    f"| {text(score.percentile(found[name], 95))} |")
     return "\n".join(rows) + "\n"
 
 
