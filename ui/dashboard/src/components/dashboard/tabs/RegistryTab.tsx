@@ -251,7 +251,7 @@ export default function RegistryTab({
           value={search}
           onChange={e => setSearch(e.target.value)}
           placeholder="Search name, type, version…"
-          className={`${FIELD_EDGE} flex-1 text-xs rounded bg-[var(--color-bg-sunken)] px-2 py-1.5 font-mono focus:outline-none`}
+          className={`${FIELD_EDGE} min-w-0 flex-1 text-xs rounded bg-[var(--color-bg-sunken)] px-2 py-1.5 font-mono focus:outline-none`}
         />
         <select
           aria-label="Filter by status"
