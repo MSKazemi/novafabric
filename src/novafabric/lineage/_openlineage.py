@@ -339,7 +339,9 @@ def build_events_from_capsule(
     from novafabric.registry.runs_cache import run_id_of  # noqa: PLC0415
 
     run_id = run_id_of(manifest, capsule_dir.name)
-    command: list[str] = manifest.get("command", []) or []
+    command = manifest.get("command")
+    if not isinstance(command, list) or not all(isinstance(part, str) for part in command):
+        command = []  # not the argument list the schema asks for: nothing to name a job from
     started_at: str = manifest.get("created_at", "")
     finished_at: str = manifest.get("finished_at", "")
     event_type = _terminal_event_type(manifest)
