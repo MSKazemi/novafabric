@@ -102,6 +102,21 @@ describe('captured content that is not a plain string', () => {
     expect(normalizeToolCall({ result: { content: [null] } }).resultText).toBe('');
   });
 
+  it('takes only plain values from a record, so an object is never drawn', () => {
+    const odd = { a: 1 };
+    expect(normalizeToolCall({ tool_call_id: 7, tool_name: odd, status: odd, transport: odd }))
+      .toMatchObject({ id: '7', toolName: 'tool', status: 'unknown', transport: undefined });
+    expect(normalizeModelCall({
+      'gen_ai.system': odd, 'gen_ai.request.model': odd, 'gen_ai.request.temperature': odd, status: odd,
+    })).toMatchObject({ system: '', model: 'LLM call', temperature: undefined, status: 'unknown' });
+  });
+
+  it('draws a span and a tool whose name is not a text under the stand-in name', () => {
+    render(<TraceView trace={[ROOT, { span_id: 'S1', parent_span_id: 'S0', name: { a: 1 }, started_at: START }]}
+      modelCalls={[]} toolCalls={[tool({ tool_name: { a: 1 } })]} />);
+    expect(screen.getByText(/unknown \(1×/)).toBeInTheDocument();
+  });
+
   it('does not take the trace down', () => {
     const calls = [{
       model_call_id: 'M1', started_at: START, status: 'success', duration_ms: 5,

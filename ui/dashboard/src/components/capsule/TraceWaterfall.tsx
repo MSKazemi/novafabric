@@ -10,6 +10,7 @@ import {
   parseTs,
   normalizeModelCall,
   normalizeToolCall,
+  plainText,
   propagateAgents,
   minOf,
 } from '../../lib/traceUtils';
@@ -149,10 +150,10 @@ function buildTree(
     const id = sp.span_id ?? String(Math.random());
     const node: SpanNode = {
       id,
-      name: sp.name ?? 'span',
+      name: plainText(sp.name) ?? 'span',
       durationMs: sp.duration_ms ?? 0,
       ...durationOf(sp as Record<string, unknown>),
-      kind: sp.kind ?? 'internal',
+      kind: plainText(sp.kind) ?? 'internal',
       startOffset: sp.parent_span_id && parseTs(sp.started_at) > 0 ? Math.max(0, parseTs(sp.started_at) - t0) : 0,
       untimed: !!sp.parent_span_id && !(parseTs(sp.started_at) > 0),
       status: sp.status,

@@ -169,8 +169,19 @@ export function measuredTokens(
 
 // ─── Normalisers ──────────────────────────────────────────────────────────────
 
+/**
+ * A record is read from a file anyone can write, so a field may hold anything. Only a plain
+ * value is taken: drawing an object throws and takes the whole view with it.
+ */
+export function plainText(v: unknown): string | undefined {
+  return typeof v === 'string' || typeof v === 'number' || typeof v === 'boolean' ? String(v) : undefined;
+}
+
+const plainNumber = (v: unknown) => (typeof v === 'number' ? v : undefined);
+
 export function normalizeModelCall(raw: Record<string, unknown>): NormalizedModelCall {
   const g = (k: string) => raw[k];
+  const s = (k: string) => plainText(raw[k]);
 
   const list = (k: string) => (Array.isArray(g(k)) ? (g(k) as unknown[]).filter(v => !!v && typeof v === 'object') : []);
   const messages = list('gen_ai.request.messages') as Array<{ role: string; content: string }>;
@@ -179,44 +190,45 @@ export function normalizeModelCall(raw: Record<string, unknown>): NormalizedMode
     message?: { content?: unknown };
   }>;
 
-  const finishReason = choices[0]?.finish_reason;
+  const finishReason = plainText(choices[0]?.finish_reason);
   const completionText = contentText(choices[0]?.message?.content);
 
   const cache = g('nova.cache') as { hit?: boolean; kind?: string } | undefined;
 
-  const agentExplicit = g('nova.agent.id') as string | undefined;
+  const agentExplicit = s('nova.agent.id');
   const agent = agentExplicit ?? inferAgentFromMessages(messages);
 
-  const startedAt = (g('started_at') as string) ?? '';
+  const startedAt = s('started_at') ?? '';
 
   return {
-    id: (g('model_call_id') as string) ?? '',
-    parentSpanId: (g('parent_span_id') as string) ?? '',
+    id: s('model_call_id') ?? '',
+    parentSpanId: s('parent_span_id') ?? '',
     startedAt,
     startedMs: parseTs(startedAt),
-    durationMs: (g('duration_ms') as number) ?? 0,
-    status: (g('status') as string) ?? 'unknown',
-    system: (g('gen_ai.system') as string) ?? '',
-    model: (g('gen_ai.request.model') as string) ?? 'LLM call',
-    operation: (g('gen_ai.operation.name') as string) ?? 'chat',
+    durationMs: plainNumber(g('duration_ms')) ?? 0,
+    status: s('status') ?? 'unknown',
+    system: s('gen_ai.system') ?? '',
+    model: s('gen_ai.request.model') ?? 'LLM call',
+    operation: s('gen_ai.operation.name') ?? 'chat',
     messages,
-    temperature: g('gen_ai.request.temperature') as number | undefined,
-    maxTokens: g('gen_ai.request.max_tokens') as number | undefined,
+    temperature: plainNumber(g('gen_ai.request.temperature')),
+    maxTokens: plainNumber(g('gen_ai.request.max_tokens')),
     finishReason,
     completionPreview: completionText ? completionText.slice(0, 500) : undefined,
     completionChars: completionText.length,
     inputTokens: measuredTokens(raw, 'input_tokens'),
     outputTokens: measuredTokens(raw, 'output_tokens'),
     cacheHit: cache?.hit,
-    cacheKind: cache?.kind,
+    cacheKind: plainText(cache?.kind),
     agent,
-    phase: g('nova.phase') as string | undefined,
+    phase: s('nova.phase'),
     raw,
   };
 }
 
 export function normalizeToolCall(raw: Record<string, unknown>): NormalizedToolCall {
   const g = (k: string) => raw[k];
+  const s = (k: string) => plainText(raw[k]);
 
   // MCP result shape: { content: [{type, text}], isError: bool }
   const result = g('result') as
@@ -245,29 +257,29 @@ export function normalizeToolCall(raw: Record<string, unknown>): NormalizedToolC
   }
 
   const mcp = g('mcp') as { server_name?: string } | undefined;
-  const agentCallId = g('agent_call_id') as string | undefined;
-  const startedAt = (g('started_at') as string) ?? '';
+  const agentCallId = s('agent_call_id');
+  const startedAt = s('started_at') ?? '';
 
   return {
-    id: (g('tool_call_id') as string) ?? '',
-    parentSpanId: (g('parent_span_id') as string) ?? '',
-    agentCallId: agentCallId ?? undefined,
+    id: s('tool_call_id') ?? '',
+    parentSpanId: s('parent_span_id') ?? '',
+    agentCallId,
     startedAt,
     startedMs: parseTs(startedAt),
-    durationMs: (g('duration_ms') as number) ?? 0,
-    status: (g('status') as string) ?? 'unknown',
-    toolName: (g('tool_name') as string) ?? 'tool',
-    toolVersion: g('tool_version') as string | undefined,
-    transport: g('transport') as string | undefined,
+    durationMs: plainNumber(g('duration_ms')) ?? 0,
+    status: s('status') ?? 'unknown',
+    toolName: s('tool_name') ?? 'tool',
+    toolVersion: s('tool_version'),
+    transport: s('transport'),
     mutates: typeof g('mutates') === 'boolean' ? (g('mutates') as boolean) : undefined,
-    mutationClass: g('mutation_class') as string | undefined,
+    mutationClass: s('mutation_class'),
     arguments: g('arguments') as Record<string, unknown> | undefined,
     resultText,
     resultChars,
     resultParts,
     resultError,
-    mcpServerName: mcp?.server_name,
-    agent: g('nova.agent.id') as string | undefined,
+    mcpServerName: plainText(mcp?.server_name),
+    agent: s('nova.agent.id'),
     raw,
   };
 }
