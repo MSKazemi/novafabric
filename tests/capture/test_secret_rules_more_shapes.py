@@ -70,6 +70,54 @@ def test_only_the_secret_part_is_replaced(
     assert redact_secrets_in_text(before + secret + after) == f"{before}[REDACTED:{rule}]{after}"
 
 
+_SESSION = "sid=" + _A[:20]
+
+
+@pytest.mark.parametrize(
+    "earlier",
+    [
+        "".join(f"c{i}=1; " for i in range(17)),
+        "".join(f"c{i}=1; " for i in range(64)),
+        "a=$x; ",
+        "a=${SID}; ",
+        "a={x}; ",
+        "a=<your id>; ",
+        "a=[1,2]; ",
+        'consent={"ads":false}; ',
+        'consent={"ads": false, "n": 1}; ',
+        'consent=["a","b"]; ',
+        'a="{x}"; ',
+        "a=1; Secure; ",
+    ],
+    ids=[
+        "17 short", "64 short", "shell variable", "braced variable", "braces", "angle brackets",
+        "square brackets", "json", "spaced json", "json list", "quoted braces", "a name alone",
+    ],
+)
+def test_a_cookie_is_found_after_any_earlier_part(earlier: str) -> None:
+    out = redact_secrets_in_text(f"Cookie: {earlier}{_SESSION}")
+    assert out == "Cookie: [REDACTED:cookie-header]"
+
+
+def test_escaped_json_in_an_earlier_cookie_keeps_the_record_readable() -> None:
+    cookie = 'consent={"ads":false}; ' + _SESSION
+    out = redact_secrets_in_text(json.dumps({"Cookie": cookie, "n": 1}))
+    assert json.loads(out) == {"Cookie": "[REDACTED:cookie-header]", "n": 1}
+
+
+@pytest.mark.parametrize(
+    "record",
+    [
+        {"Cookie": "a={", "content": "var x={}; token=abcdefghij"},
+        {"Cookie": "a={", "content": "x}; y=abcdefghij"},
+        {"content": "Cookie: a={\n", "k": "}; z=abcdefghij"},
+    ],
+)
+def test_an_open_bracket_does_not_reach_into_the_next_string(record: dict[str, str]) -> None:
+    line = json.dumps(record)
+    assert "cookie-header" not in redact_secrets_in_text(line)
+
+
 _BOT = "123456789:" + "AA" + _A[:32]
 
 
@@ -121,6 +169,16 @@ def test_a_header_in_a_structure_is_masked() -> None:
         "cookie = request.cookies.get('x')",
         "Cookie: sid=${SID}",
         "Cookie: theme=dark",
+        "Cookie: sid=$SID",
+        "Cookie: sid={sid}",
+        "Cookie: sid=<session-id>",
+        "Cookie: sid={cookies['sid']}",
+        "Cookie: a=${A}; b=${B}",
+        "Cookie: theme=dark; lang=en",
+        'Cookie: prefs={"theme": "dark"}; lang=en',
+        "Set-Cookie: sid={session_id}; Max-Age=31536000; HttpOnly",
+        "Set-Cookie: sid=${SID}; Domain=example.com; Path=/application/api",
+        "Set-Cookie: sid=abc; Domain=example.com; Path=/",
         "set_cookie(key='session', value=token)",
         "npm_config_registry=https://registry.example",
         "the vault hvs.example",

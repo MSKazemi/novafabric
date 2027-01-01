@@ -671,7 +671,10 @@ header the value needs 8 characters or more with a letter and a digit. In a shel
   fewer than 3 characters, and one given as separate list items (`["curl", "-u", "user:pass"]`
   as a structure, not as text), or one that follows a `|` on the same command line, for `mysql` and
   `mariadb` also a `;` or `&`, even inside quotes;
-- a `Cookie` header in which a part without `=` or an empty part stands before the other values;
+- a `Cookie` header that does not start with `name=`, or where an empty part, a value with a space
+  or a quote outside `{…}`, `[…]` or `<…>`, or more than 64 parts stand before the first value of
+  8 characters or more; a value that itself starts with `{`, `[`, `<` or `$` is read as a template
+  and does not count, nor does that of `Domain`, `Path`, `Expires` or `Max-Age`;
 - a `.pgpass` entry that names another port, or port `*` after a host name without a dot: five
   fields with colons are too common a shape (an AWS ARN with `*` fields is one);
 - a `…_PASS`, `…_PWD` or `…SIGNING_KEY` value that is lower-case letters only, digits only, shorter

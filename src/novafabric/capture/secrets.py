@@ -902,15 +902,32 @@ _BASIC_AUTH = (
     r"(?=[A-Za-z0-9+/][A-Za-z0-9+/]*[0-9+/=A-Z])([A-Za-z0-9+/]{8,}+={0,2})"
 )
 # The cookies of a `Cookie` or `Set-Cookie` header, when one of them holds 8 characters or
-# more. The whole list goes: which of them is the session is not known. A template
-# (`${SID}`, `{sid}`, `<sid>`) and a masked value are left.
+# more. The whole list goes: which of them is the session is not known. A value that starts
+# like a template (`${SID}`, `{sid}`, `<sid>`) or a masked value does not count, nor does
+# that of a `Domain`, `Path`, `Expires` or `Max-Age` attribute.
 _COOKIE_NAME = r"[A-Za-z0-9_.\-%~!+^]{1,128}"
 _COOKIE_VALUE = r"""[^;\s"'\\\[\]<{$]"""
 #: A value may stand in double quotes (RFC 6265), as they are or escaped.
 _COOKIE_QUOTE = r'''(?:\\{0,8}")'''
 _COOKIE_PAIR = rf"{_COOKIE_NAME}={_COOKIE_QUOTE}?{_COOKIE_VALUE}"
+#: A value that opens a bracket and closes it before the next `;`: a template or unquoted
+#: JSON, which holds quotes and spaces. Read whole, so the cookies after it are reached.
+#: A bare quote counts only around a JSON key or value, or the match would run past the end
+#: of the string that holds the header in a serialized record.
+_COOKIE_BRACKET = (
+    r"""[{\[<](?:[^;\r\n"\\]{1,64}+|\\[^;\r\n]|"[^;\r\n"\\]{0,256}+"(?=\s{0,8}[:,}\]]))"""
+    r"""{0,64}+(?<=[}\]>])(?=;)"""
+)
 _COOKIE_ITEM = (
-    rf"""{_COOKIE_NAME}=(?:{_COOKIE_QUOTE}[^;,\s"'\\]++{_COOKIE_QUOTE}|[^;\s"'\\]*+)"""
+    rf"""{_COOKIE_NAME}=(?:{_COOKIE_BRACKET}"""
+    rf"""|{_COOKIE_QUOTE}[^;,\s"'\\]++{_COOKIE_QUOTE}|[^;\s"'\\]*+)"""
+)
+#: The value that makes the list a secret.
+_COOKIE_TELLING = rf"(?!(?i:domain|path|expires|max-age)=){_COOKIE_PAIR}{{8}}"
+#: A part passed over on the way to it: a cookie or an attribute, or a name alone (`Secure`).
+_COOKIE_PASSED = (
+    rf"""{_COOKIE_NAME}(?:=(?:{_COOKIE_BRACKET}"""
+    rf"""|{_COOKIE_QUOTE}?[^;\s"'\\]{{0,1024}}+{_COOKIE_QUOTE}?))?;[ \t]?"""
 )
 _COOKIE = (
     # The word ends there: `cookie_secret=…` and `cookies=…` are names of their own.
@@ -918,7 +935,9 @@ _COOKIE = (
     # `Cookie: …`, `headers["Cookie"] = "…"`, and a name and value listed as a pair.
     r"(?:\\{0,8}[\"']\]?\s{0,8},\s{0,8}b?\\{0,8}[\"']"
     r"|\\{0,8}[\"']?\]?\s{0,8}[:=]?\s{0,8}(?:b?\\{0,8}[\"'])?)"
-    rf"(?=(?:{_COOKIE_PAIR}{{0,7}}{_COOKIE_QUOTE}?;[ \t]?){{0,16}}{_COOKIE_PAIR}{{8}})"
+    # The list starts with `name=`. The count is bounded: a text of many `cookie=` in one
+    # list is read once from each of them.
+    rf"(?={_COOKIE_NAME}=)(?=(?:(?!{_COOKIE_TELLING}){_COOKIE_PASSED}){{0,64}}+{_COOKIE_TELLING})"
     rf"({_COOKIE_ITEM}(?:;[ \t]?(?:{_COOKIE_ITEM}|{_COOKIE_NAME}))*+)"
 )
 
