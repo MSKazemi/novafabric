@@ -108,7 +108,7 @@ _TOO_SLOW: Final = (
 )
 
 _STATUS_CHIPS: Final[frozenset[str]] = frozenset(
-    {"all", "running", "success", "failure", "error", "aborted"}
+    {"all", "running", "success", "failure", "partial", "error", "aborted"}
 )
 
 

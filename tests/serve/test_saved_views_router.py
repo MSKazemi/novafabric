@@ -85,6 +85,14 @@ def test_the_cli_runs_what_the_dashboard_saved(client: TestClient, views_dir: Pa
     assert "status = error" in result.output
 
 
+def test_a_view_filtered_on_partial_runs_is_saved_and_listed(client: TestClient) -> None:
+    r = _save(client, name="cut off", status="partial")
+    assert r.status_code == 200, r.text  # type: ignore[attr-defined]
+    (view,) = client.get("/api/views", headers=AUTH_HEADERS).json()["views"]
+    # A listed view carries its status as a term of the bar, not as the chip.
+    assert view["dashboard"]["f"] == "status:partial"
+
+
 def test_listing_round_trips_the_runs_view_state(client: TestClient) -> None:
     _save(client, name="mine", f='asset:"my agent" -model:gpt-4o', scope="root", sort="longest")
     body = client.get("/api/views", headers=AUTH_HEADERS).json()
