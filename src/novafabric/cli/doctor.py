@@ -105,7 +105,8 @@ def doctor_cmd(
             help=(
                 "Read-only preflight for a `nova server start` deployment: config, "
                 "data and capsule dirs, secret-file modes, database reachability and "
-                "migration head, listen port, TLS, auth token, audit log, seal key. "
+                "migration head, listen port, TLS, auth token, audit log, seal key, "
+                "API keys naming a workspace while binding is off. "
                 "Each check prints PASS/FAIL/WARN/SKIP with a one-line fix; exits 1 "
                 "on any FAIL. Writes nothing and never binds a port."
             ),

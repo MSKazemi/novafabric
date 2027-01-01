@@ -296,7 +296,8 @@ def replay_cmd(
                      score and it exits 1. With fewer than 2 responses, or
                      none with text, there is no score either (exit 0)
       exact        — does not re-run: reports whether a byte-exact re-run is
-                     possible (deterministic env.lock, seeds, no schema drift)
+                     possible (deterministic env.lock, seeds, no schema drift, no
+                     sign that calls were not captured)
       intervention — experimental: substitute one captured event per an
                      InterventionSpec, re-execute downstream under mocked
                      semantics, emit a diffable counterfactual capsule (a

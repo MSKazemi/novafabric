@@ -204,7 +204,7 @@ def export_cmd(
         Optional[Path],
         typer.Option(
             "--out",
-            help="Output file (default: stdout).",
+            help="Output file (default: stdout); not an audit log.",
             show_default=False,
         ),
     ] = None,
@@ -330,7 +330,7 @@ def tail_cmd(
         typer.Option(
             "--out",
             help="Write to a size-bounded rotating file instead of stdout, "
-            "for a file shipper to pick up.",
+            "for a file shipper to pick up; not an audit log.",
             show_default=False,
         ),
     ] = None,

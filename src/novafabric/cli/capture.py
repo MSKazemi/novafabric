@@ -173,7 +173,8 @@ def capture_cmd(
             help=(
                 "Experimental: name of the system this run belongs to, recorded on the "
                 "capsule as system_id so that nova diff --cycles can check it. "
-                "Never inferred. Overrides the NOVAFABRIC_SYSTEM_ID env var."
+                "Never inferred. Overrides the NOVAFABRIC_SYSTEM_ID env var. "
+                "A value that looks like a secret is refused."
             ),
         ),
     ] = None,

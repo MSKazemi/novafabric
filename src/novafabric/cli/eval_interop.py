@@ -217,9 +217,9 @@ def export_inspect_cmd(
 
     A run that NovaFabric captured itself is written as one sample, also when it
     has no scores. A capsule with no scores and no recorded outcome exports a
-    valid empty log; an empty directory or a damaged capsule.yaml exits 2. If
-    the capsule was itself imported from Inspect, the preserved header
-    (task/model/run id) is restored.
+    valid empty log. An empty directory, a damaged capsule.yaml or a line of
+    scores.jsonl that cannot be read exits 2. If the capsule was itself
+    imported from Inspect, the preserved header (task/model/run id) is restored.
 
     What the log leaves out or does not know is named on stderr and in the log's
     eval.metadata. An .eval output that already exists is left as it is (exit 2).

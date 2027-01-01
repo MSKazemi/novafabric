@@ -480,7 +480,8 @@ def diff_cmd(
         )
     ] = DiffOutputFormat.text,
     assert_no_regressions: Annotated[
-        bool, typer.Option("--assert-no-regressions", help="Exit 1 if any changes detected")
+        bool,
+        typer.Option("--assert-no-regressions", help="Exit 1 on a difference, 2 if it cannot tell"),
     ] = False,
     group_by: Annotated[
         str | None,
