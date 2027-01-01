@@ -44,6 +44,7 @@ from novafabric.backup.restore import (
     _prepare_home,
     _refusal,
     _reject_member_path_collisions,
+    _reject_misplaced_member,
     _reject_non_regular_members,
     _reject_unsafe_member,
     _replay_destructions,
@@ -120,6 +121,7 @@ def restore_manifest_backup(
     # with a shutil traceback.
     for member in manifest.members:
         _reject_unsafe_member(member.path, allow_keys=manifest.includes_keys)
+        _reject_misplaced_member(member)
     _reject_non_regular_members(set_path, [m.path for m in manifest.members])
     _reject_member_path_collisions(manifest.members)
     if not any(m.path == OBJECT_STORE_MANIFEST_NAME for m in manifest.members):
