@@ -1,0 +1,1 @@
+import{r as e}from"./rolldown-runtime.BLXQ4ufn.js";import{wr as t}from"./ui.QJAiwQe_.js";var n=e(t(),1);function r(e,t){let r=JSON.stringify(e),i=(0,n.useRef)(r);i.current=r;let[a,o]=(0,n.useState)(()=>t?JSON.stringify(t):null),s=(0,n.useCallback)(()=>o(i.current),[]);return{matches:a===r,remember:s}}export{r as t};
