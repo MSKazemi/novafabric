@@ -171,7 +171,10 @@ class TestWriterIntegration:
         )
 
 
-def _store_with_faceted_edge(db_path: Path) -> tuple[LineageStore, LineageEdge]:
+def _store_with_faceted_edge(
+    db_path: Path, facet: object = None
+) -> tuple[LineageStore, LineageEdge]:
+    """A store holding one edge; *facet* replaces its well-formed column facet."""
     store = LineageStore(db_path=db_path)
     edge = LineageEdge(
         edge_type="consumed",
@@ -180,7 +183,9 @@ def _store_with_faceted_edge(db_path: Path) -> tuple[LineageStore, LineageEdge]:
         confidence="observed",
         capsule_run_id="run-x",
         facets={
-            COLUMN_FACET_KEY: [
+            COLUMN_FACET_KEY: facet
+            if facet is not None
+            else [
                 ColumnFacet(
                     table="customers",
                     columns=["name"],
@@ -230,6 +235,18 @@ class TestCli:
         assert result.exit_code == 0, result.output
         assert "customers" in result.output
         assert "read/exact" in result.output
+
+    @pytest.mark.parametrize(
+        "stored", ["x", ["x"], [{"table": "t", "columns": 5}], [{"table": "t", "columns": [1]}]]
+    )
+    def test_with_facets_survives_a_facet_of_another_shape(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, stored: object
+    ) -> None:
+        store, _ = _store_with_faceted_edge(tmp_path / "lineage.db", facet=stored)
+        monkeypatch.setattr("novafabric.cli.lineage._get_store", lambda: store)
+        result = CliRunner().invoke(lineage_app, ["provenance", "run-x", "--with-facets"])
+        assert result.exit_code == 0, result.output
+        assert "Column facets:" in result.output
 
     def test_default_output_unchanged_without_flag(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch

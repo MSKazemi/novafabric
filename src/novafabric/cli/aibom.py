@@ -70,7 +70,7 @@ def _aibom_state(capsule: Path) -> str:
         return "missing"
     try:
         payload = json.loads(text)
-    except ValueError:
+    except (ValueError, RecursionError):  # RecursionError: nested too deeply to parse
         return "invalid"
     if not isinstance(payload, dict):
         return "invalid"
@@ -89,8 +89,10 @@ def _count_linked_capsules(capsules_dir: Path) -> int:
     """Links in *capsules_dir* to a capsule directory; the scan does not follow them."""
     if not capsules_dir.is_dir():
         return 0
+    # os.path: before Python 3.14 Path.is_file raises for a target that cannot be searched.
     return sum(
-        1 for e in capsules_dir.iterdir() if e.is_symlink() and (e / "capsule.yaml").is_file()
+        1 for e in capsules_dir.iterdir()
+        if e.is_symlink() and os.path.isfile(e / "capsule.yaml")
     )
 
 
@@ -417,7 +419,7 @@ def aibom_status_cmd(
     table.add_row("Regulation", _REGULATION)
     table.add_row("CRA SBOM duties apply from", f"[bold red]{_CRA_DEADLINE}[/bold red]")
     table.add_row("Export format", _SPEC_VERSION)
-    table.add_row("Capsule directory", str(resolved_dir))
+    table.add_row("Capsule directory", safe(resolved_dir))
     table.add_row("AIBOM coverage", coverage_str)
     console.print(table)
 

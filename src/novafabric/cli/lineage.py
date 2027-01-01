@@ -105,19 +105,29 @@ def _render_column_facets(
     node_ids = [r["node_id"] for r in results if "node_id" in r]
     if start:
         node_ids.append(start)
-    faceted = [
-        (edge, edge["facets"][COLUMN_FACET_KEY])
-        for edge in store.edges_for_nodes(node_ids)
-        if edge.get("facets", {}).get(COLUMN_FACET_KEY)
-    ]
+    # The facets come from the capsule's lineage.jsonl, which may hold any shape.
+    faceted = []
+    for edge in store.edges_for_nodes(node_ids):
+        stored = edge.get("facets")
+        found = stored.get(COLUMN_FACET_KEY) if isinstance(stored, dict) else None
+        if not found:
+            continue
+        usable = [f for f in found if isinstance(f, dict)] if isinstance(found, list) else []
+        faceted.append((edge, usable, not isinstance(found, list) or len(usable) < len(found)))
     if not faceted:
         console.print("[dim]No column facets on traversed edges[/dim]")
         return
     console.print("[bold]Column facets:[/bold]")
-    for edge, facets in faceted:
+    for edge, facets, unreadable in faceted:
         console.print(f"  edge [cyan]{safe(edge['edge_type'])}[/cyan] ({safe(edge['edge_id'])}):")
+        if unreadable:
+            console.print("    [dim]a column facet of this edge is not readable[/dim]")
         for f in facets:
-            cols = ", ".join(f.get("columns", [])) or "(row-level)"
+            columns = f.get("columns", [])
+            if isinstance(columns, list):
+                cols = ", ".join(str(c) for c in columns) or "(row-level)"
+            else:
+                cols = "(columns not readable)"
             console.print(
                 f"    [yellow]{safe(f.get('table'))}[/yellow] "
                 f"{safe(f.get('access'))}/{safe(f.get('confidence'))}: {safe(cols)}"

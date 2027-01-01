@@ -25,6 +25,7 @@ from rich.console import Console
 from rich.table import Table
 
 from novafabric import _paths as _nf_paths
+from novafabric._oneline import printable
 from novafabric._safe_path import (
     PathEscapeError,
     UnsafePathSegmentError,
@@ -231,8 +232,8 @@ def _print_coverage_table(report: AuditReport) -> None:
     for cov in report.coverages:
         colour = _status_colour(cov.status)
         table.add_row(
-            cov.control_id,
-            cov.control_title,
+            safe(cov.control_id),  # a custom profile's own text, not markup
+            safe(cov.control_title),
             f"[{colour}]{cov.status}[/{colour}]",
             "—" if cov.status == "not_applicable" else f"{cov.coverage_score * 100:.0f}%",
             str(len(cov.capsule_ids)),
@@ -390,7 +391,8 @@ def audit_report(
                 lines.append(f"  NOT CAPTURED: {m}")
             for m in cov.evidence_integrity_not_established:
                 lines.append(f"  INTEGRITY NOT ESTABLISHED: {m}")
-        content = "\n".join(lines)
+        # Capsule folder names and profile text: no control codes to the terminal.
+        content = printable("\n".join(lines))
     else:
         content = report.model_dump_json(indent=2, by_alias=True, exclude_none=True)
 

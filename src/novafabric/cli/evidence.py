@@ -698,16 +698,20 @@ def _existing_ledger_ref(capsule_dir: Path) -> "LedgerRef | None":
         data = json.loads(
             read_capsule_file(capsule_dir, checkpoint_name, operation="evidence attest-replay")
         )
-    except (OSError, ValueError, CapsuleEntryError):
+    except (OSError, ValueError, RecursionError, CapsuleEntryError):
         return None
-    checkpoint_id = data.get("checkpoint_id")
+    checkpoint_id = data.get("checkpoint_id") if isinstance(data, dict) else None
     if not checkpoint_id:
         return None
-    return LedgerRef(
-        checkpoint_id=str(checkpoint_id),
-        capsule_id=data.get("capsule_id"),
-        merkle_root=(data.get("merkle") or {}).get("root"),
-    )
+    merkle = data.get("merkle")
+    try:
+        return LedgerRef(
+            checkpoint_id=str(checkpoint_id),
+            capsule_id=data.get("capsule_id"),
+            merkle_root=merkle.get("root") if isinstance(merkle, dict) else None,
+        )
+    except ValueError:  # a field that is not text: not a checkpoint to cite
+        return None
 
 
 @evidence_app.command("bind-custody")
@@ -1181,10 +1185,12 @@ def evidence_verify_sample_cmd(
             typer.echo(" " * 14 + "; ".join(f"{k}: {v}" for k, v in result.recorded.items()))
     for problem in report.problems:
         typer.echo(f"INDEX PROBLEM {problem!a}")
+    # Signed, but not necessarily well formed: a wrong shape is among the problems above.
     counts = report.index["counts"]
+    counts = counts if isinstance(counts, dict) else {}
     typer.echo(
-        f"sampled {counts['selected']!a} of {counts['population']!a} listed runs; "
-        f"omitted {counts['omitted']!a}"
+        f"sampled {counts.get('selected')!a} of {counts.get('population')!a} listed runs; "
+        f"omitted {counts.get('omitted')!a}"
     )
     if not report.ok:
         typer.echo("NOT PASSED: not every sampled run is VALID")

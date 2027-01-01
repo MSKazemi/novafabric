@@ -155,6 +155,24 @@ def test_a_resigned_index_that_swaps_the_seeded_sample_is_reported(tmp_path: Pat
     assert "not what the seed and population give" in result.output
 
 
+@pytest.mark.parametrize("counts", [[], {}, "x"])
+def test_counts_of_another_shape_are_a_problem_not_a_traceback(
+    tmp_path: Path, counts: object
+) -> None:
+    key, pub = _key(tmp_path)
+    assert _index(tmp_path, key, ["run-a"], "--select", "run-a").exit_code == 0
+    statement = _statement(tmp_path / "index.json")
+    statement["predicate"]["counts"] = counts
+    (tmp_path / "index.json").write_text(json.dumps(dsse_sign(statement, LocalSigner(key))))
+    (tmp_path / "bundles").mkdir()
+
+    result = _verify(pub)
+
+    assert result.exit_code == 1
+    assert isinstance(result.exception, SystemExit), result.exception
+    assert "the counts do not match the lists" in result.output
+
+
 @pytest.mark.parametrize(
     ("runs", "extra"),
     [
