@@ -209,6 +209,17 @@ def test_the_page_lists_the_evidence_bundle_commands_of_the_readme() -> None:
         assert command in INDEX, command
 
 
+def test_every_published_capture_recipe_turns_payload_capture_on() -> None:
+    """Without it there is no recorded result to edit, and the tampered copy verifies."""
+    readme = (ROOT / "README.md").read_text()
+    recipes = [b for b in re.findall(r"```bash\n(.*?)```", readme, re.S) if "nova capture" in b]
+    assert len(recipes) == 2
+    recipes.append("\n".join(FIXTURES["reproduce"]))
+    for recipe in recipes:
+        before_capture = recipe.split("nova capture")[0]
+        assert "export NOVA_CAPTURE_LEVEL=forensic" in before_capture, recipe
+
+
 @pytest.mark.skipif(
     not (Path(sys.executable).parent / "nova").exists() or shutil.which("bash") is None,
     reason="needs bash and the `nova` console script next to this interpreter",
@@ -217,6 +228,8 @@ def test_the_readme_evidence_bundle_commands_pass_then_catch_the_edit(tmp_path: 
     """Run the README block as written: the bundle verifies, the edited copy does not."""
     env = build._sandbox_env(tmp_path)
     env["TMPDIR"] = str(tmp_path)
+    # A reader's shell does not have the builder's capture level: the block must set it itself.
+    del env["NOVA_CAPTURE_LEVEL"]
     done = subprocess.run(
         ["bash", "-euo", "pipefail", "-c", _bundle_block()],
         cwd=ROOT.parents[1], env=env, capture_output=True, text=True, timeout=300, check=False,
