@@ -58,3 +58,16 @@ def test_decoded_bytes_still_held_are_not_the_end() -> None:
 
     assert bytes(copied) == b"x" * 4096
     assert ends[:1] == [True]
+
+
+def test_a_stream_left_after_its_only_chunk_is_not_read_whole() -> None:
+    """``stream()`` hands out one chunk that holds the whole body; the caller may stop in it."""
+    response, copied, ends = _tapped(BODY)
+
+    chunks = response.stream(65536)
+    assert next(chunks) == BODY
+    assert ends == []
+
+    assert list(chunks) == []
+    assert bytes(copied) == BODY
+    assert ends[:1] == [True]
