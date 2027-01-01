@@ -983,8 +983,9 @@ refused with a `400`.
 - It also removes **all** of the subject's workspace and organization
   memberships, each audited as `revoke_membership`. Reactivation does not put
   them back; grant them again. (**Experimental.**)
-- De-provisioning matches an OIDC token when its `sub` equals the SCIM `userName`,
-  or, for a `sub` that is no stored `userName`, the SCIM `externalId` (below).
+- De-provisioning matches a credential when its subject (the `sub` of a token, the
+  owner of an API key) equals the SCIM `userName`, or, for a subject that is no
+  stored `userName`, the SCIM `externalId` (below).
   Users deactivated before memberships were removed this way keep their old
   memberships until you remove them.
 - `active: false` also makes every OIDC token whose `sub` is that `userName`,
@@ -995,8 +996,9 @@ refused with a `400`.
   (`active: true`) makes them valid again until they expire; revoke them with
   `nova server revoke-token` or `nova server api-key revoke` if they should
   stay dead.
-- Some identity providers put another value than the `userName` in `sub`. An
-  OIDC token whose `sub` is no stored `userName` is also refused when every user
+- Some identity providers put another value than the `userName` in `sub`, and
+  roles and API keys are then given to that value. An OIDC token, offline token or
+  API key whose subject is no stored `userName` is also refused when every user
   with that `externalId` is deactivated or deleted; an active user with the same
   `externalId` lets it through. Both matches are exact. Have the IdP send the
   value it puts in `sub` as `externalId`; a `PUT` without `externalId` clears it

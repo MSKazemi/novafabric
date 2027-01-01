@@ -371,9 +371,7 @@ def update_user(
     return get_user(user_id, need_emails=False, db_path=db_path)
 
 
-def is_deprovisioned(
-    user_name: str, *, db_path: Path | None = None, match_external_id: bool = False
-) -> bool:
+def is_deprovisioned(user_name: str, *, db_path: Path | None = None) -> bool:
     """True when SCIM de-provisioned *user_name*: ``active: false`` or hard-deleted.
 
     The auth path asks this for every offline token and every API key (SCIM
@@ -382,9 +380,9 @@ def is_deprovisioned(
     deleted subject stays blocked until a User with that ``userName`` is
     created again.
 
-    With *match_external_id*, used for OIDC tokens, a subject that is no stored
-    ``userName`` is also matched against ``externalId``: an identity provider
-    may put that value in ``sub``. See :func:`_external_id_deprovisioned`.
+    A subject that is no stored ``userName`` is also matched against ``externalId``:
+    an identity provider may put that value in ``sub``, and roles and API keys are
+    then given to it. See :func:`_external_id_deprovisioned`.
 
     Read-only: it never creates the SCIM tables, so a registry
     that never saw SCIM answers False with no schema change, and a registry
@@ -400,14 +398,12 @@ def is_deprovisioned(
         return False
     conn = get_connection(path)
     try:
-        return is_deprovisioned_in(conn, user_name, match_external_id=match_external_id)
+        return is_deprovisioned_in(conn, user_name)
     finally:
         conn.close()
 
 
-def is_deprovisioned_in(
-    conn: sqlite3.Connection, user_name: str, *, match_external_id: bool = False
-) -> bool:
+def is_deprovisioned_in(conn: sqlite3.Connection, user_name: str) -> bool:
     """:func:`is_deprovisioned` on an open connection, inside the caller's transaction."""
     tables = {
         row[0]
@@ -429,7 +425,7 @@ def is_deprovisioned_in(
         ).fetchone()
         if row is not None:  # a stored userName decides for itself
             return not bool(row[0])
-    return match_external_id and _external_id_deprovisioned(conn, user_name, tables)
+    return _external_id_deprovisioned(conn, user_name, tables)
 
 
 def _external_id_deprovisioned(

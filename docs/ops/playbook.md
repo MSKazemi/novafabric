@@ -624,7 +624,7 @@ entry for each change until a release folds them into the [changelog](../../CHAN
 | `nova diff --media --assert-no-regressions` gates: exit 1 on a media difference, 2 when that cannot be established. It exited 0 before. | run your gate once |
 | `nova server` runs at most `replays.max_concurrent` replays (default 16) and answers 503 beyond that. | clients retry after `Retry-After` |
 | A webhook URL that names a publicly routable cloud platform address is refused. | check your webhooks; `server.webhooks.allow_internal_targets` turns the filter off |
-| An OIDC token whose `sub` is no stored `userName` is refused when every user with that `externalId` is deactivated or deleted. | check what your identity provider sends as `externalId` |
+| A token or API key whose subject is no stored `userName` is refused when every user with that `externalId` is deactivated or deleted. | check what your identity provider sends as `externalId` |
 | A keyring name whose key file belongs to another name is refused. | the message names the file; use a key of its own for each name |
 | Support bundles and exports use redaction ruleset `adr0187-v32`. | a consumer that matches `redaction_ruleset` accepts it |
 

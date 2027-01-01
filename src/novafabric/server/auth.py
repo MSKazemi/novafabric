@@ -477,9 +477,7 @@ def _try_offline_token(request: Request, config: ServerConfig) -> AuthContext | 
     return ctx
 
 
-def _refuse_if_deprovisioned(
-    subject: str, *, credential: str, db_path: Path | None, match_external_id: bool = False
-) -> None:
+def _refuse_if_deprovisioned(subject: str, *, credential: str, db_path: Path | None) -> None:
     """Raise ``_Unauthenticated`` when SCIM de-provisioned *subject* (ADR-0139).
 
     SCIM spec ("Deactivation semantics"): a credential issued to a subject SCIM
@@ -492,9 +490,7 @@ def _refuse_if_deprovisioned(
     from novafabric.server import scim_store
 
     with registry_check(f"SCIM de-provisioning check of the {credential.lower()}"):
-        deprovisioned = scim_store.is_deprovisioned(
-            subject, db_path=db_path, match_external_id=match_external_id
-        )
+        deprovisioned = scim_store.is_deprovisioned(subject, db_path=db_path)
     if deprovisioned:
         raise _unauthenticated(
             f"{credential} refused: subject {subject!r} was de-provisioned by SCIM"
@@ -666,7 +662,6 @@ async def verify_token(request: Request) -> AuthContext:
         subject,
         credential="OIDC token",
         db_path=Path(config.db_path) if config.db_path else None,
-        match_external_id=True,
     )
     raw_roles: Any = payload.get("nova_roles") or payload.get("roles") or []
     roles: list[str] = list(raw_roles) if isinstance(raw_roles, list) else []

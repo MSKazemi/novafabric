@@ -220,14 +220,13 @@ def test_the_external_id_of_a_refused_inactive_create_is_blocked(
     assert _status(client, rsa_key) == 401
 
 
-def test_only_an_oidc_token_is_matched_by_external_id(tmp_path: Path) -> None:
+def test_a_subject_is_matched_by_external_id(tmp_path: Path) -> None:
     db = _db(tmp_path)
     user = scim_store.create_user(USER, external_id=EXTERNAL, db_path=db)
     scim_store.update_user(user.id, changes={"active": False}, db_path=db)
 
-    assert not scim_store.is_deprovisioned(EXTERNAL, db_path=db)
-    assert scim_store.is_deprovisioned(EXTERNAL, db_path=db, match_external_id=True)
-    assert not scim_store.is_deprovisioned("", db_path=db, match_external_id=True)
+    assert scim_store.is_deprovisioned(EXTERNAL, db_path=db)
+    assert not scim_store.is_deprovisioned("", db_path=db)
 
 
 def test_a_tombstone_table_without_external_id_is_read_and_then_extended(
@@ -243,11 +242,11 @@ def test_a_tombstone_table_without_external_id_is_read_and_then_extended(
     conn.commit()
     conn.close()
 
-    assert not scim_store.is_deprovisioned(EXTERNAL, db_path=db, match_external_id=True)
+    assert not scim_store.is_deprovisioned(EXTERNAL, db_path=db)
     assert scim_store.is_deprovisioned("gone@example.com", db_path=db)
 
     user = scim_store.create_user(USER, external_id=EXTERNAL, db_path=db)
     assert scim_store.delete_user(user.id, db_path=db)
 
-    assert scim_store.is_deprovisioned(EXTERNAL, db_path=db, match_external_id=True)
+    assert scim_store.is_deprovisioned(EXTERNAL, db_path=db)
     assert scim_store.is_deprovisioned("gone@example.com", db_path=db)

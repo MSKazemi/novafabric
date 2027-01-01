@@ -1291,8 +1291,9 @@ stopped process for over an hour, and for one whose payload the delivery log hol
 (over 64 KiB); nothing is then sent.
 
 **De-provisioned identities** *(experimental)*. A credential whose subject SCIM de-provisioned is
-answered **401**. An OIDC token is also refused when its `sub` is no stored `userName` and every user
-with that `externalId` is deactivated or deleted.
+answered **401**. A subject that is no stored `userName` (the `sub` of an OIDC token, the owner of an
+API key, the subject of an offline token) is also refused when every user with that `externalId` is
+deactivated or deleted.
 
 **SCIM lists** *(works today)*. `GET /scim/v2/Users` and `/scim/v2/Groups` are paged with `startIndex`
 (from 1) and `count` (RFC 7644, section 3.4.2.4). One answer holds at most 200 resources, also when

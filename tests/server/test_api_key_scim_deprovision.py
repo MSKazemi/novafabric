@@ -153,6 +153,23 @@ def test_another_owners_deprovisioning_does_not_refuse_this_key(tmp_path: Path) 
     assert _get(client, other) == 401
 
 
+def test_a_key_and_token_owned_by_the_external_id_are_refused(tmp_path: Path) -> None:
+    # An identity provider may put externalId in ``sub``; roles, keys and offline
+    # tokens are then given to that value.
+    db = _db(tmp_path)
+    pem = tmp_path / "keys" / "offline-key.pem"
+    generate_keypair(pem)
+    key = _key_for(tmp_path, "00u1a2b3c4", ["writer"])
+    token = issue_token("00u1a2b3c4", ["writer"], 1, pem)
+    user = scim_store.create_user("ivy@example.com", external_id="00u1a2b3c4", db_path=db)
+    client = _client(tmp_path, offline_key=pem)
+    assert (_get(client, key), _get(client, token)) == (200, 200)
+
+    scim_store.update_user(user.id, changes={"active": False}, db_path=db)
+
+    assert (_get(client, key), _get(client, token)) == (401, 401)
+
+
 def test_a_registry_without_scim_keeps_keys_working_and_gains_no_tables(
     tmp_path: Path,
 ) -> None:
