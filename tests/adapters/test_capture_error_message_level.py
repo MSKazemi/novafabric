@@ -118,3 +118,16 @@ def test_at_a_payload_level_the_message_is_recorded(
 ) -> None:
     monkeypatch.setenv("NOVA_CAPTURE_LEVEL", level)
     assert _recorded_error(tmp_path, path)["message"] == TEXT
+
+
+@pytest.mark.parametrize("path", ["adapter-core", "langgraph"])
+def test_a_very_long_message_is_cut_and_says_so(
+    path: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A response body quoted by an exception would put the manifest past what readers open."""
+    monkeypatch.setenv("NOVA_CAPTURE_LEVEL", "forensic")
+    text = "order line " * 2_000
+    monkeypatch.setitem(globals(), "TEXT", text)
+    assert _recorded_error(tmp_path, path)["message"] == (
+        text[:8_000] + " [cut from 22000 characters]"
+    )

@@ -193,6 +193,22 @@ def test_at_a_payload_level_the_error_message_is_kept(
     assert manifest["error"]["message"] == "peer gone"
 
 
+def test_a_very_long_error_message_is_cut_and_says_so(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _level(monkeypatch, "forensic")
+    text = "peer gone " * 2_000
+
+    async def _main() -> None:
+        with pytest.raises(ConnectionError):
+            await _drain(_client(tmp_path, [ConnectionError(text)], streaming=False))
+
+    asyncio.run(_main())
+
+    (manifest,) = _manifests(tmp_path)
+    assert manifest["error"]["message"] == text[:8_000] + " [cut from 20000 characters]"
+
+
 def test_a_cancelled_call_is_partial_at_once(tmp_path: Path) -> None:
     async def _main() -> None:
         with pytest.raises(asyncio.CancelledError):

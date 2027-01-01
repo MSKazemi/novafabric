@@ -50,6 +50,7 @@ from novafabric.capture.process_invocation import AdapterRun, attach_facet, begi
 # Module-level so tests can patch via ``novafabric.adapters._capsule.<name>``.
 from novafabric.capture.record_roles import count_logical_model_calls_in_file
 from novafabric.capture.run_settings import run_settings
+from novafabric.capture.secrets import cut_after_redaction
 from novafabric.capture.system_id import resolve_system_id
 from novafabric.capture.teardown import TeardownSteps, novafabric_version, open_capsule_writer
 from novafabric.policies.capture_level import PAYLOAD_LEVELS
@@ -57,6 +58,19 @@ from novafabric.policies.capture_level import PAYLOAD_LEVELS
 
 def _now() -> str:
     return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+
+
+#: Characters of an exception message an adapter keeps. An exception can quote a whole
+#: response body, and readers refuse a manifest over ``MAX_CAPSULE_MANIFEST_BYTES``, so
+#: an unbounded message can leave a capsule that no command opens.
+_MAX_ERROR_CHARS = 8_000
+
+
+def bounded_error_text(text: str) -> str:
+    """*text*, or its redacted start when it is too long for a manifest, marked as cut."""
+    if len(text) <= _MAX_ERROR_CHARS:
+        return text
+    return f"{cut_after_redaction(text, _MAX_ERROR_CHARS)} [cut from {len(text)} characters]"
 
 
 def resolve_data_dir(data_dir: Path | None) -> Path:
@@ -120,7 +134,7 @@ class AdapterCapture:
             message = WITHHELD_TEXT
         elif run_settings(self.writer).level in PAYLOAD_LEVELS:
             try:
-                message = str(exc)
+                message = bounded_error_text(str(exc))
             except Exception:  # noqa: BLE001 -- must not replace the caller's exception
                 message = "(could not be read)"
         self.error = {
