@@ -345,6 +345,15 @@ def test_plan_says_when_it_had_nothing_to_check_with(workspace: Path) -> None:
     assert "could not be read and are not swept" in said
 
 
+def test_status_says_when_it_had_nothing_to_check_with(workspace: Path) -> None:
+    result = runner.invoke(
+        app, ["retention", "status", "--registry", "mistyped", "--json"], catch_exceptions=False
+    )
+    assert result.exit_code == 0
+    json.loads(result.stdout)  # the warning is on stderr
+    assert "no retention binding to apply" in " ".join(result.stderr.split())
+
+
 def test_apply_yes_human_summary(workspace: Path) -> None:
     result = runner.invoke(
         app, ["retention", "apply", "--registry", REGISTRY, "--yes"],

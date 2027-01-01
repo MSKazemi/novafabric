@@ -15553,7 +15553,8 @@ crypto-shred would be refused because a capsule's subjects are unknown, or becau
 stays needs the key, or when `apply` would defer it under the
 [retention window](#pii-erase-window), a `refused` column
 (`due_now_refused` in `--json`) counts those items within `due now`; `--json` also carries
-`unknown_subjects`, as for `plan`.
+`unknown_subjects`, as for `plan`. With no enabled binding for the registry, or capsules that
+cannot be read, it also warns on stderr, so an empty report does not read as a checked one.
 
 ```bash
 nova retention status --registry my-registry --json

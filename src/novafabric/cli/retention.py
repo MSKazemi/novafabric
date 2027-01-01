@@ -1387,6 +1387,8 @@ def status_cmd(
         sweep.bindings, sweep.acted, sweep.excluded, sweep.items, sweep.options, refused, now
     )
     notice = sweep.notice(registry)
+    for line in _nothing_to_check(sweep):  # stderr: stdout may be the JSON
+        typer.echo(f"Warning: {line}", err=True)
     if json_out:
         payload = status_record(
             registry, sweep.options, sweep.capture_capsules, rows, sweep.unknown_subjects()
