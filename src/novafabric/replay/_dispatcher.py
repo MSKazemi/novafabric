@@ -50,7 +50,7 @@ import threading
 import types
 import weakref
 from collections import deque
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Callable, Generator, Iterator, Sequence
 from pathlib import Path
 from typing import Any, NoReturn
 from urllib.parse import urlsplit
@@ -1230,8 +1230,48 @@ def _urlopen_arguments(
     return named
 
 
+def _cut_urllib3_class(chunks: list[bytes], reason: str) -> type:
+    """``HTTPResponse`` for a body that is only the start of the reply: each read hands
+    out at most one recorded piece, and asking for more raises as a broken connection
+    does. urllib3's own ``read(amt)`` fills *amt* to the end of the body and closes,
+    which would end a cut reply like a whole one."""
+    from urllib3 import HTTPResponse
+    from urllib3.exceptions import ProtocolError
+
+    left = deque(chunk for chunk in chunks if chunk)
+
+    class _CutResponse(HTTPResponse):
+        def _nf_take(self, amt: int | None) -> bytes:
+            if amt == 0:
+                return b""
+            if not left:
+                raise ProtocolError(reason)
+            piece = left.popleft()
+            if amt is not None and 0 < amt < len(piece):
+                left.appendleft(piece[amt:])
+                return piece[:amt]
+            return piece
+
+        def read(self, amt: int | None = None, *args: Any, **kwargs: Any) -> bytes:
+            if amt is None or amt < 0:  # everything, which nobody recorded
+                raise ProtocolError(reason)
+            return self._nf_take(amt)
+
+        def read1(self, amt: int | None = None, *args: Any, **kwargs: Any) -> bytes:
+            return self._nf_take(amt)
+
+        def stream(
+            self, amt: int | None = 2**16, decode_content: bool | None = None
+        ) -> Generator[bytes]:
+            while amt != 0:
+                yield self._nf_take(amt)
+
+    return _CutResponse
+
+
 def _urllib3_response(
-    served: ServedHttp, named: dict[str, Any], method: str, url: str
+    served: ServedHttp, named: dict[str, Any], method: str, url: str,
+    response_class: type | None = None,
 ) -> Any:
     """A real ``urllib3.HTTPResponse`` over the served bytes, built the way the
     caller asked for it (``preload_content`` / ``decode_content``), so botocore's
@@ -1244,7 +1284,7 @@ def _urllib3_response(
     headers = HTTPHeaderDict()
     for name, value in served.headers:
         headers.add(name, value)
-    return HTTPResponse(
+    return (response_class or HTTPResponse)(
         body=io.BytesIO(served.body),
         headers=headers,
         status=served.status,
@@ -1825,6 +1865,8 @@ class MockModelDispatcher:
                             ServedHttp(wire.status, wire.reason, wire.framed_headers(),
                                        wire.body),
                             named, str(method), wire_url,
+                            None if wire.complete
+                            else _cut_urllib3_class(wire.chunks, wire.cut_reason),
                         )
                 else:
                     try:

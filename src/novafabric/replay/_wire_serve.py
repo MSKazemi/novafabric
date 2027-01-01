@@ -48,6 +48,9 @@ class WireResponse:
     headers: list[tuple[str, str]]
     chunks: list[bytes]
     streamed: bool
+    #: False when the captured run stopped reading: the chunks are the start of the
+    #: body, and a read past them fails instead of ending like a whole reply.
+    complete: bool = True
 
     @property
     def body(self) -> bytes:
@@ -55,11 +58,18 @@ class WireResponse:
 
     def framed_headers(self) -> list[tuple[str, str]]:
         """The headers with the framing a client needs: a computed ``content-length``
-        for a buffered body; none for a streamed one (delivered chunk by chunk)."""
+        for a whole buffered body; none for a streamed one (delivered chunk by chunk)
+        or a cut one (its length is not the reply's)."""
         headers = list(self.headers)
-        if not self.streamed:
+        if not self.streamed and self.complete:
             headers.append(("content-length", str(sum(len(c) for c in self.chunks))))
         return headers
+
+    @property
+    def cut_reason(self) -> str:
+        """What the error of a read past a cut body says."""
+        return (f"mocked replay holds only the first {len(self.body)} bytes of this reply: "
+                "the captured run stopped reading there")
 
 
 def _ext(record: dict[str, Any]) -> dict[str, Any]:
@@ -100,6 +110,7 @@ def served_response(record: dict[str, Any]) -> WireResponse:
         headers=[(k, v) for k, v in allowed_headers(response.get("headers") or [])],
         chunks=[c.encode("utf-8") for c in response["chunks"]],
         streamed=response.get("streamed") is True,
+        complete=response.get("complete") is not False,
     )
 
 
@@ -166,10 +177,16 @@ def httpx_response(module_name: str, served: WireResponse, request: Any) -> Any:
     class _ServedBody(module.SyncByteStream, module.AsyncByteStream):  # type: ignore[misc, name-defined]
         def __iter__(self) -> Iterator[bytes]:
             yield from chunks
+            self._end()
 
         async def __aiter__(self) -> Any:
             for chunk in chunks:
                 yield chunk
+            self._end()
+
+        def _end(self) -> None:
+            if not served.complete:
+                raise module.RemoteProtocolError(served.cut_reason, request=request)
 
     return module.Response(
         served.status, headers=served.framed_headers(), stream=_ServedBody(),
