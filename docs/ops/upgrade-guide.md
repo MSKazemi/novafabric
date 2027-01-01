@@ -1452,6 +1452,7 @@ Check the rows that name something you use. Features marked experimental stay ex
 | Run summaries in the dashboard API give `command` as a list of words, also when `capsule.yaml` holds a text, a number or a mapping there. | clients that read the recorded value from a run summary |
 | `nova lineage-store migrate` prints `diverged=not checked` for a dry run or `--no-validate` (was `diverged=0`). A SynthID-presence claim that states neither true nor false counts as no claim. | programs that parse this line, or count such a claim |
 | **After going back**, a release before this one does not refuse a key name that collides with another, and a validator that uses its audit sample index schema rejects the new `signer_trust` field. | keep this release for those checks |
+| **An unknown `--format`, `--output-format` or `--output` value exits 2** on `nova audit report`, `ledger status`, `mcp risk-report`, `energy report`, `prompt diff` and the `kg` query, audit and entity-queue commands. Earlier versions printed the default format and exited 0. | scripts that pass a format or output value to these commands |
 
 ### v0.122.0 — broader redaction and stricter evidence checks
 
