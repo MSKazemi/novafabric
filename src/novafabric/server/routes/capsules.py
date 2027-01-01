@@ -235,7 +235,7 @@ def _record_usage_capsule_created(
             ws_checker.invalidate(attribution.workspace)
         org_checker = getattr(request.app.state, "org_quota_checker", None)
         if org_checker is not None:  # ADR-0294 D1
-            org_checker.invalidate(None)  # a shared slug counts toward another org
+            org_checker.invalidate(attribution.org)
     except Exception:  # noqa: BLE001 — metering must never fail the upload
         _audit_metering_failure("capsule_upload_metering_failed", run_id)
 

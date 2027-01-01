@@ -145,15 +145,18 @@ def test_a_bound_key_is_metered_to_its_owners_organization(db_path: Path) -> Non
     assert org_of("nobody@x") == "acme"  # no membership: the first by slug
 
 
-def test_both_organizations_budgets_hold_for_a_shared_slug(db_path: Path) -> None:
-    workspace_store.ensure_default(db_path=db_path)
-    acme = workspace_store.create_org("acme", "Acme", "t", db_path=db_path)
-    globex = workspace_store.create_org("globex", "Globex", "t", db_path=db_path)
-    workspace_store.create_workspace(acme["id"], "dev", "Dev", "t", db_path=db_path)
-    theirs = workspace_store.create_workspace(globex["id"], "dev", "Dev", "t", db_path=db_path)
-    workspace_store.add_membership(
-        "bob@x", "workspace", theirs["id"], "writer", "t", db_path=db_path
-    )
+def _shared_dev(db: Path) -> None:
+    """``acme`` and ``globex`` with a ``dev`` each; bob writes in globex's."""
+    workspace_store.ensure_default(db_path=db)
+    acme = workspace_store.create_org("acme", "Acme", "t", db_path=db)
+    globex = workspace_store.create_org("globex", "Globex", "t", db_path=db)
+    workspace_store.create_workspace(acme["id"], "dev", "Dev", "t", db_path=db)
+    theirs = workspace_store.create_workspace(globex["id"], "dev", "Dev", "t", db_path=db)
+    workspace_store.add_membership("bob@x", "workspace", theirs["id"], "writer", "t", db_path=db)
+
+
+def test_an_upload_is_held_to_the_uploaders_organization_alone(db_path: Path) -> None:
+    _shared_dev(db_path)
     asked: list[str] = []
 
     class Budgets:
@@ -169,4 +172,24 @@ def test_both_organizations_budgets_hold_for_a_shared_slug(db_path: Path) -> Non
 
     _collect_decisions(request, None, None, Budgets())  # type: ignore[arg-type]
 
-    assert asked == ["globex", "acme"]
+    assert asked == ["globex"]
+
+
+def test_organization_budgets_count_their_own_uploads_to_a_shared_slug(db_path: Path) -> None:
+    _shared_dev(db_path)
+
+    def totals() -> list[tuple[int, int]]:
+        return [usage.org_all_time_totals(o, db_path=db_path) for o in ("acme", "globex")]
+
+    _upload(db_path, "acme", "r-a", 10, month=1)
+    _upload(db_path, "globex", "r-g", 30, month=1)
+    assert totals() == [(1, 10), (1, 30)]  # from the counters
+
+    _upload(db_path, "globex", "r-sep", 5, month=9)  # finalizes and prunes January
+    assert totals() == [(1, 10), (2, 35)]
+
+    usage.record_capsule_delete(
+        run_id="r-g", actor="t", db_path=db_path,
+        now=datetime(2026, 9, 20, tzinfo=timezone.utc),
+    )
+    assert totals() == [(1, 10), (1, 5)]

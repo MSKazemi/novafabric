@@ -385,12 +385,14 @@ all run and the strictest wins. Soft ⇒ the warning header gains an
 an additive `org` field in `details`. Alerts use the subjects
 `quota:org:<org>:<kind>` (critical) and `…:soft` (warning), so an org breach
 never deduplicates against a workspace with the same slug. An unknown org
-slug in config is refused at startup. Limit: budgets are enforced on counters
-keyed by workspace slug, and slugs are unique only within an org, so for
-budgets two orgs that share a workspace slug share one counter (assigned to the
-first org by slug), and an upload to such a slug is checked against that org's
-budget as well as the uploader's own. The usage report and the chargeback export give each
-organization its own figures.
+slug in config is refused at startup. Slugs are unique only within an org:
+where two orgs share a workspace slug, each org's budget counts what its own
+principals uploaded, and an upload is checked against the uploader's org alone.
+Limits: a *workspace* budget is keyed by the slug, so such workspaces share one;
+an API key bound to a shared slug whose owner is a member of neither
+organization counts toward the first org by slug; usage that an earlier release
+no longer holds in its ledger stays with the first org by slug; and a
+reconciliation books a shared slug's difference to the first org by slug.
 
 ### API-key workspace-binding enforcement (experimental, ADR-0294)
 
