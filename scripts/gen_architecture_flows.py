@@ -209,7 +209,8 @@ OTLP = Flow(
              "events; the rest are counted as skipped.",
              "<p><code>ingest_otlp_json</code> / <code>ingest_otlp_protobuf</code> map GenAI "
              "spans to model and tool calls. If the export holds no GenAI span, guardrail "
-             "record or approval, the response says so and <strong>no capsule is written</strong>.</p>",
+             "record or approval, the response says so and "
+             "<strong>no capsule is written</strong>.</p>",
              "otel/genai_ingest.py:ingest_otlp_json",
              "experimental", "tr", "rep"),
         Step(("newcap",), ("t3",),
