@@ -732,6 +732,20 @@ def test_arguments_are_digested_by_default_and_kept_only_at_the_forensic_level(
     assert _sole(other)[2][0]["arguments"] == {"sku": "SKU-7"}
 
 
+def test_arguments_that_json_cannot_hold_are_digested_and_the_call_is_still_recorded(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("NOVA_CAPTURE_LEVEL", "forensic")
+    # The stand-in only: the real agent may refuse such a value before the tool runs.
+    agent = FakeBackend(monkeypatch).agent(
+        [("call", "lookup", {"sku": float("nan")}), ("final", "x")], tools=LOOKUP
+    )
+    _wrap(agent, tmp_path).run("q")
+    (call,) = _sole(tmp_path)[2]
+    assert call["tool_name"] == "lookup"
+    assert call["arguments"] == {} and call["extensions"]["io.novafabric.arguments_digest"]
+
+
 def test_tool_records_are_observe_only_and_never_a_replay_surface(sm: Any, tmp_path: Path) -> None:
     _wrap(sm.agent([("call", "lookup", {"sku": "S"}), ("final", "x")], tools=LOOKUP), tmp_path).run("q")
     _, _, tools = _sole(tmp_path)
