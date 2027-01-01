@@ -26,6 +26,7 @@ from novafabric._oneline import question_text
 from novafabric._paths import default_capsule_dir
 from novafabric._safe_path import capsule_ref_path, publish_bytes
 from novafabric.capsule._held import check_held_output
+from novafabric.cli._capsule_check import warn_skipped_lines
 from novafabric.cli._key_notice import print_warning
 from novafabric.cli._markup import safe as escape
 from novafabric.cli._path_arg import require_directory
@@ -123,6 +124,9 @@ def suggest_register_cmd(
             console.print(f"[red]Capsule not found:[/red] {escape(capsule_ref)}")
             raise typer.Exit(1)
         suggestions = engine.analyze(capsule_dir, db_path=db_path)
+        warn_skipped_lines(
+            capsule_dir, ("model-calls.jsonl", "tool-calls.jsonl"), "these suggestions"
+        )
     else:
         suggestions = engine.analyze_recent(base_dir, db_path=db_path, limit=10)
 
