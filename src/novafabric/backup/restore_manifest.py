@@ -166,8 +166,14 @@ def restore_manifest_backup(
 
     log = decision_log_path or audit_log_path or default_audit_log_path()
     decision_logs = _decision_logs_or_refuse(home, log)
-    # Read before anything is moved aside, which can take a log with it.
-    erased = _erased_since(set_path, manifest, decision_logs)
+    # Read before anything is moved aside, which can take a log with it. A log that cannot
+    # be read fails the restore after the files are restored, as for the other replays.
+    erased: set[str] = set()
+    log_error = ""
+    try:
+        erased = _erased_since(set_path, manifest, decision_logs)
+    except RestoreError as exc:
+        log_error = str(exc.__cause__)
     moved: list[Path] = []
     moved_aside: Optional[Path] = None
     # Files are moved and written from here on: an error has to become a report.
@@ -196,7 +202,19 @@ def restore_manifest_backup(
         steps.append(_run_migrations(home))
         # The set's registry snapshot is older than a purge: its rows of the run go again.
         index_dbs = {m.path for m in home_members} & {"registry.db", "metadata.db"}
-        if erased and index_dbs:
+        if log_error and index_dbs:
+            steps.append(
+                RestoreStepResult(
+                    name="capsule-erasure-replay",
+                    ok=False,
+                    detail=(
+                        f"cannot read the retention decision log ({log_error}), so the restored "
+                        "registry may list purged runs again. Make the log readable and restore "
+                        "again with --force."
+                    ),
+                )
+            )
+        elif erased and index_dbs:
             stores = {home / name for name in HOME_CAPSULE_TREES} | {
                 resolve_origin_root(CAPSULE_DIR_ORIGIN, home)
             }
