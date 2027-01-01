@@ -30,6 +30,7 @@ import typer
 from novafabric import _paths as _nf_paths
 from novafabric._safe_path import atomic_write_bytes
 from novafabric._token_env import UnusableTokenError, check_header_token, read_token_env
+from novafabric.cli._markup import safe
 from novafabric.cli._path_arg import (
     bind_host_problem,
     non_empty_path,
@@ -1083,12 +1084,13 @@ def list_scim_events_cmd(
     for ev in events:
         before = ", ".join(ev["roles_before"]) or "—"
         after = ", ".join(ev["roles_after"]) or "—"
+        # The subject and role names come from the identity provider: not markup.
         table.add_row(
-            ev["occurred_at"],
-            ev["operation"],
-            ev["resource_type"],
-            ev["subject"],
-            f"{before} → {after}",
+            safe(ev["occurred_at"]),
+            safe(ev["operation"]),
+            safe(ev["resource_type"]),
+            safe(ev["subject"]),
+            safe(f"{before} → {after}"),
         )
     # Wide, non-terminal console so long values are not truncated in pipes.
     Console(emoji=False, width=200).print(table)
@@ -1628,12 +1630,12 @@ def api_key_list_cmd(
     for row in keys:
         status = "revoked" if row["revoked_at"] else "active"
         table.add_row(
-            row["key_id"],
-            row["owner"],
-            ", ".join(row["roles"]),
-            _workspace_cell(row["workspace"]),
-            row["created_at"],
-            row["expires_at"] or "—",
+            safe(row["key_id"]),
+            safe(row["owner"]),
+            safe(", ".join(row["roles"])),
+            safe(_workspace_cell(row["workspace"])),
+            safe(row["created_at"]),
+            safe(row["expires_at"] or "—"),
             status,
         )
     # Wide, non-terminal console so long values are not truncated in pipes.

@@ -797,7 +797,7 @@ def kg_alias_list_cmd(
         )
         return
 
-    table = Table(title=f"Aliases for {canonical!r}")
+    table = Table(title=f"Aliases for {escape(repr(canonical))}")
     table.add_column("Alias")
     table.add_column("Entity Type")
     table.add_column("Confidence", justify="right")
@@ -805,10 +805,10 @@ def kg_alias_list_cmd(
     table.add_column("Created At")
     for e in entries:
         table.add_row(
-            e.alias,
-            e.entity_type,
+            escape(e.alias),
+            escape(e.entity_type),
             f"{e.confidence:.3f}",
-            e.source,
+            escape(e.source),
             e.created_at.isoformat(),
         )
     console.print(table)
@@ -948,10 +948,10 @@ def kg_queue_list_cmd(
     table.add_column("Created At")
     for item in items:
         table.add_row(
-            item.item_id,
-            item.alias,
-            item.entity_type,
-            item.suggested_canonical or "—",
+            escape(item.item_id),
+            escape(item.alias),
+            escape(item.entity_type),
+            escape(item.suggested_canonical or "—"),
             f"{item.confidence:.3f}",
             item.created_at.isoformat(),
         )
@@ -1388,7 +1388,7 @@ def kg_detect_cmd(
         f"{len(fit_edges)} baseline edges" if baseline else "self-baseline"
     )
     table = Table(
-        title=f"SPKG anomaly scan — {target.name} (top {len(scored)}, {baseline_note})"
+        title=f"SPKG anomaly scan — {escape(target.name)} (top {len(scored)}, {baseline_note})"
     )
     table.add_column("#", justify="right")
     table.add_column("score", justify="right")

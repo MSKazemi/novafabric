@@ -794,7 +794,7 @@ def _build_plan(
 
 
 def _records_table(records: list[RetentionActionRecord], title: str) -> Table:
-    table = Table(title=title)
+    table = Table(title=escape(title))  # names the registry
     table.add_column("item")
     table.add_column("binding")
     table.add_column("action")
@@ -1399,7 +1399,7 @@ def status_cmd(
         console.print(f"No enabled retention bindings for registry '{escape(registry)}'.")
         return
     show_excluded = notice is not None
-    table = Table(title=f"Retention status — registry '{registry}'")
+    table = Table(title=f"Retention status — registry '{escape(registry)}'")
     table.add_column("binding")
     table.add_column("action")
     table.add_column("due now")
@@ -1410,12 +1410,13 @@ def status_cmd(
         table.add_column("excluded")  # capture capsules apply does not act on
     table.add_column("next due")
     for row in rows:
-        cells = [str(row["binding_id"]), str(row["action"]), str(row["due_now"]), str(row["held"])]
+        binding_id = escape(row["binding_id"])  # written in the policy file
+        cells = [binding_id, str(row["action"]), str(row["due_now"]), str(row["held"])]
         if refused:
             cells.append(str(row["due_now_refused"]))
         if show_excluded:
             cells.append(str(row["excluded_capture_capsules"]))
-        table.add_row(*cells, str(row["next_due_at"] or "-"))
+        table.add_row(*cells, escape(row["next_due_at"] or "-"))
     console.print(table)
     if notice is not None:
         console.print(f"[yellow]Note:[/yellow] {escape(notice)}")
