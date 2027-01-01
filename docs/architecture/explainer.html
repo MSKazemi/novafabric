@@ -3016,7 +3016,7 @@ details.all summary{cursor:pointer;color:var(--muted);font-size:.9rem}
     "h": 104,
     "id": "tr",
     "lines": [
-     "keeps GenAI spans",
+     "GenAI spans, approvals",
      "others: counted as skipped",
      "none: no capsule"
     ],
@@ -3135,7 +3135,7 @@ details.all summary{cursor:pointer;color:var(--muted);font-size:.9rem}
     ],
     "caption": "GenAI spans (gen_ai.*, or mapped from OpenInference or Langfuse) become events; the rest are counted as skipped.",
     "color": "rep",
-    "detail": "<p><code>ingest_otlp_json</code> / <code>ingest_otlp_protobuf</code> map GenAI spans to model and tool calls. If the export holds no GenAI span the response says so and <strong>no capsule is written</strong>.</p>",
+    "detail": "<p><code>ingest_otlp_json</code> / <code>ingest_otlp_protobuf</code> map GenAI spans to model and tool calls. If the export holds no GenAI span, guardrail record or approval, the response says so and <strong>no capsule is written</strong>.</p>",
     "edges": [
      "t2"
     ],

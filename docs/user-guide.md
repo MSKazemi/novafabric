@@ -1548,8 +1548,9 @@ nova replay ~/.novafabric/capsules/01HX.../ --mode exact
 
 Checks whether the capsule meets the requirements for byte-exact replay:
 `env.lock` `mode: deterministic` (the legacy `lock_mode` key is still read), a
-`gen_ai.request.seed` on every model call, no tool-schema drift, and a command
-to re-run (a framework-adapter capsule is eligible only when its recorded process
+`gen_ai.request.seed` on every model call, no tool-schema drift, no sign that calls
+are missing (a capture gap in `capsule.yaml`, or a lost call or unreadable
+`capture-health.json`), and a command to re-run (a framework-adapter capsule is eligible only when its recorded process
 invocation passes every replay guard, ADR-0306 Q7).
 Returns `exact_eligible` (bool) and a list of `exact_reasons` if not eligible.
 No subprocess, no network. Remote LLMs are almost never exact-eligible; this
@@ -2905,7 +2906,7 @@ unchanged.)
 - **Lineage tab** — interactive DAG rendered with React Flow; provenance, blast-radius, and replay-chain highlight modes; ancestry breadcrumb; click or double-click a node to select it.
 - **Diff tab** — structural diff; 2-run or N-run (up to 5) comparison; an aligned table (3–5 runs, with each run's first divergence) and stacked collapsible cards in N-run mode; URL-persistent `?run_ids=a,b,c` for sharing.
 - **Audit tab** — unified mutation audit log (every dashboard write action with equivalent `nova` command); action-type filter.
-- **Policy tab** — interactive OPA/Rego policy tester; ALLOW/DENY badge; explain toggle for full OPA trace output. Checking the packaged policies needs a `read` token; submitting your own Rego needs `admin`, and `opa` always runs sandboxed (no server environment, no `opa.runtime`/`http.send`/`net.lookup_ip_addr`).
+- **Policy tab** — interactive OPA/Rego policy tester; ALLOW/DENY badge (`NOT EVALUATED`, treated as a denial, when nothing was evaluated); explain toggle for full OPA trace output. Checking the packaged policies needs a `read` token; submitting your own Rego needs `admin`, and `opa` always runs sandboxed (no server environment, no `opa.runtime`/`http.send`/`net.lookup_ip_addr`).
 - **Commands tab** — live command builders across journey tracks with copy buttons.
 - **Home tab** — staleness indicator (amber border on resume cards > 24 h).
 - **Capture tab** — recent capsules panel with "Open folder" links for local paths.

@@ -165,7 +165,7 @@ OTLP = Flow(
         Node("gate", 206, 150, 160, 120, "nova serve",
              ("token required", "scope: operate", "(ROUTE_SCOPES)"), "seal"),
         Node("tr", 402, 80, 210, 104, "Trace ingest",
-             ("keeps GenAI spans", "others: counted as skipped", "none: no capsule"), "rep"),
+             ("GenAI spans, approvals", "others: counted as skipped", "none: no capsule"), "rep"),
         Node("newcap", 648, 80, 310, 104, "New capsule  capsules/<new ULID>/",
              ("per export or trace; none for a resend", "secret-scanned (ADR-0009)",
               "capture_mode: otel-import"), "ver"),
@@ -208,8 +208,8 @@ OTLP = Flow(
              "GenAI spans (gen_ai.*, or mapped from OpenInference or Langfuse) become "
              "events; the rest are counted as skipped.",
              "<p><code>ingest_otlp_json</code> / <code>ingest_otlp_protobuf</code> map GenAI "
-             "spans to model and tool calls. If the export holds no GenAI span the response "
-             "says so and <strong>no capsule is written</strong>.</p>",
+             "spans to model and tool calls. If the export holds no GenAI span, guardrail "
+             "record or approval, the response says so and <strong>no capsule is written</strong>.</p>",
              "otel/genai_ingest.py:ingest_otlp_json",
              "experimental", "tr", "rep"),
         Step(("newcap",), ("t3",),

@@ -239,7 +239,7 @@ replay modes; `forensic`, `semantic` and `exact` are capsule checks):
 | `forensic` | Read-only inspection; no subprocess, no network | Audit, post-incident |
 | `mocked` | Re-spawns the command (Python workloads); recorded replies served for OpenAI/Anthropic model calls (sync or async, streamed or not; Anthropic: experimental, tested mostly against a stand-in SDK) and recorded results for MCP `call_tool`, and (experimentally) other registered model hosts, `record.tool` functions and adapter framework tools; **other tools run live**; fails closed on any divergence (ADR-0300, `--permissive` to only report) | CI / regression |
 | `semantic` | **Does not re-execute.** Scores how similar the capsule's *recorded* model responses are to each other (mean pairwise text similarity, 0.0–1.0); no live model is called | Consistency check of recorded responses |
-| `exact` | **Does not re-execute.** Eligibility check for byte-exact replay (`exact_eligible` + reasons): deterministic env.lock, per-call seed, no tool-schema drift | Local / on-prem / compliance |
+| `exact` | **Does not re-execute.** Eligibility check for byte-exact replay (`exact_eligible` + reasons): deterministic env.lock, per-call seed, no tool-schema drift, and no sign that calls are missing (a capture gap in `capsule.yaml`, or a lost call or unreadable `capture-health.json`) | Local / on-prem / compliance |
 | `intervention` | **Experimental** (ADR-0086). Re-runs a counterfactual with one recorded event changed, and writes the result as a new capsule | Root-cause questions ("what if this reply had been different?") |
 
 > NovaFabric does **not** claim byte-exact replay of remote LLM calls — remote models

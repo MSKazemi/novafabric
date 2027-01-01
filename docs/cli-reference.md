@@ -325,6 +325,9 @@ your browser's find, or jump to
 
 ---
 
+A database without the tables or columns a command expects (another application's file, another
+release, or damage) gives one `error:` line and exit code `2`.
+
 ### Empty or damaged capsules (works today)
 
 These commands write or print nothing and exit non-zero, with one `error:` line, when
@@ -11180,7 +11183,7 @@ know is [named](inspect-eval-logs.md#what-the-export-names-as-missing) on stderr
 
 **Exit codes:** `0` on success, `2` on a usage error (missing/invalid log, unsupported version,
 not a capsule directory, an existing `.eval` output, a preserved archive or import ledger that cannot be
-used).
+used, a line of `scores.jsonl` that cannot be read).
 
 ### nova eval offline (experimental)
 

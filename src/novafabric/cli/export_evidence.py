@@ -1055,8 +1055,8 @@ def export_hipaa_proof_cmd(
     """Export a HIPAA Safe Harbor de-identification proof for a capsule.
 
     Generates a technical evidence artifact documenting which of the 18 HIPAA
-    Safe Harbor identifier categories (45 CFR §164.514(b)) were absent or
-    redacted in available capsule evidence files.
+    Safe Harbor identifier categories (45 CFR §164.514(b)) were redacted
+    according to the capsule's redaction evidence, or are not assessable.
 
     DISCLAIMER: This is a technical evidence artifact only.  It is NOT legal
     advice, NOT a compliance certification, NOT HHS-approved, and does NOT
