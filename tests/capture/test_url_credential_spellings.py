@@ -91,7 +91,7 @@ def test_an_access_token_keeps_its_rule_name(before: str, name: str) -> None:
     "for (a = 1;key=nextElement9();) {}",  # code, no query
     "a && b;token=readTheToken1()",
     "&lt;b&gt;&nbsp;key=value-in-a-page1",  # an HTML entity is no parameter
-    "Set-Cookie: a=1; auth=basic-realm1",
+    "X-Options: a=1; auth=basic-realm1",
 ])
 def test_a_semicolon_outside_a_query_starts_no_parameter(text: str) -> None:
     assert _MARK not in redact_secrets_in_text(text)
