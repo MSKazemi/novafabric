@@ -887,8 +887,8 @@ class KubernetesRunner:
         if pod_name:
             runner_metadata["pod_name"] = pod_name
         if logs_error or pods_seen > 1:
-            runner_metadata["output_capture"] = "incomplete"
-        if log_capped:
+            runner_metadata["output_capture"] = "incomplete"  # both streams
+        elif log_capped:
             runner_metadata.update(_incomplete("stdout"))
         if pods_seen > 1:
             runner_metadata["pods_seen"] = pods_seen

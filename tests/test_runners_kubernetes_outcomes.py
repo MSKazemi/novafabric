@@ -221,3 +221,18 @@ def test_a_pod_log_longer_than_the_cap_is_cut_and_said_to_be(
     assert result.stdout.startswith(b"x" * 16 + b"\n[novafabric] ")
     assert result.runner_metadata["output_capture"] == "incomplete"
     assert result.runner_metadata["incomplete_streams"] == ["stdout"]
+
+
+def test_a_cut_log_does_not_narrow_what_two_pods_left_incomplete(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("novafabric.runners._kubernetes.OUTPUT_CAP_BYTES", 16)
+    fake = _kubectl(
+        job="succeeded", pods_json=_pods({"exitCode": 0}),
+        pod_line=b"pod-1\t\tpod-1 pod-2", log=b"x" * 100,
+    )
+
+    result = _run(tmp_path, fake)
+
+    assert result.runner_metadata["output_capture"] == "incomplete"
+    assert "incomplete_streams" not in result.runner_metadata  # both streams
