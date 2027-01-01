@@ -106,6 +106,7 @@ describe('policy', () => {
     answer('policySign', { ok: true, version: 3, proposers: [], approvers: [], bypass_valid_hours: 24, policy_db: 'p' });
     await show(<PolicyTab />);
     await press('Sign & Store');
+    await press('Sign and replace');
     await heard('Policy signing: stored as version 3.');
   });
 });

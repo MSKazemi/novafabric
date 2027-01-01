@@ -15,6 +15,7 @@ import EmptyState from '../../ui/EmptyState';
 import PartNotice from '../../ui/PartNotice';
 import { readFailureText } from '../../../lib/capabilityState';
 import OperationStatus, { BusyDots } from '@/components/ui/OperationStatus';
+import ConfirmDialog from '../ConfirmDialog';
 import CliEquivalent, { NoCliCommand } from '@/components/ui/CliEquivalent';
 import { novaCommand, orPlaceholder, pathWord } from '../../../lib/shell';
 
@@ -853,7 +854,10 @@ function PolicySignPanel() {
 
   const splitSubjects = (s: string) => s.split(',').map(x => x.trim()).filter(Boolean);
 
+  const [confirming, setConfirming] = useState(false);
+
   const sign = useCallback(async () => {
+    setConfirming(false);
     setSubmitting(true);
     setErr(null);
     setResult(null);
@@ -960,8 +964,18 @@ function PolicySignPanel() {
           />
         </div>
       </div>
+      <ConfirmDialog
+        open={confirming}
+        title="Replace the promotion policy?"
+        description="The new signed version decides who may propose and approve a promotion from now on."
+        cliEquivalent={command}
+        tone="destructive"
+        confirmLabel="Sign and replace"
+        onConfirm={sign}
+        onCancel={() => setConfirming(false)}
+      />
       <button
-        onClick={sign}
+        onClick={() => setConfirming(true)}
         disabled={submitting || !signGate.enabled}
         className={clsx(
           'text-xs font-mono px-4 py-1.5 rounded border transition-colors',
