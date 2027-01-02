@@ -484,9 +484,10 @@ def replay_removed_access(
     if no_admin:
         db = ("--db-path", target)
         assign = nova_command("nova server assign-role", gap("name"), "admin", options=[db])
-        owner = ("--owner", gap("name"))
-        role = ("--roles", "admin")
-        create = nova_command("nova server api-key create", options=[owner, role, db])
+        create = nova_command(
+            "nova server api-key create",
+            options=[("--owner", gap("name")), ("--roles", "admin"), db],
+        )
         parts.append(
             "WARNING: every subject with the admin role is de-provisioned. Without OIDC, make "
             f"another person admin: `{assign}`, then `{create}`"
