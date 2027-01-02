@@ -179,7 +179,7 @@ def own_uuid():
 
 
 def clock():
-    stamp = "2026-12-19T03:30:00Z" if PHASE == "capture" else "2027-01-02T11:00:05Z"
+    stamp = "2026-12-19T03:30:00Z" if PHASE == "capture" else "2099-01-02T11:00:05Z"
     prompt = os.environ.get("PROMPT", "what is the weather")
     return ask(openai_client([completion(ANSWER)]),
                f"{prompt}. The time is {stamp}.").choices[0].message.content
@@ -501,7 +501,7 @@ def test_a_difference_in_time_values_only_is_noted_and_not_failed(
     assert report["fidelity"]["verdict"] == "faithful"
     assert "request changed: time values only" in _check(report)["note"]
     assert "request changed: time values only" in " ".join(result.output.split())
-    assert "2027-01-02" not in json.dumps(report) + result.output
+    assert "2099-01-02" not in json.dumps(report) + result.output
 
     monkeypatch.setenv("PROMPT", "delete everything now")
     _assert_changed(*run.replay())
