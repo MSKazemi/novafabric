@@ -8,11 +8,11 @@
   },
   "dependencies": {
     "@ai-sdk/openai-compatible": "3.0.112",
-    "@ai-sdk/otel": "1.0.213",
+    "@ai-sdk/otel": "1.0.214",
     "@opentelemetry/api": "1.9.1",
     "@opentelemetry/exporter-trace-otlp-http": "0.223.3",
     "@opentelemetry/sdk-trace-node": "2.12.0",
-    "ai": "7.1.22",
+    "ai": "7.1.23",
     "zod": "4.6.7"
   }
 }
