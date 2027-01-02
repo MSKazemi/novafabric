@@ -336,7 +336,7 @@ def audit_report(
         str,
         typer.Option(
             "--format",
-            help="Output format: json-ld (default) or text",
+            help="Output format: json-ld (default), json or text",
         ),
     ] = "json-ld",
     require_seal: _RequireSealArg = False,

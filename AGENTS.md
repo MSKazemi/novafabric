@@ -52,9 +52,9 @@ reverted regardless of how good the rest is.
    tokens, or environment variables outside the redacted capsule.
 4. **Full prompt/response capture should be opt-in**, never a default. As built this
    invariant is **not met**: by default the SDK and wire model-call hooks write request
-   messages and response text to `model-calls.jsonl` at every capture level. Three paths keep less:
+   messages and response text to `model-calls.jsonl` at every capture level. Four paths keep less:
    `urllib.request` stores no text below `forensic`, a direct `urllib3` call records no reply (Bedrock
-   `Converse` excepted), and `aiohttp` records one only at `forensic`.
+   `Converse` excepted), and `aiohttp` and an OpenAI `with_raw_response` call record one only at `forensic`.
    `NOVAFABRIC_CAPTURE_WIRE_RESPONSES=off` drops only the generic wire hook's response bodies
    (see `docs/architecture.md`, invariant 4). Do not write code, docs or claims that assume
    otherwise; changing the default is an open decision.

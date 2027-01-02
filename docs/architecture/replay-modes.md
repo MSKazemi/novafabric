@@ -529,7 +529,12 @@ see *match key versions* below) and body (JSON key-sorted, top-level
 `location`, auth challenges or framing headers) and the body as UTF-8 text chunks in the
 order the workload read them. A streamed body is copied as the workload reads it, never
 read ahead, and the record is written when that read ends (closed early:
-`complete: false`, the delivered chunks only). Bodies are stored as text so the
+`complete: false`, the delivered chunks only). Mocked replay serves such a record as far as it was read, and
+a read past that raises the client library's broken-connection error
+(`RemoteProtocolError`, `ChunkedEncodingError`, `ProtocolError`, `ClientPayloadError`)
+instead of ending like a whole reply, so a workload that stops where the captured
+run stopped sees no difference (works today from a checkout; v0.129.0 served the
+start of the body as a complete one). Bodies are stored as text so the
 finalize-time secret scanner redacts them like every other value. They are stored at
 every capture level, exactly like OpenAI responses; `NOVAFABRIC_CAPTURE_WIRE_RESPONSES=off`
 stores none. Not recorded (the record says why in

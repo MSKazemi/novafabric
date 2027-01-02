@@ -282,11 +282,12 @@ issue.
 
 No. Model-call capture stores the full request messages and response text in
 `model-calls.jsonl` at every capture level, including `minimal` and the default
-`standard` — mocked replay needs them. Three paths keep less: a `urllib.request` call stores
+`standard` — mocked replay needs them. Four paths keep less: a `urllib.request` call stores
 neither the prompt nor the reply below `forensic` (mocked replay does not serve it); a call made
 with `urllib3` directly records the request and no reply (a Bedrock `Converse` or
-`ConverseStream` reply is recorded); and an `aiohttp` call records its reply only at `forensic`.
-The last two store the request. `NOVA_CAPTURE_LEVEL` changes what the
+`ConverseStream` reply is recorded); an `aiohttp` call records its reply only at `forensic`; and
+so does an OpenAI call made through `with_raw_response`, which includes non-streaming
+`langchain-openai` calls. The last three store the request. `NOVA_CAPTURE_LEVEL` changes what the
 adapter, tool-hook and `record` paths keep (digests at `standard`, payloads at
 `forensic` and `air_gapped`) and what OTLP ingest keeps; only `forensic` also stores
 Anthropic `thinking` and other non-text, non-tool reply blocks. `minimal` behaves like
@@ -354,7 +355,9 @@ That is why the project says *secret-scanned*, never
 - passwords outside a URL or a recorded command's secret flag, except directly after a name such as
   `password=`, `api_key:` or `client_secret=` in plain text, with 8 characters or more, a digit and a
   letter (rule `named-secret-value`, pack 0.14.0, works today), or under one of the quoted keys named in
-  the next item. A shorter one, and one of only letters or only digits, is kept;
+  the next item. From pack 0.15.11 it also detects a `curl`, `mysql`, `mariadb` or `sshpass` password, a
+  `.pgpass` line on the usual PostgreSQL ports, and an upper-case `…_PASS`, `…_PWD` or `…SIGNING_KEY`
+  value (limits in the [Run Capsule reference](architecture/run-capsule.md)). Of the `password=` form, a shorter one, and one of only letters or only digits, is kept;
 - under a quoted key, as in JSON or a Python dictionary, a value under most names, `pwd`, `token` and `secret`
   among them, unless it has a known key format. Masked there is the value under a key that ends
   in `password`, `passwd` or `passphrase` (rule `password-field`, from pack 0.15.4, works today) or in an access,

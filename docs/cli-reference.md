@@ -325,6 +325,9 @@ your browser's find, or jump to
 
 ---
 
+A database without the tables or columns a command expects (another application's file, another
+release, or damage) gives one `error:` line and exit code `2`.
+
 ### Empty or damaged capsules (works today)
 
 These commands write or print nothing and exit non-zero, with one `error:` line, when
@@ -1576,7 +1579,7 @@ nova mcp risk-report mcp-server.json --format json
 ```
 
 JSON output includes per-tool risk scores and per-finding evidence strings.
-Exits 2 if the manifest file is not found.
+Exits 2 if the manifest file is not found, or `--format` holds another value.
 
 ### nova mcp card (experimental, NF-039 / SEP-1649)
 
@@ -5777,7 +5780,7 @@ no capture hook was active (`unavailable`, `not-reported`, `none-active`,
 `skipped-concurrent` or `unknown`) or that the capture may have a gap (`scoped-truncated`),
 and says whether calls were recorded all the same, and when a pod's capsule did not come
 back whole (`metadata.in_pod_capsule_sync`), and when `capture-health.json` could not be written
-(`metadata.capture_health_not_written`). Otherwise it is empty,
+(`metadata.capture_health_not_written`). It also says when `capsule.yaml` is absent or is not a mapping. Otherwise it is empty,
 which means nothing is stated, not that nothing was missed. The report is not signed
 (`--coverage` with `--key` exits 2), and it queries no other platform unless you
 add `--mlflow-run`.
@@ -11180,7 +11183,7 @@ know is [named](inspect-eval-logs.md#what-the-export-names-as-missing) on stderr
 
 **Exit codes:** `0` on success, `2` on a usage error (missing/invalid log, unsupported version,
 not a capsule directory, an existing `.eval` output, a preserved archive or import ledger that cannot be
-used).
+used, a line of `scores.jsonl` that cannot be read).
 
 ### nova eval offline (experimental)
 
@@ -11692,7 +11695,7 @@ nova prompt diff triage@6 triage@7 --output-format json
 Options:
 
 - `--unified, -U INT` — lines of context in unified diff output (default: `3`)
-- `--output-format unified|json` — `json` returns `added`/`removed`/`changed` dotted-path field maps and an `identical` boolean (same shape as `nova asset diff`)
+- `--output-format unified|json` — `json` returns `added`/`removed`/`changed` dotted-path field maps and an `identical` boolean (same shape as `nova asset diff`). Any other value exits `2`.
 
 **Promotion.** Prompt versions move through the standard lifecycle with the existing eval-gated
 machinery — `nova promote direct triage@2 --to staging` works unchanged (ADR-0112 D3). A
@@ -16379,7 +16382,7 @@ nova audit report --format text
 
 **Options:**
 - `--output PATH` / `-o` — write the report to a file (default: stdout)
-- `--format [json-ld|text]` — output format (default: `json-ld`)
+- `--format [json-ld|json|text]` — output format (default: `json-ld`); any other value exits `2`
 - `--require-seal` — score only files a verifying seal covers (always so where sealing is configured)
 - `--data-dir DIR` / `-d` — as for [`nova audit map`](#nova-audit-map)
 
@@ -17141,12 +17144,12 @@ Valid levels: `minimal`, `standard` (default), `forensic`, `air_gapped`.
 |---|---|---|
 | `minimal` | Same behaviour as `standard`. | **Planned:** a metadata-only capture with no model IDs or tool names. The field allowlist exists in `policies/capture_level.py` but no capture path applies it. |
 | `standard` | Adapter, tool-hook and record-façade paths keep digests, not payloads. OTLP trace ingest on `nova serve` keeps span structure and keyed digests and withholds message content. | **Planned:** redacted model-call content. Wire-level model-call capture (`model-calls.jsonl`) stores full prompts and responses at this level, as at every level. |
-| `forensic` | Adapter, tool-hook and record-façade paths also keep payloads (tool arguments and results, state dicts, document text), which mocked replay of those calls needs. OTLP trace ingest also stores message content. Anthropic SDK capture also stores reply blocks other than `text` and `tool_use`, including `thinking` text and signatures (**experimental**; read when the run starts). `aiohttp` model-call response bodies are stored, so mocked replay can serve them (**experimental**). | — |
-| `air_gapped` | Same as `forensic`, except that Anthropic `thinking` and other reply blocks are not stored (type and count only), nor are `aiohttp` response bodies or `urllib.request` prompt and reply text. No connection to the public Sigstore services: Sigstore signing is refused, their timestamp authority is not asked, verification uses only a cached trust root, and Rekor publishing works only for a private Rekor named in `NOVA_REKOR_URL`. | **Planned:** blocking other external network calls. Nothing else is blocked today ([what still reaches the network](ops/air-gapped-install.md#what-air_gapped-does-and-does-not-block)). |
+| `forensic` | Adapter, tool-hook and record-façade paths also keep payloads (tool arguments and results, state dicts, document text), which mocked replay of those calls needs. OTLP trace ingest also stores message content. Anthropic SDK capture also stores reply blocks other than `text` and `tool_use`, including `thinking` text and signatures (**experimental**; read when the run starts). `aiohttp` model-call response bodies are stored, so mocked replay can serve them (**experimental**). The reply of an OpenAI `with_raw_response` call is stored (**experimental**). | — |
+| `air_gapped` | Same as `forensic`, except that Anthropic `thinking` and other reply blocks are not stored (type and count only), nor are `aiohttp` response bodies, `urllib.request` prompt and reply text or OpenAI `with_raw_response` replies. No connection to the public Sigstore services: Sigstore signing is refused, their timestamp authority is not asked, verification uses only a cached trust root, and Rekor publishing works only for a private Rekor named in `NOVA_REKOR_URL`. | **Planned:** blocking other external network calls. Nothing else is blocked today ([what still reaches the network](ops/air-gapped-install.md#what-air_gapped-does-and-does-not-block)). |
 
 The level does **not** reduce what `nova capture` records from model calls: at every level a default
 capture stores the full request messages and response text in `model-calls.jsonl` (over `aiohttp`, the request
-messages only: its response bodies need `forensic`; over `urllib.request`, neither text below `forensic`). Do not rely on a lower capture level to keep prompts out of
+messages only: its response bodies need `forensic`; over `urllib.request`, neither text below `forensic`; for an OpenAI `with_raw_response` call, no reply below `forensic`). Do not rely on a lower capture level to keep prompts out of
 a capsule. Anthropic `thinking` and other non-text, non-tool reply blocks are stored only at `forensic`; a block
 your code sends back in a later request is recorded with that request at every level.
 
@@ -17649,6 +17652,8 @@ Query models and tools called by a specific agent.
 nova kg query AGENT_ID [--path PATH] [--output json|text]
 ```
 
+Any other `--output` value exits `2`.
+
 ```bash
 nova kg query my-agent --output json
 # {
@@ -17690,6 +17695,8 @@ store does not let an edge exist without both of its nodes.
 ```
 nova kg audit [--path PATH] [--output json|text]
 ```
+
+Any other `--output` value exits `2`.
 
 | Flag | Default | Description |
 |---|---|---|
@@ -17835,7 +17842,7 @@ nova kg entity-queue list [--queue-db PATH] [--output json|text]
 | Flag | Default | Env var | Description |
 |---|---|---|---|
 | `--queue-db` | `.nova/kg/review_queue.db` | `NOVA_KG_QUEUE_DB` | SQLite path for the review queue |
-| `--output`, `-o` | `text` | — | Output format: `text` (Rich table) or `json` |
+| `--output`, `-o` | `text` | — | Output format: `text` (Rich table) or `json`; any other value exits `2` |
 
 ```bash
 nova kg entity-queue list
@@ -17900,7 +17907,7 @@ nova kg entity-queue stats [--queue-db PATH] [--output json|text]
 | Flag | Default | Env var | Description |
 |---|---|---|---|
 | `--queue-db` | `.nova/kg/review_queue.db` | `NOVA_KG_QUEUE_DB` | SQLite path for the review queue |
-| `--output`, `-o` | `text` | — | Output format: `text` or `json` |
+| `--output`, `-o` | `text` | — | Output format: `text` or `json`; any other value exits `2` |
 
 ```bash
 nova kg entity-queue stats
@@ -18326,7 +18333,7 @@ for event in response["completion"]:
         print(event["chunk"]["bytes"].decode())
 ```
 
-The adapter wraps `invoke_agent()` and passes the `completion` EventStream through unchanged.
+The adapter wraps `invoke_agent()`. When the call is captured, `completion` is an iterator with `close()` that yields the service's events unchanged.
 Each trace part it carries (with `enableTrace=True`) becomes one record in
 `bedrock-traces.jsonl`, one per `Trace` kind present (orchestration, pre-/post-processing,
 routing classifier, custom orchestration, guardrail, failure). A record holds the agent
@@ -18918,7 +18925,7 @@ message on stderr.
 ### nova energy report
 
 Tabulate the receipts in a capsule (`--format table|json`), showing source, confidence,
-and joules per action.
+and joules per action. Any other `--format` value exits `2`.
 
 ```bash
 nova energy report ./my-capsule --format table
@@ -19134,7 +19141,7 @@ nova ledger status ./my-capsule
 nova ledger status ./my-capsule --format json
 ```
 
-Options: `--format table|json` (default: `table`).
+Options: `--format table|json` (default: `table`); any other value exits `2`.
 
 **Reference:** `src/novafabric/trust/ledger/`, ADR-0094 ([index](./decisions.md)).
 

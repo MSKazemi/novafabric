@@ -66,7 +66,7 @@ text{font-family:ui-sans-serif,system-ui,-apple-system,'Segoe UI',Roboto,'Helvet
 <rect class="card" x="402" y="80" width="210" height="104" rx="10"/>
 <rect class="f-rep" x="402" y="80" width="210" height="4" rx="2"/>
 <text class="h" x="414" y="104" text-anchor="start">Trace ingest</text>
-<text class="t" x="414" y="126" text-anchor="start">keeps GenAI spans</text>
+<text class="t" x="414" y="126" text-anchor="start">GenAI spans, approvals</text>
 <text class="t" x="414" y="143" text-anchor="start">others: counted as skipped</text>
 <text class="t" x="414" y="160" text-anchor="start">none: no capsule</text>
 <rect class="card" x="648" y="80" width="310" height="104" rx="10"/>

@@ -248,7 +248,7 @@ the sum of the two budgets, plus a few seconds of start-up, under it.
   example: `NOVA_SCALE_WORKLOAD_RUNS=200 uv run pytest tests/bench/test_scale_workload_oracle.py -k opt_in`.
 - **Nightly.** The `synthetic-workload` job in
   [`.github/workflows/nightly-scale-gates.yml`](../../.github/workflows/nightly-scale-gates.yml)
-  runs 250 runs (seed 260) with `--max-seconds 720 --max-oracle-seconds 240` inside its
+  runs 250 runs (seed 260) with `--max-seconds 720 --max-oracle-seconds 240 --seal` inside its
   20-minute timeout, and uploads `workload-report.json` as the `synthetic-workload-report`
   artifact. Any oracle failure fails the job. An `INCOMPLETE` result is a warning.
 
@@ -259,7 +259,7 @@ the sum of the two budgets, plus a few seconds of start-up, under it.
   `object-store-scale` nightly jobs cover those tiers separately. For both servers, Postgres and
   concurrent clients on one machine, see [Mixed load](mixed-load.md).
 - **Sealing by default, timestamps and cloud keys.** Capsules are unsealed unless you pass
-  `--seal`, and the nightly job does not pass it. `--seal` uses a local key with no RFC 3161
+  `--seal`; the nightly job passes it. `--seal` uses a local key with no RFC 3161
   timestamp; KMS-backed profiles and timestamp authorities are not exercised.
 - **Real model providers.** Model calls go to one synthetic generic-wire host through
   `httpx.MockTransport`. The OpenAI and Anthropic SDK hooks, other HTTP client libraries,

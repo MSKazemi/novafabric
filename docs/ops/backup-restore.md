@@ -701,6 +701,28 @@ files aside together with it.
 
 **What a restore does not undo (experimental).**
 
+- **Removed access.** The set's `registry.db` replaces the one that holds the server's API keys,
+  token revocations, SCIM users, service accounts and webhooks. The `access-revocation-replay` step
+  removes again what is on record as removed: revoked and rotated API keys, revoked offline tokens,
+  deactivated and deleted SCIM users, disabled service accounts and webhooks. A SCIM user that was
+  provisioned after the set was taken and then deactivated is added as an inactive user, so its keys
+  and tokens stay refused. It reads the registry that the restore replaced, those that earlier
+  `--force` restores moved aside, and the one of the home that `NOVAFABRIC_HOME` names. It does not
+  repeat a removal that was undone later (a user created or reactivated again, a webhook enabled
+  again, a rotation taken back), as far as the replaced registry, the one the deployment uses now or
+  one moved aside since the set was taken shows it. A registry that shares no record with the set's is taken for another deployment's:
+  its SCIM users are not compared, and the step names it.
+  A removed role, membership, SCIM group membership or webhook leaves no record: the step names those
+  that one of those registries no longer had, and you
+  remove them again before you start the server. It also names a registry that it could not read.
+  Without any of these registries (a restore on a new machine), revoke again what you revoked after
+  the set was taken.
+  The step runs also when a restore stops at an error after it wrote the set's files, or when
+  `pg-restore` fails. Do not use that home all the same.
+  The step also warns when every subject with the `admin` role is de-provisioned. Without OIDC, make
+  another person admin, naming the restored registry:
+  `nova server assign-role NAME admin --db-path HOME/registry.db`, then
+  `nova server api-key create --owner NAME --roles admin --db-path HOME/registry.db`.
 - **Retention purges.** A capsule that `nova retention apply` purged after the set was taken is
   not restored, and neither are its stored scores or its rows in the restored `registry.db` and
   `metadata.db`. The `extract` step names it, and the `capsule-erasure-replay` step reports the

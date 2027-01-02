@@ -2,7 +2,7 @@
 #
 # Built by scripts/k8s_in_pod_kind_smoke.sh, which puts the wheel, the locked and hashed
 # requirements and these files into one directory.
-FROM python:3.12-slim@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016
+FROM python:3.15-slim@sha256:0f67aa500f18586fe4e9bb124c4431661e28e5254fddab76027fc8b8fc751b8a
 
 COPY novafabric-*.whl requirements.txt /tmp/wheel/
 # Each download is checked against its hash in uv.lock. The wheel was just built from this

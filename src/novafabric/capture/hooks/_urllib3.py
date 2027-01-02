@@ -839,6 +839,7 @@ class _Reads:
         self._finish = finish
         self._decoding = decoding
         self.readers: list[int] = []  # the threads inside a read of this body
+        self.streams: list[int] = []  # the threads whose ``stream()`` is fetching a chunk
 
     def end(self, exc: BaseException | None = None, *, exhausted: bool = False) -> None:
         try:
@@ -883,6 +884,28 @@ def _amount(args: tuple[Any, ...], kwargs: dict[str, Any]) -> Any:
     return args[0] if args else kwargs.get("amt")
 
 
+def _delivered_all(response: Any) -> bool:
+    """Whether a reply of known length has handed out all of it. The read that takes the
+    last byte closes the connection's file, so ``while not raw.isclosed()`` never makes
+    the empty read that otherwise marks the end."""
+    try:
+        decoder = getattr(response, "_decoder", None)
+        return (
+            getattr(response, "length_remaining", None) == 0
+            # urllib3 2 can still hold decoded bytes of a compressed body.
+            and not len(getattr(response, "_decoded_buffer", b""))
+            and not getattr(decoder, "has_unconsumed_tail", False)
+        )
+    except Exception:  # noqa: BLE001 -- capture must never fail the workload
+        return False
+
+
+def _ends_here(response: Any, reads: _Reads) -> bool:
+    """Whether a direct read was the last one. A read inside ``stream()`` is not asked:
+    its chunk has yet to reach the caller, who may stop before using all of it."""
+    return threading.get_ident() not in reads.streams and _delivered_all(response)
+
+
 @functools.lru_cache(maxsize=16)
 def _copying_class(base: type) -> type:
     """*base* with body-reading methods that report to the instance's ``_Reads``.
@@ -898,7 +921,7 @@ def _copying_class(base: type) -> type:
         reads.mode(self, args, kwargs)
         reads.copy(data)
         amt = _amount(args, kwargs)
-        if amt is None or (amt != 0 and not data):
+        if amt is None or (amt != 0 and not data) or _ends_here(self, reads):
             reads.end(exhausted=True)
         return data
 
@@ -907,7 +930,7 @@ def _copying_class(base: type) -> type:
         data = reads.reading(lambda: base.read1(self, *args, **kwargs))  # type: ignore[attr-defined]
         reads.mode(self, args, kwargs)
         reads.copy(data)
-        if not data and _amount(args, kwargs) != 0:
+        if (not data and _amount(args, kwargs) != 0) or _ends_here(self, reads):
             reads.end(exhausted=True)
         return data
 
@@ -922,8 +945,19 @@ def _copying_class(base: type) -> type:
         reads.end(exhausted=True)
 
     def stream(self: Any, *args: Any, **kwargs: Any) -> Iterator[Any]:
-        yield from base.stream(self, *args, **kwargs)  # type: ignore[attr-defined]
-        vars(self)[_TAP].end(exhausted=True)
+        reads: _Reads = vars(self)[_TAP]
+        chunks = base.stream(self, *args, **kwargs)  # type: ignore[attr-defined]
+        done = object()
+        while True:
+            reads.streams.append(threading.get_ident())
+            try:
+                chunk = next(chunks, done)
+            finally:
+                reads.streams.remove(threading.get_ident())
+            if chunk is done:
+                break
+            yield chunk
+        reads.end(exhausted=True)
 
     def close(self: Any) -> Any:
         # urllib3 closes a response from inside a read that fails, before the

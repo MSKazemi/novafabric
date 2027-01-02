@@ -50,7 +50,7 @@ import threading
 import types
 import weakref
 from collections import deque
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Callable, Generator, Iterator, Sequence
 from pathlib import Path
 from typing import Any, NoReturn
 from urllib.parse import urlsplit
@@ -1230,8 +1230,65 @@ def _urlopen_arguments(
     return named
 
 
+def _cut_urllib3_class(chunks: list[bytes], reason: str) -> type:
+    """``HTTPResponse`` for a body that is only the start of the reply: a read past it
+    raises as a broken connection does. urllib3's own ``read(amt)`` fills *amt* to the
+    end of the body and closes, which would end a cut reply like a whole one.
+
+    ``read(amt)`` fills *amt* as on the network, across recorded pieces: the pieces are
+    cut at character boundaries, not where the reads of the captured run ended.
+    ``read1`` and ``stream`` hand out one recorded piece at a time, completed to *amt* when
+    the captured read ended inside a character."""
+    from urllib3 import HTTPResponse
+    from urllib3.exceptions import ProtocolError
+
+    left = deque(chunk for chunk in chunks if chunk)
+
+    class _CutResponse(HTTPResponse):
+        def _nf_take(self, amt: int | None) -> bytes:
+            if amt == 0:
+                return b""
+            if not left:
+                raise ProtocolError(reason)
+            piece = left.popleft()
+            short = 0 if amt is None else amt - len(piece)
+            if short > 0 and left:
+                # The captured read filled *amt* and ended inside a character, which was
+                # recorded at the start of the next piece: fewer bytes short than it is wide.
+                lead = left[0][0]
+                width = 1 if lead < 0x80 else 2 if lead < 0xE0 else 3 if lead < 0xF0 else 4
+                if short < width:
+                    piece, left[0] = piece + left[0][:short], left[0][short:]
+            if amt is not None and 0 < amt < len(piece):
+                left.appendleft(piece[amt:])
+                return piece[:amt]
+            return piece
+
+        def read(self, amt: int | None = None, *args: Any, **kwargs: Any) -> bytes:
+            if amt is None or amt < 0:  # everything, which nobody recorded
+                raise ProtocolError(reason)
+            pieces = [self._nf_take(amt)]
+            wanted = amt - len(pieces[0])
+            while wanted > 0 and left:
+                pieces.append(self._nf_take(wanted))
+                wanted -= len(pieces[-1])
+            return b"".join(pieces)
+
+        def read1(self, amt: int | None = None, *args: Any, **kwargs: Any) -> bytes:
+            return self._nf_take(amt)
+
+        def stream(
+            self, amt: int | None = 2**16, decode_content: bool | None = None
+        ) -> Generator[bytes]:
+            while amt != 0:
+                yield self._nf_take(amt)
+
+    return _CutResponse
+
+
 def _urllib3_response(
-    served: ServedHttp, named: dict[str, Any], method: str, url: str
+    served: ServedHttp, named: dict[str, Any], method: str, url: str,
+    response_class: type | None = None,
 ) -> Any:
     """A real ``urllib3.HTTPResponse`` over the served bytes, built the way the
     caller asked for it (``preload_content`` / ``decode_content``), so botocore's
@@ -1244,7 +1301,7 @@ def _urllib3_response(
     headers = HTTPHeaderDict()
     for name, value in served.headers:
         headers.add(name, value)
-    return HTTPResponse(
+    return (response_class or HTTPResponse)(
         body=io.BytesIO(served.body),
         headers=headers,
         status=served.status,
@@ -1825,6 +1882,8 @@ class MockModelDispatcher:
                             ServedHttp(wire.status, wire.reason, wire.framed_headers(),
                                        wire.body),
                             named, str(method), wire_url,
+                            None if wire.complete
+                            else _cut_urllib3_class(wire.chunks, wire.cut_reason),
                         )
                 else:
                     try:

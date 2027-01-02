@@ -1427,6 +1427,7 @@ Check the rows that name something you use. Features marked experimental stay ex
 | **`nova restore` refuses a set whose members are not laid out as `nova backup` writes them** (experimental). | sets assembled or repacked by other tools |
 | **A streamed reply that breaks or that you stop reading is recorded without its unfinished end** and marked `io.novafabric.response_truncated`. A mocked replay serves the shortened reply. | programs that stop reading a stream and act on the last word |
 | **A cancelled or interrupted `record.tool` call is recorded.** In a `forensic` run, a strict mocked replay refuses an interrupted call that was not made again. | replays of runs in which a tool timed out |
+| **A call recorded by both a client hook and `nova api-proxy` counts once**, also in capsules already on disk, and a strict mocked replay refuses an OpenAI or Anthropic call that only the proxy recorded. | call, token and cost figures can drop, to half where both recorded every call |
 
 ### Unreleased — command line, console, capture and deployment changes
 
@@ -1442,7 +1443,7 @@ Check the rows that name something you use. Features marked experimental stay ex
 | `nova doctor --check-server` warns, and `nova server start` logs a warning, when API keys name a workspace and `api_keys.enforce_workspace_binding` is off. The exit code does not change. | monitoring that expects no warning |
 | `nova policy test` and `POST /api/policy/test` report exit code 2 for a bundle with no `test_` rule: nothing was tested. | pipelines that point at a bundle without tests |
 | `nova kg status` before any graph is built says so and exits 0. It reported an error about a missing table. | scripts that take a failure to mean "not built" |
-| **Compose bundle**: the install steps write `NOVA_DATA_DIR` to `.env`, database dumps are readable by their owner only, and the healthcheck also tries HTTPS. | jobs that read the dumps as another user |
+| **Compose bundle**: the install steps write `NOVA_DATA_DIR` to `.env` (an existing installation adds `NOVA_DATA_DIR=<your data directory>` to its `.env`), database dumps are readable by their owner only, and the healthcheck also tries HTTPS. | jobs that read the dumps as another user |
 | The Fluent Bit DaemonSet in `deploy/k8s` drops every capability but the one that reads the spool, mounts no service account token and has a read-only root filesystem. | added plugins that write files or call the Kubernetes API |
 | The nginx example of the single-host provisioning module logs no query string or Referer and overwrites `X-Forwarded-For`. | log analysis, and a proxy in front of nginx |
 | The Kubernetes runner (experimental) keeps at most 64 MiB of the pod log. The Docker runner passes a proxy URL that holds a login, `DOCKER_AUTH_CONFIG` and other `DOCKER_*` credentials by name or in a private env file; a multi-line `DOCKER_AUTH_CONFIG` arrives on one line. | jobs with very long output; tools that read the `docker run` command line |

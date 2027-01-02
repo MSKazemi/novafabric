@@ -603,12 +603,12 @@ SDK run). Code that records outside any run reads them when it records.
 | `minimal` | Nothing: same behaviour as `standard` | a metadata-only capture |
 | `standard` (default) | Adapter, tool-hook and `record` façade paths keep digests, not payloads. An adapter or `@agent` run that fails records the error type, not the exception message | redacted model-call content |
 | `forensic` | Those paths also keep payloads (tool arguments and results, state, documents, A2A task input and result, the exception message of a failed adapter or `@agent` run) — which mocked replay needs to serve `record.tool` and framework tools. Anthropic SDK capture also stores `thinking` and other non-text, non-tool reply blocks; also `aiohttp` model-call response bodies (experimental) | — |
-| `air_gapped` | Same as `forensic`, without the Anthropic reply blocks, `aiohttp` response bodies and `urllib.request` text. Refuses connections to the public Sigstore services only ([exact scope](ops/air-gapped-install.md#what-air_gapped-does-and-does-not-block)) | blocking other external network calls |
+| `air_gapped` | Same as `forensic`, without the Anthropic reply blocks, `aiohttp` response bodies, `urllib.request` text and OpenAI `with_raw_response` replies. Refuses connections to the public Sigstore services only ([exact scope](ops/air-gapped-install.md#what-air_gapped-does-and-does-not-block)) | blocking other external network calls |
 
 **No level keeps prompts out of a capsule.** Model-call capture writes the full
 request messages and the response text to `model-calls.jsonl` at every level (the
-exceptions: `aiohttp` response text, and both texts of a `urllib.request` call, are stored
-only at `forensic`, and a direct `urllib3` call stores no reply unless it is a Bedrock
+exceptions: `aiohttp` response text, the reply of an OpenAI `with_raw_response` call, and
+both texts of a `urllib.request` call are stored only at `forensic`, and a direct `urllib3` call stores no reply unless it is a Bedrock
 `Converse` call),
 including `minimal`; mocked replay serves those recorded responses. Since v0.109.0
 responses of every model-provider host in the URL registry are stored as well
@@ -1652,8 +1652,8 @@ You now have the vocabulary NovaFabric is built on:
   **future design**.
 - **Capture levels** — `NOVA_CAPTURE_LEVEL` changes what tool, adapter and `record`
   paths keep; model prompts, response text and MCP tool arguments and results are
-  stored at every level, Anthropic `thinking` blocks and `urllib.request` prompts and
-  replies only at `forensic`.
+  stored at every level, Anthropic `thinking` blocks, `urllib.request` prompts and
+  replies and OpenAI `with_raw_response` replies only at `forensic`.
 - **Local and server mode** — local mode needs nothing but the CLI; `nova serve`
   and `nova server start` are experimental and additive.
 

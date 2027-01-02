@@ -124,3 +124,13 @@ def test_only_a_ref_with_a_version_gets_the_facet(
     (dataset,) = _export(tmp_path, _consumed(asset_ref=ref, registry="local"))[0]["inputs"]
     assert dataset["name"] == ref
     assert dataset["facets"].get("version", {}).get("datasetVersion") == version
+
+
+@pytest.mark.parametrize("command", ["5", "[a, 5]", "{a: b}", "text"])
+def test_a_command_that_is_not_an_argument_list_still_exports(
+    tmp_path: Path, command: str
+) -> None:
+    (tmp_path / "capsule.yaml").write_text(f"run_id: R2\ncommand: {command}\nexit_code: 0\n")
+    odd = build_events_from_capsule(tmp_path)[1]
+    (tmp_path / "capsule.yaml").write_text("run_id: R2\ncommand: []\nexit_code: 0\n")
+    assert odd["job"] == build_events_from_capsule(tmp_path)[1]["job"]

@@ -885,7 +885,7 @@ URL (`view=replay-modes`), so a link opens on the same report.
   view. Their routes need the `admin` scope (`operate` for the dry-run); for a credential
   that lacks it the button is disabled and says which scope it needs and which it holds.
   The toast after such a replay follows its outcome (works today): success only for a
-  completed result (`success`; a dry-run with no denied tool; a scored semantic replay; an
+  completed result (`success`; a dry-run that checked every tool call and denied none (one that checked nothing, or could not read every call, is shown as information); a scored semantic replay; an
   eligible exact check), an error for `failure`, `aborted`, a refusal, a `200` body of
   `{"ok": false}` or a semantic replay with no score. The console waits up to 300 s for an
   answer; past that it says the request timed out and that the replay may still be running
@@ -1652,7 +1652,7 @@ bars to filter (ADR-0234 D1 navigation) is **planned**.
 | Evidence | Provenance & Trust | v0.9 | Bundle list, server-side verification (the `nova verify <bundle>.zip` verifier + TSR + Merkle), download. **Experimental:** [evidence of one run](#evidence-of-a-run-experimental) (what its seal, completeness account and bundle prove and do not). **Experimental:** the records a run stored about itself, by run id: media provenance (`provenance show`, `provenance output`, `provenance watermark show`) and frontier safety (`safety control show`, `safety tripwire list`, `safety signal list`) and embodied-agent records (`embodied odd show`, `embodied sim2real show`, `embodied teleop list`, `embodied timing show`) and declared lab records (`science lab show`, `science instrument show`) and conversation records about people (`consent show`, `hitl context show`, `hitl handoff list`) and the model checkpoint chain, trust path and liability-attribution chain (`model chain show`, `trust-path show`, `insurance liability show`), read-only and not checked again |
 | Audit | Provenance & Trust | v0.7 | Dashboard mutation audit log, action-type filter |
 | Holds | Govern & Promote | v0.11 | Place/release legal holds, sidebar badge count |
-| Policy | Govern & Promote | v0.11 | Interactive OPA/Rego check, ALLOW/DENY badge, explain trace. **Policy Explain** searches the dashboard's audit log, not the hash-chained log `nova policy explain` reads by default. It reports a missing audit log as an error, and says "No entries found" only when the whole log was searched; a search that stopped early says older entries were not searched |
+| Policy | Govern & Promote | v0.11 | Interactive OPA/Rego check, ALLOW/DENY badge (`NOT EVALUATED`, treated as a denial, when nothing was evaluated), explain trace. **Policy Explain** searches the dashboard's audit log, not the hash-chained log `nova policy explain` reads by default. It reports a missing audit log as an error, and says "No entries found" only when the whole log was searched; a search that stopped early says older entries were not searched |
 | Seal | Provenance & Trust | v0.13.0 | NovaSeal verify, Sigstore sign/verify, linked-envelope proposals, bypass; **v0.98.0:** trust-surface views — **Trust Radar** SVG glyph (ADR-0173) and **Redaction X-Ray** heat overlay + coverage meter (ADR-0174), reading `/api/runs/{run_id}/{trust-radar,redaction-xray}`. An unverifiable guarantee renders `n/a` (hollow tick, excluded from the claim polygon), never `fail`; the X-Ray shows paths and states only — never a field value |
 | Spine | Provenance & Trust | v0.56.0 | Accountability Spine: per-run energy receipts + conservation check (ADR-0093), append-only ledger verify (ADR-0094), structured safety case (ADR-0095) — read-only (`/api/runs/{id}/{energy,ledger,safety-case}`). Each card names the run it was loaded for and is hidden while the Run ID field names another run; the first 20 energy receipts are listed and the card says how many more there are |
 | Compliance | Compliance | v0.15.2 | GDPR RoPA, AI-SBOM, NIST RMF, CRA coverage, erasure, audit bundle/verify (8+ panels). The C2PA, RoPA, tool-permission and NIS2 panels name the run each result is for and show it only while the run field names that run |
@@ -1935,7 +1935,7 @@ The dashboard exposes the **majority** of the read-side and many of the write-si
 
 | Capability | CLI | Dashboard | Notes |
 |---|---|---|---|
-| List capsules under `.novafabric/runs/` | `nova` *(no direct command — discovers them)* | ✅ Runs tab | Search by run_id or command, filter by status, sort by time/duration, opt-in 5s auto-refresh. **v0.12.9 (DU-1):** status filter pill-bar (All / running / success / failure / error) above the table. **v0.12.9 (DU-2):** hover-reveal copy icon on each run ID cell. |
+| List capsules under `.novafabric/runs/` | `nova` *(no direct command — discovers them)* | ✅ Runs tab | Search by run_id or command, filter by status, sort by time/duration, opt-in 5s auto-refresh. **v0.12.9 (DU-1):** status filter pill-bar (All / running / success / failure / partial / error / aborted) above the table. **v0.12.9 (DU-2):** hover-reveal copy icon on each run ID cell. |
 | Inspect a single capsule | *(no direct CLI equivalent; `nova validate <capsule-dir>` checks it)* | ✅ Runs tab → click row | File-tree + YAML pane + expandable JSONL rows + in-browser Ajv validate. |
 | Validate a capsule against its schema | `nova validate <capsule>` | ✅ Capsule view → "Validate" button | Same `run-capsule.schema.json` compiled in-browser via Ajv. |
 | List registered assets | `nova list [--type] [--status]` | ✅ Registry tab | A status filter and a name/type/version search narrow the loaded rows in the browser; they do not pass `type`/`status` to `/api/assets`. |
@@ -1965,9 +1965,9 @@ The dashboard exposes the **majority** of the read-side and many of the write-si
 | Bulk-promote multiple assets | *(run `nova promote` for each)* | ✅ Registry tab → checkbox column + floating action bar (v0.12.9) | Select one or more assets, click "Promote N" in the floating bar; each is promoted to its next valid status in sequence. A production or archived asset in the selection is left as it was and counted in the message: archiving is final, and is done one asset at a time. Select-all master checkbox in header. Floating bar appears only when ≥ 1 asset is checked. |
 | Forensic replay | `nova replay <capsule> --mode forensic` | ✅ Runs tab → row "REPLAY" button | Read-only inspection, no subprocess, safe. |
 | Semantic replay analysis | `nova replay <capsule> --mode semantic` | ✅ Runs tab → row "SEMANTIC" button (v0.11) | Compute pairwise text similarity across model call responses. Returns `similarity_score` (0–100%) and a gauge. Read-only, no subprocess. |
-| Exact replay eligibility | `nova replay <capsule> --mode exact` | ✅ Runs tab → row "EXACT" button (v0.11) | Check the preconditions for a byte-exact re-run: a command to re-run, `env.lock` mode `deterministic`, a `seed` on every model call, no tool-schema drift, and every line of the two call streams readable. Nothing is re-run, and passing does not promise the same output: a model provider may answer differently even with a seed. Returns `exact_eligible` (bool) + blocker list. |
+| Exact replay eligibility | `nova replay <capsule> --mode exact` | ✅ Runs tab → row "EXACT" button (v0.11) | Check the preconditions for a byte-exact re-run: a command to re-run, `env.lock` mode `deterministic`, a `seed` on every model call, no tool-schema drift, every line of the two call streams readable, and no sign that calls are missing (a capture gap in `capsule.yaml`, or a lost call or unreadable `capture-health.json`). Nothing is re-run, and passing does not promise the same output: a model provider may answer differently even with a seed. Returns `exact_eligible` (bool) + blocker list. |
 | Re-scan & redact | `nova redact <capsule>` | ✅ Runs tab → row "REDACT" button | Re-runs `SecretScannerV0` and overwrites `redaction-proof.json`. Disabled for a sealed run; a run whose seal was removed on purpose carries an `unsealed` badge. **Limitation:** strategy overrides and unsafe-skip marking (`--strategy-override`, `--mark-unsafe-skip`, `--rationale`) are CLI-only. |
-| Maintenance recompute (safe) | *(reindex has no direct command; KG/topology mirror `nova kg ingest --all`)* | ✅ Infra tab → **Maintenance** card (v0.64.0, P8-P10) | Three idempotent, lossless, confirm-gated actions: reindex runs cache (`POST /api/admin/reindex-runs` — full INSERT-OR-REPLACE rebuild, an APIRouter module per the ADR-0183 route freeze), re-seed topology (`/api/topology/seed`), rebuild KG (`/api/kg/ingest-all`). None deletes user data. **v0.98.0:** reindex accepts optional `"prune": true` (default false) to drop index rows whose capsule directory no longer exists — dangling entries the additive rebuild cannot clear, which otherwise list in the Runs tab and 404 on every drill-in. Capsules are never touched; only the derived index row is removed. |
+| Maintenance recompute (safe) | *(runs index: `nova ingest-capsule --all`; knowledge graph: `nova kg ingest --all`; no command re-seeds a running console's topology)* | ✅ Infra tab → **Maintenance** card (v0.64.0, P8-P10) | Three idempotent, lossless, confirm-gated actions: reindex runs cache (`POST /api/admin/reindex-runs` — full INSERT-OR-REPLACE rebuild, an APIRouter module per the ADR-0183 route freeze), re-seed topology (`/api/topology/seed`), rebuild KG (`/api/kg/ingest-all`). None deletes user data. **v0.98.0:** reindex accepts optional `"prune": true` (default false) to drop index rows whose capsule directory no longer exists — dangling entries the additive rebuild cannot clear, which otherwise list in the Runs tab and 404 on every drill-in. Capsules are never touched; only the derived index row is removed. |
 | Compare two asset spec versions | `nova diff <name@v1> <name@v2>` | ✅ Registry tab → "Compare…" (v0.11) | `GET /api/assets/{name}/diff?from_version=&to_version=` — flattened field diff; green `+`, red `−`, yellow `~` table rows. Available on assets with ≥ 2 registered versions. |
 | Export signed evidence | `nova export-evidence <capsule> --output <zip> --key <pem>` | ✅ Runs tab → row "EXPORT ↗" button | Signs with the default evidence key, `$NOVAFABRIC_HOME/keys/signing_key.pem` — the key `nova init` writes (a pre-existing `keys/local-key.pem` from an earlier version is used when `signing_key.pem` is absent); auto-generated there if missing (audit-logged). The confirmation states this before anything is signed, and that a bundle of the same name is replaced. Output defaults to `~/.novafabric/evidence/<run_id>.zip`. **Limitation:** custom output paths and `--allow-unsafe-skips` are wired in the API but not surfaced as form controls in the UI yet. |
 | Place / release a legal hold | `nova hold create <registry> --reason … [--duration-days N]` / `nova hold release <hold-id>` | ✅ Holds tab (v0.11) | `POST /api/holds` + `POST /api/holds/{id}/release`. Active holds grouped by registry; inline release button; place-hold form with optional duration. **v0.12.7:** registry name input autocompletes from the list of registries shown on-screen. |
@@ -2155,9 +2155,9 @@ the server answers. Disconnecting forgets the list, so the next credential is as
 | Lineage | Import | `operate` |
 | Registry | Register, eval, promote, approve, rollback; delete | `operate`; `admin` |
 | Policy | **Sign & Store** | `admin` |
+| Runs | Export evidence, replay dry-run; forensic, semantic and exact replay, redact, delete | `operate`; `admin` |
 
-Not covered: the run explorer's row actions and saved views. They send the request and show the
-server's refusal. The Admin tab cannot be read without `admin`, so its controls have no separate note.
+Not covered: saved views. They send the request and show the server's refusal. The Admin tab cannot be read without `admin`, so its controls have no separate note.
 `tests/serve/test_dashboard_write_gates.py` fails when a control sends a write that is neither gated
 nor listed there with a reason.
 
@@ -2607,7 +2607,8 @@ evidence-gathering phases visible at a glance.
 
 - **Lane per agent** — inferred or explicit via `nova.agent.id`.
 - **Bar per call** — model calls and tool calls appear as bars; width encodes
-  duration, x-position encodes wall-clock start offset.
+  duration, x-position encodes wall-clock start offset. A call with no recorded start time has a
+  dashed bar at the left edge; that place is not a time.
 - **Outcome colours** — green = success, red = error/failure, grey = outcome unknown. A cross
   above the bar marks a failed call and an open ring an unknown one, so the outcome does not
   depend on the colour. Hover for details.
@@ -3095,7 +3096,7 @@ report is shown as not available, never as `0`. The count from the metrics endpo
 - **Theme toggle** in the header — light / dark / system. Persisted in `localStorage`. An inline `<script>` runs before hydration to prevent flash.
 - **Link sign-in.** Click the link `nova serve` prints; the SPA strips its single-use ticket from the visible URL and exchanges it for a session cookie. No token is stored in the browser.
 - **Auto-bounce on 401.** When a request returns 401, the dashboard asks `GET /api/version` with the same credential. Only if that is refused too (e.g. server restart, token rotation), or the server has no such route, does it clear the stored connection and show the connect screen. Otherwise the one request fails with HTTP 401 and you stay signed in.
-- **Confirm dialogs for every mutation.** Each shows a one-line description, the action's arguments where editable (e.g. promote target dropdown), the equivalent CLI command, and the audit-log notice.
+- **Confirm dialogs for every mutation.** Each shows a one-line description, the action's arguments where editable (e.g. promote target dropdown), the equivalent CLI command (or says that there is none), and the audit-log notice.
 - **Toast notifications** for success and failure of mutations — visible bottom-right for ~4.5 seconds; hovering or focusing a toast keeps it on screen, and clicking it dismisses it.
 - **Auto-refresh on the runs tab.** Opt-in 5-second polling; off by default.
 
@@ -3199,7 +3200,7 @@ keep working either way.
   and the notification says how they ended.
   A button that shows a spinner and keeps its label says "*label*: in progress." when pressed.
   **Load more** then says how much is shown ("Showing 100 of ~250."), and **Retry** whether
-  what it read was loaded or failed again.
+  what it read was loaded or failed again. The Audit tab's **Load more** does not announce it yet.
   A busy button that shows only dots keeps its label as its name. Views that read again by
   themselves announce nothing on each read.
 - **Triage panel loads are announced.** One polite status region in **Linked runs** says
@@ -3240,7 +3241,7 @@ density was changed has green saved too: pick **Indigo** there to get the new de
 **Green means that a check passed** or an action succeeded. It is not used for "selected" or for a
 button, so with the default accent a green mark is a result. With the green accent the two look alike again; the word next to a
 result says which it is. A level or a category (a capture level, the kind of an event, a chart series)
-has no green either. Some stages and low risk levels still do: *production* in the registry, *Minimal
+has no green either. Some low risk levels still do: *Minimal
 Risk* and *Low* in the risk panels.
 
 ### Colour tokens and measured contrast *(works today)*

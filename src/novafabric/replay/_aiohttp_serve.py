@@ -44,17 +44,26 @@ def _recorded_reader(base: type) -> type:
     """A ``StreamReader`` fed the next recorded chunk each time a read would wait."""
 
     class _RecordedStreamReader(base):  # type: ignore[misc]
-        __slots__ = ("_nf_pending",)
+        __slots__ = ("_nf_pending", "_nf_cut")
 
-        def __init__(self, chunks: list[bytes], limit: int, loop: Any) -> None:
+        def __init__(
+            self, chunks: list[bytes], limit: int, loop: Any, cut: str | None = None,
+        ) -> None:
             super().__init__(_NoConnection(), limit, loop=loop)
             self._nf_pending = deque(chunk for chunk in chunks if chunk)
-            self._nf_feed()
+            #: Set for a body that is only the start of the reply: it never ends.
+            self._nf_cut = cut
+            if self._nf_pending or cut is None:
+                self._nf_feed()
 
         def _nf_feed(self) -> None:
             if self._nf_pending:
                 self.feed_data(self._nf_pending.popleft())
-            if not self._nf_pending and not self._eof:
+            elif self._nf_cut is not None:
+                from aiohttp import ClientPayloadError
+
+                raise ClientPayloadError(self._nf_cut)
+            if not self._nf_pending and not self._eof and self._nf_cut is None:
                 self.feed_eof()
 
         async def _wait(self, func_name: str) -> None:
@@ -104,7 +113,8 @@ async def served_client_response(
         for name, value in headers
     )
     limit = getattr(session, "_read_bufsize", 2**16)
-    response.content = _recorded_reader(StreamReader)(served.chunks, limit, loop)
+    cut = None if served.complete else served.cut_reason
+    response.content = _recorded_reader(StreamReader)(served.chunks, limit, loop, cut)
 
     check = kwargs.get("raise_for_status")
     if check is None:

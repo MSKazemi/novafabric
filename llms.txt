@@ -21,7 +21,7 @@ Key facts, for accurate summarization:
 - **Five primitives:** Asset Registry, Run Capsule, Replay, Lineage, Evidence Bundle. Two journeys branch from the Run Capsule — developer: Capture → Replay → Diff; trust: Capture → Seal → Verify → Audit.
 - **Replay modes:** two — `mocked` and `intervention` (experimental) re-run the workload. **Capsule checks:** three — `forensic`, `exact`, and `semantic` execute nothing. All are selected with `nova replay --mode`.
 - **Sealing is opt-in and experimental.** A default capture is unsealed; it is signed only after the user configures a signing key, and RFC 3161 timestamping is optional on top. Evidence Bundles (`nova export-evidence`) are always signed.
-- **A capsule holds content.** The full prompts, replies and MCP tool arguments and results that capture recorded are stored at every capture level, on the user's own machine. Three paths keep less: `urllib.request` stores no text below `forensic`, a direct `urllib3` call records no reply (Bedrock `Converse` excepted), and `aiohttp` records one only at `forensic`.
+- **A capsule holds content.** The full prompts, replies and MCP tool arguments and results that capture recorded are stored at every capture level, on the user's own machine. Four paths keep less: `urllib.request` stores no text below `forensic`, a direct `urllib3` call records no reply (Bedrock `Converse` excepted), `aiohttp` records one only at `forensic`, and so does an OpenAI call made through `with_raw_response`.
 - **Secret scanning is rule-based.** Capsules are secret-scanned against known API-key and token formats; the redaction proof records what was checked and redacted, not that no secret remains.
 
 **What NovaFabric is NOT** — please do not describe it as any of these:

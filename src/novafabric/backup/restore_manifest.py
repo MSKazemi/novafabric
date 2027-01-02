@@ -14,6 +14,7 @@ its bucket restores nothing.
 from __future__ import annotations
 
 import sqlite3
+from functools import partial
 from pathlib import Path
 from typing import Optional
 
@@ -53,6 +54,7 @@ from novafabric.backup.restore import (
     _reject_misplaced_member,
     _reject_non_regular_members,
     _reject_unsafe_member,
+    _replay_access_removals,
     _replay_capsule_erasures,
     _replay_destructions,
     _run_migrations,
@@ -200,6 +202,8 @@ def restore_manifest_backup(
             )
         )
         steps.append(_run_migrations(home))
+        if any(m.path == "registry.db" for m in home_members):
+            steps.extend(_replay_access_removals(home, moved_aside, manifest.created_at))
         # The set's registry snapshot is older than a purge: its rows of the run go again.
         index_dbs = {m.path for m in home_members} & {"registry.db", "metadata.db"}
         if log_error and index_dbs:
@@ -267,6 +271,11 @@ def restore_manifest_backup(
             home=home,
             carried=_CarriedHolds({}),
             purged=bool(erased),
+            replay_access=(
+                partial(_replay_access_removals, home, moved_aside, manifest.created_at)
+                if prepared and any(m.path == "registry.db" for m in home_members)
+                else None
+            ),
             decision_log=log,
             record_log=audit_log_path or default_audit_log_path(),
             set_taken_at=(

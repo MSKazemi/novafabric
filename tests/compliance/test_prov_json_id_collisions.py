@@ -62,3 +62,12 @@ def test_a_node_named_like_a_suffixed_id_stays_apart(
     assert len(doc["entity"]) == 3
     ids = [d["prov:generatedEntity"] for d in doc["wasDerivedFrom"].values()]
     assert set(ids) == set(doc["entity"])
+
+
+@pytest.mark.parametrize("edge_type", [["used"], {"a": "b"}, 5])
+def test_an_edge_type_that_is_not_text_is_exported_as_unknown(
+    tmp_path: Path, edge_type: Any
+) -> None:
+    edges = [{"from_id": "x", "to_id": "y", "edge_type": edge_type}]
+    doc = export_prov_json(_capsule(tmp_path, edges))
+    assert len(doc["wasDerivedFrom"]) == 1
